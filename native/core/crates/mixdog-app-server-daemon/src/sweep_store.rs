@@ -423,6 +423,7 @@ mod tests {
 
     use super::*;
     use crate::session_sweep::sweep_once;
+    use crate::temp_sweep::tests::link_dir;
 
     const NOW: i64 = 10_000_000_000;
 
@@ -612,16 +613,6 @@ mod tests {
         std::fs::create_dir_all(&gone).unwrap();
         ownership.lose(mixdog_core_api::domain::ownership::FenceReason::LockLost);
         assert!(reaper(data).reap(folders, &ids, &live).await.is_empty() && gone.exists());
-    }
-
-    fn link_dir(target: &std::path::Path, link: &std::path::Path) {
-        #[cfg(windows)]
-        {
-            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
-            assert!(made.status.success(), "mklink: {made:?}");
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
     }
 
     /// A session this process has is not stored for as long as nothing was said in it: its folder stays however old it is, as do

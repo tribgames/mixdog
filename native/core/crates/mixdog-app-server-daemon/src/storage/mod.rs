@@ -1,6 +1,6 @@
 //! What the app's data takes on disk, by kind, and deleting it by choice (`storage/*`): the sizes ([`sizes`]) and what the
 //! conversations name ([`refs`]), the owners of the stores ([`keepers`], [`conversations`]), the measurement and the deletion
-//! over them ([`house`]), and the record that carries a deletion over a stop ([`journal`]).
+//! over them ([`house`]) and what is shown of it ([`view`]), and the record that carries a deletion over a stop ([`journal`]).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +18,7 @@ pub mod keepers;
 pub mod refs;
 pub mod service;
 pub mod sizes;
+mod view;
 
 /// The tasks that delete stored data on their own time. They end before the sessions they ask are taken down: a session that is
 /// gone from the directory looks like one at rest.
@@ -65,6 +66,10 @@ impl Work {
 
 fn millis(at: std::time::SystemTime) -> u64 {
     u64::try_from(mixdog_rt::time::epoch_ms(at)).unwrap_or(u64::MAX)
+}
+
+fn count(of: usize) -> u32 {
+    u32::try_from(of).unwrap_or(u32::MAX)
 }
 
 /// Runs `job` once the lane has a place for it; `None` when it did not run.

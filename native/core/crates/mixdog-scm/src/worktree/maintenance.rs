@@ -212,9 +212,7 @@ pub struct ShellJob {
 }
 
 pub(crate) fn within(folder: &str, path: &str) -> bool {
-    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
-    let (a, b) = (norm(folder.trim_end_matches(['/', '\\'])), norm(path));
-    !path.is_empty() && (b == a || b.starts_with(&format!("{a}/")))
+    !path.is_empty() && mixdog_workspace::pathguard::is_within(Path::new(folder), Path::new(path))
 }
 
 pub(crate) struct JobsInUse {
@@ -443,6 +441,15 @@ mod tests {
         let activity = HashMap::from([("s".to_owned(), NOW - DAY_MS)]);
         assert_eq!(row_activity(&r, &activity), NOW - DAY_MS);
     }
+
+    /// A folder holds what lies in it as the system compares paths: two that differ in case are one on Windows alone.
+    #[test]
+    fn a_folder_is_told_from_another_as_the_system_does() {
+        assert!(within("/repo/Work", "/repo/Work/src") && within("/repo/Work/", "/repo/Work"));
+        assert!(!within("/repo/Work", "/repo/Works") && !within("/repo/Work", ""));
+        assert_eq!(within("/repo/Work", "/repo/work/src"), cfg!(windows));
+        assert_eq!(within(r"C:\repo\Work", "c:/repo/work/src"), cfg!(windows));
+    }
 }
 
 #[derive(Clone)]
@@ -585,12 +592,11 @@ impl Worktrees {
             match outcome {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
-                Ok(Auto::Kept(mut verdict)) => {
-                    if matches!(verdict["reason"].as_str(), Some("dirty" | "ignored" | "unmerged")) {
+                Ok(Auto::Kept(kept)) => {
+                    if kept.reason.is_work() {
                         choice.rows[at].dirty = u64::MAX;
                     }
-                    verdict["id"] = json!(record.id);
-                    report.kept.push(verdict);
+                    report.kept.push(kept.of(&record.id));
                 }
                 Ok(Auto::Removed(deletion)) => {
                     Self::report_deletion(report, &record, &deletion);
@@ -764,14 +770,28 @@ impl Worktrees {
         reconcile
     }
 
-    /// The sessions a running job counts as live: its own, and the owner of the checkout it runs in.
-    async fn sessions_at_work(&self, jobs: &[ShellJob], cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
-        let mut at_work: Vec<String> = jobs.iter().filter_map(|job| job.owner_session_id.clone()).collect();
+    /// The live sessions, and those a running job counts as live: its own, and the owner of the checkout it runs in.
+    async fn live_sessions(
+        &self,
+        sessions: &Arc<dyn SessionSource>,
+        options: &CleanupOptions,
+        cancel: &CancellationToken,
+    ) -> Result<HashSet<String>, ScmFailure> {
+        let jobs = sessions.running_jobs().await?;
+        let mut live = options.live.clone();
+        live.extend(jobs.iter().filter_map(|job| job.owner_session_id.clone()));
         if !jobs.is_empty() {
             let records = self.all_records(cancel).await?;
-            at_work.extend(records.into_iter().filter(|record| jobs.iter().any(|job| job_uses(job, record))).filter_map(|record| record.owner_session_id));
+            live.extend(records.into_iter().filter(|record| jobs.iter().any(|job| job_uses(job, record))).filter_map(|record| record.owner_session_id));
         }
-        Ok(at_work)
+        Ok(live)
+    }
+
+    async fn settings_of(&self, options: &CleanupOptions) -> WorktreeSettings {
+        match &options.settings {
+            Some(settings) => settings.clone(),
+            None => self.current_settings().await,
+        }
     }
 
     /// Whether "Clean up now" could act on anything, without its git verification or any
@@ -792,14 +812,9 @@ impl Worktrees {
                 return Ok((Vec::new(), Vec::new()));
             }
         }
-        let settings = match &options.settings {
-            Some(settings) => settings.clone(),
-            None => self.current_settings().await,
-        };
+        let settings = self.settings_of(options).await;
         let retained = sessions.stored_session_ids().await?;
-        let mut live = options.live.clone();
-        let jobs = sessions.running_jobs().await?;
-        live.extend(self.sessions_at_work(&jobs, cancel).await?);
+        let live = self.live_sessions(sessions, options, cancel).await?;
         let limits = self.select_limit_cleanup(sessions, &settings, &retained, options, cancel).await?;
         let reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
         self.preview_cleanup(&reconcile, cancel).await
@@ -820,10 +835,7 @@ impl Worktrees {
         options: &CleanupOptions,
         cancel: &CancellationToken,
     ) -> Result<Value, ScmFailure> {
-        let settings = match &options.settings {
-            Some(settings) => settings.clone(),
-            None => self.current_settings().await,
-        };
+        let settings = self.settings_of(options).await;
         let retained = sessions.stored_session_ids().await?;
         let mut left_behind = ReconcileReport::default();
         self.finish_moved_away(&mut left_behind, cancel).await?;
@@ -837,9 +849,7 @@ impl Worktrees {
             report["selected"] = json!([]);
             return Ok(report);
         }
-        let mut live = options.live.clone();
-        let jobs = sessions.running_jobs().await?;
-        live.extend(self.sessions_at_work(&jobs, cancel).await?);
+        let live = self.live_sessions(sessions, options, cancel).await?;
         let limits = Self::limits(sessions, &settings).await;
         let mut reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
         reconcile.preserve_branch = !settings.delete_branch;
@@ -907,10 +917,7 @@ impl Worktrees {
         options: &CleanupOptions,
         cancel: &CancellationToken,
     ) -> Result<u64, ScmFailure> {
-        let settings = match &options.settings {
-            Some(settings) => settings.clone(),
-            None => self.current_settings().await,
-        };
+        let settings = self.settings_of(options).await;
         let freed = self.freed_bytes();
         let mut report = ReconcileReport::default();
         self.finish_moved_away(&mut report, cancel).await?;

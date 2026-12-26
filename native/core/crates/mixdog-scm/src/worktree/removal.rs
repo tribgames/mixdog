@@ -145,7 +145,7 @@ impl Local {
 /// What the slow checks found of a checkout: why it stays, the dependency artefacts, and the files the user agreed to lose, as
 /// they were.
 pub(crate) struct Judged {
-    pub keep: Option<Value>,
+    pub keep: Option<Kept>,
     artefacts: Vec<String>,
     agreed: Files,
 }
@@ -214,11 +214,73 @@ impl Deletion {
     }
 }
 
-/// An automatic removal's verdict: removed, or kept with the reason (`dirty`, `unmerged`,
-/// `ignored` with `files`/`count`, `in-use`, `changed`, `busy`).
+/// Why an automatic removal leaves a worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepReason {
+    Dirty,
+    Ignored,
+    Unmerged,
+    /// It is not what was checked, or what was agreed to, any more.
+    Changed,
+    InUse,
+    /// A check did not end in time.
+    Busy,
+    /// Used after the idle time began.
+    Active,
+    Missing,
+    Unreadable,
+    WorktreeConfig,
+    FileRecovery,
+}
+
+impl KeepReason {
+    /// Whether work in the checkout keeps it.
+    pub(crate) fn is_work(self) -> bool {
+        matches!(self, Self::Dirty | Self::Ignored | Self::Unmerged)
+    }
+
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Dirty => "dirty",
+            Self::Ignored => "ignored",
+            Self::Unmerged => "unmerged",
+            Self::Changed => "changed",
+            Self::InUse => "in-use",
+            Self::Busy => "busy",
+            Self::Active => "active",
+            Self::Missing => "missing",
+            Self::Unreadable => "unreadable",
+            Self::WorktreeConfig => "worktree-config",
+            Self::FileRecovery => "file-recovery",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub reason: KeepReason,
+    /// The first of the `count` files that keep it, where they are named.
+    files: Vec<String>,
+    count: usize,
+}
+
+impl Kept {
+    /// As a report tells it of worktree `id`.
+    pub(crate) fn of(&self, id: &str) -> Value {
+        let mut told = json!({ "reason": self.reason.wire() });
+        if !self.files.is_empty() {
+            told["files"] = json!(self.files);
+            told["count"] = json!(self.count);
+        }
+        told["id"] = json!(id);
+        told
+    }
+}
+
+/// What came of an automatic removal.
 pub enum Auto {
     Removed(Deletion),
-    Kept(Value),
+    Kept(Kept),
 }
 
 pub(crate) fn split_status(status: &str) -> (Vec<String>, Vec<String>) {
@@ -240,12 +302,12 @@ pub(crate) fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
-fn kept(reason: &str) -> Value {
-    json!({ "reason": reason })
+fn kept(reason: KeepReason) -> Kept {
+    Kept { reason, files: Vec::new(), count: 0 }
 }
 
-fn ignored_keep(paths: &[String]) -> Value {
-    json!({ "reason": "ignored", "files": paths.iter().take(DIRTY_CHOICE_PREVIEW).collect::<Vec<_>>(), "count": paths.len() })
+fn ignored_keep(paths: &[String]) -> Kept {
+    Kept { reason: KeepReason::Ignored, files: paths.iter().take(DIRTY_CHOICE_PREVIEW).cloned().collect(), count: paths.len() }
 }
 
 fn first_line(text: &str) -> &str {
@@ -983,20 +1045,20 @@ impl Worktrees {
         artefacts: Vec<String>,
         agreed: &Files,
         cancel: &CancellationToken,
-    ) -> Result<Option<Value>, ScmFailure> {
+    ) -> Result<Option<Kept>, ScmFailure> {
         let path = PathBuf::from(&record.path);
         if !path.exists() {
             return Ok(None);
         }
         let started = std::time::Instant::now();
         let Some(status) = self.bounded_status(&path, timeout, cancel).await? else {
-            return Ok(Some(kept("busy")));
+            return Ok(Some(kept(KeepReason::Busy)));
         };
         let (changed, ignored) = split_status(&status);
         let roots = self.intact_include_roots(record, cancel).await?;
         let mut dirty = Self::user_status_paths(record, changed, &roots);
         if !dirty.is_empty() && agreed.is_empty() {
-            return Ok(Some(kept("dirty")));
+            return Ok(Some(kept(KeepReason::Dirty)));
         }
         let left = timeout.saturating_sub(started.elapsed());
         let checks = async {
@@ -1010,13 +1072,13 @@ impl Worktrees {
         };
         Ok(match mixdog_rt::time::timeout(left, checks).await {
             Ok(Err(ScmFailure::Cancelled)) => return Err(ScmFailure::Cancelled),
-            Err(_) | Ok(Err(_)) => Some(kept("busy")),
+            Err(_) | Ok(Err(_)) => Some(kept(KeepReason::Busy)),
             Ok(Ok((dirty, ignored, _))) if dirty.is_empty() && ignored.is_empty() => None,
             Ok(Ok((.., now))) if !agreed.is_empty() => {
                 let as_agreed = now.iter().all(|(path, now)| now.is_some() && agreed.get(path) == Some(now));
-                (!as_agreed).then(|| kept("changed"))
+                (!as_agreed).then(|| kept(KeepReason::Changed))
             }
-            Ok(Ok((dirty, ignored, _))) => Some(if dirty.is_empty() { ignored_keep(&ignored) } else { kept("dirty") }),
+            Ok(Ok((dirty, ignored, _))) => Some(if dirty.is_empty() { ignored_keep(&ignored) } else { kept(KeepReason::Dirty) }),
         })
     }
 
@@ -1042,23 +1104,23 @@ impl Worktrees {
         let local = self.automatic_keep_paths(record, false, cancel).await?;
         let (tip, unmerged) = self.checkout_unmerged(record, cancel).await?;
         let work = local.work();
-        let judged = |keep: Option<Value>, agreed: Files| Ok(Judged { keep, artefacts: local.artefacts.clone(), agreed });
+        let judged = |keep: Option<Kept>, agreed: Files| Ok(Judged { keep, artefacts: local.artefacts.clone(), agreed });
         let mut files = Files::new();
         if let Some(agreed) = agreed.filter(|_| !work.is_empty() || !unmerged.is_empty()) {
             files = self.files_now(record, work, false, cancel).await?;
             if stamp_of_work(tip.as_deref(), &unmerged, &files).as_deref() != Some(agreed) {
-                return judged(Some(kept("changed")), Files::new());
+                return judged(Some(kept(KeepReason::Changed)), Files::new());
             }
         } else if !local.dirty.is_empty() {
-            return judged(Some(kept("dirty")), Files::new());
+            return judged(Some(kept(KeepReason::Dirty)), Files::new());
         } else if !unmerged.is_empty() {
-            return judged(Some(kept("unmerged")), Files::new());
+            return judged(Some(kept(KeepReason::Unmerged)), Files::new());
         }
         // As assert_removable: an operation in progress keeps the checkout; one git cannot open is not proven free of any.
         if Path::new(&record.path).exists() {
             let opened = self.scm().open(Path::new(&record.path), cancel).await?;
             if operation_in_progress(&opened.identity.git_dir).is_some() {
-                return judged(Some(kept("dirty")), Files::new());
+                return judged(Some(kept(KeepReason::Dirty)), Files::new());
             }
         }
         if agreed.is_none() && !local.ignored.is_empty() {
@@ -1070,31 +1132,31 @@ impl Worktrees {
     /// What `git status` cannot say about a checkout that is otherwise clean: a repository of its own
     /// inside it, a folder nobody can read, and for an idle removal a use since `before`, a branch
     /// that is not merged into the recorded target, or settings of this checkout alone.
-    async fn unfit(&self, record: &WorktreeRecord, options: &AutoOptions, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
+    async fn unfit(&self, record: &WorktreeRecord, options: &AutoOptions, cancel: &CancellationToken) -> Result<Option<Kept>, ScmFailure> {
         let path = PathBuf::from(&record.path);
         if !path.exists() {
-            return Ok(options.idle.is_some().then(|| kept("missing")));
+            return Ok(options.idle.is_some().then(|| kept(KeepReason::Missing)));
         }
         let before = options.idle.as_ref().map_or(i64::MAX, |idle| idle.before);
         let found = self.survey_checkout(record, before, cancel).await?;
         if found.newest > before {
-            return Ok(Some(kept("active")));
+            return Ok(Some(kept(KeepReason::Active)));
         }
         if let Some(nested) = found.nested {
-            return Ok(Some(json!({ "reason": "dirty", "files": [nested], "count": 1 })));
+            return Ok(Some(Kept { reason: KeepReason::Dirty, files: vec![nested], count: 1 }));
         }
         if found.unreadable.is_some() {
-            return Ok(Some(kept("unreadable")));
+            return Ok(Some(kept(KeepReason::Unreadable)));
         }
         if options.idle.is_none() {
             return Ok(None);
         }
         if self.merged_checkout(record, cancel).await?.is_none() {
-            return Ok(Some(kept("unmerged")));
+            return Ok(Some(kept(KeepReason::Unmerged)));
         }
         let settings = self.scm().open(&path, cancel).await?.identity.git_dir.join("config.worktree");
         let own = on_lane(self.scm().lane, cancel, move || std::fs::metadata(settings).is_ok_and(|meta| meta.len() > 0)).await?;
-        Ok(own.then(|| kept("worktree-config")))
+        Ok(own.then(|| kept(KeepReason::WorktreeConfig)))
     }
 
     /// What the checkout needs beyond its branch to be made again: the installed dependencies and
@@ -1155,14 +1217,14 @@ impl Worktrees {
         lease: Option<&Lease>,
         options: &AutoOptions,
         cancel: &CancellationToken,
-    ) -> Result<Result<FolderHold, Value>, ScmFailure> {
+    ) -> Result<Result<FolderHold, Kept>, ScmFailure> {
         let path = match PathLock::acquire(self.scm().lane, Path::new(&checked.path), cancel).await {
             Ok(path) => path,
             Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
-            Err(_) => return Ok(Err(kept("in-use"))),
+            Err(_) => return Ok(Err(kept(KeepReason::InUse))),
         };
         if self.record(cancel, &checked.id).await?.as_ref() != Some(checked) {
-            return Ok(Err(kept("changed")));
+            return Ok(Err(kept(KeepReason::Changed)));
         }
         let current = self.read_owner_lease(checked, cancel).await?;
         let held = if options.idle.is_some() {
@@ -1171,26 +1233,26 @@ impl Worktrees {
             current.as_ref().and_then(|lease| lease.owner.pid).is_some_and(|pid| pid_alive_or_unknown(Some(pid)))
         };
         if held || current.as_ref() != lease {
-            return Ok(Err(kept("in-use")));
+            return Ok(Err(kept(KeepReason::InUse)));
         }
         let users = match self.hold_users(checked).await {
             Ok(users) => users,
-            Err(error) if error.code() == Some(errors::WORKTREE_BUSY_JOBS) => return Ok(Err(kept("in-use"))),
+            Err(error) if error.code() == Some(errors::WORKTREE_BUSY_JOBS) => return Ok(Err(kept(KeepReason::InUse))),
             Err(error) => return Err(error),
         };
         // With nobody to ask who works in the folder, an open owner may.
         let busy = if options.idle.is_some() && users.is_some() { options.in_use.folder_in_use(checked).await } else { options.in_use.in_use(checked).await };
         if busy || self.process_in(checked, cancel).await?.is_some() {
-            return Ok(Err(kept("in-use")));
+            return Ok(Err(kept(KeepReason::InUse)));
         }
         if let Some(idle) = &options.idle
             && self.sessions_used_since(checked, idle).await
         {
-            return Ok(Err(kept("active")));
+            return Ok(Err(kept(KeepReason::Active)));
         }
         match self.hold_folder(checked).await {
             Ok(grant) => Ok(Ok(FolderHold { _path: path, _users: users, grant })),
-            Err(error) if snapshot_in_use(&error) => Ok(Err(kept("in-use"))),
+            Err(error) if snapshot_in_use(&error) => Ok(Err(kept(KeepReason::InUse))),
             Err(error) => Err(error),
         }
     }
@@ -1205,7 +1267,7 @@ impl Worktrees {
         if options.idle.is_some()
             && let Err(error) = self.assert_recovery_stores_clear(record, cancel).await
         {
-            return if error.code() == Some(errors::WORKTREE_FILE_RECOVERY) { Ok(Auto::Kept(kept("file-recovery"))) } else { Err(error) };
+            return if error.code() == Some(errors::WORKTREE_FILE_RECOVERY) { Ok(Auto::Kept(kept(KeepReason::FileRecovery))) } else { Err(error) };
         }
         let lease = self.read_owner_lease(record, cancel).await?;
         let checked: Result<(String, Judged), ScmFailure> = async {
@@ -1223,7 +1285,7 @@ impl Worktrees {
             // Outside the lock a concurrent removal or claim can pull the folder away mid-check.
             Err(error) => {
                 if self.record(cancel, &snapshot.id).await?.as_ref() != Some(&snapshot) {
-                    return Ok(Auto::Kept(kept("changed")));
+                    return Ok(Auto::Kept(kept(KeepReason::Changed)));
                 }
                 return Err(error);
             }
@@ -1258,7 +1320,7 @@ impl Worktrees {
         cancel: &CancellationToken,
     ) -> Result<Auto, ScmFailure> {
         if self.checkout_token(record, cancel).await? != token {
-            return Ok(Auto::Kept(kept("changed")));
+            return Ok(Auto::Kept(kept(KeepReason::Changed)));
         }
         // The token misses nested untracked files and unstaged edits: one bounded full status
         // decides. Dirty, slow or failed means kept.
@@ -1272,7 +1334,7 @@ impl Worktrees {
             deleting["preserveBranch"] = json!(true);
         }
         if options.idle.is_some() {
-            let Some(retire) = self.retirement(record, artefacts, cancel).await? else { return Ok(Auto::Kept(kept("changed"))) };
+            let Some(retire) = self.retirement(record, artefacts, cancel).await? else { return Ok(Auto::Kept(kept(KeepReason::Changed))) };
             deleting["retire"] = retire;
         }
         record.state = "deleting".into();
@@ -1346,21 +1408,20 @@ impl Worktrees {
     // ----- the entry points --------------------------------------------------------------
 
     /// Kept reasons of an automatic removal as the typed refusals a request raises.
-    pub(crate) fn automatic_refusal(record: &WorktreeRecord, verdict: &Value) -> ScmFailure {
-        let reason = verdict.get("reason").and_then(Value::as_str).unwrap_or("in-use");
-        let files: Vec<String> = verdict.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    pub(crate) fn automatic_refusal(record: &WorktreeRecord, kept: Kept) -> ScmFailure {
+        let Kept { reason, files, .. } = kept;
         match reason {
-            "dirty" if !files.is_empty() => errors::dirty_files(record.id.clone(), files),
-            "dirty" => errors::dirty(Some(record.id.clone()), None, None, None),
-            "ignored" => {
+            KeepReason::Dirty if !files.is_empty() => errors::dirty_files(record.id.clone(), files),
+            KeepReason::Dirty => errors::dirty(Some(record.id.clone()), None, None, None),
+            KeepReason::Ignored => {
                 let mut failure = errors::dirty_files(record.id.clone(), files);
                 if let ScmFailure::Coded { message, .. } = &mut failure {
                     *message = Some("The worktree holds ignored files no install restores.".into());
                 }
                 failure
             }
-            "unmerged" => errors::unmerged(Some(record.id.clone()), None, None, None),
-            other => errors::busy_with("folder-in-use", None, Some(record.id.clone()), Some(other.to_owned())),
+            KeepReason::Unmerged => errors::unmerged(Some(record.id.clone()), None, None, None),
+            other => errors::busy_with("folder-in-use", None, Some(record.id.clone()), Some(other.wire().to_owned())),
         }
     }
 
@@ -1491,11 +1552,11 @@ impl Worktrees {
     async fn remove_verified(&self, record: &mut WorktreeRecord, options: &AutoOptions, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
         match self.remove_automatically(record, options, cancel).await? {
             Auto::Removed(deletion) => Ok(Some(deletion.to_json())),
-            Auto::Kept(verdict) => {
-                if verdict.get("reason").and_then(Value::as_str) == Some("changed") && self.record(cancel, &record.id).await?.is_none() {
+            Auto::Kept(kept) => {
+                if kept.reason == KeepReason::Changed && self.record(cancel, &record.id).await?.is_none() {
                     return Ok(None);
                 }
-                Err(Self::automatic_refusal(record, &verdict))
+                Err(Self::automatic_refusal(record, kept))
             }
         }
     }

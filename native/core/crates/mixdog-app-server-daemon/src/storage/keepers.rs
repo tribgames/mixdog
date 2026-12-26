@@ -34,6 +34,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::count;
 use super::journal::Loss;
 use super::on_lane;
 use super::refs::Refs;
@@ -50,6 +51,18 @@ impl From<StorageRefusal> for Refused {
     fn from(reason: StorageRefusal) -> Self {
         Self(reason, None)
     }
+}
+
+/// Why the system did not delete or rename a file, by its answer.
+fn refused_by(error: &std::io::Error) -> Refused {
+    let reason = if mixdog_fsio::is_held_open(error) {
+        StorageRefusal::Locked
+    } else if error.kind() == std::io::ErrorKind::NotFound {
+        StorageRefusal::Changed
+    } else {
+        StorageRefusal::Refused
+    };
+    Refused(reason, Some(error.to_string()))
 }
 
 /// A stored conversation, a sub-agent's among them, as the catalog lists it.
@@ -100,7 +113,7 @@ impl Around {
 
     /// How many of `ids` are conversations that are listed.
     pub fn count<'a>(&self, ids: impl Iterator<Item = &'a str>) -> u32 {
-        u32::try_from(ids.filter(|id| self.sessions.contains_key(*id)).count()).unwrap_or(u32::MAX)
+        count(ids.filter(|id| self.sessions.contains_key(*id)).count())
     }
 
     /// Every session there is.
@@ -243,19 +256,20 @@ impl Worktrees {
         let owner = row["ownerSessionId"].as_str();
         found.name = if text("branch").is_empty() { text("id") } else { text("branch") };
         found.paths = vec![PathBuf::from(text("path"))];
-        let last_used = owner.and_then(|id| around.sessions.get(id)).map(|session| session.activity);
+        let session = owner.and_then(|id| around.sessions.get(id));
         found.detail = StorageItemDetail {
-            owner: owner.map(|id| around.sessions.get(id).map_or(StorageOwner::Orphan, Session::owner)),
+            owner: owner.map(|_| session.map_or(StorageOwner::Orphan, Session::owner)),
             owner_title: owner.and_then(|id| around.title(id)),
             project_path: row["projectPath"].as_str().map(str::to_owned),
             merged: unmerged.map(|commits| commits == 0),
             unmerged,
             uncommitted: dirty,
-            last_used_at: last_used.max(row["createdAt"].as_i64()),
+            last_used_at: session.map(|session| session.activity).max(row["createdAt"].as_i64()),
             ..StorageItemDetail::default()
         };
+        let is = |key: &str| row[key] == Value::Bool(true);
         // One whose deletion was decided and did not finish is deleted on.
-        let (is, decided) = (|key: &str| row[key] == Value::Bool(true), row["decided"] == Value::Bool(true));
+        let decided = is("decided");
         let ready = decided || row["state"].as_str() == Some("ready");
         found.in_use = if row["kind"].as_str() == Some("snapshot") || is("pinned") {
             Some(StorageRefusal::Kept)
@@ -488,8 +502,7 @@ impl Keeper for AgentWork {
     }
 
     async fn remove(&self, removal: &Removal<'_>) -> Result<(), Refused> {
-        let sessions = || removal.around.known();
-        let kept = self.files.kept(sessions(), removal.cancel).await.ok_or(StorageRefusal::Unknown)?;
+        let kept = self.files.kept(removal.around.known(), removal.cancel).await.ok_or(StorageRefusal::Unknown)?;
         let Some(kept) = kept.into_iter().find(|kept| format!("{}/{}", kept.account, kept.id) == removal.subject) else { return Ok(()) };
         if !(removal.same)(&Self::stamp(&kept)) {
             return Err(StorageRefusal::Changed.into());
@@ -497,7 +510,7 @@ impl Keeper for AgentWork {
         if let Some(reason) = Self::found(kept.clone(), removal.around).in_use {
             return Err(reason.into());
         }
-        match self.files.remove_kept(kept, sessions(), removal.ours.clone(), removal.cancel).await {
+        match self.files.remove_kept(kept, removal.around.known(), removal.ours.clone(), removal.cancel).await {
             KeptRemoval::Gone => Ok(()),
             KeptRemoval::Open => Err(StorageRefusal::Running.into()),
             KeptRemoval::Changed => Err(StorageRefusal::Changed.into()),
@@ -566,7 +579,7 @@ impl Keeper for Media {
         let deleted = self.0.run(move |store| store.delete_where(|found| ours.holds() && *found == entry)).await.and_then(|deleted| deleted);
         let deleted = deleted.map_err(|error| Refused(StorageRefusal::Refused, Some(error.to_string())))?;
         match deleted.kept.into_iter().next() {
-            Some((_, error)) => Err(Refused(StorageRefusal::Locked, Some(error.to_string()))),
+            Some((_, error)) => Err(refused_by(&error)),
             None if deleted.gone.is_empty() => Err(StorageRefusal::Changed.into()),
             None => Ok(()),
         }
@@ -631,8 +644,8 @@ impl Keeper for Attachments {
             found.in_use = if copies.only { Some(StorageRefusal::Kept) } else { Self::needed(&copies.reference, around).err() };
             found.detail = StorageItemDetail {
                 owner: last.map(|session| session.owner()),
-                owner_title: last.map(|session| session.title.clone()).filter(|title| !title.is_empty()),
-                conversations: around.refs.as_ref().map(|_| u32::try_from(holders.len()).unwrap_or(u32::MAX)),
+                owner_title: last.and_then(|session| around.title(&session.id)),
+                conversations: around.refs.as_ref().map(|_| count(holders.len())),
                 last_used_at: last.map(|session| session.activity).max(copies.files.iter().map(|(.., changed)| millis(*changed)).max()),
                 ..StorageItemDetail::default()
             };
@@ -660,7 +673,7 @@ impl Keeper for Attachments {
             Some(Ok(CopiesRemoved::Gone)) => Ok(()),
             Some(Ok(CopiesRemoved::Changed)) => Err(StorageRefusal::Changed.into()),
             Some(Ok(CopiesRemoved::Only)) => Err(StorageRefusal::Kept.into()),
-            Some(Err(error)) => Err(Refused(StorageRefusal::Locked, Some(error.to_string()))),
+            Some(Err(error)) => Err(refused_by(&error)),
             None => Err(StorageRefusal::Unknown.into()),
         }
     }

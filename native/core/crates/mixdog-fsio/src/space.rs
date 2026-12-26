@@ -22,7 +22,7 @@ impl Space {
     }
 
     /// The free bytes heavy work needs to start: 3 GB, or 2 % of a volume smaller than 150 GB.
-    pub fn critical_mark(&self) -> u64 {
+    fn critical_mark(&self) -> u64 {
         (3 * GIB).min(self.total / 50)
     }
 

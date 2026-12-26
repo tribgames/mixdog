@@ -2,6 +2,7 @@
 //! as their own list deletes them.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -15,6 +16,7 @@ use mixdog_app_protocol::v2::storage::StorageRefusal;
 use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::delete::row_cwds;
+use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_store::log_refs::hex_of;
 use mixdog_store::offload_sources::safe_segment;
@@ -153,6 +155,26 @@ const RESULTS: &str = "results/";
 /// Blobs lie in units of this on the usual volumes.
 const UNIT: u64 = 4096;
 
+/// A folder of tool results no session there is owns.
+struct Results {
+    segment: String,
+    /// The results in it, and what it is like; `None` when it cannot be read.
+    held: Option<(Vec<PathBuf>, String)>,
+}
+
+/// The names in `dir`, none where it is not there.
+fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> std::io::Result<Vec<String>> {
+    match mixdog_statefile::list_dir(lane, dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        listed => listed,
+    }
+}
+
+/// Whether nothing is at `path`: what cannot be asked may be there.
+fn is_gone(lane: &InLane<MaintenanceIo>, path: &Path) -> bool {
+    mixdog_fsio::symlink_metadata(lane, path).is_err_and(|error| matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
+}
+
 impl ConversationKeeper {
     fn stamp(session: &Session) -> String {
         session.activity.to_string()
@@ -189,47 +211,58 @@ impl ConversationKeeper {
         found
     }
 
-    /// The folders of tool results no session there is owns, with the files in them.
-    async fn results(&self, around: &Around, cancel: &CancellationToken) -> Option<Vec<(String, Vec<PathBuf>, String)>> {
-        let owned: HashSet<String> = around.sessions.keys().chain(&*around.held).map(|id| segment_key(&safe_segment(id))).collect();
+    /// The folders of tool results the sessions there are own, by their keys.
+    fn owned_results(around: &Around) -> HashSet<String> {
+        around.sessions.keys().chain(&*around.held).map(|id| segment_key(&safe_segment(id))).collect()
+    }
+
+    /// The folders of tool results no session there is owns; an error when the folder that holds them cannot be read.
+    async fn results(&self, around: &Around, cancel: &CancellationToken) -> Option<std::io::Result<Vec<Results>>> {
+        let owned = Self::owned_results(around);
         let data = self.data.clone();
         on_lane(self.lane, cancel, move |lane| {
             let root = data.join("tool-results");
             let mut found = Vec::new();
-            for segment in mixdog_statefile::list_dir(lane, &root).unwrap_or_default() {
+            for segment in names_in(lane, &root)? {
                 mixdog_rt::job_progress();
                 let folder = root.join(&segment);
                 if safe_segment(&segment) != segment || owned.contains(&segment_key(&segment)) || mixdog_statefile::link_below(lane, &data, &folder).is_some() {
                     continue;
                 }
-                let mut names = mixdog_statefile::list_dir(lane, &folder).unwrap_or_default();
-                names.sort();
-                let stamp = names.join("\n");
-                found.push((segment, names.into_iter().filter(|name| name.ends_with(".txt")).map(|name| folder.join(name)).collect(), stamp));
+                let held = names_in(lane, &folder).ok().map(|mut names| {
+                    names.sort();
+                    let stamp = names.join("\n");
+                    (names.into_iter().filter(|name| name.ends_with(".txt")).map(|name| folder.join(name)).collect(), stamp)
+                });
+                found.push(Results { segment, held });
             }
-            found
+            Ok(found)
         })
         .await
     }
 
     async fn remove_results(&self, segment: &str, removal: &Removal<'_>) -> Result<(), Refused> {
-        let results = self.results(removal.around, removal.cancel).await.ok_or(StorageRefusal::Unknown)?;
-        let Some((_, files, stamp)) = results.into_iter().find(|(found, ..)| found == segment) else {
+        let results = self.results(removal.around, removal.cancel).await.and_then(Result::ok).ok_or(StorageRefusal::Unknown)?;
+        let root = self.data.join("tool-results");
+        let folder = root.join(segment);
+        let Some(Results { held, .. }) = results.into_iter().find(|found| found.segment == segment) else {
             // Gone, or a session owns it again.
-            let owned = removal.around.sessions.keys().chain(&*removal.around.held).any(|id| segment_key(&safe_segment(id)) == segment_key(segment));
-            return if owned { Err(StorageRefusal::Changed.into()) } else { Ok(()) };
+            if Self::owned_results(removal.around).contains(&segment_key(segment)) {
+                return Err(StorageRefusal::Changed.into());
+            }
+            let gone = on_lane(self.lane, removal.cancel, move |lane| is_gone(lane, &folder)).await;
+            return if gone == Some(true) { Ok(()) } else { Err(StorageRefusal::Unknown.into()) };
         };
+        let (files, stamp) = held.ok_or(StorageRefusal::Unknown)?;
         if !(removal.same)(&stamp) {
             return Err(StorageRefusal::Changed.into());
         }
         if !self.sessions.prune_results(segment, files.clone(), removal.cancel).await {
             return Err(StorageRefusal::Unknown.into());
         }
-        let root = self.data.join("tool-results");
-        let folder = root.join(segment);
         let whole = CancellationToken::new();
         let left = on_lane(self.lane, &whole, move |lane| {
-            let left = files.iter().any(|path| mixdog_fsio::symlink_metadata(lane, path).is_ok());
+            let left = !files.iter().all(|path| is_gone(lane, path));
             let last = mixdog_statefile::Last { unused: true, unchanged: !left, allowed: true };
             if mixdog_statefile::last_check(lane, &root, &folder, last).is_ok() {
                 let _ = mixdog_fsio::remove_dir(lane, &folder);
@@ -265,13 +298,21 @@ impl Keeper for ConversationKeeper {
             found.push(one);
         }
         let Some(refs) = &around.refs else { return Ok(found) };
-        for (segment, _, stamp) in self.results(around, cancel).await.ok_or("the tool results were not read")? {
-            let mut one = Found::new(format!("{RESULTS}{segment}"), stamp);
+        let results = match self.results(around, cancel).await.ok_or("the tool results were not read")? {
+            Ok(results) => results,
+            Err(error) => {
+                tracing::warn!(%error, "the tool results of sessions that are gone were not listed");
+                return Ok(found);
+            }
+        };
+        for Results { segment, held } in results {
+            let unread = held.is_none();
+            let mut one = Found::new(format!("{RESULTS}{segment}"), held.map_or_else(String::new, |(_, stamp)| stamp));
             one.detail.owner = Some(StorageOwner::Orphan);
             one.in_use = if refs.others_name_results(&segment_key(&segment), None) {
                 Some(StorageRefusal::Needed)
             } else {
-                (!refs.is_whole()).then_some(StorageRefusal::Unknown)
+                (unread || !refs.is_whole()).then_some(StorageRefusal::Unknown)
             };
             one.safe = one.in_use.is_none();
             one.paths = vec![self.data.join("tool-results").join(segment)];

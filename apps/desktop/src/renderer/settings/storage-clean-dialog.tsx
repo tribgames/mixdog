@@ -26,7 +26,7 @@ import { type StoragePages, useStoragePages } from './use-storage-pages';
 
 /** Read ahead: a fling does not reach the end before the next page is there. */
 const NEAR_END_PX = 1200;
-const ROW_ESTIMATE = 33;
+const estimateSize = () => 33;
 /** The "Select all" row, before the first item. */
 const ALL_ROW = -1;
 
@@ -252,7 +252,6 @@ export function StorageCleanDialog({
       ),
     [rows, picked]
   );
-  const estimateSize = useCallback(() => ROW_ESTIMATE, []);
   const getItemKey = useCallback(
     (index: number) => {
       const row = rows[index];
@@ -266,13 +265,12 @@ export function StorageCleanDialog({
     const key = getItemKey(index);
     if ('item' in row) {
       const { item } = row;
-      const checked = picked.has(item.id);
       return (
         <CleanItem
           key={key}
           item={item}
           index={index}
-          checked={checked}
+          checked={picked.has(item.id)}
           changed={list.changed.has(item.id)}
           stop={stop}
           measure={measure}

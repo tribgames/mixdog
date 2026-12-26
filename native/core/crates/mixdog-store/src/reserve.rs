@@ -1,13 +1,10 @@
 //! The disk reserve: [`RESERVE_BYTES`] of the data directory's volume held by a file of their own, given up when the
 //! conversation log or its index meets a full disk, so what was said last has a chance to be saved, and to a clean-up, which
-//! frees more than it has to write but must write first. It is a help and no
-//! guarantee: any other program on the volume may take the room first, and what needs more than it still fails and is kept as
-//! any failed save is. The one file serves every core on the data directory: whichever meets the full disk first gives it up,
-//! and whichever finds ample room again makes it.
+//! frees more than it has to write but must write first. It is a help and no guarantee: any other program on the volume may
+//! take the room first, and what needs more than it still fails and is kept as any failed save is. The one file serves every
+//! core on the data directory: whichever meets the full disk first gives it up, and whichever finds ample room again makes it.
 
 use std::io;
-use std::io::Seek;
-use std::io::SeekFrom;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -57,7 +54,6 @@ impl Reserve {
         }
         let written = (|| {
             file.set_len(proof, 0)?;
-            file.seek(SeekFrom::Start(0))?;
             let mut part = vec![0u8; 1024 * 1024];
             for _ in 0..RESERVE_BYTES / part.len() as u64 {
                 rand::rng().fill_bytes(&mut part);
@@ -133,10 +129,6 @@ mod tests {
 
     use super::*;
 
-    fn full() -> io::Error {
-        io::ErrorKind::StorageFull.into()
-    }
-
     fn len(dir: &Path) -> Option<u64> {
         std::fs::metadata(dir.join(RESERVE_FILE)).ok().map(|meta| meta.len())
     }
@@ -166,7 +158,7 @@ mod tests {
         set_space(dir.path(), Some(Space { free: 4 * GIB, total: 1000 * GIB }));
         reserve.keep(&Unlaned).unwrap();
         assert_eq!(len(dir.path()), Some(RESERVE_BYTES));
-        assert!(ReservedIo::new(std::sync::Arc::new(reserve)).make_room(&full()));
+        assert!(ReservedIo::new(std::sync::Arc::new(reserve)).make_room(&io::ErrorKind::StorageFull.into()));
         assert_eq!(len(dir.path()), None);
     }
 

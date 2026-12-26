@@ -217,7 +217,6 @@ pub(crate) fn remove_tree(root: &Path, folder: &Path, last: Last) -> Cleared {
         total.bytes += sweeper.cleared.bytes;
         total.blocked = sweeper.cleared.blocked;
         if gone {
-            total.blocked = None;
             return total;
         }
         if attempt < RETRIES {
@@ -241,6 +240,18 @@ fn label_of(name: &str) -> Option<&str> {
     parts.next().filter(|label| !label.is_empty() && number.is_some() && process.is_some() && time.is_some_and(|time| time.len() == 13))
 }
 
+/// Why a folder did not move, by the system's answer: only what is certain to be open is told as open.
+fn why_it_stays(error: &std::io::Error) -> String {
+    let why = match error.kind() {
+        _ if mixdog_fsio::is_held_open(error) => "something still has the folder open",
+        std::io::ErrorKind::NotFound => "the folder is not there any more",
+        // Windows says the same of a file open somewhere in it as of a folder nobody may move.
+        std::io::ErrorKind::PermissionDenied if cfg!(windows) => "something may still have the folder open, or it may not be moved",
+        _ => "the folder could not be moved",
+    };
+    format!("{why} ({error})")
+}
+
 /// Renames `folder`, one below `root`, the root of the worktrees, into the trash of `store_root`; the text of the refusal when
 /// it stays. The name it gets is all the record of it there is: a full disk has no room for one of its own.
 pub(crate) fn into_trash(root: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
@@ -256,13 +267,13 @@ pub(crate) fn into_trash(root: &Path, folder: &Path, store_root: &Path, label: &
         let moved = std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target));
         match moved {
             Ok(()) => return Ok(target),
-            Err(error) => refused = error.to_string(),
+            Err(error) => refused = why_it_stays(&error),
         }
         if attempt < RETRIES {
             std::thread::sleep(RETRY_DELAY);
         }
     }
-    Err(format!("something still has the folder open ({refused})"))
+    Err(refused)
 }
 
 /// Renames `folder` to `target`, where nothing may be; tried again for a moment, as a busy Windows folder needs.
@@ -414,6 +425,29 @@ mod tests {
         into_trash(dir.path(), &doomed, dir.path(), &label, LAST).unwrap();
         assert!(!doomed.exists());
         assert_eq!(std::fs::read_dir(dir.path().join(TRASH_DIR)).unwrap().count(), 1);
+    }
+
+    /// Only what is certain to be open is told as open.
+    #[test]
+    fn why_a_folder_does_not_move_is_told_by_the_systems_answer() {
+        let dir = real_tempdir();
+        let why = into_trash(dir.path(), &dir.path().join("gone"), dir.path(), "gone", LAST).unwrap_err();
+        assert!(why.starts_with("the folder is not there any more ("), "{why}");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let doomed = dir.path().join("doomed");
+            std::fs::create_dir_all(&doomed).unwrap();
+            std::fs::write(doomed.join("open.txt"), "x").unwrap();
+            // FILE_FLAG_BACKUP_SEMANTICS opens a folder.
+            let itself = std::fs::OpenOptions::new().read(true).share_mode(0).custom_flags(0x0200_0000).open(&doomed).unwrap();
+            let why = into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).unwrap_err();
+            assert!(why.starts_with("something still has the folder open ("), "{why}");
+            drop(itself);
+            let _within = std::fs::OpenOptions::new().read(true).share_mode(0).open(doomed.join("open.txt")).unwrap();
+            let why = into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).unwrap_err();
+            assert!(why.starts_with("something may still have the folder open, or it may not be moved ("), "{why}");
+        }
     }
 
     /// Whose the data folder is may change while a busy folder is tried again: nothing goes once it is another core's.

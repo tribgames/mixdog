@@ -34,6 +34,9 @@ pub struct Size {
     pub own: u64,
     /// The files with a name elsewhere too.
     pub linked: Vec<Linked>,
+    /// It is at least this much: some of it could not be read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// One measured path.
@@ -87,27 +90,33 @@ fn facts(lane: &InLane<MaintenanceIo>, path: &Path, _: &std::fs::Metadata) -> Op
     Some((bytes, names, (u64::from(by_handle.dwVolumeSerialNumber), number)))
 }
 
-/// What is in folder `dir`, told by the folder itself without opening any of it: the folders, and the bytes its files take.
+/// Adds what is in folder `dir`, told by the folder itself without opening any of it: the folders, and the bytes its files take.
+/// An error when it did not tell all; one that is gone holds nothing.
 #[cfg(windows)]
-fn told_by(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<(Vec<PathBuf>, u64)> {
+fn told_by(lane: &InLane<MaintenanceIo>, dir: &Path, folders: &mut Vec<PathBuf>, bytes: &mut u64) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
 
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
     use windows_sys::Win32::Storage::FileSystem as fs;
     const UNITS: usize = 8 * 1024;
     let folder = mixdog_fsio::OpenOptions::new()
         .access_mode(fs::FILE_LIST_DIRECTORY)
         .share_mode(fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE)
         .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(lane, dir)
-        .ok()?;
-    let (mut folders, mut bytes, mut told) = (Vec::new(), 0u64, vec![0u64; UNITS]);
-    let size = u32::try_from(UNITS * size_of::<u64>()).ok()?;
+        .open(lane, dir);
+    let folder = match folder {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    let mut told = vec![0u64; UNITS];
+    let size = u32::try_from(UNITS * size_of::<u64>()).map_err(std::io::Error::other)?;
     loop {
         // SAFETY: the handle is open for the call, and `told` is a buffer of the size told, aligned as the entries are.
         let read = unsafe { fs::GetFileInformationByHandleEx(folder.as_raw_handle(), fs::FileFullDirectoryInfo, told.as_mut_ptr().cast(), size) };
         if read == 0 {
-            return Some((folders, bytes));
+            let error = std::io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(()) } else { Err(error) };
         }
         mixdog_rt::job_progress();
         let mut at = told.as_ptr().cast::<u8>();
@@ -123,7 +132,7 @@ fn told_by(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<(Vec<PathBuf>, u6
             if attributes & fs::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 // A link leads elsewhere.
             } else if attributes & fs::FILE_ATTRIBUTE_DIRECTORY == 0 {
-                bytes += u64::try_from(allocated).unwrap_or(0);
+                *bytes += u64::try_from(allocated).unwrap_or(0);
             } else if name != [u16::from(b'.')] && name != [u16::from(b'.'); 2] {
                 folders.push(dir.join(std::ffi::OsString::from_wide(name)));
             }
@@ -147,13 +156,14 @@ pub struct Walk {
     due: Vec<Next>,
     own: u64,
     linked: HashMap<(u64, u64), (u64, u64, u64)>,
+    partial: bool,
 }
 
 impl Walk {
     fn new(lane: &InLane<MaintenanceIo>, path: &Path, meta: std::fs::Metadata) -> Self {
         // The real path, which on Windows reaches below the path limit; the path itself may be a link.
         let real = path.parent().and_then(|parent| Some(mixdog_fsio::canonicalize(lane, parent).ok()?.join(path.file_name()?)));
-        let mut walk = Self { stamp: stamp_of(&meta), due: Vec::new(), own: 0, linked: HashMap::new() };
+        let mut walk = Self { stamp: stamp_of(&meta), due: Vec::new(), own: 0, linked: HashMap::new(), partial: false };
         walk.meet(real.unwrap_or_else(|| path.to_path_buf()), meta);
         walk
     }
@@ -166,8 +176,8 @@ impl Walk {
         }
     }
 
-    /// Goes on until `until`; whether all of it is measured. What cannot be read is passed over. The files of a `single` place
-    /// have one name each, so nothing asks how many they have.
+    /// Goes on until `until`; whether all of it is measured. A folder that cannot be listed leaves the size partial. The files of a
+    /// `single` place have one name each, so nothing asks how many they have.
     fn goes_on(&mut self, lane: &InLane<MaintenanceIo>, single: bool, until: Instant, stop: &CancellationToken) -> bool {
         while let Some(next) = self.due.pop() {
             mixdog_rt::job_progress();
@@ -178,16 +188,26 @@ impl Walk {
             match next {
                 #[cfg(windows)]
                 Next::Folder(path) if single => {
-                    if let Some((folders, bytes)) = told_by(lane, &path) {
-                        self.own += bytes;
-                        self.due.extend(folders.into_iter().map(Next::Folder));
-                    }
+                    let mut folders = Vec::new();
+                    self.partial |= told_by(lane, &path, &mut folders, &mut self.own).is_err();
+                    self.due.extend(folders.into_iter().map(Next::Folder));
                 }
                 Next::Folder(path) => {
-                    for entry in mixdog_fsio::read_dir(lane, &path).into_iter().flatten().flatten() {
-                        if let Ok(meta) = entry.metadata(lane) {
-                            self.meet(entry.path(), meta);
+                    let is_unread = |error: std::io::Error| error.kind() != std::io::ErrorKind::NotFound;
+                    match mixdog_fsio::read_dir(lane, &path) {
+                        Ok(listed) => {
+                            for entry in listed {
+                                let Ok(entry) = entry else {
+                                    self.partial = true;
+                                    break;
+                                };
+                                match entry.metadata(lane) {
+                                    Ok(meta) => self.meet(entry.path(), meta),
+                                    Err(error) => self.partial |= is_unread(error),
+                                }
+                            }
                         }
+                        Err(error) => self.partial |= is_unread(error),
                     }
                 }
                 Next::File(path, meta) => {
@@ -204,7 +224,7 @@ impl Walk {
     }
 
     fn size(self) -> Size {
-        let mut size = Size { own: self.own, linked: Vec::new() };
+        let mut size = Size { own: self.own, linked: Vec::new(), partial: self.partial };
         for ((volume, number), (bytes, names, seen)) in self.linked {
             if seen >= names {
                 size.own += bytes;
@@ -218,7 +238,7 @@ impl Walk {
 }
 
 /// The paths to measure below `roots` so that each of `items` has a size of its own: an item's path, and whatever lies beside
-/// one, whole.
+/// one, whole. A folder that cannot be listed is one itself.
 pub fn leaves(lane: &InLane<MaintenanceIo>, roots: &[PathBuf], items: &HashSet<PathBuf>) -> Vec<PathBuf> {
     let above: HashSet<&Path> = items.iter().flat_map(|path| path.ancestors().skip(1)).collect();
     let (mut unread, mut leaves) = (roots.to_vec(), Vec::new());
@@ -226,7 +246,11 @@ pub fn leaves(lane: &InLane<MaintenanceIo>, roots: &[PathBuf], items: &HashSet<P
         mixdog_rt::job_progress();
         let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
         if meta.is_dir() && !items.contains(&path) && above.contains(path.as_path()) {
-            unread.extend(mixdog_fsio::read_dir(lane, &path).into_iter().flatten().flatten().map(|entry| entry.path()));
+            let listed = mixdog_fsio::read_dir(lane, &path).and_then(|listed| listed.map(|entry| Ok(entry?.path())).collect::<std::io::Result<Vec<_>>>());
+            match listed {
+                Ok(mut listed) => unread.append(&mut listed),
+                Err(_) => leaves.push(path),
+            }
         } else {
             leaves.push(path);
         }
@@ -251,12 +275,14 @@ impl Sizes {
         self.0.retain(|path, _| !of(path) || leaves.contains(path.as_path()));
     }
 
-    /// Puts what was measured, and takes out what is gone; the bytes it is less than was known.
+    /// Puts what was measured, and takes out what is gone; the bytes it is less than was known. What was not read is not less.
     pub fn put(&mut self, measured: Vec<Measured>) -> u64 {
         let mut less = 0;
         for Measured { path, now } in measured {
             let before = self.0.get(&path).map_or(0, |leaf| leaf.size.own);
-            less += before.saturating_sub(now.as_ref().map_or(0, |now| now.size.own));
+            if !now.as_ref().is_some_and(|now| now.size.partial) {
+                less += before.saturating_sub(now.as_ref().map_or(0, |now| now.size.own));
+            }
             match now {
                 Some(now) => drop(self.0.insert(path, now)),
                 None => drop(self.0.remove(&path)),
@@ -275,9 +301,14 @@ impl Sizes {
         }
     }
 
-    /// What is known of `path`, for [`measure_some`] to tell whether it still stands.
+    /// Whether a path at or above `path` was measured and not all of it could be read.
+    pub fn is_open(&self, path: &Path) -> bool {
+        path.ancestors().any(|at| self.0.get(at).is_some_and(|leaf| leaf.size.partial))
+    }
+
+    /// What is known of `path`, for [`measure_some`] to tell whether it still stands. A partial size never does.
     pub fn known(&self, path: &Path) -> Option<((u64, u64), u64)> {
-        self.0.get(path).map(|leaf| (leaf.stamp, leaf.at))
+        self.0.get(path).filter(|leaf| !leaf.size.partial).map(|leaf| (leaf.stamp, leaf.at))
     }
 }
 
@@ -313,9 +344,9 @@ pub fn measure_some(lane: &InLane<MaintenanceIo>, due: &mut Vec<Due>, now: Syste
                 let meta = match mixdog_fsio::symlink_metadata(lane, &one.path) {
                     Ok(meta) => meta,
                     Err(error) => {
-                        if error.kind() == std::io::ErrorKind::NotFound {
-                            measured.push(Measured { path: one.path, now: None });
-                        }
+                        let unread = || Leaf { size: Size { partial: true, ..Size::default() }, stamp: (0, 0), at: millis(now) };
+                        let now = (error.kind() != std::io::ErrorKind::NotFound).then(unread);
+                        measured.push(Measured { path: one.path, now });
                         continue;
                     }
                 };
@@ -339,4 +370,21 @@ pub fn measure_some(lane: &InLane<MaintenanceIo>, due: &mut Vec<Due>, now: Syste
         }
     }
     Some(measured)
+}
+
+#[cfg(all(test, windows))]
+#[allow(clippy::disallowed_methods, reason = "the test lays out its file on the test thread")]
+mod tests {
+    use super::*;
+
+    /// A listing the system refuses is not one that ended.
+    #[tokio::test]
+    async fn a_listing_that_fails_is_not_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("no folder");
+        std::fs::write(&file, "x").unwrap();
+        let (lane, cancel) = (mixdog_rt::testing::tokens().maintenance_io, CancellationToken::new());
+        let told = crate::storage::on_lane(lane, &cancel, move |lane| told_by(lane, &file, &mut Vec::new(), &mut 0)).await.unwrap();
+        assert!(told.is_err());
+    }
 }

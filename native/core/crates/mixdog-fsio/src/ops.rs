@@ -142,6 +142,14 @@ pub fn symlink_dir<P: WriteProof>(_proof: &P, original: impl AsRef<Path>, link: 
     }
 }
 
+/// The system refused because something has the file or folder open, or locks a part of it. A denied access is none: Windows
+/// answers a missing right the same.
+pub fn is_held_open(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ResourceBusy | io::ErrorKind::ExecutableFileBusy)
+        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
 /// [`std::thread::sleep`], on the lane thread the proof belongs to: waiting for a held lock or
 /// a refused rename, never on an executor.
 pub fn sleep<P: ReadProof>(_proof: &P, duration: Duration) {

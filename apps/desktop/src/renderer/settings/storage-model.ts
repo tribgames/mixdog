@@ -6,11 +6,11 @@ import type {
   StorageRefusal,
 } from '../../../../../packages/protocol/src/index.ts';
 import { t } from '../i18n';
-import { formatByteSize } from '../worktree-branch-model';
+import { formatByteSize } from '../text-format';
 import { relativeWhen } from './relative-when';
 
 /** `storage/cleanStorage` takes no more ids in one run. */
-export const MAX_CLEANED = 5000;
+const MAX_CLEANED = 5000;
 /** `storage/listStorageItems` gives no more rows at a time. */
 export const MAX_PAGE = 500;
 

@@ -335,10 +335,7 @@ impl Worktrees {
             match self.remove_automatically(&mut record, &auto, cancel).await {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
-                Ok(Auto::Kept(mut verdict)) => {
-                    verdict["id"] = json!(record.id);
-                    report.kept.push(verdict);
-                }
+                Ok(Auto::Kept(kept)) => report.kept.push(kept.of(&record.id)),
                 Ok(Auto::Removed(deletion)) => {
                     Self::report_deletion(report, &record, &deletion);
                     if budgeted && deletion.removed {

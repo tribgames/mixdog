@@ -1,6 +1,5 @@
 //! What the page shows and does: the measurement behind it, its lists, and the one deletion that runs at a time.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -21,7 +20,6 @@ use mixdog_app_protocol::v2::storage::StorageItem;
 use mixdog_app_protocol::v2::storage::StorageItems;
 use mixdog_app_protocol::v2::storage::StorageItemsQuery;
 use mixdog_app_protocol::v2::storage::StorageKind;
-use mixdog_app_protocol::v2::storage::StorageKindUsage;
 use mixdog_app_protocol::v2::storage::StorageLoss;
 use mixdog_app_protocol::v2::storage::StorageRefusal;
 use mixdog_app_protocol::v2::storage::StorageSummary;
@@ -34,43 +32,38 @@ use mixdog_rt::MaintenanceIo;
 use mixdog_rt::time::Instant;
 use mixdog_rt::time::wall_now_ms;
 use mixdog_store::reserve::Reserve;
-use serde::Deserialize;
-use serde::Serialize;
-use sha2::Digest;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use super::Work;
 use super::conversations::ConversationKeeper;
 use super::conversations::Conversations;
+use super::count;
 use super::journal::Chosen;
 use super::journal::Journal;
 use super::journal::Line;
 use super::journal::Loss;
 use super::keepers::Around;
-use super::keepers::Found;
 use super::keepers::Keeper;
 use super::keepers::Ours;
 use super::keepers::Refused;
 use super::keepers::Removal;
+use super::keepers::Session;
 use super::on_lane;
 use super::refs::Logs;
 use super::refs::Refs;
 use super::sizes;
 use super::sizes::Due;
-use super::sizes::Sizes;
+use super::view::Measurement;
+use super::view::Places;
+use super::view::STAMP_DIGITS;
+use super::view::View;
+use super::view::hash_of;
+use super::view::id_of;
+use super::view::parsed;
+use super::view::which;
 
 pub const DOMAIN: &str = "storage";
-/// Every kind, in the order the summary tells them.
-pub const KINDS: [StorageKind; 7] = [
-    StorageKind::Worktrees,
-    StorageKind::Temporary,
-    StorageKind::Conversations,
-    StorageKind::AgentWork,
-    StorageKind::Media,
-    StorageKind::Attachments,
-    StorageKind::Other,
-];
 /// How long a measurement is served before a look at the page asks for a new one.
 const STALE: Duration = Duration::from_secs(10 * 60);
 const PAGE: u32 = 100;
@@ -82,6 +75,8 @@ const RUN_PAUSE: Duration = Duration::from_millis(200);
 const SUMMARY_PAUSE: Duration = Duration::from_secs(1);
 /// How often a start waits for the conversions of an update before it ends what an earlier one left.
 const READY_EVERY: Duration = Duration::from_secs(30);
+/// Worktrees the question before a deletion has git look at together.
+const LOOKS: usize = 4;
 
 #[derive(Clone)]
 pub enum News {
@@ -102,15 +97,7 @@ pub struct Parts {
     pub reserve: Arc<Reserve>,
 }
 
-/// The last measurement, in its file as it is.
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Measurement {
-    version: u32,
-    at: Option<i64>,
-    found: BTreeMap<StorageKind, Vec<Found>>,
-    sizes: Sizes,
-}
-
+/// Of the file of a [`Measurement`].
 const VERSION: u32 = 1;
 
 #[derive(Default)]
@@ -142,28 +129,6 @@ impl State {
     }
 }
 
-#[derive(Default)]
-struct View {
-    /// The [`State::changes`] it is made of.
-    of: u64,
-    /// Largest first, each with what its keeper finds it by.
-    items: Vec<(StorageItem, String)>,
-    /// Where in `items` each is, by which it is ([`which`]).
-    by: HashMap<String, usize>,
-    kinds: Vec<StorageKindUsage>,
-    total: u64,
-    safe_bytes: u64,
-    safe_count: u32,
-}
-
-/// Where the kinds are in the data folder.
-struct Places {
-    data: PathBuf,
-    /// In the order of the keepers.
-    kinds: Vec<StorageKind>,
-    roots: HashMap<&'static str, StorageKind>,
-}
-
 pub struct House {
     parts: Parts,
     folder: PathBuf,
@@ -177,31 +142,22 @@ pub struct House {
     summary_changed: Notify,
 }
 
-/// The hex digits of an id that tell what the item was like, and those that tell which it is.
-const STAMP_DIGITS: usize = 12;
-const SUBJECT_DIGITS: usize = 16;
-/// Worktrees the question before a deletion has git look at together.
-const LOOKS: usize = 4;
-
-/// The id of an item: its keeper, what it was like when it was listed, and which it is. Short: 5000 of them fit one frame.
-fn id_of(tag: &str, stamp: &str, subject: &str) -> String {
-    format!("{tag}{}{}", hash_of(stamp, STAMP_DIGITS), hash_of(subject, SUBJECT_DIGITS))
-}
-
-fn hash_of(text: &str, digits: usize) -> String {
-    sha2::Sha256::digest(text.as_bytes())[..digits / 2].iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// The parts of [`id_of`].
-fn parsed(id: &str) -> Option<(&str, &str, &str)> {
-    let (tag, hashes) = id.split_at_checked(1)?;
-    let (stamp, subject) = hashes.split_at_checked(STAMP_DIGITS)?;
-    (subject.len() == SUBJECT_DIGITS).then_some((tag, stamp, subject))
-}
-
-/// Which item `id` is of, however it was: one that changed since it was listed is still known by it.
-fn which(id: &str) -> Option<String> {
-    parsed(id).map(|(tag, _, subject)| format!("{tag}{subject}"))
+/// A run of `items` that has just begun.
+pub fn new_run(run_id: String, kind: Option<StorageKind>, items: usize, started_at: i64) -> StorageCleanRun {
+    StorageCleanRun {
+        run_id,
+        kind,
+        seq: 1,
+        state: StorageCleanState::Running,
+        total: count(items),
+        done: 0,
+        freed_bytes: 0,
+        current: None,
+        failed: 0,
+        failures: Vec::new(),
+        started_at,
+        finished_at: None,
+    }
 }
 
 pub fn add_failure(run: &mut StorageCleanRun, failure: Option<StorageCleanFailure>) {
@@ -219,79 +175,6 @@ fn chosen(ids: &[String]) -> Result<HashSet<&str>, CoreError> {
         return Err(invalid("input.ids", "1 to 5000 ids"));
     }
     Ok(ids.iter().map(String::as_str).collect())
-}
-
-fn count(of: usize) -> u32 {
-    u32::try_from(of).unwrap_or(u32::MAX)
-}
-
-impl Places {
-    fn kind_of(&self, path: &Path) -> Option<StorageKind> {
-        let below = path.strip_prefix(&self.data).ok()?;
-        let first = below.components().next()?.as_os_str().to_str();
-        Some(first.and_then(|name| self.roots.get(name)).copied().unwrap_or(StorageKind::Other))
-    }
-
-    /// Whether the files at `path` have one name each: those the app writes and shares with nobody.
-    fn is_single(&self, path: &Path) -> bool {
-        let single = [StorageKind::Conversations, StorageKind::Media, StorageKind::Attachments, StorageKind::AgentWork];
-        self.kind_of(path).is_some_and(|kind| single.contains(&kind))
-    }
-
-    fn view(&self, measured: &Measurement, pending: &BTreeSet<StorageKind>, of: u64) -> View {
-        let mut view = View { of, ..View::default() };
-        let mut outside: HashMap<&Path, StorageKind> = HashMap::new();
-        for kind in &self.kinds {
-            for found in measured.found.get(kind).into_iter().flatten() {
-                mixdog_rt::job_progress();
-                let (mut bytes, mut known) = (found.beside, found.whole);
-                for path in &found.paths {
-                    let mut sizes = measured.sizes.below(path).peekable();
-                    known &= sizes.peek().is_some();
-                    bytes += sizes.map(|(_, size)| size.own).sum::<u64>();
-                    if !path.starts_with(&self.data) {
-                        outside.insert(path, *kind);
-                    }
-                }
-                let item = StorageItem {
-                    id: found.id.clone(),
-                    subject: which(&found.id).unwrap_or_default(),
-                    kind: *kind,
-                    name: found.name.clone(),
-                    detail: found.detail.clone(),
-                    bytes,
-                    measuring: !known && pending.contains(kind),
-                    safe: found.safe && found.in_use.is_none(),
-                    in_use: found.in_use,
-                };
-                view.items.push((item, found.subject.clone()));
-            }
-        }
-        view.items.sort_by(|(a, _), (b, _)| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
-        view.by = view.items.iter().enumerate().map(|(at, (item, _))| (item.subject.clone(), at)).collect();
-        let mut totals: BTreeMap<StorageKind, u64> = BTreeMap::new();
-        let mut counted = HashSet::new();
-        for (path, size) in measured.sizes.iter() {
-            let kind = self.kind_of(path).or_else(|| path.ancestors().find_map(|at| outside.get(at).copied())).unwrap_or(StorageKind::Other);
-            let linked = size.linked.iter().filter(|(volume, number, _)| counted.insert((*volume, *number))).map(|(.., bytes)| bytes).sum::<u64>();
-            *totals.entry(kind).or_default() += size.own + linked;
-        }
-        view.total = totals.values().sum();
-        view.kinds = KINDS
-            .into_iter()
-            .map(|kind| StorageKindUsage {
-                kind,
-                bytes: totals.get(&kind).copied().unwrap_or_default(),
-                measuring: pending.contains(&kind),
-                cleanable: view.items.iter().any(|(item, _)| item.kind == kind && item.in_use.is_none()),
-            })
-            .collect();
-        for (item, _) in view.items.iter().filter(|(item, _)| item.safe) {
-            view.safe_bytes += item.bytes;
-            view.safe_count += 1;
-        }
-        view
-    }
 }
 
 impl House {
@@ -412,7 +295,7 @@ impl House {
             kinds: view.kinds.clone(),
             safe_bytes: view.safe_bytes,
             safe_count: view.safe_count,
-            measuring: !state.pending.is_empty(),
+            measuring: !state.pending.is_empty() || !view.partial.is_empty(),
             measured_at: state.measured.at,
             clean: state.run.clone(),
         }
@@ -443,7 +326,8 @@ impl House {
         }
         let measuring = {
             let state = self.lock();
-            query.kind.map_or(!state.pending.is_empty(), |kind| state.pending.contains(&kind))
+            let is_open = |kinds: &BTreeSet<StorageKind>| query.kind.map_or(!kinds.is_empty(), |kind| kinds.contains(&kind));
+            is_open(&state.pending) || is_open(&view.partial)
         };
         let (total, total_bytes) = (count(matching().count()), matching().map(|(item, _)| item.bytes).sum());
         Ok(StorageItems { items: page.into_iter().map(|(item, _)| item).collect(), next_cursor, total, total_bytes, measuring })
@@ -454,7 +338,8 @@ impl House {
         let chosen = chosen(ids)?;
         let (view, around) = (self.view(), self.lock().around.clone());
         let (mut preview, mut shown) = (StorageCleanPreview { count: 0, bytes: 0, conversations: None, losses: Vec::new() }, HashSet::new());
-        for (item, subject) in view.items.iter().filter(|(item, _)| item.in_use.is_none() && chosen.contains(item.id.as_str())) {
+        let picked: Vec<&(StorageItem, String)> = view.items.iter().filter(|(item, _)| item.in_use.is_none() && chosen.contains(item.id.as_str())).collect();
+        for (item, subject) in &picked {
             preview.count += 1;
             preview.bytes += item.bytes;
             if let Some(refs) = &around.refs {
@@ -467,12 +352,8 @@ impl House {
         }
         preview.conversations = around.refs.is_some().then(|| around.count(shown.into_iter()));
         let at_stake = |item: &StorageItem| item.detail.uncommitted.unwrap_or(0) > 0 || item.detail.unmerged.unwrap_or(0) > 0;
-        let working: Vec<(&StorageItem, &str)> = view
-            .items
-            .iter()
-            .filter(|(item, _)| item.in_use.is_none() && at_stake(item) && chosen.contains(item.id.as_str()))
-            .map(|(item, subject)| (item, subject.as_str()))
-            .collect();
+        let working: Vec<(&StorageItem, &str)> =
+            picked.into_iter().filter(|(item, _)| at_stake(item)).map(|(item, subject)| (item, subject.as_str())).collect();
         for some in working.chunks(LOOKS) {
             let looked = futures::future::join_all(some.iter().map(|(item, subject)| self.loss(&item.id, subject, &around))).await;
             preview.losses.extend(looked.into_iter().flatten());
@@ -590,13 +471,17 @@ impl House {
         on_lane(self.parts.lane, stop, move |_| Arc::new(logs.together())).await
     }
 
+    async fn sessions(&self) -> Result<Arc<HashMap<String, Session>>, String> {
+        let sessions = self.parts.conversations.sessions().await?;
+        Ok(Arc::new(sessions.into_iter().map(|session| (session.id.clone(), session)).collect()))
+    }
+
     /// Asks which conversations there are, with what `logs` tells of them; `false` when they cannot be told.
     async fn look_around(&self, logs: Option<&Logs>, stop: &CancellationToken) -> bool {
         let refs = self.together(logs, stop).await;
         let held = Arc::new(self.parts.conversations.held());
-        match self.parts.conversations.sessions().await {
+        match self.sessions().await {
             Ok(sessions) => {
-                let sessions = Arc::new(sessions.into_iter().map(|session| (session.id.clone(), session)).collect());
                 self.lock().around = Around { sessions, held, refs };
                 true
             }
@@ -639,8 +524,7 @@ impl House {
             let kept: HashSet<&Path> = leaves.iter().map(PathBuf::as_path).collect();
             state.change().sizes.keep_only(|path| self.places.kind_of(path) == Some(kind), &kept);
             let known = |path: &PathBuf| state.measured.sizes.known(path);
-            let due = leaves.iter().map(|path| Due { known: known(path), in_use: in_use.contains(path), ..self.due(path.clone()) });
-            let due: Vec<Due> = due.collect();
+            let due: Vec<Due> = leaves.iter().map(|path| Due { known: known(path), in_use: in_use.contains(path), ..self.due(path.clone()) }).collect();
             if due.iter().any(|due| due.known.is_none()) {
                 state.pending.insert(kind);
             }
@@ -718,20 +602,7 @@ impl House {
                 Chosen { id: id.clone(), subject: item.map(|(_, subject)| subject.clone()), kind, name, loss }
             })
             .collect();
-        let run = StorageCleanRun {
-            run_id: id,
-            kind,
-            seq: 1,
-            state: StorageCleanState::Running,
-            total: count(items.len()),
-            done: 0,
-            freed_bytes: 0,
-            current: None,
-            failed: 0,
-            failures: Vec::new(),
-            started_at: wall_now_ms(),
-            finished_at: None,
-        };
+        let run = new_run(id, kind, items.len(), wall_now_ms());
         let cancel = {
             let mut state = self.lock();
             if state.working
@@ -784,14 +655,10 @@ impl House {
         let journal = self.journal.clone();
         // The record of what was done is written even while the app ends.
         let written = self.owned(&CancellationToken::new(), move |lane| journal.add(lane, &line)).await;
-        match written {
-            Some(Ok(())) => true,
-            Some(Err(error)) => {
-                tracing::warn!(%error, "the record of the deletion could not be written");
-                false
-            }
-            None => false,
+        if let Some(Err(error)) = &written {
+            tracing::warn!(%error, "the record of the deletion could not be written");
         }
+        matches!(written, Some(Ok(())))
     }
 
     async fn work(self: &Arc<Self>, run: &StorageCleanRun, items: Vec<Chosen>, left: u32, cancel: &CancellationToken) {
@@ -900,8 +767,8 @@ impl House {
         let mut around = self.lock().around.clone();
         if matches!(kind, StorageKind::Conversations | StorageKind::AgentWork) {
             around.held = Arc::new(self.parts.conversations.held());
-            match self.parts.conversations.sessions().await {
-                Ok(sessions) => around.sessions = Arc::new(sessions.into_iter().map(|session| (session.id.clone(), session)).collect()),
+            match self.sessions().await {
+                Ok(sessions) => around.sessions = sessions,
                 Err(message) => return Some((0, Some(Refused(StorageRefusal::Unknown, Some(message))))),
             }
         }
@@ -979,9 +846,6 @@ impl House {
             let below = |path: &PathBuf| state.measured.sizes.below(path).map(|(at, _)| at.clone()).collect::<Vec<_>>();
             paths.into_iter().flat_map(|path| Some(below(&path)).filter(|known| !known.is_empty()).unwrap_or_else(|| vec![path])).collect()
         };
-        if known.is_empty() {
-            return 0;
-        }
         let due = known.into_iter().map(|path| self.due(path)).collect();
         self.measure_all(due, &self.parts.work.stop).await.unwrap_or(0)
     }
