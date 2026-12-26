@@ -257,7 +257,8 @@ test('a conversation archived, deleted or left for another does not come back', 
   );
 });
 
-test('the stored list has the bots, in their order, and the archived conversations of the live one', async (t) => {
+/** The sidebar of an app over `sections` (its section store's source) and `ask` (what a capability answers): what it draws. */
+async function openSidebar(t, rows, { sections, ask, restore }) {
   const [{ default: React, act }, { createRoot }, { useSidebarAgents }, { resetMixyStatus }, { resetBotOrder }, cache, store] =
     await Promise.all([
       import('react'),
@@ -270,42 +271,61 @@ test('the stored list has the bots, in their order, and the archived conversatio
     ]);
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   t.after(() => delete globalThis.IS_REACT_ACT_ENVIRONMENT);
-  const bot = (id) => ({ id, name: id, custom: true, kind: 'bot' });
-  const pc = {
-    getLeadStatus: { created: true, name: 'PcBot' },
-    getBotOrder: { order: ['beta', 'alpha'] },
-    agents: { section: 'agents', key: null, revision: 1, value: [bot('alpha'), bot('beta')] },
+  resetMixyStatus();
+  resetBotOrder();
+  cache.resetSidebarReferenceCache();
+  store.installSectionStore(sections);
+  window.mixdogDesktop = { invokeCapability: ({ capability }) => ask(capability) };
+  await restore?.();
+  const drawn = {};
+  const Sidebar = () => {
+    const { contacts, contactHomeIds } = useSidebarAgents(rows, undefined, true, undefined);
+    Object.assign(drawn, { bots: contacts.map(({ name }) => name), homes: contactHomeIds?.size });
+    return null;
   };
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  await act(async () => root.render(React.createElement(Sidebar)));
+  await act(idle);
+  return {
+    drawn,
+    after: async (change) => {
+      await act(change);
+      await act(idle);
+      return { ...drawn };
+    },
+    close: () => act(async () => root.unmount()),
+  };
+}
+/** What a PC answers of its bots, `ids` in their order, and Mixy. */
+const pcBots = (name, ids) => ({
+  getLeadStatus: { created: true, name },
+  getBotOrder: { order: ids },
+  agents: {
+    section: 'agents',
+    key: null,
+    revision: 1,
+    value: [...ids].sort().map((id) => ({ id, name: id, custom: true, kind: 'bot' })),
+  },
+});
+
+test('the stored list has the bots, in their order, and the archived conversations of the live one', async (t) => {
+  const pc = pcBots('PcBot', ['beta', 'alpha']);
   const never = new Promise(() => {});
   const asked = new Set();
   const rows = [row('s1'), row('s2', { archived: true })];
-  /** A start of the app: what its sidebar draws, with the PC there or not. */
-  const open = async (page, answers) => {
-    resetMixyStatus();
-    resetBotOrder();
-    cache.resetSidebarReferenceCache();
-    store.installSectionStore({
-      snapshot: () => (answers ? Promise.resolve({ status: 'ready', entries: [pc.agents] }) : never),
-      subscribe: () => () => {},
-    });
-    window.mixdogDesktop = {
-      invokeCapability: ({ capability }) => {
+  /** A start of the app, with the PC there or not. */
+  const open = (page, answers) =>
+    openSidebar(t, rows, {
+      sections: {
+        snapshot: () => (answers ? Promise.resolve({ status: 'ready', entries: [pc.agents] }) : never),
+        subscribe: () => () => {},
+      },
+      ask: (capability) => {
         asked.add(capability);
         return answers ? Promise.resolve({ value: pc[capability] }) : never;
       },
-    };
-    if (!answers) await page.ctx.storedView.restore();
-    const drawn = {};
-    const Sidebar = () => {
-      const { contacts, contactHomeIds } = useSidebarAgents(rows, undefined, true, undefined);
-      Object.assign(drawn, { bots: contacts.map(({ name }) => name), homes: contactHomeIds?.size });
-      return null;
-    };
-    const root = createRoot(document.body.appendChild(document.createElement('div')));
-    await act(async () => root.render(React.createElement(Sidebar)));
-    await act(idle);
-    return { drawn, close: () => act(async () => root.unmount()) };
-  };
+      restore: answers ? undefined : page.ctx.storedView.restore,
+    });
 
   const device = phone();
   const page = startPage(t, device);
@@ -330,6 +350,101 @@ test('the stored list has the bots, in their order, and the archived conversatio
     ]
   );
   await stored.close();
+});
+
+test('the bots of a PC go with its pairing, stored or live, and those of the next one come', async (t) => {
+  const { createPhoneSections } = await import('../../../mobile/src/phone-sections.ts');
+  const { sectionsSourceFromFoldStore } = await import('./section-store.ts');
+  const { readSidebarParts } = await import('./stored-sidebar.ts');
+  const former = pcBots('PcBot', ['beta', 'alpha']);
+  const following = pcBots('NextBot', ['gamma']);
+  /** The connection of one start: a call made without a PC waits for one, a call cut by the end of the pairing fails. */
+  const connection = () => {
+    const clients = new Set();
+    const resets = new Set();
+    let waiting = Promise.withResolvers();
+    let pc = null;
+    let client;
+    const follow = (listeners) => (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    const boot = {
+      start: () => waiting.promise.then(() => ({ client })),
+      client: () => client,
+      onPairingReset: follow(resets),
+      onClient: (listener) => {
+        if (client) listener(client);
+        return follow(clients)(listener);
+      },
+    };
+    return {
+      sections: createPhoneSections(boot, sectionsSourceFromFoldStore),
+      ask: async (capability) => {
+        const asked = pc;
+        await null;
+        if (asked !== pc) throw new Error('interrupted');
+        if (!pc) await waiting.promise;
+        return { value: pc[capability] };
+      },
+      connect(next) {
+        pc = next;
+        client = {
+          status: { state: 'ready' },
+          on: () => () => {},
+          store: {
+            sections: (name) => (name === 'agents' ? [next.agents] : []),
+            section: () => undefined,
+            appFeed: () => ({ epoch: next.getLeadStatus.name }),
+            subscribe: () => () => {},
+          },
+        };
+        waiting.resolve();
+        for (const listener of clients) listener(client);
+        window.dispatchEvent(new window.Event('mixdog:remote-connection-ready'));
+      },
+      reset() {
+        pc = null;
+        client = undefined;
+        waiting.promise.catch(() => {});
+        waiting.reject(new Error('interrupted'));
+        waiting = Promise.withResolvers();
+        for (const listener of resets) listener();
+      },
+    };
+  };
+  const shown = { bots: ['PcBot', 'beta', 'alpha'], homes: 3 };
+  const nothing = { bots: [], homes: 1 };
+
+  for (const live of [true, false]) {
+    const device = phone();
+    let page = startPage(t, device);
+    let link = connection();
+    link.connect(former);
+    let sidebar = await openSidebar(t, [row('s1')], link);
+    page.connect();
+    page.ctx.sessionsCatalog.publish([row('s1')]);
+    page.leave();
+    await until(() => device.records().size > 0);
+    if (!live) {
+      await sidebar.close();
+      page = startPage(t, device);
+      link = connection();
+      sidebar = await openSidebar(t, [row('s1')], { ...link, restore: page.ctx.storedView.restore });
+    }
+    assert.deepEqual(sidebar.drawn, shown);
+
+    Object.assign(page.ctx, { phone: { recycle() {} }, connect: () => new Promise(() => {}), resetDeltaState: link.reset });
+    installRemotePairing(page.ctx);
+    const taken = await sidebar.after(async () => page.ctx.resetApprovalAndAsk('gone'));
+    assert.deepEqual([taken, readSidebarParts()], [nothing, {}], live ? 'what it answered' : 'what was stored');
+
+    await sidebar.after(() => page.ctx.adoptApproval('c'.repeat(64), { ...MATERIAL, pairingSecret: 'C'.repeat(43) }));
+    const next = await sidebar.after(async () => link.connect(following));
+    assert.deepEqual(next, { bots: ['NextBot', 'gamma'], homes: 2 });
+    await sidebar.close();
+    document.getElementById('mixdog-remote-pairing')?.remove();
+  }
 });
 
 test('a conversation the PC’s first list lacks is not told deleted: its draft stays until the PC says so', async (t) => {

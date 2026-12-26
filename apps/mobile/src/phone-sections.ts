@@ -40,7 +40,7 @@ export function createPhoneSections(
   sectionsSourceFromFoldStore: SectionsFromFoldStore
 ): DesktopSectionsApi {
   const link = createSectionLink(boot);
-  const { upWith, notifications, currentClient } = link;
+  const { upWith, notifications } = link;
   const logins = createLoginFlows(link);
   const pushListeners = new Set<(push: DesktopSectionsPush) => void>();
   const emit = (push: DesktopSectionsPush): void => {
@@ -57,6 +57,15 @@ export function createPhoneSections(
     }
     return fsCall(method, params);
   };
+  /** The client that is up, or the first to be: a pairing that ends before it had one leaves the answer to the next. */
+  const firstClient = (): Promise<Client> =>
+    new Promise((resolve) => {
+      const stop = boot.onClient((client) => {
+        resolve(client);
+        queueMicrotask(() => stop());
+      });
+      void boot.start().catch(() => undefined);
+    });
   // A tell is not state: a phone whose leg was down is not told what was pushed meanwhile (the relay does not replay it), so the
   // state it hands out holds none; its page reads again on its own reconnect. Scoped section feeds are folded here because
   // `ProtocolClient` delivers their frames as notifications rather than into `client.store`.
@@ -70,7 +79,7 @@ export function createPhoneSections(
   return {
     core: async () => true,
     snapshot: async () => {
-      const client = await currentClient();
+      const client = await firstClient();
       return { status: statusOf(client), entries: entriesOf(client), epoch: client.store.appFeed()?.epoch };
     },
     subscribe: (listener) => {
@@ -101,8 +110,14 @@ export function createPhoneSections(
           for (const off of offs) off();
         };
       });
+      // What the listener holds is the retired pairing's; the next PC's client hands it a whole store of its own.
+      const offReset = boot.onPairingReset(() => {
+        listener({ kind: 'replace', stage: 'begin' });
+        listener({ kind: 'replace', stage: 'commit' });
+      });
       return () => {
         pushListeners.delete(listener);
+        offReset();
         stop();
       };
     },

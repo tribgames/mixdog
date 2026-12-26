@@ -10,7 +10,7 @@ import { REMOTE_CONNECTION_READY_EVENT, isStoredViewShown, markStoredViewShown }
 import { holdsOpen, readStoredView, storedRows, storedSnapshot, type StoredView } from './remote-stored-view-content';
 import { clearStoredView, createStoredViewVault, type StoredViewVault } from './remote-stored-view-vault';
 import { LAST_SESSION_STORAGE_KEY, type RemoteShimContext } from './remote-shim-state';
-import { readSidebarParts, showStoredSidebar, type StoredSidebar } from './stored-sidebar';
+import { clearSidebarParts, readSidebarParts, showStoredSidebar, type StoredSidebar } from './stored-sidebar';
 
 /** After the connection synced or another conversation was opened: its first reads and paints are done by then. */
 const SAVE_AFTER_MS = 4_000;
@@ -305,7 +305,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
       saved = null;
       restoredRows = null;
       lanes.clear();
-      showStoredSidebar({});
+      clearSidebarParts();
       void clearStoredView(ctx.pairingKeys.token, ctx.deviceId.toLowerCase());
       if (shownSession === undefined) return;
       ctx.sessionsCatalog.publish([]);
