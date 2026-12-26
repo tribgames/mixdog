@@ -177,7 +177,7 @@ async fn a_critically_low_disk_refuses_a_generation_before_it_starts() {
     let (dir, jobs, generator, _rows) = billed_jobs(Ok(image(None)), None);
     set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
     for refused in [jobs.start(&request()).await.unwrap_err(), jobs.start_for_tool(&request()).await.unwrap_err()] {
-        assert_eq!((refused.code.as_deref(), refused.free_bytes), (Some("MEDIA_DISK_CRITICAL"), Some(2 * GIB)));
+        assert_eq!((refused.code.as_deref(), refused.free_bytes.as_deref().copied()), (Some("MEDIA_DISK_CRITICAL"), Some(2 * GIB)));
         assert_eq!(refused.message, "The disk is almost full (2.0 GB free). Free up space, then try again.");
     }
     assert!(jobs.list().is_empty() && generator.asked.lock().unwrap().is_empty());

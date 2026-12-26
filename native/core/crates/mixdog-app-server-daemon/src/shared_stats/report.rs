@@ -112,6 +112,9 @@ pub struct Setup {
 /// Role, provider, model, effort and whether the automatic adjustment chose it.
 type Key = (Id, Id, Id, Id, bool);
 
+/// Lines written, lines kept, and the dollars, time and tokens of the tasks behind them.
+type CodeTally = (u32, u32, [Option<f64>; 3]);
+
 /// The requests of a day, added up.
 #[derive(Debug, Default)]
 pub struct Tally {
@@ -175,7 +178,7 @@ pub fn code_rows(standing: &[Standing], tasks: &Tasks) -> Vec<CodeRow> {
     let mut named: Vec<(Id, u32)> = languages.into_iter().filter(|(id, _)| *id != catalogue::OTHER).collect();
     named.sort_by_key(|(_, lines)| std::cmp::Reverse(*lines));
     named.truncate(MOST_LANGUAGES);
-    let mut rows: BTreeMap<(Key, Id), (u32, u32, [Option<f64>; 3])> = BTreeMap::new();
+    let mut rows: BTreeMap<(Key, Id), CodeTally> = BTreeMap::new();
     for file in standing {
         let Some((task, key)) = tasks.get(&file.turn).and_then(|task| Some((task, key_of(&task.role, &task.provider, &task.model, &task.effort, task.auto)?)))
         else {

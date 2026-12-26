@@ -15,7 +15,6 @@ use futures::FutureExt;
 use mixdog_core_base::maintenance::MaintenanceSchedule;
 use mixdog_core_base::maintenance::TaskOptions;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
-use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
 use mixdog_ledger::share;
 use mixdog_ledger::share::Asked;
@@ -64,6 +63,9 @@ const MOST_REQUESTS: usize = 16;
 
 type Failed = String;
 
+#[allow(clippy::disallowed_types, reason = "mixdog-ledger lends its steps this connection; none is opened here")]
+type Connection = mixdog_ledger::db::Connection;
+
 /// What the running app knows of itself.
 #[async_trait]
 pub trait AppFacts: Send + Sync {
@@ -97,8 +99,8 @@ pub struct House {
     /// Who holds the ledger's lease.
     id: String,
     /// One talk with the server at a time.
-    talking: tokio::sync::Mutex<()>,
-    fetching: tokio::sync::Mutex<()>,
+    talking: tokio::sync::Semaphore,
+    fetching: tokio::sync::Semaphore,
     /// Nothing is due before.
     rest: AtomicI64,
     /// When the server last answered for the published file of a period; the ledger has it only of an answer that changed it.
@@ -183,8 +185,8 @@ impl House {
             new_installation,
             now,
             id: format!("{:032x}", rand::random::<u128>()),
-            talking: tokio::sync::Mutex::default(),
-            fetching: tokio::sync::Mutex::default(),
+            talking: tokio::sync::Semaphore::new(1),
+            fetching: tokio::sync::Semaphore::new(1),
             rest: AtomicI64::new(0),
             answered: Mutex::default(),
         })
@@ -403,7 +405,7 @@ impl House {
 
     /// Asks of the server what is due, one after the other, while the lease is this core's.
     async fn talk(&self) -> Result<(), Failed> {
-        let _one = self.talking.lock().await;
+        let _one = self.talking.acquire().await.expect("semaphore is never closed");
         let mut new_ticket = false;
         for _ in 0..MOST_REQUESTS {
             let (id, now) = (self.id.clone(), (self.now)());
@@ -532,7 +534,7 @@ impl House {
 
     /// What fails, or finds one still under way, is left to the next look.
     pub(super) async fn look(&self) {
-        if let Ok(_one) = self.fetching.try_lock() {
+        if let Ok(_one) = self.fetching.try_acquire() {
             let _ = self.ask_file(DEFAULT, (self.now)(), false).await;
         }
     }
@@ -549,7 +551,7 @@ impl House {
 
     /// Asks for the file of `period` unless the last answer for it is `enough`; `false` when the server did not answer.
     async fn fetch(&self, period: u32, now: i64, enough: impl FnOnce(i64) -> bool) -> Result<bool, Failed> {
-        let _one = self.fetching.lock().await;
+        let _one = self.fetching.acquire().await.expect("semaphore is never closed");
         let asked = self.kept(period, true).await?.1;
         if self.answered_at(period, asked.as_ref()).is_some_and(enough) {
             return Ok(true);
