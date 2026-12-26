@@ -75,8 +75,13 @@ export function concludedShellRows(rows: readonly JobRow[]): JobRow[] {
   return rows.filter((row) => row.finished === true && (row.delivered === true || row.undeliverable === true));
 }
 
-/** A shell command's title for its row: the first command, without what it is
- *  piped, chained or redirected into. Quoted text is never cut. */
+/** A statement that only waits or prepares the ones after it: a sleep, a change of folder, shell options, or a
+ *  variable set to a plain value (one that runs a command is work of its own). */
+const SETUP_STATEMENT =
+  /^(?:(?:start-sleep|sleep|cd|chdir|pushd|set-location|push-location|set-strictmode|set)(?:\s[^(]*)?|export\s[^(]*|\$(?:env:\w+|\w+preference)\s*=[^(]*)$/i;
+
+/** A shell command's title for its row: the first command that does its work (set-up before it is passed over),
+ *  without what it is piped, chained or redirected into. Quoted text is never cut. */
 export function shellCommandTitle(command: string): string {
   let quote = '';
   for (let index = 0; index < command.length; index += 1) {
@@ -88,7 +93,10 @@ export function shellCommandTitle(command: string): string {
     } else if (char === '|' || char === ';' || char === '>' || char === '\n' || command.startsWith('&&', index)) {
       // A redirect names its stream just before the mark (2>&1).
       const end = char === '>' && /\s\d$/.test(command.slice(0, index)) ? index - 1 : index;
-      return command.slice(0, end).trim() || command;
+      const statement = command.slice(0, end).trim();
+      const next = char === ';' || char === '\n' || char === '&' ? command.slice(index).replace(/^[;&\s]+/, '') : '';
+      if (next && SETUP_STATEMENT.test(statement)) return shellCommandTitle(next);
+      return statement || command;
     }
   }
   return command;

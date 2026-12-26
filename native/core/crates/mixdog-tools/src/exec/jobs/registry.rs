@@ -591,13 +591,19 @@ impl ExecRuntime {
         jobs.into_iter().any(|job| job.counts_as_active(awaited_only))
     }
 
-    /// The tasks [`Self::has_active`] counts, as (task id, label), in the order they started.
-    pub fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)> {
+    /// The tasks [`Self::has_active`] counts, as (task id, label, how long its command has run in ms), in the order they started.
+    pub fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String, u64)> {
         let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner == owner).cloned().collect();
         let mut rows: Vec<_> =
             jobs.into_iter().filter(|job| job.counts_as_active(awaited_only)).map(|job| (job.started_ms, job.id.clone(), job.label())).collect();
         rows.sort();
-        rows.into_iter().map(|(_, id, label)| (id, label)).collect()
+        let now = self.now_ms();
+        rows.into_iter().map(|(started, id, label)| (id, label, now.saturating_sub(started))).collect()
+    }
+
+    /// The jobs of every owner but `owner` that `given` names.
+    pub(crate) fn named_elsewhere(&self, owner: &ThreadId, given: &str) -> Vec<Arc<Job>> {
+        lock(&self.jobs).values().filter(|job| &job.owner != owner && mixdog_protocol::short_note::names_task(&job.id, given)).cloned().collect()
     }
 
     /// `otherSessionBackgroundShellJobCount` and the foreground side of `otherSessionShellHolders` (`task-tool.mjs`): the running

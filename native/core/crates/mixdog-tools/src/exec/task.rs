@@ -80,12 +80,20 @@ pub trait AgentTasks: Send + Sync {
     fn acknowledge(&self, task_id: &str);
 }
 
+/// Which sessions a session leads.
+#[async_trait]
+pub trait AgentLeads: Send + Sync {
+    /// Whether session `agent` is an agent `lead` started, itself or through agents of its own.
+    async fn leads(&self, lead: &mixdog_protocol::ThreadId, agent: &mixdog_protocol::ThreadId) -> bool;
+}
+
 pub struct TaskTool {
     spec: ToolSpec,
     /// What a delegated agent's session is sent: the same tool with the agent's description.
     agent_spec: ToolSpec,
     runtime: Arc<ExecRuntime>,
     agent_tasks: Vec<Arc<dyn AgentTasks>>,
+    leads: Option<Arc<dyn AgentLeads>>,
 }
 
 impl TaskTool {
@@ -95,7 +103,14 @@ impl TaskTool {
             agent_spec: spec_from_def(include_str!("specs/task.agent.json"), true, &[]),
             runtime,
             agent_tasks: Vec::new(),
+            leads: None,
         }
+    }
+
+    /// Lets a session cancel the shell commands of the agents it leads.
+    pub fn with_leads(mut self, leads: Arc<dyn AgentLeads>) -> Self {
+        self.leads = Some(leads);
+        self
     }
 
     /// A table of tasks `task` lists, reads and cancels beside the shell jobs, after the tables given before it.
@@ -169,11 +184,11 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], ctx: &ToolC
     if !recovered.is_empty() {
         out.push(format!("[recovered shell tasks]\n{}", recovered.join("\n")));
     }
-    // `otherSessionShellHolders`: counts of the shell work other sessions of this runtime hold, which only they can cancel.
+    // `otherSessionShellHolders`: counts of the shell work other sessions of this runtime hold, which only they and, of an agent, its lead can cancel.
     let (foreground, background) = runtime.other_owner_shell_work(&ctx.thread_id);
     if foreground + background > 0 {
         out.push(format!(
-            "[other sessions in this runtime] {foreground} foreground shell lease(s), {background} background shell job(s) — read-only; only their owner sessions can cancel them."
+            "[other sessions in this runtime] {foreground} foreground shell lease(s), {background} background shell job(s) — read-only; only their owner sessions, and an agent's lead, can cancel them."
         ));
     }
     seen(TASK_LIST, "", out.join("\n"))
@@ -520,6 +535,9 @@ impl TaskTool {
         }
         let tail = args.get("output").and_then(JsonValue::as_str) == Some("tail");
         let mut named = self.named(ctx, id).await;
+        if action == "cancel" {
+            named.extend(self.of_led_agents(ctx, id).await);
+        }
         let Some(task) = named.pop() else { return not_found(id) };
         if !named.is_empty() {
             let ids: Vec<String> = named.iter().chain([&task]).map(Named::whole_id).collect();
@@ -531,6 +549,18 @@ impl TaskTool {
             Named::Row(tasks, own, view) => agent_task(&self.runtime, tasks.as_ref(), ctx, (&own, id), view, &action),
             Named::Kept(kept) => kept_task(&self.runtime, ctx, (id, kept), action == "cancel", tail).await,
         }
+    }
+
+    /// The shell commands `given` names of the agents the caller leads.
+    async fn of_led_agents(&self, ctx: &ToolContext, given: &str) -> Vec<Named> {
+        let Some(leads) = &self.leads else { return Vec::new() };
+        let mut named = Vec::new();
+        for job in self.runtime.named_elsewhere(&ctx.thread_id, given) {
+            if leads.leads(&ctx.thread_id, &job.owner).await {
+                named.push(Named::Shell(job));
+            }
+        }
+        named
     }
 
     /// Every task of the caller's conversation that `given` names: by its own id, its short one, or an agent's tag.

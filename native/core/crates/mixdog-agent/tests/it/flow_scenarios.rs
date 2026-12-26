@@ -1431,7 +1431,8 @@ async fn a_worker_ending_its_turn_with_a_running_task_is_reported_then_naming_it
         [{ "terminal": { "content": "dev server exited" } }, { "return": { "content": "dev server exited" } }],
     ]);
     let rig = rig(&scenario, None);
-    *lock(&rig.shared.running) = vec![RunningTask { task_id: "task_dev".into(), surface: "shell".into(), label: "npm run dev".into() }];
+    *lock(&rig.shared.running) =
+        vec![RunningTask { task_id: "task_dev".into(), surface: "shell".into(), label: "npm run dev".into(), running_ms: Some(1_860_000) }];
     let session = lock(&rig.shared.session).clone();
     let prepared = Prepared {
         args: scenario["args"].clone(),
@@ -1450,7 +1451,7 @@ async fn a_worker_ending_its_turn_with_a_running_task_is_reported_then_naming_it
     let first = rig.shared.board.list_jobs(&Scope::default()).first().map(|t| t.task_id.clone()).expect("the send's job");
     let state = final_state(&rig, &first, false);
     assert_eq!(state["status"], "completed", "the turn's end reports the job though its task runs on");
-    let named = "- task_dev (shell): npm run dev";
+    let named = "- task_dev (shell, running for 31m): npm run dev\nEnd a shell command nobody needs with task cancel and its id.";
     assert!(state["result"]["content"].as_str().is_some_and(|c| c.starts_with("dev server started") && c.contains(named)), "{state}");
     let started = reports("dev server started");
     assert_eq!(started.len(), 1, "{:?}", lock(&rig.shared.notices));

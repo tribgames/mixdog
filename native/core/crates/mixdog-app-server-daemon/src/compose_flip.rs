@@ -3831,6 +3831,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             late_workspaces: &late_workspaces,
             job_board: &job_board,
             call_board: &call_board,
+            thread_callers: &thread_callers,
             routes: &routes,
             provider_facts: &provider_facts,
             broker: &broker,

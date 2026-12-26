@@ -82,6 +82,7 @@ pub use shell::ShellTool;
 pub use shell::call_background_message;
 pub use shell_control::ShellControl;
 pub use shell_control::StoppableJob;
+pub use task::AgentLeads;
 pub use task::AgentTaskCancellation;
 pub use task::AgentTaskRow;
 pub use task::AgentTaskView;

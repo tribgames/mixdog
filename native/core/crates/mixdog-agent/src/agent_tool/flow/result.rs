@@ -2,6 +2,7 @@
 //! report, and the error an abnormal finish is promoted to.
 
 use mixdog_js::js_trim;
+use mixdog_tools::exec::most_significant_duration;
 use mixdog_tools::orch::agent::TaskResult;
 use serde_json::Map;
 use serde_json::Value;
@@ -59,13 +60,21 @@ pub fn completion_value(identity: &Map<String, Value>, result: &TurnResult, cano
 }
 
 /// The report of a turn that ended while tasks the worker started still run: the answer, then those tasks by id, so it does
-/// not read as all done. Each one's end wakes the worker with its completion, and that turn reports on its own.
+/// not read as all done. Each one's end wakes the worker with its completion, and that turn reports on its own. A shell command
+/// may be one the worker forgot or one kept on purpose: its age and how to end it let the owner decide.
 pub fn naming_still_running(mut value: WorkerResult, running: &[RunningTask]) -> WorkerResult {
     if running.is_empty() {
         return value;
     }
     let mut lines = vec!["Still running (when one ends, this agent is woken with its completion and reports again):".to_owned()];
-    lines.extend(running.iter().map(|task| format!("- {} ({}): {}", task.task_id, task.surface, task.label)));
+    lines.extend(running.iter().map(|task| {
+        let age = task.running_ms.map(most_significant_duration).filter(|age| !age.is_empty());
+        let age = age.map(|age| format!(", running for {age}")).unwrap_or_default();
+        format!("- {} ({}{age}): {}", task.task_id, task.surface, task.label)
+    }));
+    if running.iter().any(|task| task.surface == "shell") {
+        lines.push("End a shell command nobody needs with task cancel and its id.".to_owned());
+    }
     let note = lines.join("\n");
     let content = js_trim(value.content());
     let content = if content.is_empty() { note } else { format!("{}\n\n{note}", value.content()) };
