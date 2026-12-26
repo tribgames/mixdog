@@ -63,13 +63,13 @@ const startedPid = async (path) => {
 };
 
 // Starts the runner from a process of its own, which stays. Windows would otherwise end a child of Node with its parent.
-const startThrough = (args, options) =>
+const startThrough = (args, options, then = 'setInterval(() => {}, 1000)') =>
   spawn(
     process.execPath,
     [
       '-e',
       `const child = require('node:child_process').spawn(process.execPath, ${JSON.stringify(args)}, { stdio: 'inherit', detached: true, windowsHide: true });
-       setInterval(() => {}, 1000);`,
+       ${then};`,
     ],
     options
   );
@@ -115,6 +115,19 @@ if (process.platform === 'win32') {
     run.stdout.destroy();
     assert.deepEqual(await exit, [129, null]);
     await ended(pid);
+  });
+
+  // POSIX hands the run to another process before it can tell.
+  test('a run whose starter ended before it could look ends as well', async (t) => {
+    const { dir, env, args } = await fixture(t);
+    const starter = startThrough(
+      args,
+      { cwd: dir, env, stdio: ['ignore', 'pipe', 'ignore'] },
+      'child.once("spawn", () => process.exit())'
+    );
+    starter.stdout.resume();
+    // The pipe closes with the last process that holds it, the runner included.
+    await once(starter, 'close');
   });
 }
 

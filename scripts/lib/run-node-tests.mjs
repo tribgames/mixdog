@@ -666,14 +666,18 @@ const oneAtATime = (args) => [...withoutConcurrency(args), '--test-concurrency=1
 const FAST_GROUP_FILES = 16;
 
 // How the files of a run on a shared PC split into batches of one place each: the fast files in groups, then every
-// heavy one alone. Files only Node can tell apart (its own discovery, its shards) take one place together.
-export function planPlaces(nodeArgs, files, { testTimeoutMs, durations, limits, whole }, logPath) {
+// heavy one alone. Files only Node can tell apart (its own discovery, its shards) take one place together, or as few
+// as their command lines fit in.
+export function planPlaces(nodeArgs, files, { argBudget, testTimeoutMs, durations, limits, whole }, logPath) {
   const plan = (batches, kind) => {
     const { runArgs } = planBatches(nodeArgs, files, { testTimeoutMs }, logPath);
     const slots = Math.min(limits[kind].most, concurrencyOf(runArgs, files), Math.max(1, batches.length));
     return { batches, kind, slots, overlapped: batches.length > 1, batchRunArgs: () => oneAtATime(runArgs) };
   };
-  if (whole) return [plan([withoutConcurrency(files)], files.length > 0 ? placeKind(files) : 'heavy')];
+  if (whole) {
+    const { batches } = planBatches(nodeArgs, withoutConcurrency(files), { argBudget, testTimeoutMs }, logPath);
+    return [plan(batches, files.length > 0 ? placeKind(files) : 'heavy')];
+  }
   const heavy = files.filter((file) => placeKind([file]) === 'heavy');
   const fast = files.filter((file) => !heavy.includes(file));
   const { slots } = plan(fast, 'fast');
@@ -865,7 +869,12 @@ async function executeRun(
   if (isInterrupted()) return 1;
   const plan = planBatches(nodeArgs, shared, { argBudget, testTimeoutMs, durations }, logPath);
   const plans = places
-    ? planPlaces(nodeArgs, shared, { testTimeoutMs, durations, limits: places.limits, whole: !named }, logPath)
+    ? planPlaces(
+        nodeArgs,
+        shared,
+        { argBudget, testTimeoutMs, durations, limits: places.limits, whole: !named },
+        logPath
+      )
     : [plan];
   const runArgs = places ? oneAtATime(plan.runArgs) : plan.runArgs;
   const coverageDir = coverage ? await mkdtemp(join(tmpdir(), 'mixdog-v8-coverage-')) : '';

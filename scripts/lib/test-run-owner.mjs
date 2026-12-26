@@ -63,7 +63,9 @@ export function watchOwner(onGone, { snapshot, env = process.env } = {}) {
   if (inFile && !env[OWNED_ENV]) return stop;
 
   const parent = process.ppid;
-  let watched = isAlive(parent) ? [parent] : [];
+  // A starter that ended before the first look is as gone as one that ends later. POSIX hands its children to another
+  // process at once, which cannot be told from a starter there.
+  let watched = [parent];
   if (isWindows && env.npm_lifecycle_event) {
     void snapshot().then((entries) => {
       watched = [...new Set([...watched, ...starters(entries, process.pid)])];
