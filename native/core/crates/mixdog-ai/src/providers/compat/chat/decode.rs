@@ -10,15 +10,17 @@ use std::collections::HashSet;
 use std::time::SystemTime;
 
 use mixdog_core_api::domain::provider::{
-    DeliveryState, ErrorKind, Exposure, ProgressKind, ProviderError, StopReason, StreamEvent, ToolCall, TransportFault, Usage, UsdTicks, WireDecoder,
+    DeliveryState, ErrorKind, Exposure, ProgressKind, ProviderError, ProviderReplay, StopReason, StreamEvent, ToolCall, TransportFault, Usage, UsdTicks,
+    WireDecoder,
 };
-use mixdog_protocol::{JsonValue, ProviderId};
+use mixdog_protocol::{JsonObject, JsonValue, ProviderId};
 use serde_json::json;
 
 use super::super::error::classify_parts;
 use super::super::profile::{CompatProfile, CostField, ReasoningShape};
 use super::super::sse::{SseDecoder, SseItem};
 use super::reasoning::{self, ContentPiece, Source};
+use super::signatures;
 use crate::providers::leak;
 use crate::providers::leak::Dedupe;
 use crate::providers::leak::LeakGuard;
@@ -39,6 +41,8 @@ struct ToolEntry {
     kind: String,
     name: String,
     arguments: String,
+    /// Google's `thought_signature` of the call, on a dialect that sends it back.
+    signature: Option<String>,
 }
 
 /// Reasons the gateway reports in-band as a failure, never as a completion.
@@ -185,6 +189,8 @@ pub struct ChatDecoder {
     /// The model the chunks name (`chunk-events.mjs:56`, the last non-empty one wins), which the turn reports as the one
     /// that answered (Node's result `model: response.model || useModel`, openai-compat-chat-send.mjs:321).
     served: String,
+    /// The model the request asked, the one its signatures go back to.
+    asked: String,
 }
 
 impl ChatDecoder {
@@ -217,12 +223,18 @@ impl ChatDecoder {
             listed_finish: false,
             dedupe: Dedupe::default(),
             served: String::new(),
+            asked: String::new(),
         }
     }
 
     /// Recover tool calls leaked into the text, naming only these tools (the request body's).
     pub fn with_known_tools(mut self, names: HashSet<String>) -> Self {
         self.leak = LeakGuard::new(names, true);
+        self
+    }
+
+    pub fn asked_of(mut self, model: &str) -> Self {
+        model.clone_into(&mut self.asked);
         self
     }
 
@@ -346,6 +358,7 @@ impl ChatDecoder {
                         kind: "function".into(),
                         name: String::new(),
                         arguments: String::new(),
+                        signature: None,
                     });
                     self.tools.len() - 1
                 }
@@ -359,6 +372,11 @@ impl ChatDecoder {
             }
             if let Some(kind) = call.get("type").and_then(JsonValue::as_str).filter(|s| !s.is_empty()) {
                 entry.kind = kind.to_owned();
+            }
+            if self.profile.chat.thought_signatures
+                && let Some(signature) = signatures::of_call(call)
+            {
+                entry.signature = Some(signature.to_owned());
             }
             if let Some(name) = name
                 && entry.name.is_empty()
@@ -598,10 +616,18 @@ impl ChatDecoder {
         let dialect = &self.profile.chat;
         let source = self.reasoning_source.unwrap_or(Source::ReasoningContent);
         let keeps_details = dialect.reasoning_shape == Some(ReasoningShape::Reasoning) && !self.details.is_empty();
+        let mut replay = None;
         if (saw_reasoning && reasoning::captures(dialect, source)) || keeps_details {
             let details: &[JsonValue] = if keeps_details { &self.details } else { &[] };
-            out.push(StreamEvent::ReasoningReplay(reasoning::envelope(&self.owner, dialect, &self.reasoning, source, details)));
+            replay = Some(reasoning::envelope(&self.owner, dialect, &self.reasoning, source, details));
         }
+        let signed: JsonObject = self.tools.iter().filter_map(|tool| Some((tool.id.clone(), tool.signature.clone()?.into()))).collect();
+        if !signed.is_empty() {
+            // In the reasoning's envelope: a stored message keeps one.
+            let envelope = replay.get_or_insert_with(|| ProviderReplay { owner: self.owner.clone(), items: json!({}) });
+            envelope.items[signatures::KEY] = signatures::record(&self.asked, signed);
+        }
+        out.extend(replay.map(StreamEvent::ReasoningReplay));
         out.push(StreamEvent::Completed { pricing_model: None, request_ms: None, stop: Some(stop_reason(&finish)) });
         self.terminal = true;
         Ok(())

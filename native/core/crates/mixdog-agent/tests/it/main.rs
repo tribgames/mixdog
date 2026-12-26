@@ -17,6 +17,7 @@ mod delegation_features;
 mod explorer;
 mod feature_rules;
 mod flow_scenarios;
+mod google_signature_restart;
 mod jobs;
 mod nested;
 mod policy_gate;

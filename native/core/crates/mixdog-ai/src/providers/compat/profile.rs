@@ -237,6 +237,8 @@ pub struct ChatDialect {
     /// A replaying custom endpoint needs non-empty `reasoning_content` on every assistant tool-call turn: a turn
     /// without stored reasoning sends `" "` (`toOpenAIMessages` `customReplay`).
     pub pad_tool_call_reasoning: bool,
+    /// Google's OpenAI-compatible endpoint: a call's thought signature is kept and goes back with the call.
+    pub thought_signatures: bool,
     pub reasoning_shape: Option<ReasoningShape>,
     pub effort: EffortDialect,
     pub tool_choice: ToolChoiceSupport,
@@ -288,6 +290,7 @@ impl ChatDialect {
         replay_reasoning: false,
         capture_reasoning: false,
         pad_tool_call_reasoning: false,
+        thought_signatures: false,
         reasoning_shape: None,
         effort: EffortDialect::None,
         tool_choice: ToolChoiceSupport::NoneOnly,

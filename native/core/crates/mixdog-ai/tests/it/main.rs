@@ -30,6 +30,7 @@ mod gemini_history_signatures;
 mod gemini_send_ladders;
 mod gemini_stream_rules;
 mod gemini_tool_acceptance;
+mod google_compatible_endpoint;
 mod grok_refresh;
 mod hosted_search_wire;
 mod lane_settings;

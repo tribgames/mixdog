@@ -9,6 +9,7 @@ pub use options::deepseek_messages_reasoning;
 pub use options::openrouter_provider;
 pub use options::openrouter_reasoning;
 pub(crate) mod reasoning;
+mod signatures;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -241,7 +242,7 @@ impl WireCodec for CompatChatCodec {
 
     fn decoder(&self, request: &ModelRequest) -> Box<dyn WireDecoder> {
         let known = self.known_tools(request);
-        Box::new(ChatDecoder::new(self.request_profile(request).into_owned(), self.provider.clone()).with_known_tools(known))
+        Box::new(ChatDecoder::new(self.request_profile(request).into_owned(), self.provider.clone()).with_known_tools(known).asked_of(&request.model))
     }
 
     fn classify(&self, response: &ErrorResponse) -> ProviderError {
