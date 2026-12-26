@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { SessionGoalIsland } from './SessionGoalIsland.tsx';
-import { ComposerGoalDialog } from './ComposerGoalDialog.tsx';
 import { t } from './i18n.ts';
 import { formatElapsed } from './text-format.ts';
 
@@ -13,7 +11,10 @@ installTestDom(null, {
   expose: ['Node', 'HTMLElement'],
 });
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+// React asks the page what its inputs can do as it loads: it loads after the page is there.
 const { createRoot } = await import('react-dom/client');
+const { SessionGoalIsland } = await import('./SessionGoalIsland.tsx');
+const { ComposerGoalDialog } = await import('./ComposerGoalDialog.tsx');
 
 const button = (host, text) =>
   [...host.querySelectorAll('button')].find(
