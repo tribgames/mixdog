@@ -9,7 +9,7 @@ import { renderedFallbackCode } from './MarkdownSourceFallback';
 import { readCachedStreamingMarkdownAst, syncMarkdownParser } from './markdown-worker-client';
 import { extractPastedTextMarkers, sentPastes, storedPasteRead } from './transcript-attachments';
 import { isVisibleTranscriptItem, sentPastePreview, userTranscriptDisplayText } from './transcript-row';
-import { groupSteps, type TranscriptRowModel } from './transcript-rows';
+import { groupSteps, isThought, type TranscriptRowModel } from './transcript-rows';
 
 /** A row that holds the query. `index` is the row's place in the rows it was found in, read at once and never kept. */
 export interface FindMatch {
@@ -31,7 +31,8 @@ interface RowText {
 export interface FindSources {
   /** The stored session the rows are of ('' for a draft): its pastes read back after a restart. */
   readonly session: string;
-  /** The item a live reply's row shows when it is not the row's own (the lane's streaming tail). */
+  /** The item a live reply's row, or a thought under way in its group, shows when it is not the row's own (the lane's
+   *  streaming tail and thought). */
   readonly live?: (id: unknown) => TranscriptItem | undefined;
   /** What the open find has read; with it, the live replies are read as their rows rendered them. */
   readonly reading?: FindReading;
@@ -168,7 +169,15 @@ function isReply(reply: TranscriptItem): boolean {
   );
 }
 
-const isLiveRow = (row: TranscriptRowModel): boolean => row._tag === 'AssistantPart' && Boolean(row.live);
+/** Whether the thought under way stands in the row: the rows hold it from its first words, and what they are read with
+ *  has the rest. */
+export const holdsLiveThought = (row: TranscriptRowModel): boolean => {
+  const last = row._tag === 'ToolActivity' ? groupSteps(row).at(-1) : undefined;
+  return last !== undefined && isThought(last) && last.streaming === true;
+};
+
+const isLiveRow = (row: TranscriptRowModel): boolean =>
+  (row._tag === 'AssistantPart' && Boolean(row.live)) || holdsLiveThought(row);
 
 /** What a row shows and holds folded, as the find bar reads it (the highlighter marks the same text in the rows mounted:
  *  conversation-find-highlight.ts). Null while a reply's text cannot be read yet. A prompt's text, its pastes in it, is
@@ -201,6 +210,10 @@ function rowText(row: TranscriptRowModel, sources: FindSources): RowText | null 
 /** Whether a live row holds `needle`: read from the pages its row rendered when the pass has a reading, else as a
  *  settled row is. */
 function liveRowHolds(row: TranscriptRowModel, needle: string, sources: FindSources): boolean {
+  if (row._tag === 'ToolActivity') {
+    const steps = groupSteps(row).map((step) => (step.streaming === true && sources.live?.(step.id)) || step);
+    return toolItemsFindText(steps).includes(needle);
+  }
   if (!sources.reading || row._tag !== 'AssistantPart') return rowText(row, sources)?.shown.includes(needle) ?? false;
   const pages = sources.reading.pages(String(row.key));
   return pages !== null && pageHolds(pages, needle, sources.reading) === true;
@@ -258,7 +271,8 @@ export function findPass(
   for (const index of live) {
     const row = rows[index] as TranscriptRowModel;
     if (liveRowHolds(row, needle, sources)) {
-      liveMatches.push({ key: String(row.key), position: rowPosition(row), folded: false, index });
+      const folded = row._tag === 'ToolActivity';
+      liveMatches.push({ key: String(row.key), position: rowPosition(row), folded, index });
     }
   }
   if (liveMatches.length === 0) return { matches: settled, settled, live };

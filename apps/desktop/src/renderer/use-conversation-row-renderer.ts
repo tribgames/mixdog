@@ -72,7 +72,7 @@ import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contr
 import type { ConversationProps } from './conversation-pane-props';
 import { hostedLineNode, type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import { type ToolActivityRow, type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
+import { goesOnAfter, type ToolActivityRow, type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
 import type { WorkingLine } from './working-line';
 import { showsResponseFooter } from './transcript-row';
 import type { SessionWork } from './session-work';
@@ -637,6 +637,8 @@ export function useConversationRowRenderer({
           options.line = targetRow.line
             ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
             : null;
+        } else if (targetRow._tag === 'ToolActivity' && targetRow === row) {
+          options.goesOn = goesOnAfter(rows, index);
         }
         return targetRow._tag === 'Thinking' && !targetRow.hosted
           ? createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed })

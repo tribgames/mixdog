@@ -79,17 +79,21 @@ const onOpenedWork = (listener: () => void): (() => void) => {
   return () => openedWorkListeners.delete(listener);
 };
 
+/** The turn whose work stands open in the session, '' for none: it goes along as the conversation moves between windows. */
+export const openedWorkOf = (sessionId: string): string => openedWork.get(sessionId) ?? '';
+
+export function setOpenedWork(sessionId: string, turn: string): void {
+  if (turn) openedWork.set(sessionId, turn);
+  else openedWork.delete(sessionId);
+  for (const listener of openedWorkListeners) listener();
+}
+
 /** `turnKey`: the turn, where the session's lane names none. */
 export function useOpenedWork(sessionId: string, turnKey: string): [open: boolean, toggle: () => void] {
   const turn = () => String(defaultSessionLaneStore.get(sessionId)?.turnId || turnKey);
   const read = () => openedWork.has(sessionId) && openedWork.get(sessionId) === turn();
   const open = useSyncExternalStore(onOpenedWork, read, read);
-  const toggle = () => {
-    if (read()) openedWork.delete(sessionId);
-    else openedWork.set(sessionId, turn());
-    for (const listener of openedWorkListeners) listener();
-  };
-  return [open, toggle];
+  return [open, () => setOpenedWork(sessionId, read() ? '' : turn())];
 }
 
 /** Reads the title of the thought it is given, as far as that one has come. */
@@ -103,7 +107,7 @@ function titleReader(): (thought: TranscriptItem) => string {
   };
 }
 
-const liveThoughtOf = (lane: Snapshot | null, id: unknown): TranscriptItem | undefined =>
+export const liveThoughtOf = (lane: Snapshot | null, id: unknown): TranscriptItem | undefined =>
   lane?.streamingThought && lane.streamingThought.id === id ? lane.streamingThought : undefined;
 
 /** What `read` makes of the session's thought `item`, as far as it has come: the rows hold it from its first words, and what

@@ -308,6 +308,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
      phases when a fast wheel ramp collides with the bottom boundary. */
   contain: layout style;
 }
+/* A held scrollbar takes the view past every mounted row between two frames, and Chromium moves the view before the page
+   hears of it. Over a background fixed to the window it waits for the page to paint each step, so the rows are there. */
+.transcript[data-bar-held] .transcript-virtual-space {
+  background: linear-gradient(transparent, transparent) fixed;
+}
 .transcript-virtual-spacer-top,
 .transcript-virtual-spacer-bottom {
   flex: 0 0 auto;

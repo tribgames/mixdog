@@ -29,6 +29,7 @@ import { requestReaderReturn } from './transcript-jump';
 import { type ReaderPlace, readerPlaceNow } from './transcript-list-reader-place';
 import { TOOL_DISCLOSURES, toolDisclosuresOf } from './transcript-tool-ui';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
+import { openedWorkOf, setOpenedWork } from './working-line';
 import { arriveTakes, leaveTakes } from './use-composer-dictation';
 import { stoppedSubmission } from './use-composer-submission';
 import {
@@ -53,6 +54,8 @@ export interface ConversationHandover {
   /** Null for a reader who follows the end. */
   place: ReaderPlace | null;
   parts: [string, unknown][];
+  /** The turn whose work the reader has open over its line. */
+  openedWork: string;
   submissionIds: string[];
   promptRestores: { offer?: string; reply?: string } | null;
   /** Sends the core refused whose content the conversation has not shown again. */
@@ -95,6 +98,7 @@ export async function collectConversation(sessionId: string): Promise<SeparateHa
       string,
       unknown,
     ][],
+    openedWork: openedWorkOf(sessionId),
     submissionIds: ownSubmissionIdsNow(),
     promptRestores: appliedPromptRestores.get(sessionId) ?? null,
     undoOffer: sessionUndoState(sessionId).offer ?? null,
@@ -204,6 +208,7 @@ export function restoreConversation(sessionId: string, handover: SeparateHandove
   adoptReplyQuotes(sessionId, handover.quotes);
   adoptVisualizeFeedback(sessionId, handover.feedback);
   adoptHandedOver(sessionId, handover.parts);
+  setOpenedWork(sessionId, handover.openedWork);
   if (handover.undoOffer) updateSessionUndo(sessionId, { offer: handover.undoOffer });
   if (handover.undoFailure) updateSessionUndo(sessionId, { failure: handover.undoFailure });
   returnComposer(sessionId, handover.message);

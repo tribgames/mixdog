@@ -475,6 +475,49 @@ test('a word streamed into a live reply is counted as its row shows it', async (
   }
 });
 
+test('a thought under way is searched as far as it has come, and so is the group it settles in', async () => {
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  const session = 'find-thought';
+  const thought = (text) => ({ kind: 'thought', id: 'r1', text, streaming: true });
+  const think = (text) =>
+    act(async () => {
+      defaultSessionLaneStore.setShownSessionIds([session]);
+      defaultSessionLaneStore.apply({
+        sessionId: session,
+        frameSource: 'live',
+        snapshot: { sessionId: session, busy: true, items: [], streamingThought: thought(text) },
+      });
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    });
+  // The rows hold the thought from its first words, after a call that came before it.
+  const call = stored({ kind: 'tool', id: 'c1', name: 'shell', args: { command: 'ls' }, result: 'ok' }, 'p-c1');
+  const group = (step) => ({
+    _tag: 'ToolActivity',
+    key: 'work',
+    turnKey: 't',
+    items: [call],
+    steps: [call, step],
+  });
+  await think('First');
+  const view = await mountFindHook([reply('a', 'one'), group(thought('First'))], { shown: true }, session);
+  try {
+    await view.type('needle');
+    assert.equal(view.count(), 'No matching messages');
+    await think('First the haystack, then the needle');
+    assert.equal(view.count(), '1/1 messages');
+    await view.type('haystack');
+    assert.equal(view.count(), '1/1 messages');
+    await view.render([
+      reply('a', 'one'),
+      group({ kind: 'thought', id: 'r1', text: 'First the haystack, then the needle' }),
+    ]);
+    assert.equal(view.count(), '1/1 messages');
+  } finally {
+    await view.dispose();
+    await act(async () => defaultSessionLaneStore.clear());
+  }
+});
+
 test('a delivery to a live reply searches that reply alone: the settled rows are not read again', async () => {
   const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
   const session = 'find-delivery';

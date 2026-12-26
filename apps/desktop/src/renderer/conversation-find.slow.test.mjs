@@ -104,37 +104,6 @@ class FakeHighlight extends Set {
   priority = 0;
 }
 
-/** The markdown worker, answering the parses it was sent only when told to. There from the start: the worker host
- *  remembers one it could not make for good. */
-const markdownWorker = (() => {
-  const sent = [];
-  let worker = null;
-  globalThis.Worker = class FakeMarkdownWorker {
-    handlers = new Map();
-    constructor() {
-      worker = this;
-    }
-    addEventListener(type, listener) {
-      this.handlers.set(type, listener);
-    }
-    postMessage(message) {
-      sent.push(message);
-    }
-    terminate() {}
-  };
-  return {
-    answerAll: () =>
-      act(async () => {
-        const { parseMarkdownToHast } = await import('./markdown-ast.ts');
-        // The host sends its next parse once the one before is answered.
-        while (sent.length) {
-          const message = sent.shift();
-          worker?.handlers.get('message')?.({ data: { id: message.id, root: parseMarkdownToHast(message.text) } });
-        }
-      }),
-  };
-})();
-
 let mounts = 0;
 
 /** `panel`: the conversation is a dock's sub-agent panel, in no pane, under its own reader scope. `follow`: the pane's
@@ -422,17 +391,18 @@ test('a match deep in a row taller than the view is put mid-view, not the row’
   assert.ok(Math.abs(middle - VIEWPORT / 2) <= 1, `the match is mid-view (its middle at ${middle})`);
 });
 
-test('a long reply not parsed yet when the find opens it is put mid-view at its match once its text shows', async (t) => {
+test('a reply whose text comes after the find opened it is put mid-view at its match once it shows', async (t) => {
   const TALL = 2000;
-  const { SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS } = await import('./markdown-worker-client.ts');
-  const { MarkdownResponse } = await import('./MarkdownResponse.tsx');
   const text = `${'Long reply line. '.repeat(300)}The Needle is here. ${'Tail line. '.repeat(30)}`;
-  assert.ok(text.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, 'the reply parses off the main thread');
-  await markdownWorker.answerAll();
-  // An older reply, far from where the list enters and from the rows it parses ahead: never mounted, never parsed.
+  let show;
+  const Late = () => {
+    const [shown, setShown] = React.useState(false);
+    show = () => setShown(true);
+    return shown ? h('p', null, text) : h('span', { hidden: true, 'data-transcript-pending': '' });
+  };
   const view = await mountFind(t, filler(80, { 60: text }), {
     sizes: { 60: TALL },
-    body: (row) => (row.key === 'row-60' ? h(MarkdownResponse, { text: row.item.text, streaming: false }) : null),
+    body: (row) => (row.key === 'row-60' ? h(Late) : null),
   });
   assert.equal(view.rowElement('row-60'), null, 'the reply starts unmounted');
   const rangeTop = layTextDown(view, TALL);
@@ -440,10 +410,9 @@ test('a long reply not parsed yet when the find opens it is put mid-view at its 
   await view.type('needle');
   assert.equal(view.count(), '1/1 messages');
   const row = view.rowElement('row-60');
-  assert.ok(row?.querySelector('[data-transcript-pending]'), 'the reply had no parse when the reader was put on it');
-  await markdownWorker.answerAll();
+  assert.ok(row?.querySelector('[data-transcript-pending]'), 'the reply had no text when the reader was put on it');
+  await act(async () => show());
   await view.settle();
-  assert.equal(row.querySelector('[data-transcript-pending]'), null, 'the reply shows its parse');
   const [current] = view.marked('conversation-find-current');
   assert.equal(current?.toString(), 'Needle');
   const middle = rangeTop(current) + 10;

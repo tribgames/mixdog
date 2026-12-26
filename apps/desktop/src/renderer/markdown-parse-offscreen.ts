@@ -6,9 +6,11 @@ import { createContext } from 'react';
  *    (TranscriptList.tsx `takeEntryRows`): parsed in its commit with no budget, or, long and with the parser worker free,
  *    before the entry is shown, so the entry's first painted frame has it at its own height. The rows in one viewport
  *    bound the work.
+ *  - `'landing'`: a row in view where a scroll or a jump has just taken the reader: parsed in its commit whatever its
+ *    length, for that commit is what the next frame paints.
  *  - `true`: non-blocking offscreen row (cache-only sync read, `'normal'` worker priority).
  *
  *  Its own module: the list that provides it must not pull the Markdown renderer into its bundle. */
-export type MarkdownParseOffscreenMode = boolean | 'entry';
+export type MarkdownParseOffscreenMode = boolean | 'entry' | 'landing';
 
 export const MarkdownParseOffscreenContext = createContext<MarkdownParseOffscreenMode>(false);

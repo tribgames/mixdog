@@ -98,6 +98,16 @@ export type TranscriptRowModel =
 
 export type ToolActivityRow = Extract<TranscriptRowModel, { _tag: 'ToolActivity' }>;
 
+/** Whether anything was said, sent or done after the row at `index`: not where its turn is at work, stopped or ended. */
+export function goesOnAfter(rows: readonly TranscriptRowModel[], index: number): boolean {
+  for (let at = index + 1; at < rows.length; at += 1) {
+    const row = rows[at] as TranscriptRowModel;
+    if (row._tag === 'UserMessage' || row._tag === 'ToolActivity') return true;
+    if (row._tag === 'AssistantPart' && row.item.kind === 'assistant') return true;
+  }
+  return false;
+}
+
 /** What a tool group holds in the order it happened: its calls, and the model's thoughts among them. */
 export const groupSteps = (row: ToolActivityRow): readonly TranscriptItem[] => row.steps ?? row.items;
 

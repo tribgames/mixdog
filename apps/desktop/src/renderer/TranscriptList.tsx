@@ -1413,6 +1413,14 @@ export function TranscriptList({
     }
   }, []);
 
+  /** The commit under way shows the rows a scroll has taken the view to. */
+  const scrolledToRef = useRef(false);
+  const showScrolledTo = useCallback((next: FlowWindow) => {
+    scrolledToRef.current = true;
+    flushSync(() => setWindowState(next));
+    scrolledToRef.current = false;
+  }, []);
+
   /** `fromScroll`: the view may stand on rows only asked for so far. */
   const commitWindowIfChanged = useCallback(
     (anchorIndex = -1, useHysteresis = false, fromScroll = false) => {
@@ -1427,7 +1435,7 @@ export function TranscriptList({
         requestedWindowRef.current = next;
         visibleRangeRef.current = { start: next.visibleStart, end: next.visibleEnd };
         if (fromScroll) {
-          flushSync(() => setWindowState(next));
+          showScrolledTo(next);
           return;
         }
         setWindowState(next);
@@ -1457,12 +1465,12 @@ export function TranscriptList({
         }
         if (hasPendingVisible) {
           requestedWindowRef.current = next;
-          if (fromScroll) flushSync(() => setWindowState(next));
+          if (fromScroll) showScrolledTo(next);
           else setWindowState(next);
         }
       }
     },
-    [computeNextWindow, markFlowLayoutPending, syncOffscreenAttributes]
+    [computeNextWindow, markFlowLayoutPending, showScrolledTo, syncOffscreenAttributes]
   );
   updateWindowRef.current = commitWindowIfChanged;
 
@@ -2263,6 +2271,7 @@ export function TranscriptList({
         }
         h.captureLiveAnchor();
       }
+      drawBlocksNearReader(root);
       h.commitWindowIfChanged(-1, true, true);
     };
     root.addEventListener('scroll', onScroll, { passive: true });
@@ -2677,8 +2686,9 @@ export function TranscriptList({
   const topSpacerHeight = topRoom(renderWindow);
   const bottomSpacerHeight = bottomRoom(renderWindow);
 
-  const entryRows =
-    !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;
+  const entering = !laidOutRef.current || viewport.current?.style.visibility === 'hidden';
+  const entryRows = entering ? entryRowsRef.current : null;
+  const landing = !entering && (scrolledToRef.current || pendingPlace !== null);
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
       <div
@@ -2696,7 +2706,9 @@ export function TranscriptList({
                 (index < renderWindow.visibleStart || index > renderWindow.visibleEnd));
             const key = rows[index]?.key;
             const parseMode: MarkdownParseOffscreenMode =
-              !pinnedOutside && key !== undefined && entryRows?.has(key) ? 'entry' : isOffscreen;
+              !pinnedOutside && key !== undefined && entryRows?.has(key)
+                ? 'entry'
+                : isOffscreen || (landing && 'landing');
             return renderFlowRow(
               index,
               rows,

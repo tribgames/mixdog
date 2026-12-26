@@ -1750,6 +1750,14 @@ html[data-mixdog-mobile-tabs] .thought-words[data-short] {
 .thought-words[data-cut="start"] {
   mask-image: linear-gradient(to top, #000 calc(100% - 20px), transparent);
 }
+.thought-words[data-cut="both"] {
+  mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+/* Words that came in here scroll in their lines. No bar: it would come with the ninth line and wrap the eight anew. */
+.thought-words[data-short][data-came] {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
 .thought-more {
   display: none;
   margin: -4px 0 8px;
@@ -1767,6 +1775,12 @@ html[data-mixdog-mobile-tabs] .thought-words[data-short] {
 .thought-words[data-cut] + .thought-more,
 .thought-more[data-rest] {
   display: block;
+}
+.thought-item .conversation-find-fold-hint {
+  margin: 0 0 8px 10px;
+}
+.tool-activity-work .thought-item .conversation-find-fold-hint {
+  margin-inline-start: 14px;
 }
 .thought-more:hover,
 .thought-more:focus-visible {

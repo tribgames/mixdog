@@ -32,7 +32,8 @@ import React, {
 import { thinkingLabel } from './activity-verbs';
 import { callShellOutputs, type LiveShellOutput } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
-import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
+import { cutsMatch } from './conversation-find-highlight';
+import { ConversationFindQueryContext, FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
 import {
   onTerminalCommandAvailabilityChanged,
@@ -90,6 +91,7 @@ import { FullToolOutputButton, fullOutputButtonLabel, useFullToolOutput } from '
 import { useToolOutputPrefetch } from './tool-output-prefetch';
 import { TranscriptArtifacts } from './transcript-artifacts-ui';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
+import { END_TOLERANCE_PX, scrollMetrics, standsAtEnd } from './transcript-follow-rules';
 import { isThought } from './transcript-rows';
 import { thoughtReader, type ThoughtPart } from './thought-text';
 import { lineStands, useLiveThought, useOpenedWork, type WorkingLine } from './working-line';
@@ -318,6 +320,8 @@ interface ToolActivityGroupProps {
   /** The turn is at work in this group, which opens over its header: its working line, in place of the summary, or null
    *  while that stands elsewhere. */
   line?: WorkingLine | null;
+  /** Something came after the group: the turn is not at work, stopped or ended in it. */
+  goesOn?: boolean;
 }
 
 const NO_OUTPUT: LiveShellOutput = { get: () => '', subscribe: () => () => undefined };
@@ -350,6 +354,7 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
   if (previous.groupKey !== next.groupKey) return false;
   if (previous.liveOutput !== next.liveOutput || previous.line !== next.line) return false;
+  if (previous.goesOn !== next.goesOn) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -508,6 +513,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   turnKey = '',
   liveOutput,
   line,
+  goesOn = false,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
@@ -527,10 +533,13 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     disclosureKey,
     calls.some((item) => toolActivityCallExpands(item, mode)) || (mode === 'all' && calls.length === 0)
   );
-  const atWork = line !== undefined;
-  const open = chosenOpen && !atWork;
   const groupRef = useRef<HTMLElement | null>(null);
-  const [workOpen, toggleWork] = useWorkOverLine(disclosureScope, turnKey, atWork);
+  const workRef = useRef<HTMLDivElement | null>(null);
+  const [workOpen, toggleWork] = useWorkOverLine(disclosureScope, turnKey, disclosureKey, line !== undefined, () => {
+    return !goesOn || inUse(workRef.current);
+  });
+  const atWork = line !== undefined || workOpen;
+  const open = chosenOpen && !atWork;
   // What the line opens stands over it: the line, not the group's top, is what stays in view.
   const lineRef = useRef<HTMLButtonElement | null>(null);
   const work = useToolActivityDisclosure(workOpen, lineRef);
@@ -541,6 +550,8 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   };
   const handleToggleWork = () => {
     work.announce();
+    // Safari leaves the focus where it was as a button is pressed.
+    if (workRef.current?.contains(document.activeElement)) lineRef.current?.focus({ preventScroll: true });
     toggleWork();
   };
   const contentId = useId();
@@ -605,7 +616,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           appear={work.appear}
           onLanded={work.onLanded}
         >
-          <div className="tool-activity-work-steps" id={workId}>
+          <div className="tool-activity-work-steps" id={workId} ref={workRef}>
             {details}
           </div>
         </HeightSeat>
@@ -634,7 +645,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             <ToolWorkingStatus startedAt={startedAt} counts={lineCounts} />
           </React.Fragment>
         )}
-        <FoldedFindHint folded={!open && !workOpen} text={() => toolItemsFindText(steps)} />
+        <FoldedStepsHint folded={!open && !workOpen} scope={disclosureScope} steps={steps} />
         <span className="tool-chevron" aria-hidden="true">
           <ChevronRight size={16} />
         </span>
@@ -1480,12 +1491,59 @@ function useLineState(line: WorkingLine | null | undefined): 'now' | 'away' | 'o
 }
 
 /** Whether the group the turn is at work in stands open over its line. What the turn does next opens in place once its
- *  group has come: with the row, it would stand there at its full height at once. */
-function useWorkOverLine(sessionId: string, turnKey: string, atWork: boolean): [open: boolean, toggle: () => void] {
+ *  group has come: with the row, it would stand there at its full height at once. Once the turn is at work there no more
+ *  the group folds, unless it `stays` then: it stands open until the reader folds it. */
+function useWorkOverLine(
+  sessionId: string,
+  turnKey: string,
+  disclosureKey: string,
+  atWork: boolean,
+  stays: () => boolean
+): [open: boolean, toggle: () => void] {
   const [opened, toggle] = useOpenedWork(sessionId, turnKey);
   const [entered, setEntered] = useState(() => !lineStands(sessionId));
   useLayoutEffect(() => setEntered(true), []);
-  return [atWork && opened && entered, toggle];
+  const [kept, toggleKept, , keep] = useRememberedDisclosure(disclosureKey && `${disclosureKey}:work`);
+  const working = atWork && opened && entered;
+  const stoodOpen = useRef(false);
+  const left = !atWork && (kept || (stoodOpen.current && stays()));
+  useLayoutEffect(() => {
+    stoodOpen.current = working;
+    if (left && !kept) keep();
+  });
+  return [working || left, left ? toggleKept : toggle];
+}
+
+/** Whether the reader is at something in `steps`: text selected, the focus, words they scrolled back in, or a transcript
+ *  scrolled up to them. */
+function inUse(steps: HTMLElement | null): boolean {
+  if (!steps?.isConnected) return false;
+  const selection = document.getSelection();
+  if (selection && !selection.isCollapsed && selection.containsNode(steps, true)) return true;
+  if (steps.contains(document.activeElement) || steps.querySelector('.thought-words[data-left]')) return true;
+  const view = steps.closest<HTMLElement>('.transcript');
+  if (!view || standsAtEnd(scrollMetrics(view))) return false;
+  const { top, bottom } = steps.getBoundingClientRect();
+  const port = view.getBoundingClientRect();
+  return bottom > port.top && top < port.bottom;
+}
+
+/** Says of a folded group that what it holds matches the open find: the thought under way, as far as it has come. */
+function FoldedStepsHint({
+  folded,
+  scope,
+  steps,
+}: {
+  folded: boolean;
+  scope: string;
+  steps: readonly TranscriptItem[];
+}) {
+  const finding = useContext(ConversationFindQueryContext) !== '';
+  const last = steps.at(-1);
+  const heard = useLiveThought(scope, folded && finding && isThought(last) ? last : undefined, wholeThought);
+  return (
+    <FoldedFindHint folded={folded} text={() => toolItemsFindText(heard ? [...steps.slice(0, -1), heard] : steps)} />
+  );
 }
 
 /** Memoized: a group draws its calls again whenever one of them changes, and a call whose row did not change keeps it. */
@@ -1536,8 +1594,8 @@ const ThoughtItem = React.memo(function ThoughtItem({
 
 const wholeThought = (item: TranscriptItem): TranscriptItem => item;
 
-/** A thought's heading over its words, eight lines of them until the reader asks for the rest. The one that still comes
- *  keeps its end in view, and stays there once it is over. */
+/** A thought's heading over its words, eight lines of them until the reader asks for the rest. Of the one that still comes
+ *  the end is in view, and the words before it a scroll away. */
 const ThoughtPartItem = React.memo(function ThoughtPartItem({
   part,
   live,
@@ -1557,7 +1615,14 @@ const ThoughtPartItem = React.memo(function ThoughtPartItem({
   const [open, , , keepOpen] = useRememberedDisclosure(disclosureKey);
   const itemRef = useRef<HTMLElement | null>(null);
   const { onLanded, announce } = useToolActivityDisclosure(open, itemRef);
-  const wordsRef = useClampedWords(!open, live, part);
+  const [came] = useState(live);
+  const wordsRef = useClampedWords(!open, came, part);
+  const query = useContext(ConversationFindQueryContext);
+  const [cutsHit, setCutsHit] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `part` is the words searched
+  useLayoutEffect(() => {
+    setCutsHit(!open && query !== '' && wordsRef.current !== null && cutsMatch(wordsRef.current, query));
+  }, [open, query, part, wordsRef]);
   const showMore = () => {
     if (!open) {
       announce(true);
@@ -1576,10 +1641,15 @@ const ThoughtPartItem = React.memo(function ThoughtPartItem({
       )}
       {part.paragraphs.length > 0 && (
         <HeightSeat motionKey={live ? part : open} onLanded={onLanded}>
-          <div ref={wordsRef} className="tool-activity-item-prompt thought-words" data-short={open ? undefined : ''}>
+          <div
+            ref={wordsRef}
+            className="tool-activity-item-prompt thought-words"
+            data-short={open ? undefined : ''}
+            data-came={came ? '' : undefined}
+          >
             {part.paragraphs.map((paragraph, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: a thought only grows at its end; a paragraph's place is its identity.
-              <p key={index}>{paragraph}</p>
+              <ThoughtParagraph key={index} text={paragraph} />
             ))}
           </div>
           {!live && (!open || more) && (
@@ -1594,30 +1664,58 @@ const ThoughtPartItem = React.memo(function ThoughtPartItem({
               {open ? more : t('Show more')}
             </button>
           )}
+          <FoldedFindHint folded={cutsHit} text={() => part.paragraphs.join('\n')} onOpen={showMore} />
         </HeightSeat>
       )}
     </article>
   );
 });
 
-/** Marks a box of words that is cut short (`data-cut`: the side that is), and keeps the end of words still coming in view.
- *  Marked in the page itself, before it is painted: the button under the box comes and goes with the mark. */
-function useClampedWords(short: boolean, live: boolean, part: ThoughtPart) {
+/** A paragraph that grows at its end: what is there already is left alone, so a selection in it holds. */
+function ThoughtParagraph({ text }: { text: string }) {
+  const ref = useRef<HTMLParagraphElement | null>(null);
+  const [first] = useState(text);
+  useLayoutEffect(() => {
+    const words = ref.current?.firstChild as Text | null | undefined;
+    if (!words || words.data === text) return;
+    const same = text.startsWith(words.data) ? words.length : words.data.startsWith(text) ? text.length : 0;
+    words.replaceData(same, words.length - same, text.slice(same));
+  }, [text]);
+  return <p ref={ref}>{first}</p>;
+}
+
+/** Marks a box of words that is cut short (`data-cut`: the sides that are). One whose words `came` in here keeps their end
+ *  in view until the reader scrolls back in it (`data-left`), and again once they are at the end. Marked in the page
+ *  itself, before it is painted: the button under the box comes and goes with the mark. */
+function useClampedWords(short: boolean, came: boolean, part: ThoughtPart) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const atEnd = useRef(false);
+  const atEnd = useRef(came);
   const measure = useCallback(() => {
     const box = ref.current;
     if (!box) return;
     const cut = short && box.scrollHeight > box.clientHeight + 1;
     if (cut && atEnd.current) box.scrollTop = box.scrollHeight;
-    if (cut) box.dataset.cut = atEnd.current ? 'start' : 'end';
+    const above = box.scrollTop > END_TOLERANCE_PX;
+    const below = box.scrollHeight - box.clientHeight - box.scrollTop > END_TOLERANCE_PX;
+    if (cut) box.dataset.cut = above && below ? 'both' : above ? 'start' : 'end';
     else delete box.dataset.cut;
-  }, [short]);
+    box.toggleAttribute('data-left', cut && came && !atEnd.current);
+  }, [came, short]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `part` is the words measured
-  useLayoutEffect(() => {
-    if (live) atEnd.current = true;
-    measure();
-  }, [live, measure, part]);
+  useLayoutEffect(measure, [measure, part]);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box || !came) return;
+    let top = box.scrollTop;
+    const onScroll = () => {
+      if (box.scrollHeight - box.clientHeight - box.scrollTop <= END_TOLERANCE_PX) atEnd.current = true;
+      else if (box.scrollTop < top) atEnd.current = false;
+      top = box.scrollTop;
+      measure();
+    };
+    box.addEventListener('scroll', onScroll, { passive: true });
+    return () => box.removeEventListener('scroll', onScroll);
+  }, [came, measure]);
   useEffect(() => {
     const box = ref.current;
     if (!box || typeof ResizeObserver !== 'function') return;

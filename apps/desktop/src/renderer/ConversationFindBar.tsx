@@ -10,7 +10,14 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { createFindPainter } from './conversation-find-highlight';
-import { type FindMatch, type FindPass, FindReading, findPass, stepMatch } from './conversation-find-model';
+import {
+  type FindMatch,
+  type FindPass,
+  FindReading,
+  findPass,
+  holdsLiveThought,
+  stepMatch,
+} from './conversation-find-model';
 import { offerConversationFind } from './conversation-find-store';
 import { publishedPagesVersion, subscribePublishedPages } from './markdown-document';
 import {
@@ -30,7 +37,9 @@ import { useSurfaceActive } from './surface-activity';
 import { usePaneKey } from './pane-key-context';
 import { isTerminalFindChord } from './TerminalFindBar';
 import { openReaderPlace, readerRows, releaseReaderScope, useReaderPane } from './transcript-list-reader-place';
+import { defaultSessionLaneStore } from './session-lane-store';
 import type { TranscriptRowModel } from './transcript-rows';
+import { liveThoughtOf } from './working-line';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 /** Surfaces a conversation may hold that keep a find of their own. */
@@ -107,6 +116,15 @@ export function useConversationFind({
     watchesLive ? subscribePublishedPages : subscribeNothing,
     watchesLive ? publishedPagesVersion : noVersion
   );
+  // The thought under way grows in the session's lane alone: its row is read again with every piece.
+  const watchesThought = searching && sessionId !== '' && rows.some(holdsLiveThought);
+  const followThought = useCallback(
+    (listener: () => void) => (watchesThought ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
+    [watchesThought, sessionId]
+  );
+  const thought = useSyncExternalStore(followThought, () =>
+    watchesThought ? defaultSessionLaneStore.get(sessionId)?.streamingThought : null
+  );
   // A paste of a row never mounted is read back for the search: every loaded row is searched, not only those drawn.
   const pasteIds = useMemo(
     () =>
@@ -140,7 +158,7 @@ export function useConversationFind({
     rows: readonly TranscriptRowModel[];
     query: string;
     read: readonly unknown[];
-    live: number;
+    live: readonly unknown[];
     pass: FindPass;
   } | null>(null);
   const [reading] = useState(() => new FindReading());
@@ -153,13 +171,14 @@ export function useConversationFind({
       if (!text) return NO_MATCHES;
       const held = scan.current;
       const same = held && held.rows === inRows && held.query === text && held.read === readRef.current;
-      if (same && held.live === published) return held.pass.matches;
+      if (same && held.live[0] === published && held.live[1] === thought) return held.pass.matches;
       const [, session] = readRef.current as [unknown, string];
-      const pass = findPass(inRows, text, { session, reading }, same ? held.pass : null);
-      scan.current = { rows: inRows, query: text, read: readRef.current, live: published, pass };
+      const live = (id: unknown) => liveThoughtOf(defaultSessionLaneStore.get(session), id);
+      const pass = findPass(inRows, text, { session, reading, live }, same ? held.pass : null);
+      scan.current = { rows: inRows, query: text, read: readRef.current, live: [published, thought], pass };
       return pass.matches;
     },
-    [reading, published]
+    [reading, published, thought]
   );
   const matches = searching ? matchesFor(rows, query) : NO_MATCHES;
   // What a search read (the prompts' text with their pastes) and the pass over it live while the bar searches a query,
