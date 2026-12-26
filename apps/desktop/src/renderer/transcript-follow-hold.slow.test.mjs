@@ -646,6 +646,8 @@ test("a click on a reply's text keeps follow while the turn streams; a selection
     const view = document.querySelector('.transcript');
     view.scrollTop = view.scrollHeight;
   });
+  // The browser tells of a scroll with the next frame.
+  await page.waitForFunction(() => window.fixture.sample().following, { timeout: 10_000, polling: 'raf' });
   assertHeld(await page.evaluate((s) => window.fixture.step(s), states[8]), 'back at the end', after.at(-1).releases);
   assert.deepEqual(errors, []);
 });

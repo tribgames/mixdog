@@ -456,23 +456,45 @@ for (const [name, { deltaY, change }] of Object.entries({
   });
 }
 
+/** Sets the browser's own zoom, which only its settings page can, until `t` ends. A tab that goes to that page changes its process and
+ *  Puppeteer loses the frame: the tab is made with the address, and spoken to once the page's own script context is there. */
+async function browserZoom(t, browser) {
+  const session = await browser.target().createCDPSession();
+  const { targetId } = await session.send('Target.createTarget', { url: 'chrome://settings/' });
+  const target = await browser.waitForTarget((one) => one.url().startsWith('chrome://settings'));
+  const settings = await target.createCDPSession();
+  const ready = new Promise((resolve) => {
+    settings.on('Runtime.executionContextCreated', ({ context }) => {
+      if (context.origin === 'chrome://settings' && context.auxData?.isDefault) resolve(context.id);
+    });
+  });
+  await settings.send('Runtime.enable');
+  const contextId = await ready;
+  const set = async (factor) => {
+    const { exceptionDetails } = await settings.send('Runtime.evaluate', {
+      contextId,
+      expression: `new Promise((resolve) => chrome.settingsPrivate.setDefaultZoom(${factor}, resolve))`,
+      awaitPromise: true,
+    });
+    assert.equal(exceptionDetails, undefined);
+  };
+  t.after(async () => {
+    await set(1);
+    await session.send('Target.closeTarget', { targetId });
+    await session.detach();
+  });
+  return set;
+}
+
 test('a printing terminal stays at its end as the zoom, or its pane at a zoom, changes', async (t) => {
   const pc = await desktop(t);
   const { core } = pc;
   const { page } = await pc.open('main', { width: 900, height: 700 });
-  const settings = await page.browser().newPage();
+  const setZoom = await browserZoom(t, page.browser());
   const zoom = async (factor) => {
-    await settings.evaluate(
-      (value) => new Promise((resolve) => chrome.settingsPrivate.setDefaultZoom(value, resolve)),
-      factor
-    );
+    await setZoom(factor);
     await page.waitForFunction((value) => Math.abs(devicePixelRatio - value) < 0.001, { polling: 20 }, factor);
   };
-  await settings.goto('chrome://settings/');
-  t.after(async () => {
-    await settings.evaluate(() => new Promise((resolve) => chrome.settingsPrivate.setDefaultZoom(1, resolve)));
-    await settings.close();
-  });
   await page.bringToFront();
   await zoom(0.67);
   const pane = (height) =>
