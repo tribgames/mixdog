@@ -96,6 +96,19 @@ pub(super) struct OpenThought {
     held: bool,
 }
 
+impl OpenThought {
+    /// Its words go on with `text`: the thought as far as `text` tells of it.
+    fn says(&mut self, text: &str, now: i64) -> Thought {
+        let Self { thought, held } = self;
+        thought.text.push_str(text);
+        thought.redacted &= text.trim().is_empty();
+        if !*held {
+            thought.at = now;
+        }
+        Thought { id: thought.id.clone(), text: text.to_owned(), started_at: thought.started_at, at: thought.at, redacted: thought.redacted }
+    }
+}
+
 /// `RunObserver` over progress and the port: stage and stream marks feed the progress cell, shown
 /// assistant text becomes `item/started` + `item/agentMessage/delta`.
 pub(super) struct PortObserver {
@@ -262,7 +275,7 @@ impl PortObserver {
     pub(super) fn reasoning(&self, text: String) {
         let mut open = lock(&self.reasoning);
         let now = self.clock.now_ms();
-        let OpenThought { thought, held } = match open.as_mut() {
+        let open = match open.as_mut() {
             Some(open) => open,
             // No word yet: the model thinks, and no thought is shown that could cut the text around it.
             None if text.trim().is_empty() => {
@@ -274,13 +287,10 @@ impl PortObserver {
             }
             None => self.begin_thought(&mut open, now, false),
         };
-        thought.text.push_str(&text);
-        thought.redacted &= thought.text.trim().is_empty();
-        if !*held {
-            thought.at = now;
-        }
-        lock(&self.observed).thinks(Thought { text: text.clone(), ..thought.clone() });
-        let _ = self.out.send(Shown::ReasoningDelta(thought.id.clone(), text));
+        let told = open.says(&text, now);
+        let id = told.id.clone();
+        lock(&self.observed).thinks(told);
+        let _ = self.out.send(Shown::ReasoningDelta(id, text));
     }
 
     /// The text of the response begins while words of the thought before it may still come: the thought keeps its place ahead of it.
@@ -888,6 +898,75 @@ fn record_observed_call(calls: &mut Vec<Value>, call: &mixdog_core_api::domain::
     } else {
         calls.push(entry);
         false
+    }
+}
+
+// The probe of that feature brings an allocator of its own.
+#[cfg(all(test, not(feature = "live-bytes-probe")))]
+mod thought_tests {
+    #![allow(unsafe_code, reason = "the counting allocator wraps the system allocator")]
+
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        static BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn add(bytes: usize) {
+        let _ = BYTES.try_with(|sum| sum.set(sum.get() + bytes));
+    }
+
+    struct Counting;
+
+    // SAFETY: every request goes to `System` with the caller's layout and its answer is returned unchanged; the counter only observes.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            add(layout.size());
+            // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract, which `System` shares.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            add(layout.size());
+            // SAFETY: the caller upholds `GlobalAlloc::alloc_zeroed`'s contract, which `System` shares.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            add(new_size);
+            // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract, which `System` shares.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the caller upholds `GlobalAlloc::dealloc`'s contract, which `System` shares.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    #[test]
+    fn a_delta_costs_its_own_length_however_long_the_thought_is() {
+        const LONG: usize = 1024 * 1024;
+        let mut text = String::with_capacity(LONG + 1024);
+        text.push_str(&"w".repeat(LONG));
+        let thought = Thought { id: ItemId::from("thought"), text, started_at: 1, at: 2, redacted: false };
+        let mut open = OpenThought { thought, held: false };
+        let before = BYTES.with(Cell::get);
+        let told = open.says(" more", 3);
+        let took = BYTES.with(Cell::get) - before;
+        assert!(took < 1024, "a delta of five bytes allocated {took}");
+        assert_eq!(told, Thought { id: ItemId::from("thought"), text: " more".into(), started_at: 1, at: 3, redacted: false });
+        assert_eq!((open.thought.text.len(), open.thought.at), (LONG + 5, 3));
+
+        open.held = true;
+        assert_eq!(open.says("", 9).at, 3, "a held thought ended where it was held");
+        let mut kept = OpenThought { thought: Thought { text: String::new(), redacted: true, ..told }, held: false };
+        assert!(kept.says(" ", 4).redacted);
+        assert!(!kept.says("words", 5).redacted);
+        assert!(!kept.says(" ", 6).redacted);
     }
 }
 

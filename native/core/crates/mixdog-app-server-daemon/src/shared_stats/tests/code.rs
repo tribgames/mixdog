@@ -82,7 +82,7 @@ impl Work {
                 sent.push(Sent { at: real_now() - HOUR, session: (*session).to_owned(), turn: format!("turn of {session}"), checkpoint });
             }
         }
-        code.written(code.changes(&sent, (0, i64::MAX)).await, known.to_vec(), |_| 0).await
+        code.written(code.changes(&sent, (0, i64::MAX)).await, known.to_vec(), |_| 0).await.unwrap()
     }
 
     /// Path, written and kept of each file that can be measured.
@@ -155,6 +155,45 @@ async fn a_record_is_the_turns_that_names_its_checkpoint() {
     let sent = |checkpoint: &str| [Sent { at: real_now(), session: "a".to_owned(), turn: "turn".to_owned(), checkpoint: checkpoint.to_owned() }];
     assert!(code.changes(&sent("another"), (0, i64::MAX)).await.is_empty());
     assert_eq!(code.changes(&sent("a-a.rs"), (0, i64::MAX)).await.len(), 1);
+}
+
+#[tokio::test]
+async fn what_agents_wrote_is_read_and_hashed_on_the_maintenance_lane() {
+    let work = Work::new(&[]);
+    work.write("a", &work.top, "a.rs", &lines("a", 0..4)).await;
+    let code = code(work.dir.path());
+    let sent = [Sent { at: real_now(), session: "a".to_owned(), turn: "turn".to_owned(), checkpoint: "a-a.rs".to_owned() }];
+    let held = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::InteractiveIo);
+    let changes = tokio::select! {
+        biased;
+        changes = code.changes(&sent, (0, i64::MAX)) => changes,
+        () = held.met_by_a_submit() => panic!("a record is read on the lane of what a person waits for"),
+    };
+    drop(held);
+    assert_eq!(changes.len(), 1);
+    // The checkout is looked at in the first job, the lines are hashed in the second.
+    let refused = mixdog_rt::testing::refuse_nth_job_on_this_thread(1);
+    assert!(code.written(changes, Vec::new(), |_| 0).await.is_none(), "without its job there is no answer, which is no empty one");
+    drop(refused);
+}
+
+/// Two branches are read one after the other: each fits, both together do not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_over_the_limit_is_left_out_whole() {
+    let work = Work::new(&[]);
+    let mut files = Vec::new();
+    for branch in ["one", "two"] {
+        work.git(&["checkout", "-q", "-b", branch, "main"]);
+        work.write(branch, &work.top, &format!("{branch}.rs"), &lines(branch, 0..100)).await;
+        files.extend(work.noted(&[branch], &[]).await.into_iter().map(|(_, file)| file));
+        work.commit();
+    }
+    let size = std::fs::metadata(work.top.join("two.rs")).unwrap().len();
+    let mut code = code(work.dir.path());
+    code.max_blobs = 2 * size;
+    assert!(code.standing(files.clone()).await.is_empty());
+    code.max_blobs = 3 * size;
+    assert_eq!(code.standing(files).await.len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

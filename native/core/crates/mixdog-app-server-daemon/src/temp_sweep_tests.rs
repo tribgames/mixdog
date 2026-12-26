@@ -14,6 +14,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Default)]
 struct Sessions {
     ids: Mutex<Vec<String>>,
+    /// How often they were read.
+    readings: AtomicU64,
     /// Sessions there are from the next question on.
     coming: Mutex<Vec<String>>,
     in_use: Mutex<HashSet<String>>,
@@ -43,6 +45,7 @@ impl UnusedTemp for Watch {
 #[async_trait]
 impl TempSessions for Sessions {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
+        self.readings.fetch_add(1, Ordering::SeqCst);
         let known = lock(&self.ids).clone();
         lock(&self.ids).append(&mut lock(&self.coming));
         Ok(known)
@@ -137,7 +140,7 @@ impl Rig {
     /// A sweep `later` than now.
     async fn sweep_after(&self, limits: Limits, later: Duration) -> u64 {
         let pass = after(limits, later);
-        self.sweeper.sweep_temps(&pass).await;
+        self.sweeper.sweep(false, &pass).await;
         pass.freed()
     }
 
@@ -429,6 +432,7 @@ async fn reclaim_for_space_frees_what_the_sweeps_would_and_answers_the_bytes() {
         busy,
     ];
     assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 103);
+    assert_eq!(rig.sessions.readings.load(Ordering::SeqCst), 1, "both sweeps go by one reading of the sessions");
     assert!(own.exists(), "a conversation finds its files there for a day, however low the disk");
     assert!(!agent.exists() && !stray.exists());
     assert!(kept.iter().all(|path| path.exists()));
@@ -469,17 +473,17 @@ async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
 
     rig.migrated.store(false, Ordering::SeqCst);
     let pass = after(STANDING, Duration::ZERO);
-    rig.sweeper.sweep_results(&pass).await;
+    rig.sweeper.sweep(true, &pass).await;
     assert!(lock(&rig.sessions.pruned).is_empty());
 
     rig.migrated.store(true, Ordering::SeqCst);
     rig.sessions.references_unknown.store(true, Ordering::SeqCst);
-    rig.sweeper.sweep_results(&pass).await;
+    rig.sweeper.sweep(true, &pass).await;
     assert_eq!(std::mem::take(&mut *lock(&rig.sessions.pruned)).len(), 1, "the pass stops");
     assert!(own.exists() && gone.exists());
 
     rig.sessions.references_unknown.store(false, Ordering::SeqCst);
-    rig.sweeper.sweep_results(&pass).await;
+    rig.sweeper.sweep(true, &pass).await;
     let mut pruned = lock(&rig.sessions.pruned).clone();
     pruned.sort();
     assert_eq!(pruned, [("sess_a".to_owned(), true), ("sess_gone".to_owned(), false)]);

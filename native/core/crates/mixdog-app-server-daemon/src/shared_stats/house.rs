@@ -319,7 +319,7 @@ impl House {
         let sent = self.read(move |conn| share::sent(conn, open, to)).await?;
         let changes = self.code.changes(&sent, (from, to)).await;
         let known = if changes.is_empty() { Vec::new() } else { self.read(|conn| share::code(conn, None)).await? };
-        let files = self.code.written(changes, known, |ts| state.day_of(ts)).await;
+        let files = self.code.written(changes, known, |ts| state.day_of(ts)).await.ok_or("the lines agents wrote were not looked at")?;
         let epoch = state.epoch.clone();
         self.write(move |conn| share::note_code(conn, &epoch, from, to, &files)).await
     }

@@ -21,6 +21,7 @@ use mixdog_ledger::share::Sent;
 use mixdog_ledger::share::Written;
 use mixdog_rt::LaneTokens;
 use mixdog_rt::MaintenanceIo;
+use mixdog_scm::error::ScmFailure;
 use mixdog_scm::exec::Exec;
 use mixdog_scm::git::Git;
 use mixdog_scm::git::RunOptions;
@@ -37,13 +38,15 @@ type Line = [u8; 6];
 const FILE_LINES: usize = 5000;
 /// What is noted of one day at the most, less than a megabyte. The server takes no more of a row either.
 const DAY_LINES: usize = 100_000;
-/// The blobs of one repository; one with more is not measured.
+/// The blobs read of one repository for one day; one with more is not measured.
 const MAX_BLOBS: u64 = 64 * 1024 * 1024;
 
 pub struct Code {
     records: Arc<dyn Fn() -> Store + Send + Sync>,
     git: Git,
     lane: MaintenanceIo,
+    /// [`MAX_BLOBS`], which a test lowers.
+    pub(super) max_blobs: u64,
 }
 
 /// How many of the lines written into a file still stand.
@@ -194,14 +197,52 @@ fn below(top: &Path, root: &Path, path: &str) -> Option<String> {
     (!below.is_empty() && !below.contains('\n')).then_some(below)
 }
 
+/// The new lines of `changes`, each with its day and root, those `known` to be somebody's left out.
+fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees: &HashMap<PathBuf, Option<Checkout>>) -> Vec<(PathBuf, i64, Written)> {
+    let mut a_day: HashMap<i64, usize> = HashMap::new();
+    let mut somebodys: HashMap<(String, String), HashSet<Line>> = HashMap::new();
+    for (day, file) in known {
+        mixdog_rt::job_progress();
+        let lines = unpacked(&file.lines);
+        *a_day.entry(day).or_default() += lines.len();
+        somebodys.entry((file.repo, file.path)).or_default().extend(lines);
+    }
+    let mut files = Vec::new();
+    for (day, root, Change { since, turn, record, .. }) in changes {
+        let Some(Some(tree)) = trees.get(&root) else { continue };
+        for file in record.get("files").and_then(Value::as_array).into_iter().flatten() {
+            mixdog_rt::job_progress();
+            let text = |key: &str| file.get(key).and_then(Value::as_str).unwrap_or_default();
+            if text("patchEncoding") != "utf8" {
+                continue;
+            }
+            let Some(path) = below(&tree.top, &root, text("path")).filter(|path| !is_generated(path)) else { continue };
+            let mut lines = new_lines(text("patch"));
+            if lines.len() > FILE_LINES {
+                continue;
+            }
+            let theirs = somebodys.entry((tree.common.clone(), path.clone())).or_default();
+            lines.retain(|line| theirs.insert(*line));
+            let count = a_day.entry(day).or_default();
+            if lines.is_empty() || *count + lines.len() > DAY_LINES {
+                continue;
+            }
+            *count += lines.len();
+            let (repo, branch, base) = (tree.common.clone(), tree.branch.clone(), tree.base.clone());
+            files.push((root.clone(), day, Written { turn: turn.clone(), at: since, repo, branch, base, path, lines: packed(&lines) }));
+        }
+    }
+    files
+}
+
 impl Code {
     /// `data` holds the change records of the turns.
     pub fn new(processes: Arc<dyn ProcessManager>, tokens: LaneTokens, data: &Path) -> Self {
         let lane = tokens.maintenance_io;
         let data = data.to_owned();
         // One of its own each time: it keeps an index of what it has read in memory.
-        let records = Arc::new(move || Store::new(Arc::new(LaneDisk::new(tokens)), &data));
-        Self { records, git: Git::new(Arc::new(Exec::new(processes)), lane), lane }
+        let records = Arc::new(move || Store::new(Arc::new(LaneDisk::in_background(tokens)), &data));
+        Self { records, git: Git::new(Arc::new(Exec::new(processes)), lane), lane, max_blobs: MAX_BLOBS }
     }
 
     async fn on_lane<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -209,15 +250,19 @@ impl Code {
     }
 
     async fn git(&self, folder: &Path, args: &[&str], input: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        self.git_within(folder, args, input, MAX_BLOBS).await.ok().flatten()
+    }
+
+    async fn git_within(&self, folder: &Path, args: &[&str], input: Option<Vec<u8>>, max_output: u64) -> Result<Option<Vec<u8>>, ScmFailure> {
         // A blob a partial clone lacks is not fetched for this.
         let extra_env = vec![("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned())];
-        let options = RunOptions { input, extra_env, max_output: Some(MAX_BLOBS), ..RunOptions::read() };
-        let output = self.git.outcome(&CancellationToken::new(), folder, args, &options).await.ok()?;
+        let options = RunOptions { input, extra_env, max_output: Some(max_output), ..RunOptions::read() };
+        let output = self.git.outcome(&CancellationToken::new(), folder, args, &options).await?;
         // `check-ignore` and `merge-base` say "none" with 1.
-        matches!(output.code, Some(0 | 1))
+        Ok(matches!(output.code, Some(0 | 1))
             .then_some(output)
             .filter(|output| output.success() || output.stderr.is_empty())
-            .map(|output| if output.success() { output.stdout } else { Vec::new() })
+            .map(|output| if output.success() { output.stdout } else { Vec::new() }))
     }
 
     /// What the turns of `sent` changed in the time between `from` and `to`.
@@ -244,50 +289,28 @@ impl Code {
     }
 
     /// The lines of `changes`, by the day (`day_of`) of the turn's last request. A line `known` to be somebody's stays theirs.
-    pub async fn written(&self, changes: Vec<Change>, known: Vec<(i64, Written)>, day_of: impl Fn(i64) -> i64) -> Vec<(i64, Written)> {
-        let mut a_day: HashMap<i64, usize> = HashMap::new();
-        let mut somebodys: HashMap<(String, String), HashSet<Line>> = HashMap::new();
-        for (day, file) in known {
-            let lines = unpacked(&file.lines);
-            *a_day.entry(day).or_default() += lines.len();
-            somebodys.entry((file.repo, file.path)).or_default().extend(lines);
-        }
-        let mut checkouts: HashMap<PathBuf, Option<Checkout>> = HashMap::new();
-        let mut files = Vec::new();
-        for Change { since, last, turn, record } in changes {
-            let day = day_of(last);
-            let text = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or_default();
-            let root = PathBuf::from(text("root"));
+    /// `None` when they could not be looked at.
+    pub async fn written(&self, changes: Vec<Change>, known: Vec<(i64, Written)>, day_of: impl Fn(i64) -> i64) -> Option<Vec<(i64, Written)>> {
+        let mut trees: HashMap<PathBuf, Option<Checkout>> = HashMap::new();
+        let mut found = Vec::new();
+        for change in changes {
+            let root = PathBuf::from(change.record.get("root").and_then(Value::as_str).unwrap_or_default());
             if !on_this_pc(&root) {
                 continue;
             }
-            if !checkouts.contains_key(&root) {
+            if !trees.contains_key(&root) {
                 let folder = root.clone();
-                checkouts.insert(root.clone(), self.on_lane(move || checkout(&folder)).await.flatten());
+                trees.insert(root.clone(), self.on_lane(move || checkout(&folder)).await.flatten());
             }
-            let Some(Some(tree)) = checkouts.get(&root) else { continue };
-            for file in record.get("files").and_then(Value::as_array).into_iter().flatten() {
-                let text = |key: &str| file.get(key).and_then(Value::as_str).unwrap_or_default();
-                if text("patchEncoding") != "utf8" {
-                    continue;
-                }
-                let Some(path) = below(&tree.top, &root, text("path")).filter(|path| !is_generated(path)) else { continue };
-                let mut lines = new_lines(text("patch"));
-                if lines.len() > FILE_LINES {
-                    continue;
-                }
-                let theirs = somebodys.entry((tree.common.clone(), path.clone())).or_default();
-                lines.retain(|line| theirs.insert(*line));
-                let count = a_day.entry(day).or_default();
-                if lines.is_empty() || *count + lines.len() > DAY_LINES {
-                    continue;
-                }
-                *count += lines.len();
-                let (repo, branch, base) = (tree.common.clone(), tree.branch.clone(), tree.base.clone());
-                files.push((root.clone(), day, Written { turn: turn.clone(), at: since, repo, branch, base, path, lines: packed(&lines) }));
-            }
+            found.push((day_of(change.last), root, change));
         }
-        self.without_ignored(files, &checkouts).await
+        if found.is_empty() {
+            return Some(Vec::new());
+        }
+        let trees = Arc::new(trees);
+        let of = trees.clone();
+        let files = self.on_lane(move || fresh(found, known, &of)).await?;
+        Some(self.without_ignored(files, &trees).await)
     }
 
     /// Leaves out what Git is told to ignore, and what the project itself marks as generated.
@@ -367,15 +390,17 @@ impl Code {
             };
             states.entry(state).or_default().push(file);
         }
-        let mut standing = Vec::new();
+        let (mut standing, mut left) = (Vec::new(), Some(self.max_blobs));
         for (state, files) in states {
-            standing.extend(self.standing_at(repo, &state, files).await.unwrap_or_default());
+            standing.extend(self.standing_at(repo, &state, files, &mut left).await.unwrap_or_default());
+            // Over the limit it is left out whole.
+            left?;
         }
         Some(standing)
     }
 
-    async fn standing_at(&self, repo: &Path, state: &str, files: Vec<Written>) -> Option<Vec<Standing>> {
-        let mut blobs = self.blobs(repo, state, files.iter().map(|file| file.path.clone()).collect()).await?;
+    async fn standing_at(&self, repo: &Path, state: &str, files: Vec<Written>, left: &mut Option<u64>) -> Option<Vec<Standing>> {
+        let mut blobs = self.blobs(repo, state, files.iter().map(|file| file.path.clone()).collect(), left).await?;
         let mut renames: HashMap<&str, Option<Vec<(String, String)>>> = HashMap::new();
         let mut moved: HashMap<(&str, &str), Option<String>> = HashMap::new();
         for file in files.iter().filter(|file| !blobs.contains_key(&file.path)) {
@@ -386,7 +411,7 @@ impl Code {
             let now = renames[file.base.as_str()].as_ref().map(|renames| renames.iter().fold(file.path.clone(), follow));
             moved.insert((&file.base, &file.path), now);
         }
-        blobs.extend(self.blobs(repo, state, moved.values().flatten().cloned().collect()).await?);
+        blobs.extend(self.blobs(repo, state, moved.values().flatten().cloned().collect(), left).await?);
         let standing = files.iter().filter_map(|file| {
             let path = match moved.get(&(file.base.as_str(), file.path.as_str())) {
                 Some(moved) => moved.as_ref()?,
@@ -412,14 +437,22 @@ impl Code {
         Some(renames)
     }
 
-    /// The lines of each of `paths` that `state` has.
-    async fn blobs(&self, repo: &Path, state: &str, paths: HashSet<String>) -> Option<HashMap<String, HashSet<Line>>> {
+    /// The lines of each of `paths` that `state` has. `left` is what the repository may still take; `None` once it would take more.
+    async fn blobs(&self, repo: &Path, state: &str, paths: HashSet<String>, left: &mut Option<u64>) -> Option<HashMap<String, HashSet<Line>>> {
         if paths.is_empty() {
             return Some(HashMap::new());
         }
         let paths: Vec<String> = paths.into_iter().collect();
         let input = paths.iter().map(|path| format!("{state}:{path}\n")).collect::<String>().into_bytes();
-        let out = self.git(repo, &["cat-file", "--batch"], Some(input)).await?;
+        let room = (*left)?;
+        let out = match self.git_within(repo, &["cat-file", "--batch"], Some(input), room).await {
+            Err(ScmFailure::OutputTooLarge { .. }) => {
+                *left = None;
+                return None;
+            }
+            out => out.ok().flatten()?,
+        };
+        *left = Some(room.saturating_sub(out.len() as u64));
         let read = move || {
             let (mut out, mut blobs) = (out.as_slice(), HashMap::new());
             for path in paths {
