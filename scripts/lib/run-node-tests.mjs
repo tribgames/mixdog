@@ -670,7 +670,7 @@ const FAST_GROUP_FILES = 16;
 export function planPlaces(nodeArgs, files, { testTimeoutMs, durations, limits, whole }, logPath) {
   const plan = (batches, kind) => {
     const { runArgs } = planBatches(nodeArgs, files, { testTimeoutMs }, logPath);
-    const slots = Math.min(limits[kind], concurrencyOf(runArgs, files), Math.max(1, batches.length));
+    const slots = Math.min(limits[kind].most, concurrencyOf(runArgs, files), Math.max(1, batches.length));
     return { batches, kind, slots, overlapped: batches.length > 1, batchRunArgs: () => oneAtATime(runArgs) };
   };
   if (whole) return [plan([withoutConcurrency(files)], files.length > 0 ? placeKind(files) : 'heavy')];
@@ -680,7 +680,8 @@ export function planPlaces(nodeArgs, files, { testTimeoutMs, durations, limits, 
   const size = Math.min(FAST_GROUP_FILES, Math.ceil(fast.length / (slots * 4)));
   const groups = [];
   for (let start = 0; start < fast.length; start += size) groups.push(fast.slice(start, start + size));
-  const ordered = (durations && durationOrder(heavy, durations, limits.heavy)) || heavy;
+  // The order counts from two places on, however many there will be.
+  const ordered = (durations && durationOrder(heavy, durations, 2)) || heavy;
   return [
     { ...plan(groups, 'fast'), addTotals: groups.length > 1 },
     plan(
