@@ -174,8 +174,8 @@ test('ignored deletions answer undefined and send nothing; refused ones are unkn
   }
   assert.deepEqual([calls, notified], [[], []]);
   // one table: the six of desktop-ops-new-a, visualizeRemoteViewing (desktop-ops-gaps-5r) and visualizeRemoteConversation,
-  // and the five remote-access members and termActivity (desktop-ops-new-b)
-  assert.equal(SECTION_READ_DESKTOP_OPERATIONS.length, 14);
+  // the five remote-access members and termActivity (desktop-ops-new-b), and readReplyStyle
+  assert.equal(SECTION_READ_DESKTOP_OPERATIONS.length, 15);
 });
 
 test('the remote-access and terminal-activity reads come from the held sections, as Node returned them', async () => {

@@ -26,7 +26,8 @@ async function launchRail(t, { pinned }) {
   const reads = [];
   const answer = async (requests) =>
     requests.map(({ capability }) => {
-      reads.push(capability);
+      // Whether statistics are offered is asked once the app has started, whatever the meter shows.
+      if (capability !== 'getSharedStats') reads.push(capability);
       return { ok: true, value: capability === 'getUsageDashboard' ? CACHED : null };
     });
   window.mixdogDesktop = {

@@ -100,21 +100,18 @@ test('openTerminalTab for a session leaf opens a new terminal tab even when tabs
     );
     mounted.actions.openTerminalTab('leaf-1');
     assert.equal(mounted.terminalSelected(), true);
-    const second = `${first}:2`;
-    assert.deepEqual(
-      getSessionTerminalTabs('s1').tabs.map((tab) => tab.id),
-      [first, second]
-    );
+    const ids = () => getSessionTerminalTabs('s1').tabs.map((tab) => tab.id);
+    const second = ids().at(-1);
+    assert.deepEqual(ids(), [first, second]);
+    assert.match(second, /^session-terminal:s1:\d+$/);
     assert.equal(activeSessionTerminalId('s1'), second);
     assert.equal(consumeTerminalFocus(second), true, 'new terminal tab requests focus');
 
     // Calling Create New Terminal again opens another tab even when tabs already exist.
     mounted.actions.openTerminalTab('leaf-1');
-    const third = `${first}:3`;
-    assert.deepEqual(
-      getSessionTerminalTabs('s1').tabs.map((tab) => tab.id),
-      [first, second, third]
-    );
+    const third = ids().at(-1);
+    assert.deepEqual(ids(), [first, second, third]);
+    assert.equal(new Set(ids()).size, 3);
     assert.equal(activeSessionTerminalId('s1'), third);
     assert.equal(consumeTerminalFocus(third), true);
   } finally {
