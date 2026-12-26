@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { recordGatePass } from './lib/gate-pass-record.mjs';
+import { waitForFile } from './lib/wait-for-file.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -466,4 +467,38 @@ test('--changed-since runs one partial preflight via scripts/test.mjs, forwards 
   assert.equal(await readFile(passFile(root), 'utf8'), passBefore);
   assert.deepEqual(await passesOf(root), [base]);
   assert.equal(JSON.parse(await readFile(timingsFile, 'utf8')).ms['src/other.test.mjs'], 4321);
+});
+
+test('a gate whose starter ended takes its build with it', async (t) => {
+  const root = await stubbedCheckout(t, { desktopScripts: { 'build:fast': 'node lasting.mjs' } });
+  const started = join(root, 'apps', 'desktop', 'started');
+  await writeFile(
+    join(root, 'apps', 'desktop', 'lasting.mjs'),
+    `import { renameSync, writeFileSync } from 'node:fs';
+writeFileSync('started.tmp', String(process.pid));
+renameSync('started.tmp', 'started');
+setInterval(() => {}, 1000);
+`
+  );
+  const env = { ...process.env, TEMP: root, TMP: root, TMPDIR: root, GIT_CEILING_DIRECTORIES: dirname(root) };
+  for (const name of ['CI', 'NODE_TEST_CONTEXT', 'npm_lifecycle_event']) delete env[name];
+  const gate = JSON.stringify([join(root, 'scripts', 'gate-local.mjs'), '--test-concurrency=4']);
+  // Windows would otherwise end a child of Node with its parent.
+  const starter = spawn(
+    process.execPath,
+    [
+      '-e',
+      `require('node:child_process').spawn(process.execPath, ${gate}, { stdio: 'inherit', detached: true, windowsHide: true });
+       setInterval(() => {}, 1000);`,
+    ],
+    { cwd: root, env, stdio: ['ignore', 'pipe', 'inherit'] }
+  );
+  starter.stdout.resume();
+  const closed = new Promise((resolve) => starter.once('close', resolve));
+  await waitForFile(started, 60_000);
+  const pid = Number(await readFile(started, 'utf8'));
+  starter.kill('SIGKILL');
+  // The pipe closes with the last process that holds it, the gate included.
+  await closed;
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });

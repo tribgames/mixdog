@@ -86,7 +86,7 @@ const placesDir = (env = process.env) =>
   env[PLACES_DIR_ENV] || join(userInfo().homedir, '.cache', 'mixdog-test-places');
 
 // A socket path is limited to about 100 characters, so it does not lie in the places folder.
-const pipeOf = (run) => (isWindows ? `\\\\.\\pipe\\mixdog-test-${run}` : `/tmp/mixdog-test-${run}.sock`);
+export const pipeOf = (run) => (isWindows ? `\\\\.\\pipe\\mixdog-test-${run}` : `/tmp/mixdog-test-${run}.sock`);
 
 // <order>-<run>-<number>: tickets sort by age, and by run where two were numbered at once.
 const TICKET = /^\d{12}-([0-9a-f]{16})-\d+$/;
@@ -96,14 +96,18 @@ const START = /^(\d{12}-[0-9a-f]{16}-\d+)\.(\d+)(\+?)$/;
 
 const NOBODY_THERE = new Set(['ENOENT', 'ECONNREFUSED']);
 const ENDED_MEANWHILE = new Set(['ECONNRESET', 'EPIPE']);
+// A run answers from its event loop, which only starts processes and reads small files: milliseconds, and seconds where
+// Windows lets a starved process on. A run silent for this long hangs. Runs ahead are asked again as often.
+const ANSWERS_WITHIN_MS = 30_000;
 
 /** Joins the runs that share `dir`. `take(kind)` resolves to the function that gives the place back, or to null once
- *  `stop()` was called. */
+ *  `stop()` was called. A run that cannot use the folder keeps to the least number of places by itself. */
 export async function openPlaces({
   dir = placesDir(),
   limits = placeLimits(),
   say = (text) => console.error(text),
   sample = sampleMachine,
+  answersWithin = ANSWERS_WITHIN_MS,
 } = {}) {
   const run = randomBytes(8).toString('hex');
   const mine = new Set();
@@ -117,6 +121,7 @@ export async function openPlaces({
   const numbering = { heavy: Promise.resolve(), fast: Promise.resolve() };
   let stopped = false;
   let said = false;
+  let alone = null;
 
   const look = () => {
     const { resolve } = change;
@@ -186,8 +191,10 @@ export async function openPlaces({
     }
   }
 
-  // Resolves once `other` answered (true), is known to have ended (false), or ended while answering (undefined).
+  // Resolves once `other` answered (true), is known to have ended or to hang (false), or ended while answering
+  // (undefined).
   function reach(other) {
+    if (stopped) return undefined;
     const known = links.get(other);
     if (known) return known.answer;
     const link = { greeted: false };
@@ -196,6 +203,10 @@ export async function openPlaces({
       const socket = connect(pipeOf(other));
       let code;
       link.socket = socket;
+      const timer = setTimeout(() => {
+        resolve(false);
+        socket.destroy();
+      }, answersWithin);
       socket.on('data', () => {
         link.greeted = true;
         resolve(true);
@@ -206,7 +217,9 @@ export async function openPlaces({
         if (!NOBODY_THERE.has(code) && !ENDED_MEANWHILE.has(code)) reject(error);
       });
       socket.on('close', () => {
+        clearTimeout(timer);
         links.delete(other);
+        if (!isWindows && NOBODY_THERE.has(code)) void rm(pipeOf(other), { force: true });
         resolve(NOBODY_THERE.has(code) ? false : undefined);
         look();
       });
@@ -218,7 +231,9 @@ export async function openPlaces({
   // others behind all the files it could start if there were any.
   function queue(kind) {
     const next = numbering[kind].then(async () => {
-      while (!stopped && waiting[kind] >= Math.max(1, limits[kind].least - running[kind])) await change.promise;
+      while (!stopped && !alone && waiting[kind] >= Math.max(1, limits[kind].least - running[kind]))
+        await change.promise;
+      if (alone) throw alone;
       if (stopped) return null;
       waiting[kind] += 1;
       return draw(kind);
@@ -238,10 +253,25 @@ export async function openPlaces({
     running[kind] += 1;
     announce();
     return async () => {
-      await remove(kind, name);
       running[kind] -= 1;
-      await withdraw(kind, ticket);
+      try {
+        await remove(kind, name);
+        await withdraw(kind, ticket);
+      } catch (error) {
+        await goAlone(error);
+      }
     };
+  }
+
+  async function goAlone(error) {
+    if (!alone) {
+      alone = error;
+      say(
+        `Test places cannot be shared with other runs (${error.message}): this run alone keeps to ${limits.heavy?.least} heavy and ${limits.fast?.least} fast at once`
+      );
+      for (const name of mine) await rm(join(dir, name), { force: true }).catch(() => {});
+    }
+    look();
   }
 
   // Only the first ticket in line that does not run yet comes here, so of each kind one run at a time looks for room,
@@ -252,7 +282,7 @@ export async function openPlaces({
     const every = LOOK_EVERY_MS[kind];
     const now = sample();
     const before = samples[kind];
-    const usable = before && before.at >= added && now.at - before.at < 3 * every;
+    const usable = before && before.at >= added && now.at >= before.at && now.at - before.at < 3 * every;
     if (usable && now.at - before.at >= every) {
       samples[kind] = now;
       const otherKind = kind === 'heavy' ? 'fast' : 'heavy';
@@ -265,16 +295,34 @@ export async function openPlaces({
         await remove(kind, name);
       }
     } else if (!usable) samples[kind] = now;
-    const timer = setTimeout(look, Math.max(1, samples[kind].at + every - Date.now()));
+    const timer = setTimeout(look, Math.min(every, Math.max(1, samples[kind].at + every - Date.now())));
     await changed;
     clearTimeout(timer);
     return null;
   }
 
   async function take(kind) {
+    if (!alone) {
+      try {
+        return await takeShared(kind);
+      } catch (error) {
+        await goAlone(error);
+      }
+    }
+    while (!stopped && running[kind] >= limits[kind].least) await change.promise;
+    if (stopped) return null;
+    running[kind] += 1;
+    return async () => {
+      running[kind] -= 1;
+      look();
+    };
+  }
+
+  async function takeShared(kind) {
     let ticket = await queue(kind);
     while (ticket) {
       const changed = change.promise;
+      if (alone) throw alone;
       if (stopped) {
         await withdraw(kind, ticket);
         return null;
@@ -293,15 +341,12 @@ export async function openPlaces({
       const others = [...new Set(ahead.map(runOf))].filter((other) => other !== run);
       const unheard = others.filter((other) => !links.get(other)?.greeted);
       if (unheard.length > 0) {
-        for (const other of unheard) {
-          if (stopped) break;
-          if ((await reach(other)) !== false) continue;
-          for (const dead of ahead.filter((name) => runOf(name) === other)) {
-            const itsStart = now.starts.get(dead)?.name;
-            if (itsStart) await remove(kind, itsStart);
-            await remove(kind, dead);
-          }
-          if (!isWindows) await rm(pipeOf(other), { force: true });
+        const answers = await Promise.all(unheard.map(reach));
+        const lost = unheard.filter((_, index) => answers[index] === false);
+        for (const dead of ahead.filter((name) => lost.includes(runOf(name)))) {
+          const itsStart = now.starts.get(dead)?.name;
+          if (itsStart) await remove(kind, itsStart);
+          await remove(kind, dead);
         }
         // What changed before a run was listening to it is seen only by looking again.
         continue;
@@ -335,7 +380,8 @@ export async function openPlaces({
     async close() {
       stop();
       await Promise.all(Object.values(numbering));
-      for (const ticket of mine) await rm(join(dir, ticket), { force: true, maxRetries: 5 });
+      // Nobody counts what cannot be removed once the pipe is closed.
+      for (const name of mine) await rm(join(dir, name), { force: true, maxRetries: 5 }).catch(() => {});
       server.close();
       for (const socket of listeners) socket.destroy();
     },
