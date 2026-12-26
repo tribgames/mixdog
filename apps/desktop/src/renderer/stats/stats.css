@@ -1313,19 +1313,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   color: var(--mx-text);
 }
 .pubstats-to {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
   white-space: nowrap;
-}
-.pubstats-to > svg {
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-.pubstats-tilefield:hover .pubstats-to > svg,
-.pubstats-to:focus-visible > svg,
-[data-phone] .pubstats-to > svg {
-  opacity: 1;
 }
 /* The whole field is what one is at. */
 .pubstats-window .pubstats-to:focus-visible {
@@ -1361,27 +1349,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-tilefield.is-picks {
   padding-bottom: 18px;
-  background: color-mix(in srgb, var(--mx-accent) 9%, var(--mx-popup-bg));
-  box-shadow: none;
-}
-.pubstats-tilefield.is-picks:hover {
-  background: color-mix(in srgb, var(--mx-accent) 12%, var(--mx-popup-bg));
-}
-.pubstats-window .pubstats-tilefield.is-picks > h3 {
-  color: var(--mx-text);
-}
-.pubstats-tilefield.is-picks > .pubstats-act {
-  position: absolute;
-  top: 14px;
-  inset-inline-end: 16px;
-}
-.pubstats-act.is-main {
-  min-width: 76px;
-  height: 32px;
-}
-.pubstats-act.is-main > .mx-button.is-set:not(#_) {
-  min-width: 76px;
-  font-weight: var(--mx-weight-semibold);
 }
 .pubstats-window .is-picks > ol {
   display: grid;
@@ -1695,14 +1662,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 [data-phone] .pubstats-board {
   padding-bottom: 32px;
-}
-[data-phone] .is-picks > .pubstats-act {
-  top: 10px;
-  height: 36px;
-}
-[data-phone] .is-picks > .pubstats-act > .mx-button.is-set:not(#_) {
-  min-height: 36px;
-  height: 36px;
 }
 
 /* ── while it loads: the same places, no colour, the words as bars ── */

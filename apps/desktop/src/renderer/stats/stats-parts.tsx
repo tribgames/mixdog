@@ -147,7 +147,6 @@ export const percent = (value: number) => `${value.toFixed(value === 100 ? 0 : v
 
 /** One place, one width: what is in use says so there, what is not has its button there. */
 export function Act({
-  main = false,
   used,
   label,
   name,
@@ -155,8 +154,6 @@ export function Act({
   disabled,
   onPress,
 }: {
-  /** The one press a page is about. */
-  main?: boolean;
   used: boolean;
   label: string;
   /** What it is about, for whoever does not see the row. */
@@ -165,21 +162,20 @@ export function Act({
   disabled?: boolean;
   onPress(): void;
 }) {
-  const place = main ? 'pubstats-act is-main' : 'pubstats-act';
-  if (useContext(LoadingContext)) return <span className={place} />;
+  if (useContext(LoadingContext)) return <span className="pubstats-act" />;
   if (used) {
     return (
-      <span className={place}>
+      <span className="pubstats-act">
         <Check size={14} strokeWidth={1.5} aria-hidden="true" />
         {t('In use')}
       </span>
     );
   }
   return (
-    <span className={place}>
+    <span className="pubstats-act">
       <Button
-        variant={main ? 'primary' : 'quiet'}
-        size={main ? 'md' : 'sm'}
+        variant="quiet"
+        size="sm"
         busy={busy}
         disabled={disabled}
         aria-label={`${name} ${label}`}

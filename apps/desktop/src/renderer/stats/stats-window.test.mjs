@@ -59,18 +59,14 @@ test('the menu has the pages in the order of the owner', async (t) => {
 const tile = (all, name) => all(`.pubstats-tilefield.is-${name}`)[0];
 const wordsOf = (element, selector) => [...element.querySelectorAll(selector)].map(({ textContent }) => textContent);
 
-test('Dashboard: the best of the leading agents, set with one press', async (t) => {
-  const { all, texts, click, host } = await open(t);
+test('Dashboard: the best of the leading agents; no tile has a button but its head', async (t) => {
+  const { all, texts } = await open(t);
   assert.deepEqual(texts('.is-picks li'), ['LeadHighClaude Opus 5.6', 'WorkerHighGPT-6.3 Astra']);
-  await click(tile(all, 'picks').querySelector('.pubstats-act button'));
-  await waitFor(() => host.calls.length === 2);
   assert.deepEqual(
-    host.calls.map(([name, first]) => [name, first.model ?? first]),
-    [
-      ['setRoute', 'claude-opus-5-6'],
-      ['setAgentRoute', 'worker'],
-    ]
+    all('.pubstats-tilefield').map((field) => [...field.querySelectorAll('button')].map(({ className }) => className)),
+    all('.pubstats-tilefield').map(() => ['pubstats-to'])
   );
+  assert.equal(all('.pubstats-to svg').length, 0);
 });
 
 test('Dashboard: the four figures, each with the leading model that has it', async (t) => {
@@ -83,21 +79,29 @@ test('Dashboard: the four figures, each with the leading model that has it', asy
   ]);
 });
 
-test('Dashboard: a tile opens its page, a discipline the performance sorted by it', async (t) => {
-  const { all, texts, click, goTo } = await open(t);
-  await click(tile(all, 'plans').querySelector('li'));
-  assert.equal(texts('.mx-dialog-name h2')[0], 'Plan share');
-  await goTo('Dashboard');
-  await click(all('.pubstats-tilefield.is-fact')[2]);
-  assert.equal(texts('.pubstats-menu [aria-current]')[0], 'Performance');
-  assert.equal(texts('.pubstats-sort[aria-pressed="true"]')[0], 'Time per task');
+test('Dashboard: every tile opens its page, from anywhere on it and from its head', async (t) => {
+  const { all, texts, click, goTo, host } = await open(t);
+  const pages = [
+    ...[['Recommended models'], ['Performance', 'Code kept'], ['Performance', 'Limit per task']],
+    ...[['Performance', 'Time per task'], ['Share'], ['Share'], ['Extensions'], ['Connectors'], ['Share'], ['Value']],
+  ];
+  for (const [at, [page, sorted]] of pages.entries()) {
+    for (const part of ['*:last-child', '.pubstats-to']) {
+      await click(all('.pubstats-tilefield')[at].querySelector(part));
+      assert.equal(texts('.pubstats-menu [aria-current]')[0], page, `tile ${at}`);
+      assert.equal(texts('.pubstats-sort[aria-pressed="true"]')[0], sorted, `tile ${at}`);
+      await goTo('Dashboard');
+    }
+  }
+  assert.deepEqual(host.calls, []);
 });
 
-test('Dashboard without a provider: the models all the same, and the way to connect one', async (t) => {
+test('Dashboard without a provider: the models all the same', async (t) => {
   const { all, texts, click, opened } = await open(t, { connected: [] });
   assert.equal(texts('.is-picks li').length, 2);
-  await click(tile(all, 'picks').querySelector('.pubstats-act button'));
-  assert.deepEqual(opened, ['closed', 'providers']);
+  await click(tile(all, 'picks'));
+  assert.equal(texts('.pubstats-menu [aria-current]')[0], 'Recommended models');
+  assert.deepEqual(opened, []);
 });
 
 test('Dashboard, some missing: a figure is a line without a name, a tile says so and keeps its place', async (t) => {
@@ -276,6 +280,9 @@ test('Recommended models: one press sets the model for its agent, through what i
   assert.deepEqual(host.calls, [
     ['setAgentRoute', 'worker', { provider: 'openai-oauth', model: 'gpt-6.3-astra', effort: 'high' }],
   ]);
+  await click(button('Lead Claude Opus 5.6 Apply'));
+  assert.equal(host.calls[1][0], 'setRoute');
+  assert.equal(host.calls[1][1].model, 'claude-opus-5-6');
   await click(button('Lead Gemini 4 Neon Connect'));
   assert.deepEqual(opened, ['closed', 'providers']);
 });

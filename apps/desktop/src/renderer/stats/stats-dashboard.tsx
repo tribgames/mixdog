@@ -1,5 +1,4 @@
-import { ChevronRight } from 'lucide-react';
-import { type CSSProperties, type MouseEvent, type ReactNode, useContext, useState } from 'react';
+import { type CSSProperties, type ReactNode, useContext, useState } from 'react';
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
@@ -20,7 +19,6 @@ import {
 } from './stats-figures';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
 import {
-  Act,
   Big,
   hinted,
   inked,
@@ -55,23 +53,18 @@ function Tile({
   onPress(): void;
   children: ReactNode;
 }) {
-  const press = (event: MouseEvent) => {
-    const button = (event.target as Element).closest('button');
-    if (!button || button.matches('.pubstats-to')) onPress();
-  };
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the button in its head answers to the keys
     // biome-ignore lint/a11y/noStaticElementInteractions: the button in its head is what it is
     <section
       className={`pubstats-tilefield is-${name}`}
       data-empty={known ? undefined : ''}
-      onClick={known ? press : undefined}
+      onClick={known ? onPress : undefined}
     >
       <h3>
         {known ? (
           <button type="button" className="pubstats-to" {...hinted(tip)}>
             {title}
-            <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         ) : (
           <span {...hinted(tip)}>{title}</span>
@@ -85,16 +78,14 @@ function Tile({
 /** The agents whose model matters most. */
 const LEADING = STATS_AGENTS.filter(({ id }) => id === 'lead' || id === 'worker' || id === 'reviewer');
 
-/** The best model of the three leading agents, of those a connected provider runs, and one press for all of them. */
-function PicksTile({ view, onPress }: { view: StatsView; onPress(): void }) {
-  const { figures, routes } = view;
+/** The best model of the three leading agents, of those a connected provider runs. */
+function PicksTile({ view: { figures, routes }, onPress }: { view: StatsView; onPress(): void }) {
   const loading = useContext(LoadingContext);
   const best = LEADING.flatMap((agent) => {
     const [own] = picksOf(figures, agent.id, (row) => routes.routeOf(agent.id, row) !== null, 1);
     const [row] = own ? [own] : picksOf(figures, agent.id, undefined, 1);
-    return row ? [{ agent, row, usable: Boolean(own) }] : [];
+    return row ? [{ agent, row }] : [];
   });
-  const usable = best.filter((one) => one.usable);
   return (
     <LoadingContext.Provider value={loading || !routes.ready}>
       <Tile
@@ -126,30 +117,6 @@ function PicksTile({ view, onPress }: { view: StatsView; onPress(): void }) {
             </li>
           ))}
         </ol>
-        {usable.length ? (
-          <Act
-            main
-            used={usable.every(({ agent, row }) => routes.inUse(agent.id, row))}
-            label={t('Apply')}
-            name={t('Recommended models')}
-            busy={routes.saving === 'best'}
-            disabled={Boolean(routes.saving)}
-            onPress={() =>
-              void routes.apply(
-                'best',
-                usable.map(({ agent, row }) => ({ agent: agent.id, row }))
-              )
-            }
-          />
-        ) : (
-          <Act
-            main
-            used={false}
-            label={t('Connect a provider')}
-            name={t('Recommended models')}
-            onPress={view.onConnectProvider}
-          />
-        )}
       </Tile>
     </LoadingContext.Provider>
   );
