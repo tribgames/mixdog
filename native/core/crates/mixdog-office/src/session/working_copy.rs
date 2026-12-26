@@ -109,15 +109,31 @@ pub fn materialize_working_copy<P: WriteProof>(
     if js_to_lowercase(&target) == js_to_lowercase(&source) {
         return Err("portable editing requires an output path different from the source".to_owned());
     }
+    let existed = assert_copy_loses_nothing(proof, &source, &target)?;
     mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
     note.note_write(Path::new(&target));
     mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
     registry.retarget(env, handle, target.clone());
     let mut session = lock(handle);
     session.reads_source = false;
-    session.working_copy_created = true;
+    session.working_copy_created = !existed;
     session.known_files.copied(Path::new(&source), Path::new(&target));
     Ok(target)
+}
+
+/// Whether the working copy's `target` is there already. A file that holds anything but the source's own bytes, an earlier edit
+/// included, is refused: copying the source over it would lose that.
+pub(crate) fn assert_copy_loses_nothing<P: ReadProof>(proof: &P, source: &str, target: &str) -> Result<bool, String> {
+    if !exists(proof, target) {
+        return Ok(false);
+    }
+    let read = |path: &str| mixdog_fsio::read(proof, path).map_err(|error| error.to_string());
+    if read(source)? != read(target)? {
+        return Err(format!(
+            "{target} already exists and differs from {source}, so it was not replaced: open {target} to go on from it, or open the document with another output"
+        ));
+    }
+    Ok(true)
 }
 
 /// `fullPath(path, cwd)`: an absolute path stays itself, a relative one is taken against the call's folder (the process's

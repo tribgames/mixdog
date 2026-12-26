@@ -165,7 +165,7 @@ fn batch<P: WriteProof>(
             let _ = if owned_background(state) {
                 reopen_background_excel_session(actions, state, "")
             } else {
-                restore_excel_checkpoint(actions, &document, &excel_checkpoint).map_err(text)
+                restore_excel_checkpoint(&document, &excel_checkpoint).map_err(text)
             };
         }
         // This handle is the reference the batch took to the deck. A reload that falls back to a full reopen quits the
@@ -346,7 +346,7 @@ pub fn invoke_session_action<P: WriteProof>(
                 document = document_of(state)?;
             } else {
                 let undo_units = convert::to_int(&payload::property(request, "undoUnits"))?;
-                rollback_live_document(actions, &document, &format, &checkpoint, undo_units).map_err(text)?;
+                rollback_live_document(&document, &format, &checkpoint, undo_units).map_err(text)?;
             }
             let value = actions.session_snapshot(&document, &format, request).map_err(text)?;
             if state.mode == Mode::Background {

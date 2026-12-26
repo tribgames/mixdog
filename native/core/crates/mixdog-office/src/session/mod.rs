@@ -381,7 +381,8 @@ pub struct Session {
     pub owner_thread: Option<String>,
     /// The session reads the source itself; the first edit makes the working copy.
     pub reads_source: bool,
-    /// This session created its working copy on disk (copied from `source`), so an unmodified copy can be removed on close.
+    /// This session created its working copy on disk (copied from `source`, where no file was), so an unmodified copy can be
+    /// removed on close.
     pub working_copy_created: bool,
     /// The legacy binary file this package was converted from.
     pub converted_from: String,

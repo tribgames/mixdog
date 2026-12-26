@@ -100,6 +100,52 @@ fn a_portable_open_works_on_a_copy_beside_the_source() {
 }
 
 #[test]
+fn a_working_copy_never_replaces_a_file_that_holds_something_else() {
+    let office = Harness::new();
+    office.put("hubs.csv", "a,b\n1,2\n");
+    office.put("mine.csv", "mine\n");
+    let open = |output: &str| office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": output }));
+    let refused = open("mine.csv");
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("already exists")), "{refused}");
+    assert_eq!(office.read("mine.csv"), "mine\n");
+    // A file that held the same is still there after the session on it ends.
+    office.put("same.csv", "a,b\n1,2\n");
+    office.call(json!({ "action": "close", "session": session_of(&open("same.csv")) }));
+    assert_eq!(office.read("same.csv"), "a,b\n1,2\n");
+
+    let edit = |value: &str| {
+        let session = session_of(&office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" })));
+        let edited = office.call(json!({ "action": "batch", "session": session, "operations": [{ "op": "set_cell", "cell": "A1", "value": value }] }));
+        office.call(json!({ "action": "close", "session": session }));
+        edited
+    };
+    assert_eq!(edit("first")["ok"], true);
+    let refused = edit("second");
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("hubs.mixdog-edit.csv already exists")), "{refused}");
+    assert!(office.read("hubs.mixdog-edit.csv").starts_with("first,b"));
+    // A copy with no edit in it is renewed.
+    office.put("hubs.mixdog-edit.csv", "a,b\n1,2\n");
+    assert_eq!(edit("third")["ok"], true);
+    assert!(office.read("hubs.mixdog-edit.csv").starts_with("third,b"));
+}
+
+#[test]
+fn an_extracted_pdf_replaces_a_file_only_with_overwrite() {
+    let office = Harness::new();
+    let created = office.call(json!({ "action": "create", "path": "sample.pdf", "blocks": [{ "type": "paragraph", "text": "Page." }] }));
+    office.put("part.pdf", "mine");
+    let extract = |overwrite: bool| {
+        let operation = json!({ "op": "extract_pages", "page": 1, "output": "part.pdf", "overwrite": overwrite });
+        office.call(json!({ "action": "batch", "session": session_of(&created), "operations": [operation] }))
+    };
+    let refused = extract(false);
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("already exists")), "{refused}");
+    assert_eq!(office.read("part.pdf"), "mine");
+    assert_eq!(extract(true)["ok"], true);
+    assert_ne!(std::fs::read(office.docs.join("part.pdf")).expect("read"), b"mine");
+}
+
+#[test]
 fn the_issues_of_a_delimited_file_name_ragged_rows_and_values_a_spreadsheet_would_execute() {
     let office = Harness::new();
     office.put("hubs.csv", "지점,출고,비고\n대전,48210,정상\n광주,31880\n부산,40120,=HYPERLINK(\"http://example.com\",\"확인\")\n");

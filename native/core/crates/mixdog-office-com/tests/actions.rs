@@ -275,10 +275,10 @@ fn actions<'a>(platform: &'a FakePlatform, apps: &'a ScriptedApplications, drive
     Actions { env: Env { platform, applications: apps }, proof: &Unlaned, drivers }
 }
 
-#[test]
-fn a_workbook_is_restored_from_its_checkpoint_sheet_by_sheet_with_alerts_put_back() {
+/// The calls up to the checkpoint's sheets: the book is object 3 with sheets 21 and 22, its application 1, the checkpoint opens as
+/// 11 with the sheets `checkpoint`.
+fn checkpoint_opened(checkpoint: &[u64]) -> Log {
     let mut log = Log::default();
-    // The book is object 3; its application 1; the checkpoint opens as 11.
     log.get(3, "Application", obj(1));
     log.get(1, "DisplayAlerts", b(true));
     log.put(1, "DisplayAlerts", b(false));
@@ -288,28 +288,67 @@ fn a_workbook_is_restored_from_its_checkpoint_sheet_by_sheet_with_alerts_put_bac
     log.next(20, obj(21));
     log.next(20, obj(22));
     log.end_of_enumeration(20);
+    log.get(11, "Worksheets", obj(30));
+    for sheet in checkpoint {
+        log.next(30, obj(*sheet));
+    }
+    log.end_of_enumeration(30);
+    log
+}
+
+/// The last of the book's `count` sheets read.
+fn last_sheet_read(log: &mut Log, count: i32, sheet: u64) {
     log.get(3, "Worksheets", obj(20));
-    log.call(20, "Add", vec![], obj(23));
-    log.put(23, "Name", s("__MixdogRestoref4c30000"));
+    log.get(20, "Count", i4(count));
+    log.get_with(20, "Item", vec![i4(count)], obj(sheet));
+}
+
+fn restore(log: &Log) -> ComResult<()> {
+    let fake = log.fake();
+    let outcome = restore_excel_checkpoint(&fake.object(3), "C:\\cp.xlsx");
+    fake.finish();
+    outcome
+}
+
+#[test]
+fn a_workbook_is_restored_from_its_checkpoint_sheet_by_sheet_with_alerts_put_back() {
+    let mut log = checkpoint_opened(&[31]);
+    last_sheet_read(&mut log, 2, 22);
+    log.call(31, "Copy", vec![missing(), obj(22)], empty());
+    last_sheet_read(&mut log, 3, 24);
     log.call(21, "Delete", vec![], empty());
     log.call(22, "Delete", vec![], empty());
-    log.get(11, "Worksheets", obj(30));
-    log.next(30, obj(31));
-    log.end_of_enumeration(30);
-    log.get(3, "Worksheets", obj(20));
-    log.get(3, "Worksheets", obj(20));
-    log.get(20, "Count", i4(1));
-    log.get_with(20, "Item", vec![i4(1)], obj(24));
-    log.call(31, "Copy", vec![missing(), obj(24)], empty());
-    log.call(23, "Delete", vec![], empty());
+    // Beside the originals the copy and its table came in under other names.
+    log.get(31, "Name", s("Data"));
+    log.put(24, "Name", s("Data"));
+    log.get(31, "ListObjects", obj(40));
+    log.next(40, obj(42));
+    log.end_of_enumeration(40);
+    log.get(24, "ListObjects", obj(41));
+    log.next(41, obj(43));
+    log.end_of_enumeration(41);
+    log.get(42, "Name", s("Table1"));
+    log.put(43, "Name", s("Table1"));
     log.put(3, "Saved", b(false));
     log.call(11, "Close", vec![b(false)], empty());
     log.put(1, "DisplayAlerts", b(true));
-    let fake = log.fake();
-    let (platform, apps) = (FakePlatform::new(), ScriptedApplications::new());
-    let actions = actions(&platform, &apps, word_drivers(&[], &[]));
-    restore_excel_checkpoint(&actions, &fake.object(3), "C:\\cp.xlsx").expect("restored");
-    fake.finish();
+    restore(&log).expect("restored");
+}
+
+#[test]
+fn a_checkpoint_sheet_that_does_not_copy_leaves_the_workbooks_own_sheets() {
+    let mut log = checkpoint_opened(&[31, 32]);
+    last_sheet_read(&mut log, 2, 22);
+    log.call(31, "Copy", vec![missing(), obj(22)], empty());
+    last_sheet_read(&mut log, 3, 24);
+    last_sheet_read(&mut log, 3, 24);
+    let error =
+        json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": "no copy", "inner_message": "no copy", "unknown_member": false});
+    log.push(json!({"obj": 32, "kind": "call", "member": "Copy", "flags": 3, "args": [missing(), obj(24)], "error": error}));
+    log.call(24, "Delete", vec![], empty());
+    log.call(11, "Close", vec![b(false)], empty());
+    log.put(1, "DisplayAlerts", b(true));
+    assert!(restore(&log).is_err());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

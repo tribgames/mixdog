@@ -69,38 +69,62 @@ fn copy_saved_file(source: &str, output: &str) -> Result<()> {
         .map_err(|error| Error::host(format!("Save-copy of {source} to {output} failed: {error}")))
 }
 
+/// The last worksheet of a workbook.
+fn last_sheet(book: &Obj) -> Result<Com> {
+    let sheets = book.get("Worksheets")?;
+    let count = sheets.member("Count")?;
+    item_with(&sheets, count)
+}
+
+/// Each of `sheets` copied after the workbook's last sheet, kept in `copies` with the copy made of it.
+fn copy_sheets(book: &Obj, sheets: Vec<Com>, copies: &mut Vec<(Com, Com)>) -> Result<()> {
+    for sheet in sheets {
+        sheet.call_member("Copy", &[Com::Missing, last_sheet(book)?])?;
+        copies.push((sheet, last_sheet(book)?));
+    }
+    Ok(())
+}
+
 /// The sheets of a workbook put back from a checkpoint copy: the original sheets are replaced by the checkpoint's, so
-/// every cell, name and chart is as it was when the copy was taken.
-fn replace_sheets<P: WriteProof>(actions: &Actions<'_, P>, book: &Obj, app: &Com, checkpoint: &str, source: &mut Option<Com>) -> Result<()> {
+/// every cell, name and chart is as it was when the copy was taken. No original is deleted before every copy is in; until one is,
+/// a failure takes the copies out again.
+fn replace_sheets(book: &Obj, app: &Com, checkpoint: &str, source: &mut Option<Com>) -> Result<()> {
     let opened = app.member("Workbooks")?.call_member("Open", &[Com::from(checkpoint), Com::Null, Com::Bool(true)])?;
     let opened = source.insert(opened);
     let original_sheets = items_of(&book.get("Worksheets")?)?;
-    let temporary = book.get("Worksheets")?.call_member("Add", &[])?;
-    let guid = actions.env.platform.new_guid_n();
-    temporary.set_member("Name", Com::Str(format!("__MixdogRestore{}", &guid[..guid.len().min(8)])))?;
-    for sheet in original_sheets {
+    let mut copies = Vec::new();
+    let copied = copy_sheets(book, items_of(&opened.member("Worksheets")?)?, &mut copies);
+    let replaced = copied.and_then(|()| original_sheets.first().map_or(Ok(()), |sheet| sheet.call_member("Delete", &[]).map(drop)));
+    if let Err(error) = replaced {
+        for (_, copy) in &copies {
+            let _ = copy.call_member("Delete", &[]);
+        }
+        return Err(error);
+    }
+    for sheet in original_sheets.iter().skip(1) {
         sheet.call_member("Delete", &[])?;
     }
-    for sheet in items_of(&opened.member("Worksheets")?)? {
-        let sheets = book.get("Worksheets")?;
-        let last = book.get("Worksheets")?.member("Count")?;
-        let last_sheet = item_with(&sheets, last)?;
-        sheet.call_member("Copy", &[Com::Missing, last_sheet])?;
+    // Beside the originals, Excel gave the copies and their tables other names.
+    for (sheet, copy) in &copies {
+        copy.set_member("Name", sheet.member("Name")?)?;
+        let (tables, copied) = (items_of(&sheet.member("ListObjects")?)?, items_of(&copy.member("ListObjects")?)?);
+        for (table, copied) in tables.iter().zip(&copied) {
+            copied.set_member("Name", table.member("Name")?)?;
+        }
     }
-    temporary.call_member("Delete", &[])?;
     book.put("Saved", Com::Bool(false))?;
     Ok(())
 }
 
 /// `Restore-ExcelCheckpoint`: with the application's alerts off (and put back as they were), the checkpoint opened
-/// read-only, a temporary sheet so the workbook is never without one, every original sheet deleted, the checkpoint's
-/// sheets copied after the last, the temporary one deleted, and the workbook marked edited.
-pub fn restore_excel_checkpoint<P: WriteProof>(actions: &Actions<'_, P>, book: &Obj, checkpoint: &str) -> Result<()> {
+/// read-only, its sheets copied after the last, every original sheet deleted, the copies given their names back, and the
+/// workbook marked edited.
+pub fn restore_excel_checkpoint(book: &Obj, checkpoint: &str) -> Result<()> {
     let app = book.get("Application")?;
     let alerts = app.member("DisplayAlerts")?;
     app.set_member("DisplayAlerts", Com::Bool(false))?;
     let mut source: Option<Com> = None;
-    let outcome = replace_sheets(actions, book, &app, checkpoint, &mut source);
+    let outcome = replace_sheets(book, &app, checkpoint, &mut source);
     if let Some(source) = &source {
         let _ = source.call_member("Close", &[Com::Bool(false)]);
     }
@@ -109,7 +133,7 @@ pub fn restore_excel_checkpoint<P: WriteProof>(actions: &Actions<'_, P>, book: &
 }
 
 /// `Rollback-LiveDocument`: Word's undo stack, a workbook's checkpoint, or PowerPoint's Undo command, once per unit.
-pub fn rollback_live_document<P: WriteProof>(actions: &Actions<'_, P>, document: &Obj, format: &str, checkpoint: &str, undo_units: i32) -> Result<()> {
+pub fn rollback_live_document(document: &Obj, format: &str, checkpoint: &str, undo_units: i32) -> Result<()> {
     match format {
         "docx" => {
             if undo_units > 0 {
@@ -117,7 +141,7 @@ pub fn rollback_live_document<P: WriteProof>(actions: &Actions<'_, P>, document:
             }
             Ok(())
         }
-        "xlsx" => restore_excel_checkpoint(actions, document, checkpoint),
+        "xlsx" => restore_excel_checkpoint(document, checkpoint),
         "pptx" => {
             for _ in 0..undo_units {
                 document.get("Application")?.member("CommandBars")?.call_member("ExecuteMso", &[Com::from("Undo")])?;

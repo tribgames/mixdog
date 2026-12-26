@@ -209,6 +209,14 @@ pub struct Decoded {
     pub raster: Raster,
 }
 
+impl Decoded {
+    /// The picture turned upright by its orientation: what a re-encode writes, which carries no EXIF to turn it by.
+    pub(crate) fn upright(self) -> Self {
+        let raster = crate::still::orient(self.raster, self.orientation);
+        Self { format: self.format, width: raster.width, height: raster.height, orientation: 1, raster }
+    }
+}
+
 /// Where a failure happened, which decides the libvips sentence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {

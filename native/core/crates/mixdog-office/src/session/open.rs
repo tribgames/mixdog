@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 use super::design::{DesignContext, resolve_office_design_context};
 use super::mode::{OfficeHost, select_mode};
 use super::registry::Registry;
-use super::working_copy::{dirname, editable_target, exists, full_path, join, stem};
+use super::working_copy::{assert_copy_loses_nothing, dirname, editable_target, exists, full_path, join, stem};
 use super::{Backend, DesignState, Mode, Session, SessionHandle, SessionInit};
 use crate::hwp;
 
@@ -250,6 +250,7 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     if let Some(existing) = env.registry.for_document(env.design.env, &target) {
         return Ok(OpenedSession::reused(existing));
     }
+    let existed = copies && assert_copy_loses_nothing(proof, &source, &target)?;
     let (mut known_files, mut lost) = (hwp::KnownFiles::default(), Vec::new());
     if copies {
         mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
@@ -286,7 +287,7 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     }
     // The session reads the file itself; the first edit gives it a working copy so the user's document is never written in place.
     session.reads_source = reads;
-    session.working_copy_created = copies;
+    session.working_copy_created = copies && !existed;
     session.converted_from = converted_from;
     session.known_files = known_files;
     if !lost.is_empty() {

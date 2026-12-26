@@ -692,6 +692,7 @@ impl ContentOperations {
         let Some(context) = self.ocr.as_ref() else {
             return Err(plain("PDF OCR is not available in this call: no OCR context was given"));
         };
+        let edited = state.document.store().is_dirty();
         let bytes = state.document.save(SaveOptions::default());
         state.note.note_write(state.path);
         mixdog_fsio::write(state.proof, state.path, &bytes).map_err(|error| plain(error.to_string()))?;
@@ -699,6 +700,7 @@ impl ContentOperations {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| plain(error.to_string()))?;
         let result = runtime.block_on(ocr_pdf(context, state.path, operation, self.cancel.clone()))?;
         state.document = load_pdf(&read_file(state.proof, state.path)?, false)?;
+        state.replaced |= edited || result["changed"] == true;
         Ok(result)
     }
 
@@ -855,7 +857,7 @@ impl ContentOperations {
         // The appearances a form has not drawn yet are drawn when it is saved.
         form.update_field_appearances(&mut copy, None).map_err(form_error)?;
         chosen.font.embed_into(copy.store_mut(), Some(reference), &mut SuffixRng::default()).map_err(embed_error)?;
-        let written = write_sibling(state.proof, state.note, state.path, &output, &copy.save(SaveOptions::default()))?;
+        let written = write_sibling(state.proof, state.note, state.path, &output, operation, &copy.save(SaveOptions::default()))?;
         Ok(json!({
             "op": js_string(operation.get("op")),
             "changed": true,

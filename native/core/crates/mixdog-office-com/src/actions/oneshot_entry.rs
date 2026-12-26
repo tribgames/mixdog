@@ -175,7 +175,7 @@ fn batch<P: WriteProof>(actions: &Actions<'_, P>, held: &mut Held, document: &Ob
         ))
     });
     if outcome.is_err() && !excel_checkpoint.is_empty() {
-        let _ = restore_excel_checkpoint(actions, document, &excel_checkpoint);
+        let _ = restore_excel_checkpoint(document, &excel_checkpoint);
     }
     if !excel_checkpoint.is_empty() {
         actions.remove_quietly(&excel_checkpoint);
@@ -236,7 +236,7 @@ fn run<P: WriteProof>(actions: &Actions<'_, P>, held: &mut Held, out: &mut Emitt
             }
             let checkpoint = convert::to_ps_string(&payload::property(request, "checkpoint"));
             let undo_units = convert::to_int(&payload::property(request, "undoUnits"))?;
-            rollback_live_document(actions, &document, &format, &checkpoint, undo_units).map_err(text)?;
+            rollback_live_document(&document, &format, &checkpoint, undo_units).map_err(text)?;
             let value = actions.snapshot(&document, &format, request).map_err(text)?;
             Ok(answer("live", vec![("rolledBack", Value::Bool(true)), ("value", value)]))
         }
