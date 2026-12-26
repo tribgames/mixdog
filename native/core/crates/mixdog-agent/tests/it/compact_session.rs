@@ -373,17 +373,17 @@ async fn a_pass_that_drops_much_tool_work_or_reasoning_is_summarized() {
     }
 }
 
-/// The tail keeps four rounds whole; of twelve it leaves out five, less than the threshold (5% of the window).
+/// Without a summary the tail keeps twelve rounds whole; beside one it would leave out less than the threshold (5% of the
+/// window) of six.
 #[tokio::test]
 async fn a_pass_that_drops_little_tool_work_asks_no_model() {
-    for (rounds, drops) in [(4, false), (12, true)] {
+    for rounds in [4, 6] {
         let asked = Arc::new(Asked::default());
         let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), None, asked.clone())).expect("a compactor");
         let messages = tool_work(rounds, "t", &page());
         let output = compactor.compact(request(&messages)).await.expect("rules-only compaction");
         assert!(asked.0.lock().unwrap().is_empty(), "{rounds} rounds");
-        let kept = output.messages.iter().filter(|m| m.tool_call_id().is_some()).count();
-        assert_eq!(kept < rounds, drops, "{kept} of {rounds} rounds kept");
+        assert_eq!(output.messages.iter().filter(|m| m.tool_call_id().is_some()).count(), rounds);
     }
 }
 

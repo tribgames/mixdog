@@ -102,7 +102,7 @@ mod stream_cut_cases;
 mod stream_cut_burst_cases;
 
 #[path = "../loop_behaviours.rs"]
-mod loop_behaviours;
+pub(crate) mod loop_behaviours;
 
 #[path = "../persistent_deadline.rs"]
 mod persistent_deadline;

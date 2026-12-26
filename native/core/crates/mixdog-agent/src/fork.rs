@@ -5,14 +5,17 @@
 
 use std::sync::Arc;
 
+use mixdog_ai::providers::anthropic::takes_effort_updates;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderAdapter;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::RequestOptions;
+use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::TransportFault;
 use tokio_util::sync::CancellationToken;
 
+use crate::cache_observation::is_anthropic;
 use crate::compact::estimate::MessageMeter;
 use crate::compact::tool_schema::RequestTools;
 use crate::compact::tool_schema::estimate_request_reserve_tokens;
@@ -93,6 +96,22 @@ pub fn forked_request_stubbed(saved: &ModelRequest, reply: Option<&ModelResponse
     ModelRequest { model: saved.model.clone(), messages, tools: saved.tools.clone(), options }
 }
 
+/// Has the summary written at medium effort where the conversation runs above it. Reasoning is most of what a summary
+/// costs; the request's own effort stands ahead of the cached prefix, so only an update after the prefix can lower it. It
+/// goes after a finished tool batch, on a Claude route measured to keep its cache across one; a refused update is sent again
+/// without it by the adapter.
+pub fn at_medium_effort(fork: &mut ModelRequest, provider: &str) {
+    let Some(before_prompt) = fork.messages.len().checked_sub(2).filter(|at| fork.messages[*at].role == Role::Tool) else { return };
+    if !is_anthropic(provider) || !takes_effort_updates(&fork.model) {
+        return;
+    }
+    let Some(projection) = &mut fork.options.effort_projection else { return };
+    let running = projection.updates.last_key_value().map_or(&projection.initial_effort, |(_, effort)| effort);
+    if matches!(running.as_str(), "high" | "xhigh" | "max") {
+        projection.updates.insert(before_prompt, "medium".to_owned());
+    }
+}
+
 /// `estimateMessagesTokens(messages) + estimateRequestReserveTokens(tools)` of `request`: what the fork
 /// weighs against the summary route's window. The request carries no provider-native tool prefix.
 pub fn prompt_tokens(request: &ModelRequest, meter: &MessageMeter<'_>) -> u64 {
@@ -142,7 +161,6 @@ pub async fn send_forked(
 mod tests {
     use mixdog_core_api::domain::provider::Content;
     use mixdog_core_api::domain::provider::RequestOptions;
-    use mixdog_core_api::domain::provider::Role;
     use mixdog_core_api::domain::provider::ToolCall;
 
     use super::*;
@@ -168,6 +186,90 @@ mod tests {
         assert_eq!(fork.options.send_group, None);
         assert_eq!(fork.options.max_output_tokens_override, None);
         assert_eq!(fork.options.tool_choice, None);
+    }
+
+    /// The effort update of a summary fork leaves every byte the live request sent ahead of it as it was, headers and
+    /// top-level effort included, on both Claude routes; elsewhere the fork is the one it would be without it.
+    #[test]
+    fn a_forks_medium_effort_stands_after_every_byte_the_live_request_sent() {
+        use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor, ModelCaps};
+        use mixdog_core_api::domain::provider::{EffortProjection, WireCodec};
+        use serde_json::{Value, json};
+
+        let call = |id: &str| ToolCall { id: id.into(), name: "Read".into(), arguments: json!({ "path": id }), native_type: None };
+        let live = |model: &str, updates: Vec<(usize, &str)>| {
+            let mut asked = Message::new(Role::Assistant, Content::Text("".into()));
+            asked.tool_calls = vec![call("c1")];
+            let projection =
+                EffortProjection { initial_effort: "xhigh".into(), updates: updates.into_iter().map(|(at, effort)| (at, effort.to_owned())).collect() };
+            ModelRequest {
+                model: model.into(),
+                messages: vec![
+                    Message::new(Role::User, Content::Text("go".into())),
+                    asked,
+                    AgentMessage::tool_text("c1", "file", ToolKind::Normal).wire(),
+                    Message::new(Role::User, Content::Text("and then".into())),
+                ],
+                tools: Vec::new(),
+                options: RequestOptions { effort: Some("xhigh".into()), effort_projection: Some(projection), ..RequestOptions::default() },
+            }
+        };
+        let batch = ModelResponse { tool_calls: vec![call("c2"), call("c3")], ..ModelResponse::default() };
+        const OPUS: &str = "claude-opus-5-5";
+        for (provider, flavor) in [("anthropic", Flavor::ApiKey), ("anthropic-oauth", Flavor::OAuth)] {
+            let caps = ModelCaps {
+                adaptive_thinking: true,
+                effort_levels: ["low", "medium", "high", "xhigh"].map(String::from).to_vec(),
+                max_output_tokens: Some(64_000),
+                ..ModelCaps::default()
+            };
+            let codec = AnthropicCodec::new(flavor, AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))));
+            // The frame ahead of the messages with the headers, and the messages, without the breakpoints the cache does not read.
+            let sent = |request: &ModelRequest| {
+                let wire = codec.encode(request).expect("encodes");
+                let mut body: Value = serde_json::from_slice(&wire.body).expect("a JSON body");
+                let mut marked = Vec::new();
+                for (at, message) in body["messages"].as_array_mut().expect("messages").iter_mut().enumerate() {
+                    for block in message["content"].as_array_mut().into_iter().flatten() {
+                        if block.as_object_mut().expect("a block").shift_remove("cache_control").is_some() {
+                            marked.push(at);
+                        }
+                    }
+                }
+                let messages = body.as_object_mut().expect("a body").shift_remove("messages").expect("messages");
+                (format!("{:?} {body}", wire.headers), messages, marked)
+            };
+            for updates in [vec![], vec![(2, "high")]] {
+                let saved = live(OPUS, updates);
+                let plain = forked_request(&saved, Some(&batch), "summarize");
+                let mut fork = plain.clone();
+                at_medium_effort(&mut fork, provider);
+                let ((frame, was, _), (forked_frame, now, marked)) = (sent(&saved), sent(&fork));
+                assert_eq!(frame, forked_frame, "{provider}: nothing ahead of the messages moves");
+                let (was_text, now_text) = (was.to_string(), now.to_string());
+                assert!(now_text.starts_with(was_text.strip_suffix(']').unwrap()), "{provider}: {was_text} is not a prefix of {now_text}");
+                assert_eq!(marked, sent(&plain).2, "{provider}: the breakpoint stays on the prefix");
+                let now = now.as_array().unwrap();
+                assert_eq!(now[now.len() - 2], json!({ "role": "system", "content": [], "output_config": { "effort": "medium" } }), "{provider}");
+                assert!(now[now.len() - 1].to_string().contains("summarize") && now[now.len() - 3].to_string().contains("c3"), "{provider}: {now_text}");
+            }
+            let text = ModelResponse { content: "done".into(), ..ModelResponse::default() };
+            for (saved, reply) in [
+                (live(OPUS, vec![(3, "low")]), &batch),
+                (live(OPUS, vec![]), &text),
+                (live("claude-nova-6-1", vec![]), &batch),
+                (live("claude-haiku-5", vec![]), &batch),
+            ] {
+                let plain = forked_request(&saved, Some(reply), "summarize");
+                let mut fork = plain.clone();
+                at_medium_effort(&mut fork, provider);
+                assert_eq!(fork, plain, "{provider}");
+            }
+        }
+        let plain = forked_request(&live(OPUS, vec![]), Some(&batch), "summarize");
+        let mut fork = plain.clone();
+        at_medium_effort(&mut fork, "openai");
+        assert_eq!(fork, plain);
     }
 
     /// The store keeps the request as sent, its tail reminder included: its fork is the fork of the request without it.

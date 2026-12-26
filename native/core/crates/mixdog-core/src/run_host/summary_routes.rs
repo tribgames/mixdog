@@ -190,7 +190,8 @@ pub struct SavedRequest {
 /// Sends the forked request on a route. Cancel-safe.
 #[async_trait]
 pub trait ForkSender: Send + Sync {
-    async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure>;
+    /// `shorter`: the previous answer was cut off by the output limit.
+    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure>;
 }
 
 /// `compactionForkRequest` and `compactionCacheWarm` of one session at one moment.
@@ -231,7 +232,11 @@ impl ForkSource for SessionFork {
     }
 
     async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
-        self.sender.send(route).await
+        self.sender.send(route, false).await
+    }
+
+    async fn send_shorter(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        self.sender.send(route, true).await
     }
 }
 
@@ -412,7 +417,7 @@ mod tests {
     struct NoSend;
     #[async_trait]
     impl ForkSender for NoSend {
-        async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        async fn send(&self, _: &SummaryRoute, _: bool) -> Result<SummaryResponse, SummaryFailure> {
             unreachable!()
         }
     }

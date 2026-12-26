@@ -166,8 +166,6 @@ fn open_round(messages: &[AgentMessage]) -> Option<(usize, usize)> {
 /// How a rebuilt transcript's trailing tool round is closed once its signed thinking no longer binds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RoundEnd {
-    /// More messages follow the list (a held summary's head): the round stays open for them.
-    Open,
     /// The user's next prompt follows: the ack alone closes the round.
     Close,
     /// The turn goes on from the list: a round closed at its end is followed by the active-turn continuation.
@@ -179,7 +177,7 @@ pub(crate) fn rebind_thinking(original: &[AgentMessage], messages: &mut Vec<Agen
     // Up to `from` the result is the original message for message; a signed step from there on is gone or changed.
     let round_lost = open_round(original).is_some_and(|(start, latest)| (start.max(from)..=latest).any(|i| has_signed_thinking(&original[i])));
     let (changed, stripped) = strip_stale_thinking(messages, from, false);
-    let ended = end != RoundEnd::Open && end_open_round(messages, round_lost, &stripped, end == RoundEnd::Continue);
+    let ended = end_open_round(messages, round_lost, &stripped, end == RoundEnd::Continue);
     changed || ended
 }
 

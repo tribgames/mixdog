@@ -65,6 +65,7 @@ pub use codec::DEFAULT_CLI_VERSION;
 pub use codec::Flavor;
 pub(crate) use codec::vertex_body;
 pub(crate) use decoder::AnthropicDecoder;
+pub use effort_updates::measured as takes_effort_updates;
 pub use models::AnthropicModel;
 pub use models::Tier;
 pub use oauth::AnthropicLogin;

@@ -11,30 +11,29 @@ use mixdog_js::js_trim;
 use mixdog_js::js_trim_end;
 use mixdog_js::utf16_len;
 
-use super::messages::is_compact_conversation_row;
 use super::text_utils::extract_text;
 use super::text_utils::truncate_middle;
 use crate::message::AgentMessage;
-use crate::project::is_actual_user_instruction;
 use crate::project::is_injected_skill_body;
 use crate::project::is_protected_context_user;
-use crate::project::strip_runtime_user_context;
 
 struct Layout {
     heading: &'static str,
     anchor: &'static str,
     sub: &'static [&'static str],
+    /// A section only earlier summaries have: read where it stands, never asked for.
+    earlier: bool,
 }
 
 const LAYOUT: [Layout; 8] = [
-    Layout { heading: "## Goal", anchor: "## Goal", sub: &[] },
-    Layout { heading: "## Constraints & Preferences", anchor: "## Constraints", sub: &[] },
-    Layout { heading: "## User Messages", anchor: "## User Messages", sub: &[] },
-    Layout { heading: "## Progress", anchor: "## Progress", sub: &["### Done", "### In Progress", "### Blocked"] },
-    Layout { heading: "## Key Decisions", anchor: "## Key Decisions", sub: &[] },
-    Layout { heading: "## Next Steps", anchor: "## Next Steps", sub: &[] },
-    Layout { heading: "## Critical Context", anchor: "## Critical Context", sub: &[] },
-    Layout { heading: "## Relevant Files", anchor: "## Relevant Files", sub: &[] },
+    Layout { heading: "## Goal", anchor: "## Goal", sub: &[], earlier: false },
+    Layout { heading: "## Constraints & Preferences", anchor: "## Constraints", sub: &[], earlier: false },
+    Layout { heading: "## User Messages", anchor: "## User Messages", sub: &[], earlier: true },
+    Layout { heading: "## Progress", anchor: "## Progress", sub: &["### Done", "### In Progress", "### Blocked"], earlier: false },
+    Layout { heading: "## Key Decisions", anchor: "## Key Decisions", sub: &[], earlier: false },
+    Layout { heading: "## Next Steps", anchor: "## Next Steps", sub: &[], earlier: false },
+    Layout { heading: "## Critical Context", anchor: "## Critical Context", sub: &[], earlier: false },
+    Layout { heading: "## Relevant Files", anchor: "## Relevant Files", sub: &[], earlier: false },
 ];
 
 static FILE_RE: LazyLock<JsRegex> = LazyLock::new(|| {
@@ -112,7 +111,11 @@ fn heading_matches_anchor(heading: &str, anchor: &str) -> bool {
 
 fn schema_score(summary: &str) -> usize {
     let headings = heading_lines(summary);
-    LAYOUT.iter().filter(|section| headings.iter().any(|h| heading_matches_anchor(h, section.anchor))).count()
+    required().filter(|section| headings.iter().any(|h| heading_matches_anchor(h, section.anchor))).count()
+}
+
+fn required() -> impl Iterator<Item = &'static Layout> {
+    LAYOUT.iter().filter(|section| !section.earlier)
 }
 
 type Sections = Vec<(String, Vec<String>)>;
@@ -150,7 +153,7 @@ fn parse_sections(text: &str) -> Sections {
 /// Valid only when every required section appears as an unindented known
 /// heading outside code fences.
 pub fn summary_is_schema_valid(summary: &str) -> bool {
-    schema_score(summary) == LAYOUT.len()
+    schema_score(summary) == required().count()
 }
 
 fn relevant_files_bullets(head: &[AgentMessage]) -> Vec<String> {
@@ -192,28 +195,9 @@ fn current_request(messages: &[AgentMessage]) -> String {
     String::new()
 }
 
-fn user_messages_bullets(head: &[AgentMessage]) -> Vec<String> {
-    let mut out = Vec::new();
-    for m in head {
-        if !is_actual_user_instruction(m) || is_compact_conversation_row(m) {
-            continue;
-        }
-        let stripped = strip_runtime_user_context(m);
-        let raw = extract_text(&stripped);
-        let text = js_trim(&raw);
-        if text.is_empty() {
-            continue;
-        }
-        // One line per message: a quoted fence or heading line of its own would re-shape the summary's sections.
-        let flat = text.split(is_js_space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
-        out.push(if flat.starts_with("- ") { flat } else { format!("- {flat}") });
-    }
-    out
-}
-
-/// The `## User Messages` entries an earlier summary carries, without its `- (none)` placeholder.
-fn carried_user_messages(previous: &str) -> Vec<String> {
-    section_lines(&parse_sections(js_trim(previous)), "## User Messages").into_iter().filter(|l| js_trim(l) != "- (none)").collect()
+/// The entries of one section of an earlier summary, without its `- (none)` placeholder.
+fn carried_entries(previous: &str, anchor: &str) -> Vec<String> {
+    section_lines(&parse_sections(js_trim(previous)), anchor).into_iter().filter(|l| js_trim(l) != "- (none)").collect()
 }
 
 fn lines_to_bullets(text: &str) -> Vec<String> {
@@ -258,10 +242,11 @@ fn first_heading_offset(raw: &str) -> Option<usize> {
 
 /// Deterministic schema repair for a non-empty but malformed summary: keep
 /// every section the model supplied, scaffold the missing ones, route text
-/// before the first known section into Critical Context, and backfill Goal,
-/// User Messages and Relevant Files from the transcript. A missing User
-/// Messages section keeps what `previous`, the summary this one rewrites,
-/// already carried, ahead of the user turns of `head`.
+/// before the first known section into Critical Context, and backfill Goal
+/// and Relevant Files from the transcript. A missing Constraints, User Messages
+/// or Key Decisions section keeps what `previous`, the summary this one rewrites,
+/// already carried: what the user allowed or forbade is never lost to a
+/// malformed answer.
 pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[AgentMessage], tail: &[AgentMessage]) -> String {
     let raw = js_trim(summary);
     let present = parse_sections(raw);
@@ -270,16 +255,19 @@ pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[Age
         let from_tail = current_request(tail);
         if from_tail.is_empty() { current_request(head) } else { from_tail }
     };
-    let mut user_messages = previous.map(carried_user_messages).unwrap_or_default();
-    user_messages.extend(user_messages_bullets(head));
     let files = relevant_files_bullets(head);
     let mut out: Vec<String> = Vec::new();
     for section in &LAYOUT {
+        let body = Some(section_lines(&present, section.anchor)).filter(|lines| !lines.is_empty());
+        let carried = || previous.map(|previous| carried_entries(previous, section.anchor)).filter(|lines| !lines.is_empty());
+        let body = if section.earlier { body.or_else(carried) } else { body };
+        if section.earlier && body.is_none() {
+            continue;
+        }
         if !out.is_empty() {
             out.push(String::new());
         }
         out.push(section.heading.to_owned());
-        let body = Some(section_lines(&present, section.anchor)).filter(|lines| !lines.is_empty());
         if !section.sub.is_empty() {
             out.extend(body.unwrap_or_else(|| placeholder_body(section)));
             continue;
@@ -306,7 +294,9 @@ pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[Age
         }
         match section.anchor {
             "## Goal" => out.push(if goal.is_empty() { "- (none)".to_owned() } else { format!("- {goal}") }),
-            "## User Messages" => out.extend(if user_messages.is_empty() { vec!["- (none)".to_owned()] } else { user_messages.clone() }),
+            "## Constraints" | "## Key Decisions" => {
+                out.extend(carried().unwrap_or_else(|| vec!["- (none)".to_owned()]));
+            }
             "## Relevant Files" => out.extend(if files.is_empty() { vec!["- (none)".to_owned()] } else { files.clone() }),
             _ => out.push("- (none)".to_owned()),
         }
@@ -316,13 +306,13 @@ pub fn repair_compact_summary(summary: &str, previous: Option<&str>, head: &[Age
 
 /// Required anchor headings only: the shortest text [`summary_is_schema_valid`] accepts.
 pub fn minimum_valid_schema_summary() -> String {
-    LAYOUT.iter().map(|section| section.anchor).collect::<Vec<_>>().join("\n")
+    required().map(|section| section.anchor).collect::<Vec<_>>().join("\n")
 }
 
 /// Headings only, with `- (none)` bodies: the smallest schema-valid summary.
 pub fn minimal_schema_summary() -> String {
     let mut out: Vec<String> = Vec::new();
-    for section in &LAYOUT {
+    for section in required() {
         if !out.is_empty() {
             out.push(String::new());
         }
@@ -335,14 +325,18 @@ pub fn minimal_schema_summary() -> String {
 fn parse_condensed_notice(entry: &str) -> Option<usize> {
     let rest = entry.strip_prefix("- [")?;
     let (num, tail) = rest.split_once(' ')?;
-    if matches!(tail, "earlier user message condensed]" | "earlier user messages condensed]") { num.parse().ok() } else { None }
+    if matches!(tail, "earlier entry left out]" | "earlier entries left out]" | "earlier user message condensed]" | "earlier user messages condensed]") {
+        num.parse().ok()
+    } else {
+        None
+    }
 }
 
 fn condensed_notice(count: usize) -> String {
-    if count == 1 { "- [1 earlier user message condensed]".to_owned() } else { format!("- [{count} earlier user messages condensed]") }
+    if count == 1 { "- [1 earlier entry left out]".to_owned() } else { format!("- [{count} earlier entries left out]") }
 }
 
-fn group_user_message_entries(lines: &[String]) -> Vec<String> {
+fn group_entries(lines: &[String]) -> Vec<String> {
     let mut entries: Vec<String> = Vec::new();
     for line in lines {
         let is_new_bullet = !line.chars().next().is_some_and(is_js_space) && (line.starts_with("- ") || line.starts_with("* "));
@@ -356,9 +350,9 @@ fn group_user_message_entries(lines: &[String]) -> Vec<String> {
     entries
 }
 
-/// Bounds `## User Messages` oldest-first so it is never cut in its middle,
-/// leaving a notice line reporting how many earlier messages were condensed.
-fn truncate_user_messages_oldest_first(lines: &[String], per_section_chars: usize) -> String {
+/// Bounds a section's entries oldest-first so none is cut in its middle,
+/// leaving a notice line reporting how many earlier ones were left out.
+fn truncate_oldest_first(lines: &[String], per_section_chars: usize) -> String {
     let lines: Vec<String> = lines.iter().filter(|l| js_trim(l) != "- (none)").cloned().collect();
     if lines.is_empty() {
         return String::new();
@@ -367,7 +361,7 @@ fn truncate_user_messages_oldest_first(lines: &[String], per_section_chars: usiz
     if utf16_len(&full) <= per_section_chars {
         return full;
     }
-    let mut entries = group_user_message_entries(&lines);
+    let mut entries = group_entries(&lines);
     let prior_condensed = entries.first().and_then(|e| parse_condensed_notice(e)).unwrap_or(0);
     if prior_condensed > 0 {
         entries.remove(0);
@@ -390,14 +384,14 @@ fn truncate_user_messages_oldest_first(lines: &[String], per_section_chars: usiz
 pub fn truncate_summary_by_sections(summary: &str, per_section_chars: usize) -> String {
     let sections = parse_sections(summary);
     let mut out: Vec<String> = Vec::new();
-    for section in &LAYOUT {
+    for section in LAYOUT.iter().filter(|section| !section.earlier || section_body_for(&sections, section.anchor).is_some()) {
         if !out.is_empty() {
             out.push(String::new());
         }
         out.push(section.heading.to_owned());
         let body_lines = section_lines(&sections, section.anchor);
         let trimmed = if section.anchor == "## User Messages" {
-            truncate_user_messages_oldest_first(&body_lines, per_section_chars)
+            truncate_oldest_first(&body_lines, per_section_chars)
         } else {
             let body = body_lines.join("\n");
             if body.is_empty() || per_section_chars == 0 { String::new() } else { truncate_middle(&body, per_section_chars) }
@@ -409,4 +403,76 @@ pub fn truncate_summary_by_sections(summary: &str, per_section_chars: usize) -> 
         }
     }
     out.join("\n")
+}
+
+/// What of a summary is history, in the order it gives way: the file index beside the summary names the files, then what is
+/// finished, then what was found.
+const HISTORY: [(&str, Option<&str>); 3] = [("## Relevant Files", None), ("## Progress", Some("### Done")), ("## Critical Context", None)];
+
+/// `summary` with its history cut oldest-first until `fits`; constraints, permissions, decisions, open work and next steps
+/// stay as written, whatever they take.
+pub(super) fn shorten_history(summary: &str, fits: impl Fn(&str) -> bool) -> String {
+    // A model that copied the header of the summary it rewrites leaves it before the first section.
+    let mut text = js_trim(&summary[first_heading_offset(summary).unwrap_or(0)..]).to_owned();
+    for (anchor, sub) in HISTORY {
+        if fits(&text) {
+            break;
+        }
+        let Some((start, end)) = body_range(&text, anchor, sub) else { continue };
+        let lines: Vec<String> = text[start..end].split('\n').map(js_trim_end).filter(|l| !js_trim(l).is_empty()).map(str::to_owned).collect();
+        let with = |chars: usize| {
+            let kept = truncate_oldest_first(&lines, chars);
+            let kept = if kept.is_empty() { "- (none)".to_owned() } else { kept };
+            let blank = if end < text.len() { "\n\n" } else { "" };
+            format!("{}{kept}{blank}{}", &text[..start], &text[end..])
+        };
+        let shorter = super::summary::largest_fitting(0, utf16_len(&text[start..end]), with, |text| fits(text)).unwrap_or_else(|| with(0));
+        text = shorter;
+    }
+    text
+}
+
+/// The byte range of the body under a section heading, or under `sub` in it, outside code fences.
+fn body_range(text: &str, anchor: &str, sub: Option<&str>) -> Option<(usize, usize)> {
+    let (mut offset, mut in_fence, mut in_section, mut start) = (0, false, false, None);
+    for raw in text.split('\n') {
+        let next = (offset + raw.len() + 1).min(text.len());
+        if is_fence(js_trim(raw)) {
+            in_fence = !in_fence;
+        } else if !in_fence {
+            let section = is_known_section_heading(raw);
+            if start.is_some() && (section || (sub.is_some() && heading_prefix(raw, "###"))) {
+                return start.map(|start| (start, offset));
+            }
+            if section {
+                in_section = heading_matches_anchor(js_trim_end(raw), anchor);
+            }
+            if in_section && start.is_none() && sub.map_or(section, |sub| js_trim_end(raw) == sub) {
+                start = Some(next);
+            }
+        }
+        offset = next;
+    }
+    start.map(|start| (start, text.len()))
+}
+
+/// An answer the output limit cut off, without the line it stopped in; `None` unless every section is there and it stopped in
+/// the last of them, past its first line, so that nothing but the end of the least important section is missing.
+pub(super) fn complete_when_cut(summary: &str) -> Option<String> {
+    let (whole, stopped) = js_trim(summary).rsplit_once('\n')?;
+    let whole = js_trim_end(whole);
+    let last = LAYOUT.last()?;
+    let (mut fence, mut section) = (None, "");
+    for raw in whole.split('\n') {
+        let line = js_trim(raw);
+        let mark = line.get(..3).filter(|_| is_fence(line));
+        match fence {
+            None if mark.is_some() => fence = mark,
+            Some(_) if mark == fence => fence = None,
+            None if heading_prefix(line, "#") || heading_prefix(line, "##") => section = line,
+            _ => {}
+        }
+    }
+    let in_last = fence.is_none() && !stopped.starts_with('#') && heading_matches_anchor(section, last.anchor);
+    (in_last && summary_is_schema_valid(whole) && !section_lines(&parse_sections(whole), last.anchor).is_empty()).then(|| whole.to_owned())
 }

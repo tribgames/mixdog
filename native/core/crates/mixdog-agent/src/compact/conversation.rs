@@ -25,6 +25,7 @@ use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
 use super::redact::redact_arguments;
 use super::redact::redact_raw_secret_string;
+use super::sizes::QUOTE_MAX_CHARS;
 use super::summary::COMPACTION_SYSTEM_PROMPT;
 use super::summary::build_compaction_prompt_with_budget;
 use super::text_utils::content_text;
@@ -44,6 +45,7 @@ use old_result::REPORT_MAX_CHARS;
 use old_result::REPORT_TAIL_CHARS;
 pub use old_result::SUMMARY_OLD_RESULT_MAX_CHARS;
 use old_result::cut_old_result;
+use old_result::quote_result;
 use old_result::reads_files;
 
 /// What the summary reads of runtime conversation rows, but for an agent's report.
@@ -164,15 +166,18 @@ fn split_points(units: &[u16], head_units: usize, tail_units: usize) -> (usize, 
 /// What the omission markers whole inside `dropped` stood for, less their own length.
 fn omitted_before(dropped: &str) -> usize {
     const OPEN: &str = "\n… [";
-    const CLOSE: &str = " chars omitted]\n";
+    const OMITTED: &str = " chars omitted";
+    const CLOSE: &str = "]\n";
     let mut extra = 0usize;
     let mut rest = dropped;
     while let Some(start) = rest.find(OPEN) {
         let after = &rest[start + OPEN.len()..];
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        match after[..digits].parse::<usize>() {
-            Ok(count) if after[digits..].starts_with(CLOSE) => {
-                let marker = OPEN.len() + digits + CLOSE.len();
+        // The mark may name where the whole is.
+        let close = after[digits..].starts_with(OMITTED).then(|| after[digits..].find(CLOSE)).flatten();
+        match (after[..digits].parse::<usize>(), close) {
+            (Ok(count), Some(close)) => {
+                let marker = OPEN.len() + digits + close + CLOSE.len();
                 extra += count.saturating_sub(utf16_len(&rest[start..start + marker]));
                 rest = &rest[start + marker - 1..];
             }
@@ -260,7 +265,7 @@ fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'sta
         return (if failed { " (failed)" } else { " (empty)" }, "(empty result)".to_owned(), None);
     }
     let (name, arguments) = crate::limits::unwrap_tool_call(&call.name, &call.arguments);
-    if matches!(name, "ask_user" | "handoff_user") {
+    if asks_user(call) {
         return (status, redacted, None);
     }
     let shown = head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS);
@@ -279,6 +284,61 @@ fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'sta
         BodyKind::Output { reads_files: name == "shell" && command.is_some_and(reads_files) }
     };
     (status, shown, Some(kind))
+}
+
+/// Whether `call` asks the user, whose answer is their own words.
+pub(super) fn asks_user(call: &ToolCall) -> bool {
+    matches!(crate::limits::unwrap_tool_call(&call.name, &call.arguments).0, "ask_user" | "handoff_user")
+}
+
+/// How a step a compaction quotes shows one of its results.
+pub(super) enum Quoted {
+    Whole,
+    Cut(String),
+    /// Nothing but the content of files, which are there to read as they now are.
+    FileContent,
+}
+
+pub(super) fn quoted_result(call: &ToolCall, result: &AgentMessage) -> Quoted {
+    let text_only = match &result.message.content {
+        Content::Text(_) => true,
+        Content::Parts(parts) => parts.iter().all(|part| matches!(part, ContentPart::Text(..))),
+    };
+    let (_, body, kind) = project_tool_result(call, Some(result));
+    let Some(kind) = kind.filter(|_| text_only) else { return Quoted::Whole };
+    let reads = crate::limits::unwrap_tool_call(&call.name, &call.arguments).0 == "read";
+    if reads && matches!(kind, BodyKind::BatchRead | BodyKind::Search) {
+        return Quoted::FileContent;
+    }
+    quote_result(&body, kind).map_or(Quoted::Whole, Quoted::Cut)
+}
+
+/// A call's arguments in at most about `QUOTE_MAX_CHARS`, in the shape they had, each long text in them cut to its start and
+/// end; `None` where they are no longer than that.
+pub(super) fn quoted_arguments(arguments: &serde_json::Value) -> Option<serde_json::Value> {
+    fn cut(value: &serde_json::Value, max: usize) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(text) => serde_json::Value::String(head_tail_bounded(text, max, max * 3 / 5, max * 7 / 20)),
+            serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(|item| cut(item, max)).collect()),
+            serde_json::Value::Object(fields) => serde_json::Value::Object(fields.iter().map(|(name, value)| (name.clone(), cut(value, max))).collect()),
+            other => other.clone(),
+        }
+    }
+    if utf16_len(&arguments_text(arguments)) <= QUOTE_MAX_CHARS {
+        return None;
+    }
+    let object = match arguments {
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text).ok().filter(serde_json::Value::is_object)?,
+        other => other.clone(),
+    };
+    // Many texts share the room one would have.
+    let mut max = QUOTE_MAX_CHARS;
+    let mut shorter = cut(&object, max);
+    while max > 200 && utf16_len(&arguments_text(&shorter)) > QUOTE_MAX_CHARS {
+        max /= 2;
+        shorter = cut(&object, max);
+    }
+    (arguments_text(&shorter).len() < arguments_text(arguments).len()).then_some(shorter)
 }
 
 /// One older tool record projected from a real tool call, carrying its exact result-body offset, prefix digest, and kind so

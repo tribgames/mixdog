@@ -76,6 +76,10 @@ impl Compactor for GoalReminderCompactor {
         self.inner.estimate_tokens(messages)
     }
 
+    fn held_tokens(&self, messages: &[AgentMessage]) -> u64 {
+        self.inner.held_tokens(messages)
+    }
+
     async fn prepare(&self, messages: &[AgentMessage]) {
         self.inner.prepare(messages).await;
     }

@@ -150,7 +150,7 @@ fn is_user(message: &Value) -> bool {
     message.get("role").and_then(Value::as_str) == Some("user")
 }
 
-fn is_summary_message(m: &Value) -> bool {
+pub fn is_summary_message(m: &Value) -> bool {
     if !is_user(m) || is_imported(m) {
         return false;
     }

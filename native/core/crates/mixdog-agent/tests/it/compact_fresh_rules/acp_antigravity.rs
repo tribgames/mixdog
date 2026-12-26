@@ -15,7 +15,6 @@ async fn acp_antigravity_fresh_compaction_fits_multibyte_replay_and_preserves_ma
         async fn resolve(&self, name: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
             Ok((name == "korean-ops").then(|| CurrentSkill {
                 body: self.0.clone(),
-                tools: Vec::new(),
                 result: Some(CurrentSkillResult { summary: "Loaded skill: korean-ops".to_owned(), native: None }),
             }))
         }
@@ -701,8 +700,8 @@ async fn acp_antigravity_tool_work_cut_by_the_byte_limit_is_summarized() {
     use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
 
     let mut messages = vec![system("Session rules."), AgentMessage::user("x".repeat(110_000))];
-    for i in 0..12 {
-        messages.extend(group(&format!("c{i}"), &"ab ".repeat(3_000)));
+    for i in 0..30 {
+        messages.extend(ran(&format!("c{i}"), &"ab ".repeat(3_000)));
     }
     let sender = Arc::new(Scripted::answering(vec![valid_summary("acp-bytes")]));
     let resolver = Arc::new(MapResolver(vec![RouteSpec {
@@ -716,6 +715,9 @@ async fn acp_antigravity_tool_work_cut_by_the_byte_limit_is_summarized() {
     let compactor = acp_planned_compactor(ACP_ANTIGRAVITY, 1_048_576, 0, resolver, Arc::new(RecordingArchive::new()), None);
     let output = compactor.compact(CompactRequest { budget_tokens: 157_286, active_turn: true, ..request(&messages, true) }).await.expect("the pass fits");
     assert!(acp_fresh_replay_bytes(&output.messages) <= PROMPT_TEXT_LIMIT);
-    assert!(call_ids(&output.messages).len() < 6, "{:?}", call_ids(&output.messages));
+    let kept = result_ids(&output.messages);
+    assert!(kept.len() < 30 && kept.last().is_some_and(|id| id == "c29"), "{kept:?}");
+    let whole = output.messages.iter().filter(|m| m.role() == Role::Tool && !m.text().contains(" chars omitted")).count();
+    assert!(whole <= 1, "only the newest result stays whole: {whole}");
     assert_eq!(sender.prompts().len(), 1);
 }

@@ -164,6 +164,7 @@ fn source_name(source: Source) -> &'static str {
         Source::ActiveTurnContinuation => "compact-active-turn-continuation",
         Source::CompactExecutionRecovery => "compact-execution-recovery",
         Source::CompactFileRestore => "compact-file-restore",
+        Source::CompactSkillReload => "compact-skill-reload",
         Source::CompactExecutionText => "compact-execution-text",
         Source::GoalContinuation => "goal-continuation",
         Source::GoalCloseout => "goal-closeout",

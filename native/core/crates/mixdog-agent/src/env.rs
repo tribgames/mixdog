@@ -900,6 +900,11 @@ pub trait Compactor: Send + Sync {
         Ok(self.reduces(request).await)
     }
 
+    /// The least the messages after a held summary take, in estimated tokens, once [`Self::compact_prepared`] cut them.
+    fn held_tokens(&self, messages: &[AgentMessage]) -> u64 {
+        self.estimate_tokens(messages)
+    }
+
     /// Cancel-safe: dropping the future abandons the pass.
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError>;
 

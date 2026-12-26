@@ -129,6 +129,7 @@ async fn a_smart_summary_whose_warm_fork_wrote_nothing_is_written_by_the_maintai
         compact_budget_tokens: 100_000,
         hard_budget_tokens: 100_000,
         context_window: 200_000,
+        summary_tokens: 6_000,
         conversation_input: &messages,
         active_request: None,
         timeout_ms: None,
@@ -180,6 +181,7 @@ async fn each_billed_summary_request_is_entered_under_its_own_route_whether_or_n
         compact_budget_tokens: 100_000,
         hard_budget_tokens: 100_000,
         context_window: 200_000,
+        summary_tokens: 6_000,
         conversation_input: &messages,
         active_request: None,
         timeout_ms: None,
@@ -218,6 +220,7 @@ async fn a_forks_usage_joins_the_writing_routes_in_that_routes_cache_convention(
         compact_budget_tokens: 100_000,
         hard_budget_tokens: 100_000,
         context_window: 200_000,
+        summary_tokens: 6_000,
         conversation_input: &messages,
         active_request: None,
         timeout_ms: None,
@@ -273,21 +276,6 @@ async fn an_isolated_summary_cut_by_the_output_limit_with_no_text_fails_that_rou
     let error = generate_fresh_handoff_summary(&ctx, &dialogue(), &input(&sender, 0)).await.expect_err("length cut fails this route");
     assert!(matches!(error, SummaryFailure::NextRoute(ref m) if m.contains("truncated by the output limit")), "{error:?}");
     assert_eq!(sender.prompts().len(), 2);
-}
-
-#[tokio::test]
-async fn a_warm_fork_cut_by_the_output_limit_keeps_its_text_repaired_and_its_stop_without_an_isolated_retry() {
-    let isolated = Arc::new(Scripted::answering(vec![valid_summary("isolated")]));
-    let (_, got) =
-        plan_with_fork(WarmFork { text: "The parser was fixed in src/lib.rs.".into(), stop: StopReason::MaxTokens }, isolated.clone()).await.expect("accepted");
-    assert_eq!((got.mode, got.shared_prefix_fallback), ("shared-prefix", None));
-    assert!(got.repaired);
-    assert!(summary_is_schema_valid(&got.summary), "{}", got.summary);
-    assert!(got.summary.contains("- The parser was fixed in src/lib.rs."), "{}", got.summary);
-    assert_eq!(got.stop, Some(StopReason::MaxTokens));
-    assert!(isolated.prompts().is_empty(), "no isolated request follows");
-    let usage = got.usage.expect("usage");
-    assert_eq!((usage.input_tokens, usage.output_tokens), (100, 7));
 }
 
 #[tokio::test]

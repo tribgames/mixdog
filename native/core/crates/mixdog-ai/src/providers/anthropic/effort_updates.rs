@@ -88,6 +88,13 @@ pub(crate) fn version_supported(provider: &str, model: &str) -> bool {
     UNMEASURED_FAMILY_PROVIDERS.contains(&provider) && major >= f64::from(first_major)
 }
 
+/// Whether `model`'s family is one of [`FLOORS`] and its version takes the update: one that does not is only found out by a
+/// refusal, after which the model's conversations are lowered without updates and lose their cached prefix.
+pub fn measured(model: &str) -> bool {
+    crate::claude_floors::family_version(model).is_some_and(|(family, ..)| FLOORS.iter().any(|row| row.family == family))
+        && version_supported("anthropic", model)
+}
+
 /// What else decides whether a request carries updates.
 pub(crate) struct Gate {
     /// The request goes out on the first-party route (`effortConfigurationMode`'s `ANTHROPIC_PROVIDERS`, beta headers

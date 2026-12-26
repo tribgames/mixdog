@@ -19,13 +19,18 @@ use super::batch_read::trim_batch_read_body;
 use super::batch_read::trim_search_body;
 use super::omitted_before;
 use super::split_points;
+use crate::compact::sizes::{QUOTE_HEAD_CHARS, QUOTE_MAX_CHARS, QUOTE_TAIL_CHARS};
 
 /// UTF-16 units an old result keeps, beside its kept lines.
 pub const SUMMARY_OLD_RESULT_MAX_CHARS: usize = 2_000;
+const OLD_RESULT_HEAD_CHARS: usize = 1_200;
+const OLD_RESULT_TAIL_CHARS: usize = 700;
 /// The same of what an agent or explorer reports, the only record of its work.
 pub(super) const REPORT_MAX_CHARS: usize = 6_000;
 pub(super) const REPORT_HEAD_CHARS: usize = 4_000;
 pub(super) const REPORT_TAIL_CHARS: usize = 1_900;
+/// What a quoted result keeps between its ends: the note naming its log and its last failure.
+const QUOTE_LINES_CHARS: usize = 600;
 /// A longer line is kept around the words that tell why it is.
 const LINE_MAX_CHARS: usize = 300;
 /// A note naming a file, whose path must be whole.
@@ -33,7 +38,7 @@ const NOTE_MAX_CHARS: usize = 600;
 const LINE_LEAD_CHARS: usize = 100;
 
 #[derive(Clone, Copy)]
-struct Limits {
+pub(super) struct Limits {
     max: usize,
     head: usize,
     tail: usize,
@@ -47,7 +52,9 @@ impl Limits {
         let lines = |max: usize| SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS - max;
         match kind {
             BodyKind::Report => Self { max: REPORT_MAX_CHARS, head: REPORT_HEAD_CHARS, tail: REPORT_TAIL_CHARS, lines: lines(REPORT_MAX_CHARS) },
-            _ => Self { max: SUMMARY_OLD_RESULT_MAX_CHARS, head: 1_200, tail: 700, lines: lines(SUMMARY_OLD_RESULT_MAX_CHARS) },
+            _ => {
+                Self { max: SUMMARY_OLD_RESULT_MAX_CHARS, head: OLD_RESULT_HEAD_CHARS, tail: OLD_RESULT_TAIL_CHARS, lines: lines(SUMMARY_OLD_RESULT_MAX_CHARS) }
+            }
         }
     }
 }
@@ -88,7 +95,15 @@ pub(super) fn reads_files(command: &str) -> bool {
 
 /// `None` where the cut would not make `body` shorter.
 pub(super) fn cut_old_result(body: &str, kind: BodyKind) -> Option<String> {
-    let limits = Limits::of(kind);
+    cut_to(body, kind, Limits::of(kind))
+}
+
+/// The same for a step a compaction quotes, whose failures are the summary's to tell.
+pub(super) fn quote_result(body: &str, kind: BodyKind) -> Option<String> {
+    cut_to(body, kind, Limits { max: QUOTE_MAX_CHARS, head: QUOTE_HEAD_CHARS, tail: QUOTE_TAIL_CHARS, lines: QUOTE_LINES_CHARS })
+}
+
+fn cut_to(body: &str, kind: BodyKind, limits: Limits) -> Option<String> {
     if utf16_len(body) <= limits.max {
         return None;
     }

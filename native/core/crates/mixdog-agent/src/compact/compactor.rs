@@ -19,6 +19,7 @@ use super::estimate::MediaMeter;
 use super::estimate::MessageMeter;
 use super::execution_tail::MessageRows;
 use super::execution_tail::TailContext;
+use super::execution_tail::least_verbatim_tokens;
 use super::file_restore::FileRestorer;
 use super::fresh::AttachmentSeam;
 use super::fresh::FreshContext;
@@ -29,7 +30,9 @@ use super::fresh::antigravity_fresh_replay_limit;
 use super::fresh::fresh_context_compact_messages_with_skills;
 use super::fresh::fresh_context_compact_messages_with_skills_and_room;
 use super::fresh::projected_fresh_replay_bytes;
+use super::sizes::CompactSizes;
 use super::skills::CurrentSkills;
+use super::summary::hold_to_size;
 use super::summary_run::ForkSource;
 use super::summary_run::Generated;
 use super::summary_run::Plan;
@@ -152,7 +155,10 @@ pub struct CompactorConfig {
     /// The hard budget the soft target may widen toward.
     pub max_budget_tokens: u64,
     pub context_window: u64,
+    /// Provider token-count calibration (1.0 when the estimate is exact).
+    pub token_calibration: f64,
     pub handoff_token_cap: Option<u64>,
+    pub sizes: CompactSizes,
 }
 
 impl CompactorConfig {
@@ -162,7 +168,14 @@ impl CompactorConfig {
         let policy = CompactPolicy::resolve(&CompactSettings { auto: true, ..settings.clone() })?;
         let context_window = policy.context_window.unwrap_or(policy.boundary_tokens);
         let max_budget_tokens = 1.max((context_window as f64 / policy.token_calibration).floor() as u64);
-        let config = Self { reserve_tokens: policy.reserve_tokens, max_budget_tokens, context_window, handoff_token_cap: None };
+        let config = Self {
+            reserve_tokens: policy.reserve_tokens,
+            max_budget_tokens,
+            context_window,
+            token_calibration: policy.token_calibration,
+            handoff_token_cap: None,
+            sizes: CompactSizes::of(settings.agent_owner),
+        };
         Some((policy, config))
     }
 }
@@ -291,7 +304,9 @@ impl FreshCompactor {
             require_reduction: request.require_reduction,
             latest_user_prefix: request.latest_user_prefix.to_owned(),
             tail_reminder: request.tail_reminder.map(str::to_owned),
-            open_end: false,
+            token_calibration: self.config.token_calibration,
+            sizes: self.config.sizes,
+            summary_ends: None,
         }
     }
 
@@ -393,6 +408,11 @@ impl Compactor for FreshCompactor {
             Some(triggers) if !triggers.native_pdf => tokens.saturating_sub(meter.text_pdf_discount(messages)),
             _ => tokens,
         }
+    }
+
+    fn held_tokens(&self, messages: &[AgentMessage]) -> u64 {
+        let meter = self.parts.meter();
+        least_verbatim_tokens(&self.parts.context(&meter, true).tail, messages)
     }
 
     async fn prepare(&self, messages: &[AgentMessage]) {
@@ -548,8 +568,8 @@ impl Compactor for FreshCompactor {
         self.summary.as_ref()?.prepared_handoff(messages, budget_tokens, spent).await
     }
 
-    /// The held summary over the conversation before its anchor, laid out as a compaction then would have been, with the
-    /// messages since kept verbatim after it. A byte-limited replay is planned whole, so compacts as usual.
+    /// The held summary over the conversation before its anchor, laid out as a compaction now would be: the messages since
+    /// are all kept, in the allowance every compaction has. A byte-limited replay is planned whole, so compacts as usual.
     async fn compact_prepared(&self, request: CompactRequest<'_>, prepared: &super::prep::PreparedSummary) -> Result<CompactOutput, CompactError> {
         let meter = self.parts.replay_meter(&request.trigger);
         if antigravity_fresh_replay_limit(meter.replay_owner.as_str()).is_some() || prepared.anchor > request.messages.len() {
@@ -558,11 +578,10 @@ impl Compactor for FreshCompactor {
         self.prepare(request.messages).await;
         let started = tokio::time::Instant::now();
         let ctx = self.parts.context(&meter, false);
-        let options = self.options(&request, prepared.text.clone(), false, false);
-        let result = super::fresh::fresh_context_compact_anchored(
+        let options = FreshOptions { summary_ends: Some(prepared.anchor), ..self.options(&request, prepared.text.clone(), false, false) };
+        let result = fresh_context_compact_messages_with_skills(
             &ctx,
             request.messages,
-            prepared.anchor,
             request.budget_tokens,
             &options,
             self.parts.skills.as_deref(),
@@ -612,6 +631,7 @@ pub struct SummaryConfig {
     pub conversation_threshold_tokens: Option<u64>,
     /// `handoffTimeoutMs`: the deadline of the summary on each route.
     pub timeout_ms: Option<u64>,
+    pub sizes: CompactSizes,
 }
 
 /// The conversation summary through the route plan: a fork of the cached
@@ -639,6 +659,7 @@ impl PlannedHandoff {
                 token_calibration: policy.token_calibration,
                 conversation_threshold_tokens: session.conversation_threshold_tokens,
                 timeout_ms: session.settings.handoff_timeout_ms,
+                sizes: config.sizes,
             },
         };
         Some((summary, config))
@@ -657,6 +678,7 @@ impl PlannedHandoff {
                 context_window: config.context_window,
                 token_calibration: policy.token_calibration,
                 timeout_ms: seated.settings.handoff_timeout_ms,
+                sizes: config.sizes,
                 ..self.config.clone()
             },
         })
@@ -776,11 +798,14 @@ impl PlannedHandoff {
             compact_budget_tokens: budget_tokens,
             hard_budget_tokens: hard,
             context_window: self.config.context_window,
+            summary_tokens: self.config.sizes.summary,
             conversation_input: &input.messages,
             active_request: input.active_request.as_deref(),
             timeout_ms: self.config.timeout_ms,
             spent,
         };
-        summarize_on_plan_with_trim_plan(&cx, &route_plan, input.trim_plan.as_ref()).await
+        let (step, generated) = summarize_on_plan_with_trim_plan(&cx, &route_plan, input.trim_plan.as_ref()).await?;
+        let most = (self.config.sizes.summary as f64 / self.calibration()) as u64;
+        Ok((step, Generated { summary: hold_to_size(&generated.summary, most), ..generated }))
     }
 }

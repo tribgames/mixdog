@@ -116,6 +116,14 @@ fn group(id: &str, result: &str) -> [AgentMessage; 2] {
     ]
 }
 
+/// A step whose result is a command's, which a compaction quotes.
+fn ran(id: &str, result: &str) -> [AgentMessage; 2] {
+    [
+        AgentMessage::assistant(String::new(), vec![call(id, "shell", json!({ "command": format!("run {id}") }))]),
+        AgentMessage::tool_text(id, result, ToolKind::Normal),
+    ]
+}
+
 fn options(handoff: &str) -> FreshOptions {
     FreshOptions { force: true, context_window: 100_000, handoff_text: handoff.to_owned(), ..FreshOptions::default() }
 }
@@ -163,6 +171,7 @@ fn conversation() -> Vec<AgentMessage> {
 
 mod acp_antigravity;
 mod attachments;
+mod chain;
 mod commit;
 mod compactor;
 mod images;
@@ -247,6 +256,7 @@ fn input<'a>(sender: &'a dyn SummarySender, input_budget_tokens: u64) -> Handoff
         reserve_tokens: 0,
         input_budget_tokens,
         max_output_tokens: Some(4_096),
+        summary_tokens: 6_000,
         fast: false,
         active_request: None,
         call_timeout: None,
@@ -350,6 +360,7 @@ async fn plan_with_fork(fork: WarmFork, isolated: Arc<Scripted>) -> Result<(summ
         compact_budget_tokens: 100_000,
         hard_budget_tokens: 100_000,
         context_window: 200_000,
+        summary_tokens: 6_000,
         conversation_input: &messages,
         active_request: None,
         timeout_ms: None,
@@ -499,7 +510,6 @@ impl mixdog_agent::compact::skills::CurrentSkills for LinkedToolSkill {
         use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult};
         Ok(Some(CurrentSkill {
             body: "<skill>\n<name>alpha</name>\nUse the linked tool.\n</skill>".to_owned(),
-            tools: vec!["linked".to_owned()],
             result: Some(CurrentSkillResult {
                 summary: "Loaded skill: alpha".to_owned(),
                 native: Some(json!({
@@ -710,6 +720,7 @@ fn planned_handoff(
             token_calibration: 1.0,
             conversation_threshold_tokens: Some(threshold),
             timeout_ms: None,
+            sizes: Default::default(),
         },
     }
 }
@@ -835,6 +846,7 @@ fn acp_planned_compactor(
             token_calibration: 1.0,
             conversation_threshold_tokens: (threshold > 0).then_some(threshold),
             timeout_ms: None,
+            sizes: Default::default(),
         },
     };
     FreshCompactor {

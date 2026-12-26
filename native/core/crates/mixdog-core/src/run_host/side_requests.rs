@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use mixdog_agent::compact::estimate::MessageMeter;
+use mixdog_agent::compact::sizes::CompactSizes;
 use mixdog_agent::compact::summary::forked_compaction_prompt;
-use mixdog_agent::compact::summary_run::{SummaryFailure, SummaryResponse, SummaryRoute};
+use mixdog_agent::compact::summary_run::{SHORTER_SUMMARY_REQUEST, SummaryFailure, SummaryResponse, SummaryRoute};
 use mixdog_agent::env::{Clock, SendTap, SendTicket};
-use mixdog_agent::fork::{forked_prompt_tokens, forked_request, send_forked};
+use mixdog_agent::fork::{at_medium_effort, forked_prompt_tokens, forked_request, send_forked};
 use mixdog_agent::kept_messages;
 use mixdog_agent::one_shot::on_own_task;
 use mixdog_agent::response::ModelResponse;
@@ -85,6 +86,7 @@ impl SendTap for RunTap {
             provider: provider.clone(),
             request: shared.clone(),
             reply: reply.clone(),
+            summary_tokens: CompactSizes::of(self.agent_owner).summary,
         });
         let saved = SavedRequest {
             provider_name: provider_name.clone(),
@@ -125,7 +127,7 @@ impl SendTicket for Sent {
             MediaLowering::new(self.run_thread.clone(), self.side.docs.clone(), self.side.reader.clone(), self.side.facts.clone(), false, owner.clone())
                 .with_model(&self.fork.request.model);
         let meter = MessageMeter { media: &media, replay_owner: &owner };
-        let tokens = forked_prompt_tokens(&self.fork.request, Some(response), &forked_compaction_prompt(), &meter);
+        let tokens = forked_prompt_tokens(&self.fork.request, Some(response), &forked_compaction_prompt(self.fork.summary_tokens), &meter);
         self.side.store.settle_measured(&self.capture, Some(response.clone()), tokens);
     }
 
@@ -143,28 +145,35 @@ pub(crate) struct RequestFork {
     pub(crate) request: Arc<ModelRequest>,
     /// The reply the saved request produced; `None` until its send settles.
     pub(crate) reply: Arc<Mutex<Option<ModelResponse>>>,
+    /// The length its summary is asked for.
+    pub(crate) summary_tokens: u64,
 }
 
 #[async_trait]
 impl ForkSender for RequestFork {
-    async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
         if self.provider_name != route.provider_name || self.request.model != route.model {
             return Err(SummaryFailure::Failed("saved compaction request is on a different route".to_owned()));
         }
-        self.send_fork().await
+        self.send_fork(shorter).await
     }
 }
 
 impl RequestFork {
     /// The compaction's fork of the saved request, sent on its provider.
-    pub(crate) async fn send_fork(&self) -> Result<SummaryResponse, SummaryFailure> {
+    pub(crate) async fn send_fork(&self, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
         let reply = self
             .reply
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or_else(|| SummaryFailure::Failed("saved compaction request has no settled reply".to_owned()))?;
-        let mut fork = forked_request(&self.request, Some(&reply), &forked_compaction_prompt());
+        let mut prompt = forked_compaction_prompt(self.summary_tokens);
+        if shorter {
+            prompt.push_str(SHORTER_SUMMARY_REQUEST);
+        }
+        let mut fork = forked_request(&self.request, Some(&reply), &prompt);
+        at_medium_effort(&mut fork, &self.provider_name);
         // The ledger source, and a transport scope of its own: no pooled socket or response chain of the
         // main session is touched (`forkTransportScope(sessionId, 'compact')`).
         fork.options.request_kind = Some("compaction".to_owned());
@@ -350,7 +359,7 @@ mod tests {
             effort: None,
             sender: Arc::new(Quiet),
         };
-        let response = side.store.fork_sender(&thread).send(&route).await.unwrap();
+        let response = side.store.fork_sender(&thread).send(&route, false).await.unwrap();
         assert_eq!(response.text, "the summary");
         assert!(!response.tool_call);
     }
@@ -367,9 +376,10 @@ mod tests {
             provider: scripted::adapter(dial, mixdog_rt::testing::tokens().cpu_bulk, TransportMode::WsFull),
             request: Arc::new(request("private request")),
             reply: Arc::new(Mutex::new(Some(reply("private answer")))),
+            summary_tokens: 6_000,
         };
         let (lines, _guard) = mixdog_rt::node_log::capture_trace();
-        assert!(matches!(fork.send_fork().await, Err(SummaryFailure::Failed(_))));
+        assert!(matches!(fork.send_fork(false).await, Err(SummaryFailure::Failed(_))));
         let lines = lines.lock().unwrap();
         let phases: Vec<_> = lines
             .iter()
@@ -471,8 +481,9 @@ mod tests {
                 provider: Arc::new(Resending(MockProvider::new([]))),
                 request: Arc::new(saved),
                 reply: Arc::new(Mutex::new(Some(reply("ok")))),
+                summary_tokens: 6_000,
             };
-            let got = fork.send_fork().await;
+            let got = fork.send_fork(false).await;
             assert_eq!(matches!(got, Err(SummaryFailure::NotSent)), unsent, "{script:?}");
             assert_eq!(matches!(got, Err(SummaryFailure::Failed(_))), !unsent, "{script:?}");
         }
@@ -514,8 +525,9 @@ mod tests {
                 provider: Arc::new(Overflowing(MockProvider::new([]), delivery)),
                 request: Arc::new(request("hi")),
                 reply: Arc::new(Mutex::new(Some(reply("ok")))),
+                summary_tokens: 6_000,
             };
-            let got = fork.send_fork().await;
+            let got = fork.send_fork(false).await;
             assert_eq!(matches!(got, Err(SummaryFailure::NotSent)), unsent, "{delivery:?}");
             assert_eq!(matches!(got, Err(SummaryFailure::Failed(_))), !unsent, "{delivery:?}");
         }
@@ -547,7 +559,7 @@ mod tests {
             effort: None,
             sender: Arc::new(Quiet),
         };
-        let response = side.store.fork_sender(&thread).send(&route).await.unwrap();
+        let response = side.store.fork_sender(&thread).send(&route, false).await.unwrap();
         assert_eq!(response.text, "the summary", "only the destination adapter had a scripted reply");
     }
 
@@ -617,7 +629,7 @@ mod tests {
             sender: Arc::new(Quiet),
         };
         let (_, fork) = side.store.compaction_fork(&thread).expect("forkable");
-        assert_eq!(fork.send(&route).await.unwrap().text, "the agent summary");
+        assert_eq!(fork.send(&route, false).await.unwrap().text, "the agent summary");
         let settled = warmth.settled.lock().unwrap();
         assert_eq!(settled.len(), 1, "warm.settled fires for agent-owned sends");
         assert_eq!(settled[0].0, thread);

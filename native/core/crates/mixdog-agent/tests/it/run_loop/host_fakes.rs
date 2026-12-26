@@ -255,6 +255,9 @@ impl Compactor for Compactor100 {
     fn estimate_tokens(&self, messages: &[AgentMessage]) -> u64 {
         messages.len() as u64 * 100
     }
+    fn held_tokens(&self, _: &[AgentMessage]) -> u64 {
+        0
+    }
     async fn session_pressure(&self, _: &[AgentMessage], _: &[mixdog_core_api::domain::provider::ToolDefinition]) -> SessionPressure {
         SessionPressure {
             tokens: self.session_reading,

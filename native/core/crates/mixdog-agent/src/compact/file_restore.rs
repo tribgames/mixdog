@@ -706,6 +706,8 @@ struct FileEntry {
     window: Option<LineWindow>,
     last_seen: usize,
     touch_count: usize,
+    /// Where the last result about it is recorded, as `archive:line`.
+    place: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -722,6 +724,10 @@ pub(super) struct FileRestoreState {
     cwd: Option<PathBuf>,
     files: HashMap<String, FileEntry>,
     queries: HashMap<String, QueryEntry>,
+    /// Other names in what was dropped, newest first ([`super::dropped_names`]).
+    names: Vec<String>,
+    /// Where the result being recorded is archived.
+    place: Option<String>,
     next_seq: usize,
     had_previous: bool,
 }
@@ -733,6 +739,8 @@ pub(super) struct RestoreOptions {
     pub(super) target_tokens: u64,
     pub(super) available_budget: u64,
     pub(super) reclaimed_cap: u64,
+    /// What the index itself may take, in estimated tokens.
+    pub(super) index_tokens: u64,
     pub(super) preview: bool,
 }
 
@@ -743,6 +751,8 @@ impl FileRestoreState {
         tail_volatile: &[AgentMessage],
         cwd: Option<&Path>,
         restorer: Option<&dyn FileRestorer>,
+        archive_sha256: Option<&str>,
+        quoted: bool,
     ) -> Self {
         let restorer = restorer.filter(|r| r.reads_disk());
         let mut state = Self { cwd: cwd.map(Path::to_path_buf), next_seq: 1, ..Self::default() };
@@ -751,9 +761,11 @@ impl FileRestoreState {
         }
         // Start live sequence numbers cleanly above any seeded entries.
         state.next_seq = state.next_seq.max(10_000);
-        let kept_ids = tail_verbatim_tool_call_ids(tail_volatile);
+        // Beside a summary the steps before the newest are quotes, which the next compaction may leave out: listed as well.
+        let whole = if quoted { tail_volatile.iter().rposition(|m| !m.tool_calls().is_empty()).unwrap_or(tail_volatile.len()) } else { 0 };
+        let kept_ids = tail_verbatim_tool_call_ids(&tail_volatile[whole..]);
         let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
-        for msg in live {
+        for (index, msg) in live.iter().enumerate() {
             if msg.role() == Role::Assistant {
                 for call in msg.tool_calls() {
                     if !call.id.is_empty() {
@@ -777,6 +789,7 @@ impl FileRestoreState {
                 continue;
             }
             let args = call_arguments(raw_args);
+            state.place = archive_sha256.map(|sha| format!("{}:{}", sha.chars().take(8).collect::<String>(), index + 1));
             state.record_tool(tool_name, &args, &result_text, restorer).await;
         }
         state
@@ -789,8 +802,16 @@ impl FileRestoreState {
     }
 
     pub(super) fn should_emit(&self, replace_conversation: bool, omitted_groups: usize) -> bool {
-        let has_content = !self.files.is_empty() || !self.queries.is_empty();
+        let has_content = !self.files.is_empty() || !self.queries.is_empty() || !self.names.is_empty();
         has_content && (replace_conversation || omitted_groups > 0 || self.had_previous)
+    }
+
+    /// Lists the names in `live` that `kept` lost, ahead of those the previous index listed.
+    pub(super) fn list_dropped(&mut self, live: &[AgentMessage], kept: &[AgentMessage], meter: &MessageMeter<'_>, room: u64) {
+        let names = super::dropped_names::dropped_names(live, kept, &self.names, meter, room);
+        let mut seen = HashSet::new();
+        self.names =
+            names.into_iter().map(|name| display_path_for(&name, self.cwd.as_deref()).unwrap_or(name)).filter(|name| seen.insert(name.clone())).collect();
     }
 
     fn seed_from_previous(&mut self, prev: &AgentMessage) {
@@ -816,6 +837,7 @@ impl FileRestoreState {
                         window: LineWindow::from_json(item.get("window")),
                         last_seen: seq,
                         touch_count: 1,
+                        place: item.get("place").and_then(Value::as_str).map(str::to_owned),
                     },
                 );
             }
@@ -828,7 +850,10 @@ impl FileRestoreState {
                 self.queries.insert(key.to_owned(), QueryEntry { key: key.to_owned(), label: label.to_owned(), last_seen: seq });
             }
         }
-        if !self.files.is_empty() || !self.queries.is_empty() {
+        if let Some(names) = obj.get("names").and_then(Value::as_array) {
+            self.names = names.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        }
+        if !self.files.is_empty() || !self.queries.is_empty() || !self.names.is_empty() {
             self.had_previous = true;
         }
     }
@@ -853,8 +878,9 @@ impl FileRestoreState {
                 }
                 e.last_seen = e.last_seen.max(seq);
                 e.touch_count += 1;
+                e.place = self.place.clone().or(e.place.take());
             })
-            .or_insert(FileEntry { path, modified, direct_read, window, last_seen: seq, touch_count: 1 });
+            .or_insert_with(|| FileEntry { path, modified, direct_read, window, last_seen: seq, touch_count: 1, place: self.place.clone() });
     }
 
     fn record_query(&mut self, key: String, label: String) {
@@ -1178,28 +1204,35 @@ impl FileRestoreState {
         }
 
         for key in missing_keys {
+            self.names.retain(|name| canonical_path_key(name, self.cwd.as_deref()) != key);
             self.files.remove(&key);
         }
-        if self.files.is_empty() && self.queries.is_empty() && excerpts.is_empty() {
+        if self.files.is_empty() && self.queries.is_empty() && self.names.is_empty() && excerpts.is_empty() {
             return None;
         }
 
-        let (index_text, persisted_meta) = self.render_index();
-        let index_text = redact_raw_secret_string(&index_text);
+        let (mut index_text, mut persisted_meta) = self.render_index(meter, opts.index_tokens);
         // Shed disk excerpts until the message fits within `excerpt_cap` (which enforces
         // `reclaimed_cap` so short rollovers never inflate with disk excerpts). Once excerpts
         // are empty, let the bounded exploration index itself survive within `available_budget`.
         loop {
-            let msg = assemble_restore_message(&index_text, &excerpts, &persisted_meta, redactor);
+            let msg = assemble_restore_message(&redact_raw_secret_string(&index_text), &excerpts, &persisted_meta, redactor);
             let limit = if excerpts.is_empty() { opts.available_budget } else { excerpt_cap };
             if meter.compact_message(&msg) <= limit {
                 return Some(msg);
             }
-            excerpts.pop()?;
+            if excerpts.pop().is_none() {
+                if self.names.is_empty() {
+                    return None;
+                }
+                self.names.clear();
+                (index_text, persisted_meta) = self.render_index(meter, opts.index_tokens);
+            }
         }
     }
 
-    fn render_index(&self) -> (String, Value) {
+    /// The index in about `room` tokens: the files, the searches in a quarter of what they leave, and the names in the rest.
+    fn render_index(&self, meter: &MessageMeter<'_>, room: u64) -> (String, Value) {
         let mut modified: Vec<&FileEntry> = self.files.values().filter(|f| f.modified).collect();
         modified.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.path.cmp(&b.path)));
         modified.truncate(6);
@@ -1221,27 +1254,57 @@ impl FileRestoreState {
         queries.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.key.cmp(&b.key)));
         queries.truncate(query_cap);
 
+        let placed = |f: &FileEntry| f.place.as_ref().map_or_else(String::new, |place| format!(" @{place}"));
         let mut lines: Vec<String> = Vec::new();
+        if modified.iter().chain(&read_files).any(|f| f.place.is_some()) {
+            lines.push("@archive:line is where the last result about a file is recorded.".to_owned());
+        }
         if !modified.is_empty() {
             lines.push("Modified files:".to_owned());
             for f in &modified {
-                lines.push(format!("- `{}`", f.path));
+                lines.push(format!("- `{}`{}", f.path, placed(f)));
             }
         }
         if !read_files.is_empty() {
             lines.push("Read / referenced files:".to_owned());
             for f in &read_files {
                 match f.window.and_then(LineWindow::format_range) {
-                    Some(range) => lines.push(format!("- `{}` ({range})", f.path)),
-                    None => lines.push(format!("- `{}`", f.path)),
+                    Some(range) => lines.push(format!("- `{}` ({range}){}", f.path, placed(f))),
+                    None => lines.push(format!("- `{}`{}", f.path, placed(f))),
                 }
             }
         }
+        let left = |lines: &[String]| room.saturating_sub(meter.text_tokens_of(&lines.join("\n")));
+        let mut for_queries = left(&lines) / 4;
+        let fitting = queries.iter().take_while(|q| {
+            let cost = meter.text_tokens_of(&q.label) + 2;
+            let fits = cost <= for_queries;
+            for_queries = for_queries.saturating_sub(cost);
+            fits
+        });
+        queries.truncate(fitting.count());
         if !queries.is_empty() {
             lines.push("Completed searches & queries:".to_owned());
             for q in &queries {
                 lines.push(format!("- {}", q.label));
             }
+        }
+        let listed = lines.join("\n");
+        let mut for_names = left(&lines).saturating_sub(12);
+        let names: Vec<&str> = self
+            .names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !listed.contains(name))
+            .take_while(|name| {
+                let cost = meter.text_tokens_of(name) + 1;
+                let fits = cost <= for_names;
+                for_names = for_names.saturating_sub(cost);
+                fits
+            })
+            .collect();
+        if !names.is_empty() {
+            lines.push(format!("Also named in the dropped history, newest first: {}", names.join(", ")));
         }
 
         // Persist oldest-first so re-seeding preserves relative recency order cleanly.
@@ -1257,6 +1320,9 @@ impl FileRestoreState {
                 if let Some(w) = f.window {
                     o.insert("window".into(), w.to_json());
                 }
+                if let Some(place) = &f.place {
+                    o.insert("place".into(), json!(place));
+                }
                 Value::Object(o)
             })
             .collect();
@@ -1264,7 +1330,7 @@ impl FileRestoreState {
         queries.sort_by_key(|q| q.last_seen);
         let queries_json: Vec<Value> = queries.into_iter().map(|q| json!({ "key": q.key, "label": q.label })).collect();
 
-        (lines.join("\n"), json!({ "files": files_json, "queries": queries_json }))
+        (lines.join("\n"), json!({ "files": files_json, "queries": queries_json, "names": names }))
     }
 }
 

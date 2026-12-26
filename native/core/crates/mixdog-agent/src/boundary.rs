@@ -191,6 +191,7 @@ pub struct CompactPolicy {
     /// and each consumer falls back to the boundary itself).
     pub context_window: Option<u64>,
     pub token_calibration: f64,
+    pub sizes: crate::compact::sizes::CompactSizes,
 }
 
 fn positive(value: Option<u64>) -> Option<u64> {
@@ -250,6 +251,7 @@ impl CompactPolicy {
             single_shot,
             context_window: window,
             token_calibration: calibration,
+            sizes: crate::compact::sizes::CompactSizes::of(s.agent_owner),
         })
     }
 
@@ -272,7 +274,16 @@ impl CompactPolicy {
 
     /// What a summary written ahead is timed and sized by.
     pub(crate) fn prep_limits(&self) -> crate::compact::prep::PrepLimits {
-        crate::compact::prep::PrepLimits { trigger_tokens: self.trigger_tokens, budget_tokens: self.target_budget(), token_calibration: self.token_calibration }
+        crate::compact::prep::PrepLimits {
+            trigger_tokens: self.trigger_tokens,
+            budget_tokens: self.target_budget(),
+            verbatim_tokens: crate::compact::sizes::in_window(
+                self.sizes.recent_work,
+                self.context_window.unwrap_or(self.boundary_tokens),
+                self.token_calibration,
+            ),
+            token_calibration: self.token_calibration,
+        }
     }
 
     /// Provider-visible estimate: request/schema reserve included, operator
@@ -900,7 +911,7 @@ impl Run {
         let budget = policy.target_budget();
         let provider = self.provider.id().as_str().to_owned();
         let estimating = compactor.clone();
-        let tail_tokens = move |messages: &[AgentMessage]| estimating.estimate_tokens(messages);
+        let tail_tokens = move |messages: &[AgentMessage]| estimating.held_tokens(messages);
         let checking = compactor.clone();
         let can_prepare = move || checking.can_prepare_summary();
         let point = crate::compact::prep::PrepPoint {
@@ -953,7 +964,7 @@ impl Run {
             return Ok(None);
         }
         let provider = self.provider.id().as_str().to_owned();
-        let tail_tokens = |messages: &[AgentMessage]| compactor.estimate_tokens(messages);
+        let tail_tokens = |messages: &[AgentMessage]| compactor.held_tokens(messages);
         let point = crate::compact::prep::SwapPoint {
             session: self.config.thread_id.as_str(),
             messages: &self.messages,
