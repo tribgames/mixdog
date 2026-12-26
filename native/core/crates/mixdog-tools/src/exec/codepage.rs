@@ -80,10 +80,11 @@ fn is_dbcs_lead(label: &str, b: u8) -> Option<bool> {
     }
 }
 
-fn is_valid_utf8_stream(window: &[u8]) -> bool {
+/// `ended`: nothing follows `window`, so a sequence cut at its end is no UTF-8.
+fn is_valid_utf8_stream(window: &[u8], ended: bool) -> bool {
     match std::str::from_utf8(window) {
         Ok(_) => true,
-        Err(error) => error.error_len().is_none(),
+        Err(error) => !ended && error.error_len().is_none(),
     }
 }
 
@@ -106,13 +107,13 @@ pub fn evaluate_window(buffer: &[u8], oem: Option<Label>, final_: bool) -> (Opti
     };
     let decisive = count >= NON_ASCII_DECISION_BYTES || buffer.len() - first >= WINDOW_CAP;
     let window = &buffer[first..cut.min(first + WINDOW_CAP)];
-    if !is_valid_utf8_stream(window) {
+    if !is_valid_utf8_stream(window, final_ && !decisive) {
         return (oem, true);
     }
     if decisive {
         return (Some("utf-8"), true);
     }
-    // A valid prefix, possibly ending in an incomplete sequence, is never evidence of OEM.
+    // A valid prefix, before the end possibly with an incomplete sequence, is never evidence of OEM.
     (final_.then_some("utf-8"), false)
 }
 
@@ -127,16 +128,19 @@ fn run(decoder: &mut Decoder, bytes: &[u8], last: bool) -> String {
 }
 
 /// `decodeShellBytes`: a whole stream. One that is not UTF-8 throughout holds the output of several programs: the lines that
-/// are UTF-8 are read as such, the others in the code page (no supported page has a line feed inside a character).
+/// are UTF-8 are read as such, the others in the code page (no supported page has a line feed inside a character); a byte
+/// order mark of UTF-8 speaks for the program that wrote it only.
 pub fn decode_shell_bytes(buffer: &[u8], oem: Option<Label>) -> String {
     let Some(oem) = oem else {
         return String::from_utf8_lossy(buffer).into_owned();
     };
-    if is_valid_utf8_stream(buffer) || Encoding::for_bom(buffer).is_some() {
+    let marked = Encoding::for_bom(buffer).map(|(encoding, _)| encoding);
+    if is_valid_utf8_stream(buffer, true) || marked.is_some_and(|encoding| encoding != encoding_rs::UTF_8) {
         return run(&mut encoding_rs::UTF_8.new_decoder(), buffer, true);
     }
+    let buffer = buffer.strip_prefix("\u{feff}".as_bytes()).unwrap_or(buffer);
     let read = |line: &[u8]| {
-        let encoding = if is_valid_utf8_stream(line) { encoding_rs::UTF_8 } else { encoding_of(oem) };
+        let encoding = if is_valid_utf8_stream(line, true) { encoding_rs::UTF_8 } else { encoding_of(oem) };
         run(&mut encoding.new_decoder_without_bom_handling(), line, true)
     };
     buffer.split_inclusive(|byte| *byte == b'\n').map(read).collect()
@@ -364,6 +368,24 @@ mod tests {
             assert!(text.contains(long) && text.contains("한글 출력\r\n"), "{text}");
         }
         assert_eq!(decode_shell_bytes(b"\xff\xfeh\0i\0", Some("euc-kr")), "hi");
+    }
+
+    #[test]
+    fn a_sequence_cut_by_the_end_of_the_output_is_no_utf8() {
+        let oem = Some("windows-1252");
+        assert_eq!(decode_shell_bytes(b"caf\xe9", oem), "café");
+        assert_eq!(decode_shell_bytes("é\ncaf".as_bytes().iter().copied().chain([0xe9]).collect::<Vec<_>>().as_slice(), oem), "é\ncafé");
+        assert_eq!(evaluate_window(b"\xe9", oem, false), (None, false));
+        assert_eq!(evaluate_window(b"\xe9", oem, true).0, oem);
+        let mut stream = ShellStreamDecoder::new(oem, None);
+        assert_eq!(stream.write(b"caf\xe9") + &stream.end(), "café");
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_make_another_programs_lines_utf8() {
+        let bytes = ["\u{feff}한글\r\n".as_bytes(), &KOREAN_CP949[..]].concat();
+        assert_eq!(decode_shell_bytes(&bytes, Some("euc-kr")), "한글\r\n한글 출력\r\n");
+        assert_eq!(decode_shell_bytes("\u{feff}한글".as_bytes(), Some("euc-kr")), "한글");
     }
 
     #[test]

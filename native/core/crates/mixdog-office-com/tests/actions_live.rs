@@ -238,7 +238,9 @@ fn restorable_workbook(app: &Obj, path: &str, table: bool, protected: &[&str]) -
     }
     cell(&calc, "A1").put("Formula", Com::from("=Data!B2+Deep!A1")).expect("a formula");
     cell(&calc, "B1").put("Formula", Com::from("=SUM(Total)")).expect("a formula");
-    cell(&data, "D1").put("Formula", Com::from("=Calc!B1")).expect("a formula");
+    // Alone protected, the table's sheet reads no other: what it reads across could not be put back.
+    let reads = if protected == ["Data"] { "=B2" } else { "=Calc!B1" };
+    cell(&data, "D1").put("Formula", Com::from(reads)).expect("a formula");
     cell(&deep, "A1").put("Formula", Com::from("=Calc!B1*2")).expect("a formula");
     cell(&calc, "A6")
         .get("FormatConditions")
@@ -280,6 +282,7 @@ fn a_workbook_is_put_back_as_its_checkpoint_has_it_or_left_as_it_is() {
             ("protected", false, every, ""),
             ("table", true, &["Deep"][..], LOSS),
             ("table-open", true, &[][..], LOSS),
+            ("table-locked", true, &["Data"][..], LOSS),
             ("both", true, every, REFUSED),
         ];
         for (name, table, protected, said) in cases {

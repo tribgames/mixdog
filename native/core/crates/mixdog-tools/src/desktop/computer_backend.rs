@@ -118,7 +118,7 @@ impl ComputerConfig {
 /// Whether observation-only mode is on (`desktop.computerObserveOnly`), read afresh on every call.
 pub type ObserveOnly = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// The secrets a session's replies hide, the longest first, each with the marker shown for it: the helper hides them before it cuts
+/// The secrets a session's replies hide, the longest first, each with the marker shown for it: every backend hides them before it cuts
 /// a text, where a part of one could no longer be known.
 pub type SecretsOf = Arc<dyn Fn(&str) -> Vec<(String, &'static str)> + Send + Sync>;
 

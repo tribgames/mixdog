@@ -139,13 +139,14 @@ pub(super) async fn read_status(
     let ended = |message: String, code, status| AdapterError::from(LaneError { message, code, status });
     let mut wait = interval_ms;
     loop {
-        if cancel.is_cancelled() {
-            return Err(ended("canceled".to_owned(), "MEDIA_CANCELED", 499));
-        }
-        if pacer.now().saturating_add_unsigned(wait) > deadline {
+        if pacer.now().saturating_add_unsigned(wait) > deadline && !cancel.is_cancelled() {
             return Err(with_job(ended(format!("{label} poll budget exceeded"), "MEDIA_TIMEOUT", 504), job));
         }
-        pacer.sleep(wait).await;
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ended("canceled".to_owned(), "MEDIA_CANCELED", 499)),
+            () = pacer.sleep(wait) => {}
+        }
         let timeout = Duration::from_millis((deadline - pacer.now()).clamp(1, STATUS_TIMEOUT_MS) as u64);
         let asked = match http.get(url, headers, timeout, cancel).await {
             Ok(reply) if matches!(reply.status, 408 | 429 | 500 | 502 | 503 | 504) => {

@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::actions::{ComSessions, Host};
 use crate::session::SessionHandle;
 use crate::session::registry::{Registry, lock};
+use crate::session::working_copy::remove_unedited_copy;
 use crate::snapshot::ComHost;
 
 /// What a call to the Office host failed with: its `error`, else the fallback.
@@ -40,6 +41,7 @@ pub async fn save_session<H: ComHost>(host: &H, handle: &SessionHandle) -> Resul
         if !answer.get("ok").is_some_and(truthy) {
             return Err(failure(&answer, "Microsoft Office save failed"));
         }
+        lock(handle).wrote_document = true;
     }
     Ok(json!({ "ok": true, "session": id, "saved": true, "path": target }))
 }
@@ -71,6 +73,9 @@ pub async fn close_session<P: WriteProof, H: Host>(
         if !ok && !reaped {
             return Err(failure(&closed, "Microsoft Office session close failed"));
         }
+        if ok && save {
+            lock(handle).wrote_document = true;
+        }
         cleanup = closed.get("cleanup").filter(|cleanup| truthy(cleanup)).cloned();
         if !ok {
             unconfirmed =
@@ -80,18 +85,12 @@ pub async fn close_session<P: WriteProof, H: Host>(
         save_session(host, handle).await?;
     }
     registry.release(env, handle);
-    let (source, target, ownership, should_remove) = {
+    let removed = remove_unmodified && !save && remove_unedited_copy(proof, env, handle);
+    let (source, target, ownership) = {
         let session = lock(handle);
-        let should_remove =
-            remove_unmodified && !save && !session.created && session.working_copy_created && session.snapshot_version == 0 && session.has_working_copy();
-        (session.source.clone(), session.target.clone(), session.com.ownership.clone(), should_remove)
+        (session.source.clone(), session.target.clone(), session.com.ownership.clone())
     };
-    let reported_path = if should_remove {
-        let _ = mixdog_fsio::remove_file(proof, &target);
-        if source.is_empty() { target } else { source }
-    } else {
-        target
-    };
+    let reported_path = if removed && !source.is_empty() { source } else { target };
     Ok(closed_record(id, reported_path, ownership, cleanup, unconfirmed))
 }
 

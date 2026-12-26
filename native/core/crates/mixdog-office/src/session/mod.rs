@@ -384,6 +384,8 @@ pub struct Session {
     /// This session created its working copy on disk (copied from `source`, where no file was), so an unmodified copy can be
     /// removed on close.
     pub working_copy_created: bool,
+    /// The session's document was written since its record was last brought up to date.
+    pub wrote_document: bool,
     /// The legacy binary file this package was converted from.
     pub converted_from: String,
     /// Hangul only: what the session's files held when it last read or wrote them.
@@ -435,6 +437,7 @@ impl Session {
             owner_thread: None,
             reads_source: false,
             working_copy_created: false,
+            wrote_document: false,
             converted_from: String::new(),
             known_files: KnownFiles::default(),
             create_receipt: None,

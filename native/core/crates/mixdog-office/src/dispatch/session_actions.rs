@@ -25,7 +25,7 @@ use crate::transactions::{
 };
 
 /// Verbs that never write the session's document.
-pub(super) const READ_ACTIONS: [&str; 8] = ["describe", "begin", "diff", "snapshot", "get", "query", "issues", "validate"];
+const READ_ACTIONS: [&str; 8] = ["describe", "begin", "diff", "snapshot", "get", "query", "issues", "validate"];
 
 impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Machine<'_, P, H, C, R, B> {
     /// `diffTransaction(session)`: what the document looks like now against the transaction's checkpoint.

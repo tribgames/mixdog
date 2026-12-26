@@ -31,7 +31,6 @@ use mixdog_js::js_trim;
 use mixdog_js::json_stringify;
 use mixdog_js::value_to_string;
 use mixdog_protocol::ProcessHandle;
-use mixdog_tools::exec::POWERSHELL_UTF8;
 use mixdog_tools::exec::codepage::decode_shell_bytes;
 use mixdog_tools::exec::codepage::host_ansi;
 use mixdog_tools::exec::codepage::host_oem;
@@ -86,13 +85,23 @@ fn spawn_spec(handler: &HookHandler, project: &str, plugin_data: &str, plugin_ro
         _ => default_shell_kind(),
     };
     Some(if shell == "powershell" {
-        // PowerShell takes `param` and `using` only as the first statement.
-        let first = JsRegex::new_static(r"^\s*(?:param|using)\b", "i").is_match(&command);
-        let command = if first { command } else { format!("{POWERSHELL_UTF8}{command}") };
         (if cfg!(windows) { "powershell.exe" } else { "pwsh" }.to_owned(), vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), command])
     } else {
         (if cfg!(windows) { "bash.exe" } else { "bash" }.to_owned(), vec!["-lc".into(), command])
     })
+}
+
+/// The payload as JSON in ASCII, which a hook reads alike in every code page.
+fn hook_input(payload: &Value) -> Vec<u8> {
+    let json = json_stringify(payload);
+    let mut out = String::with_capacity(json.len());
+    for unit in json.encode_utf16() {
+        match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii() => out.push(char::from(byte)),
+            _ => out.push_str(&format!("\\u{unit:04x}")),
+        }
+    }
+    out.into_bytes()
 }
 
 /// Tree-kills the child when dropped before it exited.
@@ -433,17 +442,40 @@ mod tests {
         }
     }
 
-    /// A PowerShell hook reads its payload and writes in UTF-8, whatever the system's code page.
+    /// What the hook reads is the payload whatever code page its shell reads in, and what it writes in UTF-8 comes back as it is.
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_powershell_hook_reads_and_writes_utf8() {
-        let script = "$j = [Console]::In.ReadToEnd(); [Console]::Out.Write($j); [Console]::Error.Write('é 한글 日本'); exit 2";
-        let payload = serde_json::json!({"text": "é 한글 日本"});
-        let run = run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &payload).await;
-        assert_eq!((run.exit_code, run.stdout, run.stderr), (2, json_stringify(&payload), "é 한글 日本".to_owned()));
-        let params = serde_json::json!({"command": "param($a) 'ok'", "shell": "powershell", "timeout": 60});
-        let run = run_hook(&local_runner(), params, &payload).await;
-        assert_eq!((run.exit_code, run.stdout.trim()), (0, "ok"), "{}", run.stderr);
+    async fn a_powershell_hook_reads_its_payload_in_any_code_page() {
+        let text = "é 한글 日本 😀";
+        let script = "$t = ([Console]::In.ReadToEnd() | ConvertFrom-Json).text; $b = [Text.Encoding]::UTF8.GetBytes($t); \
+                      $s = [Console]::OpenStandardOutput(); $s.Write($b, 0, $b.Length); $s.Flush()";
+        let run =
+            run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &serde_json::json!({"text": text})).await;
+        assert_eq!((run.exit_code, run.stdout.as_str()), (0, text), "{}", run.stderr);
+    }
+
+    /// Nothing stands before a hook's command: PowerShell takes some statements only as the first.
+    #[test]
+    fn a_shell_hook_starts_with_its_own_command() {
+        for command in ["# why\nparam($a) 'ok'", "[CmdletBinding()] param() 'ok'", "param($a) 'ok'", "using namespace System.Text\n'ok'", "chcp"] {
+            let handler = HookHandler {
+                raw: serde_json::json!({"command": command, "shell": "powershell"}),
+                source: std::path::PathBuf::new(),
+                plugin_root: None,
+                plugin_data: None,
+                untrusted: false,
+            };
+            let (_, args) = spawn_spec(&handler, "", "", "").unwrap();
+            assert_eq!(args, ["-NoProfile", "-NonInteractive", "-Command", command]);
+        }
+    }
+
+    #[test]
+    fn the_payload_is_ascii_and_the_same_json() {
+        let payload = serde_json::json!({"text": "a\\ \"é\" 한글 😀\n", "ключ": 1});
+        let input = hook_input(&payload);
+        assert!(input.is_ascii());
+        assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), payload);
     }
 
     /// An async hook that never reads a payload larger than its pipe does not hold the caller: the write is started and the
@@ -499,7 +531,7 @@ impl CommandRunner {
         let timeout = handler_timeout(&handler.raw, ctx.event);
         let detached = handler.raw.get("async") == Some(&Value::Bool(true));
         // Serialized before the spawn: nothing stands between the start and the subscription to the output.
-        let input = json_stringify(ctx.payload).into_bytes();
+        let input = hook_input(ctx.payload);
         let handle = self.handle();
         let request = SpawnRequest {
             handle: handle.clone(),

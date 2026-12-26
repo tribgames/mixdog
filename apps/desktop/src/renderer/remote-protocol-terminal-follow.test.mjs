@@ -521,7 +521,7 @@ function adapterPage(t, page = { epoch: 'core-1' }) {
   let notify;
   const client = {
     status: { state: 'ready' },
-    server: { platformOs: 'windows' },
+    server: { platformOs: 'windows', capabilities: { remote: page?.remote } },
     on: (listener) => {
       notify = listener;
       return () => undefined;
@@ -614,12 +614,13 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
 
 test('the phone shows the tabs the PC opened in a session, and another PC’s list takes none away', async (t) => {
   const { getSessionTerminalTabs, openSessionTerminalTab } = await import('./session-terminal-tabs.ts');
-  const page = { epoch: 'core-1' };
+  const page = { epoch: 'core-1', remote: { terminalNumbers: true } };
   const { list, notify, stop } = adapterPage(t, page);
   const shown = () => getSessionTerminalTabs('shared').tabs.map((tab) => tab.n);
   list(listing(['session-terminal:shared', 1], ['session-terminal:shared:2', 2]));
   assert.deepEqual(shown(), [1, 2]);
   const made = openSessionTerminalTab('shared').n;
+  assert.ok(made >= 1000, 'this core takes any number');
   notify({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
   page.epoch = 'core-2';
   notify({ type: 'status', status: { state: 'ready' } });

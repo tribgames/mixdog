@@ -30,7 +30,7 @@ test('the first tab has the fixed id, each other one an id of its own', () => {
   );
   const second = openSessionTerminalTab(sid, 'pwsh');
   const third = openSessionTerminalTab(sid);
-  assert.match(second.id, new RegExp(`^${first}:[1-9]\\d{3,9}$`));
+  assert.ok(second.id.startsWith(`${first}:`));
   assert.equal(second.shell, 'pwsh');
   assert.notEqual(third.id, second.id);
   assert.equal(getSessionTerminalTabs(sid).activeId, third.id);
@@ -229,6 +229,7 @@ test('two devices that add a tab before either hears of the other each keep one 
   );
   const sid = 'tabs-apart';
   const first = sessionTerminalId(sid);
+  for (const device of [pc, phone]) device.followCoreTerminals([], 'run-1', true);
   const [onPc, onPhone] = [pc, phone].map((device) => device.openSessionTerminalTab(sid).id);
   assert.notEqual(onPc, onPhone);
   const row = (id, incarnation) => ({ id, terminal: { core: 'run-1', incarnation } });
@@ -244,6 +245,19 @@ test('two devices that add a tab before either hears of the other each keep one 
     ids,
     'a device that comes later has them in the order they were opened'
   );
+});
+
+test('a tab added where the core takes three digits only has an id it takes, never one known here', async () => {
+  const older = await import('./session-terminal-tabs.ts?device=older-core');
+  const sid = 'tabs-older';
+  const first = sessionTerminalId(sid);
+  const listed = Array.from({ length: 900 }, (_, index) => ({ id: `${first}:${index + 2}` }));
+  // The page was on a core that takes any number, and is on an older one now.
+  older.followCoreTerminals([], 'run-1', true);
+  older.followCoreTerminals(listed, 'run-2');
+  const made = Array.from({ length: 98 }, () => older.openSessionTerminalTab(sid).id);
+  for (const id of made) assert.match(id, new RegExp(`^${first}:[1-9]\\d{0,2}$`));
+  assert.equal(new Set([...made, ...listed.map((row) => row.id)]).size, 998);
 });
 
 test("adopting main's terminals adds the missing tabs in order with their shells, keeps an existing tab's shell, and keeps the active tab", () => {

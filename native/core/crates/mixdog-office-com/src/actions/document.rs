@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::io::Read;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -115,12 +116,18 @@ fn delete_sheets(sheets: &[Com]) -> Result<()> {
     Ok(())
 }
 
-/// Gives the workbook's own sheets and tables other names, so that the checkpoint's come in under theirs and links and formulas find
-/// them. What was renamed is kept in `renamed` with the name it had. A protected sheet refuses to have its table renamed.
-fn free_names(originals: &[Com], renamed: &mut Vec<(Com, Com)>) -> Result<()> {
-    for sheet in originals {
-        let worksheet = sheet.member("Type")?.as_i64() == Some(WORKSHEET);
-        let mut named = if worksheet { items_of(&sheet.member("ListObjects")?)? } else { Vec::new() };
+/// Whether a sheet of the workbook is protected and has a table, whose name Excel then does not let go.
+fn keeps_table_name(sheet: &Com) -> Result<bool> {
+    let worksheet = sheet.member("Type")?.as_i64() == Some(WORKSHEET);
+    Ok(worksheet && sheet.member("ProtectContents")?.as_bool() == Some(true) && int_of(&sheet.member("ListObjects")?.member("Count")?)? > 0)
+}
+
+/// Gives `sheets` of the workbook, and their tables with `tables`, other names, so that the checkpoint's come in under theirs and
+/// links and formulas find them. What was renamed is kept in `renamed` with the name it had.
+fn free_names(sheets: &[Com], tables: bool, renamed: &mut Vec<(Com, Com)>) -> Result<()> {
+    for sheet in sheets {
+        let tables = tables && sheet.member("Type")?.as_i64() == Some(WORKSHEET);
+        let mut named = if tables { items_of(&sheet.member("ListObjects")?)? } else { Vec::new() };
         named.push(sheet.clone());
         for object in named {
             let name = object.member("Name")?;
@@ -131,16 +138,23 @@ fn free_names(originals: &[Com], renamed: &mut Vec<(Com, Com)>) -> Result<()> {
     Ok(())
 }
 
-/// The checkpoint's sheets copied behind the workbook's own, whose names are free. Answers the copies, in the checkpoint's order, and
-/// the empty sheet after them that they were put before.
+/// An empty sheet behind the workbook's own.
+fn add_spare(book: &Obj) -> Result<Com> {
+    let sheets = book.get("Sheets")?;
+    let last = item_with(&sheets, sheets.member("Count")?)?;
+    let spare = book.get("Worksheets")?.call_member("Add", &[Com::Missing, last])?;
+    spare.set_member("Name", Com::from("mixdog_spare"))?;
+    Ok(spare)
+}
+
+/// The checkpoint's sheets copied behind the workbook's own, before `spare`, which stays the last. Answers the copies, in the
+/// checkpoint's order.
 ///
 /// Sheets copied in one call keep their formulas, charts and checks to each other. Excel does not copy a table that way (it was seen
 /// to crash), so a sheet with one is copied by itself: what reads across is then a link to the checkpoint, which is turned to the
 /// workbook itself. A protected sheet refuses that.
-fn copy_in(book: &Obj, checkpoint: &Com, saved: &[Saved]) -> Result<(Vec<Com>, Com)> {
+fn copy_in(book: &Obj, checkpoint: &Com, saved: &[Saved], spare: &Com) -> Result<Vec<Com>> {
     let sheets = book.get("Sheets")?;
-    let last = item_with(&sheets, sheets.member("Count")?)?;
-    let spare = book.get("Worksheets")?.call_member("Add", &[Com::Missing, last])?;
     let before = int_of(&sheets.member("Count")?)?;
     let together: Vec<Com> = saved.iter().filter(|saved| !saved.tables).map(|saved| Com::from(saved.name.as_str())).collect();
     if !together.is_empty() {
@@ -165,7 +179,7 @@ fn copy_in(book: &Obj, checkpoint: &Com, saved: &[Saved]) -> Result<(Vec<Com>, C
         }
         copies.push(copy);
     }
-    Ok((copies, spare))
+    Ok(copies)
 }
 
 /// A copied pivot table reads the checkpoint's cells, and no link shows it: it is given the source it had.
@@ -269,10 +283,16 @@ fn unescaped(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
+/// `file` with `prefix` before its name.
+fn beside(file: &str, prefix: &str) -> PathBuf {
+    let file = Path::new(file);
+    file.with_file_name(format!("{prefix}-{}", file.file_name().unwrap_or_default().to_string_lossy()))
+}
+
 /// Whether the workbook, now put back, has every check and conditional format of the checkpoint, with the formulas they had there.
 fn assert_checks_kept(book: &Obj, checkpoint: &str) -> Result<()> {
     let file = Path::new(checkpoint);
-    let restored = file.with_file_name(format!("restored-{}", file.file_name().unwrap_or_default().to_string_lossy()));
+    let restored = beside(checkpoint, "restored");
     let saved = book.call("SaveCopyAs", &[Com::from(restored.to_string_lossy().into_owned())]).map_err(|error| error.message().to_owned());
     let compared = saved.and_then(|_| Ok((checks_of(file)?, checks_of(&restored)?)));
     let _ = mixdog_fsio::remove_file(&mixdog_fsio::Unlaned, &restored);
@@ -310,37 +330,68 @@ fn settle(book: &Obj, checkpoint: &Com, saved: &[Saved], originals: &[Com], copi
     item_with(&book.get("Sheets")?, Com::from(active))?.call_member("Select", &[]).map(drop)
 }
 
-/// The sheets behind the workbook's own `count` deleted and the names it had given back.
+/// The sheets behind the workbook's own `count` deleted and the names it had given back. With none of its own left it keeps what came in.
 fn take_back(book: &Obj, count: usize, renamed: Vec<(Com, Com)>) -> Result<()> {
-    delete_sheets(items_of(&book.get("Sheets")?)?.get(count..).unwrap_or_default())?;
+    if count > 0 {
+        delete_sheets(items_of(&book.get("Sheets")?)?.get(count..).unwrap_or_default())?;
+    }
     renamed.into_iter().rev().try_for_each(|(object, name)| object.set_member("Name", name))
 }
 
 /// The workbook put back from the open checkpoint. Its own sheets are deleted only once every sheet of the checkpoint is in whole,
 /// linked to the others; until then a failure leaves them as they were.
+///
+/// A protected sheet with a table keeps the table's name from the checkpoint's as long as it is there. It is deleted before the copies
+/// that stay, after a trial showed that every sheet comes in, and the workbook as it was is kept in a file should they fail then.
 fn put_back(book: &Obj, checkpoint: &Com, file: &str) -> Result<()> {
     let refused =
         |error: Error| Error::host(format!("The workbook was not put back to its state before the edit, which is kept in {file}: {}", error.message()));
     let saved = saved_sheets(checkpoint).map_err(refused)?;
     let originals = items_of(&book.get("Sheets")?)?;
     let active = book.get("ActiveSheet")?;
+    let (mut free, mut keeping, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
+    for sheet in &originals {
+        if keeps_table_name(sheet).map_err(refused)? { keeping.push(sheet.clone()) } else { free.push(sheet.clone()) }
+    }
+    let as_it_was = beside(file, "replaced");
+    if !keeping.is_empty() {
+        book.call("SaveCopyAs", &[Com::from(as_it_was.to_string_lossy().into_owned())]).map_err(refused)?;
+    }
     let mut renamed = Vec::new();
-    let (copies, spare) = match free_names(&originals, &mut renamed).and_then(|()| copy_in(book, checkpoint, &saved)) {
-        Ok(copied) => copied,
+    let mut bring_in = || -> Result<(Vec<Com>, Com)> {
+        let spare = add_spare(book)?;
+        free_names(&free, true, &mut renamed)?;
+        let own = renamed.len();
+        free_names(&keeping, false, &mut renamed)?;
+        if !keeping.is_empty() {
+            let trial = copy_in(book, checkpoint, &saved, &spare)?;
+            delete_sheets(&trial)?;
+            for sheet in &keeping {
+                delete_sheets(std::slice::from_ref(sheet))?;
+                deleted.push(string_of(&renamed.remove(own).1));
+            }
+        }
+        Ok((copy_in(book, checkpoint, &saved, &spare)?, spare))
+    };
+    let brought = bring_in();
+    if !keeping.is_empty() && (brought.is_ok() || deleted.is_empty()) {
+        let _ = mixdog_fsio::remove_file(&mixdog_fsio::Unlaned, &as_it_was);
+    }
+    let (copies, spare) = match brought {
+        Ok(brought) => brought,
         Err(error) => {
-            let error = match take_back(book, originals.len(), renamed) {
-                Ok(()) => error,
-                Err(left) => Error::host(format!(
-                    "{}. Its own sheets are all in it, but some still have another name or the checkpoint's sheets beside them: {}",
-                    error.message(),
-                    left.message()
-                )),
-            };
+            let mut told = error.message().to_owned();
+            if let Err(left) = take_back(book, originals.len() - deleted.len(), renamed) {
+                told = format!("{told}. Some of its own sheets still have another name or the checkpoint's sheets beside them: {}", left.message());
+            }
+            if !deleted.is_empty() {
+                told = format!("{told}. It is without its sheets {}; the workbook as it was is kept in {}", deleted.join(", "), as_it_was.display());
+            }
             let _ = active.call_member("Select", &[]);
-            return Err(refused(error));
+            return Err(refused(Error::host(told)));
         }
     };
-    let settled = settle(book, checkpoint, &saved, &originals, &copies, &spare);
+    let settled = settle(book, checkpoint, &saved, &free, &copies, &spare);
     book.put("Saved", Com::Bool(false))?;
     settled.map_err(|error| {
         Error::host(format!(

@@ -262,11 +262,24 @@ export const holdsTerminalTabs = (sessionId: string): boolean => own?.sessionId 
 /** Some of the session's tabs stand in windows of their own. */
 export const sessionTerminalTabsAway = (sessionId: string): boolean => heldBy(sessionId).length > 0;
 
-/** Lower numbers are those tabs were once counted with. */
-const FIRST_DRAWN = 1000;
-/** A new tab's number, drawn at random so that devices that have not heard of each other's tabs do not pick the same; the core
- *  takes one of up to 32 bits. */
-const newNumber = (): number => FIRST_DRAWN + Math.floor(Math.random() * (2 ** 32 - FIRST_DRAWN));
+/** The core takes any 32-bit number of a tab (`terminalNumbers`). An older one takes three digits, and for any other id starts a
+ *  terminal under one of its own, which no tab shows. */
+let anyNumber = false;
+
+/** A new tab's number, drawn at random so that devices that have not heard of each other's tabs do not pick the same. */
+function newNumber(sessionId: string, state: SessionTerminalTabsState): number {
+  const [lowest, end] = anyNumber ? [1000, 2 ** 32] : [2, 1000];
+  const windowTabs = [...openWindows().values()].filter((held) => held.sessionId === sessionId);
+  const stored = parseState(sessionId, readStored()[sessionId]);
+  const known = new Set(
+    [state, ...windowTabs, ...(stored ? [stored] : [])].flatMap(({ tabs }) => tabs.map((tab) => tab.n))
+  );
+  for (const entry of listed?.terminals.values() ?? []) if (entry.sessionId === sessionId) known.add(entry.tab);
+  let n = 0;
+  do n = lowest + Math.floor(Math.random() * (end - lowest));
+  while (known.has(n));
+  return n;
+}
 
 function commit(sessionId: string, state: SessionTerminalTabsState): void {
   states.set(sessionId, state);
@@ -387,7 +400,7 @@ export const activeSessionTerminalId = (sessionId: string): string => getSession
 /** Open a new tab with `shell` ('' = OS default) and make it active. */
 export function openSessionTerminalTab(sessionId: string, shell = '', cwd = ''): SessionTerminalTab {
   const state = heldState(sessionId);
-  const n = newNumber();
+  const n = newNumber(sessionId, state);
   const tab: SessionTerminalTab = {
     id: sessionTerminalTabId(sessionId, n),
     n,
@@ -432,8 +445,9 @@ export function endingTerminal(id: string): void {
 }
 
 /** The core's `terminalTabs` section, `run` naming the run of the core it is of: a terminal listed has its tab, one the same run
- *  listed before and does not any more has it marked `ended`. */
-export function followCoreTerminals(section: unknown, run?: string): void {
+ *  listed before and does not any more has it marked `ended`. `takesAnyNumber`: that core's `terminalNumbers`. */
+export function followCoreTerminals(section: unknown, run?: string, takesAnyNumber = false): void {
+  anyNumber = takesAnyNumber;
   const before = listed?.run === run ? listed?.terminals : undefined;
   if (!before) endingHere.clear();
   if (!Array.isArray(section)) {

@@ -16371,6 +16371,11 @@
           "description": "Terminal resizes follow the size-owner claim.",
           "type": "boolean"
         },
+        "terminalNumbers": {
+          "default": false,
+          "description": "A session terminal's tab may have any 32-bit number (`session-terminal:<id>:<n>`). A core without it takes one of three digits and gives a terminal asked for under another id one of its own.",
+          "type": "boolean"
+        },
         "usageRequests": {
           "description": "The usage ledger's request list.",
           "type": "boolean"
@@ -17233,6 +17238,7 @@
             "routeEffortAuto": false,
             "secretInput": false,
             "termSizeOwner": false,
+            "terminalNumbers": false,
             "usageRequests": false,
             "visualize": false
           },

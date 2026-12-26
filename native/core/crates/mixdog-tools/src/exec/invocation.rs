@@ -23,15 +23,6 @@ macro_rules! lazy_re {
     }};
 }
 
-macro_rules! powershell_utf8 {
-    () => {
-        "[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
-    };
-}
-
-/// What makes the input and output of a PowerShell, and of the programs it runs, UTF-8: stands before its command.
-pub const POWERSHELL_UTF8: &str = powershell_utf8!();
-
 /// What every PowerShell run executes as its `-Command`; the script itself
 /// arrives on stdin, framed by [`frame_powershell_script`] or [`frame_powershell_with_setup`].
 /// Input and output (including `$OutputEncoding`) are UTF-8 before the script compiles, optional
@@ -40,11 +31,7 @@ pub const POWERSHELL_UTF8: &str = powershell_utf8!();
 /// preserved instead of being squashed to 1.
 /// An input that ends before the length its first line declares runs nothing and exits 1: the end
 /// of a part of the script is never taken for the end of all of it.
-pub const POWERSHELL_BOOTSTRAP: &str = concat!(
-    "$null = . ([scriptblock]::Create('$null')); ",
-    powershell_utf8!(),
-    r#"$__mixdogIn = [Console]::In.ReadToEnd(); $__mixdogAt = $__mixdogIn.IndexOf("`n"); if ($__mixdogAt -lt 1) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogHdr = $__mixdogIn.Substring(0, $__mixdogAt).Split(' '); $__mixdogLen = 0; $__mixdogSetupLen = 0; if ($__mixdogHdr.Length -gt 2 -or -not [int]::TryParse($__mixdogHdr[0], [ref]$__mixdogLen) -or ($__mixdogIn.Length - $__mixdogAt - 1) -ne $__mixdogLen -or ($__mixdogHdr.Length -gt 1 -and (-not [int]::TryParse($__mixdogHdr[1], [ref]$__mixdogSetupLen) -or $__mixdogSetupLen -lt 0 -or $__mixdogSetupLen -gt $__mixdogLen))) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogRest = $__mixdogIn.Substring($__mixdogAt + 1); $__mixdogIn = $null; if ($__mixdogSetupLen -gt 0) { . ([scriptblock]::Create($__mixdogRest.Substring(0, $__mixdogSetupLen))) }; $__mixdogBody = $__mixdogRest.Substring($__mixdogSetupLen); $__mixdogRest = $null; try { $__mixdogScript = [scriptblock]::Create($__mixdogBody + "`n`$__mixdogOk = `$?") } catch { [Console]::Error.WriteLine('ParserError: ' + $_.Exception.GetBaseException().Message); exit 1 }; $__mixdogBody = $null; $__mixdogOk = $null; $global:LASTEXITCODE = $null; . $__mixdogScript | Out-Default; $__mixdogEc = $global:LASTEXITCODE; if ($__mixdogOk -eq $false) { if ($null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } else { exit 1 } } elseif ($null -eq $__mixdogOk -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } elseif ($__mixdogOk -eq $true -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { [Console]::Error.WriteLine("[note: final `$LASTEXITCODE=$__mixdogEc]") }"#
-);
+pub const POWERSHELL_BOOTSTRAP: &str = r#"$null = . ([scriptblock]::Create('$null')); [Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $__mixdogIn = [Console]::In.ReadToEnd(); $__mixdogAt = $__mixdogIn.IndexOf("`n"); if ($__mixdogAt -lt 1) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogHdr = $__mixdogIn.Substring(0, $__mixdogAt).Split(' '); $__mixdogLen = 0; $__mixdogSetupLen = 0; if ($__mixdogHdr.Length -gt 2 -or -not [int]::TryParse($__mixdogHdr[0], [ref]$__mixdogLen) -or ($__mixdogIn.Length - $__mixdogAt - 1) -ne $__mixdogLen -or ($__mixdogHdr.Length -gt 1 -and (-not [int]::TryParse($__mixdogHdr[1], [ref]$__mixdogSetupLen) -or $__mixdogSetupLen -lt 0 -or $__mixdogSetupLen -gt $__mixdogLen))) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogRest = $__mixdogIn.Substring($__mixdogAt + 1); $__mixdogIn = $null; if ($__mixdogSetupLen -gt 0) { . ([scriptblock]::Create($__mixdogRest.Substring(0, $__mixdogSetupLen))) }; $__mixdogBody = $__mixdogRest.Substring($__mixdogSetupLen); $__mixdogRest = $null; try { $__mixdogScript = [scriptblock]::Create($__mixdogBody + "`n`$__mixdogOk = `$?") } catch { [Console]::Error.WriteLine('ParserError: ' + $_.Exception.GetBaseException().Message); exit 1 }; $__mixdogBody = $null; $__mixdogOk = $null; $global:LASTEXITCODE = $null; . $__mixdogScript | Out-Default; $__mixdogEc = $global:LASTEXITCODE; if ($__mixdogOk -eq $false) { if ($null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } else { exit 1 } } elseif ($null -eq $__mixdogOk -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } elseif ($__mixdogOk -eq $true -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { [Console]::Error.WriteLine("[note: final `$LASTEXITCODE=$__mixdogEc]") }"#;
 
 pub const POWERSHELL_LAST_EXIT_MARKER_PREFIX: &str = "[note: final $LASTEXITCODE=";
 

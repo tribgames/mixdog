@@ -212,7 +212,12 @@ export function createTerminalApi(ctx: DirectContext, options?: { deferredDetach
       }
     }
     if (snapshot || (change.type === 'section' && change.section === 'terminalTabs')) {
-      followCoreTerminals(sectionValue('terminalTabs'), connection.protocolClient()?.store.appFeed()?.epoch);
+      const client = connection.protocolClient();
+      followCoreTerminals(
+        sectionValue('terminalTabs'),
+        client?.store.appFeed()?.epoch,
+        client?.server?.capabilities?.remote?.terminalNumbers
+      );
       // A window never claims a size ('' owns nothing): a phone's grid is followed.
       for (const event of terminalSizeOwnerChanges(owners, sectionValue('terminalTabs'), '')) {
         for (const listener of [...sizeOwnerListeners]) listener(event);

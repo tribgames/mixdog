@@ -254,6 +254,55 @@ fn a_file_of_the_persons_own_is_never_taken_for_an_edited_copy_whatever_its_name
     assert_eq!(office.read("hubs.mixdog-edit-3.csv"), "the person's\n");
 }
 
+#[test]
+fn edits_of_one_length_right_after_each_other_leave_the_copy_known_as_mixdogs() {
+    let office = Harness::new();
+    office.put("hubs.csv", "a,b\n1,2\n");
+    let opened = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": "out.csv" }));
+    let session = session_of(&opened);
+    let act = |action: &str, value: &str| {
+        office.call(json!({ "action": action, "session": session, "operations": [{ "op": "set_cell", "cell": "A1", "value": value }] }))
+    };
+    let reused = || {
+        let answer = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": "out.csv" }));
+        office.call(json!({ "action": "close", "session": session_of(&answer) }));
+        answer["setAside"].is_string()
+    };
+    for value in ["b", "c", "d", "e", "f", "g", "h", "i"] {
+        assert_eq!(act("batch", value)["ok"], true);
+    }
+    act("begin", "");
+    assert_eq!(act("batch", "j")["ok"], true);
+    assert_eq!(act("rollback", "")["rolledBack"], true);
+    act("close", "");
+    assert!(office.read("out.csv").starts_with("i,b"));
+    assert!(reused());
+    // What the person wrote is not taken over by a save that writes nothing.
+    let opened = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": "own.csv" }));
+    let operations = json!([{ "op": "set_cell", "cell": "A1", "value": "x" }]);
+    assert_eq!(office.call(json!({ "action": "batch", "session": session_of(&opened), "operations": operations }))["ok"], true);
+    office.put("own.csv", "the person's\n");
+    office.call(json!({ "action": "save", "session": session_of(&opened) }));
+    office.call(json!({ "action": "close", "session": session_of(&opened) }));
+    let refused = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": "own.csv" }));
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("already exists")), "{refused}");
+}
+
+#[test]
+fn closing_an_unedited_session_deletes_its_copy_only_while_it_holds_what_mixdog_wrote() {
+    let office = Harness::new();
+    office.put("hubs.csv", "a,b\n1,2\n");
+    let open = || office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": "out.csv" }));
+    let close = |opened: &Value| assert_eq!(office.call(json!({ "action": "close", "session": session_of(opened) }))["closed"], true);
+    let opened = open();
+    assert!(office.docs.join("out.csv").exists());
+    close(&opened);
+    assert!(!office.docs.join("out.csv").exists(), "an untouched copy goes");
+    let opened = open();
+    office.put("out.csv", "the person's\n");
+    close(&opened);
+    assert_eq!(office.read("out.csv"), "the person's\n");
+}
 /// Microsoft Office as open sees it, with nothing started.
 struct InstalledOffice;
 

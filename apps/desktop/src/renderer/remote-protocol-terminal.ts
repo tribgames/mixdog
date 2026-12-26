@@ -325,7 +325,7 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
   host.declareLane(TERMINAL_LANE, [LANE_FEED]);
   const readTabs = (): void => {
     const listed = sectionValue(client, 'terminalTabs');
-    followCoreTerminals(listed, client.store.appFeed()?.epoch);
+    followCoreTerminals(listed, client.store.appFeed()?.epoch, client.server?.capabilities?.remote?.terminalNumbers);
     output.listed(listed);
     const events = terminalSizeOwnerChanges(owners, listed, connection);
     if (!laneInUse()) return;

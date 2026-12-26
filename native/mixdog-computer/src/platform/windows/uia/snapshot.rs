@@ -256,7 +256,7 @@ fn read_visible_lines(element: &IUIAutomationElement, secrets: &[(String, String
         for index in 0..ranges.Length().ok()? {
             let range = ranges.GetElement(index).ok()?;
             let read = range.GetText((VISIBLE_UNITS + longest) as i32).ok()?.to_string();
-            for line in hide_read(&read, secrets, longest).split('\n') {
+            for line in hide_read(&read, secrets).split('\n') {
                 let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
                 if !line.is_empty() {
                     lines.push(line);
@@ -267,18 +267,15 @@ fn read_visible_lines(element: &IUIAutomationElement, secrets: &[(String, String
     }
 }
 
-/// What a bounded read shows: the secrets hidden, and nothing of its last `longest` units when it reached its bound, where a
-/// secret may have been cut.
-fn hide_read(read: &str, secrets: &[(String, String)], longest: usize) -> String {
-    let mut shown = hide_each(read, secrets);
-    if read.encode_utf16().count() >= VISIBLE_UNITS + longest {
-        let mut left = longest;
-        while left > 0 {
-            let Some(last) = shown.pop() else { break };
-            left = left.saturating_sub(last.len_utf16());
-        }
-    }
-    shown
+/// What a read shows: its first `VISIBLE_UNITS` units, the secrets hidden. It was read far enough past them for a secret that
+/// begins there to be whole, so none is known by a part.
+fn hide_read(read: &str, secrets: &[(String, String)]) -> String {
+    let mut units = 0;
+    let shown = read.char_indices().find(|(_, letter)| {
+        units += letter.len_utf16();
+        units > VISIBLE_UNITS
+    });
+    hide_each(read, shown.map_or(read.len(), |(at, _)| at), secrets)
 }
 
 fn cut_visible(lines: &[String]) -> Option<String> {
@@ -298,12 +295,22 @@ mod tests {
     fn a_bounded_text_read_shows_no_part_of_a_secret() {
         let secret = "S3cret-of-the-window";
         let secrets = [(secret.to_owned(), "[redacted]".to_owned())];
-        assert_eq!(hide_read(&format!("key {secret}\nend"), &secrets, 20), "key [redacted]\nend");
-        let bound = VISIBLE_UNITS + 20;
-        // The read ends inside the secret.
-        let cut = format!("{}{}", "a".repeat(bound - 12), &secret[..12]);
-        assert_eq!(hide_read(&cut, &secrets, 20), "a".repeat(bound - 20));
+        assert_eq!(hide_read(&format!("key {secret}\nend"), &secrets), "key [redacted]\nend");
+        // The read ends inside the secret, at its bound or, before half a letter, one unit early.
+        for cut in [secret.len(), secret.len() - 1] {
+            let read = format!("{}{}", "a".repeat(VISIBLE_UNITS), &secret[..cut]);
+            assert_eq!(hide_read(&read, &secrets), "a".repeat(VISIBLE_UNITS));
+            let read = format!("{}{}", "a".repeat(VISIBLE_UNITS + cut - 12), &secret[..12]);
+            assert_eq!(hide_read(&read, &secrets), "a".repeat(VISIBLE_UNITS));
+        }
+        // A secret that begins as another does: a marker longer than the short one leaves nothing of the long one behind.
+        let both = [secrets[0].clone(), ("S3cret".to_owned(), "[redacted]".to_owned())];
+        let read = format!("{}{}", "a".repeat(VISIBLE_UNITS + 7), &secret[..12]);
+        assert_eq!(hide_read(&read, &both), "a".repeat(VISIBLE_UNITS));
+        // One that begins among the units shown is hidden whole.
+        let read = format!("{}{secret}", "a".repeat(VISIBLE_UNITS - 1));
+        assert_eq!(hide_read(&read, &both), format!("{}[redacted]", "a".repeat(VISIBLE_UNITS - 1)));
         let whole = "a".repeat(VISIBLE_UNITS);
-        assert_eq!(hide_read(&whole, &[], 0), whole);
+        assert_eq!(hide_read(&whole, &[]), whole);
     }
 }

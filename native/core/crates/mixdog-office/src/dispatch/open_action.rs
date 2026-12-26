@@ -16,7 +16,7 @@ use crate::render::RenderEngine;
 use crate::session::create::{create_session, initial_office_operations, remove_failed_create};
 use crate::session::open::{OpenedSession, SessionCloser, SessionEnv, open_session};
 use crate::session::registry::lock;
-use crate::session::working_copy::{copy_state, note_earlier_edits, remember_edit};
+use crate::session::working_copy::{note_earlier_edits, remember_edit, remove_unedited_copy};
 use crate::session::{EnsureOptions, Session, SessionHandle, ensure_office_session_design};
 use crate::snapshot::snapshot;
 use crate::transactions::TransactionError;
@@ -100,14 +100,7 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
         if action == "create" {
             remove_failed_create(self.design().lane, opened, initial_edit_settled);
         } else {
-            let remove_copy = {
-                let session = lock(&opened.handle);
-                session.working_copy_created && session.snapshot_version == 0 && session.has_working_copy()
-            };
-            if remove_copy {
-                let target = lock(&opened.handle).target.clone();
-                let _ = mixdog_fsio::remove_file(self.design().lane, &target);
-            }
+            remove_unedited_copy(self.design().lane, self.environment(), &opened.handle);
         }
     }
 
@@ -161,13 +154,12 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
         if !opened.reused || !lock(&handle).has_working_copy() {
             note_earlier_edits(self.design().lane, self.environment(), self.data_dir(), &handle);
         }
-        let before = copy_state(self.design().lane, &handle);
         let outcome = self.open_flow(&opened, action, &args, operations, cwd, started, &mut settled).await;
         lock(&handle).active_signal = None;
         if outcome.is_err() {
             self.discard_failed_session(&opened, action, settled).await;
         } else {
-            remember_edit(self.design().lane, self.environment(), self.data_dir(), &handle, &before);
+            remember_edit(self.design().lane, self.environment(), &handle);
         }
         outcome
     }

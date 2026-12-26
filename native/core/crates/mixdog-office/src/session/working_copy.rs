@@ -14,7 +14,6 @@
 use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
 
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::{js_to_lowercase, nodepath};
@@ -155,36 +154,38 @@ pub(crate) fn remember_copy<P: WriteProof>(proof: &P, env: &Environment, data_di
     }
 }
 
-/// The file a session edits, with its time and size while that is a working copy.
-type CopyState = (String, Option<(SystemTime, u64)>);
-
-/// What an action's writing to the working copy is seen by, so that only a file that was written is hashed.
-pub(crate) fn copy_state<P: ReadProof>(proof: &P, handle: &SessionHandle) -> CopyState {
-    let session = lock(handle);
-    let written = || {
-        let file = mixdog_fsio::metadata(proof, &session.target).ok()?;
-        Some((file.modified().ok()?, file.len()))
+/// Records what was just written to the session's working copy, when something was (`wrote_document`).
+pub(crate) fn remember_edit<P: WriteProof>(proof: &P, env: &Environment, handle: &SessionHandle) {
+    let (source, target, data_dir) = {
+        let mut session = lock(handle);
+        if !std::mem::take(&mut session.wrote_document) || !session.has_working_copy() {
+            return;
+        }
+        (session.source.clone(), session.target.clone(), session.data_dir.clone())
     };
-    (session.target.clone(), if session.has_working_copy() { written() } else { None })
-}
-
-/// Records what an action wrote to the session's working copy, which was in the state `before`.
-pub(crate) fn remember_edit<P: WriteProof>(proof: &P, env: &Environment, data_dir: &Path, handle: &SessionHandle, before: &CopyState) {
-    let after = copy_state(proof, handle);
-    if after.1.is_none() || after == *before {
-        return;
-    }
-    let (source, target) = (lock(handle).source.clone(), after.0);
-    if !copies_of(proof, env, data_dir, &source).iter().any(|copy| copy.is_at(env, &target)) {
+    if !copies_of(proof, env, &data_dir, &source).iter().any(|copy| copy.is_at(env, &target)) {
         return;
     }
     let Some(hash) = hash_of(proof, &target) else { return };
-    change_copies(proof, env, data_dir, &source, |copies| {
+    change_copies(proof, env, &data_dir, &source, |copies| {
         if let Some(at) = copies.iter().position(|copy| copy.is_at(env, &target) && copy.hash != hash) {
             let copy = copies.remove(at);
             copies.push(CopyRecord { hash, ..copy });
         }
     });
+}
+
+/// Deletes the copy a session that ended without an edit had made, while it still holds what Mixdog wrote there. Answers whether it did.
+pub(crate) fn remove_unedited_copy<P: WriteProof>(proof: &P, env: &Environment, handle: &SessionHandle) -> bool {
+    let (source, target, data_dir) = {
+        let session = lock(handle);
+        if session.created || !session.working_copy_created || session.snapshot_version > 0 || !session.has_working_copy() {
+            return false;
+        }
+        (session.source.clone(), session.target.clone(), session.data_dir.clone())
+    };
+    let ours = copies_of(proof, env, &data_dir, &source).iter().any(|copy| copy.is_at(env, &target) && copy.is_held(proof));
+    ours && mixdog_fsio::remove_file(proof, &target).is_ok()
 }
 
 /// The file that holds the latest earlier edits of `source`: of its copies other than `target` the one edited last, or what was edited

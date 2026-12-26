@@ -1306,7 +1306,10 @@ impl ComputerSessionPool {
         let (process, backend, host) = match (&binary, wants_host) {
             (_, true) | (None, _) => {
                 let (Some(desktop), Some(blobs)) = (scoped, &self.host_blobs) else { return Err(no_host()) };
-                let host = Arc::new(DesktopHostBackend::new(desktop, blobs.clone(), key, self.shared.observe_only.clone()).with_authority(authority.clone()));
+                let host = DesktopHostBackend::new(desktop, blobs.clone(), key, self.shared.observe_only.clone())
+                    .with_secrets(self.shared.secrets.clone())
+                    .with_authority(authority.clone());
+                let host = Arc::new(host);
                 let session = HostSession { backend: host.clone(), presence: observer };
                 (Process::Host(session.clone()), (self.wrap)(key, host), Some(session.presence))
             }

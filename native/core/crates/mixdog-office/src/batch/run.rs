@@ -834,6 +834,9 @@ pub async fn apply_batch<P: WriteProof, H: ComHost, B: BatchHost>(
     let known_before = lock(handle).known_files.clone();
     let attempt = async {
         let outcome = run_batch_backend(cx, handle, &facts, args, &target, &operations, &plan).await?;
+        if outcome.saved == Some(Value::Bool(true)) {
+            lock(handle).wrote_document = true;
+        }
         commit_batch(
             cx,
             handle,
@@ -850,6 +853,8 @@ pub async fn apply_batch<P: WriteProof, H: ComHost, B: BatchHost>(
         if ours {
             restore_batch_target(cx, &facts, &target, &plan).await;
             lock(handle).known_files = known_before;
+        } else {
+            lock(handle).wrote_document = false;
         }
         if has_transaction {
             update_transaction(handle, |transaction| transaction.phase = crate::session::TransactionPhase::Active);

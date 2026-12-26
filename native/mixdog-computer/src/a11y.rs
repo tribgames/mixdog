@@ -347,14 +347,37 @@ pub fn held_secrets() -> Vec<(String, String)> {
     SECRETS.with_borrow(Clone::clone)
 }
 
-/// `text` with each of `secrets` replaced by its marker.
-pub fn hide_each(text: &str, secrets: &[(String, String)]) -> String {
-    secrets.iter().fold(text.to_owned(), |text, (secret, marker)| text.replace(secret, marker))
+/// The first `shown` bytes of `text` with each of `secrets` replaced by its marker: every place one stands is found in the whole
+/// text, places that overlap become one marker, and one that begins before `shown` is hidden whole.
+pub fn hide_each(text: &str, shown: usize, secrets: &[(String, String)]) -> String {
+    let mut places = Vec::new();
+    for (secret, marker) in secrets {
+        let Some(first) = secret.chars().next() else { continue };
+        let mut from = 0;
+        while let Some(at) = text[from..].find(secret.as_str()).map(|at| from + at).filter(|at| *at < shown) {
+            places.push((at, at + secret.len(), marker));
+            from = at + first.len_utf8();
+        }
+    }
+    places.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut hidden = String::new();
+    let mut read = 0;
+    for (start, end, marker) in places {
+        if start >= read {
+            hidden.push_str(&text[read..start]);
+            hidden.push_str(marker);
+        }
+        read = read.max(end);
+    }
+    if read < shown {
+        hidden.push_str(&text[read..shown]);
+    }
+    hidden
 }
 
 /// `text` with the held secrets hidden. It runs before a text is cut or reworded: a part of a secret is no longer known as one.
 pub fn hide(text: &str) -> String {
-    SECRETS.with_borrow(|secrets| hide_each(text, secrets))
+    SECRETS.with_borrow(|secrets| hide_each(text, text.len(), secrets))
 }
 
 /// One-line, quote-free, bounded text for observation output.

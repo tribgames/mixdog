@@ -339,8 +339,31 @@ impl Restore {
         }
     }
 
+    /// Whether the workbook's own sheet is `protected`, and the empty sheet 24 put behind it; a protected one is first kept in a file.
+    fn begun(&mut self, protected: bool) {
+        self.log.get(21, "Type", i4(-4167));
+        self.log.get(21, "ProtectContents", b(protected));
+        if protected {
+            self.log.get(21, "ListObjects", obj(51));
+            self.log.get(51, "Count", i4(1));
+            self.log.call(3, "SaveCopyAs", vec![s(&self.beside("replaced"))], empty());
+            mixdog_fsio::write(&Unlaned, self.beside("replaced"), b"as it was").expect("a file");
+        }
+        self.log.get(3, "Sheets", obj(20));
+        self.log.get(20, "Count", i4(1));
+        self.log.get_with(20, "Item", vec![i4(1)], obj(21));
+        self.log.get(3, "Worksheets", obj(25));
+        self.log.call(25, "Add", vec![missing(), obj(21)], obj(24));
+        self.log.put(24, "Name", s("mixdog_spare"));
+    }
+
+    fn beside(&self, prefix: &str) -> String {
+        self.checkpoint.replace("cp.xlsx", &format!("{prefix}-cp.xlsx"))
+    }
+
     /// The workbook's own sheet and its table given other names; `refusal` is what Excel says to the table's.
     fn freed(&mut self, refusal: Option<&str>) {
+        self.begun(false);
         self.log.get(21, "Type", i4(-4167));
         self.listed(21, "ListObjects", 51, &[52]);
         self.log.get(52, "Name", s("Rates"));
@@ -354,14 +377,11 @@ impl Restore {
         self.log.put(21, "Name", s("mixdog_replaced_2"));
     }
 
-    /// The checkpoint's sheets copied before the empty sheet 24 as 22 and 23; `refusal` is what Excel says to the links' change.
-    fn copied(&mut self, refusal: Option<&str>) {
-        let (copies, spare, before) = ([22, 23], 24, 2);
+    /// The checkpoint's sheets copied before the empty sheet 24 as `copies`, behind `own` sheets of the workbook; `refusal` is what Excel
+    /// says to the links' change.
+    fn copied(&mut self, copies: [u64; 2], own: i32, refusal: Option<&str>) {
+        let (spare, before) = (24, own + 1);
         self.log.get(3, "Sheets", obj(20));
-        self.log.get(20, "Count", i4(1));
-        self.log.get_with(20, "Item", vec![i4(1)], obj(21));
-        self.log.get(3, "Worksheets", obj(25));
-        self.log.call(25, "Add", vec![missing(), obj(21)], obj(spare));
         self.log.get(20, "Count", i4(before));
         self.log.get(11, "Sheets", obj(30));
         self.log.get_with(30, "Item", vec![json!({"t": "array", "dims": [[0, 1]], "data": [s("Calc")]})], obj(33));
@@ -417,7 +437,7 @@ impl Restore {
 
     /// The checkpoint, and the copy Excel saves of the workbook once it is put back, with `calc` as the checks of `Calc` there.
     fn files(&self, calc: &str) {
-        for (path, checks) in [(self.checkpoint.clone(), CHECKS), (self.restored(), calc)] {
+        for (path, checks) in [(self.checkpoint.clone(), CHECKS), (self.beside("restored"), calc)] {
             let calc = format!("<worksheet><sheetData/>{checks}</worksheet>");
             let bytes = package(&[
                 (
@@ -435,31 +455,43 @@ impl Restore {
         }
     }
 
-    fn restored(&self) -> String {
-        self.checkpoint.replace("cp.xlsx", "restored-cp.xlsx")
-    }
     /// The copies come in, then the workbook's own sheet goes and the names are settled.
     fn replaced(&mut self, calc: &str) {
         self.files(calc);
         self.freed(None);
-        self.copied(None);
+        self.copied([22, 23], 1, None);
         self.deleted(&[21]);
+        self.settled([22, 23]);
+    }
+
+    /// The same for a protected sheet, whose table keeps its name while the sheet is there: a trial copy, then the sheet goes. `refusal`
+    /// is what Excel says to the copies that were to stay.
+    fn tried_and_replaced(&mut self, refusal: Option<&str>) {
+        self.begun(true);
+        self.log.get(21, "Name", s("Calc"));
+        self.log.put(21, "Name", s("mixdog_replaced_1"));
+        self.copied([22, 23], 1, None);
+        self.deleted(&[22, 23, 21]);
+        self.copied([26, 27], 0, refusal);
+    }
+
+    fn settled(&mut self, copies: [u64; 2]) {
         self.names_put_back();
-        self.log.put(22, "Visible", i4(2));
-        self.log.put(23, "Visible", i4(-1));
+        self.log.put(copies[0], "Visible", i4(2));
+        self.log.put(copies[1], "Visible", i4(-1));
         self.log.call(24, "Delete", vec![], empty());
         self.log.get(11, "ActiveSheet", obj(32));
         self.log.get(32, "Name", s("Data"));
         self.log.get(3, "Sheets", obj(20));
-        self.log.get_with(20, "Item", vec![s("Data")], obj(23));
-        self.log.call(23, "Select", vec![], empty());
+        self.log.get_with(20, "Item", vec![s("Data")], obj(copies[1]));
+        self.log.call(copies[1], "Select", vec![], empty());
         self.log.put(3, "Saved", b(false));
     }
 
     fn ended(mut self) -> ComResult<()> {
         self.log.call(11, "Close", vec![b(false)], empty());
-        if mixdog_fsio::is_file(&Unlaned, self.restored()) {
-            self.log.call(3, "SaveCopyAs", vec![s(&self.restored())], empty());
+        if mixdog_fsio::is_file(&Unlaned, self.beside("restored")) {
+            self.log.call(3, "SaveCopyAs", vec![s(&self.beside("restored"))], empty());
         }
         self.log.call(9, "Activate", vec![], empty());
         self.log.put(1, "DisplayAlerts", b(true));
@@ -502,7 +534,7 @@ fn a_workbook_whose_checks_cannot_be_read_says_so() {
 fn a_protected_sheet_that_would_be_left_linked_to_the_checkpoint_leaves_the_workbooks_own_sheets() {
     let mut restore = Restore::opened("restore-refused");
     restore.freed(None);
-    restore.copied(Some(PROTECTED));
+    restore.copied([22, 23], 1, Some(PROTECTED));
     restore.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
     restore.deleted(&[22, 23, 24]);
     restore.log.put(21, "Name", s("Calc"));
@@ -513,10 +545,30 @@ fn a_protected_sheet_that_would_be_left_linked_to_the_checkpoint_leaves_the_work
 }
 
 #[test]
-fn a_table_on_a_protected_sheet_that_keeps_its_name_leaves_the_workbooks_own_sheets() {
+fn a_protected_sheet_with_a_table_is_replaced_after_a_trial_copy() {
     let mut restore = Restore::opened("restore-table");
+    restore.files(CHECKS);
+    restore.tried_and_replaced(None);
+    restore.settled([26, 27]);
+    restore.ended().expect("restored");
+}
+
+#[test]
+fn a_protected_sheet_deleted_before_a_failure_is_still_in_the_file_the_error_names() {
+    let mut restore = Restore::opened("restore-table-lost");
+    restore.tried_and_replaced(Some(PROTECTED));
+    restore.log.call(21, "Select", vec![], empty());
+    let kept = restore.beside("replaced");
+    let error = restore.ended().expect_err("refused").message().to_owned();
+    assert!(error.contains("was not put back") && error.contains("without its sheets Calc;") && error.contains(&kept), "{error}");
+}
+
+#[test]
+fn a_name_that_is_not_given_up_leaves_the_workbooks_own_sheets() {
+    let mut restore = Restore::opened("restore-name");
     restore.freed(Some(PROTECTED));
-    restore.listed(3, "Sheets", 20, &[21]);
+    restore.listed(3, "Sheets", 20, &[21, 24]);
+    restore.deleted(&[24]);
     restore.log.call(21, "Select", vec![], empty());
     let error = restore.ended().expect_err("refused").message().to_owned();
     assert!(error.contains("was not put back") && error.contains("cp.xlsx") && error.contains(PROTECTED), "{error}");
@@ -526,7 +578,7 @@ fn a_table_on_a_protected_sheet_that_keeps_its_name_leaves_the_workbooks_own_she
 fn a_failure_once_the_sheets_are_in_says_so_and_names_the_checkpoint() {
     let mut restore = Restore::opened("restore-half");
     restore.freed(None);
-    restore.copied(None);
+    restore.copied([22, 23], 1, None);
     restore.log.put(21, "Visible", i4(-1));
     restore.log.push(json!({"obj": 21, "kind": "call", "member": "Delete", "flags": 3, "args": [], "error": failure("busy")}));
     restore.log.put(3, "Saved", b(false));

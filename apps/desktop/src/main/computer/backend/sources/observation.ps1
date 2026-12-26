@@ -87,8 +87,14 @@ function Get-ElementPage($total, $offset, $max, $generation, $fingerprint) {
     }
 }
 
+# Secrets are hidden before a text is cut or reworded: a part of one is no longer known as one.
+function Hide-Secrets([string]$text) {
+    if ($null -eq $script:Secrets) { return $text }
+    return [MixBoundedUia]::Hide($text, $text.Length, $script:Secrets)
+}
+
 function Format-ObservationValue($value, $maximum = 120) {
-    $text = ([string]$value) -replace '[\r\n\t]+', ' '
+    $text = (Hide-Secrets ([string]$value)) -replace '[\r\n\t]+', ' '
     $text = $text.Trim()
     if ($text.Length -gt [int]$maximum) { return $text.Substring(0, [int]$maximum) }
     return $text
@@ -121,7 +127,7 @@ function Get-ObservationCacheProperties {
 # a document body exposes its content only through TextPattern.
 function Get-VisibleTextLines($el, $deadline = $null) {
     $lines = New-Object System.Collections.ArrayList
-    $ranges = [MixBoundedUia]::VisibleText($deadline, $el)
+    $ranges = [MixBoundedUia]::VisibleText($deadline, $el, $script:Secrets)
     if ($null -eq $ranges) { return $null }
     foreach ($range in $ranges) {
         foreach ($line in ([string]$range -split "\r?\n")) {

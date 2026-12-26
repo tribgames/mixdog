@@ -980,7 +980,6 @@ impl MemoryStack {
             self.forget_deleted_conversations().await;
         }
         let watch = self.watch.lock().expect("watch").take();
-        let projects_root = self.projects_root.clone().filter(|_| !self.flags.secondary);
         if let Some(watch) = watch.filter(|_| !self.flags.secondary) {
             // The handle is published before any task of it starts, and only while no stop has begun: the stop, which ends this work before it takes
             // the slot, always finds a watcher whose tasks run.
@@ -1001,21 +1000,10 @@ impl MemoryStack {
         let backfill = self.backfill_boot.lock().expect("backfill").take();
         if let Some(backfill) = backfill {
             let (search, stop) = (self.search.clone(), self.backfill_cancel.clone());
-            let (db, sessions, maintenance, data_dir) = (self.memory_db.clone(), self.sessions.clone(), self.maintenance, self.data_dir.clone());
             *self.backfill.lock().expect("backfill") = self.scope.spawn("services.memory.session-search-backfill", async move {
                 tokio::select! {
                     () = stop.cancelled() => return,
                     () = wait(backfill.timer.as_ref(), BACKFILL_DELAY) => {}
-                }
-                if let Some(projects) = projects_root {
-                    tokio::select! {
-                        () = stop.cancelled() => return,
-                        outcome = deleted::sweep_earlier(&db, &sessions, backfill.stored.as_ref(), maintenance, &data_dir, &projects) => {
-                            if let Err(error) = outcome {
-                                tracing::warn!("the entries of conversations deleted earlier stay for the next start: {}", error.message());
-                            }
-                        }
-                    }
                 }
                 // Derived rows: the stop cancels the backfill, and the next run's restores whatever this one did not reach.
                 tokio::select! {

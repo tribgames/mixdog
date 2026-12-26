@@ -320,7 +320,9 @@ async fn export_if_stale<E: RenderEngine>(engine: &E, handle: &SessionHandle, vi
     if !incremental || previous_key.as_deref() != Some(export_key.as_str()) || !engine.exists(output_path).await {
         lock(handle).caches.preview_export_key = None;
         engine.note().note_write(output_path);
-        engine.export_document(view, output_path).await?;
+        if engine.export_document(view, output_path).await? {
+            lock(handle).wrote_document = true;
+        }
         if incremental {
             lock(handle).caches.preview_export_key = Some(export_key);
         }

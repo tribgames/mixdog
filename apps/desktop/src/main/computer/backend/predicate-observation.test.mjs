@@ -13,7 +13,7 @@ test('predicate snapshots preserve punctuation, use cached values and retain cov
 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-predicate-observation-'));
   const format = PS_OBSERVATION.slice(
-    PS_OBSERVATION.indexOf('function Format-ObservationValue('),
+    PS_OBSERVATION.indexOf('function Hide-Secrets('),
     PS_OBSERVATION.indexOf('\n# Pattern availability')
   );
   const cached = PS_OBSERVATION.slice(

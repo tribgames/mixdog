@@ -5854,6 +5854,11 @@ browserFit: boolean,
  */
 browserInputOrder: boolean,
 /**
+ * A session terminal's tab may have any 32-bit number (`session-terminal:<id>:<n>`). A core
+ * without it takes one of three digits and gives a terminal asked for under another id one of its own.
+ */
+terminalNumbers: boolean,
+/**
  * The encrypted HTTP media lane.
  */
 mediaE2ee: boolean, };

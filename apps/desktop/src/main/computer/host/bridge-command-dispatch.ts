@@ -40,13 +40,22 @@ function abortSession(host: BridgeDispatchHost, command: ComputerCommand): Promi
   });
 }
 
-/** Runs `command` under `endpoint`: every worker request it makes is admitted and counted there (`command-fence.ts`). */
+/** Runs `command` under `endpoint`: every worker request it makes is admitted and counted there (`command-fence.ts`). Its secrets
+ *  stay with the endpoint, where the worker requests take them from, and off the command itself. */
 export function dispatchBridgeCommand(
   host: BridgeDispatchHost,
   command: ComputerCommand,
   endpoint: CommandEndpoint
 ): Promise<ComputerCommandResult> {
-  return underEndpoint(endpoint, () => dispatchUnderEndpoint(host, command, endpoint.signal));
+  const { secrets, ...plain } = command;
+  const { signal } = endpoint;
+  const holding: CommandEndpoint = {
+    signal,
+    commit: () => endpoint.commit(),
+    track: (reply) => endpoint.track(reply),
+    secrets,
+  };
+  return underEndpoint(holding, () => dispatchUnderEndpoint(host, plain, signal));
 }
 
 function dispatchUnderEndpoint(

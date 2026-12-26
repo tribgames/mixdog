@@ -53,7 +53,6 @@ pub use guard::SHELL_FILE_READ_NOTE;
 pub use hoist::ExtSyntax;
 pub use hoist::ScriptSyntax;
 pub use invocation::POWERSHELL_BOOTSTRAP;
-pub use invocation::POWERSHELL_UTF8;
 pub use invocation::SkillRuntime;
 pub use invocation::skill_launcher_dir;
 pub use jobs::CHECK_IN_FIRST_MS;

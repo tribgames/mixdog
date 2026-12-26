@@ -1,25 +1,16 @@
 //! Deleted conversations whose recall entries still have to go. A delete records the conversation in a file of its own
-//! before it removes anything, the store names it there before its delete mark goes, and the record goes once the transcripts and the entries are gone
+//! before it removes anything, the store names it there before its delete mark goes, and the record goes once the transcripts
+//! and the entries are gone
 //! ([`MemoryStack::forget_deleted_conversations`](super::boot::MemoryStack::forget_deleted_conversations)), so a delete made
-//! while the database was closed, or one that failed, is made up for at the next memory start or the next delete.
+//! while the database was closed, or one that failed, is made up for at the next memory start or the next delete. The record
+//! is the only proof of a delete: a conversation that is merely not found keeps its entries.
 
-use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use mixdog_fsio::{ReadProof, WriteProof};
-use mixdog_rt::MaintenanceIo;
 use mixdog_store::deleted_conversations::DIR;
 use serde_json::{Value, json};
-
-use crate::memory::error::Result;
-use crate::memory::ingest::SessionIngest;
-use crate::memory::pg::db::Db;
-use crate::memory::schema::{get_meta, set_meta};
-use crate::memory::session_search::ingest::StoredSessions;
-
-/// The conversations [`sweep_earlier`] left because a file is named after them: judged once.
-const SWEPT_KEY: &str = "recall.deleted_conversations_swept";
 
 pub(crate) struct Deleted {
     pub id: String,
@@ -76,60 +67,4 @@ pub(crate) fn removed<P: WriteProof>(lane: &P, path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         outcome => outcome,
     }
-}
-
-/// The names in the sessions folder that are not a session's own folder (an earlier version's files of one it did not convert),
-/// and every transcript, each by the conversation it is named after.
-fn named_on_disk<P: ReadProof>(lane: &P, sessions: &Path, projects: &Path) -> io::Result<HashSet<String>> {
-    let list = |dir: &Path| match mixdog_statefile::list_dir(lane, dir) {
-        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(Vec::new()),
-        names => names,
-    };
-    let mut names: HashSet<String> = list(sessions)?.iter().filter_map(|name| Some(name.split_once('.')?.0.to_owned())).collect();
-    for project in list(projects)? {
-        mixdog_rt::job_progress();
-        names.extend(list(&projects.join(project))?.iter().filter_map(|name| Some(name.split_once(".jsonl")?.0.to_owned())));
-    }
-    Ok(names)
-}
-
-/// The entries of each conversation that is neither stored nor has a transcript left, as a delete by an earlier version leaves
-/// it: that one names nothing in [`DIR`]. The files are listed only for a conversation not judged before, and one is judged only
-/// when the stored sessions and the transcripts could all be listed; else the next start tries again.
-pub(crate) async fn sweep_earlier(
-    db: &Db,
-    sessions: &SessionIngest,
-    stored: &dyn StoredSessions,
-    lane: MaintenanceIo,
-    data_dir: &Path,
-    projects: &Path,
-) -> Result<usize> {
-    // Read before the listings: a conversation begun meanwhile is not judged.
-    let held = db
-        .query(
-            "SELECT DISTINCT session_id FROM entries
-             WHERE session_id LIKE 'sess\\_%' AND (source_ref LIKE 'transcript:%' OR source_ref LIKE 'session:%')",
-            &[],
-        )
-        .await?;
-    let present: HashSet<String> = stored.session_ids().await?.into_iter().collect();
-    let left = get_meta(db, SWEPT_KEY).await?;
-    let mut left: Vec<String> = left.as_ref().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    let unjudged: Vec<String> = held.iter().map(|row| row.get::<_, String>(0)).filter(|id| !present.contains(id) && !left.contains(id)).collect();
-    if unjudged.is_empty() {
-        return Ok(0);
-    }
-    let (folder, projects) = (data_dir.join("sessions"), projects.to_owned());
-    let on_disk = crate::lane::io_in_lane(lane, move |lane| named_on_disk(lane, &folder, &projects)).await?;
-    let mut swept = 0;
-    for id in unjudged {
-        if on_disk.contains(&id) {
-            left.push(id);
-        } else {
-            sessions.delete_session(&id).await?;
-            swept += 1;
-        }
-    }
-    set_meta(db, SWEPT_KEY, &json!(left)).await?;
-    Ok(swept)
 }

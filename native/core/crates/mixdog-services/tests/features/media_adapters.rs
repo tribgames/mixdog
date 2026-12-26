@@ -566,6 +566,29 @@ async fn a_gateway_video_survives_status_reads_that_fail_in_passing() {
     }
 }
 
+/// A person's cancel ends the wait itself, not only the read after it.
+#[tokio::test]
+async fn a_cancelled_video_wait_ends_without_the_rest_of_the_interval() {
+    /// Its first wait is cancelled as it begins, and none ever ends.
+    struct Cancelled(CancellationToken);
+    #[async_trait]
+    impl Pacer for Cancelled {
+        fn now(&self) -> i64 {
+            0
+        }
+        async fn sleep(&self, _: u64) {
+            self.0.cancel();
+            std::future::pending::<()>().await;
+        }
+    }
+    let http = Http::with(vec![answer(200, json!({"id": "j1"}))]);
+    let (public, token, controls) = (Public::default(), cancel(), json!({}));
+    let (pacer, lane, reference, none) = (Cancelled(token.clone()), gateway(), json!({}), none());
+    let made = gateway_video::generate_video(&http, &public, &pacer, &lane, "openrouter", ("m", &controls), "p", &reference, &none, &token, NOP);
+    let error = mixdog_rt::time::timeout(Duration::from_secs(10), made).await.expect("the cancel ends the wait").unwrap_err();
+    assert_eq!((failure_of(&error), http.sent().len()), (("canceled", Some("MEDIA_CANCELED"), Some(499)), 1));
+}
+
 /// Only a failure that may pass is read again; any other ends the wait at once and names the paid job.
 #[tokio::test]
 async fn a_video_wait_ended_by_a_failed_read_keeps_the_jobs_id() {

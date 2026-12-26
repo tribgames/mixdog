@@ -39,6 +39,7 @@ function setup({ answers = {}, sections = {}, deferredDetachTimeoutMs, client } 
       entries: Object.entries(sections).map(([section, value]) => ({ section, key: null, revision: 1, value })),
     }),
     protocolClient: () => ({
+      server: rig.server,
       store: {
         section: (name) => (name in sections ? { value: sections[name] } : undefined),
         appFeed: () => ({ id: 'app', epoch: rig.epoch, seq: 1 }),
@@ -567,6 +568,16 @@ test('the tabs of a session follow the terminals the core lists', async () => {
     getSessionTerminalTabs('listed').tabs.map((tab) => tab.n),
     [2]
   );
+});
+
+test('a new tab has a number of three digits until the core says it takes any', async () => {
+  const { openSessionTerminalTab } = await import('../session-terminal-tabs.ts');
+  const rig = setup({ sections: { terminalTabs: [] } });
+  rig.store({ type: 'appSnapshot' });
+  assert.ok(openSessionTerminalTab('numbers').n < 1000);
+  rig.server = { capabilities: { remote: { terminalNumbers: true } } };
+  rig.store({ type: 'appSnapshot' });
+  assert.ok(openSessionTerminalTab('numbers').n >= 1000);
 });
 
 test('a new core whose list is empty takes no tab away; the same core’s does, also across a reconnect', async () => {
