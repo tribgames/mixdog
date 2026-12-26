@@ -17,13 +17,17 @@ test.before(async () => {
 });
 test.after(() => Promise.all([browser?.close(), zoomed?.close()]));
 
+/** What closes the page a case has open: it opens one at a time. */
+const closing = new WeakMap();
 async function openPage(t, { phone = false, zoom = false } = {}) {
+  if (closing.has(t)) await closing.get(t)();
+  else t.after(() => closing.get(t)?.());
   const size = phone ? { phone, width: 390, height: 780 } : {};
   const p = await openSwitchPage(zoom ? zoomed : browser, { virtualTime: true, phoneApp: zoom, ...size });
-  t.after(async () => {
-    const { errors } = p;
+  closing.set(t, async () => {
+    closing.set(t, () => {});
     await p.close();
-    assert.deepEqual(errors, []);
+    assert.deepEqual(p.errors, []);
   });
   return p;
 }

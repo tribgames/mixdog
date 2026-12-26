@@ -16,6 +16,7 @@ import {
   wheelUnderVirtualClock,
 } from './test-support/virtual-clock.mjs';
 import puppeteer from 'puppeteer-core';
+import { openWarmPage } from './test-support/warm-pages.mjs';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
 const HARNESS = `
@@ -340,11 +341,9 @@ async function openPage(t, { scale = 1 } = {}) {
     args: VIRTUAL_CLOCK_ARGS,
   });
   const [installAssets, browser] = await Promise.all([assets, launched]);
-  const page = await browser.newPage();
+  const { page, close } = await openWarmPage(browser);
   await pageHearsReplyStyle(page);
-  t.after(() => page.close());
-  // A page behind another is hidden, and a hidden document holds the paced reveal of a streaming reply at its first step.
-  await page.bringToFront();
+  t.after(close);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 1200, height: 800, deviceScaleFactor: scale });

@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
 import { pageHearsReplyStyle } from './reply-style.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
+import { openWarmPage } from './warm-pages.mjs';
 
 const HARNESS = 'session-switch-harness.jsx';
 const assets = {
@@ -69,6 +70,7 @@ function bundle(harness, terminal) {
   return bundled;
 }
 
+const ORIGIN = 'http://mixdog.test';
 const PAGE =
   '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{height:100%;margin:0}</style></head><body>' +
   '<div class="app-shell"><div class="desktop-body"><main class="workspace">' +
@@ -105,10 +107,11 @@ export async function openSwitchPage(
     replyStyle = 'full',
   } = {}
 ) {
-  // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
-  // left.
-  const profile = await browser.createBrowserContext();
-  const [page, installAssets] = await Promise.all([profile.newPage(), bundle(harness, terminal)]);
+  // What the app keeps across windows (the chat text size a case set) is not what an earlier case left.
+  const [{ page, close }, installAssets] = await Promise.all([
+    openWarmPage(browser, { origin: ORIGIN }),
+    bundle(harness, terminal),
+  ]);
   await pageHearsReplyStyle(page, replyStyle);
   const errors = [];
   let leftOut;
@@ -137,7 +140,7 @@ export async function openSwitchPage(
   // A real origin: stores that persist (font settings, panel state) refuse an opaque one.
   await page.setRequestInterception(true);
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
-  await page.goto('http://mixdog.test/');
+  await page.goto(ORIGIN);
   if (phone) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
   if (virtualTime) await installVirtualClock(page);
   await onPage(installAssets(page, phoneApp ? readFileSync(PHONE_SHEET, 'utf8') : ''));
@@ -313,7 +316,7 @@ export async function openSwitchPage(
       colours,
       compare
     );
-  return { page, errors, run, frames, act, cast, pixels, close: () => profile.close() };
+  return { page, errors, run, frames, act, cast, pixels, close };
 }
 
 /** One pane's view in every frame of `frames`. */
