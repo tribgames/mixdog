@@ -107,10 +107,12 @@ impl SessionActor {
         for done in slot.joined {
             self.agent_done.push((done, outcome.clone()));
         }
-        // The worker row's final status lands while the run still reads live: no listing sees the run gone and the row running.
+        // The worker row's final status and finish land while the run still reads live: no listing sees the run gone and the
+        // row running, or ended at the turn before.
         for listener in self.cell.turn_listeners() {
             listener.turn_ending(&turn_outcome);
         }
+        self.deps.turn_starts.turn_ending(&self.id);
         let committed_messages = self.cell.run.load().as_ref().map_or(0, |active| active.unsaved_messages.load(SeqCst));
         self.cell.publish_run(None);
         // askSession's `_evictTerminalSessionRuntime`, once the turn has unwound.
@@ -196,7 +198,7 @@ impl SessionActor {
             self.deps.snapshots.turn_aborted(&self.id);
         }
         self.deps.snapshots.turn_settled(&self.id);
-        // `upsertLeadSession`: the workspace released, the lead's pool row goes idle; a worker's row takes the turn's end.
+        // `upsertLeadSession`: the workspace released, the lead's pool row goes idle; the pool lists a worker as ended, its run gone.
         self.deps.turn_starts.turn_settled(&self.id);
         self.side_asks.turn_ended(matches!(outcome, RunOutcome::Completed(_)));
         let prep_saved = self.arm_idle_prep();

@@ -142,7 +142,9 @@ impl PoolLive for DirectoryPoolLive {
     }
 
     fn running(&self) -> HashSet<String> {
-        self.liveness.in_flight_session_activity().working
+        let mut working = self.liveness.in_flight_session_activity().working;
+        working.extend(self.directory.held_runs().into_iter().map(|id| id.as_str().to_owned()));
+        working
     }
 
     fn awaiting_shell(&self) -> HashSet<String> {
@@ -184,7 +186,7 @@ impl PoolLive for DirectoryPoolLive {
             record.insert("lastTransportAt".into(), json!(if snapshot.waiting_for_transport { 0 } else { snapshot.model_request_started_at }));
         }
         record.insert("taskWaits".into(), json!(u32::from(live.task_waiting)));
-        Some(RuntimeEntry { liveness: record, controller_live: handle.controller_live(), run_held: handle.run_held() })
+        Some(RuntimeEntry { liveness: record, controller_live: handle.controller_live() })
     }
 
     fn ledger_tokens(&self, groups: &[(String, Vec<String>)]) -> HashMap<String, String> {

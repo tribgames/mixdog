@@ -1802,6 +1802,10 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
         self.registry.turn_started(thread, turn);
     }
 
+    fn turn_ending(&self, thread: &mixdog_core_api::ids::ThreadId) {
+        self.registry.turn_ending(thread);
+    }
+
     fn turn_settled(&self, thread: &mixdog_core_api::ids::ThreadId) {
         self.registry.turn_settled(thread);
     }
