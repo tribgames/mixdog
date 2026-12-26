@@ -152,7 +152,8 @@ export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold, picks?:
     // Nothing tells that a control which had the focus is gone: the key that finds it so was meant for it.
     check();
     if (!picks || typed || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.type !== 'keydown' || !(word ? settleLeft(hold.since) : questionLeft(hold)) || !ownsKeyboard(card)) return;
+    if (event.type !== 'keydown' || !(word ? settleLeft(hold.since) : questionLeft(hold)) || !ownsKeyboard(card))
+      return;
     if (!keysOpen(card, document.activeElement)) return;
     event.preventDefault();
     event.stopPropagation();
