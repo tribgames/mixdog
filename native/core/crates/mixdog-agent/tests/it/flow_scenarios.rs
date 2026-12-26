@@ -1910,6 +1910,7 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
                 build_dir: format!("/iso/build-{tag}-{idx}"),
                 worker_session_id: None,
                 cleanup_on_failure: true,
+                setup_failures: vec!["dotnet (fixture): dotnet restore (exit code 1)".into()],
             };
             lock(&self.0.copies).push(info.clone());
             Ok(info)
@@ -2038,6 +2039,13 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
     let r1 =
         assembled.runtime.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "feat", "prompt": "turn 1 work", "isolation": "worktree" }), &lead).await;
     let AgentReply::Task { view: v1, .. } = r1 else { panic!("expected spawn task, got {r1:?}") };
+    let failed = "dotnet (fixture): dotnet restore (exit code 1)";
+    assert_eq!(v1.note, Some(format!("the isolated copy was made without: {failed} (the agent is told)")), "the spawner reads what is missing");
+    let told = |brief: &str| {
+        format!(
+            "{brief}\n\n<system-reminder>\nNot prepared when this isolated copy was made; repair it only if your work needs it:\n- {failed}\n</system-reminder>"
+        )
+    };
     settle().await;
     assert_eq!(lock(&state.created_copies).as_slice(), &["iso_feat_1"]);
     assert!(lock(&state.integrated).is_empty(), "nothing integrates at turn end");
@@ -2074,10 +2082,10 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
     assert_eq!(
         asked,
         vec![
-            ("sess_iso_1".into(), "/iso/feat-1".into(), "turn 1 work".into()),
+            ("sess_iso_1".into(), "/iso/feat-1".into(), told("turn 1 work")),
             ("sess_iso_1".into(), "/iso/feat-1".into(), "turn 2 follow-up".into()),
             ("sess_iso_1".into(), "/iso/feat-1".into(), "turn 3 reuse".into()),
-            ("sess_iso_2".into(), "/iso/feat-1".into(), "turn 4 continue".into()),
+            ("sess_iso_2".into(), "/iso/feat-1".into(), told("turn 4 continue")),
         ]
     );
 
@@ -2421,6 +2429,7 @@ async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
                 build_dir: format!("/iso/build-{tag}-{idx}"),
                 worker_session_id: None,
                 cleanup_on_failure: true,
+                setup_failures: Vec::new(),
             };
             copies.push(info.clone());
             Ok(info)

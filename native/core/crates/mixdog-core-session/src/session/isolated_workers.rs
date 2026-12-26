@@ -65,6 +65,7 @@ fn worker_info(record: IsolatedWorkerRecord, cleanup_on_failure: bool) -> Isolat
         build_dir: record.build_dir,
         worker_session_id: record.worker_session_id,
         cleanup_on_failure,
+        setup_failures: record.setup_failures,
     }
 }
 

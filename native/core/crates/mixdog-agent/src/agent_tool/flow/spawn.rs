@@ -307,7 +307,10 @@ impl SpawnFlowImpl {
         let options = ResolveOptions { scan_sessions: wants_session_scan(args), exclude_terminal_traces: false, skip_released: true };
         let claim = self.registry.claim_tag(&explicit, &context.scope(), options, &|| world.next_tag(&agent, context)).await?;
         let tag = claim.tag.clone();
-        let prompt = resolve_prompt(args, &context.caller_id(), &worker_cwd, &*self.env).await?;
+        let mut prompt = resolve_prompt(args, &context.caller_id(), &worker_cwd, &*self.env).await?;
+        if let Some(info) = &isolated {
+            prompt.push_str(&info.setup_reminder());
+        }
         Ok(SpawnPlan { config, agent, agent_perm, preset_name, preset, tag, claim: Arc::new(claim), worker_cwd, prompt, isolated })
     }
 

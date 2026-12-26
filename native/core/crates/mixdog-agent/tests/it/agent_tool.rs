@@ -698,6 +698,7 @@ async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_neste
                 build_dir: format!("/iso/build-{idx}"),
                 worker_session_id: None,
                 cleanup_on_failure: true,
+                setup_failures: Vec::new(),
             })
         }
         async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
@@ -719,6 +720,7 @@ async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_neste
                 build_dir: "/iso/build-existing".into(),
                 worker_session_id: None,
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -730,6 +732,7 @@ async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_neste
                 build_dir: "/iso/build-saved".into(),
                 worker_session_id: Some(session_id.to_owned()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn remove_worker(&self, _: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
@@ -840,6 +843,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-new".into(),
                 worker_session_id: None,
                 cleanup_on_failure: true,
+                setup_failures: Vec::new(),
             })
         }
         async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
@@ -875,6 +879,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-w1".into(),
                 worker_session_id: Some("s_iso".into()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -886,6 +891,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-w1".into(),
                 worker_session_id: Some("s_iso".into()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn worker_for_tag(&self, _: &str, tag: &str, lead_cwd: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -897,6 +903,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-w1".into(),
                 worker_session_id: Some("s_iso".into()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn remove_build_for_session(&self, session_id: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
@@ -1026,4 +1033,30 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
     let spawned_other = trace_other.iter().find(|e| e[0] == "startSpawn").expect("other-repo spawn started");
     assert_eq!(spawned_other[3]["isolatedWorkerId"], "iso_new", "must create a new copy for another repo: {reply_other:?} {trace_other:?}");
     assert_eq!(iso_other.created.lock().unwrap().as_slice(), &["w1"]);
+}
+
+/// The note on failed setups names each command and how it ended, and has no part in choosing the skills of the brief it follows.
+#[test]
+fn the_setup_reminder_selects_no_skill_and_hides_none_of_the_brief() {
+    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
+    use mixdog_mcp::skill_select::Prompt;
+    use mixdog_mcp::skill_select::selection_of;
+
+    let failure = "pip ($lib): \"/opt/$alpha `x/pip\" install -r \"$beta.txt\" (exit code 1)";
+    let info = IsolatedWorkerInfo {
+        worker_id: "iso".into(),
+        worktree_root: "/iso".into(),
+        effective_cwd: "/iso".into(),
+        source_cwd: "/work".into(),
+        build_dir: "/build".into(),
+        worker_session_id: None,
+        cleanup_on_failure: true,
+        setup_failures: vec![failure.into()],
+    };
+    let reminder = info.setup_reminder();
+    assert!(reminder.contains("- pip (\\$lib): \"/opt/\\$alpha 'x/pip\" install -r \"\\$beta.txt\" (exit code 1)\n"), "{reminder}");
+    for brief in ["fix it", "a stray ` then $gamma"] {
+        let alone = selection_of(&Prompt::Text(brief.to_owned()));
+        assert_eq!(selection_of(&Prompt::Text(format!("{brief}{reminder}"))), alone, "{brief}");
+    }
 }

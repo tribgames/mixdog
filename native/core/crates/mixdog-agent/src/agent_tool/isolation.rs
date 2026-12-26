@@ -106,6 +106,31 @@ pub struct IsolatedWorkerInfo {
     /// True when this checkout was freshly created for the current spawn (so a failed or
     /// cancelled spawn removes it immediately instead of leaving an orphan).
     pub cleanup_on_failure: bool,
+    /// One line per dependency setup that failed when the copy was made.
+    pub setup_failures: Vec<String>,
+}
+
+impl IsolatedWorkerInfo {
+    /// What the one who spawns an agent into this copy reads of the failed setups; empty without one.
+    pub fn setup_note(&self) -> String {
+        if self.setup_failures.is_empty() {
+            return String::new();
+        }
+        format!("the isolated copy was made without: {} (the agent is told)", self.setup_failures.join("; "))
+    }
+
+    /// What the agent in this copy reads after its brief; empty when every setup completed. Skills are chosen from the
+    /// text it is appended to: `\$` is no mention, and without a backtick it moves no code span of the brief.
+    pub fn setup_reminder(&self) -> String {
+        if self.setup_failures.is_empty() {
+            return String::new();
+        }
+        let lines: Vec<String> = self.setup_failures.iter().map(|line| format!("- {}", line.replace('<', "‹").replace('$', "\\$").replace('`', "'"))).collect();
+        format!(
+            "\n\n<system-reminder>\nNot prepared when this isolated copy was made; repair it only if your work needs it:\n{}\n</system-reminder>",
+            lines.join("\n")
+        )
+    }
 }
 
 /// Structured failure surfaced verbatim (including its typed `[reason]` code) to Lead.
