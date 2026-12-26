@@ -23,6 +23,9 @@
 .mx-table.is-held {
   table-layout: fixed;
 }
+.mx-table.is-held:not(#_) > thead th {
+  width: var(--held);
+}
 .mx-table:not(#_) :is(th, td) {
   box-sizing: border-box;
   height: 40px;
@@ -311,4 +314,15 @@ html[data-mixdog-mobile-tabs] .mx-table:not(#_) > thead th {
   content: "";
   position: absolute;
   inset: -14px -12px;
+}
+/* The system's palette drops fills: the bar keeps an edge, and its part the system's own mark. */
+@media (forced-colors: active) {
+  .mx-table-bar {
+    box-sizing: border-box;
+    height: 6px;
+    border: 1px solid CanvasText;
+  }
+  .mx-table-bar > b {
+    background: Highlight;
+  }
 }

@@ -244,7 +244,6 @@ const INLINE_CODE = rule(
   'background',
   'color-mix(in srgb, var(--mx-text) 6%, transparent)'
 );
-const TABLE_HEAD = rule('desktop/22-markdown.css', '.markdown th', 'background', 'var(--mx-surface-plate)');
 const SKILL_MENTION = rule(
   'desktop/15-composer.css',
   '.skill-mention-token',
@@ -355,6 +354,8 @@ export const WASHES: ReadonlyArray<{
 export const INK_RULES: readonly CssRule[] = [
   // Quotes in replies (on the canvas and in agent bubbles); bold inside them inherits it when reply-bold is unset.
   rule('desktop/22-markdown.css', '.markdown blockquote', 'color', 'var(--mx-text-muted)'),
+  // A table's heads stand bare, on whatever the reply stands on.
+  rule('desktop/22-markdown.css', '.markdown th', 'color', 'var(--mx-text-muted)'),
   // Quoted replies in sent messages (on the user bubble and the bot chat's sent bubble).
   rule(
     'desktop/15-composer.css',
@@ -503,28 +504,6 @@ export const READING_SURFACES: readonly Surface[] = [
     rule: INLINE_CODE,
     over: 'agent-bubble',
     inks: ['text', 'text-muted', 'reply-bold', 'link'],
-  },
-  { id: 'table-head', paint: TABLE_HEAD.value, rule: TABLE_HEAD, inks: ['text', 'reply-bold', 'link'] },
-  {
-    id: 'table-head-in-bubble',
-    paint: TABLE_HEAD.value,
-    rule: TABLE_HEAD,
-    over: 'agent-bubble',
-    inks: ['text', 'reply-bold', 'link'],
-  },
-  {
-    id: 'table-head-code',
-    paint: INLINE_CODE.value,
-    rule: INLINE_CODE,
-    over: 'table-head',
-    inks: ['text', 'reply-bold', 'link'],
-  },
-  {
-    id: 'table-head-code-in-bubble',
-    paint: INLINE_CODE.value,
-    rule: INLINE_CODE,
-    over: 'table-head-in-bubble',
-    inks: ['text', 'reply-bold', 'link'],
   },
   { id: 'user-bubble', paint: USER_BUBBLE.value, rule: USER_BUBBLE, inks: ['text', 'text-muted'] },
   { id: 'user-mention', paint: SKILL_MENTION.value, rule: SKILL_MENTION, over: 'user-bubble', inks: ['skill-mention'] },

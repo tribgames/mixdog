@@ -47,8 +47,9 @@ export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContex
             const localEnableOnly = HOST_CONFIRMED_OPTIONS.has(id) && cannotEnableLocally;
             const description = option.description ? t(String(option.description)) : undefined;
             const set = (enabled: boolean) =>
-              void run('setDeveloperOption', [id, enabled]).then((view) => {
+              run('setDeveloperOption', [id, enabled]).then((view) => {
                 if (view && provider) void refreshUsageDashboardAfterAuth(api, [provider]).catch(() => {});
+                return view;
               });
             // Not optimistic while a warning applies: the switch must not flip
             // ahead of a confirmation the user may still cancel.
@@ -66,18 +67,16 @@ export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContex
                 disabled={Boolean(pending) || (localEnableOnly && option.enabled !== true)}
                 optimistic={!warning}
                 onChange={(enabled) => {
-                  if (enabled && localEnableOnly) return;
-                  if (!enabled || !warning || HOST_CONFIRMED_OPTIONS.has(id)) {
-                    set(enabled);
-                    return;
-                  }
+                  if (enabled && localEnableOnly) return undefined;
+                  if (!enabled || !warning || HOST_CONFIRMED_OPTIONS.has(id)) return set(enabled);
                   confirm({
                     title: t('Turn on {{name}}', { name: t(label) }),
                     description: t(warning),
                     confirmLabel: t('Accept risk and turn on'),
                     danger: true,
-                    onConfirm: () => set(true),
+                    onConfirm: () => void set(true),
                   });
+                  return undefined;
                 }}
               />
             );

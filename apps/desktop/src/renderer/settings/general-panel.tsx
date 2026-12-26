@@ -525,7 +525,7 @@ export function WorkPanel({ data, pending, run }: PanelContext) {
         title={t('Web search')}
         checked={webSearchModule.enabled !== false}
         disabled={busy}
-        onChange={(enabled) => void run('setWebSearchEnabled', [enabled])}
+        onChange={(enabled) => run('setWebSearchEnabled', [enabled])}
       />
       <SelectRow
         title={t('Load instruction files')}

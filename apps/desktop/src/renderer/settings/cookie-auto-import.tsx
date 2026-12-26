@@ -114,13 +114,13 @@ export function CookieAutoImportGroup({
   if (!status || (!status.profileId && profiles.length === 0) || !api.browserCookieAutoImportConfigure) return null;
   const summary = status.enabled || status.lastImportAt !== undefined ? cookieAutoImportSummary(status) : '';
 
-  const run = (work: () => Promise<DesktopCookieAutoImportStatus> | undefined) => {
+  const run = async (work: () => Promise<DesktopCookieAutoImportStatus> | undefined) => {
     if (writing.current) return;
     writing.current = true;
     version.current += 1;
     setBusy(true);
     setError('');
-    void Promise.resolve()
+    await Promise.resolve()
       .then(work)
       .then((next) => {
         if (next) setStatus(next);
@@ -160,7 +160,7 @@ export function CookieAutoImportGroup({
           })),
         ]}
         onChange={(value) => {
-          run(() => api.browserCookieAutoImportConfigure?.({ enabled: status.enabled, profileId: value }));
+          void run(() => api.browserCookieAutoImportConfigure?.({ enabled: status.enabled, profileId: value }));
         }}
       />
       {summary && (
@@ -174,7 +174,7 @@ export function CookieAutoImportGroup({
             <span className="mixdog-settings__row-desc">{t('Chrome key saved on this PC (encrypted).')}</span>
           </div>
           <div className="settings-row-control">
-            <ActionButton disabled={busy} onClick={() => run(() => api.browserCookieAutoImportForgetKey?.())}>
+            <ActionButton disabled={busy} onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}>
               {t('Forget saved key')}
             </ActionButton>
           </div>

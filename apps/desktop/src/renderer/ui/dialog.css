@@ -290,7 +290,8 @@ html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .mx-dialog-room[data-
 [data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-head {
   align-items: center;
   gap: 4px;
-  padding: 12px 16px 0 4px;
+  padding-block: 12px 0;
+  padding-inline: 4px 16px;
 }
 [data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-head > .mx-dialog-name > h2 {
   font-size: var(--mx-font-page-title);

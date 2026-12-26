@@ -80,3 +80,20 @@
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
+/* The system's palette drops fills and shadows; a pressed one is outlined with every other (shell-overrides.css). */
+@media (forced-colors: active) {
+  .mx-chip {
+    border: 1px solid CanvasText;
+  }
+  .mx-chip > i:not(#_) {
+    background: CanvasText;
+  }
+  .mx-chip-button:not(#_) {
+    border: 1px solid ButtonText;
+  }
+  .mx-chip-button:not(#_):disabled {
+    opacity: 1;
+    border-color: GrayText;
+    color: GrayText;
+  }
+}

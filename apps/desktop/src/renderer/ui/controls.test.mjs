@@ -15,6 +15,7 @@ const { Field } = await import('./field.tsx');
 const { Row } = await import('./group.tsx');
 const { RadioGroup } = await import('./choice.tsx');
 const { Segmented, Tabs } = await import('./segments.tsx');
+const { Switch } = await import('./switch.tsx');
 
 const h = React.createElement;
 
@@ -162,4 +163,158 @@ test('a list of choices is one group of radios', async (t) => {
   assert.ok(radios[0].checked);
   await act(async () => radios[1].click());
   assert.deepEqual(picked, ['all']);
+});
+
+const switched = (t, props) => {
+  const heard = [];
+  let render;
+  const Host = () => {
+    const [given, setGiven] = React.useState(props(heard));
+    render = (next) => act(async () => setGiven({ ...given, ...next }));
+    return h(Switch, { label: 'Sounds', ...given });
+  };
+  return show(t, h(Host)).then((host) => {
+    const box = host.querySelector('[role="switch"]');
+    return { box, heard, press: () => act(async () => box.click()), render: (next) => render(next) };
+  });
+};
+
+test('a switch shows what is stored: a refused change never stays shown', async (t) => {
+  const plain = await switched(t, (heard) => ({ checked: false, onChange: (next) => heard.push(next) }));
+  await plain.press();
+  assert.deepEqual([plain.heard, plain.box.checked], [[true], false]);
+  await plain.render({ checked: true });
+  assert.equal(plain.box.checked, true);
+});
+
+test('a switch given the save shows the press while it runs, takes no other, and goes back when it is refused', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let save;
+  const { box, heard, press, render } = await switched(t, (heard) => ({
+    checked: false,
+    onChange: (next) => {
+      heard.push(next);
+      save = Promise.withResolvers();
+      return save.promise;
+    },
+  }));
+  const settle = (how, value) =>
+    act(async () => {
+      save.promise.catch(() => {});
+      save[how](value);
+    });
+  await press();
+  assert.deepEqual([box.checked, box.getAttribute('aria-disabled')], [true, 'true']);
+  await render({ disabled: true });
+  await press();
+  assert.deepEqual([heard, box.checked, box.disabled], [[true], true, false], 'the focus stays on it');
+  await settle('resolve', false);
+  assert.deepEqual([box.checked, box.disabled], [false, true]);
+  await press();
+  assert.deepEqual(heard, [true]);
+
+  await render({ disabled: false });
+  await press();
+  await settle('resolve', undefined);
+  assert.equal(box.checked, false, 'a save that answers nothing failed');
+  await press();
+  await settle('resolve', { ok: true });
+  assert.equal(box.checked, true, 'kept until the stored value follows');
+  await render({ checked: true });
+  await act(async () => t.mock.timers.tick(0));
+  assert.equal(box.checked, true);
+  await render({ checked: false });
+  assert.equal(box.checked, false, 'and no longer');
+
+  await press();
+  await settle('resolve', { ok: true });
+  await act(async () => t.mock.timers.tick(5_000));
+  assert.equal(box.checked, false, 'a stored value that never follows is shown as it is');
+
+  const reported = [];
+  const listeners = process.listeners('unhandledRejection');
+  process.removeAllListeners('unhandledRejection');
+  process.on('unhandledRejection', (reason) => reported.push(reason.message));
+  t.after(() => {
+    process.removeAllListeners('unhandledRejection');
+    for (const listener of listeners) process.on('unhandledRejection', listener);
+  });
+  await press();
+  await settle('reject', new Error('refused'));
+  assert.equal(box.checked, false);
+  await new Promise(setImmediate);
+  assert.deepEqual(reported, ['refused']);
+});
+
+test('Tab finds a stop where the chosen one is off or unknown', async (t) => {
+  const options = [
+    { value: 'a', id: 'a', label: 'A', disabled: true },
+    { value: 'b', id: 'b', label: 'B' },
+    { value: 'c', id: 'c', label: 'C' },
+  ];
+  const host = await show(
+    t,
+    h(
+      'div',
+      null,
+      ['a', 'gone'].flatMap((value) => [
+        h(Segmented, { key: `s${value}`, label: 'Window', value, options, onChange() {} }),
+        h(Tabs, { key: `t${value}`, label: 'Pages', value, items: options, onChange() {} }),
+      ])
+    )
+  );
+  const stops = [...host.querySelectorAll('[role="radiogroup"], [role="tablist"]')].map((row) =>
+    [...row.querySelectorAll('[tabindex="0"]')].map((stop) => stop.textContent).join()
+  );
+  assert.deepEqual(stops, ['B', 'B', 'B', 'B']);
+});
+
+test('a line whose title is hidden still says why its value is refused', async (t) => {
+  const host = await show(
+    t,
+    h(Row, { title: 'Address', titleHidden: true, error: 'Not an address.' }, h(TextField, { name: 'address' }))
+  );
+  const described = host.querySelector('input').getAttribute('aria-describedby');
+  assert.equal(document.getElementById(described)?.textContent, 'Not an address.');
+});
+
+test('only the control in error is marked, and the note is its own', async (t) => {
+  const host = await show(
+    t,
+    h(
+      Row,
+      { title: 'Frequency', error: 'Not a cron expression.' },
+      h(TextField, { name: 'kind' }),
+      h(TextField, { name: 'cron', label: 'Cron expression', invalid: true })
+    )
+  );
+  const [kind, cron] = host.querySelectorAll('input');
+  assert.deepEqual([kind.getAttribute('aria-invalid'), cron.getAttribute('aria-invalid')], [null, 'true']);
+  assert.equal(kind.getAttribute('aria-describedby'), null);
+  assert.equal(document.getElementById(cron.getAttribute('aria-describedby')).textContent, 'Not a cron expression.');
+});
+
+test('a second control without a name of its own gets an id and a name, and is reported', async (t) => {
+  const said = [];
+  t.mock.method(console, 'error', (line) => said.push(String(line)));
+  const host = await show(
+    t,
+    h(Row, { title: 'Hours' }, h(TextField, { key: 'a', name: 'from' }), h(TextField, { key: 'b', name: 'to' }))
+  );
+  const [from, to] = host.querySelectorAll('input');
+  assert.equal(host.querySelector('label').htmlFor, from.id);
+  assert.ok(to.id && to.id !== from.id);
+  assert.deepEqual([from.getAttribute('aria-label'), to.getAttribute('aria-label')], ['Hours', 'Hours 2']);
+  assert.ok(said.some((line) => /"Hours" holds more than one control/.test(line)));
+});
+
+test('a number of any step still moves by its buttons, within its bounds', async (t) => {
+  const seen = [];
+  const host = await show(
+    t,
+    h(NumberField, { label: 'Rate', step: 'any', max: 2, defaultValue: 0.5, onChange: (next) => seen.push(next) })
+  );
+  const [up, down] = host.querySelectorAll('.mx-field-steps button');
+  for (const step of [up, up, down]) await act(async () => step.click());
+  assert.deepEqual(seen, ['1.5', '2', '1']);
 });

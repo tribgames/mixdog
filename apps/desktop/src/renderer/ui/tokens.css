@@ -270,6 +270,23 @@ html[data-mx-input="keyboard"] :is(.mx-button, .mx-icon-button).is-set:not(#_):f
 html[data-mx-input="keyboard"] .mx-button.is-set:not(#_):focus-visible {
   box-shadow: var(--b-ring);
 }
+/* The system's palette drops fills and shadows: each button gets an edge, and the main one the system's own mark. */
+@media (forced-colors: active) {
+  .mx-button.is-set:not(#_) {
+    border: 1px solid ButtonText;
+  }
+  .mx-button.is-set.is-primary:not(#_) {
+    border-color: Highlight;
+    color: HighlightText;
+    background: Highlight;
+  }
+  .mx-button.is-set:not(#_):disabled {
+    opacity: 1;
+    border-color: GrayText;
+    color: GrayText;
+    background: ButtonFace;
+  }
+}
 .mx-toolbar {
   display: flex;
   align-items: center;

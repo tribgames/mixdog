@@ -602,7 +602,7 @@ export function ConnectorPluginDialog({
       tagline={text(plugin.description) || [text(plugin.version), text(plugin.sourceType)].filter(Boolean).join(' · ')}
       enabled={plugin.enabled !== false}
       busy={busy || locked}
-      onToggle={(next) => void run('setPluginEnabled', [plugin, next])}
+      onToggle={(next) => run('setPluginEnabled', [plugin, next])}
       footer={
         <>
           <button type="button" className="danger" disabled={busy || locked} onClick={onRemove}>

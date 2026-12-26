@@ -446,8 +446,16 @@ test('a table column is a figure column only where every cell is one, and the au
     ['rank', 'text', 'figure', 'figure', 'figure', 'figure', 'text', 'text', 'text']
   );
   assert.deepEqual(kinds(table('Year | Calls', ':-- | :-:', '2 | 3', '1 | 4')), ['left', 'center']);
-  assert.deepEqual(kinds(table('Calls | Cost', '--- | ---', '7 | n/a', '5 | ')), ['figure', 'text'], 'no figure at all');
-  assert.deepEqual(kinds(table('Calls | Cost', '--- | ---', '7 | $31.10', '5 | $')), ['figure', 'figure'], 'one half written');
+  assert.deepEqual(
+    kinds(table('Calls | Cost', '--- | ---', '7 | n/a', '5 | ')),
+    ['figure', 'text'],
+    'no figure at all'
+  );
+  assert.deepEqual(
+    kinds(table('Calls | Cost', '--- | ---', '7 | $31.10', '5 | $')),
+    ['figure', 'figure'],
+    'one half written'
+  );
 });
 
 test('a block cut from the live tail keeps its last parse until its own parse lands', async () => {

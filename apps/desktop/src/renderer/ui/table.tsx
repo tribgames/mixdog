@@ -109,11 +109,14 @@ const placeOf = (kind: TableColumn<never>['kind'], phone: boolean) => (phone && 
 function Head<R, K extends string>({
   column,
   phone,
+  held,
   sort,
   onSort,
 }: {
   column: TableColumn<R, K>;
   phone: boolean;
+  /** The table above gives the width. */
+  held: boolean;
   sort?: TableSort<K>;
   onSort?(sort: TableSort<K>): void;
 }) {
@@ -144,7 +147,7 @@ function Head<R, K extends string>({
       data-fold={column.fold ? '' : undefined}
       aria-sort={order}
       title={column.hint}
-      style={!phone && 'width' in column && column.width ? { width: column.width } : undefined}
+      style={!phone && !held && 'width' in column && column.width ? { width: column.width } : undefined}
     >
       {label}
     </th>
@@ -305,17 +308,19 @@ function useColumnsOf(
     const [from, to] = [above?.current?.tHead?.rows[0], table.current?.tHead?.rows[0]];
     if (phone || !from || !to) return undefined;
     const heads = [...from.cells];
+    const cells = [...to.cells];
     const align = () => {
       heads.forEach((head, index) => {
-        const cell = to.cells[index];
-        if (cell) cell.style.width = `${head.getBoundingClientRect().width}px`;
+        cells[index]?.style.setProperty('--held', `${head.getBoundingClientRect().width}px`);
       });
     };
     align();
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(align);
-    for (const head of heads) observer.observe(head);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(align);
+    for (const head of heads) observer?.observe(head);
+    return () => {
+      observer?.disconnect();
+      for (const cell of cells) cell.style.removeProperty('--held');
+    };
   }, [table, above, phone]);
 }
 
@@ -370,6 +375,7 @@ export function Table<R, K extends string = string>({
   const table = useRef<HTMLTableElement>(null);
   useImperativeHandle(ref, () => table.current as HTMLTableElement, []);
   const phone = useMediaBand(PHONE_TABLE_QUERY);
+  const held = Boolean(above) && !phone;
   useColumnsOf(table, above, phone);
   const figure = phone ? phoneFigure(columns, sort?.id ?? main) : undefined;
   const shown = phone
@@ -396,7 +402,7 @@ export function Table<R, K extends string = string>({
     <div className="mx-table-card" aria-busy={loading || busy || undefined}>
       <table
         ref={table}
-        className={classes('mx-table', Boolean(above) && !phone && 'is-held')}
+        className={classes('mx-table', held && 'is-held')}
         data-phone={phone ? '' : undefined}
         aria-label={label}
         inert={loading || undefined}
@@ -404,7 +410,7 @@ export function Table<R, K extends string = string>({
         <thead>
           <tr>
             {shown.map((column) => (
-              <Head key={column.id} column={column} phone={phone} sort={sort} onSort={onSort} />
+              <Head key={column.id} column={column} phone={phone} held={held} sort={sort} onSort={onSort} />
             ))}
           </tr>
         </thead>

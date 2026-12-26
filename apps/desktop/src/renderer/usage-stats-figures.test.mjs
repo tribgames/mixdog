@@ -434,7 +434,9 @@ test('a head sorts by its figure, largest first, and turns the order when presse
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   const order = () => [...document.querySelectorAll(PROVIDER_ROW)].map((row) => row.dataset.usageProvider);
   const press = async (label) =>
-    act(async () => [...document.querySelectorAll('thead button')].find((head) => head.textContent === t(label)).click());
+    act(async () =>
+      [...document.querySelectorAll('thead button')].find((head) => head.textContent === t(label)).click()
+    );
   assert.deepEqual(order(), ['gemini', 'openai']);
   await press('Requests');
   assert.deepEqual(order(), ['openai', 'gemini']);

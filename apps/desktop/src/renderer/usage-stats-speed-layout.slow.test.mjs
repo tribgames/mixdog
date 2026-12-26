@@ -994,7 +994,9 @@ test('every summary figure is a framed card, the cards share one height, and the
         return {
           cards,
           blocks: [
-            ...document.querySelectorAll('.stats-surface :is(.stats-mix, .stats-trend, .usage-table-shell, .mx-table-card)'),
+            ...document.querySelectorAll(
+              '.stats-surface :is(.stats-mix, .stats-trend, .usage-table-shell, .mx-table-card)'
+            ),
           ].map((node) => ({ name: node.className, framed: framed(node) })),
         };
       });

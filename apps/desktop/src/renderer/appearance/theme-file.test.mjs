@@ -149,7 +149,6 @@ test('the contrast guard adjusts inks to 4.5:1 and reports each adjustment', () 
   );
   assert.deepEqual(listed('light'), [
     'text-muted #606060 → #585858',
-    'link #0a5fd1 → #0a5bc7',
     'skill-mention #0a5fd1 → #084daa',
     'warning #a35200 → #9e4f00',
     'warning-bg #eee1d4 → #efe2d6',
@@ -224,24 +223,14 @@ test('reply-bold: set, it paints that one token; unset, nothing; too faint, it i
   assert.ok(!without.supplied.has('reply-bold'));
   assert.ok(without.adjustments.every((entry) => entry.role !== 'reply-bold'));
   assert.ok(!themeTokens(without).some((entry) => entry.token === '--mx-reply-bold'));
-  // Agent bubbles sit on surface-raised, and bold reads on inline code and table-head washes in both: a dim bold is
-  // nudged to 4.5:1 there too, and reported.
+  // Agent bubbles sit on surface-raised, and bold reads on inline code washes in both: a dim bold is nudged to
+  // 4.5:1 there too, and reported.
   const { theme } = parsed({ roles: { 'reply-bold': { dark: '#7a5a20', light: '#ffb347' } } });
   for (const mode of ['dark', 'light']) {
     const resolved = resolveTheme(theme, mode);
     const adjustment = resolved.adjustments.find((entry) => entry.role === 'reply-bold');
     assert.ok(adjustment, mode);
-    assert.deepEqual(adjustment.against, [
-      'canvas',
-      'surface',
-      'agent-bubble',
-      'inline-code',
-      'inline-code-in-bubble',
-      'table-head',
-      'table-head-in-bubble',
-      'table-head-code',
-      'table-head-code-in-bubble',
-    ]);
+    assert.deepEqual(adjustment.against, ['canvas', 'surface', 'agent-bubble', 'inline-code', 'inline-code-in-bubble']);
     for (const { id, color } of inkBackdrops('reply-bold', roleTokenValues(resolved.colors), mode)) {
       assert.ok(contrastRatio(resolved.colors['reply-bold'], color) >= 4.5, `${mode} ${id}`);
     }

@@ -236,7 +236,7 @@ function UpdatePanel({
           showDescription
           checked={update.autoUpdate}
           disabled={Boolean(pending) || updaterState.status === 'disabled'}
-          onChange={(enabled) => void run('setAutoUpdate', [enabled])}
+          onChange={(enabled) => run('setAutoUpdate', [enabled])}
         />
       ) : (
         <ResourceRow title={t('Auto-update')} meta={t('Unavailable')} />
@@ -282,7 +282,7 @@ function CacheWarmingGroup({ enabled, busy, run }: { enabled: boolean; busy: boo
         description={t('Learns each chat’s pace and warms only when it pays off.')}
         checked={enabled}
         disabled={busy}
-        onChange={(on) => void run('setCacheWarmingEnabled', [on])}
+        onChange={(on) => run('setCacheWarmingEnabled', [on])}
       />
     </Group>
   );
@@ -306,7 +306,7 @@ function ContextPanel({ data, pending, run }: PanelContext) {
           title={t('Let AI rename sessions')}
           checked={sessionTitles.aiSessionTitles !== false}
           disabled={busy}
-          onChange={(enabled) => void run('setAiSessionTitles', [enabled])}
+          onChange={(enabled) => run('setAiSessionTitles', [enabled])}
         />
       </Group>
       <Group title={t('Compaction')}>
@@ -314,7 +314,7 @@ function ContextPanel({ data, pending, run }: PanelContext) {
           title={t('Auto-compact')}
           checked={compaction.auto !== false}
           disabled={busy}
-          onChange={(enabled) => void run('setCompactionSettings', [{ auto: enabled }])}
+          onChange={(enabled) => run('setCompactionSettings', [{ auto: enabled }])}
         />
         <ToggleRow
           title={t('Background compaction')}
@@ -375,7 +375,7 @@ function ContextPanel({ data, pending, run }: PanelContext) {
           }
           checked={autoClear.enabled !== false}
           disabled={busy}
-          onChange={(enabled) => void run('setAutoClear', [{ enabled }])}
+          onChange={(enabled) => run('setAutoClear', [{ enabled }])}
         />
         {providerDefaults.map((entry) => (
           <AutoSaveRow

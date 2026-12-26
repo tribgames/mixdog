@@ -76,7 +76,7 @@ function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | und
       setBusy(false);
     }
   };
-  const update = (patch: Record<string, unknown>) => void act('update', [room.id, patch]);
+  const update = (patch: Record<string, unknown>) => act('update', [room.id, patch]);
   const closeRoom = async (action: 'leave' | 'remove') => {
     if (await act(action, [room.id])) closeRoomTabs(room.id);
   };
@@ -204,7 +204,7 @@ function RoomPanelBody({ room, leafId, active }: { room: DesktopAgentRoomSummary
                 disabled={busy}
                 onClick={() => {
                   setAdding(false);
-                  update({ members: [...room.members, contact.agentId] });
+                  void update({ members: [...room.members, contact.agentId] });
                 }}
               >
                 <RoomMemberFace member={label(contact.agentId)} />
