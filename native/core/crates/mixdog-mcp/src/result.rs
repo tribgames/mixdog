@@ -1,9 +1,8 @@
-//! `tools/call` results as typed tool output (T §4 target 5), mapped exactly as the Node client
-//! maps them (`normalizeMcpToolResult` + `capMcpResult`; goldens in `tests/golden/node.json`):
-//! only `content` is read (`structuredContent` is not), text blocks join with newlines, media
-//! becomes parts, and `isError` is a failure that carries Node's `Error:` message. Output over the
-//! cap keeps its first 1200 and last 400 lines; the full text is saved as an artifact in the data
-//! dir and the note names its path.
+//! `tools/call` results as typed tool output (T §4 target 5): text blocks join with newlines, media
+//! becomes parts, and `isError` is a failure that carries Node's `Error:` message. What a success says
+//! in `structuredContent` and not in `content` follows as compact JSON. Output over the cap keeps its
+//! first 1200 and last 400 lines, or as large a share of the byte cap where that leaves no line out;
+//! the full text is saved as an artifact in the data dir and the note names its path.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -287,9 +286,10 @@ struct Plan {
     marker: String,
     head: String,
     tail: String,
+    next_offset: Option<u64>,
 }
 
-/// The head/tail cut of `text`, or `None` when it fits (or has no line to elide).
+/// The head/tail cut of `text`, or `None` when it fits.
 fn plan_cut(text: &str, policy: OutputPolicy) -> Option<Plan> {
     let bytes = text.len();
     let lines = count_lines(text);
@@ -300,14 +300,28 @@ fn plan_cut(text: &str, policy: OutputPolicy) -> Option<Plan> {
     let rows: Vec<&str> = text.split('\n').collect();
     let head_count = policy.head_lines.min(rows.len());
     let tail_start = head_count.max(rows.len().saturating_sub(policy.tail_lines));
+    let kb = ((bytes as f64) / 1024.0).round().max(1.0) as u64;
     if tail_start - head_count == 0 {
-        return None;
+        return if over_bytes { plan_byte_cut(text, policy, kb) } else { None };
     }
     let limit = if over_bytes { format_cap_size(policy.max_bytes) } else { format!("{} lines", policy.max_lines) };
     let from = head_count + 1;
-    let kb = ((bytes as f64) / 1024.0).round().max(1.0) as u64;
     let marker = format!("[output capped at {limit}; lines {from}-{tail_start} of {lines} omitted ({kb} KB file); offset:{from} for more]");
-    Some(Plan { marker, head: rows[..head_count].join("\n"), tail: rows[tail_start..].join("\n") })
+    Some(Plan { marker, head: rows[..head_count].join("\n"), tail: rows[tail_start..].join("\n"), next_offset: Some(from as u64) })
+}
+
+/// The cut of a text with no line to leave out: head and tail take the share of the byte cap that the policy's head and tail
+/// lines take of its line cap.
+fn plan_byte_cut(text: &str, policy: OutputPolicy, kb: u64) -> Option<Plan> {
+    let share = |lines: usize| policy.max_bytes * lines / policy.max_lines.max(1);
+    let head_end = text.floor_char_boundary(share(policy.head_lines));
+    let tail_start = text.ceil_char_boundary(text.len().saturating_sub(share(policy.tail_lines)));
+    if tail_start <= head_end {
+        return None;
+    }
+    let marker =
+        format!("[output capped at {}; bytes {}-{tail_start} of {} omitted ({kb} KB file)]", format_cap_size(policy.max_bytes), head_end + 1, text.len());
+    Some(Plan { marker, head: text[..head_end].to_owned(), tail: text[tail_start..].to_owned(), next_offset: None })
 }
 
 /// Applies the cut across the text parts (one budget over their joined text; media parts pass
@@ -371,7 +385,7 @@ pub async fn cap_parts(parts: Vec<Part>, policy: OutputPolicy, spiller: &Spiller
     let note = TruncationNote {
         shown: (plan.head.len() + plan.tail.len()) as u64,
         total: joined.len() as u64,
-        next_offset: Some(plan.head.matches('\n').count() as u64 + 2),
+        next_offset: plan.next_offset,
         kind: mixdog_core_api::domain::tool::TruncationKind::Cap,
         unit: "bytes".to_owned(),
         limit: None,
@@ -397,10 +411,8 @@ fn error_parts(mut parts: Vec<Part>) -> Vec<Part> {
     parts
 }
 
-/// The parts of a result's `content` as Node normalizes them: without media, one text (the text
-/// blocks joined by newlines); with media, every part in order.
-pub async fn normalize_parts(result: &Value, spiller: &Spiller) -> Vec<Part> {
-    let parts = match result.get("content") {
+async fn content_parts(result: &Value, spiller: &Spiller) -> Vec<Part> {
+    match result.get("content") {
         Some(Value::Array(items)) => {
             let mut parts = Vec::with_capacity(items.len());
             for item in items {
@@ -411,12 +423,87 @@ pub async fn normalize_parts(result: &Value, spiller: &Spiller) -> Vec<Part> {
         Some(Value::String(text)) => vec![Part::Text(text.clone())],
         Some(other) => vec![Part::Text(other.to_string())],
         None => Vec::new(),
-    };
+    }
+}
+
+fn join_text(parts: Vec<Part>) -> Vec<Part> {
     if parts.iter().any(Part::is_media) {
         return parts;
     }
     let joined = parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
     vec![Part::Text(joined)]
+}
+
+/// The parts of a result's `content` as Node normalizes them: without media, one text (the text
+/// blocks joined by newlines); with media, every part in order.
+pub async fn normalize_parts(result: &Value, spiller: &Spiller) -> Vec<Part> {
+    join_text(content_parts(result, spiller).await)
+}
+
+/// Whether `whole` holds everything `part` says, each value in the same place.
+fn covers(whole: &Value, part: &Value) -> bool {
+    match (whole, part) {
+        (Value::Object(whole), Value::Object(part)) => part.iter().all(|(key, value)| whole.get(key).is_some_and(|w| covers(w, value))),
+        (Value::Array(whole), Value::Array(part)) => whole.len() == part.len() && whole.iter().zip(part).all(|(w, p)| covers(w, p)),
+        _ => whole == part,
+    }
+}
+
+/// Whether `text` is `value`: a string as it stands, anything else as JSON.
+fn states(text: &str, value: &Value) -> bool {
+    value.as_str() == Some(text) || serde_json::from_str::<Value>(text).is_ok_and(|parsed| parsed == *value)
+}
+
+/// Whether JSON standing anywhere in `text` holds all of `data`.
+fn embeds(text: &str, data: &Value) -> bool {
+    let mut at = 0;
+    while let Some(found) = text[at..].find(['{', '[']) {
+        at += found;
+        let mut values = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(value)) if covers(&value, data) => return true,
+            Some(Ok(_)) => at += values.byte_offset(),
+            _ => at += 1,
+        }
+    }
+    false
+}
+
+fn content_says(texts: &[&str], data: &Value) -> bool {
+    if texts.iter().any(|text| states(text, data) || embeds(text, data)) {
+        return true;
+    }
+    // The Python SDK wraps a tool's plain return value as `{"result": value}` and puts the value itself in `content`, a list as
+    // one block per item. The text is the readable form of it.
+    let Some(value) = data.as_object().filter(|members| members.len() == 1).and_then(|members| members.get("result")) else { return false };
+    match (texts, value) {
+        ([text], value) if states(text, value) => true,
+        (texts, Value::Array(items)) => !items.is_empty() && texts.len() == items.len() && texts.iter().zip(items).all(|(text, item)| states(text, item)),
+        _ => false,
+    }
+}
+
+/// Whether `data` already says all that the block `text` does.
+fn data_says(data: &Value, text: &str) -> bool {
+    if js_trim(text).is_empty() {
+        return true;
+    }
+    let mut members = data.as_object().into_iter().flat_map(|members| members.values());
+    match serde_json::from_str::<Value>(text) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => covers(data, &value) || members.any(|member| *member == value),
+        _ => members.any(|member| member.as_str() == Some(text)),
+    }
+}
+
+/// `parts` with what only `structuredContent` says after them, nothing said twice.
+fn with_structured(mut parts: Vec<Part>, data: &Value) -> Vec<Part> {
+    let texts: Vec<&str> = parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect();
+    if content_says(&texts, data) {
+        return parts;
+    }
+    parts.retain(|part| !matches!(part, Part::Text(text) if data_says(data, text)));
+    parts.push(Part::Text(data.to_string()));
+    parts
 }
 
 fn tool_part(part: Part) -> ToolPart {
@@ -435,14 +522,21 @@ fn tool_part(part: Part) -> ToolPart {
 
 /// Maps a `tools/call` result. `Err` carries the server's own error text.
 pub async fn map_call_result(result: &Value, policy: OutputPolicy, spiller: &Spiller) -> Result<ToolOutput, ReportedError> {
-    let mut parts = normalize_parts(result, spiller).await;
+    let structured = result.get("structuredContent").filter(|v| !v.is_null());
+    let mut parts = content_parts(result, spiller).await;
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        parts = join_text(parts);
         // Without media Node returns the `Error: …` text (classified an error by the loop); with media it returns the parts as a
         // structured result, which the loop does not classify (execute-call.mjs classifyToolReturn: a non-string is normal).
         if !parts.iter().any(Part::is_media) {
-            return Err(ReportedError { text: error_text(&parts), data: result.get("structuredContent").filter(|v| !v.is_null()).cloned() });
+            return Err(ReportedError { text: error_text(&parts), data: structured.cloned() });
         }
         parts = error_parts(parts);
+    } else {
+        if let Some(data) = structured {
+            parts = with_structured(parts, data);
+        }
+        parts = join_text(parts);
     }
     let (parts, truncation) = cap_parts(parts, policy, spiller).await;
     // A result the server did not mark `isError` is the server's own word that the call succeeded (`mcp/client.mjs`
@@ -460,12 +554,6 @@ mod tests {
         assert_eq!(format_cap_size(51_200), "50 KB");
         assert_eq!(format_cap_size(1536), "1.5 KB");
         assert_eq!(format_cap_size(10), "10 bytes");
-    }
-
-    #[test]
-    fn a_single_long_line_is_never_cut() {
-        let policy = OutputPolicy::default();
-        assert!(plan_cut(&"x".repeat(200 * 1024), policy).is_none());
     }
 
     #[test]
