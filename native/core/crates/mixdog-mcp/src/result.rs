@@ -4,6 +4,7 @@
 //! first 1200 and last 400 lines, or as large a share of the byte cap where that leaves no line out;
 //! the full text is saved as an artifact in the data dir and the note names its path.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -23,8 +24,11 @@ use sha2::Digest;
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 
-/// Default byte cap of one result's text.
-pub const DEFAULT_OUTPUT_MAX_BYTES: usize = 50 * 1024;
+/// Default byte cap of one result's text: the longest the agent keeps inline. A byte is never less than a UTF-16 unit, which
+/// that limit counts.
+pub const DEFAULT_OUTPUT_MAX_BYTES: usize = mixdog_tools::fs::RESULT_INLINE_MAX;
+/// The room a cut leaves under the byte cap for its marker and the note naming the file.
+const CUT_NOTE_ROOM: usize = 1024;
 const MAX_IMAGE_BYTES: usize = 48 * 1024 * 1024;
 const MAX_ATTACHMENT_BLOB_BYTES: usize = 64 * 1024 * 1024;
 const SUPPORTED_IMAGE_MIME: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -307,11 +311,15 @@ fn plan_cut(text: &str, policy: OutputPolicy) -> Option<Plan> {
     let limit = if over_bytes { format_cap_size(policy.max_bytes) } else { format!("{} lines", policy.max_lines) };
     let from = head_count + 1;
     let marker = format!("[output capped at {limit}; lines {from}-{tail_start} of {lines} omitted ({kb} KB file); offset:{from} for more]");
-    Some(Plan { marker, head: rows[..head_count].join("\n"), tail: rows[tail_start..].join("\n"), next_offset: Some(from as u64) })
+    let plan = Plan { marker, head: rows[..head_count].join("\n"), tail: rows[tail_start..].join("\n"), next_offset: Some(from as u64) };
+    if plan.head.len() + plan.tail.len() + CUT_NOTE_ROOM > policy.max_bytes {
+        return plan_byte_cut(text, policy, kb).or(Some(plan));
+    }
+    Some(plan)
 }
 
-/// The cut of a text with no line to leave out: head and tail take the share of the byte cap that the policy's head and tail
-/// lines take of its line cap.
+/// The cut of a text whose lines leave nothing out or keep too much: head and tail take the share of the byte cap that the
+/// policy's head and tail lines take of its line cap.
 fn plan_byte_cut(text: &str, policy: OutputPolicy, kb: u64) -> Option<Plan> {
     let share = |lines: usize| policy.max_bytes * lines / policy.max_lines.max(1);
     let head_end = text.floor_char_boundary(share(policy.head_lines));
@@ -454,23 +462,55 @@ fn states(text: &str, value: &Value) -> bool {
     value.as_str() == Some(text) || serde_json::from_str::<Value>(text).is_ok_and(|parsed| parsed == *value)
 }
 
-/// Whether JSON standing anywhere in `text` holds all of `data`.
-fn embeds(text: &str, data: &Value) -> bool {
+/// A length no JSON text of `value` is shorter than.
+fn least_json_len(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len() + 2,
+        Value::Array(items) => 2 + items.iter().map(least_json_len).sum::<usize>(),
+        Value::Object(members) => 2 + members.iter().map(|(key, value)| key.len() + 2 + least_json_len(value)).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+/// The bytes of `text` a parse read before `error`.
+fn read_before(text: &str, error: &serde_json::Error) -> usize {
+    text.split_inclusive('\n').take(error.line().saturating_sub(1)).map(str::len).sum::<usize>() + error.column()
+}
+
+/// Whether JSON standing anywhere in `text` holds all of `data`, whose JSON takes `least` bytes or more. Pieces that parse are
+/// read once; those that do not are read again from their next bracket, and `rereads` is how many bytes that may take. With none
+/// left the answer is no: a repeat is better than a loss.
+fn embeds(text: &str, data: &Value, least: usize, rereads: &mut usize) -> bool {
     let mut at = 0;
     while let Some(found) = text[at..].find(['{', '[']) {
         at += found;
-        let mut values = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>();
+        let rest = &text[at..];
+        if rest.len() < least || *rereads == 0 {
+            return false;
+        }
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
         match values.next() {
-            Some(Ok(value)) if covers(&value, data) => return true,
-            Some(Ok(_)) => at += values.byte_offset(),
-            _ => at += 1,
+            Some(Ok(value)) => {
+                let len = values.byte_offset();
+                if len >= least && covers(&value, data) {
+                    return true;
+                }
+                at += len;
+            }
+            Some(Err(error)) => {
+                *rereads = rereads.saturating_sub(read_before(rest, &error));
+                at += 1;
+            }
+            None => return false,
         }
     }
     false
 }
 
 fn content_says(texts: &[&str], data: &Value) -> bool {
-    if texts.iter().any(|text| states(text, data) || embeds(text, data)) {
+    let least = least_json_len(data);
+    let mut rereads = 64 * 1024 + 4 * texts.iter().map(|text| text.len()).sum::<usize>();
+    if texts.iter().any(|text| states(text, data) || embeds(text, data, least, &mut rereads)) {
         return true;
     }
     // The Python SDK wraps a tool's plain return value as `{"result": value}` and puts the value itself in `content`, a list as
@@ -483,15 +523,14 @@ fn content_says(texts: &[&str], data: &Value) -> bool {
     }
 }
 
-/// Whether `data` already says all that the block `text` does.
-fn data_says(data: &Value, text: &str) -> bool {
+/// Whether `data`, whose top-level values are `members`, already says all that the block `text` does.
+fn data_says(data: &Value, members: &HashSet<&Value>, text: &str) -> bool {
     if js_trim(text).is_empty() {
         return true;
     }
-    let mut members = data.as_object().into_iter().flat_map(|members| members.values());
     match serde_json::from_str::<Value>(text) {
-        Ok(value @ (Value::Object(_) | Value::Array(_))) => covers(data, &value) || members.any(|member| *member == value),
-        _ => members.any(|member| member.as_str() == Some(text)),
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => covers(data, &value) || members.contains(&value),
+        _ => members.contains(&Value::String(text.to_owned())),
     }
 }
 
@@ -501,7 +540,8 @@ fn with_structured(mut parts: Vec<Part>, data: &Value) -> Vec<Part> {
     if content_says(&texts, data) {
         return parts;
     }
-    parts.retain(|part| !matches!(part, Part::Text(text) if data_says(data, text)));
+    let members: HashSet<&Value> = data.as_object().into_iter().flat_map(|members| members.values()).collect();
+    parts.retain(|part| !matches!(part, Part::Text(text) if data_says(data, &members, text)));
     parts.push(Part::Text(data.to_string()));
     parts
 }

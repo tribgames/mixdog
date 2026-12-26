@@ -170,8 +170,39 @@ async fn a_reported_error_keeps_its_structured_data_out_of_the_text() {
     assert_eq!((error.text.as_str(), error.data), ("Error: ", Some(json!({ "code": 7 }))));
 }
 
-/// The most characters a result keeps inline before the agent replaces it by a short preview (`RESULT_INLINE_MAX`).
-const INLINE_MAX: usize = 50_000;
+/// The search for the structured data in a text costs no more than a few readings of it: where unfinished JSON would ask for
+/// more, the data is sent although the text ends with it. An ordinary text with an unfinished piece is still read to its end.
+#[tokio::test]
+async fn a_text_of_unfinished_json_does_not_hold_up_the_result() {
+    let data = json!({ "a": 1, "b": 2 });
+    for unfinished in [r#"{"a":"#.repeat(50_000), format!("{}{}", "[".repeat(120), "1,".repeat(100_000))] {
+        let (_dir, spiller) = spiller();
+        let text = format!("{unfinished} x\n{data}");
+        let output = map_call_result(&json!({ "content": text, "structuredContent": data }), OutputPolicy::default(), &spiller).await.unwrap();
+        let full = std::fs::read_to_string(output.truncation.unwrap().full_path.unwrap().as_path()).unwrap();
+        assert!(full == format!("{text}\n{data}"), "the data follows a text too costly to search");
+    }
+    let ordinary = format!("Cut off: {{\"rows\": [[1, 2], [3,\nAnswer: {data}");
+    assert_eq!(mapped(json!({ "content": ordinary, "structuredContent": data })).await, vec![ToolPart::Text(ordinary)]);
+}
+
+/// The most characters a result keeps inline before the agent replaces it by a short preview.
+const INLINE_MAX: usize = mixdog_tools::fs::RESULT_INLINE_MAX;
+
+#[tokio::test]
+async fn a_result_just_over_the_inline_limit_or_with_long_kept_lines_still_fits_it() {
+    let (_dir, spiller) = spiller();
+    let whole = "x".repeat(INLINE_MAX);
+    assert_eq!(mapped(json!({ "content": whole })).await, vec![ToolPart::Text(whole)]);
+    let long_last_line = format!("{}\n{}", rows_of(2500, 9), "y".repeat(60_000));
+    for text in ["x".repeat(INLINE_MAX + 1), "x".repeat(51_200), rows_of(505, 100), rows_of(1700, 39), rows_of(3000, 31), long_last_line] {
+        let output = map_call_result(&json!({ "content": text }), OutputPolicy::default(), &spiller).await.unwrap();
+        let [ToolPart::Text(shown)] = &output.parts[..] else { panic!("{:?}", output.parts) };
+        let count = shown.encode_utf16().count();
+        assert!((40_000..=INLINE_MAX).contains(&count), "{count} characters of {}", text.len());
+        assert_eq!(std::fs::read_to_string(output.truncation.unwrap().full_path.unwrap().as_path()).unwrap(), text);
+    }
+}
 
 #[tokio::test]
 async fn a_long_text_without_lines_to_leave_out_keeps_its_head_and_tail_and_the_whole_in_the_file() {
@@ -180,11 +211,11 @@ async fn a_long_text_without_lines_to_leave_out_keeps_its_head_and_tail_and_the_
         let output = map_call_result(&json!({ "content": text }), OutputPolicy::default(), &spiller).await.unwrap();
         let [ToolPart::Text(shown)] = &output.parts[..] else { panic!("{:?}", output.parts) };
         assert!(shown.encode_utf16().count() <= INLINE_MAX);
-        let (head, rest) = shown.split_once("\n[output capped at 50 KB; bytes ").expect("a marker");
+        let (head, rest) = shown.split_once("\n[output capped at 48.8 KB; bytes ").expect("a marker");
         let (marker, rest) = rest.split_once("]\n").unwrap();
         let (tail, _) = rest.split_once("\n\n... [full output spilled to ").expect("the file is named");
-        assert!(head.len() > 30_000 && text.starts_with(head));
-        assert!(tail.len() > 10_000 && text.ends_with(tail));
+        assert!(head.len() > 29_990 && text.starts_with(head));
+        assert!(tail.len() > 9_990 && text.ends_with(tail));
         let omitted = format!("{}-{} of {} omitted (", head.len() + 1, text.len() - tail.len(), text.len());
         assert!(marker.starts_with(&omitted), "{marker}");
         let note = output.truncation.expect("a cut says so");
@@ -219,9 +250,9 @@ async fn a_text_over_two_thousand_lines_keeps_its_first_1200_and_last_400_lines_
 #[tokio::test]
 async fn a_text_over_the_byte_limit_is_cut_by_bytes_when_it_has_lines_to_spare() {
     let (_dir, spiller) = spiller();
-    let (capped, note) = cap_parts(vec![Part::Text(rows_of(1700, 39))], OutputPolicy::default(), &spiller).await;
+    let (capped, note) = cap_parts(vec![Part::Text(rows_of(1900, 29))], OutputPolicy::default(), &spiller).await;
     let [Part::Text(shown)] = &capped[..] else { panic!("{capped:?}") };
-    assert!(shown.contains("[output capped at 50 KB; lines 1201-1300 of 1700 omitted (66 KB file); offset:1201 for more]"), "{shown}");
+    assert!(shown.contains("[output capped at 48.8 KB; lines 1201-1500 of 1900 omitted (56 KB file); offset:1201 for more]"), "{shown}");
     assert!(note.is_some());
 }
 
