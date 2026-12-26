@@ -461,7 +461,8 @@ async fn worktreeinclude_links_copies_and_dependency_setup() {
 /// step run by `venv.py` with the given source, then a `pip` step run by the environment's own Python.
 fn write_pip_projects(repo: &Path, dirs: &[(&str, &str)]) {
     init_repo(repo);
-    write_file(&repo.join(".gitignore"), ".venv/\n__pycache__/\n");
+    write_file(&repo.join(".gitignore"), ".venv/\n__pycache__/\n.env.local\n");
+    write_file(&repo.join(".env.local"), "A=1\n");
     write_file(&repo.join("app.py"), "VALUE = 1\n");
     for (dir, venv) in dirs {
         let project = repo.join(dir);
@@ -476,12 +477,12 @@ fn write_pip_projects(repo: &Path, dirs: &[(&str, &str)]) {
     git(repo, &["commit", "-m", "base"]);
 }
 
-const FAILING_VENV: &str = "import sys\nopen('left.txt', 'w').write('junk')\nopen('requirements.txt', 'a').write('# junk')\nprint('noise ' * 2000)\nprint('the last words')\nsys.exit(3)\n";
+const FAILING_VENV: &str = "import sys\nopen('left.txt', 'w').write('junk')\nopen('requirements.txt', 'a').write('# junk')\nopen('../.env.local', 'a').write('B=2')\nprint('TOKEN=output-secret')\nsys.exit(3)\n";
 
-/// A setup command that fails and one that cannot start are named in the copy's record, the others still run, and only
-/// what the failed ones left is undone.
+/// A setup command that fails and one that cannot start are named in the copy's record without their output, the others still run, and
+/// whatever a finished or a failed one left belongs to the copy's baseline, not to the worker's change.
 #[tokio::test]
-async fn failed_dependency_setups_are_named_undone_and_do_not_take_the_copy_away() {
+async fn failed_dependency_setups_are_named_and_what_setups_left_is_never_integrated() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -505,24 +506,26 @@ async fn failed_dependency_setups_are_named_undone_and_do_not_take_the_copy_away
     assert_eq!(failures.len(), 4, "{failures:#?}");
     for (at, dir) in [(0, "a"), (2, "c")] {
         let (exited, unstarted) = (&failures[at], &failures[at + 1]);
-        assert!(exited.starts_with(&format!("dependency setup \"pip ({dir})\" (`")), "{exited}");
-        assert!(exited.contains("-m venv .venv`) failed (exit code 3): …") && exited.ends_with("noise the last words"), "{exited}");
-        assert!(unstarted.contains(&format!("\"pip ({dir})\"")) && unstarted.contains("failed to start: "), "{unstarted}");
-        assert!(failures[at].lines().count() == 1 && exited.chars().count() < 800, "{exited}");
+        assert!(exited.starts_with(&format!("pip ({dir}): \"")) && exited.ends_with("\" -m venv .venv (exit code 3)"), "{exited}");
+        assert!(unstarted.starts_with(&format!("pip ({dir}): \"")) && unstarted.ends_with("-r requirements.txt (could not be started)"), "{unstarted}");
     }
     assert_eq!(iso.get_worker(&worker.id, &cancel).await.unwrap().unwrap().setup_failures, *failures);
 
     let copy = PathBuf::from(&worker.worktree_root);
     assert!(copy.join("b/.venv/pip-args.txt").exists(), "the setups after a failed one still run");
     assert_eq!(std::fs::read_to_string(copy.join("b/made.txt")).unwrap(), "made", "what a completed setup left stays");
-    assert_eq!(blob(&copy, ":app.py"), "VALUE = 2\n", "the staged state survives the undo");
+    assert_eq!(std::fs::read_to_string(copy.join("a/left.txt")).unwrap(), "junk", "and what a failed one left");
+    assert!(iso.worker_is_unchanged(&worker, &cancel).await.unwrap(), "the setup's own files are no change of the worker");
+    assert_eq!(rev(&repo, &format!("{}^{{tree}}", worker.base_ref)), worker.baseline_tree, "the baseline is pinned");
+    assert_eq!(blob(&copy, ":app.py"), "VALUE = 2\n", "the staged state survives the setup");
 
     write_file(&copy.join("app.py"), "VALUE = 4\n");
     let res = iso
         .integrate_worker(IntegrateWorkerRequest { worker_id: worker.id, lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
         .await
         .unwrap();
-    assert_eq!(res.touched_paths, ["app.py", "b/made.txt"], "nothing a failed setup left is taken for the worker's change");
+    assert_eq!(res.touched_paths, ["app.py"], "nothing a setup left is taken for the worker's change");
+    assert!(!repo.join("a/left.txt").exists() && !repo.join("b/made.txt").exists(), "nor reaches the Lead's tree");
 }
 
 /// A cancel while a later setup runs is a cancellation, whatever failed before it, and leaves no copy.

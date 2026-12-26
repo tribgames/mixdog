@@ -119,12 +119,13 @@ impl IsolatedWorkerInfo {
         format!("the isolated copy was made without: {} (the agent is told)", self.setup_failures.join("; "))
     }
 
-    /// What the agent in this copy reads after its brief; empty when every setup completed.
+    /// What the agent in this copy reads after its brief; empty when every setup completed. Skills are chosen from the
+    /// text it is appended to: `\$` is no mention, and without a backtick it moves no code span of the brief.
     pub fn setup_reminder(&self) -> String {
         if self.setup_failures.is_empty() {
             return String::new();
         }
-        let lines: Vec<String> = self.setup_failures.iter().map(|line| format!("- {}", line.replace('<', "‹"))).collect();
+        let lines: Vec<String> = self.setup_failures.iter().map(|line| format!("- {}", line.replace('<', "‹").replace('$', "\\$").replace('`', "'"))).collect();
         format!(
             "\n\n<system-reminder>\nNot prepared when this isolated copy was made; repair it only if your work needs it:\n{}\n</system-reminder>",
             lines.join("\n")

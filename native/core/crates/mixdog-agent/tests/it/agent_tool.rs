@@ -1034,3 +1034,29 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
     assert_eq!(spawned_other[3]["isolatedWorkerId"], "iso_new", "must create a new copy for another repo: {reply_other:?} {trace_other:?}");
     assert_eq!(iso_other.created.lock().unwrap().as_slice(), &["w1"]);
 }
+
+/// The note on failed setups names each command and how it ended, and has no part in choosing the skills of the brief it follows.
+#[test]
+fn the_setup_reminder_selects_no_skill_and_hides_none_of_the_brief() {
+    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
+    use mixdog_mcp::skill_select::Prompt;
+    use mixdog_mcp::skill_select::selection_of;
+
+    let failure = "pip ($lib): \"/opt/$alpha `x/pip\" install -r \"$beta.txt\" (exit code 1)";
+    let info = IsolatedWorkerInfo {
+        worker_id: "iso".into(),
+        worktree_root: "/iso".into(),
+        effective_cwd: "/iso".into(),
+        source_cwd: "/work".into(),
+        build_dir: "/build".into(),
+        worker_session_id: None,
+        cleanup_on_failure: true,
+        setup_failures: vec![failure.into()],
+    };
+    let reminder = info.setup_reminder();
+    assert!(reminder.contains("- pip (\\$lib): \"/opt/\\$alpha 'x/pip\" install -r \"\\$beta.txt\" (exit code 1)\n"), "{reminder}");
+    for brief in ["fix it", "a stray ` then $gamma"] {
+        let alone = selection_of(&Prompt::Text(brief.to_owned()));
+        assert_eq!(selection_of(&Prompt::Text(format!("{brief}{reminder}"))), alone, "{brief}");
+    }
+}

@@ -1910,7 +1910,7 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
                 build_dir: format!("/iso/build-{tag}-{idx}"),
                 worker_session_id: None,
                 cleanup_on_failure: true,
-                setup_failures: vec!["dependency setup \"dotnet (fixture)\" (`dotnet restore`) failed (exit code 1): boom".into()],
+                setup_failures: vec!["dotnet (fixture): dotnet restore (exit code 1)".into()],
             };
             lock(&self.0.copies).push(info.clone());
             Ok(info)
@@ -2039,7 +2039,7 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
     let r1 =
         assembled.runtime.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "feat", "prompt": "turn 1 work", "isolation": "worktree" }), &lead).await;
     let AgentReply::Task { view: v1, .. } = r1 else { panic!("expected spawn task, got {r1:?}") };
-    let failed = "dependency setup \"dotnet (fixture)\" (`dotnet restore`) failed (exit code 1): boom";
+    let failed = "dotnet (fixture): dotnet restore (exit code 1)";
     assert_eq!(v1.note, Some(format!("the isolated copy was made without: {failed} (the agent is told)")), "the spawner reads what is missing");
     let told = |brief: &str| {
         format!(
