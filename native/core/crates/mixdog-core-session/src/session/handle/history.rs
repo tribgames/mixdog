@@ -207,7 +207,7 @@ impl SessionHandle {
         let restored = match &prompt {
             Some(prompt) => {
                 let revision = HistoryRevision { log_id: self.log_id.to_string(), end, revision: read.history_rev };
-                let preview = RewindPreview { revision, item: prompt.target.iid.clone().into(), text: prompt.target.text.clone() };
+                let preview = RewindPreview { revision, item: prompt.target.iid.clone().into() };
                 let mut restored = self.rewind_restore(&preview, true).await?.unwrap_or_else(|| json!({}));
                 if restored.get("text").is_none() {
                     restored["text"] = json!(prompt.target.text);
@@ -456,7 +456,7 @@ impl SessionHandle {
             "previous": previous,
             "turns": turns,
         });
-        let preview = RewindPreview { revision, item: mixdog_core_api::ids::ItemId::from(stored.target.iid), text: stored.target.text };
+        let preview = RewindPreview { revision, item: mixdog_core_api::ids::ItemId::from(stored.target.iid) };
         // Nothing is committed yet: a cancelled request leaves the restore's reads where they wait.
         let restore = mixdog_rt::Scope::new()
             .cancel(&req.ctx.cancel)
@@ -495,9 +495,9 @@ impl SessionHandle {
             return Ok(None);
         };
         let typed = body.pointer("/meta/transcript/displayText").and_then(Value::as_str).map(str::to_owned);
-        let (store, text) = (self.deps.attachments.clone(), preview.text.clone());
+        let store = self.deps.attachments.clone();
         on_lane_wait(self.deps.lanes.io, &mixdog_rt::CancellationToken::new(), move |lane| {
-            super::super::restore_hydrate::rewind_restore(&store, lane, &content, &text, typed.as_deref(), restore_files)
+            super::super::restore_hydrate::rewind_restore(&store, lane, &content, typed.as_deref(), restore_files)
         })
         .await?
     }
