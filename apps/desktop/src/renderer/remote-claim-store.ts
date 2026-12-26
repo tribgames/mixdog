@@ -1,5 +1,5 @@
-// The device-connection requests waiting for an answer. One list is shared by
-// the app-wide notice (RemoteClaimPrompt) and the "Connect a device" dialog, so
+// The device-connection requests waiting for an answer. One list per window is shared by
+// its notice (RemoteClaimPrompt, which fills it) and the "Connect a device" dialog, so
 // an answer given in the dialog clears the notice too.
 import { useSyncExternalStore } from 'react';
 

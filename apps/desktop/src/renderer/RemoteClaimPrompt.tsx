@@ -6,9 +6,11 @@ import { enqueueRemoteClientClaim, normalizeRemoteClientClaim, pruneRemoteClient
 import { OPEN_CONNECTION_SETTINGS_EVENT } from './remote-claim-events';
 import { isRemoteClaimPromptActive, subscribeRemoteClaimPromptActive } from './remote-claim-prompt-state';
 import { claimDisplay, claimQueueSnapshot, updateClaimQueue, useClaimQueue } from './remote-claim-store';
+import { sectionStoreFor } from './section-store';
 import { requestConnectionDialog } from './settings/connection-intent';
 import { startSettingsReadRecovery } from './settings/read-recovery';
 
+/** Keeps the waiting requests of its window (remote-claim-store) and shows the notice. Each window that can answer one mounts it. */
 export function RemoteClaimPrompt() {
   const queue = useClaimQueue();
   const [dialogOpen, setDialogOpen] = useState(isRemoteClaimPromptActive);
@@ -35,7 +37,9 @@ export function RemoteClaimPrompt() {
       const before = claimQueueSnapshot();
       const state = await api.getRemoteConnectionState?.();
       const claims = state?.claims ?? (await api.listRemoteClientClaims?.());
-      if (!live || !claims || before !== claimQueueSnapshot()) return;
+      if (!live || !claims) return;
+      // The list moved on while this was read: what it says is read again.
+      if (before !== claimQueueSnapshot()) return recovery.refresh();
       updateClaimQueue((current) =>
         claims.reduce(
           (next, value) => {
@@ -46,8 +50,11 @@ export function RemoteClaimPrompt() {
         )
       );
     }, 10_000);
+    // The subscription tells new requests only; one answered in another window or on another device leaves with the section.
+    const unfollow = sectionStoreFor(api)?.subscribe('remote', recovery.refresh);
     return () => {
       live = false;
+      unfollow?.();
       recovery.stop();
       updateClaimQueue(() => []);
     };
