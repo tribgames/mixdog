@@ -74,6 +74,7 @@ const { announceDrawerDismiss } = await import('../drawer-intent.ts');
 const { acquireTitleBarDim } = await import('../titlebar-dim.ts');
 const { STARTER_GUIDE_STORAGE_KEY } = await import('../starter-guide-gate.ts');
 const { SEEN_VERSION_KEY } = await import('../settings/whats-new.ts');
+const { _forgetStatsForTest } = await import('../shared-stats.ts');
 const { settingsViewModule } = await import('../app-shell-components.tsx');
 const { AppSidebarDrawer } = await import('./AppSidebarDrawer.tsx');
 settingsViewModule.load = async () => ({});
@@ -106,6 +107,7 @@ const pressEscape = () =>
  *  says of the statistics, `core` what it pushes. */
 async function launch(t, version, { panelOpen = true, sharing = { offered: false }, core, ready } = {}) {
   page.version = version;
+  _forgetStatsForTest();
   window.localStorage.setItem(SEEN_VERSION_KEY, '7.0.0');
   window.localStorage.setItem(STARTER_GUIDE_STORAGE_KEY, '{"closed":true}');
   const calls = [];
@@ -258,9 +260,8 @@ test('a popup over the window holds the news back until it is gone', async (t) =
 });
 
 test('a version that only mends leaves a small card in the left panel, and the rail’s mark leads to it', async (t) => {
-  const { reads } = await launch(t, '8.1.0', { panelOpen: false, sharing: { offered: true, joined: false } });
+  await launch(t, '8.1.0', { panelOpen: false });
   assert.deepEqual(titles(), []);
-  assert.deepEqual(reads, [], 'the statistics are not asked about');
   const mark = one('.activity-rail > .rail-update-slot[data-kind="news"]');
   assert.equal(mark.getAttribute('aria-label'), 'Update 8.1.0');
   assert.equal(one('.workbench-side-panel').hidden, true);
@@ -272,14 +273,30 @@ test('a version that only mends leaves a small card in the left panel, and the r
   assert.equal(seen(), '7.0.0', 'looking at it is not closing it');
 });
 
-test('the card’s notes, closed, ask nothing', async (t) => {
-  const { calls } = await launch(t, '8.2.0', { sharing: { offered: true, joined: false } });
+test('with it the question comes at the next quiet moment, and the card’s notes, closed, ask nothing more', async (t) => {
+  t.after(() => window.localStorage.removeItem('mixdog.desktop.stats-asked'));
+  const card = document.body.appendChild(document.createElement('div'));
+  card.className = 'approval-prompt';
+  const field = document.body.appendChild(document.createElement('textarea'));
+  t.after(() => field.remove());
+  field.focus();
+  const { reads } = await launch(t, '8.2.0', { sharing: { offered: true, joined: false } });
+  await until(() => reads.length, 'the core was asked');
+  field.value = 'Words';
+  field.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await act(async () => card.remove());
+  await act(async () => turns(20));
+  assert.deepEqual(titles(), [], 'he types');
+  await act(async () => field.blur());
+  await until(() => titles().length, 'he is through');
+  assert.deepEqual([titles(), Boolean(one('.release-banner'))], [['Join statistics'], true]);
+  await click(inPopup('Later'));
   await click('.release-glass');
   await until(() => titles().length, 'the notes are open');
   assert.deepEqual([one('.release-banner'), titles(), seen()], [null, ['Update 8.2.0'], '8.2.0']);
   await click(inPopup('Close'));
   await act(async () => turns(20));
-  assert.deepEqual([titles(), calls], [[], ['composer']]);
+  assert.deepEqual(titles(), []);
 });
 
 /** The notes' own load, waited for as the click waits for it, and the renders after it. */

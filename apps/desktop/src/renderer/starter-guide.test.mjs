@@ -662,7 +662,8 @@ test('the guide holds the What’s new gate while the welcome is open and releas
   assert.equal(blocked, false);
 });
 
-test('the guide says once that it goes away: postponed, left, finished with nothing after it, or closed', async (t) => {
+/** How often the guide told since the last look that it is gone. */
+async function guideGone(t) {
   const { subscribeStarterGuideGone } = await import('./starter-guide-gate.ts');
   let gone = 0;
   t.after(
@@ -670,14 +671,18 @@ test('the guide says once that it goes away: postponed, left, finished with noth
       gone += 1;
     })
   );
-  const told = () => {
+  return () => {
     const times = gone;
     gone = 0;
     return times;
   };
+}
+
+test('the guide says once that it goes away: closed, or left, not postponed', async (t) => {
+  const told = await guideGone(t);
   await mount(t);
   await click(button('Maybe later'));
-  assert.equal(told(), 1, 'postponed');
+  assert.equal(told(), 0, 'postponed');
   await click(document.querySelector('.starter-guide-close'));
   await click(button('Close'));
   assert.equal(told(), 1, 'closed');
@@ -689,6 +694,35 @@ test('the guide says once that it goes away: postponed, left, finished with noth
   assert.equal(told(), 0, 'the next step follows');
   await click(button('Skip'));
   assert.equal(told(), 1, 'left');
+});
+
+test('left for what a live control opened, the guide says so once the person is through with that', async (t) => {
+  const told = await guideGone(t);
+  await mount(t, { connected: true, mixy: false });
+  await click(button('Maybe later'));
+  const create = mixyCreateButton(t);
+  const dialog = document.body.appendChild(document.createElement('div'));
+  t.after(() => dialog.remove());
+  let close;
+  create.addEventListener('click', () => {
+    close = openModal(dialog);
+  });
+  await click(pill());
+  await click(steps()[5]);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+  await click(create);
+  await settle();
+  assert.equal(document.querySelector('.starter-tour-card'), null);
+  await click(dialog);
+  await settle();
+  assert.equal(told(), 0, 'the dialog has him');
+  dialog.addEventListener('click', close);
+  await click(dialog);
+  await settle();
+  assert.equal(told(), 1);
+  await click(document.body);
+  await settle();
+  assert.equal(told(), 0, 'once');
 });
 
 test('the welcome card waits for onboarding, then starts the tour on the first open step', async (t) => {

@@ -4,9 +4,11 @@ import { useSyncExternalStore } from 'react';
 
 import type { ShownOnce } from '../shared/shown-once';
 import { record } from './record-utils';
-import { subscribeRemoteReturn } from './remote-connection-state';
+import { isRemoteCallTimeoutError } from './remote-call-deadline';
+import { isRemoteConnectionInterruptedError, subscribeRemoteReturn } from './remote-connection-state';
 import { isRemoteBrowserRenderer } from './remote-ui-projection';
 import { useSection, windowSectionStore } from './section-store';
+import { isStoredViewRefusal } from './stored-view-refusal';
 
 export function useShownOnce(): { releaseSeen: string; statsAsked: boolean } {
   const { releaseSeen, statsAsked } = record(useSection<unknown>('config', 'desktop'));
@@ -33,9 +35,24 @@ export function atNextConnection(listener: () => void): () => void {
   });
 }
 
-/** Tells every client of the core; where the core cannot be reached, at the next connection. */
+/** How the client library ends a call whose connection is gone. */
+const CONNECTION_ENDS = new Set(['connectionLost', 'clientClosed', 'requestTimeout', 'opOutcomeUnknown']);
+
+/** The core did not get to refuse it. */
+function unheard(error: unknown): boolean {
+  return (
+    isRemoteConnectionInterruptedError(error) ||
+    isRemoteCallTimeoutError(error) ||
+    isStoredViewRefusal(error) ||
+    CONNECTION_ENDS.has((error as { detail?: { kind?: string } } | null)?.detail?.kind ?? '')
+  );
+}
+
+/** Tells every client of the core; where the core cannot be reached, at the next connection. One that refuses it, an older
+ *  one, is not told again. */
 export function noteShownOnce<What extends keyof ShownOnce>(what: What, value: ShownOnce[What]): void {
-  void window.mixdogDesktop?.noteShownOnce?.(what, value).catch(() => {
+  void window.mixdogDesktop?.noteShownOnce?.(what, value).catch((error: unknown) => {
+    if (!unheard(error)) return;
     const stop = atNextConnection(() => {
       stop();
       noteShownOnce(what, value);

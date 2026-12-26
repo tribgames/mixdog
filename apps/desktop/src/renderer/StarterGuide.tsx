@@ -10,6 +10,7 @@ import { record } from './record-utils';
 import { SETTINGS_TOUR_ENDED_EVENT, settingsHaveWindow, type SettingsTour } from './separate/settings-window';
 import { SettingsConfirmDialog } from './settings/capability-controls';
 import { getCachedConnectionInfo } from './settings/connection-info';
+import { hasOpenModal, subscribeModals } from './settings/dialog-modality';
 import { invokeOrHeld } from './section-capabilities';
 import { useSidebarReferences } from './sidebar-reference-cache';
 import {
@@ -327,6 +328,22 @@ function useGuideDiskSync(
   }, [api, hadLocalState, setState, setDiskRead]);
 }
 
+/** What a live control opened has the person now. The guide is gone for him with the first press, or dialog closed, that
+ *  leaves nothing over the window. */
+function announceOnceThrough(): void {
+  let told = false;
+  const look = () =>
+    setTimeout(() => {
+      if (told || hasOpenModal()) return;
+      told = true;
+      document.removeEventListener('click', look, true);
+      stop();
+      announceStarterGuideGone();
+    });
+  document.addEventListener('click', look, true);
+  const stop = subscribeModals(look);
+}
+
 export function StarterGuide({
   descriptors,
   onboardingActive,
@@ -479,7 +496,10 @@ export function StarterGuide({
     setTour(null);
     if (!current) return;
     if (finished) visit(current.step);
-    if (handedOff) return;
+    if (handedOff) {
+      announceOnceThrough();
+      return;
+    }
     const after = steps.slice(steps.findIndex((entry) => entry.id === current.step) + 1);
     const next = finished && current.chain ? after.find((entry) => !entry.done) : undefined;
     if (next) startTour(next.id, true);
@@ -655,10 +675,7 @@ export function StarterGuide({
       {welcoming && (
         <StarterWelcome
           steps={steps.map((step) => step.label)}
-          onLater={() => {
-            answerWelcome();
-            announceStarterGuideGone();
-          }}
+          onLater={answerWelcome}
           onStart={() => {
             answerWelcome();
             const first = steps.find((step) => !step.done);

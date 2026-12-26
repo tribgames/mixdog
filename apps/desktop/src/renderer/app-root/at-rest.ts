@@ -28,14 +28,24 @@ function typing(): boolean {
 
 const atRest = (): boolean => !typing() && whatAsksPerson().length === 0;
 
+/** What they change is there when they are heard. */
+const AT_ONCE = ['input', 'focusin'];
+/** The app empties a field after the key or the press that sent its words, and the focus has gone nowhere yet. */
+const AFTER = ['keyup', 'click', 'focusout'];
+
 function subscribe(listener: () => void): () => void {
-  // The app empties a field after the key or the press that sent its words.
-  const check = () => setTimeout(listener);
-  const signs = ['input', 'keyup', 'click', 'focusin', 'focusout'];
-  for (const sign of signs) document.addEventListener(sign, check, true);
-  const stop = onPersonAsked(check);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const after = () => {
+    clearTimeout(timer);
+    timer = setTimeout(listener);
+  };
+  for (const sign of AT_ONCE) document.addEventListener(sign, listener, true);
+  for (const sign of AFTER) document.addEventListener(sign, after, true);
+  const stop = onPersonAsked(listener);
   return () => {
-    for (const sign of signs) document.removeEventListener(sign, check, true);
+    clearTimeout(timer);
+    for (const sign of AT_ONCE) document.removeEventListener(sign, listener, true);
+    for (const sign of AFTER) document.removeEventListener(sign, after, true);
     stop();
   };
 }

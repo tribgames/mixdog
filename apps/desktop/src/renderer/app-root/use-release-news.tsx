@@ -53,9 +53,9 @@ function onDocksClosed(back: () => void): () => void {
   });
 }
 
-/** The running version's news after an update. New features come in a popup once; a version that only mends leaves a
- *  small card at the left panel's foot, and a mark in the rail while that panel is closed. Both lead to the notes. The
- *  question about the statistics takes the popup's place. */
+/** The running version's news after an update. New features come in a popup once, whose place the question about the
+ *  statistics takes; a version that only mends leaves a small card at the left panel's foot, and a mark in the rail while
+ *  that panel is closed. Both lead to the notes. */
 export function useReleaseNews({
   panelOpen,
   openPanel,
@@ -88,9 +88,10 @@ export function useReleaseNews({
   const free = uncovered && !settingsOpen && !onboardingActive && !over;
   /** The place “Go there” led to, until the person is back from it. */
   const [visiting, setVisiting] = useState('');
+  const updateStart = card ? 'mended' : null;
   const { prepare, want, askInPlace, question } = useStatsQuestion({
     free: free && !waiting && !popup && !visiting,
-    starts: !updated,
+    start: updated ? updateStart : 'plain',
     focusComposer,
   });
   const comes = useAtRest(Boolean(popup) && free);

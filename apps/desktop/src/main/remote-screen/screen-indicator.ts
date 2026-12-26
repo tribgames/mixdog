@@ -1,5 +1,6 @@
-import { app, BrowserWindow, screen } from 'electron';
+import { app, screen } from 'electron';
 
+import { BrowserWindow } from '../browser-window';
 import { overlayHtml, overlayScript } from '../computer/overlay/content';
 import { hardenWindowSurface } from '../computer/overlay/cursor-surface';
 import { registerComputerUseInternalWindow } from '../computer/overlay/internal-windows';

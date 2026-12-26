@@ -8,7 +8,7 @@ import { isMobileDeviceSurface } from '../mobile-surface';
 import { markStatsAsked, readStatsSharing, statsAsked, useStatsSharing } from '../shared-stats';
 import { openSharedStats } from '../shared-stats-window';
 import { atNextConnection, noteShownOnce, useCoreHeard, useShownOnce } from '../shown-once';
-import { subscribeStarterGuideGone, useStarterGuideBlocking } from '../starter-guide-gate';
+import { starterGuideRetiredLocally, subscribeStarterGuideGone, useStarterGuideBlocking } from '../starter-guide-gate';
 import { afterStartupReads } from '../startup-reads';
 import { useStableEvent } from '../use-stable-event';
 import { cardAsksPerson, useAtRest } from './at-rest';
@@ -16,17 +16,18 @@ import { cardAsksPerson, useAtRest } from './at-rest';
 const questionModule = deferredModule(() => import('../settings/stats-question'));
 
 /** Whether to take part in the shared statistics, asked once by whichever client of the core comes first to it: as the
- *  starter guide goes away, on a phone, which has none, once its start is over, or in the place of an update's popup
+ *  starter guide goes away, once the start is over where none is under way, or in the place of an update's popup
  *  (use-release-news.tsx). Where the core has no server for them it never comes. */
 export function useStatsQuestion({
   free,
-  starts,
+  start,
   focusComposer,
 }: {
   /** Nothing covers the window or is about to: a question that waited comes as soon as the person is at rest. */
   free: boolean;
-  /** No news of an update come with this start. */
-  starts: boolean;
+  /** `plain`: no update came with it; `mended`: one whose news come in no popup. null: the popup leads to the question, or
+   *  it is not known yet whether one comes. */
+  start: 'plain' | 'mended' | null;
   focusComposer(): void;
 }) {
   const [stage, setStage] = useState<'wanted' | 'open' | 'follows' | null>(null);
@@ -59,13 +60,13 @@ export function useStatsQuestion({
   const guideOpen = useStarterGuideBlocking();
   useEffect(() => (guideOpen ? afterStartupReads(prepare) : undefined), [guideOpen, prepare]);
   useEffect(() => subscribeStarterGuideGone(want), [want]);
-  const [noGuide] = useState(isMobileDeviceSurface);
-  const asksAtStart = noGuide && starts && heard;
+  const [noGuide] = useState(() => isMobileDeviceSurface() || starterGuideRetiredLocally());
+  const asksAtStart = heard && (start === 'mended' || (start === 'plain' && noGuide));
   useEffect(() => (asksAtStart ? afterStartupReads(want) : undefined), [asksAtStart, want]);
 
   const unread = stage === 'wanted' && !known;
   useEffect(() => (unread ? atNextConnection(prepare) : undefined), [unread, prepare]);
-  const atRest = useAtRest(stage === 'wanted' && due && free);
+  const atRest = useAtRest(stage === 'wanted' && due && free && !guideOpen);
   useEffect(() => {
     if (stage !== 'wanted' || !known) return;
     if (!due) setStage(null);

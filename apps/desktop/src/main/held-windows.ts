@@ -1,11 +1,16 @@
-import type { App, BrowserWindow } from 'electron';
+import type { BrowserWindow } from 'electron';
 
 /** On Windows `maximize` and `restore` bring a hidden window up, too. */
 const SHOWING = ['show', 'showInactive', 'focus', 'maximize', 'restore'] as const;
 
-/** Keeps every window of this run off the display, whichever code opens it: the main one, Settings, a conversation's own. */
-export function holdWindowsHidden(app: Pick<App, 'on'>): void {
-  app.on('browser-window-created', (_event, window: BrowserWindow) => {
-    for (const name of SHOWING) window[name] = () => {};
+/** `Window` whose windows never come to the display, whichever code makes or shows them. One that is not made hidden shows
+ *  before anything can hold it. */
+export function heldWindows(Window: typeof BrowserWindow): typeof BrowserWindow {
+  return new Proxy(Window, {
+    construct(made, [options]: [Electron.BrowserWindowConstructorOptions?]) {
+      const window = new made({ ...options, show: false });
+      for (const name of SHOWING) window[name] = () => {};
+      return window;
+    },
   });
 }

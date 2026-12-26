@@ -27,7 +27,8 @@ const listen = (to: Set<() => void>) => (listener: () => void) => {
 };
 const subscribe = listen(listeners);
 
-/** Calls `listener` the moment the guide goes away: postponed, dismissed, or finished with nothing after it. */
+/** Calls `listener` the moment the guide goes away: dismissed, or a tour or the last step ended with nothing after it. One
+ *  that is postponed comes back. */
 export const subscribeStarterGuideGone = listen(goneListeners);
 
 export function announceStarterGuideGone(): void {

@@ -34,8 +34,8 @@ function take(value: unknown): StatsSharing {
   return sharing;
 }
 
-/** Asks the core. Never at the start of the app: the statistics cost it nothing. What stays unanswered (an older core does
- *  not know the call, a connection was gone) leaves things as they were. */
+/** Asks the core. Never before the start of the app is over: the statistics cost it nothing. What stays unanswered (an
+ *  older core does not know the call, a connection was gone) leaves things as they were. */
 export async function readStatsSharing(): Promise<void> {
   const [answer] =
     (await desktopBridge<Partial<DesktopApi>>()

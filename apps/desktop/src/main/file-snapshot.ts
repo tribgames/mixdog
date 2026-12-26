@@ -247,7 +247,8 @@ function snapshotFileUrl(root: string, pathname: string): string | null {
  *  no new windows or navigation, nothing from any other origin. */
 export async function renderFileSnapshot({ fileUrl, root, onlyFile, signal }: SnapshotRenderInput): Promise<string> {
   signal.throwIfAborted();
-  const { BrowserWindow, net, session } = await import('electron');
+  const { net, session } = await import('electron');
+  const { BrowserWindow } = await import('./browser-window');
   const shared = getSharedOffscreenPartition(session, net);
   const rel = relative(root, fileURLToPath(fileUrl));
   if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('The snapshot target is outside its folder.');

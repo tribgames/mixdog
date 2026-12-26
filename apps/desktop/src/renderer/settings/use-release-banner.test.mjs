@@ -9,6 +9,7 @@ Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value
 const { createRoot } = await import('react-dom/client');
 const { setStarterGuideBlocking } = await import('../starter-guide-gate.ts');
 const { _resetStartupReadsForTest, holdStartupReads, releaseStartupReads } = await import('../startup-reads.ts');
+const { remoteConnectionInterruptedError } = await import('../remote-connection-state.ts');
 const { useReleaseBanner } = await import('./use-release-banner.ts');
 const { SEEN_VERSION_KEY } = await import('./whats-new.ts');
 
@@ -205,24 +206,42 @@ test('what another client of the core has closed does not come up here, and goes
   assert.deepEqual([seenVersion(), open.noted], ['6.4.0', []], 'it is not told again');
 });
 
+/** What a client of the core rejects a call with whose connection ended: on the PC, and on a phone. */
+const LAPSES = {
+  '6.5.0': () => Object.assign(new Error('gone'), { detail: { kind: 'connectionLost' } }),
+  '6.5.1': remoteConnectionInterruptedError,
+};
+
 test('closing it tells the others; what could not be told is told at the next connection', async (t) => {
-  let down = true;
+  for (const [version, lapse] of Object.entries(LAPSES)) {
+    let down = true;
+    const core = fakeCoreConfig({});
+    const note = () => (down ? Promise.reject(lapse()) : undefined);
+    const { close, banner, noted } = await launch(t, { version, seen: '6.4.0', core, note });
+    await close();
+    assert.deepEqual([banner(), seenVersion(), noted], [null, version, [['releaseSeen', version]]]);
+    down = false;
+    for (let i = 0; i < 2; i += 1) {
+      core.lose();
+      core.connect();
+      await settle();
+    }
+    assert.deepEqual(noted, [
+      ['releaseSeen', version],
+      ['releaseSeen', version],
+    ]);
+  }
+});
+
+test('a core that refuses it, an older one, is not told again', async (t) => {
   const core = fakeCoreConfig({});
-  const note = () => (down ? Promise.reject(new Error('gone')) : undefined);
-  const { close, banner, noted } = await launch(t, { version: '6.5.0', seen: '6.4.0', core, note });
+  const note = () => Promise.reject(Object.assign(new Error('unknown path'), { code: 'invalidParams' }));
+  const { close, noted } = await launch(t, { version: '6.5.2', seen: '6.4.0', core, note });
   await close();
-  assert.deepEqual([banner(), seenVersion(), noted], [null, '6.5.0', [['releaseSeen', '6.5.0']]]);
-  down = false;
   core.lose();
   core.connect();
   await settle();
-  core.lose();
-  core.connect();
-  await settle();
-  assert.deepEqual(noted, [
-    ['releaseSeen', '6.5.0'],
-    ['releaseSeen', '6.5.0'],
-  ]);
+  assert.deepEqual([seenVersion(), noted], ['6.5.2', [['releaseSeen', '6.5.2']]]);
 });
 
 test('until the core is reached nothing comes up, since it may have been closed elsewhere', async (t) => {

@@ -24,7 +24,9 @@ window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEven
 window.Element.prototype.checkVisibility ??= () => true;
 Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 const { createRoot } = await import('react-dom/client');
-const { announceStarterGuideGone, setStarterGuideBlocking } = await import('../starter-guide-gate.ts');
+const { announceStarterGuideGone, setStarterGuideBlocking, STARTER_GUIDE_STORAGE_KEY } = await import(
+  '../starter-guide-gate.ts'
+);
 const { _forgetStatsForTest, readStatsSharing, statsAsked } = await import('../shared-stats.ts');
 const { useStatsQuestion } = await import('./use-stats-question.tsx');
 
@@ -41,9 +43,10 @@ const settle = () =>
   });
 
 /** The window on a core that says `sharing` of the statistics. `read` stands before its answer, `core` pushes to it. */
-async function mount(t, sharing, { save, read, core = fakeCoreConfig({}), starts = false, ahead = true } = {}) {
+async function mount(t, sharing, { save, read, core = fakeCoreConfig({}), start = null, guide, ahead = true } = {}) {
   _forgetStatsForTest();
   window.localStorage.clear();
+  if (guide) window.localStorage.setItem(STARTER_GUIDE_STORAGE_KEY, JSON.stringify(guide));
   const calls = [];
   const reads = [];
   window.mixdogDesktop = {
@@ -62,7 +65,7 @@ async function mount(t, sharing, { save, read, core = fakeCoreConfig({}), starts
   };
   if (ahead) await readStatsSharing();
   function Probe({ free }) {
-    return useStatsQuestion({ free, starts, focusComposer: () => calls.push('composer') }).question;
+    return useStatsQuestion({ free, start, focusComposer: () => calls.push('composer') }).question;
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   t.after(() => act(async () => root.unmount()));
@@ -130,6 +133,7 @@ test('answered at another client it goes at once, and where it was answered befo
   const { calls } = await mount(t, { offered: true, joined: false }, { core });
   await guideGoes();
   assert.deepEqual(titles(), ['Join statistics']);
+  // “Later”, “Join” and the switch in the settings alike: the core marks all three.
   await act(async () => core.tell({ statsAsked: true }));
   assert.deepEqual([titles(), calls, statsAsked()], [[], ['composer'], true]);
 
@@ -184,7 +188,7 @@ test('a phone, which has no guide, asks once its start is over, unless the PC ha
   const phone = (value) => Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value });
   phone('Mozilla/5.0 (Linux; Android 15) Mobile');
   t.after(() => phone('Electron'));
-  const options = { starts: true, ahead: false };
+  const options = { start: 'plain', ahead: false };
   const answered = await mount(t, { offered: true, joined: false, asked: true }, options);
   await settle();
   assert.deepEqual([titles(), answered.reads.length], [[], 1]);
@@ -195,10 +199,36 @@ test('a phone, which has no guide, asks once its start is over, unless the PC ha
   );
   await settle();
   assert.deepEqual([titles(), told.reads], [[], []], 'it has said so itself');
-  const news = await mount(t, { offered: true, joined: false }, { ...options, starts: false });
+  const news = await mount(t, { offered: true, joined: false }, { ...options, start: null });
   await settle();
   assert.deepEqual([titles(), news.reads], [[], []], 'the news of an update come first');
   await mount(t, { offered: true, joined: false }, options);
   await settle();
+  assert.deepEqual(titles(), ['Join statistics']);
+});
+
+test('a start asks by itself where the guide is gone already; one it still follows does after an update that only mends', async (t) => {
+  const options = { start: 'plain', ahead: false };
+  await mount(t, { offered: true, joined: false }, { ...options, guide: { closed: true } });
+  await settle();
+  assert.deepEqual(titles(), ['Join statistics']);
+  await press('Later');
+  const guided = await mount(t, { offered: true, joined: false }, { ...options, guide: { welcomed: true } });
+  await settle();
+  assert.deepEqual([titles(), guided.reads], [[], []], 'postponed');
+  await mount(t, { offered: true, joined: false }, { ...options, start: 'mended', guide: { welcomed: true } });
+  await settle();
+  assert.deepEqual(titles(), ['Join statistics']);
+});
+
+test('a question that waited does not come over a tour', async (t) => {
+  t.after(() => setStarterGuideBlocking(false));
+  const { render } = await mount(t, { offered: true, joined: false });
+  await render(false);
+  await guideGoes();
+  await act(async () => setStarterGuideBlocking(true));
+  await render(true);
+  assert.deepEqual(titles(), []);
+  await act(async () => setStarterGuideBlocking(false));
   assert.deepEqual(titles(), ['Join statistics']);
 });
