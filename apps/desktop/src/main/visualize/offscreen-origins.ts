@@ -2,8 +2,8 @@
 import { randomBytes } from 'node:crypto';
 import type { Session } from 'electron';
 
-/** Answers one request to an open origin (`url` is the request's own). */
-export type OriginServer = (url: URL, request: Request) => Promise<Response> | Response;
+/** Answers one request to an open origin (`url` is the request's own); `signal` aborts once nothing waits for it. */
+export type OriginServer = (url: URL, request: Request, signal: AbortSignal) => Promise<Response> | Response;
 
 export interface OffscreenOrigin {
   /** `http://<id>.localhost`, never handed out again. */
@@ -29,17 +29,21 @@ export function isOffscreenOriginUrl(url: string): boolean {
 
 /** Takes over `session`'s `http` scheme: an open origin's requests go to its
  *  server, a released or unknown one of ours is not found, and any other
- *  `http` request goes to `other`. */
+ *  `http` request goes to `other`. One `signalOf` knows no signal of is
+ *  nobody's any more, and fails. */
 export function offscreenOrigins(
   session: Session,
-  other: (request: Request) => Promise<Response> | Response
+  signalOf: (request: Request) => AbortSignal | undefined,
+  other: (request: Request, signal: AbortSignal) => Promise<Response> | Response
 ): OffscreenOrigins {
   const servers = new Map<string, OriginServer>();
   session.protocol.handle('http', (request) => {
     const url = new URL(request.url);
     const serve = servers.get(url.host);
-    if (serve) return serve(url, request);
-    return ORIGIN_HOST.test(url.host) ? new Response(null, { status: 404 }) : other(request);
+    if (!serve && ORIGIN_HOST.test(url.host)) return new Response(null, { status: 404 });
+    const signal = signalOf(request);
+    if (!signal) return Response.error();
+    return serve ? serve(url, request, signal) : other(request, signal);
   });
   return {
     open(serve) {

@@ -122,9 +122,6 @@ export function failedRequestLine(
 }
 const MAX_EXPORT_PROBLEMS = 10;
 
-export async function renderPageExport(pageUrl: string, format: 'png' | 'pdf', allowNetwork: boolean): Promise<Buffer> {
-  return (await renderPageExportDetailed(pageUrl, format, allowNetwork)).data;
-}
 
 /** The export plus what went wrong in the page while it rendered (uncaught
  *  errors and console errors/warnings, blocked requests, failed loads and
@@ -732,13 +729,12 @@ async function withOffscreenPage<T>(
   };
   const contentsId = contents.id;
   // The page's own origin, its every request answered by the page's server.
-  const own = setup.origins.open((url, request) =>
+  const own = setup.origins.open((url, request, signal) =>
     setup.fetch(`${page.origin}${url.pathname}${url.search}`, {
       method: request.method,
       headers: ownOriginProxyHeaders(request.headers),
       redirect: 'manual',
-      // One still unanswered when the render ends would keep its connection.
-      signal: renderAbort.signal,
+      signal,
     })
   );
   const { origin } = own;
@@ -782,6 +778,12 @@ async function withOffscreenPage<T>(
     });
     contents.on('did-fail-load', (_event, _code, description, _url, isMainFrame) => {
       if (isMainFrame) note(exportProblemLine('load failed', description, 0, roots));
+    });
+    // What was asked of a page whose renderer is gone is never answered.
+    const died = new Promise<never>((_resolve, reject) => {
+      contents.on('render-process-gone', (_event, { reason }) =>
+        reject(new Error(`the page's renderer ended (${reason})`))
+      );
     });
     // One deadline for the whole render: a step that never settles (the
     // DevTools `Page.captureScreenshot` of a never-shown window does exactly
@@ -831,7 +833,7 @@ async function withOffscreenPage<T>(
     // The window is destroyed when the deadline wins: a late failure of the
     // abandoned render is not an unhandled rejection.
     rendering.catch(() => {});
-    return { data: await Promise.race([rendering, deadline]), problems };
+    return { data: await Promise.race([died, rendering, deadline]), problems };
   } finally {
     clearTimeout(timer);
     linkAbort();

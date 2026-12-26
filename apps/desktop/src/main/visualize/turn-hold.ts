@@ -438,7 +438,8 @@ async function recordGoneOpens(
 export async function offscreenTabPng(
   ctx: Pick<VisualizeServiceContext, 'deps'>,
   sessionId: string,
-  tab: TabState
+  tab: TabState,
+  signal: AbortSignal
 ): Promise<Buffer> {
   if (!ctx.deps.exportBytes) throw new Error('drawing a tab off screen is unavailable here');
   if (displayedPanes(tab).some((pane) => pane.kind === 'audio' || pane.kind === 'video')) {
@@ -447,7 +448,7 @@ export async function offscreenTabPng(
     );
   }
   const files = shownFilePaths(tab);
-  return ctx.deps.exportBytes(sessionId, view(tab), 'png', 0, files);
+  return ctx.deps.exportBytes(sessionId, view(tab), 'png', 0, files, undefined, signal);
 }
 
 export function createTurnHolds(

@@ -69,8 +69,22 @@ function fromPartition(partition, options) {
   return sessions.get(partition);
 }
 
-/** What the session's own `http` handler answers for `url`. */
-const served = async (session, url) => (await session.listeners.http(new Request(url))).text();
+/** What the session's own `http` handler answers the request `url` of the window `webContentsId`, once that is admitted. */
+async function answered(session, url, webContentsId, headers = {}) {
+  const id = ++requestId;
+  let refused;
+  session.listeners.before({ id, url, webContentsId }, ({ cancel }) => (refused = cancel));
+  assert.equal(refused, false);
+  const response = await session.listeners.http(new Request(url, { headers }));
+  const settle = () => session.listeners.completed({ id, url, webContentsId, statusCode: 200, error: 'net::OK' });
+  return { response, settle };
+}
+const served = async (session, url, webContentsId) => {
+  const { response, settle } = await answered(session, url, webContentsId);
+  const text = await response.text();
+  settle();
+  return text;
+};
 
 /** While set, every window waits on it once loaded (renders kept open). */
 let hold = null;
@@ -142,7 +156,7 @@ class FakeWindow {
     this.requests.push(['foreign', admitted(this.session, 'http://127.0.0.1:9/elsewhere.js', id)]);
     // A service or shared worker's request names no window: no render owns it.
     this.requests.push(['windowless', admitted(this.session, `${new URL(url).origin}/sw.js`, undefined)]);
-    this.servedDuring = await served(this.session, `${url}asset.css?v=1`);
+    this.servedDuring = await served(this.session, `${url}asset.css?v=1`, id);
     for (const entry of onLoadConsole) {
       for (const handler of this.events['console-message'] ?? []) handler(entry);
     }
@@ -268,8 +282,7 @@ test('every render loads at an origin of its own, served from its page only whil
   const outside = 'http://example.test/a.js';
   let answer;
   loadUrlHook = async (window) => {
-    assert.equal(admitted(shared, outside, window.webContents.id, true), true);
-    answer = await served(shared, outside);
+    answer = await served(shared, outside, window.webContents.id);
   };
   try {
     await inspectPageOffscreen('http://127.0.0.1:4100/tok/page.html', true, 'true');
@@ -415,11 +428,13 @@ test('own-origin proxy drops synthetic origin and host headers so CORS font load
   await twoLive(async ({ a, origin, shared }) => {
     const before = sessionFetched.length;
     const synthetic = origin(a);
-    const req = new Request(`${synthetic}/a/font.woff2`, {
-      headers: { Origin: synthetic, Host: new URL(synthetic).host, Accept: '*/*' },
+    const { response, settle } = await answered(shared, `${synthetic}/a/font.woff2`, a.webContents.id, {
+      Origin: synthetic,
+      Host: new URL(synthetic).host,
+      Accept: '*/*',
     });
-    const res = await shared.listeners.http(req);
-    assert.equal(res.status, 200);
+    settle();
+    assert.equal(response.status, 200);
     const forwarded = sessionFetched.slice(before).at(-1);
     assert.equal(forwarded.url, 'http://127.0.0.1:4102/a/font.woff2');
     assert.equal('origin' in (forwarded.headers ?? {}), false);

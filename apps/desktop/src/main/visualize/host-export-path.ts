@@ -16,7 +16,6 @@ import {
 } from './export-offscreen';
 import {
   type PageThumbnailResult,
-  renderPageExport,
   renderPageExportDetailed,
   renderPageThumbnail,
 } from './export-render';
@@ -45,8 +44,10 @@ const MAX_DOCUMENT_PAGES = 8;
 /** Most pages one `documentPages` request carries. */
 const PAGES_PER_REQUEST = 4;
 
-export const exportRenderers: ExportRenderers = {
-  page: renderPageExport,
+/** What an export draws with; its hidden windows go once `signal` aborts. */
+export const exportRenderersUntil = (signal?: AbortSignal): ExportRenderers => ({
+  page: async (url, format, allowNetwork) =>
+    (await renderPageExportDetailed(url, format, allowNetwork, { signal })).data,
   documentPages: async () => {
     throw new Error('Document preview is unavailable in this build.');
   },
@@ -54,9 +55,11 @@ export const exportRenderers: ExportRenderers = {
   mermaidSource: bundledMermaidSource,
   async document({ files, ready }) {
     const url = await coreLocalPages().virtual(files);
-    return (await renderPageExportDetailed(url, 'png', false, { ...(ready ? { ready } : {}) })).data;
+    return (await renderPageExportDetailed(url, 'png', false, { signal, ...(ready ? { ready } : {}) })).data;
   },
-};
+});
+
+export const exportRenderers = exportRenderersUntil();
 
 class ThumbnailRefused extends Error {}
 

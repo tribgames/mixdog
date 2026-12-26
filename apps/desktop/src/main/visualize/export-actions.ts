@@ -94,7 +94,7 @@ export function createExportActions(
     } else if (offscreen(ctx, request.sessionId, tab)) {
       // An agent turn leaves the panel alone (a verify-only tab is never
       // shown): drawn off screen instead.
-      data = await offscreenTabPng(ctx, request.sessionId, tab);
+      data = await offscreenTabPng(ctx, request.sessionId, tab, signal);
       how = tab.verify ? 'drawn off screen' : 'drawn off screen: the side panel shows the tab when this turn ends';
     } else {
       await ctx.tabs.display(request.sessionId, tab);

@@ -8,6 +8,7 @@ export const OFFSCREEN_PARTITION = 'mixdog-offscreen';
  *  `session.defaultSession` and separate from `OFFSCREEN_PARTITION`'s per-window request filter. */
 export const OFFSCREEN_FETCH_PARTITION = 'mixdog-offscreen-fetch';
 
+
 /** What a frame from another origin runs under: everything but its origin. */
 const FOREIGN_FRAME_POLICY = 'sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-presentation';
 
@@ -24,13 +25,22 @@ export interface SharedOffscreenPartition {
   fetch(input: string | Request, init?: RequestInit & { bypassCustomProtocolHandlers?: boolean }): Promise<Response>;
 }
 
-interface Render {
-  hooks: OffscreenRenderHooks;
-  /** The URL of each admitted request still under way, by request id. */
-  asked: Map<number, string>;
-  /** Aborted when the render ends. */
+/** An admitted request still under way. */
+interface Asked {
+  render: OffscreenRenderHooks;
+  address: string;
+  /** The `http` handler has it. */
+  handed: boolean;
+  /** Aborted once its page has let go of it, or the render has ended. */
   over: AbortController;
 }
+
+/** `url` as both the request filter and the `http` handler name it. */
+const addressOf = (url: string): string => {
+  const address = new URL(url);
+  address.hash = '';
+  return address.href;
+};
 
 const without = <T>(headers: Record<string, T>, name: string): Record<string, T> =>
   Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));
@@ -64,14 +74,24 @@ export function getSharedOffscreenPartition(
   if (sharedPartition) return sharedPartition;
   const shared = electronSession.fromPartition(OFFSCREEN_PARTITION, { cache: false });
   const fetchSession = electronSession.fromPartition(OFFSCREEN_FETCH_PARTITION, { cache: false });
-  const renders = new Map<number, Render>();
+  const renders = new Map<number, OffscreenRenderHooks>();
+  /** By request id, the longest under way first. */
+  const asked = new Map<number, Asked>();
+  const letGo = (id: number): void => {
+    asked.get(id)?.over.abort();
+    asked.delete(id);
+  };
   const renderOf = (webContentsId: number | undefined) =>
     webContentsId === undefined ? undefined : renders.get(webContentsId);
 
   shared.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
     const render = renderOf(details.webContentsId);
-    const admitted = render?.hooks.admit(details) === true;
-    if (admitted) render?.asked.set(details.id, details.url);
+    const admitted = render?.admit(details) === true;
+    // A redirect asks again under the same id.
+    letGo(details.id);
+    if (admitted) {
+      asked.set(details.id, { render, address: addressOf(details.url), handed: false, over: new AbortController() });
+    }
     callback({ cancel: !admitted });
   });
   shared.webRequest.onBeforeSendHeaders?.({ urls: ['<all_urls>'] }, (details, callback) => {
@@ -79,7 +99,7 @@ export function getSharedOffscreenPartition(
   });
   shared.webRequest.onHeadersReceived?.({ urls: ['<all_urls>'] }, (details, callback) => {
     const responseHeaders = without(details.responseHeaders ?? {}, 'set-cookie');
-    const own = renderOf(details.webContentsId)?.hooks.origin;
+    const own = renderOf(details.webContentsId)?.origin;
     if (details.resourceType === 'subFrame' && (own === undefined || new URL(details.url).origin !== own)) {
       const policy = Object.keys(responseHeaders).find((key) => key.toLowerCase() === 'content-security-policy');
       responseHeaders[policy ?? 'Content-Security-Policy'] = [
@@ -90,9 +110,8 @@ export function getSharedOffscreenPartition(
     callback({ responseHeaders });
   });
   const settled = (details: OnCompletedListenerDetails | OnErrorOccurredListenerDetails) => {
-    const render = renderOf(details.webContentsId);
-    render?.asked.delete(details.id);
-    render?.hooks.settled?.(details);
+    letGo(details.id);
+    renderOf(details.webContentsId)?.settled?.(details);
   };
   shared.webRequest.onCompleted?.({ urls: ['<all_urls>'] }, settled);
   shared.webRequest.onErrorOccurred?.({ urls: ['<all_urls>'] }, settled);
@@ -120,34 +139,25 @@ export function getSharedOffscreenPartition(
     return response.body ? releasedOnCancel(response, response.body, upstream) : response;
   };
 
-  /** Ends once every render that has `url` under way is over, or null when none has: a request `protocol.handle` hands
-   *  over names no window, and its origin is no render's in a sandboxed or foreign frame. */
-  const askersEnded = (url: string): AbortSignal | null => {
-    const askers = [...renders.values()].filter(({ asked }) => [...asked.values()].includes(url));
-    if (!askers.length) return null;
-    const ended = new AbortController();
-    for (const { over } of askers) {
-      over.signal.addEventListener('abort', () => {
-        if (askers.every((asker) => asker.over.signal.aborted)) ended.abort();
-      });
-    }
-    return ended.signal;
+  /** The signal of the admitted request the handler is handed; undefined once its page has let go of it. A `Request`
+   *  names neither window nor id, but requests are handed over in the order they were admitted in. */
+  const askedSignal = (request: Request): AbortSignal | undefined => {
+    const address = addressOf(request.url);
+    const next = [...asked.values()].find((one) => !one.handed && one.address === address);
+    if (next) next.handed = true;
+    return next?.over.signal;
   };
 
-  const origins = offscreenOrigins(shared, (request) => {
-    const signal = askersEnded(request.url);
-    return signal ? fetchUncached(request, { signal }) : Response.error();
-  });
+  const origins = offscreenOrigins(shared, askedSignal, (request, signal) => fetchUncached(request, { signal }));
 
   sharedPartition = {
     session: shared,
     origins,
     register(webContentsId, hooks) {
-      const render: Render = { hooks, asked: new Map(), over: new AbortController() };
-      renders.set(webContentsId, render);
+      renders.set(webContentsId, hooks);
       return () => {
-        if (renders.get(webContentsId) === render) renders.delete(webContentsId);
-        render.over.abort();
+        if (renders.get(webContentsId) === hooks) renders.delete(webContentsId);
+        for (const [id, { render }] of asked) if (render === hooks) letGo(id);
       };
     },
     fetch: fetchUncached,

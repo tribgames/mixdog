@@ -269,9 +269,11 @@ export async function renderFileSnapshot({ fileUrl, root, onlyFile, signal }: Sn
   });
   const contents = window.webContents;
   tagRendererSurface(window, 'file-snapshot');
-  const own = shared.origins.open((url) => {
+  const own = shared.origins.open((url, _request, signal) => {
     const file = snapshotFileUrl(root, url.pathname);
-    return file && snapshotRequestAllowed(root, file, onlyFile) ? net.fetch(file) : new Response(null, { status: 404 });
+    return file && snapshotRequestAllowed(root, file, onlyFile)
+      ? shared.fetch(file, { signal })
+      : new Response(null, { status: 404 });
   });
   let onAbort = () => {};
   const aborted = new Promise<never>((_resolve, reject) => {

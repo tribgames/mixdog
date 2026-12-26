@@ -32,6 +32,27 @@ export const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> 
     signal?.addEventListener('abort', done, { once: true });
   });
 
+/** `work`, given up with the error `late` makes once `ms` have passed; its signal aborts then. */
+export async function withDeadline<T>(
+  ms: number,
+  late: () => Error,
+  work: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const passed = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(late());
+      controller.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(controller.signal), passed]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** In a page: whether it has painted any text, image or canvas. */
 const CONTENT_DRAWN = "performance.getEntriesByName('first-contentful-paint').length > 0";
 

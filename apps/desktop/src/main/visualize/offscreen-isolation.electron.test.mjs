@@ -113,7 +113,14 @@ test('off-screen renders and snapshots keep origin-scoped storage to themselves 
 
   assert.deepEqual(
     result.left,
-    { cancelled: 'every render ended', unanswered: 'every render ended', outside: 'ok' },
+    {
+      cancelled: 'every render ended',
+      unanswered: 'every render ended',
+      reloaded: 'every load ended',
+      crashed: "the page's renderer ended (crashed)",
+      snapshot: 'closed',
+      outside: 'ok',
+    },
     'a request a render leaves behind gives its connection back'
   );
   assert.deepEqual(

@@ -6,13 +6,13 @@
  * folder). Prints one OFFSCREEN_ISOLATION_RESULT line.
  */
 import { subscribe } from 'node:diagnostics_channel';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants, copyFile, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
 import { extname, join, normalize } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, nativeImage, session } from 'electron';
+import { app, BrowserWindow, nativeImage, session } from 'electron';
 
 import { renderFileSnapshot } from '../../file-snapshot';
 import { actPageOffscreen, inspectPageOffscreen, renderPageThumbnail } from '../export-render';
@@ -156,6 +156,8 @@ let pageServer: ReturnType<typeof createHttpServer> | undefined;
 let fontOriginHeader: string | null = null;
 /** A file the page server takes the request for and never answers. */
 const UNANSWERED = 'unanswered.bin';
+/** Windows only: a file opened with this flag is refused while anything else has it open. */
+const EXCLUSIVE = 0x10000000;
 
 /** The page server's stand-in: `/<token>/<file>` answers the file of the folder the token names. */
 async function servePage(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -189,6 +191,7 @@ const pageOf = (root: string) => {
   return `http://127.0.0.1:${(pageServer.address() as AddressInfo).port}/${token}/page.html`;
 };
 const READ = 'storageState()';
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** A page's visit to the external site, as render `tag`: credentialed fetches
  *  over https and http, an image, and a frame that reports its cookies. */
@@ -304,24 +307,12 @@ async function run() {
   for (let i = 0; i < renders; i++) await renderPageThumbnail(pageA, false);
   const thumbnailConnections = accepted;
 
-  // Snapshots, one after another: B reports what it found, then wrote.
-  const snapshot = (root: string) =>
+  const snapshot = (root: string, page = 'snap.html') =>
     renderFileSnapshot({
-      fileUrl: pathToFileURL(join(root, 'snap.html')).href,
+      fileUrl: pathToFileURL(join(root, page)).href,
       root,
       signal: new AbortController().signal,
     });
-  await snapshot(first);
-  const reported: string[] = [];
-  const note = (details: { url: string }) => {
-    if (details.url.includes('state-')) reported.push(details.url);
-  };
-  const snapshots = session.fromPartition(OFFSCREEN_PARTITION, { cache: false });
-  snapshots.webRequest.onCompleted(note);
-  snapshots.webRequest.onErrorOccurred(note);
-  const picture = await snapshot(second);
-  const match = /state-([^/?#]*)\.png/.exec(reported.at(-1) ?? '');
-  const snapshotState = match ? JSON.parse(decodeURIComponent(match[1])) : null;
 
   // A local @font-face page loaded off screen must load its font with no page problems.
   const fontPath = process.env.OFFSCREEN_ISOLATION_FONT_PATH as string;
@@ -392,6 +383,60 @@ async function run() {
     }
   }
 
+  // A page that loads itself again and again leaves requests behind each time, all within one render.
+  const asks = `for (const n of [1, 2, 3, 4, 5]) fetch('${UNANSWERED}?' + n).catch(() => {});`;
+  await writeFile(join(first, 'reloads.html'), `<!doctype html><h1>reloads</h1><script>${asks}</script>`);
+  left.reloaded = await actPageOffscreen(
+    pageA.replace(/page\.html$/, 'reloads.html'),
+    false,
+    async (exec) => {
+      for (let i = 1; i <= 3; i++) {
+        await exec('window.earlier = true; location.reload()');
+        const until = Date.now() + 5_000;
+        const again = 'window.earlier !== true && document.readyState';
+        while ((await Promise.race([exec(again).catch(() => ''), pause(1_000)])) !== 'complete') {
+          if (Date.now() > until) return `load ${i} hangs`;
+          await pause(50);
+        }
+      }
+      return 'every load ended';
+    },
+    { viewport: { width: 800, height: 600 }, capture: () => false }
+  ).then(
+    ({ data }) => data.result,
+    (error: Error) => error.message
+  );
+
+  // A page whose renderer dies holds its connections no longer than it lives.
+  let loaded!: () => void;
+  const hasLoaded = new Promise<void>((resolve) => (loaded = resolve));
+  const dying = actPageOffscreen(
+    pageA.replace(/page\.html$/, 'reloads.html'),
+    false,
+    (exec) => {
+      loaded();
+      return exec('new Promise(() => {})');
+    },
+    { viewport: { width: 800, height: 600 }, capture: () => false }
+  ).then(
+    () => 'ended',
+    (error: Error) => error.message
+  );
+  await Promise.race([hasLoaded, dying]);
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.forcefullyCrashRenderer();
+  left.crashed = String(await Promise.race([dying, pause(5_000).then(() => 'still there after 5 s')]));
+  await dying;
+
+  // A snapshot closes the files its page asked for, one whose download the page cancelled too.
+  await writeFile(join(second, 'large.bin'), Buffer.alloc(64 * 1024 * 1024));
+  await writeFile(join(second, 'cancels.html'), `<!doctype html><h1>x</h1><script>${leaving.cancelled}</script>`);
+  await snapshot(second, 'cancels.html');
+  await pause(500);
+  left.snapshot = await open(join(second, 'large.bin'), constants.O_RDONLY | EXCLUSIVE).then(
+    (file) => file.close().then(() => 'closed'),
+    (error: NodeJS.ErrnoException) => String(error.code)
+  );
+
   // The same towards an outside host: `/never` gets no answer, `/held` gets one when the test says so.
   const held: ServerResponse[] = [];
   let holds = () => {};
@@ -437,6 +482,20 @@ async function run() {
   );
   outside.closeAllConnections();
   outside.close();
+
+  // Snapshots, one after another: B reports what it found, then wrote. Last: listening here takes the place of the
+  // partition's own listeners.
+  await snapshot(first);
+  const reported: string[] = [];
+  const note = (details: { url: string }) => {
+    if (details.url.includes('state-')) reported.push(details.url);
+  };
+  const snapshots = session.fromPartition(OFFSCREEN_PARTITION, { cache: false });
+  snapshots.webRequest.onCompleted(note);
+  snapshots.webRequest.onErrorOccurred(note);
+  const picture = await snapshot(second);
+  const match = /state-([^/?#]*)\.png/.exec(reported.at(-1) ?? '');
+  const snapshotState = match ? JSON.parse(decodeURIComponent(match[1])) : null;
 
   return {
     written,
