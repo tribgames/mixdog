@@ -25,7 +25,7 @@ pub struct StatsSharing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub since: Option<i64>,
-    /// What is still on its way after joining; absent when nothing is.
+    /// What is still on its way in the first two minutes after joining.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaits: Option<StatsAwaits>,
 }

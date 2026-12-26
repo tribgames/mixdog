@@ -654,33 +654,41 @@ async fn work_without_a_pause_is_told_of_every_hour_and_no_code_is_looked_at() {
     assert_eq!(["noted", "sealed", "measured"].map(|key| state()[key].clone()), ["noted", "sealed", "measured"].map(|key| before[key].clone()));
 
     assert_eq!(PLANS_READ.load(Ordering::Relaxed), read, "read for the first report");
-    rig.clock.fetch_add(21 * HOUR, Ordering::Relaxed);
+    // The next day begins with an API key alone.
+    rig.clock.fetch_add(10 * HOUR, Ordering::Relaxed);
+    rig.record(UsageRecord { provider: "anthropic".to_owned(), ..record("key", rig.now()) }).await;
+    rig.house.tell().await.unwrap();
+    assert_eq!(rig.reports().last().unwrap().1["plans"], json!([]));
+    rig.clock.fetch_add(HOUR, Ordering::Relaxed);
+    rig.request("plan").await;
+    rig.house.tell().await.unwrap();
+    assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (6, read), "known all the same");
+    rig.clock.fetch_add(10 * HOUR, Ordering::Relaxed);
     rig.request("d").await;
     rig.house.tell().await.unwrap();
-    assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (5, read + 1), "a day later again");
+    assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (7, read + 1), "a day later again");
 }
 
 #[tokio::test]
-async fn who_joined_awaits_the_first_report_and_then_the_file_for_two_minutes() {
-    let rig = Rig::new("http://stats");
-    let awaits = async || rig.house.standing().await.unwrap().awaits;
-    rig.server.refusals.lock().unwrap().push_back(503);
-    assert_eq!(rig.house.set_sharing(true).await.unwrap().awaits, Some(StatsAwaits::Report));
-    while rig.stored("share:ctl:retry").is_empty() {
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
-    while rig.reports().is_empty() {
-        assert_eq!(awaits().await, Some(StatsAwaits::Report));
+async fn who_joined_awaits_the_own_figures_for_two_minutes_whatever_the_server_does() {
+    for away in [false, true] {
+        let rig = Rig::new("http://stats");
+        let awaits = async || rig.house.standing().await.unwrap().awaits;
+        let waits = if away {
+            rig.server.refusals.lock().unwrap().extend([503; 100]);
+            assert_eq!(rig.house.set_sharing(true).await.unwrap().awaits, Some(StatsAwaits::Report));
+            StatsAwaits::Report
+        } else {
+            rig.join_telling().await;
+            StatsAwaits::File
+        };
         rig.minutes(1).await;
+        assert_eq!(awaits().await, Some(waits));
+        rig.minutes(1).await;
+        assert_eq!((awaits().await, rig.reports().is_empty()), (None, away));
+        rig.minutes(120).await;
+        assert_eq!(awaits().await, None);
     }
-    assert_eq!(awaits().await, Some(StatsAwaits::File));
-    rig.minutes(1).await;
-    assert_eq!(awaits().await, Some(StatsAwaits::File));
-    rig.minutes(1).await;
-    assert_eq!(awaits().await, None);
-    rig.request("a").await;
-    rig.pass(HOUR).await;
-    assert_eq!((rig.reports().len(), awaits().await), (2, None), "only the first is awaited");
 }
 
 #[tokio::test]
@@ -831,10 +839,36 @@ async fn a_window_that_opens_has_what_is_held_at_once_and_asks_for_the_newest_ea
     publish(2);
     assert_eq!((share(true).await, rig.server.seen("GET").len()), (Some(1), 1));
     // However new the held one is.
-    assert_eq!((share(false).await, share(false).await), (Some(2), Some(2)));
+    for _ in 0..2 {
+        rig.clock.fetch_add(5_000, Ordering::Relaxed);
+        assert_eq!(share(false).await, Some(2));
+    }
     let asked = rig.server.seen("GET");
     assert_eq!(asked.len(), 3);
     assert!(asked[1..].iter().all(|request| Fake::header(request, "if-none-match").is_some()));
+}
+
+#[tokio::test]
+async fn windows_that_ask_together_share_one_request() {
+    let rig = Rig::new("http://stats");
+    *rig.server.file.lock().unwrap() = Some(rig.publish(&json!({ "kind": "mixdog-stats", "period": 7 })));
+    let ask = async || rig.house.figures(7, false).await.unwrap();
+    let asked = || rig.server.seen("GET").len();
+    let (one, two, three) = tokio::join!(ask(), ask(), ask());
+    assert!(one.figures.is_some() && !one.unreachable);
+    assert_eq!((&one, &one, asked()), (&two, &three, 1));
+    rig.clock.fetch_add(4_000, Ordering::Relaxed);
+    assert_eq!((ask().await, asked()), (one, 1), "right after");
+    rig.clock.fetch_add(1_000, Ordering::Relaxed);
+    ask().await;
+    assert_eq!(asked(), 2, "later");
+
+    rig.clock.fetch_add(5_000, Ordering::Relaxed);
+    rig.server.away.store(true, Ordering::Relaxed);
+    let (one, two) = tokio::join!(ask(), ask());
+    assert_eq!((one.unreachable, two.unreachable, asked()), (true, true, 3));
+    ask().await;
+    assert_eq!(asked(), 4, "to try again asks at once");
 }
 
 #[tokio::test]

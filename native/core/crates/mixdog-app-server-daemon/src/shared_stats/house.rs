@@ -65,8 +65,10 @@ const SPREAD: i64 = 6 * HOUR;
 const RETRY: i64 = 15 * MINUTE;
 /// Something another core wrote is noticed after this long at the latest.
 const LONGEST_REST: i64 = HOUR;
-/// The published figures follow the first report within this time, or not because of it.
+/// Whoever joined waits for the own figures this long.
 const APPEARS: i64 = 2 * MINUTE;
+/// The answer to one window is also that to another which asks within this time after it.
+const JUST: i64 = 5_000;
 /// A look at the published file only says that this PC is on while the file held is this new; then it asks for the file, which
 /// names the new models.
 const FRESH: i64 = 6 * HOUR;
@@ -127,6 +129,7 @@ pub struct House {
     /// One talk with the server at a time.
     talking: tokio::sync::Semaphore,
     fetching: tokio::sync::Semaphore,
+    fetched: Mutex<BTreeMap<u32, Fetched>>,
     /// Nothing is due before.
     rest: AtomicI64,
     /// The open day is not told of before.
@@ -135,6 +138,14 @@ pub struct House {
     ends: AtomicU64,
     /// When the server last answered for the published file of a period; the ledger has it only of an answer that changed it.
     answered: Mutex<BTreeMap<u32, i64>>,
+}
+
+/// The last time a window had the file of a period asked for.
+#[derive(Clone, Copy, Default)]
+struct Fetched {
+    count: u64,
+    ended: i64,
+    reached: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -215,9 +226,9 @@ fn rests(until: &AtomicI64, now: i64) -> bool {
     now < until && until - now <= LONGEST_REST
 }
 
-/// The plans the server was last told of, while what a percent of their limits is worth holds: a day.
+/// The plans whose limits were read last, while what a percent of them is worth holds: a day.
 fn known_plans(last: Option<&Told>, now: i64) -> Vec<PlanRow> {
-    last.filter(|last| (0..DAY_MS).contains(&(now - last.planned))).map(|last| plans_in(&last.body)).unwrap_or_default()
+    last.filter(|last| (0..DAY_MS).contains(&(now - last.planned))).map(|last| plans_in(&last.plans)).unwrap_or_default()
 }
 
 fn next_step(control: &Control, now: i64) -> Option<Step> {
@@ -247,6 +258,7 @@ impl House {
             id: format!("{:032x}", rand::random::<u128>()),
             talking: tokio::sync::Semaphore::new(1),
             fetching: tokio::sync::Semaphore::new(1),
+            fetched: Mutex::default(),
             rest: AtomicI64::new(0),
             open_rest: AtomicI64::new(0),
             ends: AtomicU64::new(u64::MAX),
@@ -283,11 +295,8 @@ impl House {
             return Ok(Standing::default());
         }
         let Some(state) = self.control(true).await?.state else { return Ok(Standing { offered: true, ..Standing::default() }) };
-        let awaits = match state.first {
-            Some(0) => Some(StatsAwaits::Report),
-            Some(at) if (0..APPEARS).contains(&((self.now)() - at)) => Some(StatsAwaits::File),
-            _ => None,
-        };
+        let waits = (0..APPEARS).contains(&((self.now)() - state.since));
+        let awaits = waits.then_some(if state.told.is_none() { StatsAwaits::Report } else { StatsAwaits::File });
         Ok(Standing { offered: true, since: Some(state.since), awaits })
     }
 
@@ -473,24 +482,28 @@ impl House {
             return Ok(None);
         }
         let code = if untold { code } else { self.code_of(state, day).await? };
-        let known = known_plans(last.as_ref(), now);
+        let mut known = known_plans(last.as_ref(), now);
         let planned = last.as_ref().filter(|_| !known.is_empty()).map_or(now, |last| last.planned);
-        let body = self.body_so_far(tally, code, &known).await;
+        let (body, used) = self.body_so_far(tally, code, &known).await;
+        known.retain(|known| used.iter().all(|plan| plan.provider != known.provider));
+        known.extend(used);
+        let plans = serde_json::json!({ "plans": known }).to_string();
         if let Some(last) = last.clone().filter(|last| last.day == day && last.body == body) {
             let epoch = state.epoch.clone();
-            self.write(move |conn| share::told(conn, &epoch, Told { rows, ended, code: measured, planned, ..last })).await?;
+            self.write(move |conn| share::told(conn, &epoch, Told { rows, ended, code: measured, plans, planned, ..last })).await?;
             return Ok(None);
         }
         let last = last.map(|last| last.revision);
-        let told = Told { day, at: now, revision: 0, rows, ended, code: measured, planned, body };
+        let told = Told { day, at: now, revision: 0, rows, ended, code: measured, plans, planned, body };
         Ok(Some(Draft { epoch: state.epoch.clone(), last, told }))
     }
 
-    /// The report of a day that is not over. Before the first request every subscription is told of, after it those in use.
-    async fn body_so_far(&self, tally: Tally, code: Vec<CodeRow>, known: &[PlanRow]) -> String {
+    /// The report of a day that is not over, and the plans in it. Before the first request every subscription is told of, after it
+    /// those in use.
+    async fn body_so_far(&self, tally: Tally, code: Vec<CodeRow>, known: &[PlanRow]) -> (String, Vec<PlanRow>) {
         let used = if tally.is_empty() { catalogue::subscriptions() } else { tally.providers().clone() };
         let plans = self.app.plans(&used.into_iter().collect::<Vec<_>>(), known).await;
-        tally.report(Some(&self.app.setup().await), plans, code).body()
+        (tally.report(Some(&self.app.setup().await), plans.clone(), code).body(), plans)
     }
 
     fn next_due(&self, control: &Control, now: i64) -> i64 {
@@ -566,6 +579,7 @@ impl House {
         let recorded: HashSet<String> = records.iter().map(|(session, ..)| session.clone()).collect();
         let (mut changes, mut tasks) = (Vec::new(), Tasks::new());
         for (session, at, record) in records {
+            self.whole()?;
             let Some(checkpoint) = record.get("checkpointId").and_then(Value::as_str) else { continue };
             let until = &sessions[&session];
             let until = &until[..until.partition_point(|ran| ran.at <= at)];
@@ -675,7 +689,7 @@ impl House {
         // A day that ended and is not summed yet goes first.
         let (day, tally) = days.pop_first().unwrap_or((today, Tally::default()));
         let code = self.code_of(&state, day).await?;
-        let body = self.body_so_far(tally, code, &known_plans(state.told.as_ref(), now)).await;
+        let (body, _) = self.body_so_far(tally, code, &known_plans(state.told.as_ref(), now)).await;
         Ok(Some(Next { day: day_text(day), body, closed: false }))
     }
 
@@ -898,15 +912,28 @@ impl House {
         Ok(true)
     }
 
+    /// Asks for the newest file of `period`, unless another asked while this one waited, or just before; `false` where the server
+    /// did not answer. One that did not is asked again at once.
+    async fn newest(&self, period: u32) -> Result<bool, Failed> {
+        let fetched = || self.fetched.lock().unwrap_or_else(PoisonError::into_inner).get(&period).copied().unwrap_or_default();
+        let before = fetched().count;
+        let _one = self.fetching.acquire().await.expect("semaphore is never closed");
+        let (last, now) = (fetched(), (self.now)());
+        if last.count != before || (last.reached && (0..JUST).contains(&(now - last.ended))) {
+            return Ok(last.reached);
+        }
+        let reached = self.ask_file(period, now, false).await?;
+        let this = Fetched { count: last.count + 1, ended: (self.now)(), reached };
+        self.fetched.lock().unwrap_or_else(PoisonError::into_inner).insert(period, this);
+        Ok(reached)
+    }
+
     /// The newest figures of `period`, or those `held` without asking the server.
     pub async fn figures(&self, period: u32, held: bool) -> Result<Figures, Failed> {
         if !self.offered() {
             return Ok(Figures::default());
         }
-        let unreachable = !held && {
-            let _one = self.fetching.acquire().await.expect("semaphore is never closed");
-            !self.ask_file(period, (self.now)(), false).await?
-        };
+        let unreachable = !held && !self.newest(period).await?;
         let (kept, asked) = self.kept(period, true).await?;
         let figures = kept.and_then(|file| published::open(&file, &self.keys, period));
         let checked_at = self.answered_at(period, asked.as_ref()).filter(|_| figures.is_some());

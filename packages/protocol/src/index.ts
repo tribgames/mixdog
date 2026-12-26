@@ -7012,7 +7012,7 @@ asked: boolean,
  */
 since?: number,
 /**
- * What is still on its way after joining; absent when nothing is.
+ * What is still on its way in the first two minutes after joining.
  */
 awaits?: StatsAwaits, };
 
