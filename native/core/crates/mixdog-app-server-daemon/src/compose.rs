@@ -346,6 +346,8 @@ mod session_project_flow_tests;
 #[cfg(test)]
 mod state_set_aside_tests;
 #[cfg(test)]
+mod storage_stop_tests;
+#[cfg(test)]
 mod unconverted_delete_tests;
 
 #[cfg(test)]
@@ -1349,6 +1351,8 @@ fn register_stop_steps(
     resume_timer: Arc<mixdog_core_session::session::quota_resume_scheduler::QuotaResumeScheduler>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) {
+    let (name, ended) = core.real.storage_end_step();
+    core.on_stop(name, ended);
     // Node's first step after the heartbeat (`daemon.mjs:302`): the relayed model calls are aborted and settle before anything they depend on stops.
     let (name, halt) = core.real.heartbeat_halt_step(); // stopHeartbeat?.(), the first act of Node's shutdown after its flags (daemon.mjs:285)
     core.on_stop(name, halt);
@@ -1631,9 +1635,13 @@ impl ComposedCore {
         temps: Arc<crate::temp_sweep::TempSweeper>,
         ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
         migration_ready: Arc<std::sync::atomic::AtomicBool>,
-        stop: tokio_util::sync::CancellationToken,
     ) {
-        self.real.open_storage(temps, ownership, migration_ready, stop).await;
+        self.real.open_storage(temps, ownership, migration_ready).await;
+    }
+
+    /// What deletes stored data on its own time runs in it: the stop ends it before anything it asks.
+    pub fn storage_work(&self) -> &Arc<crate::storage::Work> {
+        &self.real.storage.work
     }
 
     /// The one catalog index: the migration that converts the sessions behind the serving core takes each one in through it.

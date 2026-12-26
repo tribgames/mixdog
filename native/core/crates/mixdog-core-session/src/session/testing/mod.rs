@@ -2831,6 +2831,8 @@ pub struct Deletes(
     pub Mutex<std::collections::HashSet<String>>,
     /// When set, the process tree of an agent let go of exits only once it fires; unset, at once.
     pub Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// Why the purge of a retired bot fails, when it does.
+    pub Mutex<Option<String>>,
 );
 
 impl Deletes {
@@ -2938,7 +2940,7 @@ impl super::delete::DeleteSeams for Deletes {
     }
     async fn purge_retired_agent(&self, agent_id: &str) -> Result<(), String> {
         self.note(format!("purgeAgentDefinition:{agent_id}"));
-        Ok(())
+        lock(&self.10).clone().map_or(Ok(()), Err)
     }
     fn thread_deleted(&self, thread: &ThreadId) {
         self.note(format!("thread/deleted:{thread}"));

@@ -215,10 +215,10 @@ pub(crate) fn within(folder: &str, path: &str) -> bool {
     !path.is_empty() && (b == a || b.starts_with(&format!("{a}/")))
 }
 
-struct JobsInUse {
-    sessions: Arc<dyn SessionSource>,
-    live: HashSet<String>,
-    current_live: Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
+pub(crate) struct JobsInUse {
+    pub(crate) sessions: Arc<dyn SessionSource>,
+    pub(crate) live: HashSet<String>,
+    pub(crate) current_live: Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
 }
 
 #[async_trait::async_trait]

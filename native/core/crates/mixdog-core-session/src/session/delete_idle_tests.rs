@@ -250,6 +250,24 @@ async fn deleting_a_retired_bots_home_chat_purges_the_bot() {
     assert!(!steps.iter().any(|step| step == "purgeAgentDefinition:kept"), "{steps:?}");
 }
 
+/// While a deleted bot's definition does not go, its chat stays: the deletion can be chosen again, and then both are gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_home_chat_stays_until_its_bots_definition_is_gone() {
+    let world = world().await;
+    let id = mixdog_core_base::rooms::ids::agent_home_session_id("probe").expect("a home session id");
+    let thread = mixdog_core_api::ids::ThreadId::from(id.clone());
+    let header = json!({ "cwd": "/ws", "retiredAt": 1_793_306_570_000_i64 }).as_object().cloned().unwrap();
+    world.directory.create_with_id(thread.clone(), header, json!({})).await.expect("home chat");
+    let stored = world.directory.stored_header(&thread).await.expect("stored");
+    let activity = super::sub_agent_retention::activity_at(&stored);
+    let cancel = mixdog_rt::CancellationToken::new();
+    *lock(&world.rig.deletes.10) = Some("a file is held".into());
+    assert!(world.directory.delete_chosen(&id, activity, &cancel).await.is_err());
+    assert!(world.directory.try_stored_header(&thread).await.expect("read").is_some(), "the chat stays");
+    *lock(&world.rig.deletes.10) = None;
+    assert!(world.directory.delete_chosen(&id, activity, &cancel).await.expect("deleted"));
+}
+
 /// The user favorites the session while the idle delete waits between its judgment and its admission: the delete rereads the
 /// flag at its close and refuses, and the favorite stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

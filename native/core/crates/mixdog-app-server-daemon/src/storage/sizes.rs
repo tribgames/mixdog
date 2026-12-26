@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
+use mixdog_rt::time::Instant;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -88,41 +89,134 @@ fn facts(lane: &InLane<MaintenanceIo>, path: &Path, _: &std::fs::Metadata) -> Op
     Some((bytes, names, (u64::from(by_handle.dwVolumeSerialNumber), number)))
 }
 
-/// The size of `path` and all below it; what cannot be read is passed over. `None` when `stop` fired.
-pub fn measure(lane: &InLane<MaintenanceIo>, path: &Path, stop: &CancellationToken) -> Option<Size> {
-    let mut size = Size::default();
-    let mut linked: HashMap<(u64, u64), (u64, u64, u64)> = HashMap::new();
-    // The real path, which on Windows reaches below the path limit; the path itself may be a link.
-    let real = path.parent().and_then(|parent| Some(mixdog_fsio::canonicalize(lane, parent).ok()?.join(path.file_name()?)));
-    let mut unread = vec![real.unwrap_or_else(|| path.to_path_buf())];
-    while let Some(path) = unread.pop() {
-        mixdog_rt::job_progress();
-        if stop.is_cancelled() {
-            return None;
+/// What is in folder `dir`, told by the folder itself without opening any of it: the folders, and the bytes its files take.
+#[cfg(windows)]
+fn told_by(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<(Vec<PathBuf>, u64)> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem as fs;
+    const UNITS: usize = 8 * 1024;
+    let folder = mixdog_fsio::OpenOptions::new()
+        .access_mode(fs::FILE_LIST_DIRECTORY)
+        .share_mode(fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE)
+        .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(lane, dir)
+        .ok()?;
+    let (mut folders, mut bytes, mut told) = (Vec::new(), 0u64, vec![0u64; UNITS]);
+    let size = u32::try_from(UNITS * size_of::<u64>()).ok()?;
+    loop {
+        // SAFETY: the handle is open for the call, and `told` is a buffer of the size told, aligned as the entries are.
+        let read = unsafe { fs::GetFileInformationByHandleEx(folder.as_raw_handle(), fs::FileFullDirectoryInfo, told.as_mut_ptr().cast(), size) };
+        if read == 0 {
+            return Some((folders, bytes));
         }
-        let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
+        mixdog_rt::job_progress();
+        let mut at = told.as_ptr().cast::<u8>();
+        loop {
+            let entry = at.cast::<fs::FILE_FULL_DIR_INFO>();
+            // SAFETY: the system filled the buffer with entries, each at the offset the one before states and aligned to 8, its
+            // name of the stated length behind it.
+            let (next, attributes, allocated, name) = unsafe {
+                let length = (*entry).FileNameLength as usize / size_of::<u16>();
+                let name = std::slice::from_raw_parts(std::ptr::addr_of!((*entry).FileName).cast::<u16>(), length);
+                ((*entry).NextEntryOffset as usize, (*entry).FileAttributes, (*entry).AllocationSize, name)
+            };
+            if attributes & fs::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                // A link leads elsewhere.
+            } else if attributes & fs::FILE_ATTRIBUTE_DIRECTORY == 0 {
+                bytes += u64::try_from(allocated).unwrap_or(0);
+            } else if name != [u16::from(b'.')] && name != [u16::from(b'.'); 2] {
+                folders.push(dir.join(std::ffi::OsString::from_wide(name)));
+            }
+            if next == 0 {
+                break;
+            }
+            // SAFETY: the next entry begins this far on, within the buffer.
+            at = unsafe { at.add(next) };
+        }
+    }
+}
+
+enum Next {
+    Folder(PathBuf),
+    File(PathBuf, std::fs::Metadata),
+}
+
+/// The measuring of one path and all below it, which goes on where the last turn ended.
+pub struct Walk {
+    stamp: (u64, u64),
+    due: Vec<Next>,
+    own: u64,
+    linked: HashMap<(u64, u64), (u64, u64, u64)>,
+}
+
+impl Walk {
+    fn new(lane: &InLane<MaintenanceIo>, path: &Path, meta: std::fs::Metadata) -> Self {
+        // The real path, which on Windows reaches below the path limit; the path itself may be a link.
+        let real = path.parent().and_then(|parent| Some(mixdog_fsio::canonicalize(lane, parent).ok()?.join(path.file_name()?)));
+        let mut walk = Self { stamp: stamp_of(&meta), due: Vec::new(), own: 0, linked: HashMap::new() };
+        walk.meet(real.unwrap_or_else(|| path.to_path_buf()), meta);
+        walk
+    }
+
+    fn meet(&mut self, path: PathBuf, meta: std::fs::Metadata) {
         if meta.is_dir() {
-            unread.extend(mixdog_fsio::read_dir(lane, &path).into_iter().flatten().flatten().map(|entry| entry.path()));
-        } else if meta.is_file()
-            && let Some((bytes, names, id)) = facts(lane, &path, &meta)
-        {
-            if names < 2 {
-                size.own += bytes;
-            } else {
-                let found = linked.entry(id).or_insert((bytes, names, 0));
-                found.2 += 1;
+            self.due.push(Next::Folder(path));
+        } else if meta.is_file() {
+            self.due.push(Next::File(path, meta));
+        }
+    }
+
+    /// Goes on until `until`; whether all of it is measured. What cannot be read is passed over. The files of a `single` place
+    /// have one name each, so nothing asks how many they have.
+    fn goes_on(&mut self, lane: &InLane<MaintenanceIo>, single: bool, until: Instant, stop: &CancellationToken) -> bool {
+        while let Some(next) = self.due.pop() {
+            mixdog_rt::job_progress();
+            if stop.is_cancelled() || Instant::now() >= until {
+                self.due.push(next);
+                return false;
+            }
+            match next {
+                #[cfg(windows)]
+                Next::Folder(path) if single => {
+                    if let Some((folders, bytes)) = told_by(lane, &path) {
+                        self.own += bytes;
+                        self.due.extend(folders.into_iter().map(Next::Folder));
+                    }
+                }
+                Next::Folder(path) => {
+                    for entry in mixdog_fsio::read_dir(lane, &path).into_iter().flatten().flatten() {
+                        if let Ok(meta) = entry.metadata(lane) {
+                            self.meet(entry.path(), meta);
+                        }
+                    }
+                }
+                Next::File(path, meta) => {
+                    let Some((bytes, names, id)) = facts(lane, &path, &meta) else { continue };
+                    if names < 2 || single {
+                        self.own += bytes;
+                    } else {
+                        self.linked.entry(id).or_insert((bytes, names, 0)).2 += 1;
+                    }
+                }
             }
         }
+        true
     }
-    for ((volume, number), (bytes, names, seen)) in linked {
-        if seen >= names {
-            size.own += bytes;
-        } else {
-            size.linked.push((volume, number, bytes));
+
+    fn size(self) -> Size {
+        let mut size = Size { own: self.own, linked: Vec::new() };
+        for ((volume, number), (bytes, names, seen)) in self.linked {
+            if seen >= names {
+                size.own += bytes;
+            } else {
+                size.linked.push((volume, number, bytes));
+            }
         }
+        size.linked.sort_unstable();
+        size
     }
-    size.linked.sort_unstable();
-    Some(size)
 }
 
 /// The paths to measure below `roots` so that each of `items` has a size of its own: an item's path, and whatever lies beside
@@ -159,28 +253,22 @@ impl Sizes {
         self.0.retain(|path, _| !of(path) || leaves.contains(path.as_path()));
     }
 
-    pub fn put(&mut self, measured: Vec<Measured>) {
-        for Measured { path, size, stamp, at } in measured {
-            self.0.insert(path, Leaf { size, stamp, at });
-        }
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&PathBuf, &Size)> {
-        self.0.iter().map(|(path, leaf)| (path, &leaf.size))
-    }
-
-    /// Puts what [`again`] saw; the bytes it is less than was known.
-    pub fn again(&mut self, seen: Vec<(PathBuf, Option<Measured>)>) -> u64 {
+    /// Puts what was measured, and takes out what is gone; the bytes it is less than was known.
+    pub fn put(&mut self, measured: Vec<Measured>) -> u64 {
         let mut less = 0;
-        for (path, now) in seen {
+        for Measured { path, now } in measured {
             let before = self.0.get(&path).map_or(0, |leaf| leaf.size.own);
             less += before.saturating_sub(now.as_ref().map_or(0, |now| now.size.own));
             match now {
-                Some(now) => self.put(vec![now]),
+                Some(now) => drop(self.0.insert(path, now)),
                 None => drop(self.0.remove(&path)),
             }
         }
         less
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&PathBuf, &Size)> {
+        self.0.iter().map(|(path, leaf)| (path, &leaf.size))
     }
 
     pub fn lessen(&mut self, path: &Path, bytes: u64) {
@@ -195,45 +283,62 @@ impl Sizes {
     }
 }
 
+/// A path as it was measured; without a size when it is gone.
 pub struct Measured {
     path: PathBuf,
-    size: Size,
-    stamp: (u64, u64),
-    at: u64,
+    now: Option<Leaf>,
 }
 
-/// A path to measure: what is known of it, and whether something works in it.
+/// A path to measure.
 pub struct Due {
     pub path: PathBuf,
+    /// What is known of it, where that may stand.
     pub known: Option<((u64, u64), u64)>,
+    /// Something works in it.
     pub in_use: bool,
+    /// No file in it has another name anywhere.
+    pub single: bool,
+    /// How far an earlier turn came.
+    pub walk: Option<Walk>,
 }
 
-/// Measures from the end of `due`, for [`TURN`], those whose known size does not stand any more. `None` when `stop` fired.
+/// Measures from the end of `due`, for [`TURN`], those whose known size does not stand any more; one that takes longer stays in
+/// it and goes on in the next turn. `None` when `stop` fired.
 pub fn measure_some(lane: &InLane<MaintenanceIo>, due: &mut Vec<Due>, now: SystemTime, stop: &CancellationToken) -> Option<Vec<Measured>> {
-    let (began, mut measured) = (mixdog_rt::time::Instant::now(), Vec::new());
-    while began.elapsed() < TURN {
-        let Some(Due { path, known, in_use }) = due.pop() else { break };
+    let (until, mut measured) = (Instant::now() + TURN, Vec::new());
+    while Instant::now() < until {
+        let Some(mut one) = due.pop() else { break };
         mixdog_rt::job_progress();
-        let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
-        let stamp = stamp_of(&meta);
-        let stands = if in_use { STANDS_IN_USE } else { STANDS };
-        let standing = known.is_some_and(|(then, at)| then == stamp && (!meta.is_dir() || Duration::from_millis(millis(now).saturating_sub(at)) < stands));
-        if !standing {
-            measured.push(Measured { size: measure(lane, &path, stop)?, path, stamp, at: millis(now) });
+        let mut walk = match one.walk.take() {
+            Some(walk) => walk,
+            None => {
+                let meta = match mixdog_fsio::symlink_metadata(lane, &one.path) {
+                    Ok(meta) => meta,
+                    Err(error) => {
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            measured.push(Measured { path: one.path, now: None });
+                        }
+                        continue;
+                    }
+                };
+                let stands = if one.in_use { STANDS_IN_USE } else { STANDS };
+                let fresh = |at: u64| !meta.is_dir() || Duration::from_millis(millis(now).saturating_sub(at)) < stands;
+                if one.known.is_some_and(|(then, at)| then == stamp_of(&meta) && fresh(at)) {
+                    continue;
+                }
+                Walk::new(lane, &one.path, meta)
+            }
+        };
+        if walk.goes_on(lane, one.single, until, stop) {
+            let stamp = walk.stamp;
+            measured.push(Measured { path: one.path, now: Some(Leaf { size: walk.size(), stamp, at: millis(now) }) });
+        } else {
+            one.walk = Some(walk);
+            due.push(one);
+        }
+        if stop.is_cancelled() {
+            return None;
         }
     }
     Some(measured)
-}
-
-/// Measures `paths` whatever is known of them; `None` for one that is gone. Without those `stop` left unmeasured.
-pub fn again(lane: &InLane<MaintenanceIo>, paths: Vec<PathBuf>, now: SystemTime, stop: &CancellationToken) -> Vec<(PathBuf, Option<Measured>)> {
-    let look = |path: PathBuf| match mixdog_fsio::symlink_metadata(lane, &path) {
-        Ok(meta) => {
-            let measured = Measured { size: measure(lane, &path, stop)?, path: path.clone(), stamp: stamp_of(&meta), at: millis(now) };
-            Some((path, Some(measured)))
-        }
-        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then_some((path, None)),
-    };
-    paths.into_iter().filter_map(look).collect()
 }

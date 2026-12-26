@@ -316,20 +316,31 @@ pub struct TempSweeper {
 
 /// The sweeper as the low-disk check calls it: waited for until the core serves, since an answer of nothing freed would keep
 /// the check from asking again for a day.
-pub struct LateTemps(pub tokio::sync::watch::Receiver<Option<Arc<TempSweeper>>>);
+pub struct LateTemps(pub tokio::sync::watch::Receiver<Option<Arc<TempSweeper>>>, pub Arc<crate::storage::Work>);
 
 #[async_trait]
 impl mixdog_core_base::disk_watch::Reclaim for LateTemps {
     async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
-        let mut bound = self.0.clone();
-        let sweeper = tokio::select! {
+        let (mut bound, stop) = (self.0.clone(), self.1.stop.child_token());
+        let reclaim = self.1.during(async {
+            let sweeper = tokio::select! {
+                biased;
+                () = stop.cancelled() => return 0,
+                bound = bound.wait_for(Option::is_some) => bound.ok().and_then(|sweeper| sweeper.clone()),
+            };
+            match sweeper {
+                Some(sweeper) => sweeper.reclaim_for_space(&stop).await,
+                None => 0,
+            }
+        });
+        let mut reclaim = std::pin::pin!(reclaim);
+        tokio::select! {
             biased;
-            () = cancel.cancelled() => return 0,
-            bound = bound.wait_for(Option::is_some) => bound.ok().and_then(|sweeper| sweeper.clone()),
-        };
-        match sweeper {
-            Some(sweeper) => sweeper.reclaim_for_space(cancel).await,
-            None => 0,
+            () = cancel.cancelled() => {
+                stop.cancel();
+                reclaim.await
+            }
+            freed = &mut reclaim => freed,
         }
     }
 }

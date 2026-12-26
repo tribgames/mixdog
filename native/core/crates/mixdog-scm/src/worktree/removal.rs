@@ -33,8 +33,10 @@ use crate::worktree::errors;
 use crate::worktree::housekeeping::remnant;
 use crate::worktree::housekeeping::repo_cwd;
 use crate::worktree::include;
+use crate::worktree::maintenance::JobsInUse;
 use crate::worktree::maintenance::SessionSource;
 use crate::worktree::manager::Worktrees;
+use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
 use crate::worktree::measure::DIRTY_CHOICE_PREVIEW;
 use crate::worktree::measure::covered_by;
@@ -99,6 +101,16 @@ pub struct NeverInUse;
 impl InUse for NeverInUse {
     async fn in_use(&self, _: &WorktreeRecord) -> bool {
         false
+    }
+}
+
+/// Nothing goes from under another core: a checkout counts as in use once the data folder is not this one's.
+struct InUseOrNotOurs(Arc<dyn Fn() -> bool + Send + Sync>, JobsInUse);
+
+#[async_trait]
+impl InUse for InUseOrNotOurs {
+    async fn in_use(&self, record: &WorktreeRecord) -> bool {
+        self.1.in_use(record).await || !(self.0)()
     }
 }
 
@@ -1399,15 +1411,78 @@ impl Worktrees {
             }
         };
         let options = AutoOptions { preserve_branch: request.preserve_branch, ..AutoOptions::default() };
-        match self.remove_automatically(&mut automatic, &options, cancel).await? {
-            Auto::Removed(deletion) => Ok(deletion.to_json()),
+        self.remove_verified(&mut automatic, &options, cancel).await?.map_or_else(missing, Ok)
+    }
+
+    /// [`Self::remove_automatically`] on a request: a kept one refuses. `None`: it is gone meanwhile.
+    async fn remove_verified(&self, record: &mut WorktreeRecord, options: &AutoOptions, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
+        match self.remove_automatically(record, options, cancel).await? {
+            Auto::Removed(deletion) => Ok(Some(deletion.to_json())),
             Auto::Kept(verdict) => {
-                if verdict.get("reason").and_then(Value::as_str) == Some("changed") && self.record(cancel, &request.entry_id).await?.is_none() {
-                    return missing();
+                if verdict.get("reason").and_then(Value::as_str) == Some("changed") && self.record(cancel, &record.id).await?.is_none() {
+                    return Ok(None);
                 }
-                Err(Self::automatic_refusal(&automatic, &verdict))
+                Err(Self::automatic_refusal(record, &verdict))
             }
         }
+    }
+
+    /// Removes the worktree `entry_id` the user chose among others. One the user keeps stays, and one its owner has open, both
+    /// read under the lock. Unless `force`d it is verified like any the cleanup takes: under its hold, against work, users and
+    /// repositories of its own inside it. `ours`: this core still owns the data folder, asked before anything goes.
+    pub async fn remove_chosen(
+        &self,
+        entry_id: &str,
+        force: bool,
+        sessions: &Arc<dyn SessionSource>,
+        live: &Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
+        ours: &Arc<dyn Fn() -> bool + Send + Sync>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ScmFailure> {
+        let missing = || errors::missing(Some(entry_id.to_owned()), None, None);
+        let refused = |why: &str| errors::busy_with(why, None, Some(entry_id.to_owned()), Some(why.to_owned()));
+        let found = self.record(cancel, entry_id).await?.ok_or_else(missing)?;
+        let opened = self.scm().open(&repo_cwd(&found), cancel).await?;
+        let retained = sessions.stored_session_ids().await?;
+        let mut current = {
+            let _lock = opened.lock_repository().await?;
+            let mut current = self.record(cancel, entry_id).await?.filter(|record| !is_snapshot(record)).ok_or_else(missing)?;
+            if is_pinned(&current) {
+                return Err(refused("pinned"));
+            }
+            if self.retention_of(&current, &live(), &retained, cancel).await?.0 {
+                return Err(refused("in-use"));
+            }
+            self.assert_recovery_stores_clear(&current, cancel).await?;
+            if !ours() {
+                return Err(refused("not-owner"));
+            }
+            let request = RemoveRequest { entry_id: entry_id.to_owned(), force, session_id: current.owner_session_id.clone(), ..RemoveRequest::default() };
+            if force {
+                return self.remove_locked(&mut current, &request, cancel).await;
+            }
+            Self::assert_not_shared(&current, current.owner_session_id.as_deref())?;
+            if Self::is_automatic(&current) {
+                match self.settle_automatic(&mut current, cancel).await? {
+                    Some(deletion) if deletion.incomplete => {}
+                    Some(deletion) => return Ok(deletion.to_json()),
+                    None => return Err(refused("in-use")),
+                }
+            } else if current.state == "deleting" && self.worked_in_since(&current, cancel).await? {
+                self.take_back_deletion(&mut current, cancel).await?;
+            }
+            if current.state != "ready" || !Path::new(&current.path).exists() {
+                let _users = self.hold_users(&current).await?;
+                return self.remove_locked(&mut current, &request, cancel).await;
+            }
+            current
+        };
+        let options = AutoOptions {
+            in_use: Arc::new(InUseOrNotOurs(ours.clone(), JobsInUse { sessions: sessions.clone(), live: HashSet::new(), current_live: live.clone() })),
+            preserve_branch: !self.current_settings().await.delete_branch,
+            ..AutoOptions::default()
+        };
+        self.remove_verified(&mut current, &options, cancel).await?.ok_or_else(missing)
     }
 
     /// Marks an entry disposable: a reconcile may remove it once clean and merged. A deleted

@@ -1,9 +1,11 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests lay out and read their folders on the test thread")]
 
+use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 
 use async_trait::async_trait;
+use mixdog_ai::providers::antigravity_cli::SessionFiles;
 use mixdog_core_api::domain::mock::MockOwnership;
 use mixdog_rt::testing::tokens;
 use mixdog_scm::error::ScmFailure;
@@ -38,6 +40,14 @@ struct World {
     deleted: Mutex<Vec<String>>,
     worktrees: Mutex<Vec<Value>>,
     not_ready: AtomicBool,
+    /// Another core owns the data folder.
+    fenced: AtomicBool,
+}
+
+impl House {
+    fn choose(self: &Arc<Self>, ids: Vec<String>, kind: Option<StorageKind>, force: bool) -> Result<StorageCleanStarted, CoreError> {
+        self.clean(uuid::Uuid::new_v4().to_string(), ids, kind, force)
+    }
 }
 
 struct Watch;
@@ -73,6 +83,12 @@ impl TempSessions for World {
 impl Conversations for World {
     fn is_ready(&self) -> bool {
         !self.not_ready.load(SeqCst)
+    }
+    fn owns(&self) -> bool {
+        !self.fenced.load(SeqCst)
+    }
+    async fn at_work(&self) -> Vec<String> {
+        lock(&self.in_use).iter().cloned().collect()
     }
     async fn sessions(&self) -> Result<Vec<Session>, String> {
         Ok(lock(&self.sessions).clone())
@@ -117,7 +133,7 @@ impl keepers::Checkouts for World {
     async fn inspected_one(&self, id: &str, _: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
         Ok(lock(&self.worktrees).iter().find(|row| row["id"] == id).cloned())
     }
-    async fn delete(&self, id: &str, _: bool, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+    async fn delete(&self, id: &str, _: bool, _: &Ours, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let mut rows = lock(&self.worktrees);
         let at = rows.iter().position(|row| row["id"] == id).unwrap();
         std::fs::remove_dir_all(rows.remove(at)["path"].as_str().unwrap()).unwrap();
@@ -191,6 +207,46 @@ impl Rig {
         lock(&self.world.sessions).push(session);
     }
 
+    /// Stores conversation `id` with a log of `records`, each with its ordinal. It is listed when it has a title.
+    fn log(&self, id: &str, title: Option<&str>, records: &[(u64, String)]) -> PathBuf {
+        let text: String = records.iter().map(|(ordinal, record)| format!("{ordinal:016x} 00000000 00000000 00000000 {record}\n")).collect();
+        let log = self.data.join("sessions").join(id).join(mixdog_store::log::log_name(0));
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, text).unwrap();
+        if let Some(title) = title {
+            lock(&self.world.sessions).push(Session { id: id.into(), title: title.into(), activity: 1000, ..Session::default() });
+        }
+        log
+    }
+
+    /// Attaches a file `name` of `bytes`: its blob and the copy under its name, and what a message that has it says.
+    fn attachment(&self, name: &str, bytes: usize) -> (PathBuf, String) {
+        let (blobs, content) = (BlobStore::new(&self.data), format!("{name}{}", "x".repeat(bytes)));
+        let digest = digest_of(content.as_bytes());
+        let copy = blobs.copies_dir().join(hex(&digest)).join(name);
+        for path in [&blobs.path(&digest), &copy] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &content).unwrap();
+        }
+        (copy, format!(r#"{{"k":"item","body":{{"inline":{{"attachmentRef":"{}"}}}}}}"#, hex(&digest)))
+    }
+
+    /// The conversation `agy` keeps under `n`, unchanged for two hours, and the checkpoint of `session` that goes on with it.
+    fn agent_work(&self, n: usize, session: Option<&str>) -> [PathBuf; 2] {
+        let (account, id) = (self.data.join("acp-agents/runtime/acct"), format!("0a1b2c3d-0000-4000-8000-{n:012}"));
+        let database = write(&account.join("antigravity-cli/conversations").join(format!("{id}.db")), 5000);
+        let checkpoint = write(&account.join("mixdog-sessions").join(format!("{n}.json")), 0);
+        match session {
+            Some(session) => std::fs::write(&checkpoint, json!({ "conversation_id": id, "session": session }).to_string()).unwrap(),
+            None => std::fs::remove_file(&checkpoint).unwrap(),
+        }
+        let then = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        for path in [&database, &checkpoint].into_iter().filter(|path| path.exists()) {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+        }
+        [database, checkpoint]
+    }
+
     fn blobs(&self) -> usize {
         let folders = std::fs::read_dir(BlobStore::new(&self.data).root()).unwrap();
         folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap().count()).sum()
@@ -210,6 +266,7 @@ impl Rig {
             Arc::new(ConversationKeeper { data: self.data.clone(), lane, sessions: world.clone() }),
             Arc::new(keepers::Media(self.media.clone())),
             Arc::new(keepers::Attachments { blobs: BlobStore::new(&self.data), lane, busy: world.clone() }),
+            Arc::new(keepers::AgentWork { files: SessionFiles::new(&self.data, lane) }),
             Arc::new(keepers::Temporary(temps)),
             Arc::new(keepers::Worktrees(world.clone())),
         ];
@@ -220,7 +277,7 @@ impl Rig {
                 lock(&news).push(run);
             }
         });
-        House::open(Parts { data: self.data.clone(), lane, keepers, conversations: world, announce, stop: CancellationToken::new() }).await
+        House::open(Parts { data: self.data.clone(), lane, keepers, conversations: world, announce, work: Work::new(&CancellationToken::new()) }).await
     }
 
     async fn measured(&self) -> Arc<House> {
@@ -253,7 +310,7 @@ async fn ended(house: &House) -> StorageCleanRun {
 }
 
 async fn cleaned(house: &Arc<House>, items: &[&StorageItem]) -> StorageCleanRun {
-    assert!(house.clean(items.iter().map(|item| item.id.clone()).collect(), None, false).unwrap().started);
+    assert!(house.choose(items.iter().map(|item| item.id.clone()).collect(), None, false).unwrap().started);
     ended(house).await
 }
 
@@ -375,11 +432,11 @@ async fn a_run_is_cancelled_midway_and_never_doubled() {
     let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
     let ((arrived, there), (go, wait)) = (oneshot::channel(), oneshot::channel());
     *lock(&rig.world.held) = Some((arrived, wait));
-    let first = house.clean(ids[..2].to_vec(), Some(StorageKind::Conversations), false).unwrap();
+    let first = house.choose(ids[..2].to_vec(), Some(StorageKind::Conversations), false).unwrap();
     assert!(first.started && first.run.total == 2 && first.left == 1, "{first:?}");
     there.await.unwrap();
 
-    let second = house.clean(ids, None, false).unwrap();
+    let second = house.choose(ids, None, false).unwrap();
     assert!(!second.started);
     assert_eq!(second.run.kind, Some(StorageKind::Conversations), "every device tells the row it runs in");
     assert_eq!(second.run.run_id, first.run.run_id);
@@ -441,7 +498,8 @@ async fn a_run_the_app_ended_in_is_ended_by_the_next_start() {
     });
     let chosen = chosen.collect();
     let mut record = Vec::new();
-    for line in [Line::Run { run: "r1".into(), kind: Some(StorageKind::Media), at: 1, force: false, items: chosen }, Line::Blobs(left), Line::Begin(0)] {
+    for line in [Line::Run { run: "r1".into(), kind: Some(StorageKind::Media), at: 1, force: false, items: chosen, left: 0 }, Line::Blobs(left), Line::Begin(0)]
+    {
         record.extend(serde_json::to_vec(&line).unwrap());
         record.push(b'\n');
     }
@@ -491,7 +549,7 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
 
     let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from([("dirty", StorageRefusal::Uncommitted), ("live", StorageRefusal::Running)]));
-    assert!(house.clean(["dirty", "live"].map(|name| named(&items, name).id.clone()).to_vec(), None, true).unwrap().started);
+    assert!(house.choose(["dirty", "live"].map(|name| named(&items, name).id.clone()).to_vec(), None, true).unwrap().started);
     assert_eq!(reasons(&ended(&house).await), [("live", StorageRefusal::Running)]);
     assert_eq!(lock(&rig.world.worktrees).len(), 1);
 }
@@ -530,13 +588,7 @@ async fn a_choice_counts_each_conversation_it_is_shown_in_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attachments_copies_go_and_the_file_itself_stays() {
     let rig = Rig::new();
-    let (blobs, mut kept) = (BlobStore::new(&rig.data), Vec::new());
-    for name in ["one.pdf", "two.pdf", "three.pdf"] {
-        let digest = digest_of(name.as_bytes());
-        write(&blobs.path(&digest), 9);
-        kept.push(blobs.path(&digest));
-        write(&blobs.copies_dir().join(hex(&digest)).join(name), 9_000);
-    }
+    let copies = ["one.pdf", "two.pdf", "three.pdf"].map(|name| rig.attachment(name, 9_000).0);
     let house = rig.measured().await;
     let (mut seen, mut cursor) = (Vec::new(), None);
     loop {
@@ -553,8 +605,184 @@ async fn an_attachments_copies_go_and_the_file_itself_stays() {
     assert!(seen.len() == 3 && seen.iter().all(|item| !item.safe && item.detail.conversations == Some(0)));
     let run = cleaned(&house, &[named(&seen, "one.pdf")]).await;
     assert!(run.failures.is_empty() && run.freed_bytes >= 9_000);
-    assert_eq!(std::fs::read_dir(blobs.copies_dir()).unwrap().count(), 2);
-    assert!(kept.iter().all(|path| path.exists()));
+    assert_eq!(copies.each_ref().map(|copy| copy.exists()), [false, true, true]);
+    assert_eq!(rig.blobs(), 3);
+
+    // One somebody worked in is nowhere else, whether it shows by its size or only by what it says.
+    std::fs::write(&copies[1], "edited").unwrap();
+    let content = std::fs::read(&copies[2]).unwrap();
+    std::fs::write(&copies[2], vec![b'y'; content.len()]).unwrap();
+    measure(&house).await;
+    let items = listed(&house, StorageKind::Attachments).await;
+    assert_eq!((named(&items, "two.pdf").in_use, named(&items, "three.pdf").in_use), (Some(StorageRefusal::Kept), None));
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert!(run.failures.len() == 2 && run.failures.iter().all(|failure| failure.reason == StorageRefusal::Kept), "{run:?}");
+    assert!(copies[1].exists() && copies[2].exists());
+}
+
+/// A fork goes on with what its base had attached up to where it began, a deleted base's too: while the fork is at work the copies
+/// stay, at the next start as well, and where a log cannot be read. A deleted conversation shows nothing itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attachment_a_fork_at_work_goes_on_with_stays() {
+    let rig = Rig::new();
+    let session = |id: &str, base: &str| format!(r#"{{"k":"session","v":2,"id":"{id}","log_id":"L"{base},"header":{{"inline":{{}}}}}}"#);
+    let (handed, said) = rig.attachment("handed.pdf", 9_000);
+    let (later, said_later) = rig.attachment("later.pdf", 9_000);
+    let deleted = r#"{"k":"meta","change":{"inline":{"set":{"deleted":true},"unset":[]}}}"#.to_owned();
+    rig.log("sess_base", None, &[(0, session("sess_base", "")), (1, said), (2, said_later), (3, deleted)]);
+    let base = r#","base":{"session":"sess_base","log_id":"L","end_ordinal_exclusive":2}"#;
+    let log = rig.log("sess_fork", Some("About sess_fork"), &[(2, session("sess_fork", base))]);
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Attachments).await;
+    let shown = |name: &str| named(&items, name).detail.conversations;
+    assert_eq!((shown("handed.pdf"), shown("later.pdf")), (Some(1), Some(0)));
+    let handed_item = named(&items, "handed.pdf");
+    assert_eq!(house.preview(&items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()).unwrap().conversations, Some(1));
+
+    lock(&rig.world.in_use).insert("sess_fork".into());
+    assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Running)]);
+
+    // The app ended as the item had begun, and the turn goes on: nothing of the logs was read yet at this start.
+    let item = Chosen {
+        id: handed_item.id.clone(),
+        subject: Some(handed.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()),
+        kind: Some(StorageKind::Attachments),
+        name: "handed.pdf".into(),
+    };
+    let mut record = Vec::new();
+    for line in [Line::Run { run: "r1".into(), kind: None, at: 1, force: false, items: vec![item], left: 0 }, Line::Begin(0)] {
+        record.extend(serde_json::to_vec(&line).unwrap());
+        record.push(b'\n');
+    }
+    std::fs::write(rig.data.join("storage").join("clean.journal"), &record).unwrap();
+    std::fs::remove_file(rig.data.join("storage").join("refs.json")).unwrap();
+    let next = rig.open().await;
+    assert_eq!(reasons(&ended(&next).await), [("handed.pdf", StorageRefusal::Running)]);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        lock(&rig.world.in_use).clear();
+        until("nobody reads it", || [&house, &next].iter().all(|house| house.lock().surveyed.is_some())).await;
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"\n").unwrap();
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&log).unwrap();
+        assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Unknown)]);
+    }
+    assert!(log.exists() && handed.exists() && later.exists());
+}
+
+/// Another core took the data folder over in the middle of a run: the item at work ends, and nothing after it goes or is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_goes_once_another_core_owns_the_data_folder() {
+    let rig = Rig::new();
+    rig.conversation("sess_a", &[]);
+    let (picture, copy) = (rig.picture("a red fox", 10_000), rig.attachment("one.pdf", 9_000).0);
+    let [work, _] = rig.agent_work(1, None);
+    let house = rig.measured().await;
+    let mut ids = Vec::new();
+    for kind in [StorageKind::Conversations, StorageKind::Media, StorageKind::Attachments, StorageKind::AgentWork] {
+        ids.extend(listed(&house, kind).await.into_iter().map(|item| item.id));
+    }
+    assert_eq!(ids.len(), 4);
+    let ((arrived, there), (go, wait)) = (oneshot::channel(), oneshot::channel());
+    *lock(&rig.world.held) = Some((arrived, wait));
+    house.choose(ids, None, false).unwrap();
+    there.await.unwrap();
+    rig.world.fenced.store(true, SeqCst);
+    let kept = || ["clean.journal", "measured.json", "refs.json"].map(|name| std::fs::read(rig.data.join("storage").join(name)).unwrap());
+    let before = kept();
+    go.send(()).unwrap();
+    let run = ended(&house).await;
+    assert_eq!(run.state, StorageCleanState::Failed);
+    assert!(picture.exists() && copy.exists() && work.exists());
+    until("a new measurement ended", || house.lock().surveyed.is_some()).await;
+    assert!(kept() == before, "the files are the other core's");
+}
+
+/// What a conversation goes on with is no more to choose, however long it rests; what nothing goes on with goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_work_a_conversation_goes_on_with_stays() {
+    let rig = Rig::new();
+    rig.conversation("sess_idle", &[]);
+    let (needed, orphan) = (rig.agent_work(1, Some("sess_idle")), rig.agent_work(2, None));
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::AgentWork).await;
+    assert_eq!(items.len(), 2);
+    let own = named(&items, "About sess_idle");
+    assert_eq!((own.in_use, own.safe), (Some(StorageRefusal::Needed), false));
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert_eq!(reasons(&run), [("About sess_idle", StorageRefusal::Needed)]);
+    assert!(needed.iter().all(|path| path.exists()) && !orphan[0].exists());
+}
+
+/// A worktree the user keeps is not offered, and one kept after it was listed stays, forced or not; a favorite's is only ever
+/// chosen by hand, and a deletion that was decided is safe to go on with only while nothing came in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_the_user_keeps_is_neither_safe_nor_deleted() {
+    let rig = Rig::new();
+    let row = |id: &str, marks: Value| {
+        let path = write(&rig.data.join("worktrees-v1/repo").join(id).join("file"), 20_000);
+        let mut row = json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "state": "ready", "removable": true, "ownerLive": false,
+            "dirty": 0, "unmerged": 0, "ignored": 0, "pinned": false, "favorite": false, "decided": false });
+        row.as_object_mut().unwrap().extend(marks.as_object().unwrap().clone());
+        row
+    };
+    let half = |decided: bool| json!({ "state": "deleting", "dirty": null, "unmerged": null, "decided": decided });
+    *lock(&rig.world.worktrees) = vec![
+        row("free", json!({})),
+        row("pinned", json!({ "pinned": true })),
+        row("favorite", json!({ "favorite": true })),
+        row("half", half(true)),
+        row("worked", half(false)),
+    ];
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Worktrees).await;
+    assert_eq!(items.iter().filter(|item| item.safe).map(|item| item.name.as_str()).collect::<HashSet<_>>(), HashSet::from(["free", "half"]));
+    let stays = |name: &str| named(&items, name).in_use;
+    assert_eq!([stays("pinned"), stays("favorite"), stays("worked")], [Some(StorageRefusal::Kept), None, Some(StorageRefusal::Unknown)]);
+
+    lock(&rig.world.worktrees)[0]["pinned"] = json!(true);
+    let ids: Vec<String> = ["free", "pinned"].map(|name| named(&items, name).id.clone()).into();
+    for force in [false, true] {
+        house.choose(ids.clone(), None, force).unwrap();
+        assert_eq!(reasons(&ended(&house).await), [("free", StorageRefusal::Kept), ("pinned", StorageRefusal::Kept)]);
+    }
+    assert_eq!(lock(&rig.world.worktrees).len(), 5);
+}
+
+/// The answer of an operation that is asked for again has the one shape, one too long to keep too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_operation_answers_as_the_first_did() {
+    use mixdog_core_base::support::testing;
+    let rig = Rig::new();
+    let names: Vec<String> = (0..100).map(|n| format!("sess_{n:03}{}", "x".repeat(100))).collect();
+    names.iter().for_each(|id| rig.conversation(id, &[]));
+    let house = rig.measured().await;
+    let ids: Vec<String> =
+        names.iter().map(|id| named(&house.view().items.iter().map(|(item, _)| item.clone()).collect::<Vec<_>>(), &format!("About {id}")).id.clone()).collect();
+    lock(&rig.world.in_use).extend(names[..99].iter().cloned());
+    let ops = tempfile::tempdir().unwrap();
+    let state = testing::op_state(ops.path());
+    let service = super::super::service::StorageService::new(Arc::new(std::sync::OnceLock::from(house.clone())), testing::scopes_over(state, "storage").await);
+    let ask = async |method: &'static str, params: Value, n: u64| {
+        testing::value(&service, testing::request(method, testing::with_op(params, n), Some(n))).await.unwrap()
+    };
+
+    let ((arrived, there), (go, wait)) = (oneshot::channel(), oneshot::channel());
+    *lock(&rig.world.held) = Some((arrived, wait));
+    let first = ask("storage/cleanStorage", json!({ "input": { "ids": ids } }), 1).await;
+    assert_eq!((&first["started"], &first["run"]["runId"]), (&json!(true), &json!(testing::op(1).as_str())));
+    there.await.unwrap();
+    until("the others were refused", || house.summary().clean.is_some_and(|run| run.failed == 99)).await;
+
+    let clean = json!({ "input": { "ids": [ids[0]] } });
+    let told = ask("storage/cleanStorage", clean.clone(), 2).await;
+    assert!(told.to_string().len() > 16 * 1024 && told["started"] == false);
+    assert_eq!(ask("storage/cleanStorage", clean, 2).await["run"], told["run"]);
+    let again: StorageCleanStarted = serde_json::from_value(ask("storage/cleanStorage", json!({ "input": { "ids": [ids[0]] } }), 2).await).unwrap();
+    assert!(!again.started && again.run.run_id == testing::op(1).as_str());
+    go.send(()).unwrap();
+    ended(&house).await;
 }
 
 /// An id nothing was listed under, or whose item is gone, deletes nothing else; none is asked for while an update converts.
@@ -568,13 +796,13 @@ async fn an_id_that_names_nothing_listed_deletes_nothing() {
     let (_, _, which) = parsed(&id).unwrap();
     assert!(id.len() + 3 <= 200 * 1024 / IDS_MAX, "a whole choice is one frame of the page: {id}");
     let ids = vec![format!("m{}{which}", "0".repeat(STAMP_DIGITS)), "nonsense".to_owned(), listed(&house, StorageKind::Other).await[0].id.clone()];
-    assert!(house.clean(ids, None, true).unwrap().started);
+    assert!(house.choose(ids, None, true).unwrap().started);
     let run = ended(&house).await;
     assert_eq!(run.failures.iter().map(|failure| failure.reason).collect::<Vec<_>>(), [StorageRefusal::Changed, StorageRefusal::Changed, StorageRefusal::Kept]);
     assert_eq!((run.failed, run.failures[0].name.as_str()), (3, "a red fox"), "one that changed is still named");
     assert!(picture.exists() && database.exists());
-    assert!(house.clean(Vec::new(), None, false).is_err());
+    assert!(house.choose(Vec::new(), None, false).is_err());
     rig.world.not_ready.store(true, SeqCst);
-    assert!(house.clean(vec![id], None, false).is_err());
+    assert!(house.choose(vec![id], None, false).is_err());
     assert!(picture.exists());
 }

@@ -692,15 +692,11 @@ pub(super) async fn delete_chosen(
         .filter(|_| header.get("retiredAt").and_then(serde_json::Value::as_f64).is_some_and(|at| at > 0.0));
     // One nothing watches or runs is let go of: the admission refuses any that was ever watched while loaded.
     directory.release(&thread).await;
-    if !directory.delete_stored(id, activity, &[], cancel).await? {
-        return Ok(false);
+    // The chat goes last: as long as it is there, the deletion can be asked for again.
+    if let Some(agent) = retired {
+        directory.deps().deletion.purge_retired_agent(&agent).await.map_err(|message| mixdog_core_base::support::failed("agents", message))?;
     }
-    if let Some(agent) = retired
-        && let Err(message) = directory.deps().deletion.purge_retired_agent(&agent).await
-    {
-        tracing::warn!(agent, message, "a retired bot's definition stays: it could not be removed with its deleted chat");
-    }
-    Ok(true)
+    directory.delete_stored(id, activity, &[], cancel).await
 }
 
 /// `deleteSession(id)`: false when nothing was deleted. A guarded (automatic) delete carries the archive entry it judged, and is

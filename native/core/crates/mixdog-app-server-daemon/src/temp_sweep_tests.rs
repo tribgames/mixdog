@@ -308,7 +308,7 @@ fn age(path: &Path, days: u64) {
     use std::os::windows::fs::FileTimesExt;
     use std::os::windows::fs::OpenOptionsExt;
     let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-    let file = std::fs::OpenOptions::new().access_mode(0x0000_0100).custom_flags(0x0200_0000).open(path).unwrap();
+    let file = std::fs::OpenOptions::new().access_mode(0x0000_0100).custom_flags(0x0220_0000).open(path).unwrap();
     file.set_times(std::fs::FileTimes::new().set_created(then).set_modified(then)).unwrap();
 }
 
@@ -439,7 +439,7 @@ async fn a_low_disk_before_the_core_serves_waits_for_the_sweeper() {
     let rig = Rig::new();
     let own = rig.temp_file("sess_a", "a", 20);
     let bound = tokio::sync::watch::Sender::new(None);
-    let late = LateTemps(bound.subscribe());
+    let late = LateTemps(bound.subscribe(), crate::storage::Work::new(&CancellationToken::new()));
     let stopped = CancellationToken::new();
     stopped.cancel();
     assert_eq!(late.reclaim_for_space(&stopped).await, 0, "a stopping core is not kept waiting");
@@ -600,6 +600,26 @@ async fn a_chosen_part_in_use_or_changed_stays() {
     assert!(file.exists());
 }
 
+/// A file written to three folders down since the part was listed keeps the whole of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_deep_in_a_chosen_part_keeps_it() {
+    let rig = Rig::new();
+    rig.temp_file("sess_a", "build", 1);
+    let deep = rig.temp("sess_a").join("one").join("two").join("three").join("notes.txt");
+    let gone = rig.folder("sess_gone").join("one").join("two").join("notes.txt");
+    for file in [&deep, &gone] {
+        write(file, 10);
+    }
+    let (part, orphan) = (rig.part("sess_a", ScratchPart::Temp).await, rig.part("sess_gone", ScratchPart::Orphan).await);
+    assert_eq!(rig.part("sess_a", ScratchPart::Temp).await, part, "nothing changed yet");
+    for file in [&deep, &gone] {
+        write(file, 11);
+    }
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
+    assert_eq!(rig.clear(&orphan).await, (Err(ClearRefusal::Changed), 0));
+    assert!(deep.exists() && gone.exists());
+}
+
 /// The folder of a session that is gone is one part; one that a session took up again since it was listed stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chosen_orphan_goes_whole_unless_its_session_is_back() {
@@ -616,7 +636,9 @@ async fn a_chosen_orphan_goes_whole_unless_its_session_is_back() {
     link_dir(&rig.dir.path().join("node_modules"), &rig.folder("sess_gone").join("deep").join("node_modules"));
     #[cfg(windows)]
     {
-        age(&rig.folder("sess_gone"), 1);
+        for path in ["deep/note.txt", "deep/node_modules", "deep", ""] {
+            age(&rig.folder("sess_gone").join(path), 1);
+        }
         let part = rig.part("sess_gone", ScratchPart::Orphan).await;
         assert_eq!(rig.clear(&part).await, (Ok(()), 4));
         assert!(!rig.folder("sess_gone").exists());

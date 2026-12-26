@@ -27,8 +27,8 @@ use mixdog_app_protocol::v2::storage::StorageSummary;
 use mixdog_core_api::CoreError;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::invalid;
+use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
-use mixdog_rt::TaskClass;
 use mixdog_rt::time::Instant;
 use mixdog_rt::time::wall_now_ms;
 use serde::Deserialize;
@@ -37,6 +37,7 @@ use sha2::Digest;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::Work;
 use super::conversations::ConversationKeeper;
 use super::conversations::Conversations;
 use super::journal::Chosen;
@@ -45,6 +46,7 @@ use super::journal::Line;
 use super::keepers::Around;
 use super::keepers::Found;
 use super::keepers::Keeper;
+use super::keepers::Ours;
 use super::keepers::Refused;
 use super::keepers::Removal;
 use super::on_lane;
@@ -90,12 +92,12 @@ pub struct Parts {
     pub keepers: Vec<Arc<dyn Keeper>>,
     pub conversations: Arc<dyn Conversations>,
     pub announce: Arc<dyn Fn(News) + Send + Sync>,
-    /// The app ends.
-    pub stop: CancellationToken,
+    /// What everything here runs in: it ends with the app.
+    pub work: Arc<Work>,
 }
 
 /// The last measurement, in its file as it is.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Measurement {
     version: u32,
     at: Option<i64>,
@@ -107,37 +109,60 @@ const VERSION: u32 = 1;
 
 #[derive(Default)]
 struct State {
-    measured: Measurement,
+    measured: Arc<Measurement>,
     around: Around,
     /// Kinds some size of which is not known.
     pending: BTreeSet<StorageKind>,
-    /// Made of the above when it is asked for.
-    view: Option<Arc<View>>,
+    /// How often the above changed.
+    changes: u64,
+    /// Made of them off the runtime's threads ([`House::redraw`]).
+    view: Arc<View>,
     /// The measurement under way.
     survey: Option<CancellationToken>,
     surveyed: Option<Instant>,
     run: Option<StorageCleanRun>,
+    /// What the choice of the run left of its place.
+    left: u32,
     cancel: CancellationToken,
     working: bool,
     /// Blobs of deleted conversations that are still to be taken back.
     owed: Vec<String>,
 }
 
+impl State {
+    fn change(&mut self) -> &mut Measurement {
+        self.changes += 1;
+        Arc::make_mut(&mut self.measured)
+    }
+}
+
 #[derive(Default)]
 struct View {
+    /// The [`State::changes`] it is made of.
+    of: u64,
     /// Largest first, each with what its keeper finds it by.
     items: Vec<(StorageItem, String)>,
+    /// Where in `items` each is, by which it is ([`which`]).
+    by: HashMap<String, usize>,
     kinds: Vec<StorageKindUsage>,
     total: u64,
     safe_bytes: u64,
     safe_count: u32,
 }
 
+/// Where the kinds are in the data folder.
+struct Places {
+    data: PathBuf,
+    /// In the order of the keepers.
+    kinds: Vec<StorageKind>,
+    roots: HashMap<&'static str, StorageKind>,
+}
+
 pub struct House {
     parts: Parts,
     folder: PathBuf,
     journal: Journal,
-    roots: HashMap<&'static str, StorageKind>,
+    places: Arc<Places>,
     state: Mutex<State>,
     /// What the logs name. A measurement or a deletion holds it from its first step to its last: one of them runs at a time.
     #[allow(clippy::disallowed_types, reason = "held across a whole measurement or deletion, which awaits lane jobs")]
@@ -166,6 +191,11 @@ fn parsed(id: &str) -> Option<(&str, &str, &str)> {
     (subject.len() == SUBJECT_DIGITS).then_some((tag, stamp, subject))
 }
 
+/// Which item `id` is of, however it was: one that changed since it was listed is still known by it.
+fn which(id: &str) -> Option<String> {
+    parsed(id).map(|(tag, _, subject)| format!("{tag}{subject}"))
+}
+
 pub fn add_failure(run: &mut StorageCleanRun, failure: Option<StorageCleanFailure>) {
     if let Some(failure) = failure {
         run.failed += 1;
@@ -187,111 +217,41 @@ fn count(of: usize) -> u32 {
     u32::try_from(of).unwrap_or(u32::MAX)
 }
 
-impl House {
-    /// The page's state as the last measurement and the last run left it.
-    #[allow(clippy::disallowed_types, reason = "see House::logs")]
-    pub async fn open(parts: Parts) -> Arc<Self> {
-        let folder = parts.data.join("storage");
-        let journal = Journal::new(&folder);
-        let (file, record) = (folder.join("measured.json"), journal.clone());
-        let read = on_lane(parts.lane, &parts.stop, move |lane| {
-            let measured = mixdog_fsio::read(lane, &file).ok().and_then(|text| serde_json::from_slice::<Measurement>(&text).ok());
-            (measured.filter(|measured| measured.version == VERSION), record.read(lane))
-        });
-        let (measured, told) = read.await.unwrap_or_default();
-        let measured = measured.unwrap_or_else(|| Measurement { version: VERSION, ..Measurement::default() });
-        let mut state = State {
-            pending: parts.keepers.iter().map(|keeper| keeper.kind()).filter(|kind| !measured.found.contains_key(kind)).collect(),
-            measured,
-            ..State::default()
-        };
-        if let Some(told) = &told {
-            let mut run = told.run.clone();
-            if !told.finished {
-                run.state = StorageCleanState::Running;
-            }
-            state.run = Some(run);
-            state.owed.clone_from(&told.blobs);
-        }
-        // No other deletion begins before what an earlier start left is ended.
-        let told = told.filter(|told| !told.finished || !told.blobs.is_empty());
-        state.working = told.is_some();
-        let roots = parts.keepers.iter().flat_map(|keeper| keeper.roots().iter().map(|root| (*root, keeper.kind()))).collect();
-        let logs = tokio::sync::Mutex::new(None);
-        let house =
-            Arc::new(Self { folder, journal, roots, state: Mutex::new(state), logs, run_changed: Notify::new(), summary_changed: Notify::new(), parts });
-        let (runs, summaries) = (house.clone(), house.clone());
-        drop(mixdog_rt::spawn("storage-run-news", TaskClass::Work, async move {
-            runs.tell(&runs.run_changed, RUN_PAUSE, || runs.lock().run.clone().map(News::Clean)).await;
-        }));
-        drop(mixdog_rt::spawn("storage-summary-news", TaskClass::Work, async move {
-            summaries.tell(&summaries.summary_changed, SUMMARY_PAUSE, || Some(News::Summary(summaries.summary()))).await;
-        }));
-        if let Some(told) = told {
-            let house = house.clone();
-            drop(mixdog_rt::spawn("storage-recover", TaskClass::Work, async move { house.recover(told).await }));
-        }
-        house
-    }
-
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    async fn tell(&self, changed: &Notify, pause: Duration, news: impl Fn() -> Option<News>) {
-        loop {
-            tokio::select! {
-                biased;
-                () = self.parts.stop.cancelled() => return,
-                () = changed.notified() => {}
-            }
-            if let Some(news) = news() {
-                (self.parts.announce)(news);
-            }
-            mixdog_rt::time::sleep(pause).await;
-        }
-    }
-
-    // ---- What is shown ----------------------------------------------------------------------------------------------------
-
+impl Places {
     fn kind_of(&self, path: &Path) -> Option<StorageKind> {
-        let below = path.strip_prefix(&self.parts.data).ok()?;
+        let below = path.strip_prefix(&self.data).ok()?;
         let first = below.components().next()?.as_os_str().to_str();
         Some(first.and_then(|name| self.roots.get(name)).copied().unwrap_or(StorageKind::Other))
     }
 
-    fn view(&self) -> Arc<View> {
-        let mut state = self.lock();
-        if let Some(view) = &state.view {
-            return view.clone();
-        }
-        let view = Arc::new(self.viewed(&state));
-        state.view = Some(view.clone());
-        view
+    /// Whether the files at `path` have one name each: those the app writes and shares with nobody.
+    fn is_single(&self, path: &Path) -> bool {
+        let single = [StorageKind::Conversations, StorageKind::Media, StorageKind::Attachments, StorageKind::AgentWork];
+        self.kind_of(path).is_some_and(|kind| single.contains(&kind))
     }
 
-    fn viewed(&self, state: &State) -> View {
-        let mut view = View::default();
+    fn view(&self, measured: &Measurement, pending: &BTreeSet<StorageKind>, of: u64) -> View {
+        let mut view = View { of, ..View::default() };
         let mut outside: HashMap<&Path, StorageKind> = HashMap::new();
-        for keeper in &self.parts.keepers {
-            let kind = keeper.kind();
-            for found in state.measured.found.get(&kind).into_iter().flatten() {
+        for kind in &self.kinds {
+            for found in measured.found.get(kind).into_iter().flatten() {
+                mixdog_rt::job_progress();
                 let (mut bytes, mut known) = (found.beside, found.whole);
                 for path in &found.paths {
-                    let mut measured = state.measured.sizes.below(path).peekable();
-                    known &= measured.peek().is_some();
-                    bytes += measured.map(|(_, size)| size.own).sum::<u64>();
-                    if !path.starts_with(&self.parts.data) {
-                        outside.insert(path, kind);
+                    let mut sizes = measured.sizes.below(path).peekable();
+                    known &= sizes.peek().is_some();
+                    bytes += sizes.map(|(_, size)| size.own).sum::<u64>();
+                    if !path.starts_with(&self.data) {
+                        outside.insert(path, *kind);
                     }
                 }
                 let item = StorageItem {
                     id: found.id.clone(),
-                    kind,
+                    kind: *kind,
                     name: found.name.clone(),
                     detail: found.detail.clone(),
                     bytes,
-                    measuring: !known && state.pending.contains(&kind),
+                    measuring: !known && pending.contains(kind),
                     safe: found.safe && found.in_use.is_none(),
                     in_use: found.in_use,
                 };
@@ -299,9 +259,10 @@ impl House {
             }
         }
         view.items.sort_by(|(a, _), (b, _)| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
+        view.by = view.items.iter().enumerate().filter_map(|(at, (item, _))| Some((which(&item.id)?, at))).collect();
         let mut totals: BTreeMap<StorageKind, u64> = BTreeMap::new();
         let mut counted = HashSet::new();
-        for (path, size) in state.measured.sizes.iter() {
+        for (path, size) in measured.sizes.iter() {
             let kind = self.kind_of(path).or_else(|| path.ancestors().find_map(|at| outside.get(at).copied())).unwrap_or(StorageKind::Other);
             let linked = size.linked.iter().filter(|(volume, number, _)| counted.insert((*volume, *number))).map(|(.., bytes)| bytes).sum::<u64>();
             *totals.entry(kind).or_default() += size.own + linked;
@@ -312,7 +273,7 @@ impl House {
             .map(|kind| StorageKindUsage {
                 kind,
                 bytes: totals.get(&kind).copied().unwrap_or_default(),
-                measuring: state.pending.contains(&kind),
+                measuring: pending.contains(&kind),
                 cleanable: view.items.iter().any(|(item, _)| item.kind == kind && item.in_use.is_none()),
             })
             .collect();
@@ -321,6 +282,117 @@ impl House {
             view.safe_count += 1;
         }
         view
+    }
+}
+
+impl House {
+    /// The page's state as the last measurement and the last run left it.
+    #[allow(clippy::disallowed_types, reason = "see House::logs")]
+    pub async fn open(parts: Parts) -> Arc<Self> {
+        let folder = parts.data.join("storage");
+        let journal = Journal::new(&folder);
+        let places = Arc::new(Places {
+            data: parts.data.clone(),
+            kinds: parts.keepers.iter().map(|keeper| keeper.kind()).collect(),
+            roots: parts.keepers.iter().flat_map(|keeper| keeper.roots().iter().map(|root| (*root, keeper.kind()))).collect(),
+        });
+        let (file, record, at) = (folder.join("measured.json"), journal.clone(), places.clone());
+        let read = on_lane(parts.lane, &parts.work.stop, move |lane| {
+            let measured = mixdog_fsio::read(lane, &file).ok().and_then(|text| serde_json::from_slice::<Measurement>(&text).ok());
+            let measured =
+                measured.filter(|measured| measured.version == VERSION).unwrap_or_else(|| Measurement { version: VERSION, ..Measurement::default() });
+            let pending: BTreeSet<StorageKind> = at.kinds.iter().copied().filter(|kind| !measured.found.contains_key(kind)).collect();
+            let view = Arc::new(at.view(&measured, &pending, 0));
+            (State { measured: Arc::new(measured), pending, view, ..State::default() }, record.read(lane))
+        });
+        let (mut state, told) = read.await.unwrap_or_default();
+        if let Some(told) = &told {
+            let mut run = told.run.clone();
+            if !told.finished {
+                run.state = StorageCleanState::Running;
+            }
+            state.run = Some(run);
+            state.left = told.left;
+            state.owed.clone_from(&told.blobs);
+        }
+        // No other deletion begins before what an earlier start left is ended.
+        let told = told.filter(|told| !told.finished || !told.blobs.is_empty());
+        state.working = told.is_some();
+        let logs = tokio::sync::Mutex::new(None);
+        let house =
+            Arc::new(Self { folder, journal, places, state: Mutex::new(state), logs, run_changed: Notify::new(), summary_changed: Notify::new(), parts });
+        let (runs, summaries, work) = (house.clone(), house.clone(), &house.parts.work);
+        work.spawn("storage-run-news", async move {
+            while runs.is_changed(&runs.run_changed).await {
+                if let Some(run) = runs.last_run().map(|(_, run)| run) {
+                    (runs.parts.announce)(News::Clean(run));
+                }
+                if runs.is_stopped(RUN_PAUSE).await {
+                    return;
+                }
+            }
+        });
+        work.spawn("storage-summary-news", async move {
+            while summaries.is_changed(&summaries.summary_changed).await {
+                summaries.redraw().await;
+                (summaries.parts.announce)(News::Summary(summaries.summary()));
+                if summaries.is_stopped(SUMMARY_PAUSE).await {
+                    return;
+                }
+            }
+        });
+        if let Some(told) = told {
+            let house = house.clone();
+            work.spawn("storage-recover", async move { house.recover(told).await });
+        }
+        house
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for news; `false` once the app ends.
+    async fn is_changed(&self, changed: &Notify) -> bool {
+        tokio::select! {
+            biased;
+            () = self.parts.work.stop.cancelled() => false,
+            () = changed.notified() => true,
+        }
+    }
+
+    /// Lets `pause` pass, or less when the app ends in it.
+    async fn is_stopped(&self, pause: Duration) -> bool {
+        mixdog_rt::time::timeout(pause, self.parts.work.stop.cancelled()).await.is_ok()
+    }
+
+    // ---- What is shown ----------------------------------------------------------------------------------------------------
+
+    fn view(&self) -> Arc<View> {
+        self.lock().view.clone()
+    }
+
+    /// Makes the view of what is known now. It takes in every item and size, so a lane does.
+    async fn redraw(&self) {
+        let (measured, pending, of) = {
+            let state = self.lock();
+            if state.view.of == state.changes {
+                return;
+            }
+            (state.measured.clone(), state.pending.clone(), state.changes)
+        };
+        let places = self.places.clone();
+        let Some(view) = on_lane(self.parts.lane, &self.parts.work.stop, move |_| places.view(&measured, &pending, of)).await else { return };
+        let mut state = self.lock();
+        if view.of > state.view.of {
+            state.view = Arc::new(view);
+        }
+    }
+
+    /// The last run, and what its choice left of its place.
+    pub fn last_run(&self) -> Option<(u32, StorageCleanRun)> {
+        let state = self.lock();
+        state.run.clone().map(|run| (state.left, run))
     }
 
     pub fn summary(&self) -> StorageSummary {
@@ -371,12 +443,12 @@ impl House {
     /// What the deletion of `ids` would come to.
     pub fn preview(&self, ids: &[String]) -> Result<StorageCleanPreview, CoreError> {
         let chosen = chosen(ids)?;
-        let (view, refs) = (self.view(), self.lock().around.refs.clone());
+        let (view, around) = (self.view(), self.lock().around.clone());
         let (mut preview, mut shown) = (StorageCleanPreview { count: 0, bytes: 0, conversations: None }, HashSet::new());
         for (item, subject) in view.items.iter().filter(|(item, _)| item.in_use.is_none() && chosen.contains(item.id.as_str())) {
             preview.count += 1;
             preview.bytes += item.bytes;
-            if let Some(refs) = &refs {
+            if let Some(refs) = &around.refs {
                 match item.kind {
                     StorageKind::Media => shown.extend(refs.asset_holders(subject)),
                     StorageKind::Attachments => shown.extend(refs.attachment_holders(subject)),
@@ -384,7 +456,7 @@ impl House {
                 }
             }
         }
-        preview.conversations = refs.is_some().then(|| count(shown.len()));
+        preview.conversations = around.refs.is_some().then(|| around.count(shown.into_iter()));
         Ok(preview)
     }
 
@@ -396,7 +468,7 @@ impl House {
 
     /// Measures anew behind the caller, unless the last measurement is fresh or something is at work.
     pub fn refresh(self: &Arc<Self>) {
-        let stop = self.parts.stop.child_token();
+        let stop = self.parts.work.stop.child_token();
         {
             let mut state = self.lock();
             if state.working || state.survey.is_some() || state.surveyed.is_some_and(|at| at.elapsed() < STALE) {
@@ -405,7 +477,7 @@ impl House {
             state.survey = Some(stop.clone());
         }
         let house = self.clone();
-        drop(mixdog_rt::spawn("storage-survey", TaskClass::Work, async move {
+        self.parts.work.spawn("storage-survey", async move {
             house.survey(&stop).await;
             {
                 let mut state = house.lock();
@@ -415,7 +487,7 @@ impl House {
                 }
             }
             house.summary_changed.notify_one();
-        }));
+        });
     }
 
     async fn survey(&self, stop: &CancellationToken) {
@@ -428,7 +500,7 @@ impl House {
             self.measure(keeper, stop).await;
         }
         let known = logs.is_some();
-        if self.read_logs(&mut logs, stop).await.is_some_and(|changed| changed || !known) && self.look_around(logs.as_ref(), stop).await {
+        if self.read_logs(&mut logs, None, stop).await.is_some_and(|changed| changed || !known) && self.look_around(logs.as_ref(), stop).await {
             for keeper in self.parts.keepers.iter().filter(|keeper| keeper.names_refs()) {
                 self.measure(keeper, stop).await;
             }
@@ -436,19 +508,26 @@ impl House {
         if stop.is_cancelled() {
             return;
         }
-        let written = {
+        let measured = {
             let mut state = self.lock();
-            state.measured.at = Some(wall_now_ms());
-            serde_json::to_vec(&state.measured)
+            state.change().at = Some(wall_now_ms());
+            state.measured.clone()
         };
         let file = self.folder.join("measured.json");
-        let saved = match written {
-            Ok(text) => on_lane(self.parts.lane, stop, move |lane| super::write(lane, &file, &text)).await.unwrap_or(Ok(())),
-            Err(error) => Err(error.into()),
-        };
-        if let Err(error) = saved {
+        if let Some(Err(error)) = self.owned(stop, move |lane| super::write(lane, &file, &serde_json::to_vec(&*measured)?)).await {
             tracing::warn!(%error, "the measurement of the data folder was not kept");
         }
+        self.redraw().await;
+    }
+
+    /// Runs `job`, which writes, unless another core owns the data folder.
+    async fn owned(
+        &self,
+        cancel: &CancellationToken,
+        job: impl FnOnce(&InLane<MaintenanceIo>) -> std::io::Result<()> + Send + 'static,
+    ) -> Option<std::io::Result<()>> {
+        let owner = self.parts.conversations.clone();
+        on_lane(self.parts.lane, cancel, move |lane| owner.owns().then(|| job(lane))).await.flatten()
     }
 
     fn refs_file(&self) -> PathBuf {
@@ -462,26 +541,28 @@ impl House {
         }
     }
 
-    /// Reads the logs that changed; whether any did.
-    async fn read_logs(&self, logs: &mut Option<Logs>, stop: &CancellationToken) -> Option<bool> {
-        let mut read = logs.clone().unwrap_or_default();
-        let changed = read.refresh(self.parts.lane, &self.parts.data, stop).await?;
-        *logs = Some(read.clone());
-        if changed {
-            let file = self.refs_file();
-            if let Some(Err(error)) = on_lane(self.parts.lane, stop, move |lane| read.save(lane, &file)).await {
+    /// Reads the logs that changed, of the conversations `only` or else all; whether any did.
+    async fn read_logs(&self, logs: &mut Option<Logs>, only: Option<Vec<String>>, stop: &CancellationToken) -> Option<bool> {
+        let all = only.is_none();
+        let read = logs.get_or_insert_default();
+        let changed = read.refresh(self.parts.lane, &self.parts.data, only, stop).await?;
+        if changed && all {
+            let (file, read) = (self.refs_file(), read.clone());
+            if let Some(Err(error)) = self.owned(stop, move |lane| read.save(lane, &file)).await {
                 tracing::warn!(%error, "what the conversations name was not kept");
             }
         }
         Some(changed)
     }
 
+    async fn together(&self, logs: Option<&Logs>, stop: &CancellationToken) -> Option<Arc<Refs>> {
+        let logs = logs?.clone();
+        on_lane(self.parts.lane, stop, move |_| Arc::new(logs.together())).await
+    }
+
     /// Asks which conversations there are, with what `logs` tells of them; `false` when they cannot be told.
     async fn look_around(&self, logs: Option<&Logs>, stop: &CancellationToken) -> bool {
-        let refs: Option<Arc<Refs>> = match logs.cloned() {
-            Some(logs) => on_lane(self.parts.lane, stop, move |_| Arc::new(logs.together())).await,
-            None => None,
-        };
+        let refs = self.together(logs, stop).await;
         match self.parts.conversations.sessions().await {
             Ok(sessions) => {
                 let sessions = Arc::new(sessions.into_iter().map(|session| (session.id.clone(), session)).collect());
@@ -510,12 +591,11 @@ impl House {
                     for one in &mut found {
                         one.id = id_of(keeper.tag(), &one.stamp, &one.subject);
                     }
-                    state.measured.found.insert(kind, found);
+                    state.change().found.insert(kind, found);
                 }
                 Err(why) => tracing::warn!(?kind, why, "what is stored was not listed"),
             }
-            state.view = None;
-            let found = state.measured.found.entry(kind).or_default();
+            let found = state.change().found.entry(kind).or_default();
             let of = |running: bool| {
                 found.iter().filter(move |found| !running || found.in_use == Some(StorageRefusal::Running)).flat_map(|found| found.paths.clone())
             };
@@ -523,66 +603,80 @@ impl House {
         };
         let roots: Vec<PathBuf> = keeper.roots().iter().map(|root| self.parts.data.join(root)).collect();
         let Some(leaves) = on_lane(self.parts.lane, stop, move |lane| sizes::leaves(lane, &roots, &items)).await else { return };
-        let mut due: Vec<Due> = {
+        let due: Vec<Due> = {
             let mut state = self.lock();
             let kept: HashSet<&Path> = leaves.iter().map(PathBuf::as_path).collect();
-            state.measured.sizes.keep_only(|path| self.kind_of(path) == Some(kind), &kept);
-            state.view = None;
+            state.change().sizes.keep_only(|path| self.places.kind_of(path) == Some(kind), &kept);
             let known = |path: &PathBuf| state.measured.sizes.known(path);
-            let due: Vec<Due> = leaves.iter().map(|path| Due { known: known(path), in_use: in_use.contains(path), path: path.clone() }).collect();
+            let due = leaves.iter().map(|path| Due { known: known(path), in_use: in_use.contains(path), ..self.due(path.clone()) });
+            let due: Vec<Due> = due.collect();
             if due.iter().any(|due| due.known.is_none()) {
                 state.pending.insert(kind);
             }
             due
         };
         self.summary_changed.notify_one();
+        if self.measure_all(due, stop).await.is_none() {
+            return;
+        }
+        {
+            let mut state = self.lock();
+            // Without what they name, no conversation's own blobs are known.
+            if kind != StorageKind::Conversations || around.refs.is_some() {
+                state.pending.remove(&kind);
+            }
+            state.changes += 1;
+        }
+        self.summary_changed.notify_one();
+    }
+
+    fn due(&self, path: PathBuf) -> Due {
+        Due { known: None, in_use: false, single: self.places.is_single(&path), walk: None, path }
+    }
+
+    /// Measures `due`, a turn of the lane at a time: the bytes it takes less than was known. `None` when `stop` fired.
+    async fn measure_all(&self, mut due: Vec<Due>, stop: &CancellationToken) -> Option<u64> {
+        let mut less = 0;
         while !due.is_empty() {
             let halt = stop.clone();
             let turn = on_lane(self.parts.lane, stop, move |lane| (sizes::measure_some(lane, &mut due, mixdog_rt::wall_clock!(), &halt), due)).await;
-            let Some((Some(measured), left)) = turn else { return };
+            let (measured, left) = turn?;
             due = left;
+            let measured = measured?;
             if !measured.is_empty() {
-                let mut state = self.lock();
-                state.measured.sizes.put(measured);
-                state.view = None;
-                drop(state);
+                less += self.lock().change().sizes.put(measured);
                 self.summary_changed.notify_one();
             }
         }
-        let mut state = self.lock();
-        // Without what they name, no conversation's own blobs are known.
-        if kind != StorageKind::Conversations || around.refs.is_some() {
-            state.pending.remove(&kind);
-        }
-        state.view = None;
+        Some(less)
     }
 
     // ---- The deletion -----------------------------------------------------------------------------------------------------
 
-    /// Starts the deletion of `ids` and answers before the first goes. While one runs it is answered instead.
-    pub fn clean(self: &Arc<Self>, ids: Vec<String>, kind: Option<StorageKind>, force: bool) -> Result<StorageCleanStarted, CoreError> {
+    /// Starts the deletion of `ids` as run `id` and answers before the first goes. While one runs it is answered instead.
+    pub fn clean(self: &Arc<Self>, id: String, ids: Vec<String>, kind: Option<StorageKind>, force: bool) -> Result<StorageCleanStarted, CoreError> {
         let mut seen = chosen(&ids)?;
         let of_place = |item: &StorageItem| kind.map_or(item.safe, |kind| item.kind == kind && item.in_use.is_none());
         if !self.parts.conversations.is_ready() {
             return Err(failed(DOMAIN, "The conversations are still being updated. Try again once that is done."));
         }
+        if self.parts.work.stop.is_cancelled() {
+            return Err(failed(DOMAIN, "Mixdog is closing."));
+        }
         let view = self.view();
         let left = count(view.items.iter().filter(|(item, _)| of_place(item) && !seen.contains(item.id.as_str())).count());
-        // By which it is, so that one that changed since it was listed is still known by its name.
-        let which = |id: &str| parsed(id).map(|(tag, _, subject)| (tag.to_owned(), subject.to_owned()));
-        let listed: HashMap<_, _> = view.items.iter().filter_map(|(item, subject)| Some((which(&item.id)?, (item, subject)))).collect();
         let items: Vec<Chosen> = ids
             .iter()
             .filter(|id| seen.remove(id.as_str()))
             .map(|id| {
-                let item = which(id).and_then(|which| listed.get(&which));
+                let item = which(id).and_then(|which| view.items.get(*view.by.get(&which)?));
                 let kind = item.map(|(item, _)| item.kind).or_else(|| parsed(id).and_then(|(tag, ..)| self.keeper(tag)).map(|keeper| keeper.kind()));
                 let name = item.map(|(item, _)| item.name.clone()).unwrap_or_default();
-                Chosen { id: id.clone(), subject: item.map(|(_, subject)| (*subject).clone()), kind, name }
+                Chosen { id: id.clone(), subject: item.map(|(_, subject)| subject.clone()), kind, name }
             })
             .collect();
         let run = StorageCleanRun {
-            run_id: uuid::Uuid::new_v4().to_string(),
+            run_id: id,
             kind,
             seq: 1,
             state: StorageCleanState::Running,
@@ -603,8 +697,9 @@ impl House {
                 return Ok(StorageCleanStarted { started: false, run: run.clone(), left });
             }
             state.working = true;
-            state.cancel = self.parts.stop.child_token();
+            state.cancel = self.parts.work.stop.child_token();
             state.run = Some(run.clone());
+            state.left = left;
             if let Some(survey) = &state.survey {
                 survey.cancel();
             }
@@ -612,7 +707,7 @@ impl House {
         };
         self.run_changed.notify_one();
         let (house, told) = (self.clone(), run.clone());
-        drop(mixdog_rt::spawn("storage-clean", TaskClass::Work, async move { house.work(&told, items, force, &cancel).await }));
+        self.parts.work.spawn("storage-clean", async move { house.work(&told, items, force, left, &cancel).await });
         Ok(StorageCleanStarted { started: true, run, left })
     }
 
@@ -645,7 +740,7 @@ impl House {
     async fn record(&self, line: Line) -> bool {
         let journal = self.journal.clone();
         // The record of what was done is written even while the app ends.
-        let written = on_lane(self.parts.lane, &CancellationToken::new(), move |lane| journal.add(lane, &line)).await;
+        let written = self.owned(&CancellationToken::new(), move |lane| journal.add(lane, &line)).await;
         match written {
             Some(Ok(())) => true,
             Some(Err(error)) => {
@@ -656,11 +751,11 @@ impl House {
         }
     }
 
-    async fn work(self: &Arc<Self>, run: &StorageCleanRun, items: Vec<Chosen>, force: bool, cancel: &CancellationToken) {
+    async fn work(self: &Arc<Self>, run: &StorageCleanRun, items: Vec<Chosen>, force: bool, left: u32, cancel: &CancellationToken) {
         let mut logs = self.logs.lock().await;
         let (journal, owed) = (self.journal.clone(), self.lock().owed.clone());
-        let line = Line::Run { run: run.run_id.clone(), kind: run.kind, at: run.started_at, force, items: items.clone() };
-        let started = on_lane(self.parts.lane, &CancellationToken::new(), move |lane| journal.start(lane, &line, owed)).await;
+        let line = Line::Run { run: run.run_id.clone(), kind: run.kind, at: run.started_at, force, items: items.clone(), left };
+        let started = self.owned(&CancellationToken::new(), move |lane| journal.start(lane, &line, owed)).await;
         let ended = if matches!(started, Some(Ok(()))) {
             self.each(&mut logs, &items, force, cancel).await
         } else {
@@ -671,19 +766,27 @@ impl House {
         self.finish(ended, true).await;
     }
 
-    async fn each(&self, logs: &mut Option<Logs>, items: &[Chosen], force: bool, cancel: &CancellationToken) -> StorageCleanState {
+    /// Reads what a deletion of `items` asks. What the logs name is known only as of now: without that, nothing it decides goes.
+    async fn prepare(&self, logs: &mut Option<Logs>, mut items: impl Iterator<Item = &Chosen>, cancel: &CancellationToken) {
         let named = |item: &Chosen| self.parts.keepers.iter().any(|keeper| Some(keeper.kind()) == item.kind && keeper.names_refs());
-        if items.iter().any(named) {
+        let mut read = false;
+        if items.any(named) {
             self.load(logs, cancel).await;
-            self.read_logs(logs, cancel).await;
+            read = self.read_logs(logs, None, cancel).await.is_some();
         }
-        self.look_around(logs.as_ref(), cancel).await;
+        if !self.look_around(logs.as_ref().filter(|_| read), cancel).await {
+            self.lock().around.refs = None;
+        }
+    }
+
+    async fn each(&self, logs: &mut Option<Logs>, items: &[Chosen], force: bool, cancel: &CancellationToken) -> StorageCleanState {
+        self.prepare(logs, items.iter(), cancel).await;
         for (at, item) in items.iter().enumerate() {
             if cancel.is_cancelled() {
                 break;
             }
             self.update(|run| run.current = Some(item.name.clone()));
-            if !self.one(at, item, force).await {
+            if !self.one(logs, at, item, force).await {
                 return StorageCleanState::Failed;
             }
         }
@@ -695,16 +798,16 @@ impl House {
     }
 
     /// Deletes one chosen item; `false` when its record could not be written.
-    async fn one(&self, at: usize, item: &Chosen, force: bool) -> bool {
+    async fn one(&self, logs: &mut Option<Logs>, at: usize, item: &Chosen, force: bool) -> bool {
         let found = parsed(&item.id).and_then(|(tag, hash, _)| Some((self.keeper(tag)?, hash, item.subject.as_deref()?)));
         let (freed, refused) = match found {
             None => (0, Some(StorageRefusal::Changed.into())),
             Some((keeper, hash, subject)) => {
-                let Some(told) = self.remove(at, keeper, hash, subject, force).await else { return false };
+                let Some(told) = self.remove(logs, at, keeper, hash, subject, force).await else { return false };
                 told
             }
         };
-        if refused.is_some() && self.parts.stop.is_cancelled() {
+        if refused.is_some() && self.parts.work.stop.is_cancelled() {
             // Begun, and cut short by the end of the app: the next start takes it up.
             return true;
         }
@@ -721,9 +824,28 @@ impl House {
         recorded
     }
 
-    /// The bytes that went, and why not all did; `None` when the intent could not be recorded: nothing was touched then.
-    async fn remove(&self, at: usize, keeper: &Arc<dyn Keeper>, hash: &str, subject: &str, force: bool) -> Option<(u64, Option<Refused>)> {
+    /// The bytes that went, and why not all did; `None` when the intent could not be recorded, or another core owns the data
+    /// folder by now: nothing was touched then.
+    async fn remove(
+        &self,
+        logs: &mut Option<Logs>,
+        at: usize,
+        keeper: &Arc<dyn Keeper>,
+        hash: &str,
+        subject: &str,
+        force: bool,
+    ) -> Option<(u64, Option<Refused>)> {
         let kind = keeper.kind();
+        if kind == StorageKind::Attachments {
+            // A turn may have taken it up since the run began.
+            let at_work = self.parts.conversations.at_work().await;
+            let refs = match self.read_logs(logs, Some(at_work), &self.parts.work.stop).await {
+                Some(false) => self.lock().around.refs.clone(),
+                Some(true) => self.together(logs.as_ref(), &self.parts.work.stop).await,
+                None => None,
+            };
+            self.lock().around.refs = refs;
+        }
         let mut around = self.lock().around.clone();
         if matches!(kind, StorageKind::Conversations | StorageKind::AgentWork) {
             match self.parts.conversations.sessions().await {
@@ -755,17 +877,20 @@ impl House {
             return None;
         }
         // A cancel ends the run after this item: only the end of the app cuts it short.
-        let removal = Removal { subject, same: &same, force, around: &around, cancel: &self.parts.stop };
+        let owner = self.parts.conversations.clone();
+        let ours: Ours = Arc::new(move || owner.owns());
+        if !ours() {
+            return None;
+        }
+        let removal = Removal { subject, same: &same, force, around: &around, ours: &ours, cancel: &self.parts.work.stop };
         let refused = keeper.remove(&removal).await.err();
         let touched =
             refused.as_ref().is_none_or(|Refused(reason, _)| matches!(reason, StorageRefusal::Locked | StorageRefusal::Refused | StorageRefusal::Unknown));
         let freed = if touched { self.look_again(paths).await } else { 0 };
-        if refused.is_none() {
-            let mut state = self.lock();
-            if let Some(found) = state.measured.found.get_mut(&kind) {
-                found.retain(|found| found.subject != subject);
-            }
-            state.view = None;
+        if refused.is_none()
+            && let Some(found) = self.lock().change().found.get_mut(&kind)
+        {
+            found.retain(|found| found.subject != subject);
         }
         Some((freed, refused))
     }
@@ -780,11 +905,8 @@ impl House {
         if known.is_empty() {
             return 0;
         }
-        let stop = self.parts.stop.clone();
-        let seen = on_lane(self.parts.lane, &self.parts.stop, move |lane| sizes::again(lane, known, mixdog_rt::wall_clock!(), &stop)).await;
-        let mut state = self.lock();
-        state.view = None;
-        seen.map_or(0, |seen| state.measured.sizes.again(seen))
+        let due = known.into_iter().map(|path| self.due(path)).collect();
+        self.measure_all(due, &self.parts.work.stop).await.unwrap_or(0)
     }
 
     /// Takes back the blobs of the conversations that went, those nothing names any more; `false` when that could not be recorded.
@@ -793,12 +915,11 @@ impl House {
         if owed.is_empty() {
             return true;
         }
-        let Some(freed) = self.parts.conversations.collect(owed, &self.parts.stop).await else { return true };
+        let Some(freed) = self.parts.conversations.collect(owed, &self.parts.work.stop).await else { return true };
         {
             let mut state = self.lock();
             state.owed.clear();
-            state.measured.sizes.lessen(&self.parts.data.join("blobs"), freed);
-            state.view = None;
+            state.change().sizes.lessen(&self.parts.data.join("blobs"), freed);
         }
         self.update(|run| run.freed_bytes += freed);
         self.record(Line::Collected(freed)).await
@@ -806,21 +927,24 @@ impl House {
 
     async fn finish(self: &Arc<Self>, ended: StorageCleanState, recorded: bool) {
         // Cut short by the end of the app: the next start ends it.
-        let cut = self.parts.stop.is_cancelled();
+        let cut = self.parts.work.stop.is_cancelled();
         let at = wall_now_ms();
         if recorded && !cut {
             self.record(Line::Finish { state: ended, at }).await;
         }
+        self.redraw().await;
         {
             let mut state = self.lock();
             state.working = false;
             state.surveyed = None;
+            if let Some(run) = state.run.as_mut() {
+                run.state = if cut { StorageCleanState::Interrupted } else { ended };
+                run.current = None;
+                run.finished_at = run.finished_at.or(Some(at));
+                run.seq += 1;
+            }
         }
-        self.update(|run| {
-            run.state = if cut { StorageCleanState::Interrupted } else { ended };
-            run.current = None;
-            run.finished_at = run.finished_at.or(Some(at));
-        });
+        self.run_changed.notify_one();
         self.summary_changed.notify_one();
         self.refresh();
     }
@@ -828,17 +952,15 @@ impl House {
     /// Ends the run the app's end cut short: the item it had begun is deleted once more, those after it stay.
     async fn recover(self: Arc<Self>, told: super::journal::Told) {
         while !self.parts.conversations.is_ready() {
-            tokio::select! {
-                biased;
-                () = self.parts.stop.cancelled() => return,
-                () = mixdog_rt::time::sleep(READY_EVERY) => {}
+            if self.is_stopped(READY_EVERY).await {
+                return;
             }
         }
         let mut logs = self.logs.lock().await;
-        self.load(&mut logs, &self.parts.stop).await;
-        self.look_around(logs.as_ref(), &self.parts.stop).await;
-        if let Some((at, item)) = told.begun.and_then(|at| Some((at, told.items.get(at)?))) {
-            self.one(at, item, told.force).await;
+        let begun = told.begun.and_then(|at| Some((at, told.items.get(at)?)));
+        self.prepare(&mut logs, begun.iter().map(|(_, item)| *item), &self.parts.work.stop).await;
+        if let Some((at, item)) = begun {
+            self.one(&mut logs, at, item, told.force).await;
         }
         self.collect().await;
         drop(logs);

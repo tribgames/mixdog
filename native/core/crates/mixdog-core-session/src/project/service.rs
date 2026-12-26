@@ -344,14 +344,26 @@ impl ProjectService {
         self.worktrees.run_worktree_cleanup(&self.sessions, &self.cleanup_options(input, true), cancel).await
     }
 
-    /// Every managed worktree with who keeps it and what git says of it (`list_managed`), snapshots included.
-    pub async fn inspected_worktrees(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
-        self.worktrees.list_managed(&(self.live)(), &self.sessions.stored_session_ids().await?, true, false, cancel).await
+    /// The managed worktrees, or entry `only` of them, with every reason to keep one and what git says of it
+    /// ([`Worktrees::inspected`]), snapshots included.
+    pub async fn inspected_worktrees(&self, only: Option<&str>, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
+        self.worktrees.inspected(only, &self.sessions, &(self.live)(), cancel).await
     }
 
-    /// [`Self::inspected_worktrees`] of one entry; `None` when it is gone.
-    pub async fn inspected_worktree(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
-        self.worktrees.inspect_managed(id, &(self.live)(), &self.sessions.stored_session_ids().await?, cancel).await
+    /// Deletes the managed worktree `id` chosen on the storage page ([`Worktrees::remove_chosen`]).
+    pub async fn delete_chosen_worktree(
+        &self,
+        id: &str,
+        force: bool,
+        ours: &Arc<dyn Fn() -> bool + Send + Sync>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ScmFailure> {
+        // The verified removal holds the folder itself.
+        let _admitted = match self.worktrees.record(cancel, id).await? {
+            Some(record) if force => Some(self.workspaces.folder_admission(None).admit(&[PathBuf::from(record.path)], false).await?),
+            _ => None,
+        };
+        self.worktrees.remove_chosen(id, force, &self.sessions, &self.live, ours, cancel).await
     }
 
     /// Delete managed worktree `entryId` from the worktree list, whoever owns it: a live owner or a
@@ -382,11 +394,6 @@ impl ProjectService {
         let retained = self.sessions.stored_session_ids().await?;
         let removed = self.worktrees.remove_orphaned(entry_id.as_deref().unwrap_or_default(), flag(&input, "force"), &live, &retained, true, cancel).await?;
         Ok(json!({ "removed": removed, "entryId": entry_id, "path": folder }))
-    }
-
-    /// [`Self::delete_worktree`] for the storage page.
-    pub async fn delete_worktree_entry(&self, id: &str, force: bool, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
-        self.delete_worktree(&json!({ "entryId": id, "force": force }), cancel).await
     }
 
     /// Make the retired worktree `entryId` again now.

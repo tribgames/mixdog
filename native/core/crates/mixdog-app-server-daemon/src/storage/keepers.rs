@@ -17,6 +17,7 @@ use mixdog_app_protocol::v2::storage::StorageItemDetail;
 use mixdog_app_protocol::v2::storage::StorageKind;
 use mixdog_app_protocol::v2::storage::StorageOwner;
 use mixdog_app_protocol::v2::storage::StorageRefusal;
+use mixdog_protocol::DomainErrorDetail;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_scm::error::ScmFailure;
@@ -24,6 +25,7 @@ use mixdog_scm::worktree::errors;
 use mixdog_services::media::MediaStore;
 use mixdog_store::blobs::BlobStore;
 use mixdog_store::blobs::Copies;
+use mixdog_store::blobs::CopiesRemoved;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -90,6 +92,11 @@ impl Around {
         self.sessions.get(id).map(|session| session.title.clone()).filter(|title| !title.is_empty())
     }
 
+    /// How many of `ids` are conversations that are listed.
+    pub fn count<'a>(&self, ids: impl Iterator<Item = &'a str>) -> u32 {
+        u32::try_from(ids.filter(|id| self.sessions.contains_key(*id)).count()).unwrap_or(u32::MAX)
+    }
+
     pub fn stored(&self) -> Vec<StoredSession> {
         self.sessions.values().map(|session| StoredSession { id: session.id.clone(), cwds: session.cwds.clone() }).collect()
     }
@@ -135,6 +142,17 @@ impl Found {
     }
 }
 
+pub type Ours = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// [`Ours`] by a name of its own: the compiler does not prove a future that captures the bare trait object in such a job `Send`.
+pub struct StillOurs(pub Ours);
+
+impl StillOurs {
+    pub fn holds(&self) -> bool {
+        (self.0)()
+    }
+}
+
 /// One deletion as a keeper is asked for it.
 pub struct Removal<'a> {
     pub subject: &'a str,
@@ -142,6 +160,8 @@ pub struct Removal<'a> {
     pub same: &'a (dyn Fn(&str) -> bool + Send + Sync),
     pub force: bool,
     pub around: &'a Around,
+    /// Whether this core still owns the data folder: asked right before anything goes.
+    pub ours: &'a Ours,
     pub cancel: &'a CancellationToken,
 }
 
@@ -177,20 +197,19 @@ pub trait Checkouts: Send + Sync {
     async fn inspected(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure>;
     async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure>;
     /// Answers what is left when not all of it went.
-    async fn delete(&self, id: &str, force: bool, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
+    async fn delete(&self, id: &str, force: bool, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
 }
 
 #[async_trait]
 impl Checkouts for mixdog_core_session::project::service::ProjectService {
     async fn inspected(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
-        self.inspected_worktrees(cancel).await
+        self.inspected_worktrees(None, cancel).await
     }
     async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
-        self.inspected_worktree(id, cancel).await
+        Ok(self.inspected_worktrees(Some(id), cancel).await?.pop())
     }
-    async fn delete(&self, id: &str, force: bool, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
-        let answer = self.delete_worktree_entry(id, force, cancel).await?;
-        let removed = &answer["removed"];
+    async fn delete(&self, id: &str, force: bool, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+        let removed = self.delete_chosen_worktree(id, force, ours, cancel).await?;
         let left = removed["remaining"].as_array().and_then(|left| left.first());
         let why = left.map(|left| left["error"].as_str().or(left["path"].as_str()).unwrap_or_default().to_owned());
         Ok((removed["removed"] != Value::Bool(true)).then(|| why.unwrap_or_default()))
@@ -220,20 +239,30 @@ impl Worktrees {
             ..StorageItemDetail::default()
         };
         // One whose deletion was decided and did not finish is deleted on.
-        let decided = row["state"].as_str() == Some("deleting");
+        let (is, decided) = (|key: &str| row[key] == Value::Bool(true), row["decided"] == Value::Bool(true));
         let ready = decided || row["state"].as_str() == Some("ready");
-        found.in_use = if row["kind"].as_str() == Some("snapshot") {
+        found.in_use = if row["kind"].as_str() == Some("snapshot") || is("pinned") {
             Some(StorageRefusal::Kept)
-        } else if row["ownerLive"] == Value::Bool(true) {
+        } else if is("ownerLive") {
             Some(StorageRefusal::Running)
         } else {
             (!ready).then_some(StorageRefusal::Unknown)
         };
-        found.safe = found.in_use.is_none() && row["removable"] == Value::Bool(true) && (decided || dirty == Some(0) && unmerged == Some(0));
+        found.safe = found.in_use.is_none() && is("removable") && !is("favorite") && (decided || dirty == Some(0) && unmerged == Some(0));
         Some(found)
     }
 
     fn refused(failure: ScmFailure) -> Refused {
+        if let Some(DomainErrorDetail::WorktreeBusyJobs { kept: Some(why), .. }) = failure.detail() {
+            return match why.as_str() {
+                "pinned" => StorageRefusal::Kept,
+                "changed" => StorageRefusal::Changed,
+                "in-use" => StorageRefusal::Running,
+                // A check that did not end, or something nobody can read.
+                _ => StorageRefusal::Unknown,
+            }
+            .into();
+        }
         let reason = match failure.code() {
             Some(errors::WORKTREE_DIRTY) => StorageRefusal::Uncommitted,
             Some(errors::WORKTREE_UNMERGED) => StorageRefusal::Unmerged,
@@ -274,9 +303,11 @@ impl Keeper for Worktrees {
         if !removal.force && !found.safe && found.detail.uncommitted != Some(0) {
             return Err(StorageRefusal::Uncommitted.into());
         }
-        match self.0.delete(removal.subject, removal.force, removal.cancel).await.map_err(Self::refused)? {
-            None => Ok(()),
-            Some(left) => Err(Refused(StorageRefusal::Locked, Some(left))),
+        match self.0.delete(removal.subject, removal.force, removal.ours, removal.cancel).await {
+            Ok(None) => Ok(()),
+            Ok(Some(left)) => Err(Refused(StorageRefusal::Locked, Some(left))),
+            Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => Ok(()),
+            Err(failure) => Err(Self::refused(failure)),
         }
     }
 }
@@ -368,8 +399,6 @@ impl Keeper for Temporary {
 
 pub struct AgentWork {
     pub files: SessionFiles,
-    /// Whether anything of a session runs now.
-    pub busy: Arc<dyn super::conversations::Conversations>,
 }
 
 impl AgentWork {
@@ -388,7 +417,8 @@ impl AgentWork {
             ..StorageItemDetail::default()
         };
         found.safe = kept.unowned;
-        found.in_use = (!kept.unowned && session.is_none()).then_some(StorageRefusal::Recent);
+        // What a conversation goes on with is no more to choose than what one not stored yet may.
+        found.in_use = (!kept.unowned).then_some(if session.is_some() { StorageRefusal::Needed } else { StorageRefusal::Recent });
         found.paths = kept.paths;
         found
     }
@@ -408,18 +438,7 @@ impl Keeper for AgentWork {
 
     async fn list(&self, around: &Around, cancel: &CancellationToken) -> Result<Vec<Found>, String> {
         let kept = self.files.kept(around.stored(), cancel).await.ok_or("whose the agents' conversations are cannot be told now")?;
-        let mut found = Vec::new();
-        for kept in kept {
-            let session = kept.session.clone();
-            let mut one = Self::found(kept, around);
-            if let Some(id) = session.filter(|_| one.in_use.is_none())
-                && self.busy.in_use(&id).await
-            {
-                one.in_use = Some(StorageRefusal::Running);
-            }
-            found.push(one);
-        }
-        Ok(found)
+        Ok(kept.into_iter().map(|kept| Self::found(kept, around)).collect())
     }
 
     async fn remove(&self, removal: &Removal<'_>) -> Result<(), Refused> {
@@ -432,12 +451,7 @@ impl Keeper for AgentWork {
         if let Some(reason) = Self::found(kept.clone(), removal.around).in_use {
             return Err(reason.into());
         }
-        if let Some(id) = &kept.session
-            && self.busy.in_use(id).await
-        {
-            return Err(StorageRefusal::Running.into());
-        }
-        match self.files.remove_kept(kept, sessions(), removal.cancel).await {
+        match self.files.remove_kept(kept, sessions(), removal.ours.clone(), removal.cancel).await {
             KeptRemoval::Gone => Ok(()),
             KeptRemoval::Open => Err(StorageRefusal::Running.into()),
             KeptRemoval::Changed => Err(StorageRefusal::Changed.into()),
@@ -484,7 +498,7 @@ impl Keeper for Media {
             let file = path.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
             found.name = if prompt.is_empty() { file.unwrap_or_default() } else { prompt.chars().take(NAME_CHARS).collect() };
             found.detail = StorageItemDetail {
-                conversations: around.refs.as_ref().map(|refs| u32::try_from(refs.asset_holders(id).count()).unwrap_or(u32::MAX)),
+                conversations: around.refs.as_ref().map(|refs| around.count(refs.asset_holders(id))),
                 last_used_at: entry["createdAt"].as_i64(),
                 ..StorageItemDetail::default()
             };
@@ -502,7 +516,8 @@ impl Keeper for Media {
             return Err(StorageRefusal::Changed.into());
         }
         // The catalog is asked again under its lock: the very entry goes, or nothing.
-        let deleted = self.0.run(move |store| store.delete_where(|found| *found == entry)).await.and_then(|deleted| deleted);
+        let ours = StillOurs(removal.ours.clone());
+        let deleted = self.0.run(move |store| store.delete_where(|found| ours.holds() && *found == entry)).await.and_then(|deleted| deleted);
         let deleted = deleted.map_err(|error| Refused(StorageRefusal::Refused, Some(error.to_string())))?;
         match deleted.kept.into_iter().next() {
             Some((_, error)) => Err(Refused(StorageRefusal::Locked, Some(error.to_string()))),
@@ -523,6 +538,13 @@ pub struct Attachments {
 }
 
 impl Attachments {
+    /// Refuses where who has attachment `reference` cannot be told for certain.
+    fn needed(reference: &str, around: &Around) -> Result<(), StorageRefusal> {
+        let refs = around.refs.as_ref().filter(|refs| refs.is_whole()).ok_or(StorageRefusal::Unknown)?;
+        let known = refs.attachment_holders(reference).all(|id| around.sessions.contains_key(id));
+        if known { Ok(()) } else { Err(StorageRefusal::Unknown) }
+    }
+
     fn stamp(copies: &Copies) -> String {
         copies.files.iter().map(|(name, bytes, changed)| format!("{name}|{bytes}|{}\n", millis(*changed))).collect()
     }
@@ -560,6 +582,7 @@ impl Keeper for Attachments {
                 around.refs.iter().flat_map(|refs| refs.attachment_holders(&copies.reference)).filter_map(|id| around.sessions.get(id)).collect();
             let last = holders.iter().max_by_key(|session| session.activity);
             found.name = copies.files[0].0.clone();
+            found.in_use = if copies.only { Some(StorageRefusal::Kept) } else { Self::needed(&copies.reference, around).err() };
             found.detail = StorageItemDetail {
                 owner: last.map(|session| session.owner()),
                 owner_title: last.map(|session| session.title.clone()).filter(|title| !title.is_empty()),
@@ -580,14 +603,17 @@ impl Keeper for Attachments {
         if !(removal.same)(&Self::stamp(&copies)) {
             return Err(StorageRefusal::Changed.into());
         }
+        Self::needed(removal.subject, removal.around)?;
         for id in removal.around.refs.iter().flat_map(|refs| refs.attachment_holders(removal.subject)) {
             if self.busy.in_use(id).await {
                 return Err(StorageRefusal::Running.into());
             }
         }
-        match self.on_lane(removal.cancel, move |lane, blobs| blobs.remove_copies(lane, &copies)).await {
-            Some(Ok(true)) => Ok(()),
-            Some(Ok(false)) => Err(StorageRefusal::Changed.into()),
+        let ours = removal.ours.clone();
+        match self.on_lane(removal.cancel, move |lane, blobs| ours().then(|| blobs.remove_copies(lane, &copies))).await.flatten() {
+            Some(Ok(CopiesRemoved::Gone)) => Ok(()),
+            Some(Ok(CopiesRemoved::Changed)) => Err(StorageRefusal::Changed.into()),
+            Some(Ok(CopiesRemoved::Only)) => Err(StorageRefusal::Kept.into()),
             Some(Err(error)) => Err(Refused(StorageRefusal::Locked, Some(error.to_string()))),
             None => Err(StorageRefusal::Unknown.into()),
         }

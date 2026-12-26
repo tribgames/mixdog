@@ -33,6 +33,9 @@ pub enum Line {
         at: i64,
         force: bool,
         items: Vec<Chosen>,
+        /// What the choice left of its place.
+        #[serde(default)]
+        left: u32,
     },
     /// The blobs to take back once nothing names them: those of the conversations about to go.
     Blobs(Vec<String>),
@@ -55,6 +58,7 @@ pub struct Told {
     pub run: StorageCleanRun,
     pub items: Vec<Chosen>,
     pub force: bool,
+    pub left: u32,
     pub finished: bool,
     /// Items without an end, that were begun.
     pub begun: Option<usize>,
@@ -93,7 +97,7 @@ impl Journal {
         let text = mixdog_fsio::read(lane, &self.0).ok()?;
         // The last line may be cut off: what it was to tell of had not begun.
         let mut lines = text.split(|byte| *byte == b'\n').map_while(|line| serde_json::from_slice::<Line>(line).ok());
-        let Some(Line::Run { run, kind, at, force, items }) = lines.next() else { return None };
+        let Some(Line::Run { run, kind, at, force, items, left }) = lines.next() else { return None };
         let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
         let run = StorageCleanRun {
             run_id: run,
@@ -109,7 +113,7 @@ impl Journal {
             started_at: at,
             finished_at: None,
         };
-        let mut told = Told { run, items, force, finished: false, begun: None, blobs: Vec::new() };
+        let mut told = Told { run, items, force, left, finished: false, begun: None, blobs: Vec::new() };
         for line in lines {
             told.run.seq += 1;
             match line {

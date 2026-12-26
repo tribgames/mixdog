@@ -3,9 +3,12 @@
 //! over them ([`house`]), and the record that carries a deletion over a stop ([`journal`]).
 
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
+use mixdog_rt::TaskClass;
 use tokio_util::sync::CancellationToken;
 
 pub mod conversations;
@@ -15,6 +18,50 @@ pub mod keepers;
 pub mod refs;
 pub mod service;
 pub mod sizes;
+
+/// The tasks that delete stored data on their own time. They end before the sessions they ask are taken down: a session that is
+/// gone from the directory looks like one at rest.
+pub struct Work {
+    pub stop: CancellationToken,
+    running: tokio::sync::watch::Sender<usize>,
+}
+
+struct Running(Arc<Work>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.running.send_modify(|running| *running -= 1);
+    }
+}
+
+impl Work {
+    /// Ends with `app` at the latest.
+    pub fn new(app: &CancellationToken) -> Arc<Self> {
+        Arc::new(Self { stop: app.child_token(), running: tokio::sync::watch::Sender::new(0) })
+    }
+
+    /// Runs `task`, which ends soon after [`Self::stop`] is cancelled.
+    pub fn during<F: Future>(self: &Arc<Self>, task: F) -> impl Future<Output = F::Output> + use<F> {
+        self.running.send_modify(|running| *running += 1);
+        let running = Running(self.clone());
+        async move {
+            let _running = running;
+            task.await
+        }
+    }
+
+    pub fn spawn(self: &Arc<Self>, name: &'static str, task: impl Future<Output = ()> + Send + 'static) {
+        drop(mixdog_rt::spawn(name, TaskClass::Work, self.during(task)));
+    }
+
+    /// Stops them and waits until they ended, `within` this long.
+    pub async fn end(&self, within: Duration) {
+        self.stop.cancel();
+        if mixdog_rt::time::timeout(within, self.running.subscribe().wait_for(|running| *running == 0)).await.is_err() {
+            tracing::warn!("a deletion of stored data did not end in time");
+        }
+    }
+}
 
 /// Runs `job` once the lane has a place for it; `None` when it did not run.
 async fn on_lane<R: Send + 'static>(

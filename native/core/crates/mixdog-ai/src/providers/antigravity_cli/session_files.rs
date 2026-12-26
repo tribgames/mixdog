@@ -578,7 +578,12 @@ impl SessionFiles {
     /// The conversations in the accounts' folders, `sessions` being every session the catalog lists; `None` where they cannot be
     /// told now.
     pub async fn kept(&self, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> Option<Vec<KeptConversation>> {
-        let (data_dir, now) = (self.data_dir.clone(), mixdog_rt::wall_clock!());
+        self.kept_at(mixdog_rt::wall_clock!(), sessions, cancel).await
+    }
+
+    /// [`Self::kept`] judging a file's age at `now`.
+    async fn kept_at(&self, now: SystemTime, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> Option<Vec<KeptConversation>> {
+        let data_dir = self.data_dir.clone();
         let listed = self.on_lane(cancel, move |lane| {
             let mut found = Vec::new();
             for account in accounts(lane, &data_dir)? {
@@ -589,21 +594,42 @@ impl SessionFiles {
         listed.await.flatten()
     }
 
-    /// Removes the conversation `chosen` names, if it still is what was listed and no process has it open: its files, and the
-    /// checkpoints a session would resume it by.
-    pub async fn remove_kept(&self, chosen: KeptConversation, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> KeptRemoval {
-        let (data_dir, now) = (self.data_dir.clone(), mixdog_rt::wall_clock!());
+    /// Removes the conversation `chosen` names, if nothing resumes it, it still is what was listed and no process has it open.
+    /// `ours`: this core still owns the data folder, asked right before.
+    pub async fn remove_kept(
+        &self,
+        chosen: KeptConversation,
+        sessions: Vec<StoredSession>,
+        ours: Arc<dyn Fn() -> bool + Send + Sync>,
+        cancel: &CancellationToken,
+    ) -> KeptRemoval {
+        self.remove_kept_at(mixdog_rt::wall_clock!(), chosen, sessions, ours, cancel).await
+    }
+
+    /// [`Self::remove_kept`] judging a file's age at `now`.
+    async fn remove_kept_at(
+        &self,
+        now: SystemTime,
+        chosen: KeptConversation,
+        sessions: Vec<StoredSession>,
+        ours: Arc<dyn Fn() -> bool + Send + Sync>,
+        cancel: &CancellationToken,
+    ) -> KeptRemoval {
+        let data_dir = self.data_dir.clone();
         let removed = self.on_lane(cancel, move |lane| {
             let base = data_dir.join("acp-agents").join("runtime").join(&chosen.account);
             let Some(found) = kept_in(lane, &base, &sessions, now)?.into_iter().find(|kept| kept.id == chosen.id) else {
                 return Ok(Some(KeptRemoval::Gone));
             };
-            if (found.changed, &found.session) != (chosen.changed, &chosen.session) || (chosen.unowned && !found.unowned) {
+            if !found.unowned || (found.changed, &found.session) != (chosen.changed, &chosen.session) {
                 return Ok(Some(KeptRemoval::Changed));
             }
             let records = records(lane, &base, |_| true)?.into_iter().collect::<io::Result<Vec<_>>>()?;
             let records = records.into_iter().filter(|record| record.conversation == chosen.id).collect();
             let one = Unowned { base, folder: APP_DATA_DIR, id: chosen.id, records };
+            if !ours() {
+                return Ok(None);
+            }
             Ok(Some(match one.remove(lane, now, Duration::ZERO) {
                 Freed { refused: 1.., .. } => KeptRemoval::Held,
                 Freed { conversations: 1.., .. } => KeptRemoval::Gone,

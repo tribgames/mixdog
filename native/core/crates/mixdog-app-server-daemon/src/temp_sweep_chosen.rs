@@ -29,9 +29,12 @@ pub struct Scratch {
     pub session: Option<String>,
     /// What the part is made of.
     pub paths: Vec<PathBuf>,
-    /// The names in it with their times and sizes.
+    /// Of the names, times and sizes of all it holds, however deep.
     pub stamp: String,
+    /// The latest change of any of it.
     pub changed: SystemTime,
+    /// Some of it cannot be read: what it is like is not known.
+    pub unread: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,24 +57,62 @@ fn millis(at: SystemTime) -> u128 {
     at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis()
 }
 
-/// The part made of `names` of `dir`; `None` when there are none.
-fn part_of(lane: &InLane<MaintenanceIo>, dir: &Path, names: &[OsString]) -> Option<(Vec<PathBuf>, String, SystemTime)> {
-    let mut names = names.to_vec();
-    names.sort();
-    let (mut paths, mut stamp, mut changed) = (Vec::new(), String::new(), SystemTime::UNIX_EPOCH);
-    for name in names {
-        let path = dir.join(&name);
-        let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
-        let at = changed_at(&meta);
-        stamp.push_str(&format!("{}|{}|{}\n", name.to_string_lossy(), millis(at), if meta.is_file() { meta.len() } else { 0 }));
-        changed = changed.max(at);
-        paths.push(path);
-    }
-    (!paths.is_empty()).then_some((paths, stamp, changed))
+/// What a part is made of, and what it is like.
+struct Looked {
+    paths: Vec<PathBuf>,
+    stamp: String,
+    changed: SystemTime,
+    unread: bool,
 }
 
-fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> Vec<OsString> {
-    mixdog_fsio::read_dir(lane, dir).map(|listed| listed.flatten().map(|entry| entry.file_name()).collect()).unwrap_or_default()
+/// The part made of `names` of `dir` and all below them, links not followed; `None` when there are none.
+fn part_of(lane: &InLane<MaintenanceIo>, dir: &Path, names: &[OsString]) -> Option<Looked> {
+    // The real path, which on Windows reaches below the path limit.
+    let real = mixdog_fsio::canonicalize(lane, dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut names = names.to_vec();
+    names.sort();
+    let (mut paths, mut due, mut changed, mut unread) = (Vec::new(), Vec::new(), SystemTime::UNIX_EPOCH, false);
+    for name in names {
+        match mixdog_fsio::symlink_metadata(lane, real.join(&name)) {
+            Ok(meta) => due.push((real.join(&name), meta)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => unread = true,
+        }
+        paths.push(dir.join(&name));
+    }
+    let mut stamp = sha2::Sha256::default();
+    while let Some((path, meta)) = due.pop() {
+        mixdog_rt::job_progress();
+        let at = changed_at(&meta);
+        let below = path.strip_prefix(&real).unwrap_or(&path).to_string_lossy();
+        sha2::Digest::update(&mut stamp, format!("{below}|{}|{}\n", millis(at), if meta.is_file() { meta.len() } else { 0 }));
+        changed = changed.max(at);
+        if meta.is_dir() {
+            // Asked of each itself: what a Windows folder tells of its entries lags behind them.
+            let look = |entry: std::io::Result<mixdog_fsio::DirEntry>| {
+                let path = entry?.path();
+                mixdog_fsio::symlink_metadata(lane, &path).map(|meta| (path, meta))
+            };
+            let held = mixdog_fsio::read_dir(lane, &path).and_then(|listed| listed.map(look).collect::<std::io::Result<Vec<_>>>());
+            match held {
+                Ok(mut held) => {
+                    held.sort_by(|(a, _), (b, _)| a.cmp(b));
+                    due.append(&mut held);
+                }
+                Err(_) => unread = true,
+            }
+        }
+    }
+    let stamp = sha2::Digest::finalize(stamp).iter().map(|byte| format!("{byte:02x}")).collect();
+    (!paths.is_empty()).then_some(Looked { paths, stamp, changed, unread })
+}
+
+/// The names in `dir`, none where it is not there; `None` when they cannot be read.
+fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<Vec<OsString>> {
+    match mixdog_fsio::read_dir(lane, dir) {
+        Ok(listed) => listed.map(|entry| Some(entry.ok()?.file_name())).collect(),
+        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+    }
 }
 
 /// The parts of the scratch folder `name`, `session` being the one it is known to belong to. None of a folder reached
@@ -81,25 +122,31 @@ fn parts(lane: &InLane<MaintenanceIo>, data: &Path, name: &str, session: Option<
     if mixdog_statefile::link_below(lane, data, &folder).is_some() || !mixdog_fsio::is_dir(lane, &folder) {
         return Vec::new();
     }
-    let told = |part, found: Option<(Vec<PathBuf>, String, SystemTime)>| {
-        found.map(|(paths, stamp, changed)| Scratch { folder: name.to_owned(), part, session: session.map(str::to_owned), paths, stamp, changed })
+    let told = |part, found: Option<Looked>| {
+        let Looked { paths, stamp, changed, unread } = found?;
+        Some(Scratch { folder: name.to_owned(), part, session: session.map(str::to_owned), paths, stamp, changed, unread })
     };
+    let unseen = |dir: &Path| Looked { paths: vec![dir.to_path_buf()], stamp: String::new(), changed: SystemTime::UNIX_EPOCH, unread: true };
     let all = names_in(lane, &folder);
     if session.is_none() {
         let part = if crate::sweep_store::ScratchReaper::is_session_folder(name) { ScratchPart::Orphan } else { ScratchPart::Unnamed };
-        let changed = |dir: &Path| mixdog_fsio::symlink_metadata(lane, dir).map_or(SystemTime::UNIX_EPOCH, |meta| changed_at(&meta));
-        // What the session's commands write goes into the folder below, which leaves this one's time as it was.
-        let used = changed(&folder).max(CommandTemp::of(lane, &folder).map_or(SystemTime::UNIX_EPOCH, |temp| changed(&temp.dir())));
-        let stamp = part_of(lane, &folder, &all).map(|(_, stamp, _)| stamp).unwrap_or_default();
-        return told(part, Some((vec![folder.clone()], stamp, used))).into_iter().collect();
+        let own = mixdog_fsio::symlink_metadata(lane, &folder).map_or(SystemTime::UNIX_EPOCH, |meta| changed_at(&meta));
+        let held = match &all {
+            Some(all) => part_of(lane, &folder, all).unwrap_or_else(|| Looked { unread: false, ..unseen(&folder) }),
+            None => unseen(&folder),
+        };
+        return told(part, Some(Looked { paths: vec![folder.clone()], changed: held.changed.max(own), ..held })).into_iter().collect();
     }
     let temp = CommandTemp::of(lane, &folder);
     let own: Vec<OsString> = temp.iter().flat_map(|temp| [temp.dir(), temp.taken_out()]).filter_map(|dir| dir.file_name().map(OsString::from)).collect();
-    let beside: Vec<OsString> =
-        all.into_iter().filter(|name| !own.contains(name) && !name.to_string_lossy().starts_with(mixdog_tools::exec::TEMP_RECORD)).collect();
+    let beside = all.map(|all| {
+        let mine = |name: &OsString| own.contains(name) || name.to_string_lossy().starts_with(mixdog_tools::exec::TEMP_RECORD);
+        all.into_iter().filter(|name| !mine(name)).collect::<Vec<_>>()
+    });
+    let beside = beside.map_or_else(|| Some(unseen(&folder)), |beside| part_of(lane, &folder, &beside));
     let temp = temp.filter(|temp| mixdog_statefile::link_below(lane, data, &temp.dir()).is_none());
-    let in_temp = temp.and_then(|temp| part_of(lane, &temp.dir(), &names_in(lane, &temp.dir())));
-    [told(ScratchPart::Temp, in_temp), told(ScratchPart::SetAside, part_of(lane, &folder, &beside))].into_iter().flatten().collect()
+    let in_temp = temp.and_then(|temp| names_in(lane, &temp.dir()).map_or_else(|| Some(unseen(&temp.dir())), |names| part_of(lane, &temp.dir(), &names)));
+    [told(ScratchPart::Temp, in_temp), told(ScratchPart::SetAside, beside)].into_iter().flatten().collect()
 }
 
 impl TempSweeper {
@@ -112,22 +159,22 @@ impl TempSweeper {
     pub async fn scratch(&self, cancel: &CancellationToken) -> Option<Vec<Scratch>> {
         let owners = self.sessions_by_folder().await.ok()?;
         let data = self.data_dir.clone();
-        let look = move |lane: &InLane<MaintenanceIo>| {
-            let names = names_in(lane, &data.join("scratch"));
-            names
-                .iter()
-                .flat_map(|name| {
-                    mixdog_rt::job_progress();
-                    let name = name.to_string_lossy();
-                    parts(lane, &data, &name, owners.get(name.as_ref()).map(String::as_str))
-                })
-                .collect()
-        };
-        on_lane(self.lane, cancel, look).await.ok()
+        let names = on_lane(self.lane, cancel, move |lane| names_in(lane, &data.join("scratch"))).await.ok()??;
+        let mut found = Vec::new();
+        // A job for each: other maintenance gets its turn between two.
+        for name in names {
+            let (data, name) = (self.data_dir.clone(), name.to_string_lossy().into_owned());
+            let owner = owners.get(&name).cloned();
+            found.extend(on_lane(self.lane, cancel, move |lane| parts(lane, &data, &name, owner.as_deref())).await.ok()?);
+        }
+        Some(found)
     }
 
     /// Why `scratch` cannot be cleared now, and whether a sweep would clear it by itself once it is old enough.
     pub async fn judge(&self, scratch: &Scratch) -> Result<bool, ClearRefusal> {
+        if scratch.unread {
+            return Err(ClearRefusal::Unknown);
+        }
         let rested = |least: Duration| mixdog_rt::wall_clock!().duration_since(scratch.changed).unwrap_or_default() >= least;
         let id = match (scratch.part, &scratch.session) {
             (ScratchPart::Unnamed, _) => return Err(ClearRefusal::Kept),

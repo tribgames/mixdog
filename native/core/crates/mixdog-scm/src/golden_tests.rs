@@ -1184,7 +1184,9 @@ async fn the_cleanup_pass_removes_unretained_work_but_not_what_a_job_or_a_stored
     use crate::worktree::maintenance::SessionSource;
     use crate::worktree::maintenance::ShellJob;
     use crate::worktree::settings::WorktreeSettings;
-    let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
+    let (_guard, data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
+    // The notice before the first removal was given long ago.
+    std::fs::write(data.path().join("worktrees-v1/first-cleanup.json"), r#"{"noticedAt":0}"#).unwrap();
     let off = CleanupOptions { settings: Some(WorktreeSettings { auto_cleanup: false, ..WorktreeSettings::default() }), ..CleanupOptions::default() };
     // The final status check is bounded and a check that runs out is `busy`; the bound is lifted
     // so a slow `git status` on a loaded machine cannot turn the removal below into a `busy` keep.

@@ -811,6 +811,46 @@ async fn both_states_are_listed_and_one_can_be_made_again_or_kept() {
     assert_eq!(world.pass(40 * DAY).await["removed"], json!([first.id]));
 }
 
+/// Chosen among others once its conversation is gone, the one the user keeps stays, forced or not; the other goes. A deletion
+/// decided before work came into the folder is not finished over it.
+#[tokio::test]
+async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
+    let (world, [kept, other, worked]) = world([FIRST, SECOND, ("s3", "third")]).await;
+    world.know(|known| known.stored.clear());
+    for record in [&kept, &other, &worked] {
+        world.worktrees.remove_owner_lease(record, &world.cancel).await.unwrap();
+    }
+    let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
+    let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
+    let listed = async |id: &str| world.worktrees.inspected(Some(id), &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
+    let remove = async |id: &str, force: bool| world.worktrees.remove_chosen(id, force, &world.sessions(), &live, &ours, &world.cancel).await;
+    let row = listed(&kept.id).await;
+    assert_eq!((&row["removable"], &row["pinned"], &row["favorite"]), (&json!(true), &json!(false), &json!(false)));
+
+    // Kept between the choice and the removal.
+    world.worktrees.set_pinned(&kept.id, true, &world.cancel).await.unwrap();
+    assert_eq!(listed(&kept.id).await["pinned"], true);
+    for force in [false, true] {
+        let refused = remove(&kept.id, force).await.unwrap_err();
+        assert!(matches!(refused.detail(), Some(mixdog_protocol::DomainErrorDetail::WorktreeBusyJobs { kept: Some(why), .. }) if why == "pinned"));
+    }
+    assert!(Path::new(&kept.path).join("a.txt").exists());
+
+    let mut deciding = world.record(&worked.id).await.unwrap();
+    deciding.state = "deleting".into();
+    deciding.extra.insert("deleting".into(), json!({ "force": false, "remaining": [] }));
+    world.worktrees.put_record(&world.cancel, deciding).await.unwrap();
+    assert_eq!(listed(&worked.id).await["decided"], true);
+    let draft = Path::new(&worked.path).join("draft.txt");
+    std::fs::write(&draft, "mine").unwrap();
+    assert_eq!(listed(&worked.id).await["decided"], false);
+    assert_eq!(remove(&worked.id, false).await.unwrap_err().code(), Some(errors::WORKTREE_DIRTY));
+    assert!(draft.exists());
+
+    assert_eq!(remove(&other.id, false).await.unwrap()["removed"], true);
+    assert!(!Path::new(&other.path).exists());
+}
+
 /// The very first removal is announced with how many go, and waits for the next hourly pass; a full volume is told and not kept waiting.
 #[tokio::test]
 async fn the_first_removal_is_announced_and_waits_for_the_next_hour() {

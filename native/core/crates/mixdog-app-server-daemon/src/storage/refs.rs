@@ -2,6 +2,7 @@
 //! that grew is read again. It tells what is listed; every deletion asks the owner of the store again.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -12,6 +13,7 @@ use std::time::SystemTime;
 
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
+use mixdog_store::log_refs::BaseRef;
 use mixdog_store::log_refs::DigestKey;
 use mixdog_store::log_refs::LogRefs;
 use mixdog_store::log_refs::hex_of;
@@ -20,7 +22,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const TURN: Duration = Duration::from_secs(1);
 /// Folders beside `sessions` whose logs name blobs too (`blob_gc::collect_blobs`).
 const BESIDE: [&str; 3] = ["sessions-rewrite", "migration/stage", "quarantine"];
@@ -34,7 +36,11 @@ struct Log {
 
 /// By the log file's path below the data folder.
 #[derive(Clone, Default)]
-pub struct Logs(BTreeMap<String, Log>);
+pub struct Logs {
+    logs: BTreeMap<String, Log>,
+    /// The files and folders the last reading could not read.
+    unread: BTreeSet<String>,
+}
 
 /// [`Logs`] in a file: each digest once.
 #[derive(Default, Serialize, Deserialize)]
@@ -48,39 +54,46 @@ struct Stored {
 struct StoredLog {
     len: u64,
     modified: u64,
-    base: Option<String>,
+    base: Option<BaseRef>,
+    deleted: Option<bool>,
     slots: Vec<(u32, u64)>,
-    digests: Vec<u32>,
-    results: Vec<String>,
-    assets: Vec<String>,
+    digests: Vec<(u32, u64)>,
+    results: BTreeMap<String, u64>,
+    assets: BTreeMap<String, u64>,
 }
 
-/// What one conversation names.
-#[derive(Clone, Default)]
-pub struct Named {
-    pub base: Option<String>,
-    pub slots: Vec<(DigestKey, u64)>,
-    pub digests: Vec<DigestKey>,
-}
-
-/// The logs read together: who names what.
+/// The logs read together: who names what. A conversation names what its log does and what it reads on from the logs it goes on
+/// from; one that is deleted names nothing, whatever is left of its log.
 #[derive(Default)]
 pub struct Refs {
-    pub sessions: HashMap<String, Named>,
-    /// How many conversations and other logs name a blob.
+    /// The slot blobs in the log of each conversation.
+    slots: HashMap<String, Vec<(DigestKey, u64)>>,
+    /// The conversations whose log another one goes on from.
+    bases: HashSet<String>,
+    /// Whether every log of a conversation was read.
+    whole: bool,
+    /// How many conversations' logs, and other logs, name a blob.
     holders: HashMap<DigestKey, u32>,
     /// The conversations that name a tool result of a segment.
     results: HashMap<String, HashSet<String>>,
     assets: HashMap<String, HashSet<String>>,
     /// The conversations that name an attachment or picture.
-    attached: HashMap<DigestKey, Vec<String>>,
+    attached: HashMap<DigestKey, HashSet<String>>,
 }
 
 impl Refs {
     /// The slot blobs of conversation `id` nothing else names.
     pub fn only_of(&self, id: &str) -> Vec<(DigestKey, u64)> {
-        let slots = self.sessions.get(id).into_iter().flat_map(|named| &named.slots);
-        slots.filter(|(digest, _)| self.holders.get(digest) == Some(&1)).copied().collect()
+        self.slots_of(id).iter().filter(|(digest, _)| self.holders.get(digest) == Some(&1)).copied().collect()
+    }
+
+    pub fn slots_of(&self, id: &str) -> &[(DigestKey, u64)] {
+        self.slots.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether who names something can be told for certain.
+    pub fn is_whole(&self) -> bool {
+        self.whole
     }
 
     /// Whether a conversation other than `id` names a result of the folder `segment`.
@@ -96,9 +109,9 @@ impl Refs {
         key_of(reference).and_then(|key| self.attached.get(&key)).into_iter().flatten().map(String::as_str)
     }
 
-    /// The conversations whose log another one goes on from.
-    pub fn bases(&self) -> HashSet<&str> {
-        self.sessions.values().filter_map(|named| named.base.as_deref()).collect()
+    /// Whether another conversation goes on from the log of `id`.
+    pub fn is_base(&self, id: &str) -> bool {
+        self.bases.contains(id)
     }
 }
 
@@ -106,31 +119,61 @@ fn millis(at: SystemTime) -> u64 {
     u64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The log files there are, by path below `data`, with their size and time.
-fn listed(lane: &InLane<MaintenanceIo>, data: &Path) -> BTreeMap<String, (u64, u64)> {
-    let copies = mixdog_statefile::list_dir(lane, data).unwrap_or_default().into_iter().filter(|name| name.to_lowercase().starts_with("sessions-backup"));
-    let mut unread: Vec<PathBuf> =
-        BESIDE.iter().map(|name| (*name).to_owned()).chain(copies).chain(["sessions".to_owned()]).map(|name| data.join(name)).collect();
-    let mut logs = BTreeMap::new();
-    while let Some(dir) = unread.pop() {
+fn below(data: &Path, path: &Path) -> String {
+    path.strip_prefix(data).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// The log files of the conversations `only`, or else all there are, by path below `data`, with their size and time; and what of
+/// it could not be read.
+fn listed(lane: &InLane<MaintenanceIo>, data: &Path, only: Option<&[String]>) -> (BTreeMap<String, (u64, u64)>, BTreeSet<String>) {
+    let sessions = data.join("sessions");
+    let mut folders: Vec<PathBuf> = match only {
+        Some(only) => only.iter().map(|id| sessions.join(id)).collect(),
+        None => {
+            let named = mixdog_statefile::list_dir(lane, data).unwrap_or_default();
+            let copies = named.into_iter().filter(|name| name.to_lowercase().starts_with("sessions-backup"));
+            BESIDE.iter().map(|name| (*name).to_owned()).chain(copies).map(|name| data.join(name)).chain([sessions.clone()]).collect()
+        }
+    };
+    let (mut logs, mut unread) = (BTreeMap::new(), BTreeSet::new());
+    let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    while let Some(dir) = folders.pop() {
         mixdog_rt::job_progress();
         if mixdog_fsio::is_symlink(lane, &dir) {
             continue;
         }
-        for entry in mixdog_fsio::read_dir(lane, &dir).into_iter().flatten().flatten() {
+        let entries = match mixdog_fsio::read_dir(lane, &dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if !gone(&error) {
+                    unread.insert(below(data, &dir));
+                }
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                unread.insert(below(data, &dir));
+                continue;
+            };
             let path = entry.path();
-            let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
+            let meta = match mixdog_fsio::symlink_metadata(lane, &path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    if !gone(&error) {
+                        unread.insert(below(data, &path));
+                    }
+                    continue;
+                }
+            };
             if meta.is_dir() {
-                unread.push(path);
-            } else if meta.is_file()
-                && (entry.file_name().to_string_lossy().starts_with("log.") || !path.starts_with(data.join("sessions")))
-                && let Ok(below) = path.strip_prefix(data)
-            {
-                logs.insert(below.to_string_lossy().replace('\\', "/"), (meta.len(), meta.modified().map_or(0, millis)));
+                folders.push(path);
+            } else if meta.is_file() && (entry.file_name().to_string_lossy().starts_with("log.") || !path.starts_with(&sessions)) {
+                logs.insert(below(data, &path), (meta.len(), meta.modified().map_or(0, millis)));
             }
         }
     }
-    logs
+    (logs, unread)
 }
 
 /// The conversation a log of `sessions/<id>/` is of.
@@ -150,20 +193,21 @@ impl Logs {
             let digest = |at: &u32| digests.get(*at as usize).copied();
             let refs = LogRefs {
                 base: log.base,
+                deleted: log.deleted,
                 slots: log.slots.iter().map(|(at, bytes)| Some((digest(at)?, *bytes))).collect::<Option<_>>()?,
-                digests: log.digests.iter().map(digest).collect::<Option<_>>()?,
-                results: log.results.into_iter().collect(),
-                assets: log.assets.into_iter().collect(),
+                digests: log.digests.iter().map(|(at, ordinal)| Some((digest(at)?, *ordinal))).collect::<Option<_>>()?,
+                results: log.results,
+                assets: log.assets,
             };
             logs.insert(path, Log { len: log.len, modified: log.modified, refs: Arc::new(refs) });
         }
-        Some(Self(logs))
+        Some(Self { logs, unread: BTreeSet::new() })
     }
 
     pub fn save(&self, lane: &InLane<MaintenanceIo>, file: &Path) -> std::io::Result<()> {
         let mut places: HashMap<DigestKey, u32> = HashMap::new();
         let mut stored = Stored { version: VERSION, ..Stored::default() };
-        for (path, log) in &self.0 {
+        for (path, log) in &self.logs {
             let mut place = |key: &DigestKey| {
                 *places.entry(*key).or_insert_with(|| {
                     stored.digests.push(hex_of(key));
@@ -174,73 +218,100 @@ impl Logs {
                 len: log.len,
                 modified: log.modified,
                 base: log.refs.base.clone(),
+                deleted: log.refs.deleted,
                 slots: log.refs.slots.iter().map(|(key, bytes)| (place(key), *bytes)).collect(),
-                digests: log.refs.digests.iter().map(&mut place).collect(),
-                results: log.refs.results.iter().cloned().collect(),
-                assets: log.refs.assets.iter().cloned().collect(),
+                digests: log.refs.digests.iter().map(|(key, ordinal)| (place(key), *ordinal)).collect(),
+                results: log.refs.results.clone(),
+                assets: log.refs.assets.clone(),
             };
             stored.logs.insert(path.clone(), kept);
         }
         super::write(lane, file, &serde_json::to_vec(&stored)?)
     }
 
-    /// Reads the logs that changed. Whether any did; `None` when it could not be told or `stop` fired.
-    pub async fn refresh(&mut self, lane: MaintenanceIo, data: &Path, stop: &CancellationToken) -> Option<bool> {
-        let folder = data.to_path_buf();
-        let found = super::on_lane(lane, stop, move |lane| listed(lane, &folder)).await?;
-        let before = self.0.len();
-        self.0.retain(|path, _| found.contains_key(path));
+    /// Reads the logs that changed, of the conversations `only` or else all. Whether any did; `None` when it could not be told or
+    /// `stop` fired.
+    pub async fn refresh(&mut self, lane: MaintenanceIo, data: &Path, only: Option<Vec<String>>, stop: &CancellationToken) -> Option<bool> {
+        let (folder, of) = (data.to_path_buf(), only.clone());
+        let (found, unread) = super::on_lane(lane, stop, move |lane| listed(lane, &folder, of.as_deref())).await?;
+        let asked = |path: &str| only.as_ref().is_none_or(|only| session_of(path).is_some_and(|id| only.iter().any(|one| one == id)));
+        let unread_before = self.unread.clone();
+        self.unread.retain(|path| !asked(path));
+        self.unread.extend(unread);
+        let before = self.logs.len();
+        self.logs.retain(|path, _| !asked(path) || found.contains_key(path));
         let mut due: Vec<(String, u64, u64)> = found
             .into_iter()
-            .filter(|(path, (len, modified))| !self.0.get(path).is_some_and(|log| (log.len, log.modified) == (*len, *modified)))
+            .filter(|(path, (len, modified))| !self.logs.get(path).is_some_and(|log| (log.len, log.modified) == (*len, *modified)))
             .map(|(path, (len, modified))| (path, len, modified))
             .collect();
-        let changed = !due.is_empty() || self.0.len() != before;
+        let changed = !due.is_empty() || self.logs.len() != before;
         while !due.is_empty() {
             let (folder, halt) = (data.to_path_buf(), stop.clone());
             let read = super::on_lane(lane, stop, move |lane| {
                 let (began, mut read) = (mixdog_rt::time::Instant::now(), Vec::new());
                 while began.elapsed() < TURN && !halt.is_cancelled() {
                     let Some((path, len, modified)) = due.pop() else { break };
-                    // One that cannot be read now is due again the next time.
-                    if let Ok(refs) = mixdog_store::log_refs::read(lane, &folder.join(&path)) {
-                        read.push((path, Log { len, modified, refs: Arc::new(refs) }));
-                    }
+                    let refs = mixdog_store::log_refs::read(lane, &folder.join(&path)).ok();
+                    read.push((path, refs.map(|refs| Log { len, modified, refs: Arc::new(refs) })));
                 }
                 (due, read)
             });
             let (left, read) = read.await?;
             due = left;
-            self.0.extend(read);
+            for (path, log) in read {
+                match log {
+                    Some(log) => drop(self.logs.insert(path, log)),
+                    // It is due again the next time.
+                    None => drop(self.unread.insert(path)),
+                }
+            }
         }
-        (!stop.is_cancelled()).then_some(changed)
+        (!stop.is_cancelled()).then_some(changed || self.unread != unread_before)
     }
 
     pub fn together(&self) -> Refs {
         let mut whole: BTreeMap<&str, LogRefs> = BTreeMap::new();
-        for (path, log) in &self.0 {
+        for (path, log) in &self.logs {
             // Another folder's log is a holder of its own.
             whole.entry(session_of(path).unwrap_or(path)).or_default().add((*log.refs).clone());
         }
-        let mut refs = Refs::default();
-        for (id, named) in whole {
-            for digest in &named.digests {
+        let is_session = |id: &str| !id.contains('/');
+        let mut refs = Refs { whole: !self.unread.iter().any(|path| path == "sessions" || session_of(path).is_some()), ..Refs::default() };
+        for (id, named) in &whole {
+            for digest in named.digests.keys() {
                 *refs.holders.entry(*digest).or_default() += 1;
             }
-            if id.contains('/') {
+            if !is_session(id) {
                 continue;
             }
-            for segment in named.results {
-                refs.results.entry(segment).or_default().insert(id.to_owned());
+            refs.slots.insert((*id).to_owned(), named.slots.iter().copied().collect());
+            if named.deleted == Some(true) {
+                continue;
             }
-            for asset in named.assets {
-                refs.assets.entry(asset).or_default().insert(id.to_owned());
+            let (mut at, mut limit, mut cut) = (named, u64::MAX, u64::MAX);
+            let mut passed = HashSet::from([*id]);
+            loop {
+                for (segment, _) in at.results.iter().filter(|(_, ordinal)| **ordinal < limit) {
+                    refs.results.entry(segment.clone()).or_default().insert((*id).to_owned());
+                }
+                for (asset, _) in at.assets.iter().filter(|(_, ordinal)| **ordinal < limit) {
+                    refs.assets.entry(asset.clone()).or_default().insert((*id).to_owned());
+                }
+                for (digest, _) in at.digests.iter().filter(|(_, ordinal)| **ordinal < limit) {
+                    refs.attached.entry(*digest).or_default().insert((*id).to_owned());
+                }
+                let Some(base) = &at.base else { break };
+                refs.bases.insert(base.session.clone());
+                (limit, cut) = (limit.min(cut).min(base.end), base.cut);
+                match whole.get_key_value(base.session.as_str()) {
+                    Some((base, next)) if passed.insert(*base) => at = next,
+                    _ => {
+                        refs.whole = false;
+                        break;
+                    }
+                }
             }
-            for digest in &named.digests {
-                refs.attached.entry(*digest).or_default().push(id.to_owned());
-            }
-            let digests = named.digests.into_iter().collect();
-            refs.sessions.insert(id.to_owned(), Named { base: named.base, slots: named.slots.into_iter().collect(), digests });
         }
         refs
     }

@@ -116,16 +116,31 @@ impl Worktrees {
         self.rows_of(self.all_records(cancel).await?, live, retained, inspect, size, cancel).await
     }
 
-    /// The row [`Self::list_managed`] gives entry `id`, inspected; `None` when it is gone.
-    pub async fn inspect_managed(
+    /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with every reason to keep one:
+    /// `pinned`, `favorite` (a conversation that keeps it is one, or which are cannot be told), and `decided`: its deletion was
+    /// decided and nothing came into it since.
+    pub async fn inspected(
         &self,
-        id: &str,
+        only: Option<&str>,
+        sessions: &Arc<dyn SessionSource>,
         live: &HashSet<String>,
-        retained: &HashSet<String>,
         cancel: &CancellationToken,
-    ) -> Result<Option<Value>, ScmFailure> {
-        let record = self.record(cancel, id).await?.into_iter().collect();
-        Ok(self.rows_of(record, live, retained, true, false, cancel).await?.pop())
+    ) -> Result<Vec<Value>, ScmFailure> {
+        let retained = sessions.stored_session_ids().await?;
+        let favorites = sessions.favorites().await;
+        let records = match only {
+            Some(id) => self.record(cancel, id).await?.into_iter().collect(),
+            None => self.all_records(cancel).await?,
+        };
+        let mut rows = self.rows_of(records.clone(), live, &retained, true, false, cancel).await?;
+        for (record, row) in records.iter().zip(&mut rows) {
+            let decided = record.state == "deleting" && !Self::is_automatic(record) && !self.worked_in_since(record, cancel).await.unwrap_or(true);
+            let mut sessions = record.owner_session_id.iter().chain(&record.shared_session_ids);
+            row["pinned"] = json!(is_pinned(record));
+            row["favorite"] = json!(favorites.as_ref().is_none_or(|favorites| sessions.any(|id| favorites.contains(id))));
+            row["decided"] = json!(decided);
+        }
+        Ok(rows)
     }
 
     async fn rows_of(

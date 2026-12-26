@@ -1335,6 +1335,8 @@ pub struct StoragePage {
     pub announce: Arc<dyn Fn(crate::storage::house::News) + Send + Sync>,
     /// The low-disk check was composed before the temporary-file sweeper there is once the core serves.
     pub temps: tokio::sync::watch::Sender<Option<Arc<crate::temp_sweep::TempSweeper>>>,
+    /// The page's work, the temporary-file sweeps and what the low-disk check asks of them.
+    pub work: Arc<crate::storage::Work>,
 }
 
 /// How long the code graph helper may take to drain before it is killed, when it retires idle and at the stop: the budget the
@@ -1615,10 +1617,12 @@ impl Real {
         temps: Arc<crate::temp_sweep::TempSweeper>,
         ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
         migration_ready: Arc<std::sync::atomic::AtomicBool>,
-        stop: tokio_util::sync::CancellationToken,
     ) {
         use crate::storage::keepers;
-        if let Err(error) = self.storage.media.run(|store| store.finish_deletes()).await.and_then(|ended| ended) {
+        let owner = ownership.clone();
+        let ours = keepers::StillOurs(Arc::new(move || owner.revalidate().is_ok()));
+        let ended = self.storage.media.run(move |store| if ours.holds() { store.finish_deletes() } else { Ok(()) });
+        if let Err(error) = ended.await.and_then(|ended| ended) {
             tracing::warn!(%error, "a deletion of pictures an earlier core began was not ended");
         }
         let (data, lane) = (temps.data_dir().to_path_buf(), self.maintenance_io);
@@ -1638,15 +1642,23 @@ impl Real {
             Arc::new(crate::storage::conversations::ConversationKeeper { data: data.clone(), lane, sessions: conversations.clone() }),
             Arc::new(keepers::Media(self.storage.media.clone())),
             Arc::new(keepers::Attachments { blobs, lane, busy: conversations.clone() }),
-            Arc::new(keepers::AgentWork { files, busy: conversations.clone() }),
+            Arc::new(keepers::AgentWork { files }),
             Arc::new(keepers::Temporary(temps)),
             Arc::new(keepers::Worktrees(self.storage.projects.clone())),
         ];
         let others = keepers.iter().flat_map(|keeper| keeper.roots().iter().copied()).collect();
         // Told early: it needs no more than the names of the folders and their sizes.
         keepers.insert(0, Arc::new(keepers::Rest { data: data.clone(), lane, others }));
-        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce: self.storage.announce.clone(), stop };
+        let (announce, work) = (self.storage.announce.clone(), self.storage.work.clone());
+        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce, work };
         let _ = self.storage.house.set(crate::storage::house::House::open(parts).await);
+    }
+
+    /// The deletions of stored data ask the sessions, agents and terminals who is at work: they end before any of those is shut
+    /// down, or what is gone counts as at rest.
+    pub fn storage_end_step(&self) -> StopStep {
+        let (work, within) = (self.storage.work.clone(), crate::lifecycle::ReleaseBudgets::default().close_data_handles / 4);
+        ("stored-data deletions", Box::pin(async move { work.end(within).await }))
     }
 
     /// The very first stop step (daemon.mjs:285, `stopHeartbeat?.()`): the timers are cleared at once and no check begins after it.
@@ -4853,10 +4865,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let worktree_task = worktree_maintenance.start(&maintenance_schedule, &now_ms, b.log.line_log(), worktree_stop.clone());
     let maintenance_loop = maintenance_schedule.start(mixdog_core_base::maintenance::DEFAULT_TICK, now_ms.clone(), maintenance_stop.clone());
     let late_temps = tokio::sync::watch::Sender::new(None);
+    let storage_work = crate::storage::Work::new(&b.cancel);
     // Not in a run's core (`mixdog exec`): it lives for one turn, on a data folder of its own.
     if b.acp_data_dir.is_none() {
         let reclaimers: Vec<Arc<dyn mixdog_core_base::disk_watch::Reclaim>> =
-            vec![worktree_maintenance.clone(), Arc::new(crate::temp_sweep::LateTemps(late_temps.subscribe()))];
+            vec![worktree_maintenance.clone(), Arc::new(crate::temp_sweep::LateTemps(late_temps.subscribe(), storage_work.clone()))];
         let watch = mixdog_core_base::disk_watch::DiskWatch::new(mixdog_core_base::disk_watch::DiskWatchDeps {
             probe: Arc::new(mixdog_core_base::disk_watch::DrivesInUse {
                 data_dir: b.data_dir.clone(),
@@ -6025,7 +6038,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
     ));
     builder.register(projects.clone())?;
-    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news, temps: late_temps };
+    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news, temps: late_temps, work: storage_work };
     let storage_ops = domain_inputs.scopes.scopes("storage").map_err(ComposeError::ComposeDomains)?;
     builder.register(Arc::new(crate::storage::service::StorageService::new(storage.house.clone(), storage_ops)))?;
     let thread_scm = Arc::new(

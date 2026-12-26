@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::storage::StorageCancelStorageCleanParams;
 use mixdog_app_protocol::v2::storage::StorageCleanCancelled;
+use mixdog_app_protocol::v2::storage::StorageCleanRun;
+use mixdog_app_protocol::v2::storage::StorageCleanStarted;
+use mixdog_app_protocol::v2::storage::StorageCleanState;
 use mixdog_app_protocol::v2::storage::StorageCleanStorageParams;
 use mixdog_app_protocol::v2::storage::StorageGetStorageSummaryParams;
 use mixdog_app_protocol::v2::storage::StorageItems;
@@ -51,12 +54,25 @@ impl StorageService {
 
     async fn clean(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: StorageCleanStorageParams = decode(req)?;
-        told(self.house()?.clean(params.input.ids, params.input.kind, params.input.force == Some(true))?)
+        let run = req.op.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |op| op.as_str().to_owned());
+        told(self.house()?.clean(run, params.input.ids, params.input.kind, params.input.force == Some(true))?)
     }
 
     async fn cancel(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: StorageCancelStorageCleanParams = decode(req)?;
         told(StorageCleanCancelled { cancelled: self.house()?.cancel(&params.run_id) })
+    }
+
+    /// The answer of a repeated [`Self::clean`] whose first was too long to keep. A run has the id of the op that started it.
+    fn clean_again(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let (left, run) = self.house()?.last_run().ok_or_else(|| failed(DOMAIN, "The cleanup is not on record any more."))?;
+        told(StorageCleanStarted { started: req.op.as_ref().is_some_and(|op| op.as_str() == run.run_id), run, left })
+    }
+
+    fn cancel_again(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: StorageCancelStorageCleanParams = decode(req)?;
+        let ends = |run: &StorageCleanRun| matches!(run.state, StorageCleanState::Stopping | StorageCleanState::Cancelled);
+        told(StorageCleanCancelled { cancelled: self.house()?.last_run().is_some_and(|(_, run)| run.run_id == params.run_id && ends(&run)) })
     }
 }
 
@@ -73,8 +89,6 @@ impl DomainService for StorageService {
     }
 
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
-        // A repeated op whose answer was not kept is told how the run is.
-        let again = || async { told(self.house.get().map(|house| house.summary().clean)) };
         match req.method.as_str() {
             "storage/getStorageSummary" => {
                 decode::<StorageGetStorageSummaryParams>(&req)?;
@@ -92,8 +106,8 @@ impl DomainService for StorageService {
                 let params: StoragePreviewStorageCleanParams = decode(&req)?;
                 told(self.house()?.preview(&params.input.ids)?).map(Reply::Value)
             }
-            "storage/cleanStorage" => self.ops.run(&req, None, || self.clean(&req), again).await,
-            "storage/cancelStorageClean" => self.ops.run(&req, None, || self.cancel(&req), again).await,
+            "storage/cleanStorage" => self.ops.run(&req, None, || self.clean(&req), || async { self.clean_again(&req) }).await,
+            "storage/cancelStorageClean" => self.ops.run(&req, None, || self.cancel(&req), || async { self.cancel_again(&req) }).await,
             other => Err(wrong_method(DOMAIN, other)),
         }
     }

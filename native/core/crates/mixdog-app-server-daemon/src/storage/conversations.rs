@@ -37,9 +37,13 @@ use crate::temp_sweep::TempSessions;
 pub trait Conversations: Send + Sync {
     /// Whether they may be judged and deleted now: this core owns the data folder, and none is still being converted.
     fn is_ready(&self) -> bool;
+    /// Whether this core still owns the data folder: asked before anything of it is deleted or written.
+    fn owns(&self) -> bool;
     async fn sessions(&self) -> Result<Vec<Session>, String>;
     /// Whether anything of the session runs or may use its files; `true` when that is not known.
     async fn in_use(&self, id: &str) -> bool;
+    /// The conversations at work now.
+    async fn at_work(&self) -> Vec<String>;
     /// Whether the session is an agent's whose report no parent has read yet.
     async fn is_unread(&self, id: &str) -> Result<bool, String>;
     /// `false` when the session's own admission refused.
@@ -64,7 +68,11 @@ pub struct CoreConversations {
 #[async_trait]
 impl Conversations for CoreConversations {
     fn is_ready(&self) -> bool {
-        self.migration_ready.load(Ordering::Acquire) && self.ownership.revalidate().is_ok()
+        self.migration_ready.load(Ordering::Acquire) && self.owns()
+    }
+
+    fn owns(&self) -> bool {
+        self.ownership.revalidate().is_ok()
     }
 
     async fn sessions(&self) -> Result<Vec<Session>, String> {
@@ -89,6 +97,16 @@ impl Conversations for CoreConversations {
 
     async fn in_use(&self, id: &str) -> bool {
         self.temps.in_use(id).await
+    }
+
+    async fn at_work(&self) -> Vec<String> {
+        let mut at_work = Vec::new();
+        for id in self.directory.loaded_ids() {
+            if self.temps.in_use(id.as_str()).await {
+                at_work.push(id.as_str().to_owned());
+            }
+        }
+        at_work
     }
 
     async fn is_unread(&self, id: &str) -> Result<bool, String> {
@@ -134,11 +152,10 @@ impl ConversationKeeper {
 
     /// The blobs conversation `id` holds, by their names: what is looked at once it is gone, for nothing else may name them then.
     pub fn blobs_of(around: &Around, id: &str) -> Vec<String> {
-        let named = around.refs.as_ref().and_then(|refs| refs.sessions.get(id));
-        named.map(|named| named.slots.iter().map(|(digest, _)| hex_of(digest)).collect()).unwrap_or_default()
+        around.refs.iter().flat_map(|refs| refs.slots_of(id)).map(|(digest, _)| hex_of(digest)).collect()
     }
 
-    fn found(&self, session: &Session, around: &Around, bases: &HashSet<&str>) -> Found {
+    fn found(&self, session: &Session, around: &Around) -> Found {
         let mut found = Found::new(session.id.clone(), Self::stamp(session));
         found.name = session.title.clone();
         found.detail = StorageItemDetail {
@@ -152,7 +169,7 @@ impl ConversationKeeper {
         found.whole = around.refs.is_some();
         let Some(refs) = &around.refs else { return found };
         // A conversation that goes on from this one reads its log on.
-        if !bases.contains(session.id.as_str()) {
+        if !refs.is_base(&session.id) {
             found.paths.push(self.data.join("sessions").join(&session.id));
             found.beside = refs.only_of(&session.id).iter().map(|(_, bytes)| bytes.next_multiple_of(UNIT)).sum();
         }
@@ -229,10 +246,9 @@ impl Keeper for ConversationKeeper {
     }
 
     async fn list(&self, around: &Around, cancel: &CancellationToken) -> Result<Vec<Found>, String> {
-        let bases = around.refs.as_ref().map(|refs| refs.bases()).unwrap_or_default();
         let mut found: Vec<Found> = Vec::new();
         for session in around.sessions.values() {
-            let mut one = self.found(session, around, &bases);
+            let mut one = self.found(session, around);
             if one.in_use.is_none() {
                 one.in_use = self.busy(&session.id, None).await;
             }
@@ -242,7 +258,11 @@ impl Keeper for ConversationKeeper {
         for (segment, _, stamp) in self.results(around, cancel).await.ok_or("the tool results were not read")? {
             let mut one = Found::new(format!("{RESULTS}{segment}"), stamp);
             one.detail.owner = Some(StorageOwner::Orphan);
-            one.in_use = refs.others_name_results(&segment_key(&segment), None).then_some(StorageRefusal::Needed);
+            one.in_use = if refs.others_name_results(&segment_key(&segment), None) {
+                Some(StorageRefusal::Needed)
+            } else {
+                (!refs.is_whole()).then_some(StorageRefusal::Unknown)
+            };
             one.safe = one.in_use.is_none();
             one.paths = vec![self.data.join("tool-results").join(segment)];
             found.push(one);
