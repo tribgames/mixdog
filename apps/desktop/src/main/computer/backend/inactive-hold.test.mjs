@@ -326,11 +326,20 @@ test(
   'a background semantic call releases its hold even when cleanup fails, and restores a repeated steal',
   windowsOnly,
   async () => {
+    // The watch runs on a clock only its own sleeps move: on a busy machine the real one ends it before the late steal.
+    const clocked = PS_INPUT.replaceAll('[System.Diagnostics.Stopwatch]', '[FixtureClock]');
+    assert.notEqual(clocked, PS_INPUT);
     const rows = await runFixture(
       `
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
+public sealed class FixtureClock {
+  public static long Now;
+  long from = Now;
+  public static FixtureClock StartNew() { return new FixtureClock(); }
+  public long ElapsedMilliseconds { get { return Now - from; } }
+}
 public sealed class ObservedInput { public bool Ready = true; public string Generation = "a"; public long Sequence = 7; }
 public static class MixInputObservation {
   public static ObservedInput Current = new ObservedInput();
@@ -386,6 +395,7 @@ public static class MixForegroundLock {
 '@
 ${LOAD_FUNCTIONS}
 Import-Functions 'input.ps1' @('Invoke-BackgroundWindow', 'Test-TargetWindow', 'Test-RestoreBaseline', 'Restore-UserForeground')
+function Start-Sleep($Milliseconds) { [FixtureClock]::Now += $Milliseconds }
 $rows = @()
 foreach ($scenario in @('enable_fails', 'focus_fails', 'resteal', 'delayed_unshielded')) {
   [MixWin32]::Releases = 0; [MixWin32]::FocusCalls = 0; [MixWin32]::Current = [IntPtr]2
@@ -405,7 +415,7 @@ foreach ($scenario in @('enable_fails', 'focus_fails', 'resteal', 'delayed_unshi
 }
 [Console]::WriteLine((ConvertTo-Json @($rows) -Compress))
 `,
-      { 'input.ps1': PS_INPUT }
+      { 'input.ps1': clocked }
     );
     const byName = Object.fromEntries(rows.map((row) => [row.scenario, row]));
     // The style comes off however the cleanup before it ended.

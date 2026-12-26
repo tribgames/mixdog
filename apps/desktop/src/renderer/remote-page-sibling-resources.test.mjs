@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { cpuMsOf } from './test-support/cpu-time.mjs';
+import { cpuMsEach } from './test-support/cpu-time.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 installTestDom(null, {
@@ -826,7 +826,7 @@ test('CSS left open anywhere is read in time that grows with its length', async 
     // Eight times the text: eight times the work, not sixty-four.
     const linear = () => large < 24 * Math.max(small, 5);
     // A busy machine stretches the long read's elapsed time: the CPU time decides then.
-    if (!linear()) [small, large] = [await cpuMsOf(() => read(texts[0])), await cpuMsOf(() => read(texts[1]))];
+    if (!linear()) [small, large] = await cpuMsEach(texts.map((text) => () => read(text)));
     assert.ok(linear(), `${shape}: ${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`);
   }
 });

@@ -1,49 +1,43 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, extname, relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { transformSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { build } from '../src/renderer/test-support/cached-build.mjs';
 
 const app = fileURLToPath(new URL('..', import.meta.url));
 const bootScriptSource = readFileSync(resolve(app, 'src/renderer/public/boot.js'), 'utf8');
 const source = (path) => resolve(app, path);
-const CODE = ['.ts', '.tsx', '.mts', '.js', '.mjs'];
-// After esbuild strips the types, every remaining static import or re-export names its module in one of these.
-const STATIC_IMPORT = /(?:^|[;\n])\s*(?:import|export)\b(?:[^'"();]*?\bfrom\s*)?\s*(['"])([^'"]+)\1/g;
-
-function resolveModule(from, specifier) {
-  if (!specifier.startsWith('.')) return null;
-  const base = resolve(dirname(from), specifier.replace(/\?.*$/, ''));
-  const candidates = [
-    base,
-    ...CODE.map((extension) => base + extension),
-    ...CODE.map((extension) => resolve(base, `index${extension}`)),
-  ];
-  return candidates.find((path) => existsSync(path) && statSync(path).isFile()) ?? null;
-}
+/** The module graph of `entries` as esbuild resolves it, the types stripped. */
+const graphOf = (...entries) =>
+  build({
+    entryPoints: entries.map(source),
+    absWorkingDir: app,
+    outdir: 'graph',
+    bundle: true,
+    write: false,
+    metafile: true,
+    packages: 'external',
+    format: 'esm',
+    logLevel: 'silent',
+  }).then(({ metafile }) => metafile.inputs);
+const DESKTOP_ENTRIES = ['src/renderer/main.tsx', 'src/renderer/i18n.ts', 'src/renderer/bootstrap.tsx'];
+const DIRECT_API = 'src/renderer/core-direct/install.ts';
+let rendererGraph;
+const renderer = () => (rendererGraph ??= graphOf(...DESKTOP_ENTRIES, DIRECT_API));
 
 /** The source modules the roots evaluate before anything they import dynamically: their static-import closure. */
-function staticGraph(entries, minModules = 50) {
-  const seen = new Set();
-  const visit = (path) => {
-    if (seen.has(path)) return;
-    seen.add(path);
-    const extension = extname(path);
-    if (!CODE.includes(extension)) return;
-    const loader = extension === '.tsx' ? 'tsx' : extension.endsWith('ts') ? 'ts' : 'js';
-    const { code } = transformSync(readFileSync(path, 'utf8'), { loader, format: 'esm', jsx: 'preserve' });
-    for (const [, , specifier] of code.matchAll(STATIC_IMPORT)) {
-      const target = resolveModule(path, specifier);
-      if (target) visit(target);
-    }
-  };
-  for (const entry of entries) visit(source(entry));
+function staticGraph(inputs, entries, minModules = 50) {
+  const seen = new Set(entries);
+  for (const path of seen) {
+    assert.ok(inputs[path], `${path} is in the graph`);
+    for (const imported of inputs[path].imports)
+      if (imported.kind === 'import-statement' && !imported.external) seen.add(imported.path);
+  }
   assert.ok(seen.size >= minModules, 'graph resolved');
-  return [...seen].map((path) => relative(app, path).replaceAll('\\', '/'));
+  return [...seen];
 }
 
 const absent = (graph, modules) => {
@@ -53,10 +47,11 @@ const absent = (graph, modules) => {
   }
 };
 
-test('the desktop renderer entry leaves phone push and remote transport code to first use', () => {
+test('the desktop renderer entry leaves phone push and remote transport code to first use', async () => {
   const graph = staticGraph(
+    await renderer(),
     // The desktop's boot: the entry, then the language and the shell it imports before the first paint.
-    ['src/renderer/main.tsx', 'src/renderer/i18n.ts', 'src/renderer/bootstrap.tsx']
+    DESKTOP_ENTRIES
   );
   assert.ok(graph.includes('src/renderer/App.tsx'));
   absent(graph, [
@@ -67,26 +62,15 @@ test('the desktop renderer entry leaves phone push and remote transport code to 
   ]);
 });
 
-test('building the direct API families imports neither the pairing window nor the terminal feed', () => {
-  const graph = staticGraph(['src/renderer/core-direct/install.ts']);
+test('building the direct API families imports neither the pairing window nor the terminal feed', async () => {
+  const graph = staticGraph(await renderer(), [DIRECT_API]);
   assert.ok(graph.includes('src/renderer/core-direct/api-settings.ts'));
   assert.ok(graph.includes('src/renderer/core-direct/api-terminal.ts'));
   absent(graph, ['src/main/remote-access-info.ts', 'src/renderer/core-direct/terminal-feed.ts']);
 });
 
 test('no part of the renderer reaches electron, what it loads on first use included', async () => {
-  const { metafile } = await build({
-    entryPoints: [source('src/renderer/main.tsx')],
-    absWorkingDir: app,
-    outdir: 'graph',
-    bundle: true,
-    write: false,
-    metafile: true,
-    packages: 'external',
-    format: 'esm',
-    logLevel: 'silent',
-  });
-  const modules = Object.entries(metafile.inputs);
+  const modules = Object.entries(await renderer());
   assert.ok(modules.length >= 1000, 'graph resolved');
   assert.deepEqual(
     modules.filter(([, { imports }]) => imports.some(({ path }) => path === 'electron')).map(([path]) => path),
@@ -94,8 +78,8 @@ test('no part of the renderer reaches electron, what it loads on first use inclu
   );
 });
 
-test('the renderer entry stays minimal ahead of i18n, core-direct install and bootstrap', () => {
-  const graph = staticGraph(['src/renderer/main.tsx'], 5);
+test('the renderer entry stays minimal ahead of i18n, core-direct install and bootstrap', async () => {
+  const graph = staticGraph(await renderer(), ['src/renderer/main.tsx'], 5);
   assert.ok(graph.includes('src/renderer/main.tsx'));
   assert.ok(graph.includes('src/renderer/shell-update-state.ts'));
   absent(graph, [
@@ -106,8 +90,8 @@ test('the renderer entry stays minimal ahead of i18n, core-direct install and bo
   ]);
 });
 
-test('the main process registers IPC without importing the handler families, post-boot services or every native catalog', () => {
-  const graph = staticGraph(['src/main/index.ts']);
+test('the main process registers IPC without importing the handler families, post-boot services or every native catalog', async () => {
+  const graph = staticGraph(await graphOf('src/main/index.ts'), ['src/main/index.ts']);
   assert.ok(graph.includes('src/main/ipc.ts'));
   absent(graph, [
     'src/main/ipc-file-dialogs.ts',

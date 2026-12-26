@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 
-import { cpuMsOf } from './test-support/cpu-time.mjs';
+import { cpuMsEach } from './test-support/cpu-time.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { assertKept, heldLiveDocument, shownOf, viewOf } from './test-support/live-markdown-reveal.mjs';
 import { applyStreamFade, StreamFadeTimeline } from './markdown-stream-fade';
@@ -491,7 +491,7 @@ test('long lines read in time that grows with their length', async () => {
       // Eight times the text: about 8 times the work when linear, 64 when each step reads the line again.
       const linear = () => long < Math.max(short, 0.5) * 24;
       // A busy machine stretches the long read's elapsed time: the CPU time decides then.
-      if (!linear()) [short, long] = [await cpuMsOf(() => run(texts[0])), await cpuMsOf(() => run(texts[1]))];
+      if (!linear()) [short, long] = await cpuMsEach(texts.map((text) => () => run(text)));
       assert.ok(linear(), `${name}, ${kind}: ${short} ms, then ${long} ms`);
     }
   }

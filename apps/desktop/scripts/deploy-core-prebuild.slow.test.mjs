@@ -1,9 +1,10 @@
 // deploy-core-prebuild.ps1 against a throwaway repository, build folder and build gate. The gate stands in for cargo: it
-// writes the programs and the artifact messages a build leaves, or, while `hold` lies beside it, waits to be told to stop.
+// writes the programs and the artifact messages a build leaves; while `hold` lies beside it, not before `release` does, and
+// not at all once told to stop; while `quiet` does, it refuses a build ahead.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -15,11 +16,15 @@ const GATE = `
 $target = Join-Path (Split-Path -Parent $PSScriptRoot) 'target'
 if ($args[0] -eq '--placement') { @{ Target = $target } | ConvertTo-Json; exit 0 }
 $commit = git rev-parse HEAD
-Add-Content (Join-Path $PSScriptRoot 'builds.txt') "$(if ($env:MIXDOG_GATE_PREBUILD -eq '1') { 'ahead' } else { 'deploy' }) $commit $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+if ($env:MIXDOG_GATE_PREBUILD -eq '1' -and (Test-Path (Join-Path $PSScriptRoot 'quiet'))) { throw 'quiet.on' }
+Add-Content (Join-Path $PSScriptRoot 'builds.txt') "$(if ($env:MIXDOG_GATE_PREBUILD -eq '1') { 'ahead' } else { 'deploy' }) $commit $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $PID"
 if ($env:MIXDOG_GATE_PREBUILD -eq '1' -and (Test-Path (Join-Path $PSScriptRoot 'hold'))) {
     $stop = [Threading.EventWaitHandle]::new($false, 'ManualReset', $env:MIXDOG_GATE_STOP_EVENT)
-    if (-not $stop.WaitOne(60000)) { 'never told to stop' }
-    exit 1
+    $limit = [DateTime]::UtcNow.AddMinutes(2)
+    while (-not (Test-Path (Join-Path $PSScriptRoot 'release'))) {
+        if ($stop.WaitOne(100)) { exit 1 }
+        if ([DateTime]::UtcNow -gt $limit) { throw 'neither released nor told to stop' }
+    }
 }
 $out = New-Item -ItemType Directory -Force (Join-Path $target 'release-local')
 foreach ($name in 'mixdogd', 'mixdog-askpass') {
@@ -35,7 +40,7 @@ function fixture(t) {
   const children = [];
   t.after(async () => {
     for (const child of children) {
-      if (child.exitCode !== null) continue;
+      if (child.exitCode !== null || child.signalCode !== null) continue;
       const gone = once(child, 'exit');
       execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });
       await gone;
@@ -66,6 +71,7 @@ function fixture(t) {
     MIXDOG_DEPLOY_BUILD_ROOT: deploy,
     CARGO_HOME: join(root, 'no-cargo-home'),
   };
+  let last;
   const run = (script, ...args) => {
     const child = spawn(
       'pwsh',
@@ -77,13 +83,14 @@ function fixture(t) {
       }
     );
     children.push(child);
+    last = child;
     let output = '';
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', (chunk) => {
         output += chunk;
       });
     }
-    return once(child, 'exit').then(([code]) => ({ code, output }));
+    return once(child, 'close').then(([code]) => ({ code, output }));
   };
   const lines = (path) => (existsSync(path) ? readFileSync(path, 'utf8').trim().split(/\r?\n/) : []);
   const builds = () => lines(join(tools, 'builds.txt')).map((line) => line.split(' '));
@@ -91,6 +98,12 @@ function fixture(t) {
     commit,
     builds,
     hold: join(tools, 'hold'),
+    release: join(tools, 'release'),
+    quiet: join(tools, 'quiet'),
+    gate: env.MIXDOG_CARGO_GATE,
+    buildLog: join(deploy, 'core-prebuild-build.log'),
+    leftovers: () => readdirSync(deploy).filter((name) => /^core-prebuild\.\d/.test(name)),
+    killLast: () => last.kill(),
     prebuild: (quiet = 0) => run('deploy-core-prebuild.ps1', '-QuietMinutes', String(quiet)),
     deployBuild: async (id) => {
       const path = join(root, 'result.json');
@@ -170,4 +183,85 @@ test('a ref that moves to another core ends the build and gets its own; one that
     [second, 'built'],
   ]);
   assert.equal((await f.deployBuild(second)).reused, true);
+});
+
+// Resolves once no process has this id.
+async function ended(pid) {
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await delay(100);
+  }
+}
+
+test('a gate that cannot run a build ahead, or cannot be told to stop one, is given none', { skip }, async (t) => {
+  for (const name of ['MIXDOG_GATE_PREBUILD', 'MIXDOG_GATE_STOP_EVENT']) {
+    const f = fixture(t);
+    const id = f.commit('native/core/main.rs', 'fn main() {}\n');
+    writeFileSync(f.gate, GATE.replaceAll(name, 'MIXDOG_OTHER'));
+    await f.prebuild();
+    assert.deepEqual(f.outcomes(), [[id, `not built: the build gate (${f.gate}) does not know a build ahead`]]);
+    assert.deepEqual(f.builds(), [], name);
+  }
+});
+
+test('no build ahead starts while the gate is quiet, and a deploy still builds', { skip }, async (t) => {
+  const f = fixture(t);
+  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
+  writeFileSync(f.quiet, '');
+  await f.prebuild();
+  assert.deepEqual(f.outcomes(), [[id, 'not built: quiet.on']]);
+  assert.deepEqual(f.builds(), []);
+  assert.equal((await f.deployBuild(id)).reused, false);
+});
+
+test('a second prebuild beside a running one builds nothing and leaves its log and result alone', {
+  skip,
+}, async (t) => {
+  const f = fixture(t);
+  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
+  writeFileSync(f.hold, '');
+  const first = f.prebuild();
+  await f.started(1);
+  writeFileSync(f.buildLog, 'the first one writes here\n');
+  const second = await f.prebuild();
+  assert.deepEqual([second.code, second.output.trim()], [0, 'another build ahead runs']);
+  assert.match(readFileSync(f.buildLog, 'utf8'), /the first one writes here/);
+  writeFileSync(f.release, '');
+  assert.deepEqual(await first, { code: 0, output: '' });
+  assert.deepEqual(f.outcomes(), [[id, 'built']]);
+  assert.equal(f.builds().length, 1);
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('a build whose prebuild was killed ends by itself, and the next prebuild builds', { skip }, async (t) => {
+  const f = fixture(t);
+  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
+  writeFileSync(f.hold, '');
+  const killed = f.prebuild();
+  await f.started(1);
+  f.killLast();
+  await killed;
+  await ended(Number(f.builds()[0][3]));
+  assert.match(readFileSync(f.buildLog, 'utf8'), /told to stop/);
+  assert.deepEqual(f.leftovers(), []);
+  rmSync(f.hold);
+  await f.prebuild();
+  assert.deepEqual(f.outcomes(), [[id, 'built']]);
+});
+
+test('a build ahead that is killed itself leaves no lock behind', { skip }, async (t) => {
+  const f = fixture(t);
+  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
+  writeFileSync(f.hold, '');
+  const orphaned = f.prebuild();
+  await f.started(1);
+  process.kill(Number(f.builds()[0][3]));
+  await orphaned;
+  rmSync(f.hold);
+  await f.prebuild();
+  assert.deepEqual(f.outcomes(), [[id, 'built']]);
 });

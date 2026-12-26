@@ -20,6 +20,15 @@ function Resolve-CargoGate {
     return ''
 }
 
+# Whether the gate can build ahead of a deploy: one that does not read both would run the build in an agent's slot at normal
+# priority and never hear that a deploy wants the worktree.
+function Test-GateBuildsAhead {
+    param([string]$Gate)
+    if (-not $Gate -or -not (Test-Path -LiteralPath $Gate -PathType Leaf)) { return $false }
+    $text = [IO.File]::ReadAllText($Gate)
+    return $text.Contains('$env:MIXDOG_GATE_PREBUILD') -and $text.Contains('$env:MIXDOG_GATE_STOP_EVENT')
+}
+
 # The mutex on the core build's worktree; with `-stop` behind it, the event that tells a build ahead to give it up. Another
 # build root is another worktree, so it has its own.
 function Get-CoreBuildLockName {

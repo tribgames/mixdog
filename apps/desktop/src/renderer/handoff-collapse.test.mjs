@@ -450,7 +450,9 @@ test('after a standalone wait ends, a fresh blocked report for the same session 
   }
 });
 
-test('a task report going from its waiting line to its card eases between them in one height seat', async () => {
+test('a task report going from its waiting line to its card eases between them in one height seat', async (t) => {
+  // No frame of the ease runs: a busy machine would paint some before the start height is read.
+  t.mock.method(window, 'requestAnimationFrame', () => 1);
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);

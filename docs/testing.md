@@ -428,6 +428,12 @@ What a rehearsal does not cover, and why:
 The rehearsal's npm package names `DRAFT_TAG` where a release's names `vX.Y.Z`; the rest of what it builds is what a release of
 the same commit builds.
 
+## The project's own Linux machine
+
+Its two runners share one user, and each test process that composes a core opens its own file watcher. Linux's default of 128 inotify
+instances per user is too few for both (`Too many open files (os error 24)`): `/etc/sysctl.d/60-mixdog-ci.conf` sets
+`fs.inotify.max_user_instances = 1024`.
+
 ## Kept build folders
 
 The project's own machines keep the Rust build folder between runs (`release-gate.yml` core-build, `mixdogd-linux` and `mixdogd-windows`, `mixdogd-build.yml`), emptied

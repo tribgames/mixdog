@@ -11,6 +11,9 @@
   the 35 deploys that built a core, for 22 hours of building; waiting for thirty quiet minutes serves 20, for 10 hours.
   -QuietMinutes 0 builds now, for a deploy that is about to be asked for.
 
+  One prebuild builds at a time on this machine (deploy-core-build.ps1 holds core-prebuild.lock); a second one says so and
+  ends. A build ends with the run that started it.
+
   One line per outcome goes to core-prebuild.log in the deploy's build folder, the last build's output beside it.
 #>
 [CmdletBinding()]
@@ -56,7 +59,7 @@ if ($Install -or $Uninstall) {
     }
     if ($foreign.Count) { throw "$($foreign -join ', ') is another hook; add its start of the task '$taskName' by hand" }
     $gate = Resolve-CargoGate
-    if (-not $gate -or [IO.File]::ReadAllText($gate) -notmatch 'MIXDOG_GATE_PREBUILD') { throw "the build gate ($gate) does not know a build ahead; put the new one in place first" }
+    if (-not (Test-GateBuildsAhead $gate)) { throw "the build gate ($gate) does not know a build ahead; put the new one in place first" }
     if ((Invoke-Git @('rev-parse', '--symbolic-full-name', 'HEAD')) -ne $Ref) { throw "$Repo does not have $Ref checked out" }
     $pwsh = (Get-Command pwsh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     # conhost --headless opens no window; the task's process outlives the shell whose commit started it.
@@ -82,9 +85,10 @@ function Get-RefTip {
 $gate = Resolve-CargoGate
 $where = Invoke-Helper @('--action=locations', "--gate=$gate")
 New-Item -ItemType Directory -Force -Path $where.root | Out-Null
-$resultPath = Join-Path $where.root 'core-prebuild.json'
+$resultPath = Join-Path $where.root "core-prebuild.$PID.json"
 $buildLog = Join-Path $where.root 'core-prebuild-build.log'
-$stop = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$(Get-CoreBuildLockName)-stop")
+# Heard by the build this run started alone; the event deploys set would end another run's.
+$stop = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$(Get-CoreBuildLockName)-stop-$PID")
 $runner = (Get-Process -Id $PID).Path
 
 while ($true) {
@@ -92,10 +96,10 @@ while ($true) {
     $rest = $tip.Since.AddMinutes($QuietMinutes) - [DateTimeOffset]::UtcNow
     if ($rest -gt [TimeSpan]::Zero) { Start-Sleep -Milliseconds ([Math]::Ceiling($rest.TotalMilliseconds)); continue }
 
-    Remove-Item -LiteralPath $buildLog, $resultPath -Force -ErrorAction SilentlyContinue
+    [void]$stop.Reset()
     $build = Start-Process -FilePath $runner -WindowStyle Hidden -PassThru -ArgumentList @(
         '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', "`"$(Join-Path $PSScriptRoot 'deploy-core-build.ps1')`"", '-Ahead',
+        '-File', "`"$(Join-Path $PSScriptRoot 'deploy-core-build.ps1')`"", '-Ahead', '-Supervisor', $PID,
         '-Repo', "`"$Repo`"", '-Commit', $tip.Commit, '-ResultPath', "`"$resultPath`"", '-LogPath', "`"$buildLog`"",
         '-CargoGate', "`"$gate`"", '-InstalledCore', "`"$(Join-Path $InstallDir 'resources\core\mixdogd.exe')`""
     )
@@ -109,6 +113,11 @@ while ($true) {
         if ($superseded) { [void]$stop.Set(); $build.WaitForExit() }
     }
     $result = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Remove-Item -LiteralPath $resultPath -Force
+    if ($result.busy) {
+        Write-Host $result.detail
+        break
+    }
     $outcome = if ($result.exitCode -eq 0) { if ($result.reused) { 'stored before' } else { 'built' } }
     elseif ($superseded) { "$Ref moved" }
     else { "not built: $($result.detail)" }
