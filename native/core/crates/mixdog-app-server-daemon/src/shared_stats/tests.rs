@@ -132,6 +132,8 @@ impl HttpSend for Fake {
             }
         };
         self.seen.lock().unwrap().push(request);
+        // No answer is there at once: what starts beside the request finds it under way.
+        tokio::task::yield_now().await;
         Ok(HttpResponse { status, headers, body: Box::new(OneChunk(Some(Bytes::from(body)))) })
     }
 }
