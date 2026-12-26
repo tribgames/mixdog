@@ -61,7 +61,7 @@ pub fn guess_context_window(model: &str, provider: &str) -> f64 {
     if m.starts_with("claude-") {
         return 200_000.0;
     }
-    if m.starts_with("gemini-3") || m.starts_with("gemini-2") {
+    if ["gemini-2", "gemini-3", "gemini-4"].iter().any(|line| m.starts_with(line)) {
         return 1_000_000.0;
     }
     if m.starts_with("gpt-5") || m.starts_with("gpt-6") {
@@ -367,7 +367,8 @@ mod tests {
 
     #[test]
     fn a_resource_name_is_guessed_the_window_of_the_model_it_names() {
-        for model in ["gemini-3.8-flash", "gemini-2.5-pro"] {
+        for model in ["gemini-4-neon", "gemini-3.8-flash", "gemini-2.5-pro"] {
+            assert_eq!(guess_context_window(model, "custom-abc"), 1_000_000.0, "{model}");
             assert_eq!(guess_context_window(&format!("models/{model}"), "custom-abc"), guess_context_window(model, "custom-abc"), "{model}");
         }
     }
