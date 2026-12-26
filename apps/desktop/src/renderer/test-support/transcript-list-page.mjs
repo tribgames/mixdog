@@ -11,9 +11,16 @@ const HARNESS = `
   import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
   import { createRoot } from 'react-dom/client';
   import { flushSync } from 'react-dom';
+  import { setHistoryPositions } from '../../../../packages/protocol-client/src/rows.ts';
+  import { PaneKeyContext } from './pane-key-context';
   import { SurfaceActiveContext } from './surface-activity';
+  import { wantsMarkdownParse } from './markdown-worker-client';
   import { SteerContext } from './steer-actions';
   import { TranscriptList } from './TranscriptList';
+  import { getReplyStyle, saveReplyStyle } from './reply-style-store';
+  import { settledReplyText } from './transcript-list-markdown-prefetch';
+  import { openReaderPlace } from './transcript-list-reader-place';
+  import { wholeRows } from './turn-fold';
   import { TurnChangesContext } from './TurnChangesCard';
   import { useConversationLinkSurfaces } from './use-conversation-link-surfaces';
   import { useConversationRowRenderer } from './use-conversation-row-renderer';
@@ -21,12 +28,19 @@ const HARNESS = `
   import { useTranscriptFollow } from './use-transcript-follow';
   import { useTranscriptReveal } from './use-transcript-reveal';
 
-  window.mixdogDesktop = { invokeCapability: async () => ({ value: null }), perfLog() {} };
+  window.mixdogDesktop = {
+    invokeCapability: async () => ({ value: null }), perfLog() {},
+    readReplyStyle: async () => getReplyStyle(), writeReplyStyle: async style => style,
+  };
   const steer = { actions: { sendNow() {}, cancel() {}, retry() {} }, draft: { current: null }, canSendNow: true };
   const noop = () => {};
   const session = 'work';
   // nudges: by row key, a box put at the end of what the row draws. provisional: the rows are a stored preview.
-  let state = { items: [], busy: true, liveItem: null, nudges: {}, active: true, visit: 0, dock: 0, provisional: false };
+  // bandRest: the rows reach the conversation's live end. spinner: what the core says of the running turn.
+  let state = {
+    items: [], busy: true, liveItem: null, liveThought: null, nudges: {}, active: true, visit: 0, dock: 0,
+    provisional: false, bandRest: false, spinner: null,
+  };
   const listeners = new Set();
   const store = {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -35,7 +49,8 @@ const HARNESS = `
   const pane = {};
 
   function Shell() {
-    const { items, busy, liveItem, nudges, active, visit, dock, provisional } = useSyncExternalStore(store.subscribe, store.get);
+    const { items, busy, liveItem, liveThought, nudges, active, visit, dock, provisional, bandRest, spinner } =
+      useSyncExternalStore(store.subscribe, store.get);
     const viewport = useRef(null);
     const content = useRef(null);
     const scrollToEndRef = useRef(noop);
@@ -44,15 +59,16 @@ const HARNESS = `
     pane.follow = follow;
     const { transcriptRows, settledTurnKeys } = useTranscriptRows({
       identity: session, sessionKey: session, settledItems: items, settledRowItems: items, failedTurnKeys: [],
-      precomputedTurnKeys: null, pendingItems: [], steerItems: [], liveItem, busy, commandBusy: false,
+      precomputedTurnKeys: null, pendingItems: [], steerItems: [], liveItem, liveThought, busy, commandBusy: false,
       commandActivityVisible: false, commandActivityStartedAt: 0, optimisticActivityStartedAt: 0,
+      following: follow.following, bandRest,
     });
     pane.rows = transcriptRows;
     const links = useConversationLinkSurfaces({}, {
       turnChangesSessionId: session, turnChangesBusy: busy, turnChangesRunning: false, runningTurnKey: '',
     });
     const { renderTranscriptRow } = useConversationRowRenderer({
-      snapshot: { sessionId: session, busy }, disclosureScope: session, readOnly: false, transitioning: false,
+      snapshot: { sessionId: session, busy, spinner: busy ? spinner : null }, disclosureScope: session, readOnly: false, transitioning: false,
       onOpenSettings: noop, settledItems: items, settledTurnKeys, optimisticActivityStartedAt: 0,
       submit: async () => true, questionCard: null, agentMode: false,
     });
@@ -75,7 +91,8 @@ const HARNESS = `
         <section className="conversation">
           <div className="transcript-shell">
             <div className="transcript" ref={viewport} role="log" tabIndex={0} onScroll={follow.handleScroll}
-              onWheel={follow.handleWheel} style={revealed ? undefined : { visibility: 'hidden' }}>
+              onWheel={follow.handleWheel} onPointerDown={follow.handlePointerDown} onPointerUp={follow.handlePointerUp}
+              style={revealed ? undefined : { visibility: 'hidden' }}>
               <div className="thread">
                 <TranscriptList sessionKey={session} rows={transcriptRows} viewport={viewport} content={content}
                   shouldAnchorBottom={follow.following} scrollToEndRef={scrollToEndRef}
@@ -83,7 +100,8 @@ const HARNESS = `
                   hasScrollGesture={follow.hasScrollGesture} hasTouchScroll={follow.holdsScrollCorrections}
                   touchHoldsCorrections={follow.touchHoldsCorrections}
                   onSelectionAutoScroll={follow.handleSelectionAutoScroll}
-                  onSelectionHold={follow.handleSelectionHold} renderRow={renderRow} />
+                  onSelectionHold={follow.handleSelectionHold} onFollowYield={follow.pause}
+                  onFollowReturn={follow.resume} renderRow={renderRow} />
               </div>
             </div>
           </div>
@@ -130,18 +148,43 @@ const HARNESS = `
     port.scrollTop = at;
     return px;
   };
+  /** How much of the view, in px, stands without what its replies say: rows not mounted, a reply still to parse, blocks out
+   *  of the page. */
+  const unshown = () => {
+    const port = view().getBoundingClientRect();
+    const inView = box => Math.max(0, Math.min(box.bottom, port.bottom) - Math.max(box.top, port.top));
+    let px = blank();
+    for (const row of document.querySelectorAll('.transcript-virtual-row')) {
+      if (inView(row.getBoundingClientRect()) === 0) continue;
+      const waits = row.querySelector('.markdown > [data-transcript-pending]:only-child');
+      if (waits) px += inView(row.getBoundingClientRect());
+      else for (const box of row.querySelectorAll('[data-md-parked]')) px += inView(box.getBoundingClientRect());
+    }
+    return Math.round(px);
+  };
+  const topOf = box => box.getBoundingClientRect().top;
+  /** The block of a reply, or the row, in the middle of the view: the next one down where that is between two. */
+  const underEye = () => {
+    const port = view().getBoundingClientRect();
+    let box = null;
+    for (let y = port.top + port.height / 2; !box; y += 4) {
+      const line = document.elementFromPoint(port.left + port.width / 2, y);
+      box = line.closest('[data-md-unit]') ?? line.closest('.transcript-virtual-row');
+    }
+    return { box, top: topOf(box) };
+  };
   const rowsInView = () => {
     const port = view().getBoundingClientRect();
     return [...document.querySelectorAll('.transcript-virtual-row')].filter(row => {
       const box = row.getBoundingClientRect();
       return box.bottom > port.top && box.top < port.bottom;
-    }).length;
+    });
   };
 
   window.fixture = {
     /** A conversation of \`rows\` rows at its followed end, its last reply streaming. */
-    async open(rows) {
-      const items = [];
+    async open(rows, given = []) {
+      const items = given.map(item => setHistoryPositions(item, item.id, item.id));
       for (let turn = 0, count = 0; count < rows; turn += 1) {
         const at = 1000 + turn * 100;
         items.push({ kind: 'user', id: 'u' + turn, text: 'Prompt ' + turn, at });
@@ -154,10 +197,12 @@ const HARNESS = `
       }
       items.push({ kind: 'user', id: 'live-prompt', text: 'Write the reply', at: 9_000_000 });
       state = { ...state, items, liveItem: { kind: 'assistant', id: 'live', text: 'The reply streams in with a first paragraph.', at: 9_000_100, streaming: true } };
-      flushSync(() => createRoot(document.getElementById('root')).render(<Shell />));
+      flushSync(() =>
+        createRoot(document.getElementById('root')).render(<PaneKeyContext.Provider value="pane"><Shell /></PaneKeyContext.Provider>)
+      );
       await document.fonts.ready;
       await settle();
-      return pane.rows.length;
+      return wholeRows(pane.rows).length;
     },
     /** What \`act\` costs until the page stands again; \`mounted\` is the most rows standing at one time. */
     async cost(act, ...args) {
@@ -169,7 +214,7 @@ const HARNESS = `
       await settle();
       watch.disconnect();
       const { measured, reads, forced, changes, rendered } = window.work;
-      return { measured: measured.size, reads, forced, changes, rendered, mounted, inView: rowsInView() };
+      return { measured: measured.size, reads, forced, changes, rendered, mounted, inView: rowsInView().length };
     },
     /** One frame of a fade: the text on the page changes and no row's height. */
     fade() {
@@ -196,16 +241,18 @@ const HARNESS = `
     wheel(sign) { view().dispatchEvent(new WheelEvent('wheel', { deltaY: sign * 120, bubbles: true })); },
     pause() { pane.follow.pause(); },
     /** Each scroll of \`by\` px, one a frame: what is blank as it is painted unheard, and once it was heard. */
-    async blankAfter(steps, wheel = false) {
+    async blankAfter(steps, wheel = false, look = blank) {
       pane.follow.pause();
       const unheard = [];
       const heard = [];
       for (const by of steps) {
+        // As a reader's scroll reaches the page: before its frame, not from within one.
+        await new Promise(resolve => setTimeout(resolve));
         if (wheel) window.fixture.wheel(Math.sign(by));
         window.fixture.scroll(by);
-        unheard.push(blank());
+        unheard.push(look());
         await frame();
-        heard.push(blank());
+        heard.push(look());
       }
       return { unheard, heard };
     },
@@ -223,6 +270,59 @@ const HARNESS = `
       await settle();
     },
     follow() { flushSync(() => pane.follow.resume()); },
+    style(next) { flushSync(() => void saveReplyStyle(next)); },
+    /** Each scroll of \`by\` px, one a frame: what is unshown as it is painted unheard, and once it was heard; and how far,
+     *  in px, the line under the eye moved but for the scroll: in the scroll's frame and in the frames after it. */
+    async unshownAfter(steps, { wheel = false, each = () => {} } = {}) {
+      const away = (line, to) => (line.box.isConnected && line.box.getClientRects().length > 0 ? Math.abs(topOf(line.box) - to) : 0);
+      const steady = { unheard: [], heard: [], moved: [] };
+      for (const by of steps) {
+        each();
+        const before = underEye();
+        const { unheard, heard } = await window.fixture.blankAfter([by], wheel, unshown);
+        const after = underEye();
+        const inFrame = away(before, before.top - by);
+        await frame();
+        await frame();
+        steady.unheard.push(...unheard);
+        steady.heard.push(...heard);
+        steady.moved.push(Math.round(Math.max(inFrame, away(after, after.top))));
+      }
+      return steady;
+    },
+    unshown,
+    /** At least \`count\` of the replies too long to be parsed in a scroll have a parse. */
+    async parsedAhead(count) {
+      const long = pane.rows.map(settledReplyText).filter(text => text.length > 4096);
+      while (long.filter(text => !wantsMarkdownParse(text)).length < count) await frame();
+      await settle();
+    },
+    /** How far from the view, in px, the farthest block of a reply stands that could be out of the page, and the nearest
+     *  that is. */
+    blocks() {
+      const port = view().getBoundingClientRect();
+      const away = box => Math.max(0, port.top - box.bottom, box.top - port.bottom);
+      const inner = [...document.querySelectorAll('.markdown > [data-md-unit]')].filter(box => box.previousElementSibling && box.nextElementSibling);
+      const distances = boxes => boxes.map(box => Math.round(away(box.getBoundingClientRect())));
+      return {
+        mounted: Math.max(0, ...distances(inner)),
+        parked: Math.min(Infinity, ...distances([...document.querySelectorAll('.markdown > [data-md-parked]')])),
+      };
+    },
+    /** The view is taken to the record \`id\`, as from the list of prompts or a find (\`place\`): what is unshown in each
+     *  frame after, and what the rows in view say in the end. */
+    async jumpTo(id, place) {
+      await new Promise(resolve => setTimeout(resolve));
+      pane.follow.pause();
+      openReaderPlace('pane', session, { position: id, top: 0, ...place });
+      const frames = [];
+      for (let at = 0; at < 30; at += 1) {
+        await frame();
+        frames.push(unshown());
+      }
+      await settle();
+      return { frames, says: rowsInView().map(row => row.textContent).join(' ') };
+    },
     set, settle, frame, view, rowOf, pane,
     state: () => state,
     mounted: () => [...document.querySelectorAll('.transcript-virtual-row')].map(row => row.dataset.timelineKey),
@@ -340,8 +440,8 @@ const bundle = () =>
 
 /** A conversation of `rows` rows at its followed end, its last reply streaming. `launch` starts the file's Chrome
  *  (freshPage); at a `ratio` of 0 the page has that Chrome's own. */
-export async function openedList(t, rows, { launch, ratio = 1 } = {}) {
-  const page = await freshPage(t, { launch });
+export async function openedList(t, rows, { launch, ratio = 1, items = [], style = 'full' } = {}) {
+  const page = await freshPage(t, { launch, replyStyle: style });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error.stack ?? error)));
   t.after(() => assert.deepEqual(errors, []));
@@ -351,6 +451,9 @@ export async function openedList(t, rows, { launch, ratio = 1 } = {}) {
   );
   await page.evaluate(PROBE);
   await (await bundle())(page);
-  assert.ok((await page.evaluate((count) => window.fixture.open(count), rows)) >= rows, 'every row is loaded');
+  assert.ok(
+    (await page.evaluate((count, given) => window.fixture.open(count, given), rows, items)) >= rows,
+    'every row is loaded'
+  );
   return page;
 }

@@ -1059,7 +1059,8 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
      proportional figures made the whole row twitch. */
   font-variant-numeric: tabular-nums;
 }
-.tool-header.tool-activity-item-header[data-disclosure="false"] {
+.tool-header.tool-activity-item-header[data-disclosure="false"],
+.tool-header.tool-activity-header[data-disclosure="false"] {
   cursor: default;
 }
 .tool-activity-item-header > :not(.tool-activity-item-toggle) {
@@ -1385,12 +1386,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   min-width: 0;
   display: flow-root;
 }
-/* The row's label answers the pointer: the verb comes up to full ink. The
-   hit target is the text, so the text is what responds. */
+/* Under the keyboard's focus the verb comes up to full ink; under the pointer the words keep theirs, or a sweep over them
+   reads as blinking. */
 .tool-title.tool-activity-item-title b {
   transition: color var(--mx-motion-ink);
 }
-.tool-activity-item-header:hover:not(:disabled) .tool-activity-item-title b,
 .tool-activity-item-header:focus-visible .tool-activity-item-title b {
   color: var(--mx-text);
 }
@@ -1749,6 +1749,14 @@ html[data-mixdog-mobile-tabs] .thought-words[data-short] {
 }
 .thought-words[data-cut="start"] {
   mask-image: linear-gradient(to top, #000 calc(100% - 20px), transparent);
+}
+.thought-words[data-cut="both"] {
+  mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+/* Words that came in here scroll in their lines. No bar: it would come with the ninth line and wrap the eight anew. */
+.thought-words[data-short][data-came] {
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 .thought-more {
   display: none;

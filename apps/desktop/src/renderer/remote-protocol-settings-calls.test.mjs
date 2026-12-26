@@ -96,6 +96,20 @@ test('the Markdown default view is read from this PC’s config and written ther
   assert.equal(await unset.call('readMarkdownDefaultView', []), 'preview');
 });
 
+test('the reply style is read from this PC’s config and written there, the short one until chosen', async () => {
+  const { sent, call } = scripted({
+    sections: { 'config:desktop': { value: { replyStyle: 'full' } } },
+    replies: { 'config/value/write': { values: ['answer'] } },
+  });
+  assert.equal(await call('readReplyStyle', []), 'full');
+  assert.equal(await call('writeReplyStyle', ['answer']), 'answer');
+  assert.deepEqual(sent, [
+    { method: 'config/value/write', params: { path: 'desktop.replyStyle', value: 'answer', announce: 'desktop' } },
+  ]);
+  const unset = scripted({ sections: { 'config:desktop': { value: {} } } });
+  assert.equal(await unset.call('readReplyStyle', []), 'concise');
+});
+
 test('what a phone has shown once it notes in this PC’s config; nothing else is written that way', async () => {
   const { sent, call } = scripted({ replies: { 'config/value/write': { values: [true] } } });
   assert.equal(await call('noteShownOnce', ['releaseSeen', '1.5.10']), null);

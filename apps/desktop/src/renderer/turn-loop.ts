@@ -135,6 +135,19 @@ export function turnLoopOf(items: readonly TranscriptItem[], live: LiveLoop): Tu
   return now.size ? { ends, live: now } : { ends };
 }
 
+/** `loop`, where each end in `silent`, whose turn left no row, has what it waits on named at the end shown before it. */
+export function waitingAtShownEnds(loop: TurnLoop, silent: ReadonlyMap<string, TranscriptItem>): TurnLoop {
+  let live: Map<string, TurnLoopEnd> | undefined;
+  for (const [id, shown] of silent) {
+    const waiting = endIn(loop, id)?.waiting;
+    if (!waiting) continue;
+    live ??= new Map(loop.live);
+    const at = String(shown.id);
+    live.set(at, { ...(endIn(loop, at) ?? { continues: true }), waiting });
+  }
+  return live ? { ...loop, live } : loop;
+}
+
 /** The loops of a stretch of history shown above the live rows: the live rows' own where both hold an end. */
 export function joinedTurnLoop(shown: TurnLoop, live: TurnLoop): TurnLoop {
   const over = new Map([...(shown.live ?? [])].filter(([id]) => !live.ends.has(id)));

@@ -355,7 +355,9 @@ export function useTranscriptFollow({
     // A new press takes the place of one whose release never came.
     forgetPress.current();
     const wasHeld = endHeld();
+    const element = viewport.current;
     barPressed.current = true;
+    element?.setAttribute('data-bar-held', '');
     nativeAt.current = Date.now();
     nativeMotionAt.current = 0;
     if (followingRef.current && !wasHeld) {
@@ -365,6 +367,7 @@ export function useTranscriptFollow({
     }
     const forget = (): void => {
       unlisten();
+      element?.removeAttribute('data-bar-held');
       releasePress.current = () => undefined;
       forgetPress.current = () => undefined;
     };

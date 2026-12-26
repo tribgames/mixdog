@@ -11,6 +11,7 @@ import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { easedAt } from './test-support/height-motion.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const VIEWPORT = { width: 1000, height: 700 };
 
@@ -246,7 +247,8 @@ const HARNESS = `
       const space = () => view().querySelector('.transcript-virtual-space');
       const measure = () => ({
         ...sample(space(), []),
-        band: view().querySelector('.live-activity-slot')?.getBoundingClientRect().top,
+        // The working line's mark, in a row of its own or in the header of the group it stands in.
+        line: [...view().querySelectorAll('.live-activity-icon')].at(-1)?.getBoundingClientRect().top,
       });
       const before = measure();
       const startedAt = performance.now();
@@ -382,6 +384,7 @@ async function openPage(t, { reduced = false } = {}) {
   })();
   const { assets, browser } = await shared;
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   t.after(() => page.close());
   await page.bringToFront();
   const errors = [];
@@ -439,7 +442,7 @@ const assertJudged = (run, label) => {
   }
 };
 
-test('live rows take their leading space with them and keep the working line pinned', async (t) => {
+test('live rows take their leading space with them, a call takes the working line in, and the line stays pinned', async (t) => {
   const { page, errors } = await openPage(t);
   const items = [...history(6, 3), { kind: 'user', id: 'u9', text: 'Build it', at: 9_000 }];
   await page.evaluate((s) => window.fixture.mount(s), { items, busy: true, activityAt: 9_000 });
@@ -453,11 +456,14 @@ test('live rows take their leading space with them and keep the working line pin
     items.push(item);
     const run = await page.evaluate((s) => window.fixture.arrival(s), { items, busy: true, activityAt: 9_000 });
     const rest = run.frames.at(-1).box;
-    assert.equal(run.frames[0].box, run.before.box, `${item.id}: no leading space before the row starts`);
-    assert.ok(rest > run.before.box, `${item.id}: row appeared`);
-    assertEased(run, run.before.box, rest, item.id);
+    if (item.kind === 'tool') assert.equal(run.frames.length, 1, `${item.id}: lands at once`);
+    else {
+      assert.equal(run.frames[0].box, run.before.box, `${item.id}: no leading space before the row starts`);
+      assert.ok(rest > run.before.box, `${item.id}: row appeared`);
+      assertEased(run, run.before.box, rest, item.id);
+    }
     for (const frame of run.frames) {
-      assert.ok(Math.abs(frame.band - run.before.band) <= 1, `${item.id}: working line stays in place`);
+      assert.ok(Math.abs(frame.line - run.before.line) <= 1, `${item.id}: working line stays in place`);
       assert.ok(Math.abs(frame.offEnd) <= 1, `${item.id}: followed end stays pinned`);
     }
   }
@@ -498,7 +504,7 @@ test('a pre-send compaction inserts its divider and both gaps without moving the
   });
   assert.equal(run.frames[0].box, run.before.box, 'no instant gap above the already visible prompt');
   assert.ok(run.frames.at(-1).box > run.before.box, 'the divider and spacing landed');
-  for (const frame of run.frames) assert.ok(Math.abs(frame.band - run.before.band) <= 1);
+  for (const frame of run.frames) assert.ok(Math.abs(frame.line - run.before.line) <= 1);
   assert.deepEqual(errors, []);
 });
 
@@ -551,7 +557,7 @@ test('a prompt sent while a reply streams paints where it rests from its first f
   assert.deepEqual(errors, []);
 });
 
-test('a tool and working line arriving together take one step with reduced motion and ease otherwise', async (t) => {
+test('a tool and the working line in its header arrive together in one step', async (t) => {
   const { page, errors } = await openPage(t);
   const items = [...history(6, 3), { kind: 'user', id: 'u9', text: 'Build it', at: 9_000 }];
   for (const reduced of [false, true]) {
@@ -563,9 +569,8 @@ test('a tool and working line arriving together take one step with reduced motio
       activityAt: 9_000,
     });
     const rest = run.frames.at(-1);
-    assert.ok(rest.box > run.before.box && rest.band != null, 'both rows have appeared');
-    if (reduced) assert.equal(run.frames.length, 1, 'no intermediate frame');
-    else assertEased(run, run.before.box, rest.box, 'simultaneous arrival');
+    assert.ok(rest.box > run.before.box && rest.line != null, 'both have appeared');
+    assert.equal(run.frames.length, 1, 'no intermediate frame');
     await page.evaluate(() => window.fixture.leave());
   }
   assert.deepEqual(errors, []);
@@ -590,7 +595,7 @@ test('a live question replaces the typing bubble without briefly losing its spac
   assert.deepEqual(errors, []);
 });
 
-test('a round a live call brings to the followed end eases in, the end pinned every frame', async (t) => {
+test('a round a live call brings to the followed end stands whole at once, the end pinned every frame', async (t) => {
   const { page, errors } = await openPage(t);
   const before = [...history(6, 3), { kind: 'user', id: 'u9', text: 'Build it', at: 9_000 }];
   const mounted = await page.evaluate((s) => window.fixture.mount(s), {
@@ -608,8 +613,8 @@ test('a round a live call brings to the followed end eases in, the end pinned ev
   );
   const rest = run.frames.at(-1).box;
   assert.ok(rest >= 24, `the round rests drawn (${rest}px)`);
-  assertEased(run, 0, rest, 'the live round');
   for (const [at, frame] of run.frames.entries()) {
+    assert.equal(frame.box, rest, `frame ${at}: the round's height`);
     assert.ok(Math.abs(frame.offEnd) <= 1, `frame ${at}: ${frame.offEnd}px off the end`);
     assert.equal(frame.following, true, `frame ${at}: still following`);
   }
@@ -861,7 +866,7 @@ test('a session left while a call comes into an open round and its body opens ke
   assert.deepEqual(errors, []);
 });
 
-test('entering transcript lands arriving tool seats immediately while live arrivals after reveal still ease', async (t) => {
+test('entering transcript lands arriving seats immediately while live arrivals after reveal still ease', async (t) => {
   const { page, errors } = await openPage(t);
   const base = history(5, 2);
   await page.evaluate((s) => window.fixture.mount(s), { items: base, busy: true });
@@ -886,15 +891,15 @@ test('entering transcript lands arriving tool seats immediately while live arriv
 
   // Once revealed, a real live arrival still eases on the row-height clock.
   await page.evaluate(() => window.fixture.setEntering(false));
-  const liveItems = [...enteringItems, ...turn(10, 4).slice(0, 5)];
-  const liveKey = 's1:c10-0:tool-activity';
+  const liveItems = [...enteringItems, ...turn(10, 4).slice(0, 6)];
+  const liveKey = 's1:a10';
   const live = await page.evaluate(
     (next, key) => window.fixture.step(next, key, 30),
     { items: liveItems, busy: true },
     liveKey
   );
   const liveFinal = live.frames.at(-1).box;
-  assert.ok(liveFinal > 20, `live tool row rests at ${liveFinal}px`);
+  assert.ok(liveFinal > 20, `the live reply rests at ${liveFinal}px`);
   assertEased(live, 0, liveFinal, 'live arrival after reveal');
   assert.deepEqual(errors, []);
 });

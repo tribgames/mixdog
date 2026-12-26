@@ -44,6 +44,7 @@ export const SETUP_PREFERENCE_ACTIONS = {
   notificationEvents: 'set_notification_preferences',
   notificationQuietHours: 'set_notification_preferences',
   nextMessageSuggestion: 'set_appearance',
+  replyStyle: 'set_appearance',
   startScreen: 'set_appearance',
   sessionTabs: 'set_appearance',
   terminalScrollback: 'set_appearance',

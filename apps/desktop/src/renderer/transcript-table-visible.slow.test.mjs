@@ -9,6 +9,7 @@ import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const CAPTURES = process.env.MIXDOG_TABLE_CAPTURES ?? '';
 
@@ -20,6 +21,7 @@ const HARNESS = `
   import { desktopStreamingTailSnapshotsEqual } from './desktop-snapshot-store';
   import { createSessionLaneStore, useSessionLane } from './session-lane-store';
   import { TranscriptAssistantRow } from './TranscriptAssistantRow';
+  import { transcriptReach } from './transcript-flow-virtualizer';
   import { TranscriptList } from './TranscriptList';
   import { useStreamingTail, useTranscriptRows } from './use-conversation-rows';
   import { useTranscriptFollow } from './use-transcript-follow';
@@ -137,6 +139,22 @@ const HARNESS = `
     };
     requestAnimationFrame(check);
   });
+  // Whether the table's block parks within the same cap.
+  window.tableParks = () => new Promise((resolve) => {
+    let count = 0;
+    const check = () => {
+      const parked = window.tableBlock().hasAttribute('data-md-parked');
+      count += 1;
+      if (parked || count >= SETTLE_FRAMES) resolve(parked);
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+  // Where, from the view's top, the blocks below a view at rest begin to park.
+  window.reachEdge = () => {
+    const { clientHeight } = document.querySelector('.transcript');
+    return clientHeight + transcriptReach(clientHeight, 0).leastPx;
+  };
 
   window.fixture = {
     mount(sessionId, prompt) {
@@ -326,6 +344,7 @@ async function buildAssets() {
  *  far blocks parked. */
 async function openReply(t, browser, assets, { session, prompt = 'Compare the runs.', width = 900, holdFrom }) {
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.bringToFront();
@@ -372,9 +391,9 @@ async function expectShown(page, label) {
   assert.deepEqual(blank, [], `${label}: every block in view shows its content`);
 }
 
+/** Blocks a scroll kept beyond the reach at rest leave once the view has rested a while. */
 async function expectTableParked(page, label) {
-  const parked = await page.evaluate('window.tableBlock().hasAttribute("data-md-parked")');
-  assert.ok(parked, `${label}: the table is parked`);
+  assert.ok(await page.evaluate('window.tableParks()'), `${label}: the table is parked`);
 }
 
 test('a table in view always shows its content', async (t) => {
@@ -390,18 +409,18 @@ test('a table in view always shows its content', async (t) => {
     const { page, errors } = await openReply(t, browser, assets, { session: 'table-edge' });
     await settle(page, 'window.scrollToRatio(0)', 'at the top');
     await expectTableParked(page, 'at the top');
-    // The box's top exactly on the reach's far edge (one viewport below the
-    // view): the observer counts the touching box as within reach.
+    // The box's top exactly on the reach's far edge: the observer counts
+    // the touching box as within reach.
     await settle(
       page,
       `(() => {
         const viewport = window.viewport();
-        viewport.scrollTop += window.tableTop() - 2 * viewport.clientHeight;
+        viewport.scrollTop += window.tableTop() - window.reachEdge();
         return window.settled();
       })()`,
       'at the reach edge'
     );
-    const edge = await page.evaluate('window.tableTop() - 2 * window.viewport().clientHeight');
+    const edge = await page.evaluate('window.tableTop() - window.reachEdge()');
     assert.equal(edge, 0, 'the table box touches the reach edge');
     // Then the reader scrolls on until the table is in the middle of the view.
     while ((await page.evaluate('window.tableTop()')) > 150) {

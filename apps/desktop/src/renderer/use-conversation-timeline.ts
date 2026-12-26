@@ -7,7 +7,7 @@ import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { commandActivityStartedAt, commandShowsActivity } from './transcript-status';
 import { useConversationFollowEffects } from './use-conversation-follow-effects';
-import { groupSteps, type TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
 import { cardsWithCallsAbove, placeOfFirstRecord, useTranscriptRows } from './use-conversation-rows';
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
@@ -33,14 +33,20 @@ import {
   voidReaderPlace,
 } from './transcript-list-reader-place';
 import { useTranscriptJump, waitingTranscriptJump } from './transcript-jump';
+import { chooseWork } from './working-line';
 
 const idOf = (item: { id?: unknown } | undefined | null): string | undefined =>
   item?.id === undefined || item.id === null ? undefined : String(item.id);
 const singleItem = (row: TranscriptRowModel | undefined) => (row && 'item' in row ? row.item : undefined);
-const firstItemId = (row: TranscriptRowModel | undefined): string | undefined =>
-  idOf(row?._tag === 'ToolActivity' ? groupSteps(row)[0] : singleItem(row));
-const lastItemId = (row: TranscriptRowModel | undefined): string | undefined =>
-  idOf(row?._tag === 'ToolActivity' ? groupSteps(row).at(-1) : singleItem(row));
+const firstItemId = (row: TranscriptRowModel | undefined): string | undefined => {
+  if (row?._tag === 'TurnWork') return firstItemId(row.rows[0]);
+  return idOf(row?._tag === 'ToolActivity' ? groupSteps(row)[0] : singleItem(row));
+};
+const lastItemId = (row: TranscriptRowModel | undefined): string | undefined => {
+  // Open, its rows stand under it and say for themselves.
+  if (row?._tag === 'TurnWork') return lastItemId(row.open ? row.rows[0] : row.rows.at(-1));
+  return idOf(row?._tag === 'ToolActivity' ? groupSteps(row).at(-1) : singleItem(row));
+};
 
 /** The ids of the first and last transcript items in the reader's view: the rows the viewport crosses where it is
  *  scrolled to now (the list's own sizes say which; the rows it draws follow a frame later), from the first row downward
@@ -242,6 +248,7 @@ export function useConversationTimeline({
       commandActivityStartedAt: commandActivityStartedAt(snapshot),
       optimisticActivityStartedAt,
       room,
+      following,
       footerFollowsCards: !agentMode,
       bandRest: !agentMode && !source.transcriptHasNewer,
     });
@@ -259,6 +266,18 @@ export function useConversationTimeline({
   useReaderPlaceVersion();
   const opening = draftMode ? null : pendingReaderPlace(pane, sessionKey);
   const placedRows = !opening || rowOfPlace(transcriptRows, opening) >= 0;
+  // A record the reader is taken to behind a turn's line has it opened; one they stood at stays folded, as it is now.
+  // The rows behind a line are read as they were cut: calls after a question stand behind another line than those before.
+  const behindLine = useMemo(() => {
+    if (placedRows || opening?.top !== 'center') return undefined;
+    const shut = transcriptRows.filter((row): row is TurnWorkRow => row._tag === 'TurnWork' && !row.open);
+    const behind = shut.flatMap((line) => line.rows);
+    const row = behind[rowOfPlace(behind, opening)];
+    return row && shut.find((line) => line.rows.includes(row));
+  }, [opening, placedRows, transcriptRows]);
+  useLayoutEffect(() => {
+    if (behindLine) chooseWork(behindLine.rows.map(({ key }) => [key, true]));
+  }, [behindLine]);
   // A place whose record is held and shows no row (a record the rows hide) puts its reader on the first row after it,
   // or at the end when none follows: it is not waited on. A window paged by scroll offsets reads nothing around a record
   // (no `transcriptReaderAt`, no read around out): a record its rows do not hold is not reached, and the reader is at the
@@ -266,7 +285,9 @@ export function useConversationTimeline({
   const unreached =
     !source.transcriptReaderAt && !source.transcriptAroundReading && snapshot.transcriptPreview !== true ? 'end' : null;
   const offRows =
-    opening && !placedRows && !listHeld ? (placeOffRows(transcriptRows, settledItems, opening) ?? unreached) : null;
+    opening && !placedRows && !behindLine && !listHeld
+      ? (placeOffRows(transcriptRows, settledItems, opening) ?? unreached)
+      : null;
   useLayoutEffect(() => {
     if (offRows === 'end') voidReaderPlace(pane, sessionKey);
     else if (offRows) openReaderPlace(pane, sessionKey, offRows);
@@ -561,6 +582,7 @@ export function useConversationTimeline({
       settledTurnKeys,
       liveItems: liveSettledItems,
       turnSettled: turnSettled && !source.transcriptHasNewer,
+      rows: transcriptRows,
     },
     /** What runs is past the last turn's end and has settled no row yet (use-conversation-rows.ts). */
     turnPastEnd,

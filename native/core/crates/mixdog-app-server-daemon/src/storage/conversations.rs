@@ -171,7 +171,7 @@ fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> std::io::Result<Vec<Str
 }
 
 /// Whether nothing is at `path`: what cannot be asked may be there.
-fn is_gone(lane: &InLane<MaintenanceIo>, path: &Path) -> bool {
+pub(crate) fn is_gone(lane: &InLane<MaintenanceIo>, path: &Path) -> bool {
     mixdog_fsio::symlink_metadata(lane, path).is_err_and(|error| matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
 }
 

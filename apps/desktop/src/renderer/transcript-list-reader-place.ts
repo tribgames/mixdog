@@ -19,6 +19,7 @@ import {
   hiddenPositionsBefore,
   historyPositionOf,
 } from '../../../../packages/protocol-client/src/rows.ts';
+import { entryParseWaitMs, parseStreamingMarkdownAst } from './markdown-worker-client';
 import { usePaneKey } from './pane-key-context';
 import { useSurfaceActive } from './surface-activity';
 import { transcriptDockInset } from './transcript-list-dock-inset';
@@ -42,6 +43,8 @@ export interface ReaderPlace {
    *  or text size shows the row at another height, and the place is the row's top either way. */
   readonly size?: number;
   readonly viewport?: { readonly width: number; readonly height: number };
+  /** The replies there were waited for (`unparsedAt`): the reader is taken there now, parsed or not. */
+  readonly ready?: true;
 }
 
 interface Kept {
@@ -375,6 +378,7 @@ export function useFlowReaderPlace({
   deviation,
   syncDockInset,
   painted,
+  unparsedAt,
 }: {
   sessionKey: string;
   viewport: { readonly current: HTMLDivElement | null };
@@ -384,6 +388,9 @@ export function useFlowReaderPlace({
   syncDockInset: () => boolean;
   /** The rows the list paints; without it every row does. */
   painted?: { readonly current: PaintedRows | null };
+  /** The replies a view put at `place` on the row `index` would show without their text, too long for the commit that
+   *  puts it there: it is put there once they are parsed. */
+  unparsedAt?: (index: number, place: ReaderPlace) => readonly string[];
 }): {
   pendingIndex: number;
   pendingPlace: ReaderPlace | null;
@@ -394,7 +401,7 @@ export function useFlowReaderPlace({
   const pane = useReaderPane();
   const active = useSurfaceActive();
   useReaderPlaceVersion();
-  const pendingPlace = active ? pendingReaderPlace(pane, sessionKey) : null;
+  const opened = active ? pendingReaderPlace(pane, sessionKey) : null;
   const placeRow = useCallback(
     (place: ReaderPlace): number => {
       const rows = rowsRef.current;
@@ -403,7 +410,22 @@ export function useFlowReaderPlace({
     },
     [painted, rowsRef]
   );
-  const placedAt = pendingPlace ? placeRow(pendingPlace) : -1;
+  const openedAt = opened ? placeRow(opened) : -1;
+  const unparsed = opened && !opened.ready && openedAt >= 0 ? (unparsedAt?.(openedAt, opened) ?? []) : [];
+  const waits = unparsed.length > 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `unparsed` is of the place as it was opened
+  useLayoutEffect(() => {
+    if (!opened || !waits) return undefined;
+    const go = () => {
+      if (pendingReaderPlace(pane, sessionKey) === opened)
+        openReaderPlace(pane, sessionKey, { ...opened, ready: true });
+    };
+    void Promise.all(unparsed.map((text) => parseStreamingMarkdownAst(text))).then(go);
+    const late = setTimeout(go, entryParseWaitMs(unparsed.reduce((units, text) => units + text.length, 0)));
+    return () => clearTimeout(late);
+  }, [opened, waits, pane, sessionKey]);
+  const pendingPlace = waits ? null : opened;
+  const placedAt = waits ? -1 : openedAt;
   // A place with no painted row under it is at the end: there is no row to mount for it.
   const pendingIndex = placedAt < rowsRef.current.length ? placedAt : -1;
 

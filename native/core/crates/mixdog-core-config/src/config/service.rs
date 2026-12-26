@@ -261,18 +261,19 @@ const RELAY_SETTING_PATHS: &[&str] = super::schema::SETTING_UPDATE_PATHS;
 /// Retention flags in `SETTING_UPDATE_PATHS` stay desktop-only and are refused over relay.
 const RELAY_DENIED_SETTING_PATHS: &[&str] = &[mixdog_protocol::config::keys::DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS];
 
-/// The view Markdown files open in, a setting of the PC's that a phone's Settings shows and changes as the desktop's own do.
-const MARKDOWN_DEFAULT_VIEW: &str = mixdog_protocol::config::keys::DESKTOP_MARKDOWN_DEFAULT_VIEW;
+/// The view Markdown files open in and how much of a turn stays on the screen: settings of the PC's that a phone's Settings
+/// shows and changes as the desktop's own do.
+const SHARED_VIEW_PATHS: &[&str] = &[mixdog_protocol::config::keys::DESKTOP_MARKDOWN_DEFAULT_VIEW, mixdog_protocol::config::keys::DESKTOP_REPLY_STYLE];
 
 fn relay_setting_allowed(path: &str) -> bool {
-    path == MARKDOWN_DEFAULT_VIEW || (RELAY_SETTING_PATHS.contains(&path) && !RELAY_DENIED_SETTING_PATHS.contains(&path))
+    SHARED_VIEW_PATHS.contains(&path) || (RELAY_SETTING_PATHS.contains(&path) && !RELAY_DENIED_SETTING_PATHS.contains(&path))
 }
 
 /// Whether a paired phone may make `edit`: the config writes of Node's relay method table (b6f10295a
 /// remote-methods.ts `createRemoteMethods`): `updateSetting` ([`RELAY_SETTING_PATHS`], excluding desktop-only
 /// retention flags), `updateActivityRailPins` (:915, whole pins only, never `initializeIfMissing`),
 /// `setNotificationPreferences` (:1116, one device's merge), `setConversationNotification` (:1126) and
-/// `setQuotaAutoResume` (remote-session-methods.ts:89-92, a boolean); [`MARKDOWN_DEFAULT_VIEW`]; and
+/// `setQuotaAutoResume` (remote-session-methods.ts:89-92, a boolean); [`SHARED_VIEW_PATHS`]; and
 /// `diskNoticeDismissedAt`, `statsAsked` and `releaseSeen`, since a phone shows those notices too. Remote access,
 /// browser site permissions, cookie auto-import, retention, volume and every other key were the desktop's alone.
 fn relay_may_write(edit: &ConfigEdit) -> bool {

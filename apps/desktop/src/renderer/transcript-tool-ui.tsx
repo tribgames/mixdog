@@ -29,10 +29,10 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { thinkingLabel } from './activity-verbs';
 import { callShellOutputs, type LiveShellOutput } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
-import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
+import { firstMatchIn } from './conversation-find-highlight';
+import { ConversationFindQueryContext, FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
 import {
   onTerminalCommandAvailabilityChanged,
@@ -71,7 +71,7 @@ import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
 import { useToolOutcomeUnknown } from './connection-link-store';
 import { MxIcon } from './MxIcon';
-import { formatElapsed, formatTurnDuration } from './text-format';
+import { formatElapsed } from './text-format';
 import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
@@ -90,9 +90,18 @@ import { FullToolOutputButton, fullOutputButtonLabel, useFullToolOutput } from '
 import { useToolOutputPrefetch } from './tool-output-prefetch';
 import { TranscriptArtifacts } from './transcript-artifacts-ui';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
+import { END_TOLERANCE_PX, scrollMetrics, standsAtEnd } from './transcript-follow-rules';
 import { isThought } from './transcript-rows';
 import { thoughtReader, type ThoughtPart } from './thought-text';
-import { lineStands, useLiveThought, useOpenedWork, type WorkingLine } from './working-line';
+import {
+  forgetChosenWork,
+  lineStands,
+  setOpenedWork,
+  thoughtSummary,
+  useLiveThought,
+  useOpenedWork,
+  type WorkingLine,
+} from './working-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { useBrowserPageIdentity } from './browser-page-identity';
@@ -208,7 +217,11 @@ export function holdToolDisclosureScope(scope: string): () => void {
 }
 
 registerIdleReclaim(() => {
-  for (const scope of leftDisclosureScopes) resetToolDisclosureScope(scope);
+  for (const scope of leftDisclosureScopes) {
+    resetToolDisclosureScope(scope);
+    setOpenedWork(scope, '');
+    forgetChosenWork(scope);
+  }
   leftDisclosureScopes.clear();
 });
 
@@ -318,6 +331,14 @@ interface ToolActivityGroupProps {
   /** The turn is at work in this group, which opens over its header: its working line, in place of the summary, or null
    *  while that stands elsewhere. */
   line?: WorkingLine | null;
+  /** The turn is at work in this group, wherever its line stands: a group with a card or an open call has it under it. */
+  running?: boolean;
+  /** Something came after the group: the turn is not at work, stopped or ended in it. */
+  goesOn?: boolean;
+  /** Its turn's work is folded: only what its calls made for the person shows. */
+  made?: boolean;
+  /** Its thoughts stand open with no header, right under the line that says how long they took. */
+  bare?: boolean;
 }
 
 const NO_OUTPUT: LiveShellOutput = { get: () => '', subscribe: () => () => undefined };
@@ -350,6 +371,8 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
   if (previous.groupKey !== next.groupKey) return false;
   if (previous.liveOutput !== next.liveOutput || previous.line !== next.line) return false;
+  if (previous.running !== next.running || previous.goesOn !== next.goesOn) return false;
+  if (previous.made !== next.made || previous.bare !== next.bare) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -491,15 +514,6 @@ function groupLineCounts(calls: readonly TranscriptItem[]): LineCounts {
   return total;
 }
 
-/** What the header of a group of thoughts alone says: how long they took, where each states when it began and ended. */
-function thoughtSummary(thoughts: readonly TranscriptItem[]): ReturnType<typeof toolActivitySummaryParts> {
-  if (thoughts.some((thought) => thought.streaming === true)) return { label: thinkingLabel(), phrases: [] };
-  const ms = thoughts.reduce((total, { startedAt, at }) => total + (Number(at) - Number(startedAt)), 0);
-  if (!(ms >= 0)) return { label: t('Thought (group)', { defaultValue: 'Thought' }), phrases: [] };
-  const elapsed = formatTurnDuration(Math.max(1, Math.round(ms / 1_000)) * 1_000);
-  return { label: t('Thought for {{elapsed}}', { elapsed }), phrases: [] };
-}
-
 /** Memoized: every TranscriptList render re-invokes renderRow for each row. */
 export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   items: steps,
@@ -508,6 +522,10 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   turnKey = '',
   liveOutput,
   line,
+  running = false,
+  goesOn = false,
+  made = false,
+  bare = false,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
@@ -516,6 +534,8 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const calls = useMemo(() => flattenedToolActivityItems(items), [items]);
   const shown = useMemo(() => (items === steps ? calls : flattenedToolActivityItems(steps)), [items, steps, calls]);
   const lastShown = shown.at(-1);
+  // Its provider keeps the words of a redacted thought to itself: a group of those alone has nothing to open.
+  const plain = steps.length > 0 && steps.every((item) => isThought(item) && item.redacted === true);
   // Before the rows render: they name a visualize tab by the title it opened with.
   useMemo(() => rememberVisualizeTabTitles(disclosureScope, items), [disclosureScope, items]);
   // And a completion or a `task` call its command, as the call that started it gave it.
@@ -527,10 +547,16 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     disclosureKey,
     calls.some((item) => toolActivityCallExpands(item, mode)) || (mode === 'all' && calls.length === 0)
   );
-  const atWork = line !== undefined;
-  const open = chosenOpen && !atWork;
   const groupRef = useRef<HTMLElement | null>(null);
-  const [workOpen, toggleWork] = useWorkOverLine(disclosureScope, turnKey, atWork);
+  const workRef = useRef<HTMLDivElement | null>(null);
+  const [workOpen, toggleWork] = useWorkOverLine(disclosureScope, turnKey, disclosureKey, {
+    hosts: line !== undefined && !plain,
+    running: running && !plain,
+    standsOpen: chosenOpen,
+    stays: () => !goesOn || inUse(workRef.current),
+  });
+  const atWork = line !== undefined || workOpen;
+  const open = (chosenOpen || bare) && !atWork && !plain;
   // What the line opens stands over it: the line, not the group's top, is what stays in view.
   const lineRef = useRef<HTMLButtonElement | null>(null);
   const work = useToolActivityDisclosure(workOpen, lineRef);
@@ -541,7 +567,11 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   };
   const handleToggleWork = () => {
     work.announce();
+    // Safari leaves the focus where it was as a button is pressed.
+    if (workRef.current?.contains(document.activeElement)) lineRef.current?.focus({ preventScroll: true });
     toggleWork();
+    // Folded, it does not open again under its header.
+    if (workOpen && chosenOpen) toggleOpen();
   };
   const contentId = useId();
   const workId = useId();
@@ -559,7 +589,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     () =>
       items.length > 0
         ? toolActivitySummaryParts(items, (item) => startedTask(disclosureScope, item)?.kind)
-        : thoughtSummary(steps),
+        : { label: thoughtSummary(steps), phrases: [] },
     [items, steps, disclosureScope, startedKinds]
   );
   const lineSaid = useRef<HTMLSpanElement | null>(null);
@@ -583,6 +613,44 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     />
   );
   const lastKey = lastShown && activityItemKey(lastShown, shown.length - 1);
+  // History can prepend calls without changing the row key. Only additions after the same first call animate.
+  const title = line ? (
+    line(lineSaid)
+  ) : (
+    <React.Fragment key={calls[0] && activityItemKey(calls[0], 0)}>
+      <ToolSummaryTitle summary={summary} />
+      {pending && (
+        <span className="sr-only" role="status">
+          {t('Running')}
+        </span>
+      )}
+      <ToolWorkingStatus startedAt={startedAt} counts={lineCounts} />
+    </React.Fragment>
+  );
+
+  // What the round's calls leave under it (a page, a sign-in, a readiness card, artifacts) eases the row as its calls
+  // change it.
+  const leaves = (
+    <HeightSeat motionKey={items}>
+      {/* A page the agent opened shows its own tab; only a navigation left
+          without one gets the address card. */}
+      {openedPage ? (
+        <BrowserPeekLine sessionId={disclosureScope} page={openedPage} />
+      ) : (
+        browserPage && <ToolBrowserPageCard page={browserPage} sessionId={disclosureScope} />
+      )}
+      <SavedSignInLines items={items} />
+      <ToolComputerReadinessCard items={items} taskKey={`${disclosureScope}|${turnKey}`} />
+      <TranscriptArtifacts items={items} />
+    </HeightSeat>
+  );
+  if (made) {
+    return (
+      <article ref={groupRef} className="tool-activity" data-surface="desktop" data-made="true">
+        {leaves}
+      </article>
+    );
+  }
 
   return (
     <article
@@ -605,40 +673,34 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           appear={work.appear}
           onLanded={work.onLanded}
         >
-          <div className="tool-activity-work-steps" id={workId}>
+          <div className="tool-activity-work-steps" id={workId} ref={workRef}>
             {details}
           </div>
         </HeightSeat>
       )}
-      <button
-        ref={lineRef}
-        type="button"
-        className="tool-header tool-activity-header"
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={atWork ? handleToggleWork : handleToggleOpen}
-        aria-expanded={atWork ? workOpen : open}
-        aria-controls={atWork ? workId : contentId}
-        aria-labelledby={line ? lineSaidId : undefined}
-      >
-        {/* History can prepend calls without changing the row key. Only additions after the same first call animate. */}
-        {line ? (
-          line(lineSaid)
-        ) : (
-          <React.Fragment key={calls[0] && activityItemKey(calls[0], 0)}>
-            <ToolSummaryTitle summary={summary} />
-            {pending && (
-              <span className="sr-only" role="status">
-                {t('Running')}
-              </span>
-            )}
-            <ToolWorkingStatus startedAt={startedAt} counts={lineCounts} />
-          </React.Fragment>
-        )}
-        <FoldedFindHint folded={!open && !workOpen} text={() => toolItemsFindText(steps)} />
-        <span className="tool-chevron" aria-hidden="true">
-          <ChevronRight size={16} />
-        </span>
-      </button>
+      {bare ? null : plain ? (
+        // The line's words are read out where they are said, without its clock.
+        <div className="tool-header tool-activity-header" data-disclosure="false" aria-hidden={line ? true : undefined}>
+          {title}
+        </div>
+      ) : (
+        <button
+          ref={lineRef}
+          type="button"
+          className="tool-header tool-activity-header"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={atWork ? handleToggleWork : handleToggleOpen}
+          aria-expanded={atWork ? workOpen : open}
+          aria-controls={atWork ? workId : contentId}
+          aria-labelledby={line ? lineSaidId : undefined}
+        >
+          {title}
+          <FoldedStepsHint folded={!open && !workOpen} scope={disclosureScope} steps={steps} />
+          <span className="tool-chevron" aria-hidden="true">
+            <ChevronRight size={16} />
+          </span>
+        </button>
+      )}
       {rendered && (
         // Easing a page added above the same last step would clip that step until the list catches up.
         <HeightSeat
@@ -655,20 +717,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           </div>
         </HeightSeat>
       )}
-      {/* What the round's calls leave under it (a page, a sign-in, a readiness card, artifacts) eases the row as its
-          calls change it. */}
-      <HeightSeat motionKey={items}>
-        {/* A page the agent opened shows its own tab; only a navigation left
-            without one gets the address card. */}
-        {openedPage ? (
-          <BrowserPeekLine sessionId={disclosureScope} page={openedPage} />
-        ) : (
-          browserPage && <ToolBrowserPageCard page={browserPage} sessionId={disclosureScope} />
-        )}
-        <SavedSignInLines items={items} />
-        <ToolComputerReadinessCard items={items} taskKey={`${disclosureScope}|${turnKey}`} />
-        <TranscriptArtifacts items={items} />
-      </HeightSeat>
+      {leaves}
     </article>
   );
 }, sameToolActivityGroupProps);
@@ -1479,13 +1528,61 @@ function useLineState(line: WorkingLine | null | undefined): 'now' | 'away' | 'o
   return stood.current ? 'over' : undefined;
 }
 
-/** Whether the group the turn is at work in stands open over its line. What the turn does next opens in place once its
- *  group has come: with the row, it would stand there at its full height at once. */
-function useWorkOverLine(sessionId: string, turnKey: string, atWork: boolean): [open: boolean, toggle: () => void] {
+/** Whether the group the turn is at work in stands open over its header, which `hosts` the turn's line or not (`running`).
+ *  What the turn does next opens in place once its group has come: with the row, it would stand there at its full height at
+ *  once. One that `standsOpen` under its header as it comes is left there. Once the turn is at work there no more the group
+ *  folds, unless it `stays` then: it stands open until the reader folds it. */
+function useWorkOverLine(
+  sessionId: string,
+  turnKey: string,
+  disclosureKey: string,
+  { hosts, running, standsOpen, stays }: { hosts: boolean; running: boolean; standsOpen: boolean; stays: () => boolean }
+): [open: boolean, toggle: () => void] {
   const [opened, toggle] = useOpenedWork(sessionId, turnKey);
   const [entered, setEntered] = useState(() => !lineStands(sessionId));
   useLayoutEffect(() => setEntered(true), []);
-  return [atWork && opened && entered, toggle];
+  const [kept, toggleKept, , keep] = useRememberedDisclosure(disclosureKey && `${disclosureKey}:work`);
+  const stoodOpen = useRef(false);
+  const atWork = hosts || running;
+  const working = atWork && opened && entered && (hosts || stoodOpen.current || !standsOpen);
+  const left = !atWork && (kept || (stoodOpen.current && stays()));
+  useLayoutEffect(() => {
+    stoodOpen.current = working;
+    if (left && !kept) keep();
+  });
+  return [working || left, left ? toggleKept : toggle];
+}
+
+/** Whether the reader is at something in `steps`: text selected, the focus, words they scrolled back in, or a transcript
+ *  scrolled up to them. */
+function inUse(steps: HTMLElement | null): boolean {
+  if (!steps?.isConnected) return false;
+  const selection = document.getSelection();
+  if (selection && !selection.isCollapsed && selection.containsNode(steps, true)) return true;
+  if (steps.contains(document.activeElement) || steps.querySelector('.thought-words[data-left]')) return true;
+  const view = steps.closest<HTMLElement>('.transcript');
+  if (!view || standsAtEnd(scrollMetrics(view))) return false;
+  const { top, bottom } = steps.getBoundingClientRect();
+  const port = view.getBoundingClientRect();
+  return bottom > port.top && top < port.bottom;
+}
+
+/** Says of a folded group that what it holds matches the open find: the thought under way, as far as it has come. */
+function FoldedStepsHint({
+  folded,
+  scope,
+  steps,
+}: {
+  folded: boolean;
+  scope: string;
+  steps: readonly TranscriptItem[];
+}) {
+  const finding = useContext(ConversationFindQueryContext) !== '';
+  const last = steps.at(-1);
+  const heard = useLiveThought(scope, folded && finding && isThought(last) ? last : undefined, wholeThought);
+  return (
+    <FoldedFindHint folded={folded} text={() => toolItemsFindText(heard ? [...steps.slice(0, -1), heard] : steps)} />
+  );
 }
 
 /** Memoized: a group draws its calls again whenever one of them changes, and a call whose row did not change keeps it. */
@@ -1536,8 +1633,8 @@ const ThoughtItem = React.memo(function ThoughtItem({
 
 const wholeThought = (item: TranscriptItem): TranscriptItem => item;
 
-/** A thought's heading over its words, eight lines of them until the reader asks for the rest. The one that still comes
- *  keeps its end in view, and stays there once it is over. */
+/** A thought's heading over its words, eight lines of them until the reader asks for the rest. Of the one that still comes
+ *  the end is in view, and the words before it a scroll away. */
 const ThoughtPartItem = React.memo(function ThoughtPartItem({
   part,
   live,
@@ -1557,7 +1654,8 @@ const ThoughtPartItem = React.memo(function ThoughtPartItem({
   const [open, , , keepOpen] = useRememberedDisclosure(disclosureKey);
   const itemRef = useRef<HTMLElement | null>(null);
   const { onLanded, announce } = useToolActivityDisclosure(open, itemRef);
-  const wordsRef = useClampedWords(!open, live, part);
+  const [came] = useState(live);
+  const wordsRef = useClampedWords(!open, came, part);
   const showMore = () => {
     if (!open) {
       announce(true);
@@ -1576,10 +1674,15 @@ const ThoughtPartItem = React.memo(function ThoughtPartItem({
       )}
       {part.paragraphs.length > 0 && (
         <HeightSeat motionKey={live ? part : open} onLanded={onLanded}>
-          <div ref={wordsRef} className="tool-activity-item-prompt thought-words" data-short={open ? undefined : ''}>
+          <div
+            ref={wordsRef}
+            className="tool-activity-item-prompt thought-words"
+            data-short={open ? undefined : ''}
+            data-came={came ? '' : undefined}
+          >
             {part.paragraphs.map((paragraph, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: a thought only grows at its end; a paragraph's place is its identity.
-              <p key={index}>{paragraph}</p>
+              <ThoughtParagraph key={index} text={paragraph} />
             ))}
           </div>
           {!live && (!open || more) && (
@@ -1600,24 +1703,74 @@ const ThoughtPartItem = React.memo(function ThoughtPartItem({
   );
 });
 
-/** Marks a box of words that is cut short (`data-cut`: the side that is), and keeps the end of words still coming in view.
- *  Marked in the page itself, before it is painted: the button under the box comes and goes with the mark. */
-function useClampedWords(short: boolean, live: boolean, part: ThoughtPart) {
+/** A paragraph that grows at its end: what is there already is left alone, so a selection in it holds. */
+function ThoughtParagraph({ text }: { text: string }) {
+  const ref = useRef<HTMLParagraphElement | null>(null);
+  const [first] = useState(text);
+  useLayoutEffect(() => {
+    const words = ref.current?.firstChild as Text | null | undefined;
+    if (!words || words.data === text) return;
+    const same = text.startsWith(words.data) ? words.length : words.data.startsWith(text) ? text.length : 0;
+    words.replaceData(same, words.length - same, text.slice(same));
+  }, [text]);
+  return <p ref={ref}>{first}</p>;
+}
+
+/** How far the words fade out at a side that is cut (13-tool-cards.css). */
+const FADED_PX = 20;
+
+/** Marks a box of words that is cut short (`data-cut`: the sides that are). One whose words `came` in here keeps their end
+ *  in view until the reader scrolls back in it (`data-left`), and again once they are at the end. The open find takes the
+ *  box to its first match, once: from there it is the reader's. Marked in the page itself, before it is painted: the button
+ *  under the box comes and goes with the mark. */
+function useClampedWords(short: boolean, came: boolean, part: ThoughtPart) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const atEnd = useRef(false);
+  const atEnd = useRef(came);
+  const top = useRef(0);
+  const query = useContext(ConversationFindQueryContext);
+  const found = useRef('');
   const measure = useCallback(() => {
     const box = ref.current;
     if (!box) return;
     const cut = short && box.scrollHeight > box.clientHeight + 1;
     if (cut && atEnd.current) box.scrollTop = box.scrollHeight;
-    if (cut) box.dataset.cut = atEnd.current ? 'start' : 'end';
+    const above = box.scrollTop > END_TOLERANCE_PX;
+    const below = box.scrollHeight - box.clientHeight - box.scrollTop > END_TOLERANCE_PX;
+    if (cut) box.dataset.cut = above && below ? 'both' : above ? 'start' : 'end';
     else delete box.dataset.cut;
-  }, [short]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `part` is the words measured
+    box.toggleAttribute('data-left', cut && came && !atEnd.current);
+  }, [came, short]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `part` is the words searched and measured
   useLayoutEffect(() => {
-    if (live) atEnd.current = true;
+    const box = ref.current;
+    if (!query) found.current = '';
+    else if (box && short && found.current !== query) {
+      const hit = firstMatchIn(box, query)?.getBoundingClientRect();
+      if (hit) {
+        const lines = box.getBoundingClientRect();
+        found.current = query;
+        atEnd.current = false;
+        if (hit.top < lines.top + FADED_PX || hit.bottom > lines.bottom - FADED_PX)
+          box.scrollTop += (hit.top + hit.bottom - lines.top - lines.bottom) / 2;
+        top.current = box.scrollTop;
+      }
+    }
     measure();
-  }, [live, measure, part]);
+  }, [measure, part, query, short]);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box || !came) return;
+    const onScroll = () => {
+      // Put there by the find, not by the reader.
+      if (box.scrollTop === top.current) return;
+      if (box.scrollHeight - box.clientHeight - box.scrollTop <= END_TOLERANCE_PX) atEnd.current = true;
+      else if (box.scrollTop < top.current) atEnd.current = false;
+      top.current = box.scrollTop;
+      measure();
+    };
+    box.addEventListener('scroll', onScroll, { passive: true });
+    return () => box.removeEventListener('scroll', onScroll);
+  }, [came, measure]);
   useEffect(() => {
     const box = ref.current;
     if (!box || typeof ResizeObserver !== 'function') return;

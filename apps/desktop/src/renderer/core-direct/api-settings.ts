@@ -143,6 +143,8 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     readMarkdownDefaultView: () => op('readMarkdownDefaultView'),
     // The lane's route takes the user-data directory first (the main process's own path); the core needs none.
     writeMarkdownDefaultView: (view) => op('writeMarkdownDefaultView', ['', view]),
+    readReplyStyle: () => op('readReplyStyle'),
+    writeReplyStyle: (style) => op('writeReplyStyle', [style]),
     dismissDiskNotice: (volume) =>
       withDirectErrors(ctx.call('config/value/write', diskNoticeDismissal(volume)).then(() => undefined)),
     noteShownOnce: async (what, value) => {

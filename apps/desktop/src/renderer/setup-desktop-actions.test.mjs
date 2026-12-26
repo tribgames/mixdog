@@ -326,21 +326,31 @@ test('session retention days: written via setSessionRetention, only the offered 
   assert.equal(calls.length, 3);
 });
 
-test('appearance markdownDefaultView, linkPreview and toolActivityExpansion write, read back and reject bad values', async () => {
+test('appearance markdownDefaultView, replyStyle, linkPreview and toolActivityExpansion write, read back and reject bad values', async () => {
   stubWindow();
   const { desktopSetupPreferences } = await import('./use-setup-desktop-request.ts');
   let view = 'preview';
+  let style = 'concise';
   const api = {
     readMarkdownDefaultView: async () => view,
+    readReplyStyle: async () => style,
+    writeReplyStyle: async (v) => (style = v),
     writeMarkdownDefaultView: async (v) => (view = v),
   };
   const prefs = desktopSetupPreferences(api);
-  const result = await prefs.write({ markdownDefaultView: 'source', linkPreview: false, toolActivityExpansion: 'all' });
+  const result = await prefs.write({
+    markdownDefaultView: 'source',
+    linkPreview: false,
+    toolActivityExpansion: 'all',
+    replyStyle: 'answer',
+  });
   assert.equal(result.saved, true);
   const status = await prefs.read();
   assert.equal(status.markdownDefaultView, 'source');
   assert.equal(status.linkPreview, false);
   assert.equal(status.toolActivityExpansion, 'all');
+  assert.equal(status.replyStyle, 'answer');
+  await assert.rejects(prefs.write({ replyStyle: 'brief' }), /concise, full or answer/);
   await assert.rejects(prefs.write({ markdownDefaultView: 'html' }), /preview, rich or source/);
   await assert.rejects(prefs.write({ linkPreview: 'yes' }), /true or false/);
   await assert.rejects(prefs.write({ toolActivityExpansion: 'some' }), /collapsed, commands or all/);

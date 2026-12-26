@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import puppeteer from 'puppeteer-core';
 
 // Chromium keeps a touch fling's momentum through a scrollTop write. Headless
@@ -112,6 +113,7 @@ test('on Android a page landing above a touch fling is written at once and the f
   });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   await page.emulate({
     userAgent:
       'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',

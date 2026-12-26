@@ -4,8 +4,8 @@ import { foldCase } from './conversation-find-hint';
 
 const HIT = 'conversation-find';
 const CURRENT = 'conversation-find-current';
-/** The text a row shows a match in: message bodies and an open tool round's calls. */
-const TEXT_SCOPES = '.message-body, .tool-activity-content, .tool-detail-text';
+/** The text a row shows a match in: message bodies and an open tool round's calls, over the working line or under it. */
+const TEXT_SCOPES = '.message-body, .tool-activity-work-steps, .tool-activity-content, .tool-detail-text';
 
 interface HighlightSet {
   add(range: Range): unknown;
@@ -116,6 +116,11 @@ function rowHits(row: Element, needle: string): Hit[] {
     hits.push(...hitsIn(scope, needle));
   }
   return hits;
+}
+
+/** The first match of `query` in the text of `box`. */
+export function firstMatchIn(box: Element, query: string): Range | undefined {
+  return hitsIn(box, foldCase(query)).find(inDom);
 }
 
 /** Where on screen the match of `query` the find bar marks current in `row` (its first) stands, or null when the row

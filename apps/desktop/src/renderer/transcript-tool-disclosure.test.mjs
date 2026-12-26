@@ -115,6 +115,36 @@ test('a call opened by hand eases its body open from nothing; closed, it eases s
   assert.equal(round.motion.queued(), 0);
 });
 
+for (const expansion of ['collapsed', 'all'])
+  test(`a group of redacted thoughts alone is its line, with no button and no arrow (${expansion})`, async (t) => {
+    const redacted = (id) => ({ kind: 'thought', id, text: '', redacted: true, startedAt: 5_000, at: 11_000 });
+    const line = (said) => React.createElement('span', { className: 'live-activity', ref: said }, 'Thinking');
+    const round = await mountRound(t, { expansion });
+    const holds = () => ({
+      text: round.document.querySelector('.tool-activity-header').textContent.trim(),
+      buttons: round.document.querySelectorAll('.tool-activity button, .tool-activity [aria-expanded]').length,
+      arrows: round.document.querySelectorAll('.tool-chevron').length,
+      open: round.document.querySelector('.tool-activity').dataset.open,
+      bodies: round.document.querySelectorAll('.tool-activity-reveal, .tool-activity-work').length,
+    });
+    const alone = { buttons: 0, arrows: 0, open: 'false', bodies: 0 };
+    await round.show([redacted('r1')], { line, running: true });
+    await round.click('.tool-activity-header');
+    assert.deepEqual(holds(), { text: 'Thinking', ...alone }, 'at work');
+    await round.show([redacted('r1'), redacted('r2')], { goesOn: true });
+    await round.click('.tool-activity-header');
+    assert.deepEqual(holds(), { text: 'Thought for 12s', ...alone });
+    await round.show([redacted('r1'), shellCall('c1')]);
+    const { buttons, arrows, open } = holds();
+    assert.ok(buttons > 0 && arrows > 0, 'a call among them can be opened');
+    assert.equal(open, String(expansion === 'all'));
+    assert.equal(
+      round.document.querySelectorAll('.thought-item').length,
+      0,
+      'the redacted thought is no row of its own'
+    );
+  });
+
 test('a call toggled again mid-motion turns back from the height it had reached', async (t) => {
   const round = await mountRound(t);
   await round.show([shellCall('c-rapid')]);

@@ -554,6 +554,22 @@
     },
     {
       "list": "operations",
+      "name": "readReplyStyle",
+      "target": {
+        "kind": "section",
+        "target": "config"
+      }
+    },
+    {
+      "list": "operations",
+      "name": "writeReplyStyle",
+      "target": {
+        "kind": "method",
+        "target": "config/value/write"
+      }
+    },
+    {
+      "list": "operations",
       "name": "readWorkspaceFile",
       "target": {
         "kind": "method",

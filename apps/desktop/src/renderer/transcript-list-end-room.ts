@@ -8,7 +8,7 @@ import type { TranscriptRowModel } from './transcript-rows';
  *  the end taken back to the composer at once, the rows would drop by what they had just risen. They stay instead, and
  *  what comes next under them, rows or a taller dock, takes the room before it moves anything. The room the working line's
  *  row kept for a next turn that has not come goes the same way (use-conversation-rows.ts `useNextTurnRoom`), and so does what
- *  the turn's work, open over its line, gives up as it folds with the text that follows (`foldEndRoom`). A layout that is no such
+ *  the turn's work gives up as it folds, open over its line or in the rows that go behind it (`foldEndRoom`). A layout that is no such
  *  growth (the list shown again, a view of another size, a smaller dock, the rows it stood under gone) ends it. Once the
  *  reader has left the end no layout touches it: rows, a dock or a view that change and change back would leave them at
  *  the end without it. It ends as they scroll above it, or come back to the end from above it. */
@@ -43,10 +43,16 @@ export function useEndRoom({
   const roomRef = useRef(0);
   // What folded since the last layout, not weighed yet against what grew under it.
   const foldedRef = useRef(0);
-  // The first row in view and the height from its top to the rows' end when they were last laid out: rows let go of or
-  // read above it, or whose text is parsed there, are no growth under the reader. With the size of the view they were laid
-  // out in.
-  const markRef = useRef<{ key: unknown; below: number; width: number; height: number } | null>(null);
+  // The rows as they were last laid out, the first of them in view (`at`) and the height from its top to their end: rows let
+  // go of or read above it, or whose text is parsed there, are no growth under the reader. With the size of the view they
+  // were laid out in.
+  const markRef = useRef<{
+    rows: readonly TranscriptRowModel[];
+    at: number;
+    below: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const reshownRef = useRef(false);
   useLayoutEffect(() => {
     reshownRef.current = shown;
@@ -91,6 +97,18 @@ export function useEndRoom({
     return true;
   }, [aboveEnd, followingRef]);
 
+  /** Where the marked row stood, once it is gone: right under the nearest row over it that is still there; -1 for none. */
+  const placeLeft = useCallback(
+    (rows: readonly TranscriptRowModel[], at: number): number => {
+      for (let above = at - 1; above >= 0; above -= 1) {
+        const stays = model.indexOfKey(rows[above]?.key);
+        if (stays >= 0) return stays + 1;
+      }
+      return -1;
+    },
+    [model]
+  );
+
   /** Takes what the rows grew by since the last layout out of the room; what folded meanwhile, and was not filled by that,
    *  adds to it. */
   const fillEndRoom = useCallback(() => {
@@ -100,19 +118,42 @@ export function useEndRoom({
     const mark = markRef.current;
     const width = widthRef.current;
     const height = heightRef.current;
-    const start = Math.max(0, windowRef.current.visibleStart);
-    const first = rowsRef.current[start];
+    const rows = rowsRef.current;
+    /** How far above the view's top the rows begin, followed to an end with no room under it. */
+    const over = model.totalExtent(bottomInset.current) - height;
     if (roomRef.current > 0 || folded > 0) {
-      const at = mark ? model.indexOfKey(mark.key) : -1;
+      const own = mark ? model.indexOfKey(mark.rows[mark.at]?.key) : -1;
+      const at = mark && own < 0 && folded > 0 ? placeLeft(mark.rows, mark.at) : own;
       const sameView = mark && Math.abs(width - mark.width) < 0.5 && Math.abs(height - mark.height) < 0.5;
-      if (!first) roomRef.current = 0;
+      if (rows.length === 0) roomRef.current = 0;
       else if (reshownRef.current || at < 0 || !sameView) dropEndRoom();
-      if (mark && at >= 0) giveEndRoom(Math.min(folded, mark.below - (total - model.rowStart(at))));
+      if (mark && at >= 0) {
+        // What filled the view to its top is gone: the line it folded behind, or else the row over it, comes into view.
+        const seen = rows[at]?._tag === 'TurnWork' ? at : at - 1;
+        const most = own < 0 ? model.rowStart(seen) - over - roomRef.current : folded;
+        giveEndRoom(Math.min(folded, most, mark.below - (total - model.rowStart(at))));
+      }
     }
     reshownRef.current = false;
     aboveRef.current = followingRef.current ? -roomRef.current : Math.min(aboveRef.current, aboveEnd());
-    markRef.current = first ? { key: first.key, below: total - model.rowStart(start), width, height } : null;
-  }, [aboveEnd, dropEndRoom, followingRef, giveEndRoom, heightRef, model, rowsRef, widthRef, windowRef]);
+    // The window tells the rows in view as they were estimated, and of no room under them.
+    const start = followingRef.current
+      ? model.findRowEndingAfter(over + roomRef.current)
+      : Math.max(0, windowRef.current.visibleStart);
+    markRef.current = rows[start] ? { rows, at: start, below: total - model.rowStart(start), width, height } : null;
+  }, [
+    aboveEnd,
+    bottomInset,
+    dropEndRoom,
+    followingRef,
+    giveEndRoom,
+    heightRef,
+    model,
+    placeLeft,
+    rowsRef,
+    widthRef,
+    windowRef,
+  ]);
 
   return { roomRef, giveEndRoom, foldEndRoom, dropEndRoom, scrollFromEnd, leaveEndRoom, fillEndRoom };
 }

@@ -44,6 +44,7 @@ An attached Desktop may navigate and return `opened:true`. There is no dedicated
   from other apps (UI-only), and confirm question answers and next message
   suggestion (`set_appearance`; on a phone or remote browser these two stay
   under Display, with that device's settings).
+  Reply style is here too (`set_appearance` `replyStyle`).
 - Settings → Display: display language, time format, start screen, side panels
   and their position, session tabs, link preview, markdown default view, plus
   desktop-only "Expand tool activity" (collapsed / commands and edits /

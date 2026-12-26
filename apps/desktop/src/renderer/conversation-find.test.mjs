@@ -429,6 +429,69 @@ test('the current match rewound away while another survives: the survivor is cur
   }
 });
 
+test('words behind the line of a turn’s work are found, each once, and the find opens the line over them', async () => {
+  const { createTurnFolder } = await import('./turn-fold.ts');
+  const { chosenWorkOf } = await import('./working-line.ts');
+  const call = stored({ kind: 'tool', id: 'c', name: 'shell', args: { command: 'ls' }, result: 'a needle' }, 'p-c');
+  const all = [
+    user('w:u', 'Do it'),
+    reply('w:a1', 'a needle in the words before'),
+    { _tag: 'ToolActivity', key: 'w:t', turnKey: 'w:u', items: [call] },
+    reply('w:a2', 'the needle of the answer'),
+  ];
+  const rows = createTurnFolder()(all, { style: 'concise', chosen: new Map(), waits: false });
+  assert.deepEqual(
+    rows.map(({ _tag }) => _tag),
+    ['UserMessage', 'TurnWork', 'AssistantPart']
+  );
+  const view = await mountFindHook(rows);
+  try {
+    await view.type('of the answer');
+    assert.equal(view.count(), '1/1 messages');
+    assert.deepEqual(chosenWorkOf('w'), [], 'a match that shows opens nothing');
+    await view.type('before');
+    assert.equal(view.count(), '1/1 messages');
+    assert.deepEqual(chosenWorkOf('w'), [
+      ['w:a1', true],
+      ['w:t', true],
+      ['w:a2', true],
+    ]);
+    await view.type('needle');
+    assert.match(view.count(), /\/3 messages$/);
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('a thought folded behind a line is a stored place to open; the line hints at what it hides alone', async () => {
+  const { createTurnFolder } = await import('./turn-fold.ts');
+  const { adoptLentWork, chosenWorkOf, chooseWork, lentWork } = await import('./working-line.ts');
+  const { rememberTranscriptRowNamespace } = await import('./transcript-virtual-cache.ts');
+  const why = stored({ kind: 'thought', id: 'r', text: 'a hidden reason' }, 'p-r');
+  const rows = [
+    user('y:u', 'Do it'),
+    { _tag: 'ToolActivity', key: 'y:t', turnKey: 'y:u', items: [], steps: [why] },
+    {
+      _tag: 'ToolActivity',
+      key: 'y:c',
+      turnKey: 'y:u',
+      items: [stored({ kind: 'tool', id: 'c', name: 'shell' }, 'p-c')],
+    },
+    reply('y:a', 'the answer'),
+  ];
+  const [match] = findMatches(rows, 'hidden reason');
+  assert.equal(match.position, 'p-r');
+  const line = createTurnFolder()(rows, { style: 'concise', chosen: new Map(), waits: false })[1];
+  assert.deepEqual([line._tag, line.shown], ['TurnWork', ['y:a']]);
+
+  rememberTranscriptRowNamespace('sess_lent', 'draft-7');
+  chooseWork([['draft-7:t', true]]);
+  assert.deepEqual(chosenWorkOf('sess_lent'), [['draft-7:t', true]]);
+  const lent = lentWork('sess_lent');
+  adoptLentWork('sess_there', lent);
+  assert.deepEqual(chosenWorkOf('sess_there'), [['sess_there:t', true]], 'under the names its rows have there');
+});
+
 test('a word streamed into a live reply is counted as its row shows it', async () => {
   const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
   const session = 'find-stream';
@@ -469,6 +532,49 @@ test('a word streamed into a live reply is counted as its row shows it', async (
     await view.type('looking');
     assert.equal(view.count(), '1/1 messages');
     assert.equal(view.state.ends, 1, 'the reader is taken to the live end, where the reply stands');
+  } finally {
+    await view.dispose();
+    await act(async () => defaultSessionLaneStore.clear());
+  }
+});
+
+test('a thought under way is searched as far as it has come, and so is the group it settles in', async () => {
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  const session = 'find-thought';
+  const thought = (text) => ({ kind: 'thought', id: 'r1', text, streaming: true });
+  const think = (text) =>
+    act(async () => {
+      defaultSessionLaneStore.setShownSessionIds([session]);
+      defaultSessionLaneStore.apply({
+        sessionId: session,
+        frameSource: 'live',
+        snapshot: { sessionId: session, busy: true, items: [], streamingThought: thought(text) },
+      });
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    });
+  // The rows hold the thought from its first words, after a call that came before it.
+  const call = stored({ kind: 'tool', id: 'c1', name: 'shell', args: { command: 'ls' }, result: 'ok' }, 'p-c1');
+  const group = (step) => ({
+    _tag: 'ToolActivity',
+    key: 'work',
+    turnKey: 't',
+    items: [call],
+    steps: [call, step],
+  });
+  await think('First');
+  const view = await mountFindHook([reply('a', 'one'), group(thought('First'))], { shown: true }, session);
+  try {
+    await view.type('needle');
+    assert.equal(view.count(), 'No matching messages');
+    await think('First the haystack, then the needle');
+    assert.equal(view.count(), '1/1 messages');
+    await view.type('haystack');
+    assert.equal(view.count(), '1/1 messages');
+    await view.render([
+      reply('a', 'one'),
+      group({ kind: 'thought', id: 'r1', text: 'First the haystack, then the needle' }),
+    ]);
+    assert.equal(view.count(), '1/1 messages');
   } finally {
     await view.dispose();
     await act(async () => defaultSessionLaneStore.clear());

@@ -223,7 +223,7 @@ impl TempSweeper {
             _ => return Err(ClearRefusal::Kept),
         };
         let paths = found.paths;
-        let is_left = move |lane: &InLane<MaintenanceIo>| paths.iter().any(|path| mixdog_fsio::symlink_metadata(lane, path).is_ok());
+        let is_left = move |lane: &InLane<MaintenanceIo>| paths.iter().any(|path| !crate::storage::conversations::is_gone(lane, path));
         if !on_lane(self.lane, &CancellationToken::new(), is_left).await.unwrap_or(true) {
             Ok(())
         } else if cancel.is_cancelled() {

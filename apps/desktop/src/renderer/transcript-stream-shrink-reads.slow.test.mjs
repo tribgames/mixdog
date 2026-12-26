@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -209,6 +210,7 @@ test("a reveal step in the followed reply measures no row's content before the b
     headless: true,
   });
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   t.after(() => page.close());
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));

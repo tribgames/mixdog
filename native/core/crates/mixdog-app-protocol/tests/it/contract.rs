@@ -170,14 +170,14 @@ fn target_of(list: InventoryList, name: &str) -> Option<&'static Target> {
     INVENTORY.iter().find(|(l, n, _)| *l == list && *n == name).map(|(_, _, t)| t)
 }
 
-/// DS-ALL-1: each of the 174 operations, 61 service methods, 193 phone
+/// DS-ALL-1: each of the 176 operations, 61 service methods, 193 phone
 /// methods and 342 session actions is mapped exactly once, to a target that
 /// exists in the generated tables.
 #[test]
 fn ds_all_1_every_inventory_name_is_mapped_once() {
     let fixture: Value = serde_json::from_str(&std::fs::read_to_string(crate_dir().join("tests/fixtures/parity-inventory.json")).unwrap()).unwrap();
     let lists = [
-        (InventoryList::Operations, "operations", 174),
+        (InventoryList::Operations, "operations", 176),
         (InventoryList::Services, "services", 61),
         (InventoryList::Remote, "remote", 193),
         (InventoryList::Actions, "actions", 342),

@@ -71,7 +71,7 @@ test('a turn ending with its agents still running names the work the core counts
   const { document, show } = mount(t);
   const footer = React.createElement(TranscriptResponseFooter, { item: reply, completion: first });
   await show([first], { snapshot: { turnLoop: agentsRunning } }, footer);
-  assert.deepEqual(statuses(document), ['Waiting on 2 agents']);
+  assert.deepEqual(statuses(document), ['2 agents running']);
   assert.equal(document.querySelector('.response-time'), null, 'a loop still running has no end time');
 });
 
@@ -87,7 +87,7 @@ test('an end stored before loops were recorded keeps today’s waiting row and i
       React.createElement(TranscriptResponseFooter, { item: reply, completion: old })
     )
   );
-  assert.deepEqual(statuses(document), ['Waiting on 2 agents']);
+  assert.deepEqual(statuses(document), ['2 agents running']);
   assert.ok(document.querySelector('.response-time'));
 });
 
@@ -143,7 +143,7 @@ test('a session opened cold mid-loop waits on the agents the core counts, before
     { snapshot: { turnLoop: agentsRunning } },
     React.createElement(CompletionStatus, { item: first })
   );
-  assert.deepEqual(statuses(document), ['Waiting on 2 agents']);
+  assert.deepEqual(statuses(document), ['2 agents running']);
 });
 
 test('while an agent’s report is on its way, and once its turn runs, the earlier turn shows its own end', async (t) => {
@@ -182,7 +182,7 @@ test('a message sent while the agents run is a turn of its own, counted from its
     React.createElement(CompletionStatus, { item: first }),
     React.createElement(CompletionStatus, { item: second })
   );
-  assert.deepEqual(statuses(document), ['Worked for 40s', 'Waiting on 2 agents']);
+  assert.deepEqual(statuses(document), ['Worked for 40s', '2 agents running']);
 });
 
 test('a loop that closed between turns dates its last turn’s footer at the loop’s settlement, in that turn’s own time', async (t) => {
@@ -556,7 +556,7 @@ test('through the pane’s shell, the open loop’s work shows between turns, an
     );
   };
   await between([first]);
-  assert.deepEqual(statuses(document), ['Waiting on 2 agents']);
+  assert.deepEqual(statuses(document), ['2 agents running']);
   // One agent's report wakes the next turn: its spinner shows, then the core patches the loop start in.
   const woken = { sessionId: 's-pane', busy: true, items: [first, report], turnLoop: { ...agentsRunning, running: 1 } };
   const spinner = { active: true, mode: 'responding', startedAt: NOW };
@@ -578,5 +578,5 @@ test('through the pane’s shell, the open loop’s work shows between turns, an
   // It ends with the other agent still at work: the open loop's work shows again between turns.
   const second = { ...first, id: 'end-2', elapsedMs: 3_000, at: NOW + 3_000 };
   await between([first, report, second]);
-  assert.deepEqual(statuses(document), ['Waiting on 2 agents']);
+  assert.deepEqual(statuses(document), ['2 agents running']);
 });

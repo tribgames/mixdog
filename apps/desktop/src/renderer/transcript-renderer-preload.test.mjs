@@ -43,12 +43,15 @@ test('replies beyond the viewport are parsed ahead only after the restored conve
   holdStartupReads();
   t.after(() => _resetStartupReadsForTest());
   const text = 'An *older* reply beyond the viewport.';
+  const behind = 'Words behind the *line* of a turn’s work.';
   const rows = [
     { _tag: 'AssistantPart', item: { kind: 'assistant', text: 'shown' } },
+    { _tag: 'TurnWork', rows: [{ _tag: 'AssistantPart', item: { kind: 'assistant', text: behind } }] },
     { _tag: 'AssistantPart', item: { kind: 'assistant', text } },
   ];
+  let painted;
   function Prefetch() {
-    useMarkdownPrefetch(rows, 0, 0);
+    painted = useMarkdownPrefetch(rows, 0, 0);
     return null;
   }
   const host = document.createElement('div');
@@ -56,9 +59,17 @@ test('replies beyond the viewport are parsed ahead only after the restored conve
   const { createRoot } = await import('react-dom/client');
   const prefetchRoot = createRoot(host);
   await act(async () => prefetchRoot.render(React.createElement(Prefetch)));
+  assert.equal(_waitingStartupReadsForTest(), 0, 'nothing is read ahead of the first paint');
+  painted();
   assert.equal(_waitingStartupReadsForTest(), 1, 'the read-ahead waits on the boot hold');
   assert.equal(readCachedStreamingMarkdownAst(text), null, 'nothing beyond the viewport parses before the handoff');
   await act(async () => releaseStartupReads());
+  await waitFor(() => readCachedStreamingMarkdownAst(text) !== null);
+  await waitFor(() => readCachedStreamingMarkdownAst(behind) !== null);
+  const { runIdleReclaim } = await import('./idle-reclaim.ts');
+  runIdleReclaim();
+  assert.equal(readCachedStreamingMarkdownAst(text), null);
+  window.dispatchEvent(new window.Event('focus'));
   await waitFor(() => readCachedStreamingMarkdownAst(text) !== null);
   await act(async () => prefetchRoot.unmount());
 });

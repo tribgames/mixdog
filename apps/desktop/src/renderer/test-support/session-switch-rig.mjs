@@ -8,6 +8,7 @@ import { appStyles } from './app-styles.mjs';
 import { LEFT_OUT, leftOutButTerminal, leftOutLibraries } from './left-out-libraries.mjs';
 import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
+import { pageHearsReplyStyle } from './reply-style.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
 
 const HARNESS = 'session-switch-harness.jsx';
@@ -90,7 +91,7 @@ export function launchSwitchBrowser({ virtualTime = false, dpr = 0 } = {}) {
  *  reads composited frames, a running motion's state, or input typed while frames go by. `phoneApp`, with `phone`: the
  *  page as the phone app draws it (its runtime sheet and viewport variables), at the browser's own pixel ratio.
  *  `harness`: another entry, which loads the rig's own and adds to it. `terminal`: with the terminal's library, for a page
- *  that opens one. */
+ *  that opens one. `replyStyle`: how much of a turn's work its conversations show. */
 export async function openSwitchPage(
   browser,
   {
@@ -101,12 +102,14 @@ export async function openSwitchPage(
     virtualTime = false,
     harness = HARNESS,
     terminal = false,
+    replyStyle = 'full',
   } = {}
 ) {
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
   const [page, installAssets] = await Promise.all([profile.newPage(), bundle(harness, terminal)]);
+  await pageHearsReplyStyle(page, replyStyle);
   const errors = [];
   let leftOut;
   // Rejects every wait on the page as soon as a case reaches a library left out of the bundle.

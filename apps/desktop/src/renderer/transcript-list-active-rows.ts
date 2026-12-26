@@ -33,7 +33,8 @@ export function useActiveRowIndexes(rows: readonly TranscriptRowModel[]) {
     }
     for (let index = kept; index < rows.length; index += 1) {
       const row = rows[index] as TranscriptRowModel;
-      if (('active' in row && row.active) || (row._tag === 'ToolActivity' && row.items.some(holdsWaitingAskUser))) {
+      const works = ('active' in row && row.active) || (row._tag === 'TurnWork' && row.line);
+      if (works || (row._tag === 'ToolActivity' && row.items.some(holdsWaitingAskUser))) {
         held.push(index);
       }
     }

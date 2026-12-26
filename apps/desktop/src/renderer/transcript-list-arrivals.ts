@@ -3,12 +3,22 @@ import { carriedFirsts, keptFrom } from './list-carry';
 import type { TranscriptFlowModel } from './transcript-flow-virtualizer';
 import { isThreadDivider } from './transcript-primitives';
 import type { TranscriptRowModel } from './transcript-rows';
+import { keysBehind } from './turn-fold';
 
 const NO_ARRIVALS: ReadonlySet<unknown> = new Set();
 
 /** Each key's first place among the rows drawn. Its own reading: the ones made of the rows listed (rows leaving aside) are
  *  carried on from another list. */
 const drawnPlaces = carriedFirsts((row: TranscriptRowModel) => row.key);
+
+/** Whether the line `row` comes over work that began under words which stay: where it takes the place of words, it stands
+ *  there at once. */
+const comesAlone = (
+  row: Extract<TranscriptRowModel, { _tag: 'TurnWork' }>,
+  places: ReadonlyMap<TranscriptRowModel['key'], number>,
+  changed: ReadonlySet<unknown>
+): boolean =>
+  !row.rows.some((own) => own._tag === 'AssistantPart' && changed.has(own.key) && places.get(own.key) === undefined);
 
 /** The keys eligible to ease in that `committed` did not have, drawn after the first of its rows that `rows` keeps: rows arriving
  *  live (history drawn in comes before it). None when the transcript shows another session, showed nothing, or keeps
@@ -30,14 +40,19 @@ function liveArrivals(
   if (first < 0) return NO_ARRIVALS;
   const kept = keptFrom(rows, committed.rows);
   const changed = new Set<unknown>();
-  for (let at = kept; at < committed.rows.length; at += 1) changed.add(committed.rows[at]?.key);
+  for (let at = kept; at < committed.rows.length; at += 1) {
+    const row = committed.rows[at];
+    changed.add(row?.key);
+    // What stood behind a line was there, and is no arrival where the lines went with the choice of how much shows.
+    if (row?._tag === 'TurnWork' && indexOfKey(row.key) < 0) for (const key of keysBehind(row)) changed.add(key);
+  }
   const known = {
     has: (key: TranscriptRowModel['key']) => changed.has(key) || (places.get(key) ?? rows.length) < kept,
   };
   const arrived = new Set<unknown>();
   for (let at = Math.max(first + 1, kept); at < rows.length; at += 1) {
     const row = rows[at];
-    if (known.has(row.key)) continue;
+    if (known.has(row.key) || (row._tag === 'TurnWork' && !(row.line && comesAlone(row, places, changed)))) continue;
     if (row._tag === 'TurnGap') {
       const next = rows[at + 1];
       // A queued prompt arriving eases in with the gap it stands under; a sent prompt's gap takes its room at once, with

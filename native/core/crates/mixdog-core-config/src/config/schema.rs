@@ -27,6 +27,7 @@ pub(crate) enum Kind {
     Bool,
     IntRange(i64, i64),
     IntChoice(&'static [i64]),
+    Choice(&'static [&'static str]),
     String,
     /// A list of activity-rail destinations; stored with a revision (see `Config::write`).
     Pins,
@@ -96,6 +97,7 @@ pub(crate) fn registry() -> Vec<Key> {
         key("desktop.browserPermissions", Kind::BrowserPermissions, None),
         key("desktop.browserCookieAutoImport", Kind::CookieAutoImport, None),
         key("desktop.editor.markdownDefaultView", Kind::MarkdownView, None),
+        key("desktop.replyStyle", Kind::Choice(&["concise", "full", "answer"]), Some("concise".into())),
         key("desktop.retentionState", Kind::Any, None),
         // `{ volume, at }`, or of an earlier version the time alone.
         key("desktop.diskNoticeDismissedAt", Kind::Any, None),
@@ -142,6 +144,7 @@ pub(crate) fn expected(kind: Kind) -> String {
         Kind::Bool => "boolean".into(),
         Kind::IntRange(lo, hi) => format!("integer {lo}..={hi}"),
         Kind::IntChoice(choices) => format!("one of {choices:?}"),
+        Kind::Choice(choices) => format!("one of {choices:?}"),
         Kind::String => "string".into(),
         Kind::Once => "true".into(),
         Kind::Highest => "semantic version".into(),
@@ -165,6 +168,7 @@ pub(crate) fn accepts(kind: Kind, value: &Value) -> bool {
         Kind::Bool => value.is_boolean(),
         Kind::IntRange(lo, hi) => value.as_i64().is_some_and(|n| (lo..=hi).contains(&n)),
         Kind::IntChoice(choices) => value.as_i64().is_some_and(|n| choices.contains(&n)),
+        Kind::Choice(choices) => value.as_str().is_some_and(|choice| choices.contains(&choice)),
         Kind::String => value.is_string(),
         Kind::Once => value == &Value::Bool(true),
         Kind::Highest => version(value).is_some(),

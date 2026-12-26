@@ -78,6 +78,28 @@ test('a row remembers its own height, and one row is one shape sample', () => {
   assert.equal(store.estimate(reply(2, report(2)), 411), 100);
 });
 
+test('a row drawn another way is not as tall as it was: its own height is remembered of each way', () => {
+  const store = createTranscriptRowHeightStore(null);
+  const words = reply(1, report(1));
+  const calls = tools(1, 4);
+  const ways = [
+    [words, 264],
+    [{ ...words, inside: true }, 300],
+    [calls, 38],
+    [{ ...calls, made: true }, 180],
+    [{ ...calls, inside: true }, 50],
+    [{ ...calls, inside: true, bare: true }, 90],
+  ];
+  for (const [at, [row, height]] of ways.entries()) {
+    assert.equal(store.remembers(row, 411), false, `way ${at} was not drawn yet`);
+    store.record(row, 411, height);
+  }
+  assert.deepEqual(
+    ways.map(([row]) => store.estimate(row, 411)),
+    ways.map(([, height]) => height)
+  );
+});
+
 test('heights survive a reload through storage; positional keys do not', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const storage = memoryStorage();

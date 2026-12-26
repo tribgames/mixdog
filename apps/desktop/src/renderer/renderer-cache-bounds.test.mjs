@@ -6,7 +6,17 @@ import { installTestDom } from './test-support/test-dom.mjs';
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
   jsdom: { url: 'https://mixdog.test/' },
-  expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'window', 'sessionStorage', 'MouseEvent', 'Event', 'CustomEvent'],
+  expose: [
+    'navigator',
+    'Element',
+    'HTMLElement',
+    'Node',
+    'window',
+    'sessionStorage',
+    'MouseEvent',
+    'Event',
+    'CustomEvent',
+  ],
 });
 window.mixdogDesktop = {};
 
@@ -16,6 +26,7 @@ const tweaks = await import('./visualize-tweaks-store.ts');
 const places = await import('./agent-activity-model.ts');
 const disclosures = await import('./transcript-tool-ui.tsx');
 const pages = await import('./visualize-page-memory.ts');
+const work = await import('./working-line.ts');
 const { totalBudgetedChars, enforceRendererCacheBudget } = await import('./renderer-cache-budget.ts');
 const { runIdleReclaim } = await import('./idle-reclaim.ts');
 await import('./visualize-store.ts');
@@ -54,7 +65,11 @@ test('row sizes: a bounded number over every conversation, counted in the budget
 
 test('visualize cards: the conversations and versions remembered are bounded; idle keeps none nobody shows', () => {
   for (let session = 0; session < 200; session += 1) {
-    const calls = Array.from({ length: 30 }, (_, index) => ({ id: `c${index}`, callId: `c${index}`, tabId: `t${index}` }));
+    const calls = Array.from({ length: 30 }, (_, index) => ({
+      id: `c${index}`,
+      callId: `c${index}`,
+      tabId: `t${index}`,
+    }));
     cards.noteVisualizeCards(`v${session}`, calls);
     for (const call of calls) cards.visualizeCardOwnVersion(`v${session}`, call, 2, true);
   }
@@ -122,9 +137,11 @@ test('opened tool rows of a conversation that was left go at the idle reclaim; a
   await show(['left', 'kept']);
   for (const header of node.querySelectorAll('.tool-activity-header')) await act(async () => header.click());
   assert.equal(disclosures.toolDisclosureCount(), 2);
+  for (const id of ['left', 'kept']) work.setOpenedWork(id, 'turn');
   await show(['kept']);
   runIdleReclaim();
   assert.equal(disclosures.toolDisclosureCount(), 1);
+  assert.deepEqual(['left', 'kept'].map(work.openedWorkOf), ['', 'turn'], 'and the turn whose work stood open there');
 });
 
 test('visualize pages: their number and the characters of what the user filled in are bounded', () => {
@@ -157,7 +174,11 @@ test('return pictures: at most 16, trimmed with the cache budget, only of pages 
   assert.ok(totalBudgetedChars() - before < 17 * 50_200);
   assert.equal(pages.visualizePagePicture(key(39)), picture);
   pages.rememberVisualizePagePicture(key(99), picture);
-  assert.equal(pages.visualizePagePicture(key(99)), undefined, 'a picture that arrives after its tab closed is dropped');
+  assert.equal(
+    pages.visualizePagePicture(key(99)),
+    undefined,
+    'a picture that arrives after its tab closed is dropped'
+  );
   enforceRendererCacheBudget(0);
   assert.equal(pages.visualizePageMemoryStats().pictures, 0);
   pages.resetVisualizePageMemory();

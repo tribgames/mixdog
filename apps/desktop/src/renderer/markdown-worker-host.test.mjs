@@ -166,15 +166,17 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
     },
   });
   const {
+    _failMarkdownParsersForTest,
     HIDDEN_WORKER_RECLAIM_MS,
     isMarkdownWorkerActive,
     parseStreamingMarkdownAst,
-    prefetchMarkdownAsts,
+    openMarkdownPrefetch,
     preloadSyncMarkdownParser,
     readCachedStreamingMarkdownAst,
     syncMarkdownParserLoad,
   } = await import('./markdown-worker-client.ts');
   const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
+  const { enforceRendererCacheBudget } = await import('./renderer-cache-budget.ts');
   try {
     // 1. Preload does not spawn a worker; a speculative preload failure is recorded and recoverable.
     const hooks = registerHooks({
@@ -212,8 +214,9 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
     const flushMicrotasks = async () => {
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
     };
+    const { ask } = openMarkdownPrefetch();
     // 4. Prefetch respects deadline.timeRemaining(): zero budget defers instead of starting a parse.
-    prefetchMarkdownAsts(['prefetched-block']);
+    ask(['prefetched-block']);
     assert.equal(idleQueue.length, 1);
     idleQueue.shift()({ didTimeout: false, timeRemaining: () => 0 });
     assert.equal(workers.length, 1, 'zero-budget idle turn must not spawn/dispatch a prefetch parse');
@@ -224,16 +227,16 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
     await flushMicrotasks();
     assert.ok(readCachedStreamingMarkdownAst('prefetched-block'));
 
-    // 4b. Repeated prefetchMarkdownAsts + idle ticks never exceed bounded in-flight concurrency (1).
+    // 4b. Repeated asks + idle ticks never exceed bounded in-flight concurrency (1).
     const sentBefore = workers[1].sent.length;
-    prefetchMarkdownAsts(['scroll-a', 'scroll-b']);
+    ask(['scroll-a', 'scroll-b']);
     assert.equal(idleQueue.length, 1);
     idleQueue.shift()({ didTimeout: false, timeRemaining: () => 5 });
     assert.equal(workers[1].sent.length, sentBefore + 1, 'dispatches one in-flight prefetch parse');
     assert.equal(workers[1].sent.at(-1).text, 'scroll-a');
     // Scrolling replaces the queue while scroll-a is still in flight; no new idle turn or postMessage fires yet.
-    prefetchMarkdownAsts(['scroll-c', 'scroll-d']);
-    prefetchMarkdownAsts(['scroll-e', 'scroll-f']);
+    ask(['scroll-c', 'scroll-d']);
+    ask(['scroll-e', 'scroll-f']);
     assert.equal(idleQueue.length, 0, 'does not schedule another idle turn while a prefetch parse is in flight');
     assert.equal(workers[1].sent.length, sentBefore + 1, 'never dispatches concurrent speculative prefetches');
     // Settling scroll-a pumps only the latest queued range, one item at a time.
@@ -249,12 +252,49 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
     assert.equal(workers[1].sent.at(-1).text, 'scroll-f');
     workers[1].reply(sentBefore + 2);
     await flushMicrotasks();
-    assert.equal(idleQueue.length, 0);
+    idleQueue.shift()({ didTimeout: false, timeRemaining: () => 5 });
+    assert.equal(workers[1].sent.length, sentBefore + 3);
+    assert.equal(idleQueue.length, 0, 'with every text parsed no further turn is asked for');
     assert.equal(readCachedStreamingMarkdownAst('scroll-c'), null, 'superseded queue item was never parsed');
     assert.ok(readCachedStreamingMarkdownAst('scroll-e'));
     assert.ok(readCachedStreamingMarkdownAst('scroll-f'));
 
-    // 4c. A parse completing while document.visibilityState === 'hidden' re-arms the hidden reclaim timer.
+    // 4c. A text whose parse fails or is not kept is tried once in an opening: the ones after it have their turn.
+    const turn = async () => {
+      idleQueue.shift()({ didTimeout: false, timeRemaining: () => 5 });
+      await flushMicrotasks();
+    };
+    const sentTexts = (from) => workers[1].sent.slice(from).map(({ text }) => text);
+    const triedFrom = workers[1].sent.length;
+    const readAhead = ['fails', 'is-let-go', 'after-both'];
+    ask(readAhead);
+    _failMarkdownParsersForTest(true);
+    await turn();
+    _failMarkdownParsersForTest(false);
+    await turn();
+    assert.deepEqual(sentTexts(triedFrom), ['is-let-go'], 'the failed one is not tried again');
+    workers[1].reply(triedFrom);
+    await flushMicrotasks();
+    enforceRendererCacheBudget(0);
+    assert.equal(readCachedStreamingMarkdownAst('is-let-go'), null);
+    await turn();
+    assert.deepEqual(sentTexts(triedFrom), ['is-let-go', 'after-both'], 'nor the one not kept');
+    workers[1].reply(triedFrom + 1);
+    await flushMicrotasks();
+    ask(readAhead);
+    await turn();
+    assert.equal(sentTexts(triedFrom).length, 2, 'asked again as the reader moves, it tries neither');
+    assert.equal(idleQueue.length, 0);
+    const reopened = openMarkdownPrefetch();
+    reopened.ask(readAhead);
+    await turn();
+    assert.equal(sentTexts(triedFrom).at(-1), 'fails', 'opened again, it does');
+    reopened.close();
+    workers[1].reply(triedFrom + 2);
+    await flushMicrotasks();
+    assert.equal(idleQueue.length, 0, 'left, it reads no further');
+
+    // 4d. A parse completing while document.visibilityState === 'hidden' re-arms the hidden reclaim timer.
     const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
     const docListeners = new Map();
     const fakeDocument = {

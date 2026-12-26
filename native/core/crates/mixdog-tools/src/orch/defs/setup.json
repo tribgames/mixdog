@@ -1294,6 +1294,14 @@
               "all"
             ]
           },
+          "replyStyle": {
+            "type": "string",
+            "enum": [
+              "concise",
+              "full",
+              "answer"
+            ]
+          },
           "composerStyle": {
             "type": "string",
             "enum": [

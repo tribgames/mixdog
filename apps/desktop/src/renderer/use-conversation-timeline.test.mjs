@@ -22,6 +22,9 @@ import { useConversationRowRenderer } from './use-conversation-row-renderer';
 import { useConversationTranscriptSource } from './use-conversation-transcript-source';
 import { registerTranscriptScrollGeometry } from './use-transcript-follow';
 import { paintsNothing } from './transcript-list-row-nodes';
+import { saveReplyStyle } from './reply-style-store';
+import { forgetChosenWork } from './working-line';
+import { setHistoryPositions } from '../../../../packages/protocol-client/src/rows.ts';
 import {
   desktopSessionState,
   sessionReducer,
@@ -354,6 +357,38 @@ test('a history window and the live rows are each read with their own turn keys'
   assert.deepEqual(liveTurnKeys, transcriptTurnKeys(ITEMS));
   assert.equal(turnPromptText(history, settledTurnKeys, settledTurnKeys[0]), 'an older prompt');
   assert.equal(turnPromptText(ITEMS, liveTurnKeys, liveTurnKeys.at(-1)), 'hello');
+});
+
+test('a call after a question the reader is taken to has the line it stands behind opened, not that of the calls before', async (t) => {
+  const call = (id, name = 'read', args = { file_path: `${id}.ts` }) => ({
+    kind: 'tool',
+    id,
+    name,
+    args,
+    result: 'ok',
+  });
+  const items = [
+    ITEMS[0],
+    call('before'),
+    call('asks', 'ask_user', { question: 'Which?', options: ['A', 'B'] }),
+    call('after'),
+    ITEMS[1],
+    { kind: 'turndone', id: 'd1', status: 'completed', elapsedMs: 1_000 },
+  ].map((item) => setHistoryPositions({ ...item }, item.id, item.id));
+  const entry = mount(t, { items, pane: 'pane-1' });
+  entry.window.mixdogDesktop = { writeReplyStyle: async (style) => style };
+  await act(() => saveReplyStyle('concise'));
+  const lines = () =>
+    entry.calls.timeline.transcriptRows.filter((row) => row._tag === 'TurnWork').map((row) => row.open);
+  try {
+    assert.deepEqual(lines(), [false, false], 'a line on either side of the question');
+    act(() => openReaderPlace('pane-1', 'session-a', { position: 'after', top: 'center' }));
+    assert.deepEqual(lines(), [false, true]);
+  } finally {
+    act(() => voidReaderPlace('pane-1', 'session-a'));
+    act(() => forgetChosenWork('session-a'));
+    await act(() => saveReplyStyle('full'));
+  }
 });
 
 test('an error only a history window holds offers Retry, which resubmits its own prompt', (t) => {

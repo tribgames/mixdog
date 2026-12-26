@@ -9,6 +9,7 @@ import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const VIEWPORT = { width: 1000, height: 700 };
 
@@ -226,6 +227,7 @@ async function openPage(t) {
   })();
   const { assets, browser } = await shared;
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   t.after(() => page.close());
   await page.bringToFront();
   const errors = [];

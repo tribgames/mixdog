@@ -2,6 +2,7 @@
 // service workers), closed with the case, so nothing a case leaves behind reaches the next one.
 import { after } from 'node:test';
 import puppeteer from 'puppeteer-core';
+import { pageHearsReplyStyle } from './reply-style.mjs';
 
 let shared = null;
 after(async () => {
@@ -42,7 +43,9 @@ export async function freshContext(t, { launch = (options) => puppeteer.launch(o
  *  allowed by name. */
 export const launchWithWebgl = (options) => puppeteer.launch({ ...options, args: ['--enable-unsafe-swiftshader'] });
 
-/** A page in a fresh browser context (see freshContext). */
+/** A page in a fresh browser context (see freshContext); `replyStyle`: how much of a turn's work it shows. */
 export async function freshPage(t, options) {
-  return (await freshContext(t, options)).newPage();
+  const page = await (await freshContext(t, options)).newPage();
+  await pageHearsReplyStyle(page, options?.replyStyle);
+  return page;
 }

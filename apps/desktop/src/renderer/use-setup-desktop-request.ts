@@ -50,6 +50,7 @@ import {
   storedToolActivityExpansion,
   type ToolActivityExpansion,
 } from './tool-activity-expansion';
+import { isReplyStyle, type ReplyStyle } from '../shared/reply-style';
 import { getNextMessageSuggestion, setNextMessageSuggestion } from './next-message-suggestion-preference';
 import { getStartupView, setStartupView, type StartupView } from './startup-view-preference';
 import { getSessionTabMode, setSessionTabMode, type SessionTabMode } from './session-tab-mode';
@@ -90,6 +91,7 @@ async function readDesktopAppearance(api: DesktopApi) {
     markdownDefaultView: (await api.readMarkdownDefaultView?.()) ?? null,
     linkPreview: getLinkPreview(),
     toolActivityExpansion: storedToolActivityExpansion(),
+    replyStyle: (await api.readReplyStyle?.()) ?? null,
     composerStyle: readComposerStyle(),
     questionAnswerConfirm: getQuestionConfirm(),
     theme: getDesktopThemePreference(),
@@ -139,6 +141,10 @@ function assertAppearanceInput(
     !TOOL_ACTIVITY_EXPANSIONS.includes(String(input.toolActivityExpansion))
   )
     throw new Error('toolActivityExpansion must be collapsed, commands or all');
+  if (input.replyStyle !== undefined) {
+    if (!isReplyStyle(input.replyStyle)) throw new Error('replyStyle must be concise, full or answer');
+    hostMethod(api, 'writeReplyStyle');
+  }
   if (input.composerStyle !== undefined && !PRESET_IDS.includes(String(input.composerStyle) as PresetId))
     throw new Error(`composerStyle must be ${PRESET_IDS.join(', ')}`);
   if (input.questionAnswerConfirm !== undefined && typeof input.questionAnswerConfirm !== 'boolean')
@@ -219,6 +225,10 @@ export function desktopSetupPreferences(
         setToolActivityExpansion(input.toolActivityExpansion as ToolActivityExpansion);
         if (storedToolActivityExpansion() !== input.toolActivityExpansion)
           throw new Error('Tool activity expansion was not persisted');
+      }
+      if (input.replyStyle !== undefined) {
+        const saved = await hostMethod(api, 'writeReplyStyle')(input.replyStyle as ReplyStyle);
+        if (saved !== input.replyStyle) throw new Error('Reply style was not persisted');
       }
       if (input.composerStyle !== undefined) {
         if (!writeComposerStyle(String(input.composerStyle) as PresetId) || readComposerStyle() !== input.composerStyle)

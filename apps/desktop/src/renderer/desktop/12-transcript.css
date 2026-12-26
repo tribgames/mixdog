@@ -308,6 +308,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
      phases when a fast wheel ramp collides with the bottom boundary. */
   contain: layout style;
 }
+/* A held scrollbar takes the view past every mounted row between two frames, and Chromium moves the view before the page
+   hears of it. Over a background fixed to the window it waits for the page to paint each step, so the rows are there. */
+.transcript[data-bar-held] .transcript-virtual-space {
+  background: linear-gradient(transparent, transparent) fixed;
+}
 .transcript-virtual-spacer-top,
 .transcript-virtual-spacer-bottom {
   flex: 0 0 auto;
@@ -375,6 +380,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-tag="UserMessage"],
 .transcript-virtual-row-content[data-tag="AssistantPart"],
 .transcript-virtual-row-content[data-tag="ToolActivity"],
+.transcript-virtual-row-content[data-tag="TurnWork"],
 .transcript-virtual-row-content[data-tag="Thinking"],
 .transcript-virtual-row-content[data-tag="Error"] {
   width: 100%;
@@ -402,6 +408,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
    rows above it the size they were measured at. */
 .transcript-virtual-row-content[data-tag="AssistantPart"],
 .transcript-virtual-row-content[data-tag="ToolActivity"],
+.transcript-virtual-row-content[data-tag="TurnWork"],
 .transcript-virtual-row-content[data-tag="Error"],
 .transcript-virtual-row-content[data-turn-end="true"]:not([data-tag="UserMessage"]) {
   padding-bottom: 0;
@@ -409,10 +416,58 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-step-before="true"] {
   padding-top: 8px;
 }
-/* After a turn's changed-files card (the last of its turn-end stack), the
-   next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
+/* After a turn's changed-files card (the last of its turn-end stack), under a turn's line and between the stretches of the
+   work opened there, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
 .transcript-virtual-row-content[data-after-changes="true"] {
   padding-top: 20px;
+}
+/* The work opened under a turn's line: each stretch begins at a sign of what it did, and a hairline joins the signs. */
+.transcript-virtual-row-content[data-inside] {
+  --sign-top: 8px;
+  --sign-line: var(--mx-line-body);
+  --rail-over: transparent;
+  --rail-under: transparent;
+  position: relative;
+  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset) + 28px);
+}
+.transcript-virtual-row-content[data-inside][data-after-changes="true"] {
+  --sign-top: 20px;
+}
+/* A group's header with the room around it (13-tool-cards.css). */
+.transcript-virtual-row-content[data-inside][data-tag="ToolActivity"] {
+  --sign-line: 30px;
+}
+.transcript-virtual-row-content[data-rail~="over"] {
+  --rail-over: var(--mx-border);
+}
+.transcript-virtual-row-content[data-rail~="under"] {
+  --rail-under: var(--mx-border);
+}
+.transcript-virtual-row-content[data-inside]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--pane-inset) + var(--transcript-text-inset) + 7.5px);
+  width: 1px;
+  background: var(--rail-under);
+  pointer-events: none;
+}
+.transcript-virtual-row-content[data-inside="head"]::before {
+  background: linear-gradient(
+    to bottom,
+    var(--rail-over) calc(var(--sign-top) - 2px),
+    transparent 0 calc(var(--sign-top) + var(--sign-line)),
+    var(--rail-under) 0
+  );
+}
+.turn-work-sign {
+  position: absolute;
+  top: var(--sign-top);
+  left: calc(var(--pane-inset) + var(--transcript-text-inset));
+  height: var(--sign-line);
+  display: flex;
+  align-items: center;
+  color: var(--mx-text-muted);
 }
 /* The live band under a reply part or tool card is a 40px slot: the row above
    it takes no step, the band leads in 16px over its 24px row. Under a prompt it keeps the prompt's
