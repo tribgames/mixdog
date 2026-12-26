@@ -378,7 +378,6 @@ test('the completion notice takes the pill’s exact box and fills from the old 
   await click(steps()[2]);
   await click(button('Next'));
   await click(button('Next'));
-  await click(button('Next'));
   await click(button('Done'));
   // Exactly the pill: nothing reaches the Connectors pill above or the main area beside it.
   assert.equal(toast().style.left, '60px');
@@ -448,7 +447,6 @@ test('the notice follows the pill’s live box while it shows', async (t) => {
   await click(steps()[2]);
   await click(button('Next'));
   await click(button('Next'));
-  await click(button('Next'));
   await click(button('Done'));
   assert.equal(toast().style.width, '230px');
   // The side panel narrows: the observer reports the pill's new size.
@@ -470,7 +468,6 @@ test('with no visible pill the completion notice takes a pill-sized box in the b
   // The side panel is closed: the pill has no box (jsdom's default rect).
   await click(pill());
   await click(steps()[2]);
-  await click(button('Next'));
   await click(button('Next'));
   await click(button('Next'));
   await click(button('Done'));
@@ -533,8 +530,7 @@ test('finishing a tour completes its step and says so', async (t) => {
   await click(button('Maybe later'));
   await click(pill());
   await click(steps()[2]);
-  assert.equal(tourCount(), '1/4');
-  await click(button('Next'));
+  assert.equal(tourCount(), '1/3');
   await click(button('Next'));
   await click(button('Next'));
   await click(button('Done'));
@@ -562,7 +558,17 @@ test('clicking a live control completes the stop and hands the screen over', asy
   assert.deepEqual(opened.views, ['projects']);
 });
 
+/** The project picker of a new task's composer, laid out. */
+function projectPicker(t) {
+  const picker = document.createElement('div');
+  picker.className = 'composer-project-context';
+  picker.getBoundingClientRect = () => ({ top: 600, left: 400, width: 120, height: 28, right: 520, bottom: 628 });
+  document.body.append(picker);
+  t.after(() => picker.remove());
+}
+
 async function projectAddStop(t) {
+  projectPicker(t);
   await mount(t, { connected: true });
   const add = document.createElement('button');
   add.className = 'session-panel-action projects-add';
@@ -607,14 +613,61 @@ test('an add-project form that never opens does not strand the tour', async (t) 
   assert.equal(tourCount(), '3/3');
 });
 
-test('a stop whose control never appears is skipped instead of dimming an empty screen', async (t) => {
+test('a stop whose control never appears leaves the tour and its count', async (t) => {
   await mount(t);
   await click(button('Maybe later'));
   await click(pill());
   await click(steps()[2]);
-  assert.equal(tourCount(), '1/4');
+  assert.equal(tourCount(), '1/3');
   await elapse(2700);
-  assert.equal(tourCount(), '2/4');
+  assert.equal(tourCount(), '1/2');
+});
+
+test('every stop shown points at a control on the screen, and the count is that of the stops shown', async (t) => {
+  const place = (className, left) => {
+    const node = document.createElement('div');
+    node.className = className;
+    node.getBoundingClientRect = () => ({ top: 40, left, width: 100, height: 28, right: left + 100, bottom: 68 });
+    document.body.append(node);
+    t.after(() => node.remove());
+    return node;
+  };
+  const frames = () => act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+  const hole = () => document.querySelector('.starter-tour-hole')?.style.left;
+  await mount(t);
+  await click(button('Maybe later'));
+  place('projects-common-instructions', 0).append(place('projects-row', 100));
+  place('session-panel-action projects-add', 300);
+  // Neither the composer nor the session panel has a project picker.
+  await click(pill());
+  await click(steps()[1]);
+  await frames();
+  assert.deepEqual([tourCount(), hole()], ['1/2', '94px']);
+  await click(button('Next'));
+  await frames();
+  assert.deepEqual([tourCount(), hole()], ['2/2', '294px']);
+  await click(button('Done'));
+  assert.equal(document.querySelector('.starter-tour-card'), null);
+
+  // Beside the session panel its Info holds the pickers.
+  const rail = place('session-rail', 700);
+  rail.append(place('session-rail-select', 800));
+  const mode = place('session-rail-row', 900);
+  mode.dataset.routeChoice = 'orchestration-mode';
+  rail.append(mode);
+  await click(pill());
+  await click(steps()[1]);
+  await click(button('Next'));
+  await click(button('Next'));
+  await frames();
+  assert.deepEqual([tourCount(), hole()], ['3/3', '794px']);
+  await click(button('Skip'));
+  await click(pill());
+  await click(steps()[2]);
+  await click(button('Next'));
+  await click(button('Next'));
+  await frames();
+  assert.deepEqual([tourCount(), hole()], ['3/4', '894px']);
 });
 
 test('the card sits beside the spotlight with its arrow on the target middle', () => {
@@ -683,8 +736,8 @@ test('the guide says once that it goes away: closed, or left, not postponed', as
 
   await mount(t, { connected: true });
   await click(button('Start the tour'));
-  for (const next of ['Next', 'Next', 'Done']) await click(button(next));
-  assert.equal(tourCount(), '1/4');
+  for (const next of ['Next', 'Done']) await click(button(next));
+  assert.equal(tourCount(), '1/3');
   assert.equal(told(), 0, 'the next step follows');
   await click(button('Skip'));
   assert.equal(told(), 1, 'left');
@@ -747,6 +800,7 @@ test('postponing the welcome keeps the pill for later', async (t) => {
 });
 
 test('a chained tour walks each stop, then moves on to the next open step', async (t) => {
+  projectPicker(t);
   const { opened } = await mount(t, { connected: true });
   await click(button('Start the tour'));
   assert.deepEqual(opened.views, ['projects']);
@@ -758,7 +812,7 @@ test('a chained tour walks each stop, then moves on to the next open step', asyn
   assert.equal(tourCount(), '3/3');
   await click(button('Done'));
   assert.deepEqual(opened.views, ['projects', 'workflows']);
-  assert.equal(tourCount(), '1/4');
+  assert.equal(tourCount(), '1/3');
   await click(button('Skip'));
   assert.equal(document.querySelector('.starter-tour-card'), null);
   assert.deepEqual(opened.views, ['projects', 'workflows']);

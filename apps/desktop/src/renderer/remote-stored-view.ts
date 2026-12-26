@@ -7,9 +7,10 @@ import { NATIVE_BACKGROUND_EVENT, nativeAppInfo } from '../shared/native-app';
 import { markPartialCatalog } from '../shared/session-catalog';
 import type { Snapshot } from './desktop-types';
 import { REMOTE_CONNECTION_READY_EVENT, isStoredViewShown, markStoredViewShown } from './remote-connection-state';
-import { readStoredView, storedRows, storedSnapshot, type StoredView } from './remote-stored-view-content';
+import { holdsOpen, readStoredView, storedRows, storedSnapshot, type StoredView } from './remote-stored-view-content';
 import { clearStoredView, createStoredViewVault, type StoredViewVault } from './remote-stored-view-vault';
 import { LAST_SESSION_STORAGE_KEY, type RemoteShimContext } from './remote-shim-state';
+import { clearSidebarParts, readSidebarParts, showStoredSidebar, type StoredSidebar } from './stored-sidebar';
 
 /** After the connection synced or another conversation was opened: its first reads and paints are done by then. */
 const SAVE_AFTER_MS = 4_000;
@@ -149,12 +150,16 @@ const gone = (sessionId: string): DesktopSessionStateUpdate => ({
   laneEnd: 'gone',
 });
 
+const sameSidebar = (left: StoredSidebar, right: StoredSidebar): boolean =>
+  Object.keys(left).length === Object.keys(right).length &&
+  Object.entries(left).every(([name, value]) => right[name] === value);
+
 export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
   let generation = 0;
   let vault: { scope: string; store: StoredViewVault } | null = null;
   /** What the phone's record holds, as last read or written. */
   let held: StoredView | null = null;
-  let saved: { rows: unknown; snapshot: unknown; sessionId: string } | null = null;
+  let saved: { rows: unknown; snapshot: unknown; sessionId: string; sidebar: StoredSidebar } | null = null;
   /** The stored list the page shows, until the PC's own. */
   let restoredRows: DesktopSessionSummary[] | null = null;
   /** The stored conversation the page shows, until its live state. */
@@ -192,14 +197,27 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     if (!store || !listed) return;
     const sessionId = lastSessionId();
     const lane = lanes.get(sessionId);
-    if (saved && saved.rows === listed && saved.snapshot === lane && saved.sessionId === sessionId) return;
-    saved = { rows: listed, snapshot: lane, sessionId };
+    const sidebar = readSidebarParts();
+    if (
+      saved &&
+      saved.rows === listed &&
+      saved.snapshot === lane &&
+      saved.sessionId === sessionId &&
+      sameSidebar(saved.sidebar, sidebar)
+    )
+      return;
+    saved = { rows: listed, snapshot: lane, sessionId, sidebar };
     const rows = storedRows(listed);
-    const known = rows.some((row) => row.id === sessionId);
+    const known = holdsOpen(rows, sessionId);
     const fresh = known && lane ? storedSnapshot({ ...lane, sessionId }) : null;
     // A session not read yet on this connection keeps what is stored of it.
     const snapshot = fresh ?? (known && !lane && held?.sessionId === sessionId ? held.snapshot : null);
-    const view: StoredView = { rows, sessionId: snapshot ? sessionId : '', snapshot };
+    const view: StoredView = {
+      rows,
+      sidebar: { ...held?.sidebar, ...sidebar },
+      sessionId: snapshot ? sessionId : '',
+      snapshot,
+    };
     held = view;
     void store.write(view);
   };
@@ -219,8 +237,8 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     if (rows === restoredRows) return;
     restoredRows = null;
     if (!held) return;
-    const open = new Set(rows.filter((row) => !row.archived).map((row) => row.id));
-    if (held.rows.some((row) => !open.has(row.id))) save();
+    const listed = new Map(rows.map((row) => [row.id, Boolean(row.archived)]));
+    if (held.rows.some((row) => listed.get(row.id) !== Boolean(row.archived))) save();
   };
   ctx.sessionsCatalog.subscribe(listChanged);
 
@@ -242,6 +260,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
       held = view;
       restoredRows = markPartialCatalog(view.rows);
       markStoredViewShown();
+      showStoredSidebar(view.sidebar);
       ctx.sessionsCatalog.publish(view.rows);
       if (view.snapshot) {
         shownStored = view.sessionId;
@@ -272,7 +291,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
       lanes.delete(sessionId);
       if (sessionId === shownStored) ctx.sessionInbox.publish(gone(sessionId));
       if (!held?.rows.some(({ id }) => id === sessionId)) return;
-      const kept = held.sessionId === sessionId ? { sessionId: '', snapshot: null } : held;
+      const kept = held.sessionId === sessionId ? { ...held, sessionId: '', snapshot: null } : held;
       held = { ...kept, rows: held.rows.filter(({ id }) => id !== sessionId) };
       void vaultOf()?.write(held);
     },
@@ -286,6 +305,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
       saved = null;
       restoredRows = null;
       lanes.clear();
+      clearSidebarParts();
       void clearStoredView(ctx.pairingKeys.token, ctx.deviceId.toLowerCase());
       if (shownSession === undefined) return;
       ctx.sessionsCatalog.publish([]);

@@ -3,12 +3,14 @@
 import type { DesktopSessionSummary } from '../shared/contract';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { cachedSessionRow } from './session-catalog-row';
+import type { StoredSidebar } from './stored-sidebar';
 
 export interface StoredView {
   rows: DesktopSessionSummary[];
   /** The conversation of `rows` that was open last; '' for none. */
   sessionId: string;
   snapshot: Snapshot | null;
+  sidebar: StoredSidebar;
 }
 
 const MAX_ROWS = 200;
@@ -113,16 +115,21 @@ export function storedSnapshot(snapshot: Snapshot): Snapshot | null {
   };
 }
 
-/** The list as it may come back: no archived conversation, and no agent's worker session. */
+/** The list as it may come back: no agent's worker session, and the archived conversations after all others. */
 export function storedRows(rows: readonly unknown[]): DesktopSessionSummary[] {
-  const kept: DesktopSessionSummary[] = [];
+  const open: DesktopSessionSummary[] = [];
+  const archived: DesktopSessionSummary[] = [];
   for (const raw of rows) {
-    if (kept.length >= MAX_ROWS) break;
+    if (open.length >= MAX_ROWS) break;
     const row = cachedSessionRow(raw);
-    if (row && !row.archived && !row.agentSession) kept.push(row);
+    if (row && !row.agentSession) (row.archived ? archived : open).push(row);
   }
-  return kept;
+  return [...open, ...archived].slice(0, MAX_ROWS);
 }
+
+/** Whether `sessionId` may be shown as the conversation left open. */
+export const holdsOpen = (rows: readonly DesktopSessionSummary[], sessionId: string): boolean =>
+  rows.some((row) => row.id === sessionId && !row.archived);
 
 /** What was read back, checked again; null for anything that is not a stored view with something to show. */
 export function readStoredView(value: unknown): StoredView | null {
@@ -131,7 +138,7 @@ export function readStoredView(value: unknown): StoredView | null {
   const rows = storedRows(record.rows);
   if (rows.length === 0) return null;
   const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
-  const source = rows.some((row) => row.id === sessionId) ? recordOf(record.snapshot) : null;
+  const source = holdsOpen(rows, sessionId) ? recordOf(record.snapshot) : null;
   const snapshot = source?.sessionId === sessionId ? storedSnapshot(source as Snapshot) : null;
-  return snapshot ? { rows, sessionId, snapshot } : { rows, sessionId: '', snapshot: null };
+  return { rows, sidebar: recordOf(record.sidebar) ?? {}, sessionId: snapshot ? sessionId : '', snapshot };
 }

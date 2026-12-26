@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { type AgentAvatarValue, normalizeAgentAvatar } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
 import type { DesktopApi } from '../shared/contract';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
+import { keepSidebarPart } from './stored-sidebar';
 
 export const MIXY_DEFAULT_NAME = 'Mixy';
 
@@ -17,6 +18,8 @@ type StatusApi = Partial<Pick<DesktopApi, 'invokeCapability'>> | undefined;
 
 const UNREAD: MixyStatus = { created: null, name: '', avatar: null };
 let status: MixyStatus = UNREAD;
+/** `status` is what a phone stored of it: shown, and still to be read. */
+let stored = false;
 let reading: Promise<void> | null = null;
 /** Asked to read again while a read runs: one read follows that one, however many asked. */
 let readAgain = false;
@@ -38,6 +41,7 @@ const subscribe = (listener: () => void) => {
 
 /** Adopt a host answer (getLeadStatus / setLeadCreated / saveLeadIdentity). */
 export function publishMixyStatus(value: unknown): void {
+  stored = false;
   const next = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
   const updated: MixyStatus = {
     created: typeof next.created === 'boolean' ? next.created : (status.created ?? next.created !== false),
@@ -53,6 +57,21 @@ export function publishMixyStatus(value: unknown): void {
   notify();
 }
 
+keepSidebarPart('mixy', {
+  read: () => (status.created === null || stored ? undefined : status),
+  show(value) {
+    if (status.created !== null || typeof (value as Partial<MixyStatus> | null)?.created !== 'boolean') return;
+    publishMixyStatus(value);
+    stored = true;
+  },
+  clear() {
+    const asked = status.created !== null || reading !== null || retryTimer !== null;
+    resetMixyStatus();
+    // Its readers ask once, as they mount: the next PC is asked for them.
+    if (asked) requestMixyStatus(readingApi);
+  },
+});
+
 /** Waits before each new read after a failed one (the last one repeats). A
  *  failed read once counted as created for the rest of the run: a profile
  *  without Mixy then showed it (its row, the desktop pet) until a restart. */
@@ -63,9 +82,10 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
  *  answers, retries or ends the current one. */
 let generation = 0;
 
-/** Tests: back to unread. */
+/** Back to unread. */
 export function resetMixyStatus(value: Partial<MixyStatus> | null = null): void {
   status = value ? { ...UNREAD, ...value } : UNREAD;
+  stored = false;
   generation += 1;
   reading = null;
   readAgain = false;
@@ -76,7 +96,7 @@ export function resetMixyStatus(value: Partial<MixyStatus> | null = null): void 
 }
 
 export function readMixyStatus(api: StatusApi): void {
-  if (status.created === null && !reading && !retryTimer) requestMixyStatus(api);
+  if ((status.created === null || stored) && !reading && !retryTimer) requestMixyStatus(api);
 }
 
 /** Another client may have made, renamed or removed Mixy: reads the status

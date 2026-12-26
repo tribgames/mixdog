@@ -343,8 +343,46 @@ export function composerScopeLent(scope: string): boolean {
   return lentComposerScopes.has(scope);
 }
 
-// A mounted composer stores its text as the page goes; text parked by one since closed goes with none mounted.
-if (typeof window !== 'undefined') window.addEventListener('pagehide', persistComposerDrafts);
+/** Scopes whose text changed in this window: what storage says of them later is older. */
+const touchedDraftScopes = new Set<string>();
+const lateDraftListeners = new Set<(scope: string, text: string) => void>();
+
+/** Hears a draft that reached storage after this window had read it. */
+export function subscribeLateDrafts(listener: (scope: string, text: string) => void): () => void {
+  lateDraftListeners.add(listener);
+  return () => lateDraftListeners.delete(listener);
+}
+
+export function noteDraftTyped(scope: string): void {
+  touchedDraftScopes.add(scope);
+}
+
+function adoptLateDrafts(event: StorageEvent): void {
+  if (event.key !== PERSISTED_DRAFTS_KEY || !persistedDraftsLoaded) return;
+  let stored: [string, string][] = [];
+  try {
+    stored = storedDrafts();
+  } catch {
+    /* unreadable storage: nothing came late */
+  }
+  for (const [scope, text] of stored) {
+    if (composerDraftsByScope.has(scope) || touchedDraftScopes.has(scope)) continue;
+    if (lentComposerScopes.has(scope) || forgottenComposerScopes.has(scope)) continue;
+    composerDraftsByScope.set(scope, text);
+    for (const listener of lateDraftListeners) listener(scope, text);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  // A mounted composer stores its text as the page goes; text parked by one since closed goes with none mounted.
+  window.addEventListener('pagehide', persistComposerDrafts);
+  // A page that replaces another can start before the one that goes has stored its drafts. Once this page has been left
+  // itself, what comes is another open page's.
+  window.addEventListener('storage', adoptLateDrafts);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') window.removeEventListener('storage', adoptLateDrafts);
+  });
+}
 
 const forgottenComposerScopes = new Set<string>();
 const FORGOTTEN_SCOPES_LIMIT = 500;
@@ -363,6 +401,7 @@ export function stashComposerDraft(scope: string, text: string): void {
 function noteDraftDropped(scope: string): void {
   parkedDraftScopes.delete(scope);
   droppedDraftScopes.add(scope);
+  touchedDraftScopes.add(scope);
 }
 
 /** A composer opens with it. One lent to a window that ended without giving it back is read from storage again, where

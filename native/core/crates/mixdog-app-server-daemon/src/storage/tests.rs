@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use async_trait::async_trait;
 use mixdog_ai::providers::antigravity_cli::SessionFiles;
+use mixdog_app_protocol::v2::storage::StorageOwner;
 use mixdog_core_api::domain::mock::MockOwnership;
 use mixdog_rt::testing::tokens;
 use mixdog_scm::error::ScmFailure;
@@ -143,7 +144,7 @@ impl Conversations for World {
         let collect = move |lane: &mixdog_rt::InLane<MaintenanceIo>| {
             mixdog_store::blob_gc::collect_chosen_blobs(lane, &data, &MockOwnership::default(), &chosen, &stop).unwrap()
         };
-        Some(on_lane(tokens().maintenance_io, cancel, collect).await?.deleted_bytes)
+        Some(on_lane(tokens().maintenance_io, cancel, collect).await?.freed_bytes)
     }
 }
 
@@ -214,8 +215,13 @@ impl Rig {
 
     /// Stores conversation `id` whose log names a blob of its own for each of `tags`.
     fn conversation(&self, id: &str, tags: &[&str]) {
+        self.started(id, json!({ "title": id }), tags);
+    }
+
+    /// [`Self::conversation`] begun with `header`.
+    fn started(&self, id: &str, header: Value, tags: &[&str]) {
         let log_id = "4f1c2a9e0b7d3c5a6e8f9012";
-        let mut records = vec![json!({ "k": "session", "v": 2, "id": id, "log_id": log_id, "header": { "inline": { "title": id } } })];
+        let mut records = vec![json!({ "k": "session", "v": 2, "id": id, "log_id": log_id, "header": { "inline": header } })];
         records.extend(tags.iter().map(|tag| json!({ "k": "meta", "change": { "inline": { "set": { "k": big(tag) }, "unset": [] } } })));
         let (blobs, mut log) = (BlobStore::new(&self.data), Vec::new());
         for (ordinal, record) in records.into_iter().enumerate() {
@@ -448,6 +454,60 @@ async fn a_shared_blob_is_not_promised_and_stays() {
     assert!(named(&items, "About sess_b").bytes >= blob, "alone with it now");
     cleaned(&house, [named(&items, "About sess_b")]).await;
     assert_eq!(rig.blobs(), 0);
+}
+
+/// The header a conversation starts with lies out of line where it is large: it is counted, and goes with the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_deletion_is_told_to_free_is_what_it_frees() {
+    let rig = Rig::new();
+    rig.started("sess_a", json!({ "title": "About sess_a", "tools": big("catalog") }), &["own"]);
+    assert_eq!(rig.blobs(), 2);
+    let house = rig.measured().await;
+    let item = listed(&house, StorageKind::Conversations).await.remove(0);
+    let run = cleaned(&house, [&item]).await;
+    assert_eq!((rig.blobs(), run.freed_bytes), (0, item.bytes));
+}
+
+/// Starts left empty are one item without a name; one the person wrote in or opened since stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conversations_nobody_wrote_in_are_one_item_and_free_their_room() {
+    let rig = Rig::new();
+    rig.conversation("sess_a", &[]);
+    for id in ["sess_empty1", "sess_empty2", "sess_empty3", "sess_open"] {
+        rig.started(id, json!({ "tools": big(id) }), &[]);
+        let mut sessions = lock(&rig.world.sessions);
+        let session = sessions.last_mut().unwrap();
+        (session.title, session.unwritten) = (String::new(), true);
+    }
+    lock(&rig.world.in_use).insert("sess_open".into());
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Conversations).await;
+    let shown: Vec<_> = items.iter().map(|item| (item.name.as_str(), item.detail.owner)).collect();
+    assert_eq!(shown, [("", Some(StorageOwner::Unwritten)), ("About sess_a", Some(StorageOwner::Conversation))]);
+
+    lock(&rig.world.sessions).iter_mut().find(|session| session.id == "sess_empty3").unwrap().unwritten = false;
+    let run = cleaned(&house, [&items[0]]).await;
+    assert!(reasons(&run).is_empty(), "{run:?}");
+    assert_eq!(*lock(&rig.world.deleted), ["sess_empty1", "sess_empty2"]);
+    assert_eq!((rig.blobs(), run.freed_bytes), (2, items[0].bytes / 3 * 2));
+}
+
+/// An agent's instructions name nothing: a sub-agent is known by its conversation, and a run of the app itself is nobody's.
+#[test]
+fn a_conversation_is_named_by_what_the_person_knows_of_it() {
+    let rows = json!([
+        { "id": "s1", "owner": "cli", "agent": "lead", "title": "The sea", "messageCount": 2, "visibility": "ordinary" },
+        { "id": "s2", "owner": "agent", "agent": "worker", "agentTag": "w1", "title": "Fix the parser in", "messageCount": 2,
+            "visibility": "agent-only", "parentSessionId": "s1" },
+        { "id": "s3", "owner": "agent", "agent": "worker", "title": "Look for", "messageCount": 2, "visibility": "agent-only", "parentSessionId": "s2" },
+        { "id": "s4", "owner": "agent", "agent": "cycle1-agent", "preview": "Length target: about 60", "messageCount": 2,
+            "visibility": "ordinary", "sourceType": "memory-cycle" },
+        { "id": "s5", "owner": "cli", "agent": "lead", "messageCount": 0, "visibility": "ordinary" },
+        { "id": "s6", "owner": "cli", "agent": "lead", "messageCount": 1, "visibility": "ordinary" },
+    ]);
+    let sessions = crate::storage::conversations::sessions_of(serde_json::from_value(rows).unwrap());
+    let named: Vec<_> = sessions.iter().map(|session| (session.title.as_str(), session.is_unwritten())).collect();
+    assert_eq!(named, [("The sea", false), ("The sea · w1", false), ("", false), ("", true), ("", true), ("", false)]);
 }
 
 /// Of three chosen conversations the one at work and the one used since it was listed stay and are named; the third goes.

@@ -829,7 +829,10 @@ export function useComposerSubmission({
       const restoredSubmissions =
         Array.isArray(result?.restoredSubmissionIds) && result.restoredSubmissionIds.length > 0;
       const reason = typeof result?.reason === 'string' ? result.reason : '';
-      const restored = Boolean(result?.restoreText) || restoredSubmissions;
+      // A prompt of pictures alone comes back with no text.
+      const handedBack =
+        Boolean(result?.restoreText) || (restoredSubmissions && Boolean(asRecord(result?.pastedImages)));
+      const restored = handedBack || restoredSubmissions;
       const stopOutcome = result?.aborted === true ? 'stopped' : restored ? 'restored' : 'nothing';
       report({
         stopOutcome,
@@ -841,16 +844,16 @@ export function useComposerSubmission({
       if (stopOutcome === 'nothing' && routeRef.current === origin) {
         showNotice(reason ? t('The turn could not be stopped.') : t('Nothing was running to stop.'));
       }
-      if (submissionId && (result?.aborted === true || result?.restoreText)) {
-        const restoredIds = Array.isArray(result.restoredSubmissionIds)
+      if (submissionId && (result?.aborted === true || handedBack)) {
+        const restoredIds = Array.isArray(result?.restoredSubmissionIds)
           ? result.restoredSubmissionIds.map(String).filter(Boolean)
           : [submissionId];
         onQueuedRestored?.(restoredIds.length ? restoredIds : [submissionId]);
       }
       // A hand-back that already reached this composer as the session state's `promptRestore` (one id on both paths) is
       // not inserted twice.
-      if (result?.restoreText && !restoreAlreadyApplied(result, sessionId || '')) {
-        const restoredText = String(result.restoreText);
+      if (result && handedBack && !restoreAlreadyApplied(result, sessionId || '')) {
+        const restoredText = String(result.restoreText || '');
         // The composer moved to another conversation (or went away) while the Stop was answered: the prompt goes
         // back to the one it was stopped in.
         if (!mountedRef.current || routeRef.current !== origin) {

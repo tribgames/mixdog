@@ -348,6 +348,43 @@ test('menu opens above the chip, left-aligned with the shared 6px gap', async (t
   assert.ok(parseFloat(menu.style.maxHeight) <= 320);
 });
 
+test('Escape closes a new task’s menu wherever the focus is, and hands it to the chip', async (t) => {
+  projectMenuReply = draftMenu();
+  const { host, trigger } = await mount(t, { sessionId: '', draftId: 'd-escape' });
+  const draft = document.createElement('textarea');
+  host.append(draft);
+  for (const from of [trigger, draft, document.body]) {
+    await openMenu(trigger);
+    if (from === document.body) document.activeElement.blur();
+    else from.focus();
+    assert.equal(document.activeElement, from);
+    const event = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    await act(async () => from.dispatchEvent(event));
+    assert.equal(document.querySelector('.branch-menu'), null, from.tagName);
+    assert.equal(document.activeElement, trigger, from.tagName);
+    assert.equal(event.defaultPrevented, true, 'what stands under the menu leaves the key alone');
+  }
+  await openMenu(trigger);
+  await act(async () => document.querySelector('[data-kind="create"]').click());
+  await pressBranchKey(trigger, 'Escape');
+  assert.ok(dialogTitled('New branch'), 'a dialog over the menu takes its own');
+});
+
+test('a press in a page’s frame closes the branch menu', async (t) => {
+  menuReply = menuFor();
+  const { host, trigger } = await mount(t);
+  const frame = document.createElement('iframe');
+  host.append(frame);
+  await openMenu(trigger);
+  await act(async () => window.dispatchEvent(new window.Event('blur')));
+  assert.ok(document.querySelector('.branch-menu'), 'another app in front leaves it open');
+  await act(async () => {
+    frame.focus();
+    window.dispatchEvent(new window.Event('blur'));
+  });
+  assert.equal(document.querySelector('.branch-menu'), null);
+});
+
 /** A New Task draft's chip under the session panel's Branch row (`.probe-row`). */
 async function mountDraftRow(t) {
   setUiLanguagePreference('en');

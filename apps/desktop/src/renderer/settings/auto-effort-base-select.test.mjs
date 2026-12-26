@@ -196,6 +196,19 @@ test('an API judge edits its address, model and key, and a saved key is never sh
   assert.ok(labelled('input', 'Saved API key'), 'an empty field left goes back to the saved key');
 });
 
+test('the model picker of a connected judge has a width of its own, like the other judge fields', async (t) => {
+  const style = document.createElement('style');
+  style.textContent = readFileSync(new URL('../desktop/extension-dialog.css', import.meta.url), 'utf8');
+  document.head.append(style);
+  t.after(() => style.remove());
+  const width = (label, tag) => getComputedStyle(labelled(tag, label).closest('.extensions-item-trailing > *')).width;
+  const { render } = await openJudge(t, { ...builtIn, kind: 'external', source: 'api' });
+  const field = width('Address', 'input');
+  assert.match(field, /^\d+px$/);
+  await render({ ...builtIn, kind: 'external' });
+  assert.equal(width('Model', 'button'), field);
+});
+
 // `contextBridge` hands the page the message alone.
 const refusal = (code, words) =>
   new Error(ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(Object.assign(new Error(words), { code })))).message);
@@ -267,6 +280,8 @@ test('a failed external judgment is said in one line, and never for the built-in
   const fault = () => document.querySelector('.extensions-item-fault');
   assert.equal(fault().textContent, translate(FAILURE));
   assert.equal(fault().getAttribute('role'), 'status');
+  await render({ ...builtIn, kind: 'external', source: 'api', failed: true, failedCode: 'keyMissing' });
+  assert.equal(fault().textContent, translate('The API key is missing, so messages are sent at the base effort.'));
   await render({ ...builtIn, failed: true });
   assert.equal(fault(), null);
 });

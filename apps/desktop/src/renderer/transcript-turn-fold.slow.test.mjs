@@ -35,7 +35,8 @@ const done = (final) => ({
   at: at + 720_000,
 });
 
-/** Records, frame by frame from before `steps` until the page stands, where the line and the texts named stand. */
+/** Records, frame by frame from before `steps` until the page stands, where the line and the texts named stand. A step is
+ *  what the page is told next, or `press`, which presses the line. */
 async function watched(page, steps, texts = []) {
   return page.evaluate(
     async ([changes, names]) => {
@@ -45,9 +46,13 @@ async function watched(page, steps, texts = []) {
       const look = () => {
         const line = [...document.querySelectorAll('.turn-work')].at(-1);
         const mark = document.querySelector('.live-activity .live-activity-icon');
+        const last = [...document.querySelectorAll('.transcript-virtual-row')].at(-1);
         frames.push({
           line: topOf(line?.closest('.transcript-virtual-row')),
           mark: topOf(mark),
+          under:
+            document.querySelector('.transcript').getBoundingClientRect().bottom - last.getBoundingClientRect().bottom,
+          inside: document.querySelectorAll('.transcript-virtual-row-content[data-inside]').length,
           texts: Object.fromEntries(
             names.map((id) => [id, topOf(fixture.rowOf('work:' + id)?.querySelector('.message'))])
           ),
@@ -62,7 +67,8 @@ async function watched(page, steps, texts = []) {
       };
       requestAnimationFrame(each);
       for (const change of changes) {
-        fixture.set(change);
+        if (change === 'press') [...document.querySelectorAll('.turn-work > button')].at(-1).click();
+        else fixture.set(change);
         await new Promise((resolve) => setTimeout(resolve, 60));
       }
       await fixture.settle();
@@ -150,9 +156,9 @@ test('the line opens and shuts in place, its rows in order, with the focus on it
     return { before, frames: await frames, after: await place() };
   };
   const opened = await press();
-  still(opened.frames, ({ texts }) => texts.a3, 'the answer at the end of the view as the line opens over it');
-  const lines = [...new Set(opened.frames.map(({ line }) => line))];
-  assert.ok(lines.length > 5, `the work eases open: ${lines.join(', ')}`);
+  still(opened.frames, ({ line }) => line, 'the line at the end as it opens');
+  const under = [...new Set(opened.frames.map(({ texts }) => texts.a3))];
+  assert.ok(under.length > 5, `the work eases open: ${under.join(', ')}`);
   assert.deepEqual(await shownIds(page), ['line', 'a1', 't1', 'a2', 't2', 'a3']);
   assert.equal(await page.evaluate(() => document.activeElement.closest('.turn-work') !== null), true);
   const rail = await page.evaluate(() =>
@@ -167,8 +173,60 @@ test('the line opens and shuts in place, its rows in order, with the focus on it
   );
   const shut = await press();
   assert.deepEqual((await shownIds(page)).slice(-2), ['line', 'a3']);
-  assert.ok(shut.after >= shut.before - 1, 'and shuts to where it stands');
+  still(shut.frames, ({ line }) => line, 'the line at the end as it shuts');
+  assert.equal(shut.after, opened.before);
+  assert.equal(await page.evaluate(() => window.fixture.pane.follow.following), true, 'and the end is followed on');
   assert.equal(await page.evaluate(() => document.activeElement.closest('.turn-work') !== null), true);
+});
+
+test('the line opens and shuts in place in the middle of a conversation', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const items = turn(read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000));
+  items.push(say('a2', 'The answer.', 7000), done('a2'));
+  items.push({ kind: 'user', id: 'q2', text: 'And?', at: at + 800_000 }, say('a3', LONG.repeat(8), 801_000));
+  await page.evaluate((next) => window.fixture.set({ items: next, busy: false }), items);
+  await page.evaluate(() => window.fixture.settle());
+  await page.evaluate(() => {
+    const line = [...document.querySelectorAll('.turn-work')].at(-1).getBoundingClientRect().top;
+    return window.fixture.leaveEnd(300 - line);
+  });
+  for (const way of ['opens', 'shuts']) {
+    const frames = await watched(page, ['press'], ['a2']);
+    still(frames, ({ line }) => line, `the line as it ${way}`);
+    assert.ok(new Set(frames.map(({ texts }) => texts.a2)).size > 5, `the work under it ${way}`);
+  }
+});
+
+test('the line opens and shuts in place while the answer under it streams', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const items = turn(read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000));
+  const pieces = (from) =>
+    Array.from({ length: 8 }, (_, nth) => ({ liveItem: say('a2', LONG.repeat(from + nth), 7000, true) }));
+  await page.evaluate((next) => window.fixture.set(next), { items, ...pieces(1)[0] });
+  await page.evaluate(() => window.fixture.settle());
+  still(await watched(page, ['press', ...pieces(2)]), ({ line }) => line, 'the line as it opens');
+  assert.equal((await shownIds(page)).at(-3), 'a1', 'the work stands open');
+  still(await watched(page, ['press', ...pieces(10)]), ({ line }) => line, 'the line as it shuts');
+  assert.deepEqual((await shownIds(page)).slice(-2), ['line', 'a2']);
+});
+
+test('a line that stands open shuts in place at the followed end, and then the rows come down to that end', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const items = turn(read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000), { ...done('a1'), status: 'cancelled' });
+  await page.evaluate((next) => window.fixture.set({ items: next, busy: false }), items);
+  await page.evaluate(() => window.fixture.settle());
+  assert.equal((await shownIds(page)).includes('t2'), true, 'a stopped turn stands open');
+  const frames = await watched(page, ['press', {}, {}, {}, {}, {}, {}, {}]);
+  assert.equal((await shownIds(page)).includes('t2'), false);
+  const shut = frames.findIndex(({ inside }) => inside === 0);
+  still(frames.slice(0, shut + 1), ({ line }) => line, 'the line as it shuts');
+  const places = frames.slice(shut).map(({ line }) => line);
+  const steps = places.slice(1).map((place, nth) => place - places[nth]);
+  const down = places.at(-1) - places[0];
+  assert.ok(down > 60, `the room the work left: ${down}`);
+  assert.ok(Math.min(...steps) >= 0 && Math.max(...steps) < down / 2, `the line comes down with no jump: ${steps}`);
+  assert.ok(Math.abs(frames.at(-1).under - frames[0].under) < 1, 'the last row stands at the end, as before');
+  assert.equal(await page.evaluate(() => window.fixture.pane.follow.following), true);
 });
 
 test('words a reader above the end has before him stay, and fold unseen once he is back', async (t) => {

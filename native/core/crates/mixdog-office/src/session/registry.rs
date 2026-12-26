@@ -93,6 +93,16 @@ impl Registry {
         tables.documents.get(&key).and_then(|id| tables.sessions.get(id)).cloned()
     }
 
+    /// Whether an open session other than `handle` was opened from `path` or works on it.
+    pub fn in_use_elsewhere(&self, env: &Environment, handle: &SessionHandle, path: &str) -> bool {
+        let others: Vec<SessionHandle> = self.tables().sessions.values().filter(|other| !Arc::ptr_eq(other, handle)).cloned().collect();
+        let key = document_session_key(env, path);
+        others.iter().any(|other| {
+            let session = lock(other);
+            [&session.source, &session.target].into_iter().any(|held| document_session_key(env, held) == key)
+        })
+    }
+
     /// `releaseOfficeSession(session)`: dropped from both tables. The document index releases the path only when this
     /// session still owns it, so a newer session keeps its claim.
     pub fn release(&self, env: &Environment, handle: &SessionHandle) {
@@ -200,13 +210,13 @@ impl ThreadPins {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::*;
     use crate::session::{Backend, DesignState, Mode, SessionInit};
 
-    fn environment(windows: bool) -> Environment {
+    pub fn environment(windows: bool) -> Environment {
         Environment {
             library_config: String::new(),
             pack_url: String::new(),
@@ -224,7 +234,7 @@ mod tests {
         }
     }
 
-    fn session(id: &str, target: &str) -> SessionHandle {
+    pub fn session(id: &str, target: &str) -> SessionHandle {
         Arc::new(Mutex::new(Session::new(SessionInit {
             id: id.to_owned(),
             source: target.to_owned(),

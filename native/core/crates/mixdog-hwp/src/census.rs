@@ -389,10 +389,10 @@ fn hwpx_census(bytes: &[u8], budget: &mut Budget) -> Result<Census, HwpError> {
     Ok(census)
 }
 
-type Package<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+pub type Package<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 
 /// The part the engine opens under `name`: by the stored name, else by the name as it reads.
-fn part_index(zip: &Package<'_>, name: &str) -> Option<usize> {
+pub fn part_index(zip: &Package<'_>, name: &str) -> Option<usize> {
     zip.index_for_name(name).or_else(|| zip.file_names().position(|known| known.is_ok_and(|known| known == name)))
 }
 

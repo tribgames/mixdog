@@ -7,7 +7,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const { restore } = installTestDom(null, {
   html: '<!doctype html><body><main></main></body>',
   jsdom: { pretendToBeVisual: true, url: 'http://localhost/' },
-  expose: ['navigator', 'Node', 'Element', 'HTMLElement', 'MutationObserver', 'Event'],
+  expose: ['navigator', 'Node', 'Element', 'HTMLElement', 'MutationObserver', 'Event', 'CustomEvent'],
   globals: {
     ResizeObserver: class {
       observe() {}
@@ -1658,6 +1658,76 @@ test('the handed-back prompt fills an empty composer, and never replaces a draft
   );
   assert.equal(drafted.draft(), 'Fix the chart colours\na draft in progress', 'the prompt goes above the draft');
   assert.doesNotMatch(bandText(second.element), /Draft kept/);
+});
+
+test('a prompt sent with a skill goes back without its header, the skill picked again, by an undo and by a fork', async (t) => {
+  pointer(false);
+  const { SteerContext } = await import('./steer-actions.ts');
+  const { useComposerSteerHandoff } = await import('./use-composer-steer-handoff.ts');
+  const { restoreAttachmentsFromRecord } = await import('./composer-attachment-restore.ts');
+  const { composerSkillOf, withSelectedSkill } = await import('./composer-skill.ts');
+  const { stashedComposerDraft, takeStashedComposerAttachments } = await import('./composer-draft.ts');
+  const written = 'look\nat [Pasted text #2] Skill: "mine"\n\nplease';
+  const sent = {
+    text: withSelectedSkill(written, 'team-review'),
+    pastedTexts: { 2: { id: 2, text: 'red, green' } },
+    pastedImages: { 1: { id: 1, type: 'image', mediaType: 'image/png', content: 'AAAA', order: 0 } },
+  };
+  const steer = { draft: { current: null }, canSendNow: false };
+  const draftRef = { current: '' };
+  const attachmentsRef = { current: [] };
+  const ids = { reservedIds: new Set(), sequence: { current: 1 } };
+  function Editor() {
+    useComposerSteerHandoff({
+      held: false,
+      activeIdentityScope: { current: 's-skill' },
+      recoveryScopeRef: { current: '' },
+      draftRef,
+      attachmentsRef,
+      replaceAttachments() {},
+      restoredAttachments: (value, text) => restoreAttachmentsFromRecord(value, text, ids),
+      mergeRestoredAttachments(attachments, text) {
+        attachmentsRef.current = attachments;
+        return text;
+      },
+      setDraft() {},
+      historyNavigation: { current: { index: -1, seed: '' } },
+      textarea: { current: null },
+      showNotice() {},
+      keepSubmissionId() {},
+    });
+    return null;
+  }
+  const kinds = (attachments) => attachments.map(({ kind, data }) => [kind, data]);
+  const both = [
+    ['image', 'AAAA'],
+    ['text', 'red, green'],
+  ];
+  const receipt = offer(sent.text);
+  Object.assign(receipt.restoredPrompt, sent);
+  host({ previewUndo: () => preview(), undoToPoint: () => receipt });
+  window.mixdogDesktop.inheritSession = async () => ({ sessionId: 's-heir', snapshot: null, restoredPrompt: sent });
+  const editor = await mount(t, { sessionId: 's-skill', item: prompt('m1'), steer });
+  const lent = createRoot(document.createElement('div'));
+  t.after(() => act(async () => lent.unmount()));
+  await act(async () =>
+    lent.render(React.createElement(SteerContext.Provider, { value: steer }, React.createElement(Editor)))
+  );
+
+  await click(button('Undo'));
+  await settle();
+  await click(button('Conversation only'));
+  await settle();
+  assert.equal(draftRef.current, written);
+  assert.deepEqual(kinds(attachmentsRef.current), both);
+  assert.equal(composerSkillOf('s-skill'), 'team-review');
+
+  await click(editor.element.querySelector('button[aria-label="More actions"]'));
+  await click(document.querySelector('[data-action-id="fork"]'));
+  await settle();
+  assert.equal(stashedComposerDraft('s-heir'), 'look\nat Skill: "mine"\n\nplease');
+  assert.deepEqual(kinds(takeStashedComposerAttachments('s-heir')), both);
+  assert.equal(composerSkillOf('s-heir'), 'team-review');
 });
 
 test('a session switch while the undo runs keeps its offer for when the session is shown again', async (t) => {

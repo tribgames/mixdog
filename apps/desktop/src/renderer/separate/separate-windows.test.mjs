@@ -1095,20 +1095,20 @@ test('a closed conversation the only pane goes on with has what it had too', asy
 
 test("the window's X folds a panel, and its button opens it with what it had", async (t) => {
   const seen = await open(t, leaf('1', session('a')));
-  await act(async () => seen.windows.api.open({ kind: 'terminal', sessionId: 'a' }));
+  await act(async () => seen.windows.api.open({ kind: 'browser', sessionId: 'a' }));
   await settle();
-  seen.windows.handovers.set('terminal:a', { top: 7 });
-  await act(async () => seen.windows.shut('terminal:a'));
+  seen.windows.handovers.set('browser:a', { top: 7 });
+  await act(async () => seen.windows.shut('browser:a'));
   await settle();
-  assert.equal(seen.surfaces.get('a'), undefined);
-  assert.equal(panelWindow('terminal', 'a'), null);
+  assert.notEqual(seen.surfaces.get('a'), 'browser');
+  assert.equal(panelWindow('browser', 'a'), null);
   assert.deepEqual(seen.gave, []);
   let elsewhere;
   await act(async () => {
-    elsewhere = focusPanelWindow('terminal', 'a');
+    elsewhere = focusPanelWindow('browser', 'a');
   });
   assert.equal(elsewhere, false);
-  assert.deepEqual(seen.gave, [['terminal', { top: 7 }]]);
+  assert.deepEqual(seen.gave, [['browser', { top: 7 }]]);
 });
 
 test('a closed panel goes to a new window with what it had, and to that of its conversation', async (t) => {
@@ -1179,29 +1179,31 @@ test('a tab whose window goes because the agent put the browser away is not clos
   assert.deepEqual(seen.pages, ['p1', 'p2']);
 });
 
-test('a terminal with its place in the side panel ends with its window, and is not there again before it is asked for', async (t) => {
-  const seen = await open(t, leaf('1', session('a')));
-  seen.inPanel = 'terminal';
-  const part = { kind: 'terminal', sessionId: 'a' };
-  await act(async () => seen.windows.api.open(part));
-  await settle();
-  const left = { top: 7 };
-  seen.windows.handovers.set('terminal:a', left);
-  await act(async () => seen.windows.shut('terminal:a'));
-  await settle();
-  assert.deepEqual(seen.ended, [[part, left]]);
-  assert.equal(panelWindow('terminal', 'a'), null);
-  assert.equal(panelShut('terminal', 'a'), true);
-  assert.equal(panelShut('terminal', 'b'), false);
-  assert.deepEqual(seen.inRail, []);
-  await seen.close();
+for (const place of ['dock', 'panel'])
+  test(`a whole terminal with its place in the ${place} ends with its window, and is not there again before it is asked for`, async (t) => {
+    const seen = await open(t, leaf('1', session('a')));
+    if (place === 'panel') seen.inPanel = 'terminal';
+    const part = { kind: 'terminal', sessionId: 'a' };
+    await act(async () => seen.windows.api.open(part));
+    await settle();
+    const left = { top: 7 };
+    seen.windows.handovers.set('terminal:a', left);
+    await act(async () => seen.windows.shut('terminal:a'));
+    await settle();
+    assert.deepEqual(seen.ended, [[part, left]]);
+    assert.equal(seen.surfaces.get('a'), undefined);
+    assert.equal(panelWindow('terminal', 'a'), null);
+    assert.equal(panelShut('terminal', 'a'), true);
+    assert.equal(panelShut('terminal', 'b'), false);
+    assert.deepEqual(seen.inRail, []);
+    await seen.close();
 
-  const later = await open(t, null, { reload: seen.windows });
-  assert.equal(panelShut('terminal', 'a'), true, 'nor by a reload');
-  await act(async () => assert.equal(focusPanelWindow('terminal', 'a'), false));
-  assert.equal(panelShut('terminal', 'a'), false);
-  assert.deepEqual(later.gave, [['terminal', {}]], 'a new one');
-});
+    const later = await open(t, null, { reload: seen.windows });
+    assert.equal(panelShut('terminal', 'a'), true, 'nor by a reload');
+    await act(async () => assert.equal(focusPanelWindow('terminal', 'a'), false));
+    assert.equal(panelShut('terminal', 'a'), false);
+    assert.deepEqual(later.gave, [['terminal', {}]], 'a new one');
+  });
 
 test('a tab of a panel takes itself, the free header the whole panel, a control nothing', async (t) => {
   const seen = await open(t, leaf('1', session('a')));

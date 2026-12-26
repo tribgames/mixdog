@@ -83,9 +83,13 @@ pub struct Refs {
 }
 
 impl Refs {
-    /// The slot blobs of conversation `id` nothing else names.
-    pub fn only_of(&self, id: &str) -> Vec<(DigestKey, u64)> {
-        self.slots_of(id).iter().filter(|(digest, _)| self.holders.get(digest) == Some(&1)).copied().collect()
+    /// The slot blobs of the conversations `ids` nothing else names.
+    pub fn only_of(&self, ids: &[&str]) -> Vec<(DigestKey, u64)> {
+        let mut named: HashMap<(DigestKey, u64), u32> = HashMap::new();
+        for slot in ids.iter().flat_map(|id| self.slots_of(id)) {
+            *named.entry(*slot).or_default() += 1;
+        }
+        named.into_iter().filter(|((digest, _), by)| self.holders.get(digest) == Some(by)).map(|(slot, _)| slot).collect()
     }
 
     pub fn slots_of(&self, id: &str) -> &[(DigestKey, u64)] {

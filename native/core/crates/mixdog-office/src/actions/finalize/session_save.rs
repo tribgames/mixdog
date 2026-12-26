@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::actions::{ComSessions, Host};
 use crate::session::SessionHandle;
 use crate::session::registry::{Registry, lock};
-use crate::session::working_copy::remove_unedited_copy;
+use crate::session::working_copy::{notice_foreign_change, remember_edit, remove_delivered_copy, remove_unedited_copy};
 use crate::snapshot::ComHost;
 
 /// What a call to the Office host failed with: its `error`, else the fallback.
@@ -47,7 +47,7 @@ pub async fn save_session<H: ComHost>(host: &H, handle: &SessionHandle) -> Resul
 }
 
 /// `closeSession(session, { save, signal })`: the session saved when asked, its Office document closed, and the session released.
-/// When `remove_unmodified` is true and the session holds an unmodified working copy it created, that copy is removed from disk.
+/// A working copy that was saved as an output goes. When `remove_unmodified` is true and the session holds an unmodified working copy it created, that copy is removed from disk.
 pub async fn close_session<P: WriteProof, H: Host>(
     proof: &P,
     host: &H,
@@ -65,6 +65,7 @@ pub async fn close_session<P: WriteProof, H: Host>(
         }
         (session.id.clone(), session.is_microsoft_office())
     };
+    notice_foreign_change(proof, env, handle);
     let mut cleanup: Option<Value> = None;
     let mut unconfirmed = String::new();
     if microsoft_office {
@@ -85,6 +86,10 @@ pub async fn close_session<P: WriteProof, H: Host>(
         save_session(host, handle).await?;
     }
     registry.release(env, handle);
+    remember_edit(proof, env, handle);
+    if let Some(output) = remove_delivered_copy(proof, env, registry, handle) {
+        lock(handle).target = output;
+    }
     let removed = remove_unmodified && !save && remove_unedited_copy(proof, env, handle);
     let (source, target, ownership) = {
         let session = lock(handle);

@@ -261,15 +261,20 @@ impl EffortJudgeChoice {
     }
 
     pub(super) fn view(&self, key_saved: bool, failed: bool) -> Value {
-        json!({
+        let failed = self.external && failed;
+        let mut view = json!({
             "kind": if self.external { "external" } else { "local" },
             "source": if self.api { "api" } else { "model" },
             "route": self.route,
             "address": self.address,
             "model": self.model,
             "keySaved": key_saved,
-            "failed": self.external && failed,
-        })
+            "failed": failed,
+        });
+        if failed && self.api && !key_saved {
+            view["failedCode"] = json!(mixdog_protocol::AutoEffortJudgeFailedCode::KeyMissing);
+        }
+        view
     }
 }
 

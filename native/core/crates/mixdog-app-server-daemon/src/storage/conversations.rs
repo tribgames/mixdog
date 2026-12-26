@@ -1,6 +1,7 @@
 //! The stored conversations and what only they hold: their logs, their tool results, and the blobs no other log names. Deleted
 //! as their own list deletes them.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -18,10 +19,12 @@ use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::delete::row_cwds;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
+use mixdog_store::agent_mode::is_agent_owner;
 use mixdog_store::log_refs::hex_of;
 use mixdog_store::offload_sources::safe_segment;
 use mixdog_store::offload_sources::segment_key;
 use mixdog_store::sqlite::SqliteStore;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::keepers::Around;
@@ -59,6 +62,45 @@ pub trait Conversations: Send + Sync {
     async fn collect(&self, blobs: Vec<String>, cancel: &CancellationToken) -> Option<u64>;
 }
 
+/// The conversations of the catalog rows `rows`. The first message of an agent's session, and the title made of it, are what it
+/// was told to do: it is named after its conversation and its tag.
+pub(super) fn sessions_of(rows: Vec<serde_json::Map<String, Value>>) -> Vec<Session> {
+    let text = |row: &Value, at: &str| row.pointer(at).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned);
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut read = Vec::new();
+    for row in rows {
+        let activity = mixdog_core_session::session::sub_agent_retention::activity_at(&row) as i64;
+        let of_agent = is_agent_owner(&row) || row.get("visibility").and_then(Value::as_str) == Some("agent-only");
+        let row = Value::Object(row);
+        let id = text(&row, "/id").unwrap_or_default();
+        if !of_agent && let Some(name) = text(&row, "/title").or_else(|| text(&row, "/preview")) {
+            names.insert(id.clone(), name);
+        }
+        read.push((id, row, activity, of_agent));
+    }
+    let session = |(id, row, activity, of_agent): (String, Value, i64, bool)| {
+        let parent = text(&row, "/ownerSessionId").or_else(|| text(&row, "/parentSessionId"));
+        let name = if of_agent {
+            let tag = text(&row, "/agentTag").or_else(|| text(&row, "/agent"));
+            parent.as_ref().and_then(|parent| names.get(parent)).map(|name| tag.map_or_else(|| name.clone(), |tag| format!("{name} · {tag}")))
+        } else {
+            names.get(&id).cloned()
+        };
+        Session {
+            cwds: row_cwds(&row),
+            project: text(&row, "/desktopSession/projectPath"),
+            activity,
+            agent_only: row["visibility"] == "agent-only",
+            retired: row["retiredAt"].as_f64().is_some_and(|at| at > 0.0),
+            unwritten: if of_agent { parent.is_none() } else { name.is_none() && row["messageCount"].as_f64() == Some(0.0) },
+            title: name.unwrap_or_default(),
+            parent,
+            id,
+        }
+    };
+    read.into_iter().map(session).collect()
+}
+
 /// [`Conversations`] of the running core.
 pub struct CoreConversations {
     pub data: PathBuf,
@@ -83,22 +125,7 @@ impl Conversations for CoreConversations {
 
     async fn sessions(&self) -> Result<Vec<Session>, String> {
         let listed = self.index.list_sessions(true, None, None).await.map_err(|error| error.to_string())?;
-        let session = |row: serde_json::Map<String, serde_json::Value>| {
-            let activity = mixdog_core_session::session::sub_agent_retention::activity_at(&row) as i64;
-            let row = serde_json::Value::Object(row);
-            let text = |at: &str| row.pointer(at).and_then(serde_json::Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned);
-            Session {
-                id: text("/id").unwrap_or_default(),
-                title: ["/title", "/preview", "/agentTag", "/agent"].into_iter().find_map(text).unwrap_or_default(),
-                cwds: row_cwds(&row),
-                project: text("/desktopSession/projectPath"),
-                activity,
-                agent_only: row["visibility"] == "agent-only",
-                parent: text("/ownerSessionId").or_else(|| text("/parentSessionId")),
-                retired: row["retiredAt"].as_f64().is_some_and(|at| at > 0.0),
-            }
-        };
-        Ok(listed.into_iter().map(|listed| session(listed.row)).collect())
+        Ok(sessions_of(listed.into_iter().map(|listed| listed.row).collect()))
     }
 
     fn held(&self) -> Vec<String> {
@@ -135,7 +162,7 @@ impl Conversations for CoreConversations {
         let (data, ownership, stop, chosen) = (self.data.clone(), self.ownership.clone(), cancel.clone(), blobs.into_iter().collect::<HashSet<_>>());
         let collected = on_lane(self.lane, cancel, move |lane| mixdog_store::blob_gc::collect_chosen_blobs(lane, &data, &*ownership, &chosen, &stop));
         match collected.await? {
-            Ok(report) => report.completed().then_some(report.deleted_bytes),
+            Ok(report) => report.completed().then_some(report.freed_bytes),
             Err(error) => {
                 tracing::warn!(%error, "the blobs of deleted conversations were not taken back");
                 None
@@ -152,6 +179,8 @@ pub struct ConversationKeeper {
 
 /// The subject of a folder of tool results whose session is gone.
 const RESULTS: &str = "results/";
+/// The subject of the conversations nobody wrote in, before their ids.
+const UNWRITTEN: &str = "unwritten/";
 /// Blobs lie in units of this on the usual volumes.
 const UNIT: u64 = 4096;
 
@@ -180,9 +209,12 @@ impl ConversationKeeper {
         session.activity.to_string()
     }
 
-    /// The blobs conversation `id` holds, by their names: what is looked at once it is gone, for nothing else may name them then.
-    pub fn blobs_of(around: &Around, id: &str) -> Vec<String> {
-        around.refs.iter().flat_map(|refs| refs.slots_of(id)).map(|(digest, _)| hex_of(digest)).collect()
+    /// The blobs the conversations of item `subject` hold, by their names: what is looked at once they are gone, for nothing else
+    /// may name them then.
+    pub fn blobs_of(around: &Around, subject: &str) -> Vec<String> {
+        let ids = subject.strip_prefix(UNWRITTEN).unwrap_or(subject);
+        let slots = around.refs.iter().flat_map(|refs| ids.split(',').flat_map(|id| refs.slots_of(id)));
+        slots.map(|(digest, _)| hex_of(digest)).collect()
     }
 
     fn found(&self, session: &Session, around: &Around) -> Found {
@@ -196,19 +228,74 @@ impl ConversationKeeper {
             ..StorageItemDetail::default()
         };
         found.in_use = session.is_kept().then_some(StorageRefusal::Kept);
-        found.whole = around.refs.is_some();
-        let Some(refs) = &around.refs else { return found };
-        // A conversation that goes on from this one reads its log on.
-        if !refs.is_base(&session.id) {
-            found.paths.push(self.data.join("sessions").join(&session.id));
-            found.beside = refs.only_of(&session.id).iter().map(|(_, bytes)| bytes.next_multiple_of(UNIT)).sum();
-        }
-        let segment = safe_segment(&session.id);
-        if !refs.others_name_results(&segment_key(&segment), Some(&session.id)) {
-            found.paths.push(self.data.join("tool-results").join(segment));
-        }
-        found.along = mixdog_tools::exec::session_scratch_dir(&self.data, &session.id).into_iter().collect();
+        self.measured_by(&mut found, &[&session.id], around);
         found
+    }
+
+    /// The conversations the person wrote nothing in, as one item: nothing tells one of them from another.
+    fn unwritten(&self, mut sessions: Vec<&Session>, around: &Around) -> Found {
+        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        let mut found = Found::new(format!("{UNWRITTEN}{}", ids.join(",")), "");
+        found.detail = StorageItemDetail {
+            owner: Some(StorageOwner::Unwritten),
+            last_used_at: sessions.iter().map(|session| session.activity).max().filter(|at| *at > 0),
+            ..StorageItemDetail::default()
+        };
+        self.measured_by(&mut found, &ids, around);
+        found
+    }
+
+    /// Adds to `found` what goes with the conversations `ids`.
+    fn measured_by(&self, found: &mut Found, ids: &[&str], around: &Around) {
+        found.whole = around.refs.is_some();
+        let Some(refs) = &around.refs else { return };
+        // A conversation that goes on from one of these reads its log on.
+        let ending: Vec<&str> = ids.iter().copied().filter(|id| !refs.is_base(id)).collect();
+        found.paths.extend(ending.iter().map(|id| self.data.join("sessions").join(id)));
+        found.beside = refs.only_of(&ending).iter().map(|(_, bytes)| bytes.next_multiple_of(UNIT)).sum();
+        for id in ids {
+            let segment = safe_segment(id);
+            if !refs.others_name_results(&segment_key(&segment), Some(id)) {
+                found.paths.push(self.data.join("tool-results").join(segment));
+            }
+            found.along.extend(mixdog_tools::exec::session_scratch_dir(&self.data, id));
+        }
+    }
+
+    async fn delete(&self, session: &Session, cancel: &CancellationToken) -> Result<(), Refused> {
+        match self.sessions.delete(&session.id, session.activity, cancel).await {
+            Ok(true) => Ok(()),
+            // Its own admission saw what came between.
+            Ok(false) => Err(StorageRefusal::Running.into()),
+            Err(message) => Err(Refused(StorageRefusal::Refused, Some(message))),
+        }
+    }
+
+    /// Deletes those of `ids` nobody wrote in or opened since they were listed.
+    async fn remove_unwritten(&self, ids: &str, removal: &Removal<'_>) -> Result<(), Refused> {
+        let (mut gone, mut stays, mut failed) = (false, None, None);
+        for id in ids.split(',') {
+            if removal.cancel.is_cancelled() {
+                return Err(StorageRefusal::Unknown.into());
+            }
+            let Some(session) = removal.around.sessions.get(id) else {
+                gone = true;
+                continue;
+            };
+            let refused = if session.is_unwritten() { self.busy(id, None).await } else { Some(StorageRefusal::Changed) };
+            let deleted = match refused {
+                Some(reason) => Err(reason.into()),
+                None => self.delete(session, removal.cancel).await,
+            };
+            match deleted {
+                Ok(()) => gone = true,
+                Err(refused) if refused.0 == StorageRefusal::Refused => failed = Some(refused),
+                Err(refused) => stays = Some(refused),
+            }
+        }
+        // One that is used by now is none of them any more: the rest went as asked.
+        failed.or(stays.filter(|_| !gone)).map_or(Ok(()), Err)
     }
 
     /// The folders of tool results the sessions there are own, by their keys.
@@ -290,12 +377,22 @@ impl Keeper for ConversationKeeper {
 
     async fn list(&self, around: &Around, cancel: &CancellationToken) -> Result<Vec<Found>, String> {
         let mut found: Vec<Found> = Vec::new();
+        let mut unwritten: Vec<&Session> = Vec::new();
         for session in around.sessions.values() {
+            if session.is_unwritten() {
+                if self.busy(&session.id, None).await.is_none() {
+                    unwritten.push(session);
+                }
+                continue;
+            }
             let mut one = self.found(session, around);
             if one.in_use.is_none() {
                 one.in_use = self.busy(&session.id, None).await;
             }
             found.push(one);
+        }
+        if !unwritten.is_empty() {
+            found.push(self.unwritten(unwritten, around));
         }
         let Some(refs) = &around.refs else { return Ok(found) };
         let results = match self.results(around, cancel).await.ok_or("the tool results were not read")? {
@@ -322,7 +419,7 @@ impl Keeper for ConversationKeeper {
     }
 
     async fn busy(&self, subject: &str, listed: Option<StorageRefusal>) -> Option<StorageRefusal> {
-        if subject.starts_with(RESULTS) || listed == Some(StorageRefusal::Kept) {
+        if subject.starts_with(RESULTS) || subject.starts_with(UNWRITTEN) || listed == Some(StorageRefusal::Kept) {
             return listed;
         }
         if self.sessions.in_use(subject).await {
@@ -338,6 +435,9 @@ impl Keeper for ConversationKeeper {
         if let Some(segment) = removal.subject.strip_prefix(RESULTS) {
             return self.remove_results(segment, removal).await;
         }
+        if let Some(ids) = removal.subject.strip_prefix(UNWRITTEN) {
+            return self.remove_unwritten(ids, removal).await;
+        }
         let Some(session) = removal.around.sessions.get(removal.subject) else { return Ok(()) };
         if session.is_kept() {
             return Err(StorageRefusal::Kept.into());
@@ -348,11 +448,6 @@ impl Keeper for ConversationKeeper {
         if !(removal.same)(&Self::stamp(session)) {
             return Err(StorageRefusal::Changed.into());
         }
-        match self.sessions.delete(&session.id, session.activity, removal.cancel).await {
-            Ok(true) => Ok(()),
-            // Its own admission saw what came between.
-            Ok(false) => Err(StorageRefusal::Running.into()),
-            Err(message) => Err(Refused(StorageRefusal::Refused, Some(message))),
-        }
+        self.delete(session, removal.cancel).await
     }
 }

@@ -61,7 +61,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: Tur
   useLayoutEffect(() => slideAfterWords(button.current));
   const toggle = () => {
     land();
-    landing.current = announceDisclosureToggle(button.current, !row.open);
+    landing.current = announceDisclosureToggle(button.current, !row.open, true);
     // What holds the focus goes with the rows, and Safari leaves it there as a button is pressed.
     button.current?.focus({ preventScroll: true });
     chooseWork(row.rows.map(({ key }) => [key, !row.open]));

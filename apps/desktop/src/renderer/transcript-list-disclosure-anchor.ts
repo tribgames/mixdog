@@ -17,6 +17,19 @@ export interface OpenedHeader {
   until?: () => boolean;
 }
 
+/** The line over a turn's work the reader pressed: it stands where he pressed it until the rows behind it are done easing
+ *  open or shut, though the end goes on without it. */
+export interface PressedLine {
+  line: Element;
+  key: unknown;
+  /** How far under the view's top it stood. */
+  top: number;
+  /** The rows behind it are on the page as the press left them. */
+  committed: boolean;
+  /** Lets the line go. */
+  land(): void;
+}
+
 /** Keeps the row of a disclosure the reader toggles in `root` where it stands; returns the unbinding. */
 export function bindDisclosureToggleAnchor(
   root: HTMLElement,
@@ -29,6 +42,7 @@ export function bindDisclosureToggleAnchor(
     followingRef,
     onFollowReturnRef,
     openedHeaderRef,
+    pressedLineRef,
   }: {
     rows: () => readonly TranscriptRowModel[];
     logicalTop: () => number;
@@ -38,6 +52,7 @@ export function bindDisclosureToggleAnchor(
     followingRef: MutableRefObject<boolean>;
     onFollowReturnRef: MutableRefObject<(() => void) | undefined>;
     openedHeaderRef: MutableRefObject<OpenedHeader | null>;
+    pressedLineRef: MutableRefObject<PressedLine | null>;
   }
 ): () => void {
   // What the reader last activated in the view (a header, a toggle), until the frame after: a toggle it makes is
@@ -73,6 +88,25 @@ export function bindDisclosureToggleAnchor(
       ...anchorRef.current.filter((candidate) => candidate.key !== row.key),
     ];
     const detail = (event as CustomEvent<TranscriptDisclosureToggle>).detail;
+    if (detail?.overRows) {
+      pressedLineRef.current?.land();
+      const landed = detail.release;
+      const pressed: PressedLine = {
+        line: target,
+        key: row.key,
+        top: target.getBoundingClientRect().top - viewTop,
+        committed: false,
+        land: () => {
+          if (pressedLineRef.current === pressed) pressedLineRef.current = null;
+          landed?.();
+        },
+      };
+      pressedLineRef.current = pressed;
+      detail.release = () => {
+        pressed.committed = true;
+      };
+      return;
+    }
     if (detail && !detail.opening && yieldedKeyRef.current === row.key && !followingRef.current) {
       // Closed again where the view stopped at its opening: back to the end once the close has landed, unless the
       // reader scrolled away meanwhile (which lets go of the row) or the row left the page.
@@ -125,5 +159,6 @@ export function bindDisclosureToggleAnchor(
     root.removeEventListener('click', onActivate, true);
     if (activatedFrame) cancelAnimationFrame(activatedFrame);
     ownerDocument.removeEventListener(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, onDisclosureToggle);
+    pressedLineRef.current?.land();
   };
 }

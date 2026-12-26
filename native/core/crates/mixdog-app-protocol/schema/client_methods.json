@@ -1304,6 +1304,17 @@
           "description": "The last external judgment failed and its message ran at the base effort.",
           "type": "boolean"
         },
+        "failedCode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AutoEffortJudgeFailedCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set with `failed` where the cause is known and still stands."
+        },
         "keySaved": {
           "type": "boolean"
         },
@@ -1329,6 +1340,18 @@
         "source"
       ],
       "type": "object"
+    },
+    "AutoEffortJudgeFailedCode": {
+      "description": "Machine-readable reason why the external judge gives no judgment.",
+      "oneOf": [
+        {
+          "description": "No API key is stored for the judge's address, so it is not called.",
+          "enum": [
+            "keyMissing"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "AutoEffortJudgeKind": {
       "oneOf": [
@@ -20571,6 +20594,13 @@
           "description": "Its conversation is gone.",
           "enum": [
             "orphan"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Conversations the person wrote nothing in, listed together as one nameless item.",
+          "enum": [
+            "unwritten"
           ],
           "type": "string"
         }

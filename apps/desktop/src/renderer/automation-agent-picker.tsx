@@ -19,17 +19,25 @@ const NO_GROUPS = new Map();
 type AgentsApi = Parameters<typeof useSidebarReferences>[0];
 
 /** The bots a routine can belong to — Mixy once created, then each user bot —
- *  with name and face; an unknown id labels as itself. `ready` is false until
- *  Mixy's status is known. */
+ *  with name and face. `label` tells a switched-off bot too, an unknown id as
+ *  itself. `ready` is false until Mixy's status is known. */
 export function useAutomationAgents(api: AgentsApi, active: boolean) {
   const { values } = useSidebarReferences(api, AGENT_KEYS, active, false);
   const mixyCreated = useMixyStatus(api, active).created;
   return useMemo(() => {
-    const members: RoomMemberLabel[] = agentContacts(values.agents, [], NO_GROUPS)
-      .filter((contact) => contact.agentId !== MIXY_AGENT_ID || mixyCreated !== false)
-      .map((contact) => ({ id: contact.agentId, name: contact.name, avatar: contact.avatar }));
-    const label = (id: string): RoomMemberLabel =>
-      members.find((member) => member.id === id) ?? { id, name: id, avatar: agentAvatar(id, null) };
+    const all = agentContacts(values.agents, [], NO_GROUPS, undefined, { includeDisabled: true }).filter(
+      (contact) => contact.agentId !== MIXY_AGENT_ID || mixyCreated !== false
+    );
+    const labelOf = (contact: (typeof all)[number]): RoomMemberLabel => ({
+      id: contact.agentId,
+      name: contact.name,
+      avatar: contact.avatar,
+    });
+    const members = all.filter((contact) => !contact.disabled).map(labelOf);
+    const label = (id: string): RoomMemberLabel => {
+      const known = all.find((contact) => contact.agentId === id);
+      return known ? labelOf(known) : { id, name: id, avatar: agentAvatar(id, null) };
+    };
     return { members, label, ready: mixyCreated !== null };
   }, [values.agents, mixyCreated]);
 }

@@ -9,7 +9,7 @@ import { wrappedNavigationIndex } from './list-navigation';
 import { ROUTE_SPEED_NAMES, type RouteSpeed } from './model-route-utils';
 import { formatContextWindow } from './provider-display';
 import { paneBounds } from './anchored-panel';
-import { ROUTE_SHEET_ROW_HEIGHT, type RouteSheetPane } from './route-editor-logic';
+import type { RouteSheetPane } from './route-editor-logic';
 import { TextField } from './ui/fields';
 import { Slider } from './ui/slider';
 
@@ -87,14 +87,8 @@ export function currentViewport(anchor?: HTMLElement | null) {
 export const ROUTE_MODEL_FLYOUT_MAX_HEIGHT = 360;
 
 /** Height cap of a pane's flyout; the flyout itself sizes to its content. */
-export function preferredFlyoutHeight(pane: RouteSheetPane, effortCount: number): number {
-  if (pane === 'model') return ROUTE_MODEL_FLYOUT_MAX_HEIGHT;
-  if (pane === 'effort') return Math.min(340, Math.max(44, effortCount * ROUTE_SHEET_ROW_HEIGHT + 34));
-  if (pane === 'context') return 100;
-  if (pane.startsWith('session:')) return 340;
-  // A parameter pane lists up to four options (OpenRouter routing).
-  return 176;
-}
+export const preferredFlyoutHeight = (pane: RouteSheetPane): number =>
+  pane === 'model' ? ROUTE_MODEL_FLYOUT_MAX_HEIGHT : 340;
 
 /** A conversation setting the route menu carries below its model rows (the
  *  session's workflow and delegation mode): one row, one radio pane. */

@@ -346,7 +346,16 @@ route: JsonValue | null, address: string, model: string, keySaved: boolean,
 /**
  * The last external judgment failed and its message ran at the base effort.
  */
-failed: boolean, };
+failed: boolean,
+/**
+ * Set with `failed` where the cause is known and still stands.
+ */
+failedCode?: AutoEffortJudgeFailedCode, };
+
+/**
+ * Machine-readable reason why the external judge gives no judgment.
+ */
+export type AutoEffortJudgeFailedCode = "keyMissing";
 
 export type AutoEffortJudgeKind = "local" | "external";
 
@@ -7305,7 +7314,7 @@ stamp?: string, };
 /**
  * Whose an item is.
  */
-export type StorageOwner = "conversation" | "agent" | "bot" | "orphan";
+export type StorageOwner = "conversation" | "agent" | "bot" | "orphan" | "unwritten";
 
 /**
  * Params of `storage/previewStorageClean`.

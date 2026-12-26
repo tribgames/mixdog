@@ -274,11 +274,6 @@ export function RouteEditor({
     placement,
     align,
     sheetHeight,
-    // The Persistent stop's separator counts as one more row of the pane's height cap.
-    effortCount:
-      effortOptions.length +
-      (autoEffort && !autoEffort.unavailable ? 1 : 0) +
-      (effortOptions.some((option) => isPersistentEffort(option.value)) ? 1 : 0),
     surfaceActive,
     onOpenSheet,
   });

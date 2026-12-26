@@ -468,6 +468,20 @@ async fn a_judge_choice_is_checked_before_anything_is_stored_and_a_new_judge_sta
     cancel.cancel();
 }
 
+#[tokio::test]
+async fn a_judge_not_called_for_lack_of_its_key_says_so_until_one_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, host, _, _, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    let told = |value: &Value| (value["autoEffortJudge"]["failed"].clone(), value["autoEffortJudge"].get("failedCode").cloned());
+    let judge = modules.set_auto_effort_judge(&json!({ "kind": "external", "source": "api" }), None).await.unwrap();
+    assert_eq!(told(&judge), (json!(false), None), "nothing was judged yet");
+    host.failed.store(true, Ordering::SeqCst);
+    assert_eq!(told(&modules.settings().await), (json!(true), Some(json!("keyMissing"))));
+    let keyed = modules.set_auto_effort_judge(&json!({}), Some("sk-judge")).await.unwrap();
+    assert_eq!(told(&keyed), (json!(true), None), "another cause is not known here");
+    cancel.cancel();
+}
+
 fn acp_agents_active(config: &Config) -> bool {
     builtin_feature_active(&config.agent(), "acpAgents", &|_: &str| None, false)
 }

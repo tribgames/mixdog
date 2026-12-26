@@ -21,50 +21,60 @@ use crate::hwp;
 use crate::render::{RenderEngine, recalculate_for_review};
 use crate::session::SessionHandle;
 use crate::session::open::SessionCloser;
-use crate::session::registry::lock;
-use crate::session::working_copy::{assert_document_output, full_path};
+use crate::session::registry::{document_session_key, lock};
+use crate::session::working_copy::{assert_document_output, full_path, remember_edit, settle_on_output};
 use crate::transactions::TransactionError;
 
+fn js_extension(extension: &std::ffi::OsStr) -> String {
+    js_to_lowercase(&extension.to_string_lossy())
+}
 impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Machine<'_, P, H, C, R, B> {
     /// `save(session)`.
-    /// With `output`, the saved document is also written there as a copy and the session stays on its own file.
+    /// With `output`, the saved document is also written there. A working copy nobody asked for then goes, and the session goes on from
+    /// `output` ([`settle_on_output`]); else it stays on its own file.
     pub async fn save(&self, handle: &SessionHandle, args: &Value, signal: Option<&CancellationToken>) -> Result<Value, TransactionError> {
         let mut saved = save_session(self.host(), handle).await?;
+        remember_edit(self.design().lane, self.environment(), handle);
         let output = args.get("output").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|output| !output.is_empty());
         let Some(output) = output else { return Ok(saved) };
         let (id, format, mode, target, microsoft_office) = {
             let session = lock(handle);
             (session.id.clone(), session.format.clone(), session.mode.as_str(), session.target.clone(), session.is_microsoft_office())
         };
-        if format == "hwp" {
-            let env = &self.author.env;
-            let output = assert_document_output(self.design().lane, full_path(output, env.cwd)?, &target)?;
-            let mut known = lock(handle).known_files.clone();
-            let lost = hwp::save_as(self.design().lane, self.note(), &mut known, Path::new(&target), Path::new(&output))?;
-            lock(handle).known_files = known;
-            if let Some(fields) = saved.as_object_mut() {
-                fields.insert("output".to_owned(), Value::String(output));
-                if !lost.is_empty() {
-                    fields.insert("lost".to_owned(), json!(lost));
-                }
-            }
-            return Ok(saved);
-        }
-        if document_format(output) == Ok("hwp") {
+        if format != "hwp" && document_format(output) == Ok("hwp") {
             return Err(hwp::NO_CREATE.into());
         }
-        self.note().note_write(Path::new(output));
-        if microsoft_office {
+        let lane = self.design().lane;
+        let output = assert_document_output(lane, full_path(output, self.author.env.cwd)?, &target)?;
+        let key = |path: &str| document_session_key(self.environment(), path);
+        let same_file = key(&output) == key(&target);
+        // The output holds all the copy does.
+        let mut whole = Path::new(&output).extension().map(js_extension) == Path::new(&target).extension().map(js_extension);
+        if format == "hwp" {
+            let mut known = lock(handle).known_files.clone();
+            let lost = hwp::save_as(lane, self.note(), &mut known, Path::new(&target), Path::new(&output))?;
+            lock(handle).known_files = known;
+            whole = lost.is_empty();
+            if !whole && let Some(fields) = saved.as_object_mut() {
+                fields.insert("lost".to_owned(), json!(lost));
+            }
+        } else if microsoft_office {
+            self.note().note_write(Path::new(&output));
             let request = json!({ "action": "save_copy", "session": id, "format": format, "mode": mode, "path": target, "output": output });
             let answer = self.host().call(&request, signal, Some(std::time::Duration::from_millis(120_000))).await;
             if !answer.get("ok").is_some_and(truthy) {
                 return Err(failure(&answer, "Microsoft Office save-copy failed").into());
             }
-        } else {
-            mixdog_fsio::copy(self.design().lane, &target, output).map_err(|error| error.to_string())?;
+        } else if !same_file {
+            self.note().note_write(Path::new(&output));
+            mixdog_fsio::copy(lane, &target, &output).map_err(|error| error.to_string())?;
         }
+        let settled = whole && !same_file && settle_on_output(lane, self.note(), self.environment(), self.registry(), handle, &output);
         if let Some(fields) = saved.as_object_mut() {
-            fields.insert("output".to_owned(), Value::String(output.to_owned()));
+            if settled {
+                fields.insert("path".to_owned(), Value::String(output.clone()));
+            }
+            fields.insert("output".to_owned(), Value::String(output));
         }
         Ok(saved)
     }

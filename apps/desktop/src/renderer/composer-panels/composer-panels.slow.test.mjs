@@ -78,6 +78,61 @@ test('an element opens its panel over the island from every zone, and the draft 
   }
 });
 
+/** A canvas beside the composer, which has the focus; the answer presses into it. */
+async function canvasBeside(page) {
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    Object.assign(frame, { id: 'canvas', srcdoc: '<p>A page</p>' });
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.style.cssText = 'position:fixed;top:0;left:900px;width:200px;height:120px';
+    document.body.append(frame);
+    return new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+  });
+  const pressFrame = () => page.mouse.click(1000, 60);
+  await pressFrame();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'canvas');
+  return pressFrame;
+}
+
+test('a press inside a page’s frame closes a panel and the model menu, though the frame had the focus before', async (t) => {
+  const page = await dockPage(t);
+  await show(page, { places: { ...REST, 'below-left': [['project', 'goal']] } });
+  const pressFrame = await canvasBeside(page);
+  await pressItem(page, 'project');
+  assert.equal((await read(page)).open, 'Project');
+  await pressFrame();
+  await page.waitForFunction(() => !document.querySelector('.composer-island-panel[data-panel]'));
+
+  await pressItem(page, 'goal');
+  const drawer = () => page.evaluate(() => document.querySelector('.session-goal-drawer').getAttribute('aria-hidden'));
+  assert.equal(await drawer(), 'false');
+  await pressFrame();
+  await page.waitForFunction(
+    () => document.querySelector('.session-goal-drawer')?.getAttribute('aria-hidden') !== 'false'
+  );
+
+  await pressItem(page, 'model');
+  await page.waitForSelector('.route-sheet');
+  await pressFrame();
+  await page.waitForFunction(() => !document.querySelector('.route-sheet'));
+});
+
+test('a press inside a page’s frame closes a new task’s project, workflow and delegation menus, and keeps the focus', async (t) => {
+  const page = await dockPage(t);
+  await show(page, { draft: true, workflows: 2, places: { ...REST, 'below-left': [['project', 'route']] } });
+  const pressFrame = await canvasBeside(page);
+  const pickers = await page.$$('.composer-model-line .mx-select-trigger');
+  assert.equal(pickers.length, 3);
+  for (const picker of pickers) {
+    await picker.click();
+    await page.waitForSelector('.mx-menu[role="listbox"]');
+    await settled(page);
+    await pressFrame();
+    await page.waitForFunction(() => !document.querySelector('.mx-menu[role="listbox"]'));
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'canvas');
+  }
+});
+
 test('one panel is open at a time, whoever opens the next, and an Escape under it does not stop the turn', async (t) => {
   const page = await dockPage(t);
   await show(page, { places: { ...REST, 'below-left': [['project', 'usage:claude', 'shells', 'usage']] } });

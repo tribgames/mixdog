@@ -33,7 +33,7 @@ import { useMobileBack } from '../mobile-back';
 import { useMobileRemoteSurface } from '../mobile-surface';
 import { useDraftRouteChoices } from '../model-controls';
 import { record } from '../record-utils';
-import { useProviderUsage, useProviderUsages } from '../use-provider-usage';
+import { type ProviderUsage, useProviderUsage, useProviderUsages } from '../use-provider-usage';
 import { useStableCallback } from '../use-stable-callback';
 import { ToggleRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
@@ -105,6 +105,13 @@ export function ComposerStudioPanel({ snapshot, active = true }: PanelContext) {
   return active ? <ComposerStudio snapshot={snapshot} /> : null;
 }
 
+/** A limit whose reset has passed counts as 0% until it is read again: here, with no word of that beside it, it stays
+ *  untold. */
+const withKnownShares = (usage: ProviderUsage): ProviderUsage => ({
+  ...usage,
+  limits: usage.limits.map((limit) => (limit.resetOverride === null ? limit : { ...limit, percent: null })),
+});
+
 function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const phone = useMobileRemoteSurface();
   const [scene, setScene] = useState<LayoutScene>('conversation');
@@ -130,8 +137,9 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     model: String(route.sessionModel ?? route.model ?? ''),
     account: String(route.accountPin || ''),
   };
-  const usages = useProviderUsages(inUse);
-  const own = useProviderUsage(null, inUse);
+  const usages = useProviderUsages(inUse).map(withKnownShares);
+  const follows = useProviderUsage(null, inUse);
+  const own = follows && withKnownShares(follows);
   const { percent, used, limit } = resolveContextDisplayUsage(route);
   const talking = scene === 'conversation';
   const choices = useDraftRouteChoices({

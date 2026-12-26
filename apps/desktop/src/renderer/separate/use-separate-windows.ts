@@ -546,15 +546,14 @@ export function useSeparateWindows({
     setOutPart(separateKey(to), { part: to, ...(home ? { home } : {}) });
     if (handover) keep(part, handover, panels);
   };
-  /** The part is closed as by its own X here. Tabs end as by theirs, and so does a terminal with its place in the side panel,
-   *  which has no other; the rest folds and opens with what it had in its window. Without a handover the part is gone. */
+  /** The part is closed as by its own X here. Tabs end as by theirs, and so does a whole terminal, whose shells would run
+   *  on unseen; the rest folds and opens with what it had in its window. Without a handover the part is gone. */
   const closed = useStableEvent(async (key: string, part: SeparatePart, handover: SeparateHandover | undefined) => {
     const entry = outPart(key);
     takeLeaving(key);
     if (part.kind === 'studio') studioList.current = false;
     const tabs = 'tabIds' in part && part.tabIds !== undefined;
-    const sidePanel = part.kind === 'terminal' && workbenchSideLayout.sideOf('terminal') === 'panel';
-    if (handover && !entry?.putAway && (tabs || sidePanel)) {
+    if (handover && !entry?.putAway && (tabs || part.kind === 'terminal')) {
       await endPart(part, handover);
       setOutPart(key, null);
       if (!tabs) keep(part, {}, []);

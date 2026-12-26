@@ -345,7 +345,7 @@ async fn a_fork_opens_the_attachments_of_the_history_it_inherits() {
 
     // A fork ahead of the prompt hands it back whole.
     let content = json!([
-        { "type": "text", "text": "again [Pasted text #1 +1 lines]" },
+        { "type": "text", "text": "again " },
         { "type": "text", "textKind": "paste", "attachmentRef": pasted[0], "sizeBytes": 14 },
     ]);
     let append = CoreRequest {
@@ -358,8 +358,113 @@ async fn a_fork_opens_the_attachments_of_the_history_it_inherits() {
     let before = through_last(&source).await["throughPosition"].clone();
     let params = json!({ "threadId": source.id, "opId": "op-back", "beforePosition": before });
     let Reply::Value(value) = source.request(request("thread/fork", params, "op-back")).await.expect("thread/fork") else { panic!("a value") };
-    assert!(value["restoredPrompt"]["text"].as_str().is_some_and(|text| text.starts_with("again [Pasted text #1 +1 lines]")), "{value}");
+    assert_eq!(value["restoredPrompt"]["text"], "again [Pasted text #1 +1 lines]", "{value}");
     assert_eq!(value["restoredPrompt"]["pastedTexts"]["1"]["text"], "a pasted block", "{value}");
+}
+
+/// A prompt with an image goes back to a composer, by a fork ahead of it and by a rewind, as the person wrote it: the line sent
+/// ahead of the image for the model comes with the image, and a line of theirs that looks like one stays in the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_prompt_goes_back_as_it_was_written() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const CAPTION: &str = "[Image: source: 11-options.png, 984x797, displayed at 984x797]";
+    let uploaded = format!("{CAPTION}\n[Uploaded to the server: /tmp/11-options.png]");
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let mut deps = rig.deps_parts(real_store(data.path()).await);
+    deps.transcript = Arc::new(super::super::transcript::RecordTranscript::new());
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    let source = start_thread(&directory).await;
+    rig.set_script(echo());
+    echoed(&source, "one").await;
+    let own = "[Image: a line of my own]";
+    for (at, (typed, caption)) in
+        [("what is this", Some(CAPTION)), ("what is this", None), ("", Some(&*uploaded)), (own, Some(CAPTION)), (own, None)].into_iter().enumerate()
+    {
+        let mut prompt: Vec<Value> =
+            [Some(typed).filter(|text| !text.is_empty()), caption].iter().flatten().map(|text| json!({ "type": "text", "text": text })).collect();
+        prompt.push(json!({ "type": "image", "data": PNG, "mimeType": "image/png", "pasteId": 1 }));
+        let mut options = json!({ "pastedImages": { "1": { "id": 1, "type": "image", "mediaType": "image/png", "filename": "11-options.png" } } });
+        if !typed.is_empty() {
+            options["displayText"] = json!(typed);
+        }
+        let op = format!("op-image-{at}");
+        let params = json!({ "threadId": source.id, "opId": op, "input": { "prompt": prompt, "options": options } });
+        source.request(request("turn/start", params, &op)).await.expect("started");
+        eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+
+        let told = source.history_context().read().await.expect("context");
+        let (item, _) = told.iter().rfind(|(_, body)| body["role"] == "user").expect("the prompt");
+        let before = super::super::reads::record_position(item.as_str());
+        let op = format!("op-fork-{at}");
+        let params = json!({ "threadId": source.id, "opId": op, "beforePosition": before });
+        let Reply::Value(forked) = source.request(request("thread/fork", params, &op)).await.expect("thread/fork") else { panic!("a value") };
+        let op = format!("op-rewind-{at}");
+        let params = json!({ "threadId": source.id, "opId": op, "itemId": item });
+        let Reply::Value(rewound) = source.request(request("thread/rewind", params, &op)).await.expect("thread/rewind") else { panic!("a value") };
+        for back in [&forked["restoredPrompt"], &rewound] {
+            assert_eq!(back["text"], json!(typed), "{at}: {back}");
+            let images = back["pastedImages"].as_object().expect("the images");
+            assert_eq!(images.len(), 1, "{at}: {back}");
+            assert_eq!(images["1"]["content"], json!(PNG), "{at}: {back}");
+            assert_eq!(images["1"].get("metadataText").and_then(Value::as_str), caption, "{at}: {back}");
+        }
+    }
+}
+
+/// A prompt with pictures, pasted texts, a text file and PDFs, numbered in the order they were attached, goes back with each
+/// of them under its number and at its place in the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_goes_back_with_every_attachment_at_its_place() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const CAPTION: &str = "[Image: source: 11-options.png, 984x797, displayed at 984x797]";
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let mut deps = rig.deps_parts(real_store(data.path()).await);
+    deps.transcript = Arc::new(super::super::transcript::RecordTranscript::new());
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    let source = start_thread(&directory).await;
+    rig.set_script(echo());
+    echoed(&source, "one").await;
+    let typed = "look\nat [Pasted text #7 +1 lines], [Pasted text #2 +2 lines] please\n\n[PDF #3: r.pdf]\n[File #4: n.md]\n[PDF #6: r.pdf]";
+    let pdf = |data: &str| json!({ "type": "file", "data": data, "mimeType": "application/pdf", "filename": "r.pdf" });
+    let picture = |id: u64| json!({ "type": "image", "data": PNG, "mimeType": "image/png", "pasteId": id });
+    let prompt = json!([
+        { "type": "text", "text": typed },
+        { "type": "text", "text": CAPTION },
+        picture(1),
+        { "type": "text", "text": CAPTION },
+        picture(5),
+        pdf("JVBERi0xLjc="),
+        pdf("JVBERi0xLjQ="),
+    ]);
+    let named = |id: u64| json!({ "id": id, "type": "image", "mediaType": "image/png", "filename": "a.png" });
+    let options = json!({
+        "displayText": typed,
+        "pastedImages": { "1": named(1), "5": named(5) },
+        "pastedTexts": {
+            "2": { "id": 2, "text": "one\ntwo", "source": "paste" },
+            "4": { "id": 4, "text": "notes", "source": "file", "filename": "n.md", "mimeType": "text/markdown" },
+            "7": { "id": 7, "text": "three", "source": "paste" },
+        },
+    });
+    let params = json!({ "threadId": source.id, "opId": "op-all", "input": { "prompt": prompt, "options": options } });
+    source.request(request("turn/start", params, "op-all")).await.expect("started");
+    eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    let told = source.history_context().read().await.expect("context");
+    let (item, _) = told.iter().rfind(|(_, body)| body["role"] == "user").expect("the prompt");
+    let before = super::super::reads::record_position(item.as_str());
+    let params = json!({ "threadId": source.id, "opId": "op-fork", "beforePosition": before });
+    let Reply::Value(forked) = source.request(request("thread/fork", params, "op-fork")).await.expect("thread/fork") else { panic!("a value") };
+    let params = json!({ "threadId": source.id, "opId": "op-rewind", "itemId": item });
+    let Reply::Value(rewound) = source.request(request("thread/rewind", params, "op-rewind")).await.expect("thread/rewind") else { panic!("a value") };
+    for back in [&forked["restoredPrompt"], &rewound] {
+        assert_eq!(back["text"], json!(typed), "{back}");
+        let texts: Vec<_> = back["pastedTexts"].as_object().expect("the texts").iter().map(|(id, entry)| (id.as_str(), &entry["text"])).collect();
+        assert_eq!(texts, [("2", &json!("one\ntwo")), ("4", &json!("notes")), ("7", &json!("three"))], "{back}");
+        assert_eq!(back["pastedImages"].as_object().expect("the images").keys().collect::<Vec<_>>(), ["1", "5"], "{back}");
+        assert_eq!(back["content"], json!([pdf("JVBERi0xLjc="), pdf("JVBERi0xLjQ=")]), "{back}");
+    }
 }
 
 /// Each run ends with a compaction.

@@ -86,39 +86,93 @@ test('a new task’s row that holds its model with its pickers wraps, whatever e
   assert.equal(wraps(plain, {}), null, 'a conversation folds');
 });
 
-test('beside the session panel: the line keeps what the panel does not have, the island as the user chose', () => {
-  const beside = { lineBesidePanel: true, islandBesidePanel: true };
-  assert.deepEqual(held(detail, beside), { 'island-mid': ['goal shells'], 'below-right': ['route line:2 model'] });
-  assert.deepEqual(
-    held(detail, { lineBesidePanel: true, islandBesidePanel: false })['island-mid'],
-    ['goal agents shells line:1 branch files git'],
-    'the island stays whole'
-  );
-  // The panel hides its Info: the branch is picked under the composer unless it stands somewhere already.
-  assert.deepEqual(held(detail, { ...beside, branchPicker: true })['below-left'], ['branch']);
-  assert.equal(held(detail, { lineBesidePanel: true, branchPicker: true })['below-left'], undefined);
-});
+/** Beside the session panel, which shows every section but these. */
+const beside = (...hiddenInPanel) => ({ hiddenInPanel, islandBesidePanel: true });
+const SECTIONS = ['info', 'context', 'goal', 'todo', 'agents', 'shells', 'outputs', 'changes', 'git'];
 
-test('the model and the route of an island hidden beside the panel go to the line, in a new task too', () => {
-  const beside = { lineBesidePanel: true, islandBesidePanel: true };
-  const line = (places, surface) => held(layoutOf(places), surface)['below-right'];
-  const both = { 'island-start': [['model', 'context']], 'island-mid': [['goal', 'route']] };
-  assert.deepEqual(held(layoutOf(both), beside), { 'island-mid': ['goal shells'], 'below-right': ['route model'] });
-  assert.deepEqual(held(layoutOf(both), { ...beside, draft: true }), {
-    'below-left': ['project branch'],
-    'below-right': ['route model'],
-  });
-  const start = { 'below-left': [['project', 'route', 'branch']], 'below-right': [['model', 'context']] };
-  assert.deepEqual(held(layoutOf(start), { ...beside, draft: true }), {
+test('beside the session panel the layout nobody arranged shows the pickers the panel hides, and nothing else', () => {
+  const pickers = { 'below-left': ['branch'], 'below-right': ['route line:2 model'] };
+  const more = { info: pickers, goal: { 'island-mid': ['goal'] }, shells: { 'island-mid': ['shells'] } };
+  assert.deepEqual(held(detail, beside()), {});
+  for (const id of SECTIONS) assert.deepEqual(held(detail, beside(id)), more[id] ?? {}, `${id} hidden`);
+  assert.deepEqual(held(detail, beside(...SECTIONS)), { ...pickers, 'island-mid': ['goal shells'] });
+  assert.deepEqual(
+    held(detail, { hiddenInPanel: ['info'] }),
+    { 'island-mid': ['goal agents shells line:1 branch files git'], 'below-right': ['route line:2 model'] },
+    'an island that stays is whole, and has the branch'
+  );
+  const plain = applyPreset(detail, 'basic', 'new-task');
+  assert.deepEqual(held(plain, { ...beside(), draft: true }), {});
+  assert.deepEqual(held(plain, { hiddenInPanel: ['info'], draft: true }), {
     'below-left': ['project route branch'],
     'below-right': ['model'],
   });
-  assert.deepEqual(line({ 'island-end': [['model']], 'below-right': [['route', 'cost']] }, beside), ['route model']);
-  assert.deepEqual(line({ 'island-end': [['route']], 'below-right': [['model']] }, beside), ['route model']);
-  assert.equal(line(both, { ...beside, islandBesidePanel: false }), undefined, 'an island that stays keeps them');
-  assert.equal(line({ 'composer-left': [['model', 'route']] }, beside), undefined, 'the field does too');
+});
+
+test('beside the session panel only what it shows itself is left out of the field and the line, whatever the user put there', () => {
+  const own = layoutOf({
+    'composer-left': [['usage', 'model', 'outputs']],
+    'below-left': [['time', 'dot:1', 'tokens', 'others', 'goal', 'schedule', 'files', 'studio', 'agents', 'pull']],
+    'below-right': [['usage:claude', 'branch', 'cost', 'context', 'shells', 'git', 'open:files']],
+  });
+  const kept = {
+    'composer-left': ['usage'],
+    'below-left': ['time dot:1 others schedule studio pull'],
+    'below-right': ['usage:claude cost open:files'],
+  };
+  assert.deepEqual(held(own, beside()), kept);
+  const back = {
+    info: {
+      'composer-left': ['usage model'],
+      'below-left': ['time dot:1 tokens others schedule studio pull'],
+      'below-right': ['usage:claude branch cost open:files'],
+    },
+    context: { 'below-right': ['usage:claude cost context open:files'] },
+    goal: { 'below-left': ['time dot:1 others goal schedule studio pull'] },
+    todo: { 'below-left': ['time dot:1 others goal schedule studio pull'] },
+    agents: { 'below-left': ['time dot:1 others schedule studio agents pull'] },
+    shells: { 'below-right': ['usage:claude cost shells open:files'] },
+    outputs: { 'composer-left': ['usage outputs'] },
+    changes: { 'below-left': ['time dot:1 others schedule files studio pull'] },
+    git: { 'below-right': ['usage:claude cost git open:files'] },
+  };
+  for (const id of SECTIONS) assert.deepEqual(held(own, beside(id)), { ...kept, ...back[id] }, `${id} hidden`);
+  assert.deepEqual(held(own, beside(...SECTIONS)), held(own, {}), 'all hidden: as without the panel');
+});
+
+test('a new task’s panel has the Info only: everything else the user put in its line stays', () => {
+  const own = layoutOf({
+    'below-left': [['project', 'usage', 'route', 'branch', 'context']],
+    'below-right': [['schedule', 'model']],
+  });
+  const draft = { hiddenInPanel: [], draft: true };
+  assert.deepEqual(held(own, draft), { 'below-left': ['usage context'], 'below-right': ['schedule'] });
+  assert.deepEqual(held(own, { ...draft, serverAccount: true }), held(own, draft), 'the panel has the account, too');
+  assert.deepEqual(held(own, { ...draft, hiddenInPanel: ['info'] }), held(own, { draft: true }));
+});
+
+test('the model and the route of an island hidden beside a panel without them go to the line, in a new task too', () => {
+  const noInfo = beside('info', 'goal', 'shells');
+  const line = (places, surface) => held(layoutOf(places), surface)['below-right'];
+  const both = { 'island-start': [['model', 'context']], 'island-mid': [['goal', 'route']] };
+  assert.deepEqual(held(layoutOf(both), noInfo), {
+    'island-mid': ['goal shells'],
+    'below-left': ['branch'],
+    'below-right': ['route model'],
+  });
+  assert.deepEqual(held(layoutOf(both), beside()), {}, 'a panel with them takes them');
+  assert.deepEqual(held(layoutOf(both), { ...noInfo, draft: true }), {
+    'below-left': ['project branch'],
+    'below-right': ['route model'],
+  });
+  assert.deepEqual(line({ 'island-end': [['model']], 'below-right': [['route', 'cost']] }, noInfo), [
+    'route cost model',
+  ]);
+  assert.deepEqual(line({ 'island-end': [['route']], 'below-right': [['model']] }, noInfo), ['route model']);
+  assert.equal(line(both, { hiddenInPanel: ['info'] }), undefined, 'an island that stays keeps them');
+  assert.equal(line({ 'composer-left': [['model', 'route']] }, noInfo), undefined, 'the field does too');
   // A bot's chat has no route.
-  assert.deepEqual(line(both, { ...beside, chat: true }), ['model']);
+  assert.deepEqual(line(both, { ...noInfo, chat: true }), ['model']);
 });
 
 test('a bot’s chat and a group room show only what they have, where the layout puts it', () => {

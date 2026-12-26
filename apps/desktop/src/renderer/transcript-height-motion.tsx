@@ -159,6 +159,11 @@ function reducedMotion(view: Window): boolean {
   return view.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
 }
 
+/** The share still to go at `now` of a change that began at `start`, on the row-height motion's clock and curve. */
+export function heightMotionLeft(view: Window, start: number, now: number): number {
+  return reducedMotion(view) ? 0 : 1 - ease((now - start) / HEIGHT_MOTION_MS);
+}
+
 function release(box: HTMLElement, hold: number | null): void {
   if (hold === null) {
     box.style.removeProperty('height');
