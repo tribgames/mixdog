@@ -2931,6 +2931,57 @@
     {
       "id": [
         "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "the core of a ref that stands still is built once, and the deploy of that commit takes it without a build"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "a deploy asked for during the build ahead gets the worktree at once and builds its own commit"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "a ref that moves to another core ends the build and gets its own; one that leaves the core alone does not"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/scripts/deploy-guard.slow.test.mjs",
         "Windows PowerShell reads a deploy record as UTF-8: a non-ASCII install path survives"
       ],

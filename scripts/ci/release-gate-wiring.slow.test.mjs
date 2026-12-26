@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile as execFileCallback, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 
 import { parse } from 'yaml'; // throws on duplicate mapping keys
 import { PROTOCOL_CLIENT_TEST_PATH } from './node-shards.mjs';
@@ -18,12 +29,32 @@ import { familyOfKey } from './prune-predecessor-cache.mjs';
 // The wiring of .github/workflows/release-gate.yml and rust-core-unix.yml that a typo breaks silently: a job that needs a job that
 // does not exist, an artifact downloaded that no needed job uploaded, an output the selector never writes, a job without a timeout.
 const ROOT = new URL('../../', import.meta.url);
-const read = (path) => readFileSync(new URL(path, ROOT), 'utf8');
+// Several scans read every source of the core.
+const texts = new Map();
+const read = (path) => {
+  if (!texts.has(path)) texts.set(path, readFileSync(new URL(path, ROOT), 'utf8'));
+  return texts.get(path);
+};
 const gateText = read('.github/workflows/release-gate.yml');
 const gate = parse(gateText);
 const unix = parse(read('.github/workflows/rust-core-unix.yml'));
+const execFile = promisify(execFileCallback);
 const bashPath = () =>
   process.platform === 'win32' ? `${process.env.ProgramFiles || 'C:/Program Files'}/Git/bin/bash.exe` : 'bash';
+// Each script run here starts some thirty processes: four at once, as on a hosted runner, leave a developer's PC usable.
+let idle = Math.min(4, availableParallelism());
+const waiting = [];
+async function limited(run) {
+  if (idle > 0) idle -= 1;
+  else await new Promise((resolve) => waiting.push(resolve));
+  try {
+    return await run();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else idle += 1;
+  }
+}
 const needsOf = (job) => [job.needs ?? []].flat();
 const stepsOf = (job) => job.steps ?? [];
 // The step outputs a script of the gate writes (stdout and $GITHUB_OUTPUT), from a run of it at the repository root; `args`
@@ -52,11 +83,16 @@ const selectAll = (names = []) => {
   const packages = names.map((name) => ({ name, manifest_path: join(emptyCrate, 'Cargo.toml'), dependencies: [] }));
   return selectCore({ root: fileURLToPath(ROOT), changed: [], all: true, metadata: { packages }, stage: [] });
 };
+let coreWorkspace;
+const workspace = () => {
+  process.env.RUSTUP_TOOLCHAIN ??= 'stable';
+  coreWorkspace ??= readWorkspace({ root: fileURLToPath(ROOT) });
+  return coreWorkspace;
+};
 // Each Postgres nextest profile the selector hands out, with the workspace crate whose selection brings it.
 let pgProfileList;
 const pgProfiles = () => {
-  process.env.RUSTUP_TOOLCHAIN ??= 'stable';
-  pgProfileList ??= readWorkspace({ root: fileURLToPath(ROOT) }).flatMap(({ name }) =>
+  pgProfileList ??= workspace().flatMap(({ name }) =>
     JSON.parse(selectAll([name]).core_pg_matrix).include.map(({ profile }) => ({ profile, name }))
   );
   return pgProfileList;
@@ -71,6 +107,17 @@ function ancestors(jobs, name, seen = new Set()) {
   }
   return seen;
 }
+
+// Without a limit GitHub lets a hung job run for six hours, on a self-hosted runner for five days.
+test('every job of every workflow has a time limit, a call of another workflow aside', () => {
+  const files = readdirSync(new URL('.github/workflows/', ROOT)).filter((file) => file.endsWith('.yml'));
+  const unlimited = files.flatMap((file) =>
+    Object.entries(parse(read(`.github/workflows/${file}`)).jobs)
+      .filter(([, job]) => !job.uses && job['timeout-minutes'] === undefined)
+      .map(([name]) => `${file}: ${name}`)
+  );
+  assert.deepEqual(unlimited, []);
+});
 
 // the tables name their workflows by literal file name so the coverage inventory can name every case they register
 for (const label of ['release-gate.yml', 'rust-core-unix.yml']) {
@@ -666,6 +713,40 @@ test('a pull request finds the Windows dev mixdogd and its dependencies in entri
   assert.match(compile, /--features dev-controls$/);
 });
 
+test("a hosted core-build finds its Linux dependencies in an entry a run of main renews, built with the archive's packages and features", () => {
+  const cache = parse(read('.github/workflows/linux-deps-cache.yml'));
+  const job = cache.jobs.dependencies;
+  const gateBuild = stepsOf(gate.jobs['core-build-linux']);
+  const named = (steps, name) => steps.find((step) => step.name === name);
+  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job['runs-on'], 'ubuntu-22.04');
+  const deps = gateBuild.find((step) => step.id === 'deps');
+  const own = job.steps.find((step) => step.id === 'deps');
+  assert.equal(own.with.key, deps.with.key.replace('${{ matrix.os }}', 'linux'));
+  assert.equal(own.with.path, deps.with.path);
+  const save = named(job.steps, 'Save the compiled dependencies');
+  assert.equal(save.with.path, deps.with.path);
+  assert.equal(save.with.key, '${{ steps.deps.outputs.cache-primary-key }}');
+  for (const name of [
+    'Resolve the version-neutral Cargo cache key',
+    'Keep only the third-party dependencies in the cache',
+  ])
+    assert.equal(named(job.steps, name).run, named(gateBuild, name).run, name);
+  const compile = named(job.steps, "Build the test binaries' dependencies").run;
+  assert.match(compile, /core-select\.mjs --all /);
+  assert.match(compile, /cargo test --no-run .*--locked --tests \$packages --features "\$features"/);
+  assert.match(
+    named(gateBuild, 'Build the test binaries once (nextest archive)').run,
+    /cargo nextest archive .*--locked .*--tests \$ARCHIVE_ARGS "\$\{features\[@\]\}"/
+  );
+  const { workflows } = parse(read('.github/workflows/cache-prune.yml')).on.workflow_run;
+  for (const file of ['linux-deps-cache.yml', 'windows-deps-cache.yml'])
+    assert.ok(
+      workflows.includes(parse(read(`.github/workflows/${file}`)).name),
+      `${file}: its older entries are pruned`
+    );
+});
+
 test('the Windows entries fit the 10 GB of caches: no entry is kept that another holds or that saves a job off the critical path a minute or two', () => {
   const caches = (name) => stepsOf(gate.jobs[name]).filter((step) => step.uses?.startsWith('actions/cache'));
   assert.deepEqual([caches('spawn'), caches('graph')], [[], []]);
@@ -684,7 +765,7 @@ test('the Windows entries fit the 10 GB of caches: no entry is kept that another
   assert.match(cron, /^\d+ \d+ \* \* 1,4$/);
 });
 
-test('release-gate.yml: a manual full gate of a commit that passed one selects nothing, and any other runs in full', () => {
+test('release-gate.yml: a manual full gate of a commit that passed one selects nothing, and any other runs in full', async () => {
   const steps = stepsOf(gate.jobs.changes);
   const passed = steps.find((step) => step.id === 'passed');
   assert.equal(passed.if, "github.event_name == 'workflow_dispatch' && inputs.full_gate");
@@ -693,9 +774,9 @@ test('release-gate.yml: a manual full gate of a commit that passed one selects n
   const paths = steps.find((step) => step.id === 'paths');
   assert.equal(paths.env.PASSED, '${{ steps.passed.outputs.proven }}');
   const manual = { eventName: 'workflow_dispatch', fullGate: 'true' };
-  assert.deepEqual(selected(['package.json'], { ...manual, passed: 'true' }), ['release_commit']);
+  assert.deepEqual(await selected(['package.json'], { ...manual, passed: 'true' }), ['release_commit']);
   for (const answer of ['false', '']) {
-    const names = selected(['package.json'], { ...manual, passed: answer });
+    const names = await selected(['package.json'], { ...manual, passed: answer });
     for (const name of ['full', 'desktop', 'runtime', 'spawn', 'graph']) assert.ok(names.includes(name), name);
   }
 });
@@ -1323,20 +1404,24 @@ test('release-gate.yml: toolchain actions consume the root pin and desktop outpu
   }
 });
 
-test('release-gate.yml: every bash step parses after expression placeholders are replaced', () => {
-  const bash = bashPath();
-  const parsed = new Set();
+test('release-gate.yml: every bash step parses after expression placeholders are replaced', async () => {
+  const scripts = new Map();
   for (const [name, job] of Object.entries(gate.jobs))
     for (const step of stepsOf(job)) {
       if (!step.run || (step.shell && !step.shell.startsWith('bash'))) continue;
       const script = step.run.replace(/\$\{\{[\s\S]*?\}\}/g, 'placeholder');
-      if (parsed.has(script)) continue;
-      assert.doesNotThrow(
-        () => execFileSync(bash, ['-n'], { input: script, encoding: 'utf8', timeout: 5000 }),
-        `${name}: ${step.name}`
-      );
-      parsed.add(script);
+      if (!scripts.has(script)) scripts.set(script, `${name}: ${step.name}`);
     }
+  assert.ok(scripts.size > 0);
+  await Promise.all(
+    [...scripts].map(([script, step]) =>
+      limited(async () => {
+        const bash = execFile(bashPath(), ['-n']);
+        bash.child.stdin.end(script);
+        await assert.doesNotReject(bash, step);
+      })
+    )
+  );
 });
 
 test('release-gate.yml: the Postgres-backed tests run from the core-build archive under the profile that selects them, with the shipped runtime', () => {
@@ -1825,31 +1910,36 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
 
 // The `paths` step of `changes`, run over a two-commit repository: which selector outputs a change turns on.
 // `renames` are files of the base commit moved by the change; `changedOut` receives the list the step selected from.
-const gitIn =
-  (dir) =>
-  (...args) =>
-    execFileSync(
-      'git',
-      ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-      { cwd: dir, encoding: 'utf8' }
-    );
-/** Initialises `dir` as the base commit: base.txt and the sources of `renames`; answers its sha. */
-function baseCommit(dir, renames = []) {
-  const git = gitIn(dir);
-  git('init', '-q');
-  writeFileSync(join(dir, 'base.txt'), 'x');
-  for (const [from] of renames) {
-    mkdirSync(dirname(join(dir, from)), { recursive: true });
-    writeFileSync(join(dir, from), 'a module of several lines\n'.repeat(20));
+const IDENTITY = 't <t@example.invalid> 0 +0000';
+const inline = (path, text) => `M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}\n`;
+let emptyRepository;
+test.after(() => emptyRepository && rmSync(emptyRepository, { recursive: true, force: true }));
+/** Initialises `dir` with the base commit (base.txt and the sources of `renames`) and the change on it; answers both shas. */
+async function twoCommits(dir, changedPaths, renames) {
+  if (!emptyRepository) {
+    emptyRepository = mkdtempSync(join(tmpdir(), 'gate-select-base-'));
+    execFileSync('git', ['init', '-q', '--template='], { cwd: emptyRepository });
   }
-  git('add', '.');
-  git('commit', '-q', '-m', 'base');
-  return git('rev-parse', 'HEAD').trim();
+  cpSync(emptyRepository, dir, { recursive: true });
+  const stream = [
+    `commit refs/heads/base\nmark :1\ncommitter ${IDENTITY}\ndata 0\n`,
+    inline('base.txt', 'x'),
+    ...renames.map(([from]) => inline(from, 'a module of several lines\n'.repeat(20))),
+    `commit refs/heads/change\nmark :2\ncommitter ${IDENTITY}\ndata 0\nfrom :1\n`,
+    ...renames.map(([from, to]) => `R ${from} ${to}\n`),
+    ...changedPaths.map((path) => inline(path, 'changed')),
+    'get-mark :1\nget-mark :2\ndone\n',
+  ];
+  const git = execFile('git', ['fast-import', '--quiet', '--done'], { cwd: dir });
+  git.child.stdin.end(stream.join(''));
+  return (await git).stdout.trim().split('\n');
 }
-// The base commit without renames, made once and copied into each selection's repository.
-let plainBase;
-test.after(() => plainBase && rmSync(plainBase.dir, { recursive: true, force: true }));
-function selected(
+const selected = (changedPaths, options) => limited(() => selection(changedPaths, options));
+/** Fails unless a change of `paths` turns on exactly `outputs`. */
+async function selects(paths, outputs, options) {
+  assert.deepEqual(await selected(paths, options), outputs, paths.join(', '));
+}
+async function selection(
   changedPaths,
   {
     renames = [],
@@ -1864,43 +1954,21 @@ function selected(
   const script = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
   const dir = mkdtempSync(join(tmpdir(), 'gate-select-'));
   const slash = (path) => path.replaceAll('\\', '/');
-  const git = gitIn(dir);
   try {
-    let base;
-    if (renames.length) base = baseCommit(dir, renames);
-    else {
-      if (!plainBase) {
-        const template = mkdtempSync(join(tmpdir(), 'gate-select-base-'));
-        plainBase = { dir: template, sha: baseCommit(template) };
-      }
-      cpSync(plainBase.dir, dir, { recursive: true });
-      base = plainBase.sha;
-    }
-    for (const [from, to] of renames) {
-      mkdirSync(dirname(join(dir, to)), { recursive: true });
-      git('mv', from, to);
-    }
-    for (const path of changedPaths) {
-      mkdirSync(dirname(join(dir, path)), { recursive: true });
-      writeFileSync(join(dir, path), 'changed');
-    }
-    git('add', '.');
-    git('commit', '-q', '-m', 'change');
-    const sha = git('rev-parse', 'HEAD').trim();
-    if (eventName === 'push') {
-      git('config', 'uploadpack.allowAnySHA1InWant', 'true');
-      git('remote', 'add', 'origin', slash(dir));
-    }
+    const [base, sha] = await twoCommits(dir, changedPaths, renames);
+    if (eventName === 'push')
+      appendFileSync(
+        join(dir, '.git/config'),
+        `[uploadpack]\n\tallowAnySHA1InWant = true\n[remote "origin"]\n\turl = ${slash(dir)}\n`
+      );
     const output = join(dir, 'github-output');
     writeFileSync(output, '');
     // the script's /tmp is the runner's; the test points it at the scratch directory
     const local = script.replaceAll('/tmp/', `${slash(dir)}/`);
     // From a file: the script is longer than a Windows command line takes.
     writeFileSync(join(dir, 'paths.sh'), local);
-    execFileSync(bashPath(), [slash(join(dir, 'paths.sh'))], {
+    await execFile(bashPath(), [slash(join(dir, 'paths.sh'))], {
       cwd: dir,
-      encoding: 'utf8',
-      stdio: 'pipe',
       env: {
         ...process.env,
         PROVEN: proven,
@@ -1935,7 +2003,7 @@ function selected(
   }
 }
 
-test('release-gate.yml: a change to the toolchain pin, the workflow or the core workspace selects every job that consumes it', () => {
+test('release-gate.yml: a change to the toolchain pin, the workflow or the core workspace selects every job that consumes it', async () => {
   const TOOLCHAIN_JOBS = [
     'browser_import',
     'computer',
@@ -1962,19 +2030,21 @@ test('release-gate.yml: a change to the toolchain pin, the workflow or the core 
     ['native/mixdog-browser-import/Cargo.toml', ['browser_import', 'runtime']],
     ['native/mixdog-graph/Cargo.toml', ['graph', 'runtime']],
   ];
-  assert.deepEqual(selected(['rust-toolchain.toml']), [...TOOLCHAIN_JOBS, 'desktop_computer', 'rustfmt'].sort());
-  for (const [path, jobs] of table) {
-    const got = selected([path]);
-    for (const job of jobs) assert.ok(got.includes(job), `${path} must select ${job}; selected ${got.join(', ')}`);
-  }
-  assert.deepEqual(selected(['docs/readme.md']), []);
-  assert.deepEqual(selected(['apps/desktop/src/renderer/connectors.css']), ['desktop', 'desktop_css_only']);
+  await Promise.all([
+    ...table.map(async ([path, jobs]) => {
+      const got = await selected([path]);
+      for (const job of jobs) assert.ok(got.includes(job), `${path} must select ${job}; selected ${got.join(', ')}`);
+    }),
+    selects(['docs/readme.md'], []),
+    selects(['apps/desktop/src/renderer/connectors.css'], ['desktop', 'desktop_css_only']),
+    selects(['rust-toolchain.toml'], [...TOOLCHAIN_JOBS, 'desktop_computer', 'rustfmt'].sort()),
+  ]);
   // each output the table names is read by a job's own `if`
   for (const job of TOOLCHAIN_JOBS.filter((name) => name !== 'core_scripts'))
     assert.ok(gateText.includes(`needs.changes.outputs.${job} == 'true'`), job);
 });
 
-test('release-gate.yml: nextest inputs and the computer helper select their PR consumers without adding unrelated lanes', () => {
+test('release-gate.yml: nextest inputs and the computer helper select their PR consumers without adding unrelated lanes', async () => {
   const standalone = [
     'browser_import',
     'computer',
@@ -1986,14 +2056,9 @@ test('release-gate.yml: nextest inputs and the computer helper select their PR c
     'window',
   ];
   const inputs = ['.github/actions/install-nextest/action.yml', 'native/.config/nextest-standalone.toml'];
-  for (const paths of [inputs, ...inputs.map((path) => [path])]) {
-    assert.deepEqual(selected(paths), standalone, paths.join(', '));
-  }
-  assert.deepEqual(selected(['native/mixdog-computer/Cargo.toml']), [
-    'computer',
-    'desktop_computer',
-    'runtime',
-    'rustfmt',
+  await Promise.all([
+    ...[inputs, ...inputs.map((path) => [path])].map((paths) => selects(paths, standalone)),
+    selects(['native/mixdog-computer/Cargo.toml'], ['computer', 'desktop_computer', 'runtime', 'rustfmt']),
   ]);
   // A helper-only PR runs the Windows job alone; a desktop source change runs the three Linux shards and the Windows job.
   assert.equal(
@@ -2010,21 +2075,22 @@ test('release-gate.yml: nextest inputs and the computer helper select their PR c
   // A change of the desktop's test files alone runs its Linux legs; the Windows boot (with its mixdogd) and the phone
   // typecheck follow the desktop's sources, and the Windows boot also the suites it runs itself.
   const linuxOnly = ['desktop', 'desktop_tests'];
-  assert.deepEqual(selected(['apps/desktop/src/renderer/composer-auto-focus.test.mjs']), linuxOnly);
-  assert.deepEqual(selected(['apps/desktop/src/renderer/transcript-follow-hold.slow.test.mjs']), linuxOnly);
-  for (const path of [
-    'apps/desktop/src/main/computer/x.test.mjs',
-    'apps/desktop/src/main/page-zoom.electron.test.mjs',
-    'apps/desktop/src/renderer/live-activity-layout.slow.test.mjs',
-    'apps/desktop/scripts/direct-e2e-isolation.test.mjs',
-  ])
-    assert.deepEqual(selected([path]), [...linuxOnly, 'desktop_windows'].sort(), path);
-  for (const path of ['apps/desktop/src/renderer/use-composer-focus.ts', 'apps/desktop/src/renderer/test-helpers.mjs'])
-    assert.deepEqual(
-      selected([path, 'apps/desktop/src/renderer/composer-auto-focus.test.mjs']),
-      [...linuxOnly, 'desktop_sources', 'desktop_windows'].sort(),
-      path
-    );
+  await Promise.all([
+    selects(['apps/desktop/src/renderer/composer-auto-focus.test.mjs'], linuxOnly),
+    selects(['apps/desktop/src/renderer/transcript-follow-hold.slow.test.mjs'], linuxOnly),
+    ...[
+      'apps/desktop/src/main/computer/x.test.mjs',
+      'apps/desktop/src/main/page-zoom.electron.test.mjs',
+      'apps/desktop/src/renderer/live-activity-layout.slow.test.mjs',
+      'apps/desktop/scripts/direct-e2e-isolation.test.mjs',
+    ].map((path) => selects([path], [...linuxOnly, 'desktop_windows'].sort())),
+    ...['apps/desktop/src/renderer/use-composer-focus.ts', 'apps/desktop/src/renderer/test-helpers.mjs'].map((path) =>
+      selects(
+        [path, 'apps/desktop/src/renderer/composer-auto-focus.test.mjs'],
+        [...linuxOnly, 'desktop_sources', 'desktop_windows'].sort()
+      )
+    ),
+  ]);
 });
 
 // A test invocation of a workflow: a line of a step's `run` that starts a test runner (not a comment line).
@@ -2253,20 +2319,22 @@ test('Linux root delegates protocol-client fast tests only when the packages job
 });
 
 // A local move can still be unstaged. Scan the same sources Cargo reads, including the new side of the move.
+let sources;
 function sourcePaths() {
+  if (sources) return sources;
   const files = (...flags) =>
     execFileSync('git', ['ls-files', '-z', ...flags], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
       .split('\0')
       .filter(Boolean);
   const deleted = new Set(files('--deleted'));
-  return files('--cached', '--others', '--exclude-standard').filter((file) => !deleted.has(file));
+  sources = files('--cached', '--others', '--exclude-standard').filter((file) => !deleted.has(file));
+  return sources;
 }
 
 test('the store keys hold every path outside the crates that a compiled source, include or build script reads', () => {
   const rootPath = fileURLToPath(ROOT);
   const paths = sourcePaths();
-  process.env.RUSTUP_TOOLCHAIN ??= 'stable';
-  const crates = readWorkspace({ root: rootPath });
+  const crates = workspace();
   const owner = (path) =>
     crates.filter((crate) => path.startsWith(`${crate.dir}/`)).sort((a, b) => b.dir.length - a.dir.length)[0];
   const sites = outsideReads(paths, read).filter((site) => site.path !== undefined);
@@ -3174,14 +3242,13 @@ test('.github/actions/rustc-threads shares one wrapper path across self-hosted W
   }
 });
 
-test('release-gate.yml: a push of shared inputs is a full run, any other push selects as a pull request does, and a pull request selects a rename by both of its paths', () => {
+test('release-gate.yml: a push of shared inputs is a full run, any other push selects as a pull request does, and a pull request selects a rename by both of its paths', async () => {
   const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
   assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read', actions: 'read' });
-  // a release commit whose base passed the full gate selects no lane, whatever it changed
-  assert.deepEqual(selected(['native/core/Cargo.toml', 'package.json'], { eventName: 'push', proven: 'true' }), []);
+  const push = { eventName: 'push' };
   assert.equal(paths.env.FULL_GATE, "${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}");
   assert.match(paths.run, /if \[\[ "\$FULL_GATE" == true \]\]; then echo "full=true" >> "\$GITHUB_OUTPUT"/);
-  for (const shared of [
+  const shared = [
     'native/core/Cargo.lock',
     'rust-toolchain.toml',
     '.github/workflows/release-gate.yml',
@@ -3191,51 +3258,47 @@ test('release-gate.yml: a push of shared inputs is a full run, any other push se
     'package-lock.json',
     'native/core/crates/mixdog-workspace-hack/Cargo.toml',
     'scripts/cargo-cache-key.mjs',
-  ])
-    assert.ok(selected([shared], { eventName: 'push' }).includes('full'), shared);
-  assert.deepEqual(selected(['docs/notes.md'], { eventName: 'push' }), []);
-  // core-real runs a Node test of scripts/rust-core; on its own it selects that job, not the full gate
-  assert.deepEqual(selected(['scripts/rust-core/process-tree.test.mjs'], { eventName: 'push' }), [
-    'core_scripts',
-    'runtime',
-  ]);
-  assert.ok(selected(['scripts/rust-core/lib/core-session.mjs'], { eventName: 'push' }).includes('full'));
-  // a core source the desktop and the root lanes do not read selects neither; what they read selects them
-  assert.deepEqual(selected(['native/core/crates/mixdog-services/src/memory/tests/boot.rs'], { eventName: 'push' }), [
-    'rustfmt',
-  ]);
-  for (const [path, lanes] of [
-    ['native/core/crates/mixdog-browser-engine/assets/page/fill-ref.js', ['desktop', 'desktop_tests']],
-    ['native/core/crates/mixdog-app-protocol/schema/methods.json', ['desktop', 'desktop_tests', 'runtime']],
-    ['native/core/crates/mixdog-cli/src/main.rs', ['runtime']],
-  ]) {
-    const got = selected([path], { eventName: 'push' });
-    for (const lane of lanes) assert.ok(got.includes(lane), `${path} must select ${lane}; selected ${got.join(', ')}`);
-  }
-  const renderer = selected(['apps/desktop/src/renderer/app.tsx'], { eventName: 'push' });
-  assert.ok(
-    !renderer.includes('full') && renderer.includes('desktop') && !renderer.includes('rustfmt'),
-    renderer.join()
-  );
-  assert.deepEqual(selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }), [
-    'desktop',
-    'desktop_css_only',
-  ]);
-  assert.deepEqual(
-    selected(['apps/desktop/src/renderer/app.css'], { eventName: 'push' }),
-    selected(['apps/desktop/src/renderer/app.css'], { eventName: 'pull_request' })
-  );
+    'scripts/rust-core/lib/core-session.mjs',
+  ];
+  const css = ['apps/desktop/src/renderer/app.css'];
   const changed = [];
-  selected([], {
-    renames: [['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']],
-    changedOut: changed,
-  });
+  await Promise.all([
+    // a release commit whose base passed the full gate selects no lane, whatever it changed
+    selects(['native/core/Cargo.toml', 'package.json'], [], { ...push, proven: 'true' }),
+    ...shared.map(async (path) => assert.ok((await selected([path], push)).includes('full'), path)),
+    selects(['docs/notes.md'], [], push),
+    // core-real runs a Node test of scripts/rust-core; on its own it selects that job, not the full gate
+    selects(['scripts/rust-core/process-tree.test.mjs'], ['core_scripts', 'runtime'], push),
+    // a core source the desktop and the root lanes do not read selects neither; what they read selects them
+    selects(['native/core/crates/mixdog-services/src/memory/tests/boot.rs'], ['rustfmt'], push),
+    ...[
+      ['native/core/crates/mixdog-browser-engine/assets/page/fill-ref.js', ['desktop', 'desktop_tests']],
+      ['native/core/crates/mixdog-app-protocol/schema/methods.json', ['desktop', 'desktop_tests', 'runtime']],
+      ['native/core/crates/mixdog-cli/src/main.rs', ['runtime']],
+    ].map(async ([path, lanes]) => {
+      const got = await selected([path], push);
+      for (const lane of lanes)
+        assert.ok(got.includes(lane), `${path} must select ${lane}; selected ${got.join(', ')}`);
+    }),
+    selected(['apps/desktop/src/renderer/app.tsx'], push).then((renderer) =>
+      assert.ok(
+        !renderer.includes('full') && renderer.includes('desktop') && !renderer.includes('rustfmt'),
+        renderer.join()
+      )
+    ),
+    selects(css, ['desktop', 'desktop_css_only'], push),
+    selects(css, ['desktop', 'desktop_css_only'], { eventName: 'pull_request' }),
+    selected([], {
+      renames: [['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']],
+      changedOut: changed,
+    }),
+  ]);
   assert.deepEqual(changed.sort(), ['native/core/crates/a/tests/moved.rs', 'native/core/crates/b/tests/moved.rs']);
 });
 
-test('release-gate.yml: the desktop and root lane patterns cover every core path their tests read, and changes checks it', () => {
+test('release-gate.yml: the desktop and root lane patterns cover every core path their tests read, and changes checks it', async () => {
   const outputs = {};
-  selected(['docs/notes.md'], { outputsOut: outputs });
+  await selected(['docs/notes.md'], { outputsOut: outputs });
   const patterns = { DESKTOP_RE: new RegExp(outputs.desktop_re), RUNTIME_RE: new RegExp(outputs.runtime_re) };
   const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
     .split('\0')
@@ -3433,24 +3496,24 @@ touch scripts/rust-core/tree-helper/target/release/treerun
   }
 });
 
-test('release-gate.yml: the format check runs in changes before downstream fan-out, follows its files on PRs and pushes, and fails on format drift', () => {
+test('release-gate.yml: the format check runs in changes before downstream fan-out, follows its files on PRs and pushes, and fails on format drift', async () => {
   // Selection behaviour on pull_request and push: rustfmt follows its files on both events (unlike `flag` lanes).
-  for (const path of [
-    'native/mixdog-browser-import/src/main.rs',
-    'native/mixdog-window/src/lib.rs',
-    'native/rustfmt.toml',
-    'scripts/rust-core/tree-helper/src/main.rs',
-  ])
-    assert.ok(selected([path]).includes('rustfmt'), path);
-  assert.ok(!selected(['docs/notes.md']).includes('rustfmt'));
-  assert.ok(
-    !selected(['docs/notes.md'], { eventName: 'push' }).includes('rustfmt'),
-    'push on docs does not select rustfmt'
-  );
-  assert.ok(
-    selected(['native/mixdog-window/src/lib.rs'], { eventName: 'push' }).includes('rustfmt'),
-    'push on Rust source selects rustfmt'
-  );
+  const push = { eventName: 'push' };
+  await Promise.all([
+    ...[
+      'native/mixdog-browser-import/src/main.rs',
+      'native/mixdog-window/src/lib.rs',
+      'native/rustfmt.toml',
+      'scripts/rust-core/tree-helper/src/main.rs',
+    ].map(async (path) => assert.ok((await selected([path])).includes('rustfmt'), path)),
+    selected(['docs/notes.md']).then((got) => assert.ok(!got.includes('rustfmt'))),
+    selected(['docs/notes.md'], push).then((got) =>
+      assert.ok(!got.includes('rustfmt'), 'push on docs does not select rustfmt')
+    ),
+    selected(['native/mixdog-window/src/lib.rs'], push).then((got) =>
+      assert.ok(got.includes('rustfmt'), 'push on Rust source selects rustfmt')
+    ),
+  ]);
 
   // Structural early-stop: rustfmt runs inside `changes` before downstream fan-out, and every other job depends on `changes`
   // (directly or transitively) so a format failure stops the gate early.

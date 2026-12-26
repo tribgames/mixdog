@@ -213,23 +213,15 @@ test('a bundle is refused when signing leaves a file unnotarizable, alters the c
 });
 
 test('the two macOS bundles are signed side by side', async () => {
-  const pending = new Map();
-  let overlapped = false;
+  // No codesign ends before one runs for the other bundle: signed one after the other, the first would never end.
+  const begun = { 'darwin-arm64': Promise.withResolvers(), 'darwin-x64': Promise.withResolvers() };
   const run = await produced({
     codesignVia: (codesign) => async (args) => {
-      const key = /darwin-(?:arm64|x64)/.exec(args.at(-1))[0];
-      pending.set(key, (pending.get(key) ?? 0) + 1);
-      if (pending.size > 1) overlapped = true;
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      try {
-        return codesign(args);
-      } finally {
-        if (pending.get(key) === 1) pending.delete(key);
-        else pending.set(key, pending.get(key) - 1);
-      }
+      begun[/darwin-(?:arm64|x64)/.exec(args.at(-1))[0]].resolve();
+      await Promise.all(Object.values(begun).map(({ promise }) => promise));
+      return codesign(args);
     },
   });
   await run.sign();
-  assert.ok(overlapped, 'codesign ran for both bundles at once');
   await run.adopt();
 });

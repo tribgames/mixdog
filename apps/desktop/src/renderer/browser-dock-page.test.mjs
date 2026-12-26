@@ -329,6 +329,7 @@ test('the keys go to what takes the place of the page, and return with it; a tex
       dock.typeInPage();
       dock.asked.length = 0;
       await dock.show({ one });
+      await waitFor(() => document.querySelector(selector)?.contains(document.activeElement));
       await dock.settle();
       const card = document.querySelector(selector);
       assert.deepEqual(dock.asked, ['away'], what);
@@ -362,9 +363,11 @@ test('the keys go to what takes the place of the page, and return with it; a tex
 });
 
 test('a question that comes up while the page is typed in is answered by no key already on its way', async (t) => {
+  // The test's own clock: a slow machine must not let the card's guard pass between two keys.
   const now = Date.now;
+  const start = now();
   let skew = 0;
-  Date.now = () => now() + skew;
+  Date.now = () => start + skew;
   t.after(() => {
     Date.now = now;
   });
@@ -389,6 +392,7 @@ test('a question that comes up while the page is typed in is answered by no key 
     await act(async () => waitFor(() => dock.asked.at(-1) !== 'away'));
     dock.typeInPage();
     await dock.show({ one: { question } });
+    await waitFor(() => document.querySelector('.question-card')?.contains(document.activeElement));
     await dock.settle();
     return document.querySelector('.question-card');
   };

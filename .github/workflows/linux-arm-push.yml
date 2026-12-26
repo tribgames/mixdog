@@ -27,7 +27,7 @@ jobs:
     # A self-hosted machine runs what the repository's own pushes ask for, never a fork's.
     if: github.repository == 'tribgames/mixdog'
     runs-on: [self-hosted, mixdog-a1]
-    timeout-minutes: 120
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash

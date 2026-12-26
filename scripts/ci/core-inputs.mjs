@@ -77,6 +77,7 @@ export const INPUT_READERS = [
   { inputs: /^packages\/protocol-client\/src\//, tests: ['mixdog-daemon-lifecycle'] },
   { inputs: /^bin\//, tests: NODE_RUNTIME_TESTS },
   { inputs: /^package\.json$/, tests: ['mixdog-app-server-daemon', 'mixdog-cli', ...NODE_RUNTIME_TESTS] },
+  { inputs: /^package-lock\.json$/, tests: NODE_RUNTIME_TESTS },
   {
     inputs: /^src\//,
     tests: [

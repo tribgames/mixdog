@@ -46,7 +46,7 @@ jobs:
   server-cores:
     name: server-cores
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
