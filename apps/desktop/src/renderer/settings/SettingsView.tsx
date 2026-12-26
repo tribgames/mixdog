@@ -397,6 +397,7 @@ export const SettingsView = memo(function SettingsView({
       // A nested dialog sits inside Settings or is portaled to document.body
       // (a saved-login editor, a confirmation); the last live one is on top.
       const nestedDialog = topNestedDialog();
+      if (nestedDialog?.dataset.settingsNestedDialog === 'own-keys') return;
       if (event.key === 'Escape') {
         if (portaledMenuOpen(dialog) || portaledMenuOpen(nestedDialog) || isImeKey(event)) return;
         event.preventDefault();

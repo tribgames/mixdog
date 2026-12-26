@@ -23,6 +23,8 @@ export async function appStyles() {
     'settings/settings.css',
     'settings/appearance-panel.css',
     'ui/field.css',
+    'ui/checkbox.css',
+    'ui/chip.css',
     'ui/group.css',
     'ui/dialog.css',
     'ui/table.css',

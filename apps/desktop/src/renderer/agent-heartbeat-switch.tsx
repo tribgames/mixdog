@@ -136,7 +136,7 @@ export function HeartbeatSwitch({
           label={title}
           checked={enabled}
           disabled={busy}
-          onChange={(next) => void write('setHeartbeatEnabled', next)}
+          onChange={(next) => write('setHeartbeatEnabled', next)}
         />
       </div>
       <div className="agent-profile-heartbeat-interval" data-heartbeat-interval="true" data-dim={!enabled || undefined}>

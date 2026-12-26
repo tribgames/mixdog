@@ -35,7 +35,8 @@ export function ToggleRow({
   checked: boolean;
   disabled?: boolean;
   optimistic?: boolean;
-  onChange(value: boolean): void;
+  /** As the `Switch`'s: give back the save's promise and the press shows while it runs. */
+  onChange(value: boolean): unknown;
 }) {
   return (
     <div className="mixdog-settings__row">

@@ -259,6 +259,7 @@ export function useOnboardingModality({
       const dialog = dialogRef.current;
       if (!dialog) return;
       const nested = topNestedDialog();
+      if (nested?.dataset.settingsNestedDialog === 'own-keys') return;
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         // Screen-local submit: never advance underneath a
         // nested dialog (OAuth login, skip confirmation).

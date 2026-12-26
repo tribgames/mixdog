@@ -47,7 +47,7 @@ export function Group({
 }
 
 /** One line of a `Group`: a title, and the control it names at the line's end. A second control in it needs a `label` of
- *  its own. `size="sm"` is a side panel's line, which stands without a card. */
+ *  its own, and `invalid` where it is the one refused. `size="sm"` is a side panel's line, which stands without a card. */
 export function Row({
   title,
   description,
@@ -117,6 +117,7 @@ export function Row({
         </FieldOwnerProvider>
         {wide && refusal}
       </div>
+      {titleHidden && !wide && refusal && <div className="mx-row-refusal">{refusal}</div>}
     </div>
   );
 }

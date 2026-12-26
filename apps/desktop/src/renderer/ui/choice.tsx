@@ -1,6 +1,6 @@
 import { type InputHTMLAttributes, type ReactNode, useId } from 'react';
 import { classes } from './classes';
-import { type ControlNameProps, useControlName } from './field';
+import { type ControlNameProps, OwnLabel, useControlName } from './field';
 import './choice.css';
 
 /** One round choice of a group sharing a `name`: a native one in the app's look, named by the `<label>` around it or by
@@ -48,7 +48,7 @@ export function Choice({
   return (
     // biome-ignore lint/a11y/noLabelWithoutControl: the control is passed in
     <label className="mx-choice">
-      {control}
+      <OwnLabel>{control}</OwnLabel>
       <span className="mx-choice-copy">
         <span>{children}</span>
         {description && <small>{description}</small>}

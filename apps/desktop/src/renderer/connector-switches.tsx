@@ -180,7 +180,7 @@ function ConnectorSwitches({
           expanded={Boolean(agentId) && opened.has(row.id)}
           busy={busy}
           onToggleOpened={() => toggleOpened(row.id)}
-          onToggle={(enabled) => void toggle(row.ids, enabled)}
+          onToggle={(enabled) => toggle(row.ids, enabled)}
           onChoose={(tool, permission) => void choose(row.ids[0], tool, permission)}
         />
       ))}
@@ -223,7 +223,7 @@ function ConnectorSwitchRow({
   expanded: boolean;
   busy: boolean;
   onToggleOpened: () => void;
-  onToggle: (enabled: boolean) => void;
+  onToggle: (enabled: boolean) => Promise<void>;
   onChoose: (tool: string, permission: ConnectorToolPermission) => void;
 }) {
   const changed = tools.filter((tool) => tool.explicit).length;

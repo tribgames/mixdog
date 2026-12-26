@@ -279,10 +279,7 @@ export function McpPanel({ data, pending, run, confirm, refreshExtensions, creat
             if (saved === undefined) return;
             closeEditor();
           }}
-          onToggle={() => {
-            const enabled = openServer.enabled !== false;
-            void run('setMcpServerEnabled', [openName, !enabled]);
-          }}
+          onToggle={() => run('setMcpServerEnabled', [openName, openServer.enabled === false])}
           onRemove={() => confirmRemove(openName)}
         />
       )}
@@ -734,7 +731,7 @@ function PluginDetailDialog({
       }
       enabled={pluginOn}
       busy={busy}
-      onToggle={(next) => void run('setPluginEnabled', [open, next])}
+      onToggle={(next) => run('setPluginEnabled', [open, next])}
       footer={
         <>
           <button
@@ -804,7 +801,7 @@ function PluginDetailDialog({
                       label={`${name} · ${t('Enabled')}`}
                       checked={serverOn}
                       disabled={busy}
-                      onChange={(next) => void run('setMcpServerEnabled', [name, next])}
+                      onChange={(next) => run('setMcpServerEnabled', [name, next])}
                     />
                   }
                 />

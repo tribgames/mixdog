@@ -1,9 +1,11 @@
 import { ArrowLeft, X } from 'lucide-react';
 import {
+  type DOMAttributes,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  type SyntheticEvent,
   useEffect,
   useId,
   useLayoutEffect,
@@ -22,6 +24,7 @@ import { isImeKey } from '../question-card-keys';
 import { scrimDismiss } from '../scrim-dismiss';
 import {
   FOCUSABLE_SELECTOR,
+  isTabbableControl,
   isTopModal,
   openModal,
   portaledMenuOpen,
@@ -37,7 +40,26 @@ import './dialog.css';
  *  400: yes or no. Settings has a window of its own. */
 export type DialogSize = 'large' | 'middle' | 'small' | 'question';
 
-interface DialogProps {
+/** The button at the end. */
+interface MainButton {
+  label: string;
+  disabled?: boolean;
+  busy?: boolean;
+  danger?: boolean;
+}
+
+type DialogProps = DialogFrame &
+  (
+    | {
+        /** The card is a form, and `main` or Enter in a field submits it. */
+        onSubmit(form: HTMLFormElement): void;
+        /** An `onClick` of its own keeps the press from submitting. */
+        main?: MainButton & { onClick?(): void };
+      }
+    | { onSubmit?: undefined; main?: MainButton & { onClick(): void } }
+  );
+
+interface DialogFrame {
   size: DialogSize;
   title: string;
   /** Beside the title: a face, a `Chip`. */
@@ -52,7 +74,7 @@ interface DialogProps {
   onClose(): void;
   /** The close button's name where "Close" says too little. */
   closeLabel?: string;
-  /** Nothing closes it while its work runs. */
+  /** Nothing closes it, and neither `main` nor Delete takes a press, while its work runs. */
   locked?: boolean;
 
   /** A sentence over the rest: what a question asks about, what is about to happen. */
@@ -63,13 +85,9 @@ interface DialogProps {
   /** A `middle` one as high as a `large` one, whatever it holds. */
   tall?: boolean;
 
-  /** The button at the end. Without an `onClick` it submits the form. */
-  main?: { label: string; onClick?(): void; disabled?: boolean; busy?: boolean; danger?: boolean };
   /** Cancel stands before `main`. Another name for it ("Later"), which stands without a `main` too; false leaves it out
    *  (a notice with one button). */
   cancel?: string | false;
-  /** With it the card is a form, and Enter in a field submits it. */
-  onSubmit?(form: HTMLFormElement): void;
   /** Deletes what is edited: at the far left, and it asks first. */
   del?: { title: string; text: ReactNode; onDelete(): void; disabled?: boolean /** Opens asking. */; asking?: boolean };
   /** Further buttons after Delete, `quiet`. */
@@ -83,7 +101,41 @@ interface DialogProps {
   pane?: RefObject<Element | null>;
 }
 
-const FIELDS = 'input:not(:disabled, [type="hidden"], [type="checkbox"], [type="radio"]), textarea:not(:disabled)';
+const NOT_TYPED = ['hidden', 'file', 'checkbox', 'radio', 'range', 'color', 'button', 'submit', 'reset', 'image']
+  .map((type) => `[type="${type}"]`)
+  .join();
+const TYPED = `:is(textarea, input:not(${NOT_TYPED})):not(:disabled, [readonly], [tabindex="-1"])`;
+
+const controlsOf = (card: HTMLElement) => Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+
+/** A list or a popover opened in the card answers Escape first. */
+const popupOpen = (card: HTMLElement | null) =>
+  portaledMenuOpen(card) ||
+  Boolean(card?.querySelector('[aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]'));
+
+const HANDED_ON = (
+  'Click DoubleClick AuxClick ContextMenu PointerDown PointerMove PointerUp PointerCancel PointerOver PointerOut ' +
+  'GotPointerCapture LostPointerCapture MouseDown MouseMove MouseUp MouseOver MouseOut TouchStart TouchMove TouchEnd ' +
+  'TouchCancel Wheel KeyDown KeyUp BeforeInput Input Change Invalid Submit Reset Focus Blur Select Copy Cut Paste ' +
+  'CompositionStart CompositionUpdate CompositionEnd DragStart Drag DragEnter DragOver DragLeave DragEnd Drop'
+)
+  .split(' ')
+  .map((name) => `on${name}`);
+
+/** The layer's own handlers, and the end of every event at it. React hands an event in a portal on to what opened it in the
+ *  code (a row that opens, a form that saves), though that is nowhere around it on the page. */
+function sealed(own: DOMAttributes<HTMLElement>): DOMAttributes<HTMLElement> {
+  const answers = own as Record<string, ((event: SyntheticEvent) => void) | undefined>;
+  const handlers = HANDED_ON.map((name) => [
+    name,
+    (event: SyntheticEvent) => {
+      // `stopPropagation` would take the event from the document's own listeners (a menu that closes), too.
+      event.isPropagationStopped = () => true;
+      answers[name]?.(event);
+    },
+  ]);
+  return Object.fromEntries(handlers) as DOMAttributes<HTMLElement>;
+}
 
 /** Marks the card while more of its body waits below: only then does a small one draw a line over its buttons. */
 function useMoreBelow(card: RefObject<HTMLElement | null>, body: RefObject<HTMLElement | null>, form: boolean): void {
@@ -138,8 +190,6 @@ export function Dialog({
   const close = () => {
     if (!locked) onClose();
   };
-  const closeNow = useRef(close);
-  closeNow.current = close;
 
   useMobileBack(true, () => {
     close();
@@ -149,44 +199,51 @@ export function Dialog({
   useLayoutEffect(() => (pane && layer.current ? centreOnPaneSurface(pane, layer.current) : undefined), [pane]);
   useLayoutEffect(() => (fill ? coverConversation(layer.current) : undefined), [fill]);
   useMoreBelow(card, body, Boolean(onSubmit));
+  // Asked before any popover hears the key: one that closes on it first still had it.
+  const popup = useRef(false);
+  const answer = (event: globalThis.KeyboardEvent) => {
+    const frame = card.current;
+    if (frame && event.key === 'Tab') trapTab(event, frame, controlsOf(frame));
+    if (event.key !== 'Escape' || isImeKey(event) || popup.current) return;
+    event.stopPropagation();
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    close();
+  };
+  const answerNow = useRef(answer);
+  answerNow.current = answer;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page behind and the focus are taken once, as it opens
   useEffect(() => {
     const root = layer.current;
-    const release = root && !pane ? openModal(root) : undefined;
     const frame = card.current;
-    if (frame && !frame.contains(document.activeElement)) {
-      const field = isPhoneSurfaceMarked() ? null : body.current?.querySelector<HTMLElement>(FIELDS);
-      const answer = size === 'question' && frame.querySelector<HTMLElement>('[data-first]');
-      (field ?? (answer || frame)).focus();
+    if (!root || !frame) return undefined;
+    const release = openModal(root, pane ?? undefined);
+    if (!frame.contains(document.activeElement)) {
+      const typed = isPhoneSurfaceMarked() ? [] : (body.current?.querySelectorAll<HTMLElement>(TYPED) ?? []);
+      const field = Array.from(typed).find((control) => isTabbableControl(control, frame));
+      const first = size === 'question' && frame.querySelector<HTMLElement>('[data-first]');
+      (field ?? (first || frame)).focus();
     }
-    // A press on what is no control leaves the focus on the page, where the layer hears no key.
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target !== document.body || event.defaultPrevented || !root || !isTopModal(root)) return;
-      if (event.key !== 'Escape' || isImeKey(event)) return;
-      event.preventDefault();
-      closeNow.current();
+    const ask = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') popup.current = popupOpen(card.current);
     };
-    document.addEventListener('keydown', onKeyDown);
+    // A press on what is no control leaves the focus on the page, where the layer hears no key.
+    const onPageKey = (event: globalThis.KeyboardEvent) => {
+      if (event.target === document.body && !event.defaultPrevented && isTopModal(root)) answerNow.current(event);
+    };
+    window.addEventListener('keydown', ask, true);
+    document.addEventListener('keydown', onPageKey);
     return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      release?.();
+      window.removeEventListener('keydown', ask, true);
+      document.removeEventListener('keydown', onPageKey);
+      release();
       refocusAfterModal(opener);
     };
   }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const frame = card.current;
-    // React hands on the keys of what the dialog opened over itself: those are not its own.
-    if (!frame || !layer.current?.contains(event.target as Node)) return;
-    if (event.key === 'Tab') {
-      trapTab(event.nativeEvent, frame, Array.from(frame.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)));
-      return;
-    }
-    if (event.key !== 'Escape' || isImeKey(event.nativeEvent) || portaledMenuOpen(frame)) return;
-    event.stopPropagation();
-    if (event.defaultPrevented) return;
-    event.preventDefault();
-    close();
+    // React hands on the keys of a menu opened from the card, too: those are not its own.
+    if (layer.current?.contains(event.target as Node)) answer(event.nativeEvent);
   };
 
   const question = size === 'question';
@@ -205,13 +262,11 @@ export function Dialog({
   );
   const Card = onSubmit ? 'form' : 'section';
   const frame = (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the scrim; Escape and a press beside the card close the dialog
     <div
       ref={layer}
       className={pane ? 'pane-dialog-layer mx-dialog-room' : 'mx-dialog-layer mx-dialog-room'}
       data-fill={fill ? '' : undefined}
-      {...scrimDismiss(close)}
-      onKeyDown={onKeyDown}
+      {...sealed({ ...scrimDismiss(close), onKeyDown })}
     >
       <Card
         ref={card as RefObject<HTMLFormElement | null>}
@@ -221,11 +276,11 @@ export function Dialog({
         aria-labelledby={`${id}-title`}
         aria-describedby={text ? `${id}-text` : undefined}
         tabIndex={-1}
-        data-settings-nested-dialog=""
+        data-settings-nested-dialog="own-keys"
         onSubmit={
           onSubmit &&
           ((event: FormEvent<HTMLElement>) => {
-            // React hands on the submit of a form in a dialog opened over this one.
+            // React hands on the submit of a form in a popup opened from this one, too.
             if (event.target !== event.currentTarget) return;
             event.preventDefault();
             if (!locked && !main?.disabled && !main?.busy) onSubmit(event.currentTarget as HTMLFormElement);
@@ -282,7 +337,7 @@ export function Dialog({
                 variant={main.danger ? 'danger' : 'primary'}
                 type={main.onClick ? 'button' : 'submit'}
                 busy={main.busy}
-                disabled={main.disabled}
+                disabled={main.disabled || locked}
                 data-first={main.danger && cancelLabel ? undefined : ''}
                 onClick={main.onClick}
               >

@@ -317,7 +317,8 @@ export function McpEditorDialog({
   onClose(): void;
   /** A returned promise keeps the dialog open: its rejection shows in the form. */
   onSave(payload: RecordValue): unknown;
-  onToggle?(): void;
+  /** Gives back the save's promise, for the switch. */
+  onToggle?(): unknown;
   onRemove?(): void;
   /** Starts the explicit OAuth login of a saved server. */
   onConnect?(name: string): void;

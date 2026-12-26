@@ -20,6 +20,15 @@ function chooseByArrow(event: KeyboardEvent<HTMLElement>): void {
   next.click();
 }
 
+/** The one of a row that takes the Tab: the chosen one, or the first where the chosen one is off or not among them. */
+function tabStop<Entry extends { disabled?: boolean }>(
+  entries: readonly Entry[],
+  chosen: (entry: Entry) => boolean
+): Entry | undefined {
+  const live = entries.filter((entry) => !entry.disabled);
+  return live.find(chosen) ?? live[0];
+}
+
 /** One of two to four short choices, all in sight. */
 export function Segmented<T extends string>({
   value,
@@ -39,8 +48,7 @@ export function Segmented<T extends string>({
   disabled?: boolean;
 }) {
   const name = useControlName(named);
-  // With nothing chosen yet the first one takes the Tab.
-  const stop = options.some((option) => option.value === value) ? value : options[0]?.value;
+  const stop = tabStop(options, (option) => option.value === value);
   return (
     <div
       {...name}
@@ -55,7 +63,7 @@ export function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={option.value === value}
-          tabIndex={option.value === stop ? 0 : -1}
+          tabIndex={option === stop ? 0 : -1}
           data-value={option.value}
           disabled={disabled || option.disabled}
           onClick={() => option.value !== value && onChange(option.value)}
@@ -89,6 +97,7 @@ export function Tabs<T extends string>({
   tabClassName?: string;
   listRef?: Ref<HTMLDivElement>;
 }) {
+  const stop = tabStop(items, (item) => item.id === value);
   return (
     <div
       ref={listRef}
@@ -103,7 +112,7 @@ export function Tabs<T extends string>({
           type="button"
           role="tab"
           aria-selected={item.id === value}
-          tabIndex={item.id === value ? 0 : -1}
+          tabIndex={item === stop ? 0 : -1}
           disabled={item.disabled}
           className={classes('mx-tab', tabClassName, item.id === value && 'is-active')}
           onClick={() => onChange(item.id)}

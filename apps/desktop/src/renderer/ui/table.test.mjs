@@ -9,7 +9,14 @@ installTestDom(null, {
   expose: ['navigator', 'HTMLElement', 'Element', 'Node', 'getComputedStyle'],
 });
 let phone = false;
-window.matchMedia = () => ({ matches: phone, addEventListener() {}, removeEventListener() {} });
+const bands = new Set();
+window.matchMedia = () => ({
+  get matches() {
+    return phone;
+  },
+  addEventListener: (_type, listener) => bands.add(listener),
+  removeEventListener: (_type, listener) => bands.delete(listener),
+});
 const { createRoot } = await import('react-dom/client');
 const { Table } = await import('./table.tsx');
 
@@ -114,4 +121,34 @@ test('with no rows the words stand across the columns, and while the first are a
   await render({ rows: [], empty: 'None yet.', loading: true });
   assert.equal(host.querySelector('.mx-table-card').getAttribute('aria-busy'), 'true');
   assert.equal(host.textContent.includes('None yet.'), false);
+});
+
+test('a table under another gives up the widths it held when the window becomes a phone', async (t) => {
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 77 });
+  t.after(() => {
+    delete window.HTMLElement.prototype.getBoundingClientRect;
+  });
+  const above = React.createRef();
+  const columns = COLUMNS.map((column) => (column.id === 'state' ? { ...column, kind: 'text', width: '30%' } : column));
+  const pair = { columns, rows: ROWS, rowKey: (row) => row.name };
+  const { host } = await show(t, {});
+  const root = createRoot(host.appendChild(document.createElement('div')));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () =>
+    root.render([
+      h(Table, { key: 'a', label: 'All', ref: above, ...pair }),
+      h(Table, { key: 'b', label: 'Held', above, ...pair }),
+    ])
+  );
+  const heads = () => [...host.querySelector('[aria-label="Held"]').tHead.rows[0].cells];
+  assert.ok(heads().every((head) => /77px/.test(head.getAttribute('style'))));
+  phone = true;
+  await act(async () => {
+    for (const listener of bands) listener();
+  });
+  assert.deepEqual(
+    heads().map((head) => head.getAttribute('style') || null),
+    [null, null, null, null]
+  );
+  phone = false;
 });

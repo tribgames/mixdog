@@ -58,6 +58,7 @@ test('Escape and Tab stay with a dialog portaled out of Settings and with a Conn
   const { SettingsView } = await import('./SettingsView');
   const { AuthPanel } = await import('./auth-panel');
   const { ConfirmDialog } = await import('./connection-dialogs');
+  const { Dialog } = await import('../ui/dialog');
   let settingsClosed = 0;
   await act(async () =>
     root.render(
@@ -131,6 +132,25 @@ test('Escape and Tab stay with a dialog portaled out of Settings and with a Conn
   );
   await press('Escape');
   assert.equal(connectionClosed, 1, 'Escape closes the Connection dialog');
+  await act(async () => slots.pop().unmount());
+
+  // The shared frame answers its own keys: a popover open in it is closed first.
+  const frameClosed = [];
+  const period = (shown) =>
+    React.createElement('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': shown }, 'Period');
+  const frame = (shown) =>
+    React.createElement(
+      Dialog,
+      { size: 'small', title: 'Usage', onClose: () => frameClosed.push(shown) },
+      period(shown)
+    );
+  await slot(frame(true));
+  document.querySelector('.mx-dialog-card [aria-haspopup]').focus();
+  await press('Escape');
+  assert.deepEqual(frameClosed, [], 'Escape is the open popover’s');
+  await act(async () => slots.at(-1).render(frame(false)));
+  await press('Escape');
+  assert.deepEqual(frameClosed, [false], 'Escape closes the frame');
 
   assert.equal(settingsClosed, 0, 'Settings stayed open underneath every dialog');
   for (const slotRoot of slots) await act(async () => slotRoot.unmount());

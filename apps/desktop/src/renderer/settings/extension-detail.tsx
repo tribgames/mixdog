@@ -106,7 +106,8 @@ export function ExtensionDetailDialog({
   footer?: ReactNode;
   enabled?: boolean;
   busy?: boolean;
-  onToggle?(enabled: boolean): void;
+  /** Gives back the save's promise, for the switch. */
+  onToggle?(enabled: boolean): unknown;
   /** Replaces the header switch (install pill, progress) when the entry is
    *  not simply on/off yet. */
   headerControl?: ReactNode;

@@ -45,7 +45,7 @@ function DesktopPetToggle() {
   // change; the stored setting is left as it is.
   const missing = created === false;
   const off = !config.enabled || missing || saving;
-  const option = (name: DesktopPetOption) => (on: boolean) => void save(() => setDesktopPetOption(name, on));
+  const option = (name: DesktopPetOption) => (on: boolean) => save(() => setDesktopPetOption(name, on));
   let position = 'free';
   if (config.pinned) position = 'pinned';
   else if (config.pinnedHere) position = 'pinnedHere';
@@ -69,7 +69,7 @@ function DesktopPetToggle() {
         title={t('Show on screen')}
         checked={config.enabled}
         disabled={missing || saving}
-        onChange={(enabled) => void save(() => setDesktopPetEnabled(enabled))}
+        onChange={(enabled) => save(() => setDesktopPetEnabled(enabled))}
       />
       <SelectRow
         title={t('Position')}
@@ -84,7 +84,7 @@ function DesktopPetToggle() {
         onChange={(value) => {
           if (value === position) return;
           const name = (value === 'free' ? position : value) as DesktopPetOption;
-          option(name)(value !== 'free');
+          void option(name)(value !== 'free');
         }}
       />
       <ToggleRow
@@ -134,7 +134,7 @@ export function BotsPanel({ data, pending, run }: PanelContext) {
           description={t('Bots can react to your messages with an emoji when it fits.')}
           checked={record(data.reactions).reactions !== false}
           disabled={busy}
-          onChange={(enabled) => void run('setReactionsEnabled', [enabled])}
+          onChange={(enabled) => run('setReactionsEnabled', [enabled])}
         />
         <BotHandoffLimitRow disabled={busy} />
         <BotIdleCompactRow disabled={busy} />

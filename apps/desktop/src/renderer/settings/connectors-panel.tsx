@@ -461,7 +461,7 @@ export function ConnectorsPanel(context: PanelContext) {
             setEditor(null);
             announceConnectorsChanged();
           }}
-          onToggle={() => void run('setMcpServerEnabled', [editorName, editorServer.enabled === false])}
+          onToggle={() => run('setMcpServerEnabled', [editorName, editorServer.enabled === false])}
           onRemove={() =>
             confirm({
               title: t('Remove MCP server?'),

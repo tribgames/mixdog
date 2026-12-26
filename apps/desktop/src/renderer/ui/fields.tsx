@@ -58,6 +58,14 @@ function enter(input: HTMLInputElement | null, change: (input: HTMLInputElement)
 const writeValue = (value: string) => (input: HTMLInputElement) =>
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, value);
 
+/** One step up or down, as the arrow keys take it. */
+const stepBy = (by: 1 | -1) => (input: HTMLInputElement) => {
+  if (input.step !== 'any') return by === 1 ? input.stepUp() : input.stepDown();
+  // A field of any step refuses `stepUp`; the keys go by one there.
+  const [least, most] = [input.min || -Infinity, input.max || Infinity].map(Number);
+  writeValue(String(Math.min(most, Math.max(least, Number(input.value) + by))))(input);
+};
+
 function focusFieldOnPress(event: PointerEvent<HTMLElement>): void {
   if ((event.target as Element).closest('input, textarea, button')) return;
   event.preventDefault();
@@ -248,20 +256,10 @@ export function NumberField({
           {unit && <span className="mx-field-unit">{unit}</span>}
           {/* The keys' own steps are the reachable ones; these are for the pointer. */}
           <span className="mx-field-steps" aria-hidden="true">
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={off}
-              onClick={() => enter(input.current, (it) => it.stepUp())}
-            >
+            <button type="button" tabIndex={-1} disabled={off} onClick={() => enter(input.current, stepBy(1))}>
               <ChevronUp size={12} />
             </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={off}
-              onClick={() => enter(input.current, (it) => it.stepDown())}
-            >
+            <button type="button" tabIndex={-1} disabled={off} onClick={() => enter(input.current, stepBy(-1))}>
               <ChevronDown size={12} />
             </button>
           </span>

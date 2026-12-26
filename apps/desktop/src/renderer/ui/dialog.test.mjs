@@ -11,7 +11,9 @@ installTestDom(null, {
 window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 window.HTMLElement.prototype.scrollIntoView ??= () => {};
 const { createRoot } = await import('react-dom/client');
+const { flushSync } = await import('react-dom');
 const { Dialog } = await import('./dialog.tsx');
+const { hasOpenModal } = await import('../settings/dialog-modality.ts');
 const { TextField } = await import('./fields.tsx');
 const { Row } = await import('./group.tsx');
 const { Select } = await import('./select.tsx');
@@ -160,4 +162,116 @@ test('a phone makes a page of it behind a back arrow and raises no keyboard; a q
   assert.equal(card().parentElement.hasAttribute('data-fill'), false);
   assert.equal(card().querySelector('header').lastElementChild.getAttribute('aria-label'), 'Close');
   assert.equal(document.activeElement.textContent, 'Leave');
+});
+
+test('nothing done in it reaches what opened it, while the document still hears it', async (t) => {
+  const heard = [];
+  const hear = Object.fromEntries(
+    ['onClick', 'onPointerDown', 'onKeyDown', 'onSubmit', 'onChange', 'onFocus', 'onContextMenu', 'onDrop'].map(
+      (name) => [name, () => heard.push(name)]
+    )
+  );
+  const sent = [];
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () =>
+    root.render(
+      h(
+        'form',
+        hear,
+        h(Dialog, {
+          size: 'small',
+          title: 'Name it',
+          onClose: () => sent.push('closed'),
+          onSubmit: () => sent.push('saved'),
+          main: { label: 'Save' },
+          del: { title: 'Delete it?', text: 'Gone.', onDelete: () => sent.push('deleted') },
+          children: field,
+        })
+      )
+    )
+  );
+  const outside = [];
+  const listen = (event) => outside.push(event.type);
+  for (const type of ['pointerdown', 'keydown', 'click']) document.addEventListener(type, listen);
+  t.after(() => {
+    for (const type of ['pointerdown', 'keydown', 'click']) document.removeEventListener(type, listen);
+  });
+  const input = card().querySelector('input');
+  await press('a', input);
+  await act(async () => {
+    for (const type of ['pointerdown', 'contextmenu', 'click', 'drop', 'input'])
+      input.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(outside, ['keydown', 'pointerdown', 'click']);
+  await act(async () => button('Save').click());
+  await act(async () => button('Delete').click());
+  await act(async () => button('Delete').click());
+  await press('Escape', card());
+  assert.deepEqual([sent, heard], [['saved', 'deleted', 'closed'], []]);
+});
+
+test('it starts in the first field one can type in', async (t) => {
+  await open(t, {
+    children: [
+      h('input', { key: 'file', type: 'file' }),
+      h('input', { key: 'range', type: 'range' }),
+      h('input', { key: 'fixed', readOnly: true }),
+      h('div', { key: 'away', style: { display: 'none' } }, h('input')),
+      h('div', { key: 'inert', inert: true }, h('input')),
+      field,
+    ],
+  });
+  assert.equal(document.activeElement.name, 'name');
+});
+
+test('in a pane it holds back that pane alone, and the question over it holds back the dialog', async (t) => {
+  const panes = ['one', 'two'].map((name) => {
+    const pane = document.body.appendChild(document.createElement('div'));
+    pane.className = 'pane-cell';
+    pane.append(document.createElement('p'));
+    pane.firstChild.append(name);
+    t.after(() => pane.remove());
+    return pane;
+  });
+  const { calls } = await open(t, {
+    pane: { current: panes[0].firstChild },
+    children: field,
+    del: { title: 'Delete it?', text: 'Gone.', onDelete() {} },
+  });
+  assert.ok(panes[0].contains(card()));
+  assert.deepEqual([panes[0].firstChild.inert, panes[1].inert, hasOpenModal()], [true, undefined, false]);
+  await act(async () => button('Delete').click());
+  assert.equal(cards()[0].parentElement.inert, true, 'what stands under the question takes no press');
+  document.activeElement.blur();
+  await press('Escape', document.body);
+  assert.deepEqual([cards().length, calls], [1, []]);
+  assert.ok(!cards()[0].parentElement.inert);
+  document.activeElement.blur();
+  await press('Escape', document.body);
+  assert.deepEqual(calls, ['close']);
+});
+
+test('Escape belongs to a popover open in it, even one that closes before the dialog hears the key', async (t) => {
+  const Popover = () => {
+    const [shown, setShown] = React.useState(true);
+    React.useEffect(() => {
+      const shut = (event) => event.key === 'Escape' && flushSync(() => setShown(false));
+      document.addEventListener('keydown', shut, true);
+      return () => document.removeEventListener('keydown', shut, true);
+    }, []);
+    return h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': shown }, 'Period');
+  };
+  const { calls } = await open(t, { children: h(Popover) });
+  await press('Escape', button('Period'));
+  assert.deepEqual([button('Period').getAttribute('aria-expanded'), calls], ['false', []]);
+  await press('Escape', button('Period'));
+  assert.deepEqual(calls, ['close']);
+});
+
+test('while its work runs neither the main button nor Enter does anything', async (t) => {
+  const done = [];
+  await open(t, { children: field, locked: true, main: { label: 'Save', onClick: () => done.push('saved') } });
+  await act(async () => button('Save').click());
+  assert.deepEqual([done, button('Save').disabled], [[], true]);
 });
