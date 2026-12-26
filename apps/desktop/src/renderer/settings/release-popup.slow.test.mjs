@@ -423,13 +423,22 @@ test('on a low screen a finger moves the sheet’s words, and pulls it away only
       window.pulls += changes.length;
     }).observe(document.querySelector('.mx-dialog-card'), { attributeFilter: ['data-pulled'] });
   });
-  await swipe(at(100), 0, -120);
-  await page.waitForFunction(() => document.querySelector('.mx-dialog-main').scrollTop > 40);
-  await settled();
+  /** Until the words stand still: Chrome lets no page hold a finger that comes down while they still run on. */
+  const scroll = async (from, dy) => {
+    await page.$eval('.mx-dialog-main', (main) => {
+      window.still = false;
+      main.addEventListener('scrollend', () => Object.assign(window, { still: true }), { once: true });
+    });
+    await swipe(from, 0, dy);
+    await page.waitForFunction(() => still);
+    await settled();
+  };
+  await scroll(at(100), -120);
   const down = await scrolled();
-  await swipe([100, 200], 0, 60);
-  await page.waitForFunction((before) => document.querySelector('.mx-dialog-main').scrollTop < before, {}, down);
-  await settled();
+  assert.ok(down > 40, `up it went on to ${down}`);
+  await scroll([100, 200], 60);
+  const back = await scrolled();
+  assert.ok(back < down, `down it went back to ${back}`);
   assert.deepEqual(
     [(await box('.mx-dialog-card')).y, await calls(), await page.evaluate(() => pulls)],
     [stands, [], 0]

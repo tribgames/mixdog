@@ -288,7 +288,7 @@ test('the Lead Appearance dialog shows a room-tile face and the colour swatches'
     document.documentElement.style.setProperty('--probe-width', '420px');
   });
   await loadAssets(page);
-  await page.waitForSelector('[data-lead-appearance] .agent-avatar-picker');
+  await page.waitForSelector('.mx-dialog-card .agent-avatar-picker');
   await page.evaluate(() =>
     Promise.all(
       document
@@ -307,8 +307,8 @@ test('the Lead Appearance dialog shows a room-tile face and the colour swatches'
     };
     return {
       face: box('[data-lead-appearance] .lead-appearance-face'),
-      card: box('[data-lead-appearance]'),
-      swatches: document.querySelectorAll('[data-lead-appearance] .agent-avatar-colors [data-color]').length,
+      card: box('.mx-dialog-card'),
+      swatches: document.querySelectorAll('.mx-dialog-card .agent-avatar-colors [data-color]').length,
     };
   });
   assert.deepEqual(dlg.face, [64, 64], 'a face preview the size of a room tile');
