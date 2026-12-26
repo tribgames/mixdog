@@ -4,6 +4,86 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+<!-- release banner
+title: Il tuo campo di input
+text: Mostra solo i pulsanti e le informazioni che usi di più.
+picture: drawn:composer
+alt: Il riquadro Utilizzo trascinato nel campo di input
+open: settings:composer
+
+title: Pannelli flessibili
+text: Tieni sott’occhio insieme pannelli come File e Utilizzo.
+picture: drawn:panels
+alt: Il pannello Terminale trascinato sotto il pannello File
+open: panel:files
+
+title: Modalità finestra separata
+text: Dai a una chat o a un terminale una finestra dedicata, anche su un altro monitor.
+picture: drawn:windows
+alt: Una scheda di conversazione trascinata fuori dalla finestra principale in una propria finestra
+open: window:conversation
+-->
+
+Questa versione ti permette di personalizzare il campo di input su PC e telefono, aprire conversazioni e strumenti in modalità finestra separata e comprimere il lavoro di ogni turno in una sola riga sopra la risposta.
+
+### Nuove funzionalità
+
+- **Vista della risposta** — Aggiunta la compressione del lavoro di ogni turno in una sola riga sopra la risposta con tempo trascorso e numero di strumenti. Scegli «Concisa» (predefinita), «Completa» o «Solo risposta» in Impostazioni → Generale → Vista della risposta.
+- **Visualizzazione del ragionamento** — Aggiunta la possibilità di mantenere compresso il ragionamento del modello sopra la risposta per espanderlo quando serve.
+- **Archiviazione** — Aggiunta la sezione Impostazioni → Archiviazione per vedere cosa occupa spazio, visualizzare in anteprima cosa verrà rimosso ed eliminare gli elementi uno per uno o con «Pulisci tutto». Anche i nuovi download e la generazione di immagini o video si mettono in pausa quando lo spazio libero su disco scarseggia.
+- **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, abbonamenti e prestazioni. Include solo gli utenti che aderiscono al messaggio una tantum «Partecipa alle statistiche» (disattivato finché non accetti), non raccoglie mai dati personali, chat, codice o file, e apre ogni pagina non appena partecipano abbastanza utenti.
+- **Layout del campo di input** — Aggiunti layout separati per il campo di input su PC e telefono, e per Nuova attività e chat. In Impostazioni → Campo di input, scegli tra Utilizzo, Contesto, Ora, Progetto, Altre conversazioni, PR, Risultati, Pianificazioni e Studio; ciascuno si apre subito sopra il campo di input.
+- **Modalità finestra separata** — Aggiunte finestre separate per conversazioni, terminale, browser, Visualizza, Studio e Impostazioni, anche su un altro monitor. Trascina una scheda o il titolo di un pannello verso l’esterno per aprirlo e verso l’interno per riportarlo indietro; chiudere la finestra di un terminale staccato termina il terminale (#420).
+- **Pannelli flessibili** — Aggiunta la possibilità di impilare, riordinare e staccare pannelli come File e Utilizzo tra pannelli laterali e riquadri divisi trascinandone le icone o i titoli.
+- **Documenti Hangul** — Aggiunti lettura, compilazione di campi e celle di tabella, modifica del testo e salvataggio di file `.hwp` e `.hwpx`. Le copie di distribuzione sono di sola lettura; i file protetti da password o DRM non sono supportati (#463, #391).
+- **Apertura dei collegamenti ai file** — Aggiunta la possibilità di scegliere se aprire i collegamenti ai file in Mixdog o nell’app predefinita. Scegli una volta e i collegamenti successivi si aprono subito lì; i file che potrebbero eseguire codice continuano a chiedere conferma.
+- **File grandi e contenuti multimediali** — Aggiunta la lettura a parti di PDF oltre le 10 pagine, file di testo grandi e ZIP man mano che servono al modello. I modelli compatibili accettano anche audio e video sotto i 20 MB, e i telefoni possono ora inviare tutti i tipi di file che invia un PC (#538, #354).
+- **Dirama da un messaggio** — Aggiunta la creazione di una nuova sessione a partire da qualsiasi messaggio con «Dirama da qui», escluse le chat dei bot e le stanze (#685, #698, thanks @aerosmissive-design).
+- **Cita e copia** — Aggiunte le opzioni «Cita» e «Copia senza formattazione» nel menu del messaggio per citare un’intera risposta o copiare testo semplice.
+- **Ragionamento automatico** — Aggiunta la valutazione della difficoltà della richiesta usando un modello collegato o il proprio indirizzo API come Modello di valutazione (#489).
+- **Chat dei bot inattive** — Aggiunto il riepilogo anticipato delle chat dei bot inattive prima della risposta successiva tramite «Compatta in anticipo a riposo» in Impostazioni → Bot, attivo per impostazione predefinita.
+- **Rimozione dei PC salvati** — Aggiunta l’opzione «Dimentica» per rimuovere i PC salvati dall’elenco dei PC sul telefono. Android nasconde le notifiche dei PC dimenticati; iPhone le mantiene silenziose e vuote nel Centro Notifiche (#687).
+
+### Modifiche
+
+- I comandi del terminale in attesa di input (come `sudo`, password o `y/n`) ora chiedono risposta con lo stesso stile di scheda delle schede di approvazione, così puoi rispondere subito.
+- Gli aggiornamenti che includono nuove funzionalità aprono ora una volta un piccolo popup con le novità principali.
+- Popup, campi di testo, caselle di controllo e pulsanti condividono ora un aspetto uniforme su PC e telefono.
+- Le schede di approvazione chiedono ora in parole chiare e mostrano per primi il comando o il contenuto. Su PC e telefono «Nega», «Consenti sempre» e «Consenti una volta» restano affiancati e nessuna azione irreversibile viene evidenziata.
+- Le sessioni su PC si aprono ora per impostazione predefinita in «Scheda singola» per risparmiare memoria; puoi tornare a «Più schede» in Impostazioni → Schermo → Schede delle sessioni.
+- Le conversazioni riaperte caricano prima i messaggi visibili, e l’app per telefono mostra subito l’ultima conversazione locale crittografata e l’elenco delle chat mentre si connette al PC.
+- Per i comandi di lunga durata l’agente controlla di tanto in tanto e resta in silenzio quando non c’è nulla da segnalare. L’elenco in background mostra i comandi solo dopo 5 secondi.
+- Output lunghi dei comandi, risultati di ricerca estesi e immagini meno recenti sono stati ottimizzati per consumare meno quota pur conservando errori e totali finali.
+- In Contesto i valori dei token per sezione restano più vicini all’utilizzo effettivo ove supportato e non mostrano più un simbolo di approssimazione davanti ai numeri.
+- L’elenco Utilizzo e Impostazioni → Provider condividono ora lo stesso ordine personalizzato dei provider; trascina i nomi dei provider per riordinarli.
+- La selezione automatica delle skill legge ora fino a 250 caratteri della descrizione di ciascuna skill anziché 100 (#570).
+
+### Correzioni di bug
+
+- Risolto il problema dell’indicatore di completamento dell’agente che scompariva e riappariva.
+- Risolto il mancato avvio di Visualizza dopo che l’app era rimasta aperta a lungo.
+- Risolti i ricordi di conversazioni eliminate che rimanevano, i valori sensibili esposti nell’output e il comportamento incoerente modificando ripetutamente documenti o usando schede del terminale condivise (#702).
+- Risolta una voce 0.0% che compariva brevemente e scompariva nell’elenco Contesto lasciando uno spazio vuoto.
+- Risolto il problema per cui elementi creati, modificati o eliminati in Bot, Progetti, Pianificazioni, Webhook o Skill sul telefono non comparivano sul PC (e viceversa) finché non si riapriva la vista; ora le modifiche appaiono subito.
+- Risolti gli elenchi a discesa nel browser integrato che non si aprivano o non permettevano di selezionare voci, e lo schermo del telefono che andava a scatti su connessioni lente o manteneva la pagina precedente dopo il cambio scheda.
+- Risolte le conversazioni che si bloccavano con un errore dopo aver cambiato provider, account o modello nel mezzo della chat.
+- Risolto l’errore delle chiavi OpenAI API di organizzazioni non verificate con i modelli di ragionamento.
+- Risolti i tasti del terminale illeggibili nel tema chiaro sul telefono e il tema scuro non applicato al campo di input mobile.
+- Risolto il salto della posizione di lettura ridimensionando la finestra, durante la scrittura di una risposta lunga o al termine di uno strumento o di una risposta, e il testo che continuava a scorrere dopo un leggero scorrimento verso l’alto durante una risposta.
+- Risolto il taglio del lato destro dell’elenco delle sessioni in una finestra stretta.
+- Risolto il blocco dei modelli Gemini su Google Antigravity fino a diversi giorni dopo il ripristino del limite di utilizzo (#700).
+- Risolto il rifiuto del primo messaggio in Nuova attività come se non ci fosse alcun modello selezionato pur mostrandone uno quando nessun Modello principale era salvato.
+- Risolto Claude Opus 5.6 che proponeva la modalità Fast non supportata; le richieste rifiutate per la modalità Fast ora riprovano a velocità standard (#696).
+- Risolti gli spazi vuoti al posto del ramo o dei file sopra il campo di input sul telefono al ritorno nell’app; le letture interrotte da una perdita di connessione ora riprovano anziché mostrare errori.
+- Risolto Visualizza su telefono che non si apriva mentre il PC calcolava le modifiche, copriva un altro pannello laterale aperto al termine di una risposta o non mostrava immagine né versione sulla scheda Visualizza nelle conversazioni mobili.
+- Risolta l’impossibilità di cambiare «Vista Markdown predefinita» in Impostazioni → Generale sul telefono.
+- Risolta la sovrapposizione del testo digitato al percorso della cartella a inizio riga su Windows dopo aver spostato un terminale in uno spazio più stretto o averne ridimensionato la larghezza.
+- Risolti i crash su Windows dopo un’elaborazione prolungata di immagini (#699) e la chiusura del processo in background quando Windows nega memoria per un nuovo thread.
+- Risolti un crash all’avvio su macOS 15 nel processo in background e le risposte che ignoravano la lingua preferita di macOS, anche all’avvio dal Dock (#695).
+- Risolti Pianificazioni che non mostrava il prossimo orario di esecuzione di una pianificazione appena salvata e gli orari dei commit nella cronologia di Controllo del codice sorgente mostrati sempre in inglese.
+- Risolti i comandi `gh api` di sola lettura inviati in pipe a un altro programma che chiedevano l’approvazione per l’eliminazione (#697).
+- Risolti i documenti Word creati da HTML che lasciavano un PDF di verifica nella stessa cartella (#338).
+
 ## v1.5.9 - 2026-12-24
 
 Questa versione ti consente di accedere ai siti web all’interno dell’app mentre un agente lavora, mantiene stabili chat e pannelli mentre arrivano i contenuti e apre le pagine grandi sul telefono in circa un secondo.

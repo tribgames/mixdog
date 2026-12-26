@@ -5,6 +5,86 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+<!-- release banner
+title: Tu propio editor de mensajes
+text: Muestra solo los botones y la información que más usas.
+picture: drawn:composer
+alt: La ficha Uso arrastrándose al editor de mensajes
+open: settings:composer
+
+title: Paneles flexibles
+text: Consulta paneles como Archivos y Uso juntos de un vistazo.
+picture: drawn:panels
+alt: El panel Terminal arrastrándose debajo del panel Archivos
+open: panel:files
+
+title: Modo de ventana independiente
+text: Abre un chat o una terminal en su propia ventana, incluso en otro monitor.
+picture: drawn:windows
+alt: Una pestaña de conversación arrastrándose fuera de la ventana principal a su propia ventana
+open: window:conversation
+-->
+
+Esta versión te permite personalizar el editor de mensajes en PC y teléfono, abrir conversaciones y herramientas en modo de ventana independiente y contraer el trabajo de cada turno en una sola línea sobre la respuesta.
+
+### Nuevas funciones
+
+- **Vista de respuesta** — Se añadió la opción de contraer el trabajo de cada turno en una sola línea sobre la respuesta con el tiempo transcurrido y el número de herramientas. Elige «Concisa» (predeterminada), «Completa» o «Solo la respuesta» en Configuración → General → Vista de respuesta.
+- **Visualización del razonamiento** — Se añadió la opción de mantener contraído el razonamiento del modelo sobre la respuesta para desplegarlo cuando lo necesites.
+- **Almacenamiento** — Se añadió Configuración → Almacenamiento para ver qué ocupa espacio, previsualizar qué se eliminará y borrar elementos uno por uno o con «Limpiar todo». Las nuevas descargas y la generación de imágenes o vídeos también se pausan cuando queda poco espacio libre en disco.
+- **Estadísticas** — Se añadió la ventana Estadísticas para comparar modelos populares, suscripciones y rendimiento. Solo incluye a usuarios que aceptan el aviso único «Participar en las estadísticas» (desactivado hasta que aceptes), nunca recopila datos personales, chats, código ni archivos, y abre cada página cuando se suman suficientes usuarios.
+- **Diseño del editor de mensajes** — Se añadieron diseños independientes para el editor de mensajes en PC y teléfono, así como para Nueva tarea y chats. En Configuración → Editor de mensajes, elige entre Uso, Contexto, Hora, Proyecto, Otras conversaciones, PR, Resultados, Programaciones y Studio; cada uno se abre justo encima del editor de mensajes.
+- **Modo de ventana independiente** — Se añadieron ventanas independientes para conversaciones, terminal, navegador, Visualizar, Studio y Configuración, incluso en otro monitor. Arrastra una pestaña o el título de un panel hacia fuera para abrirlo y de vuelta para devolverlo; al cerrar la ventana de una terminal separada, la terminal finaliza (#420).
+- **Paneles flexibles** — Se añadió la posibilidad de apilar, reordenar y separar paneles como Archivos y Uso entre paneles laterales y vistas divididas arrastrando sus iconos o títulos.
+- **Documentos Hangul** — Se añadió la lectura, el rellenado de campos y celdas de tabla, la edición de texto y el guardado de archivos `.hwp` y `.hwpx`. Las copias de distribución son de solo lectura; no se admiten archivos con contraseña ni DRM (#463, #391).
+- **Apertura de enlaces a archivos** — Se añadió la opción de elegir si los enlaces a archivos se abren en Mixdog o en tu aplicación predeterminada. Elígelo una vez y los enlaces siguientes se abrirán allí directamente; los archivos ejecutables siguen pidiendo confirmación.
+- **Archivos grandes y multimedia** — Se añadió la lectura por partes de PDF de más de 10 páginas, archivos de texto grandes y ZIP según lo que necesite el modelo. Los modelos compatibles también admiten audio y vídeo de menos de 20 MB, y los teléfonos ya pueden enviar todos los tipos de archivo que admite un PC (#538, #354).
+- **Bifurcar desde un mensaje** — Se añadió la opción de continuar cualquier mensaje en una nueva sesión con «Bifurcar desde aquí», excepto en chats de bots y salas (#685, #698, thanks @aerosmissive-design).
+- **Citar y copiar** — Se añadieron «Citar» y «Copiar sin formato» en el menú del mensaje para citar una respuesta completa o copiar texto sin formato.
+- **Razonamiento automático** — Se añadió la evaluación de la dificultad de cada solicitud usando un modelo conectado o tu propia dirección de API como Modelo evaluador (#489).
+- **Chats de bots en reposo** — Se añadió el resumen previo de chats de bots inactivos antes de tu siguiente respuesta mediante «Compactar por adelantado en reposo» en Configuración → Bots, activado de forma predeterminada.
+- **Eliminar PC guardados** — Se añadió «Olvidar» para quitar PC guardados de la lista de PC en el teléfono. Android oculta las notificaciones de los PC olvidados; iPhone las mantiene silenciosas y en blanco en el Centro de notificaciones (#687).
+
+### Cambios
+
+- Los comandos de terminal que esperan entrada (como `sudo`, contraseñas o `y/n`) ahora preguntan con el mismo estilo de tarjeta que las tarjetas de aprobación para que puedas responder de inmediato.
+- Las actualizaciones que incluyen nuevas funciones ahora abren una vez una pequeña ventana emergente con las novedades destacadas.
+- Las ventanas emergentes, los campos de entrada, las casillas de verificación y los botones ahora comparten un aspecto uniforme en PC y teléfono.
+- Las tarjetas de aprobación ahora preguntan con un lenguaje claro y muestran primero el comando o el contenido. Tanto en PC como en teléfono, «Denegar», «Permitir siempre» y «Permitir una vez» aparecen juntos y nunca se resalta una acción irreversible.
+- Las sesiones en PC ahora se abren en «Una sola pestaña» de forma predeterminada para ahorrar memoria; puedes volver a «Varias pestañas» en Configuración → Pantalla → Pestañas de sesión.
+- Las conversaciones reabiertas cargan primero los mensajes visibles, y la aplicación móvil muestra de inmediato tu última conversación local cifrada y la lista de chats mientras se conecta a tu PC.
+- En los comandos de larga duración, el agente comprueba su estado de vez en cuando y permanece en silencio si no hay nada que informar. La lista en segundo plano muestra los comandos solo pasados 5 segundos.
+- Se ajustaron las salidas largas de comandos, los resultados extensos de búsqueda y las imágenes antiguas para consumir menos cuota conservando los fallos y los totales finales.
+- En Contexto, las cifras de tokens por sección se acercan más al uso real cuando es compatible y ya no muestran un signo de aproximación delante de los números.
+- La lista Uso y Configuración → Proveedores ahora comparten un mismo orden personalizado de proveedores; arrastra los nombres de los proveedores para reordenarlos.
+- La selección automática de habilidades ahora lee hasta 250 caracteres de la descripción de cada habilidad en lugar de 100 (#570).
+
+### Correcciones de errores
+
+- Se corrigió que el indicador de finalización del agente desapareciera y volviera a aparecer.
+- Se corrigió que Visualizar no se abriera después de llevar la aplicación abierta durante mucho tiempo.
+- Se corrigió que permanecieran recuerdos de conversaciones eliminadas, que aparecieran valores sensibles en la salida y que el comportamiento fuera inconsistente al editar documentos repetidamente o usar pestañas de terminal compartidas (#702).
+- Se corrigió que apareciera y desapareciera brevemente una entrada de 0.0% en la lista Contexto, dejando un espacio en blanco.
+- Se corrigió que los elementos creados, editados o eliminados en Bots, Proyectos, Programaciones, Webhooks o Habilidades en el teléfono no aparecieran en el PC (y viceversa) hasta volver a abrir la vista; los cambios ahora aparecen al instante.
+- Se corrigió que las listas desplegables del navegador integrado no se abrieran o no permitieran seleccionar elementos, y que la pantalla del teléfono fuera a tirones en conexiones lentas o mantuviera la página anterior al cambiar de pestaña.
+- Se corrigió que las conversaciones se detuvieran con un error tras cambiar de proveedor, cuenta o modelo a mitad del chat.
+- Se corrigió que las claves de OpenAI API de organizaciones no verificadas fallaran con modelos de razonamiento.
+- Se corrigió que las teclas de la terminal fueran ilegibles en el tema claro del teléfono y que el tema oscuro no se aplicara al editor de mensajes móvil.
+- Se corrigió que la posición de lectura saltara al redimensionar la ventana, mientras se escribe una respuesta larga o al finalizar una herramienta o respuesta, y que el texto siguiera moviéndose tras desplazarse ligeramente hacia arriba durante una respuesta.
+- Se corrigió que el lado derecho de la lista de sesiones quedara recortado en una ventana estrecha.
+- Se corrigió que Google Antigravity bloqueara los modelos Gemini durante hasta varios días después de restablecerse el límite de uso (#700).
+- Se corrigió que Nueva tarea rechazara el primer mensaje indicando que no había ningún modelo seleccionado aunque se mostrara uno cuando no había un Modelo principal guardado.
+- Se corrigió que Claude Opus 5.6 ofreciera un modo Fast no compatible; las solicitudes rechazadas por modo Fast ahora se reintentan a velocidad estándar (#696).
+- Se corrigió que aparecieran huecos en blanco en lugar de la rama o los archivos sobre el editor de mensajes móvil al volver a la aplicación; las lecturas interrumpidas por una pérdida de conexión ahora se reintentan en lugar de mostrar fallos.
+- Se corrigió que Visualizar en teléfonos no se abriera mientras el PC calcula cambios, que cubriera otro panel lateral abierto al terminar una respuesta o que no mostrara imagen ni versión en la tarjeta de Visualizar en las conversaciones móviles.
+- Se corrigió que no se pudiera cambiar «Vista predeterminada de Markdown» en Configuración → General en el teléfono.
+- Se corrigió que el texto escrito se superpusiera a la ruta de la carpeta al principio de la línea en Windows tras mover una terminal a un espacio más estrecho o cambiar su ancho.
+- Se corrigieron cierres inesperados en Windows tras un procesamiento prolongado de imágenes (#699) y que el proceso en segundo plano se cerrara cuando Windows denegaba memoria para un nuevo hilo.
+- Se corrigió un cierre inesperado al iniciar en macOS 15 en el proceso en segundo plano y que las respuestas ignoraran el idioma preferido de macOS, incluso al abrir la aplicación desde el Dock (#695).
+- Se corrigió que Programaciones no mostrara la próxima hora de ejecución de una programación recién guardada y que las horas de commit en el historial de Control de código fuente aparecieran siempre en inglés.
+- Se corrigió que los comandos `gh api` de solo lectura redirigidos por tubería a otro programa pidieran aprobación de eliminación (#697).
+- Se corrigió que los documentos de Word creados a partir de HTML dejaran un PDF de verificación en la misma carpeta (#338).
+
 ## v1.5.9 - 2026-12-24
 
 Esta versión te permite iniciar sesión en sitios web dentro de la aplicación mientras trabaja un agente, mantiene estables los chats y paneles a medida que llega el contenido y abre páginas grandes en teléfonos en alrededor de un segundo.
