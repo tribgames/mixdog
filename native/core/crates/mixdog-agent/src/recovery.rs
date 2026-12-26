@@ -444,7 +444,9 @@ impl Run {
             ),
         );
         if let Some(told) = &self.config.tool_dropped {
-            told(&crate::run::DroppedTool { provider: self.provider.id().as_str().to_owned(), model: self.model.clone(), name, reason });
+            // The refused attempt may have gone out on another wire than the pin names (a reroute that is not reported yet).
+            let wire = self.config.options.wire_pin.as_ref().map(|pin| self.send_identity.wire().unwrap_or(&pin.wire).to_owned());
+            told(&crate::run::DroppedTool { provider: self.provider.id().as_str().to_owned(), model: self.model.clone(), wire, name, reason });
         }
         // The surface is rebuilt around the change (`send-phase.mjs`, `retry_tool_schema_drop`).
         self.fixed_surface = None;

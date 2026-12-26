@@ -121,6 +121,8 @@ pub struct RunConfig {
 pub struct DroppedTool {
     pub provider: String,
     pub model: String,
+    /// The wire it was rejected on; `None` for a route a session pins no wire of.
+    pub wire: Option<String>,
     pub name: String,
     pub reason: String,
 }
