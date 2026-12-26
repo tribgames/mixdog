@@ -123,19 +123,38 @@ for (const [name, opened] of Object.entries(folds)) {
   });
 }
 
-test('a window opened among the texts and thoughts of a reply shows them in order, and once as its record comes', () => {
+test('a window opened among the texts, calls and thoughts of a reply shows them in order, and once as its record comes', () => {
   const text = (id: string, said: string, meta: O = {}): O => ({ type: 'agentMessage', id, text: said, meta });
   const thought = thinking('r1', ['So'], { at: 5 });
-  const read = folds.positioned!([text('m1', 'Reading.'), thought, text('m2', 'Do', { status: 'inProgress', turnId })]);
+  const call = (id: string, ext: O = {}): O => ({
+    type: 'toolCall',
+    id,
+    name: 'read',
+    input: {},
+    run: { callId: id, count: 1, completedCount: 0, live: true },
+    meta: { status: 'inProgress', ext },
+  });
+  const read = folds.positioned!([
+    text('m1', 'Reading.'),
+    call('c1', { provisional: true }),
+    call('c2', { provisional: true }),
+    thought,
+    call('c3', { provisional: true }),
+    text('m2', 'Do', { status: 'inProgress', turnId }),
+  ]);
   const ids = (s: SessionFold): unknown[] =>
     rows(s)
       .slice(1)
       .map((row) => row[1]);
-  assert.deepEqual(ids(read), ['m1', 'r1']);
+  assert.deepEqual(ids(read), ['m1', 'c1', 'r1', 'c3'], 'calls in a row are one card');
   assert.equal(state(read).streamingPartial.id, 'm2');
-  const unit = { position: pos('m1'), ordinal: 2, items: [text('m1', 'Reading.'), thought, text('m2', 'Done.')] };
+  const unit = {
+    position: pos('m1'),
+    ordinal: 2,
+    items: [text('m1', 'Reading.'), call('c1'), call('c2'), thought, call('c3'), text('m2', 'Done.')],
+  };
   const stored = at(read, 'thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit } });
-  assert.deepEqual(ids(stored), ['m1', 'r1', 'm2']);
+  assert.deepEqual(ids(stored), ['m1', 'c1', 'r1', 'c3', 'm2']);
   assert.equal(rows(at(read, 'turn/completed', { turnId })).at(-1)?.[1], 'r1', 'a text no record came for goes');
 });
 

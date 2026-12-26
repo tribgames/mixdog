@@ -49,7 +49,7 @@ impl DirInner {
         state.sections.route = Some(ThreadRoute { fast: view["fast"].as_bool(), ..Default::default() });
         let ctx = Ctx { turn: None, message: None, counts_prompt: false, source: None };
         for row in view["items"].as_array().into_iter().flatten().filter_map(Value::as_object) {
-            state.window.push_back(WindowItem { ordinal: None, settled: false, item: Arc::new(item_of(row.clone(), &ctx)), messages: 0 });
+            state.window.push_back(WindowItem { ordinal: None, settled: false, place: 0, item: Arc::new(item_of(row.clone(), &ctx)), messages: 0 });
         }
         let summary = self.deps.transcript.summary(child, &state.header);
         let thread_state = state.thread_state(StorageState::Ok);

@@ -377,6 +377,32 @@ test('ToolActivityItem keeps header flex children invariant and places FullToolO
   assert.equal(item.querySelector(':scope > button.tool-activity-preview-more'), null);
 });
 
+test('a thought cut short offers the rest only where the host can be asked for it', async (t) => {
+  const { root, document, window } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event'],
+  });
+  window.matchMedia = () => ({ matches: true });
+  const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');
+  const thought = { id: 'r1', kind: 'thought', text: 'One more look', remoteOutputTruncated: 9_000 };
+  for (const [scope, host, offered] of [
+    ['test-thought-asked', { readTranscriptItem: () => new Promise(() => {}) }, 1],
+    ['test-thought-mute', {}, 0],
+  ]) {
+    window.mixdogDesktop = host;
+    t.after(() => resetToolDisclosureScope(scope));
+    const group = React.createElement(ToolActivityGroup, {
+      key: scope,
+      items: [thought],
+      disclosureScope: scope,
+    });
+    await act(async () => root.render(group));
+    await act(async () => document.querySelector('.tool-activity-header').click());
+    await act(async () => document.querySelector('.thought-more').click());
+    assert.equal(document.querySelectorAll('.thought-more').length, offered, scope);
+  }
+});
+
 test('ceilRowHeight rounds up to device-pixel boundaries', async (t) => {
   const { window } = installTestDom(t, {
     rootId: 'root',

@@ -476,6 +476,60 @@ async fn a_thought_between_two_texts_keeps_its_place_for_every_client() {
     assert_eq!((&told["meta"]["at"], &told["meta"]["ext"]["startedAt"]), (&json!(12_000), &json!(10_000)), "{told}");
 }
 
+/// What a reply thinks and says after some of its calls stands below them for every client, one that comes in at any point of
+/// the reply among them, before its message is stored, after it, and in the history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_follows_the_calls_of_a_reply_stands_below_them_for_every_client() {
+    let mut stage = Stage::new().await;
+    stage.starts("a", "read").await;
+    stage.starts("b", "grep").await;
+    let thought = stage.thinks("weighing").await;
+    stage.port().thought_settled(thought.clone()).await.expect("the thought settles");
+    let mut expected = vec!["call:a read a", "call:b grep b", "thinking weighing"];
+    for step in ["c", "Done.", "d"] {
+        stage.attach(true).await;
+        stage.attach(false).await;
+        assert_eq!(stage.rows().await, expected);
+        match step {
+            "c" => {
+                stage.starts("c", "read").await;
+                stage.completes("a", "read").await;
+                expected.push("call:c read c");
+            }
+            "d" => {
+                stage.starts("d", "read").await;
+                expected.push("call:d read d");
+            }
+            text => {
+                stage.says(text).await;
+                expected.push(text);
+            }
+        }
+        assert_eq!(stage.rows().await, expected);
+    }
+    stage.attach(true).await;
+    stage.attach(false).await;
+    assert_eq!(stage.rows().await, expected);
+    let (text, _) = stage.text.take().expect("the text");
+    let calls: Vec<Value> =
+        [("a", "read"), ("b", "grep"), ("c", "read"), ("d", "read")].map(|(id, name)| json!({ "id": id, "name": name, "arguments": {} })).into();
+    let segments = json!([
+        { "id": thought.id.as_str(), "len": 0, "after": 2, "thought": thought.row() },
+        { "id": text.as_str(), "len": "Done.".len(), "after": 3 },
+    ]);
+    let body = json!({ "role": "assistant", "content": "Done.", "toolCalls": calls, "meta": { "segments": segments } });
+    stage
+        .port()
+        .commit_item(ItemCommit { iid: text, role: Some("assistant".into()), model: true, visible: true, body, prompt: None })
+        .await
+        .expect("the reply");
+    assert_eq!(stage.rows().await, expected);
+    stage.ends(RunOutcome::Completed(Default::default())).await;
+    let stored = stage.directory.history_items(&stage.handle.id).await.expect("history");
+    let stored: Vec<String> = stored.iter().filter_map(|item| row_of(&serde_json::to_value(item).expect("an item is JSON"))).collect();
+    assert_eq!(stored, expected);
+}
+
 /// A turn that ends in the middle of a thought, stopped or failed (a watchdog's stop), and one whose response never came to be
 /// stored: every client keeps what was said and thought, in its order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -516,6 +570,23 @@ async fn a_retry_that_says_something_first_shows_its_call_below_the_text() {
     assert_eq!(stage.rows().await, ["Now the file.", "call:b:1 read b"]);
     stage.commits(&[("b", "read")]).await;
     assert_eq!(stage.rows().await, ["Now the file.", "call:b:1 read b"]);
+    stage.ends(RunOutcome::Completed(Default::default())).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_that_thinks_first_shows_its_call_below_the_thought() {
+    let mut stage = Stage::new().await;
+    stage.starts("a", "read").await;
+    stage.cut().await;
+    let thought = stage.thinks("once more").await;
+    assert_eq!(stage.rows().await, ["thinking once more"]);
+    stage.port().reasoning_completed(thought.id, thought.text).await.expect("the thought ends");
+    stage.starts("b", "read").await;
+    stage.attach(true).await;
+    stage.attach(false).await;
+    assert_eq!(stage.rows().await, ["thinking once more", "call:b:1 read b"]);
+    stage.commits(&[("b", "read")]).await;
+    assert_eq!(stage.rows().await, ["thinking once more", "call:b:1 read b"]);
     stage.ends(RunOutcome::Completed(Default::default())).await;
 }
 

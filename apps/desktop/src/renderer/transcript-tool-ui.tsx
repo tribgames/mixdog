@@ -1508,23 +1508,24 @@ const ThoughtItem = React.memo(function ThoughtItem({
   const text = String((typeof whole.item.result === 'string' ? whole.item.result : heard.text) ?? '');
   const [read] = useState(thoughtReader);
   const parts = useMemo(() => read(text, live), [read, text, live]);
-  const cut = whole.copyPending;
+  // What a host that cannot be asked cut off is not offered.
+  const load = whole.copyPending ? whole.load : null;
   return parts.map((part, index) => {
-    const last = index === parts.length - 1;
+    const rest = index === parts.length - 1 ? load : null;
     return (
       <ThoughtPartItem
         // biome-ignore lint/suspicious/noArrayIndexKey: a thought only grows at its end; a part's place is its identity.
         key={index}
         part={part}
-        live={live && last}
+        live={live && index === parts.length - 1}
         disclosureKey={disclosureChildKey(disclosureKey, String(index))}
-        more={cut && last ? fullOutputButtonLabel(whole, t('Show more')) : ''}
+        more={rest ? fullOutputButtonLabel(whole, t('Show more')) : ''}
         waiting={whole.loading}
         onMore={
-          cut && last
+          rest
             ? () => {
                 setAsked(true);
-                whole.load?.();
+                rest();
               }
             : undefined
         }

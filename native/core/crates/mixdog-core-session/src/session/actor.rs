@@ -4928,7 +4928,7 @@ impl SessionActor {
         card.map_or_else(|| name.clone(), |live| live.item.id().clone())
     }
 
-    /// Something comes that ends what the cards shown so far wait for (a text the calls after it stand below, another model, a
+    /// Something comes that ends what the cards shown so far wait for (a text or a thought the calls after it stand below, another model, a
     /// user's message, a compaction): no call of a retry takes any of them. Those a cut attempt left go now, `true` when there
     /// were any; those of the attempt still running go when it is cut ([`Self::hold_cut_cards`]).
     pub(super) fn pass_cards(&mut self) -> bool {

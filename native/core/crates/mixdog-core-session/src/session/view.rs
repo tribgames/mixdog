@@ -18,6 +18,7 @@ use mixdog_core_api::feed::GrantAsk;
 use mixdog_core_api::feed::GrantRange;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::FeedId;
+use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::TurnId;
 use mixdog_protocol::ItemMeta;
 use mixdog_protocol::ItemStatus;
@@ -30,16 +31,17 @@ use serde::Serialize;
 use super::frames::Note;
 use super::frames::frame;
 use super::reads::StoredUnit;
+use super::state::LiveItem;
 use super::state::SessionState;
 
 pub(crate) struct SessionView {
     pub feed: FeedId,
     pub summary: Arc<ThreadSummary>,
     pub state: ThreadState,
-    /// The UI window, oldest first, then the in-progress items.
+    /// The UI window, oldest first, and the in-progress items ([`Self::items_of`]).
     pub items: Arc<[Arc<ThreadItem>]>,
-    /// The places among `items` of the rows that settled ahead of their record.
-    settled: Vec<usize>,
+    /// Those of `items` that settled ahead of their record.
+    settled: Vec<ItemId>,
     pub has_older: bool,
     /// The history revision the window's records belong to: the lineage of a positioned grant.
     pub lineage: u64,
@@ -119,7 +121,7 @@ impl SessionView {
             summary,
             state: state.thread_state(storage),
             items,
-            settled: state.window.iter().enumerate().filter(|(_, row)| row.settled).map(|(at, _)| at).collect(),
+            settled: state.window.iter().filter(|row| row.settled).map(|row| row.item.id().clone()).collect(),
             has_older: state.has_older,
             lineage: state.history_rev,
             tail: StoredTail::default(),
@@ -132,7 +134,7 @@ impl SessionView {
         // A record's row is its unit's, whatever its status says.
         let in_progress =
             |item: &ThreadItem| matches!(meta(item).status, Some(ItemStatus::InProgress)) && !meta(item).ext.contains_key(super::reads::HISTORY_POSITION);
-        self.items.iter().enumerate().filter(|(at, item)| self.settled.contains(at) || in_progress(item)).map(|(_, item)| item.as_ref()).collect()
+        self.items.iter().map(|item| item.as_ref()).filter(|item| self.settled.contains(item.id()) || in_progress(item)).collect()
     }
 
     /// Worst-case encoded byte length of a positioned snapshot frame carrying an empty `tail` range (covering the
@@ -209,18 +211,28 @@ impl SessionView {
         (self.unrecorded_items(), has_older, window)
     }
 
-    /// Window rows plus in-progress items (status `inProgress`).
+    /// Window rows, then the in-progress items (status `inProgress`); a call among these stands above the rows shown after it
+    /// with no record, as a client that followed it has it.
     pub fn items_of(state: &SessionState) -> Arc<[Arc<ThreadItem>]> {
-        state
-            .window
-            .iter()
-            .map(|row| row.item.clone())
-            .chain(state.live.iter().map(|live| {
-                let mut item = live.item.clone();
-                meta_mut(&mut item).status = Some(ItemStatus::InProgress);
-                Arc::new(item)
-            }))
-            .collect()
+        let in_progress = |live: &LiveItem| {
+            let mut item = live.item.clone();
+            meta_mut(&mut item).status = Some(ItemStatus::InProgress);
+            Arc::new(item)
+        };
+        let mut items = Vec::with_capacity(state.window.len() + state.live.len());
+        let mut left: Vec<&LiveItem> = state.live.iter().collect();
+        for row in &state.window {
+            left.retain(|live| {
+                let above = live.place < row.place && matches!(live.item, ThreadItem::ToolCall { .. });
+                if above {
+                    items.push(in_progress(live));
+                }
+                !above
+            });
+            items.push(row.item.clone());
+        }
+        items.extend(left.into_iter().map(in_progress));
+        items.into()
     }
 
     pub(crate) fn select(&self, window: &Window) -> Vec<&ThreadItem> {
