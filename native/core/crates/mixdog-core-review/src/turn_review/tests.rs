@@ -177,6 +177,63 @@ pub(super) fn seeded_git_repo_template(name: &str, autocrlf_false: bool, files: 
     })
 }
 
+/// A project folder and its review data as finished turns left them, made once by the product: `make` runs them in the folders it is
+/// given, `ws` (a copy of the repository `repo`) and `data`.
+pub(super) fn reviewed_template<F: Future<Output = ()>>(name: &str, repo: &Path, make: impl FnOnce(PathBuf, PathBuf) -> F + Send) -> PathBuf {
+    cached_template(name, "made.json", |root| {
+        let made = tempfile::tempdir().unwrap();
+        let base = PathBuf::from(plain(&made.path().canonicalize().unwrap()));
+        let (ws, data) = (base.join("ws"), base.join("data"));
+        copy_tree(&repo.join("repo"), &ws);
+        // The build is synchronous and the test that needs it already runs on a runtime.
+        std::thread::scope(|scope| {
+            let (ws, data) = (ws.clone(), data.clone());
+            let runtime = || tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            scope.spawn(move || runtime().block_on(make(ws, data))).join().unwrap();
+        });
+        copy_tree_inner(&base, root);
+        let file_id = super::recovery_fs::capture_root(&plain(&ws), "git").unwrap().file_id;
+        let told = serde_json::json!({ "base": base.to_str().unwrap(), "fileId": file_id.to_string() });
+        std::fs::write(root.join("made.json"), told.to_string()).unwrap();
+    })
+}
+
+/// Copies a [`reviewed_template`] to `ws` and `data`; what its files say of the project folder's place and identity becomes the copy's.
+pub(super) fn copy_reviewed(template: &Path, ws: &Path, data: &Path) {
+    use super::shadow::shadow_dir_name;
+    use super::shadow::shadow_key;
+    let told: serde_json::Value = serde_json::from_slice(&std::fs::read(template.join("made.json")).unwrap()).unwrap();
+    let made_ws = Path::new(told["base"].as_str().unwrap()).join("ws");
+    let (old, new) = (plain(&made_ws), plain(ws));
+    copy_tree(&template.join("ws"), ws);
+    copy_tree_inner(&template.join("data"), data);
+    let shadow = |root: &str| data.join("turn-worktree-snapshots-v1").join(shadow_dir_name(&shadow_key(root)));
+    std::fs::rename(shadow(&old), shadow(&new)).unwrap();
+
+    let file_id = super::recovery_fs::capture_root(&new, "git").unwrap().file_id;
+    let mut moved = vec![(told["fileId"].as_str().unwrap().to_owned(), file_id.to_string())];
+    for spelled in [|path: &str| path.replace('\\', "\\\\"), |path: &str| path.to_owned(), |path: &str| path.replace('\\', "/"), |path: &str| shadow_key(path)]
+    {
+        moved.push((spelled(&old), spelled(&new)));
+    }
+    let mut files = vec![shadow(&new).join(super::shadow::SHADOW_OWNERSHIP_FILE), shadow(&new).join("objects/info/alternates")];
+    let mut folders = vec![data.join("turn-snapshots")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|kind| kind == "json" || kind == "jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, moved.iter().fold(text, |text, (old, new)| text.replace(old, new))).unwrap();
+    }
+}
+
 /// Every file under `dir` with its bytes' length and a cheap checksum, for before/after comparison.
 pub(super) fn tree_listing(dir: &Path) -> Vec<(String, u64, u64)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, u64, u64)>) {

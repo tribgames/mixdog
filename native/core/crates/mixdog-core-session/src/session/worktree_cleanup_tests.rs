@@ -12,8 +12,8 @@ use mixdog_scm::worktree::settings::WorktreeSettings;
 
 use super::worktree_tests::Rig;
 use super::worktree_tests::enter;
+use super::worktree_tests::entered_rig;
 use super::worktree_tests::git;
-use super::worktree_tests::rig;
 use super::worktree_tests::run;
 use super::*;
 
@@ -57,10 +57,18 @@ async fn a_day_later(rig: &Rig) -> JsonValue {
     rig.worktrees.run_worktree_cleanup(&sessions, &options, &CancellationToken::new()).await.unwrap()["removed"].clone()
 }
 
-async fn entered(rig: &Rig) -> (String, PathBuf) {
-    let entered = run(rig, enter("feat", "c1")).await.unwrap();
+async fn entered() -> (Rig, String, PathBuf) {
+    let (rig, entered) = entered_rig(false).await;
     let workspace = &entered["workspace"];
-    (workspace["worktreeId"].as_str().unwrap().to_owned(), PathBuf::from(workspace["cwd"].as_str().unwrap()))
+    (rig, workspace["worktreeId"].as_str().unwrap().to_owned(), PathBuf::from(workspace["cwd"].as_str().unwrap()))
+}
+
+/// The worktree the session entered and left again, taken by the cleanup a day later.
+async fn left_and_taken() -> (Rig, String, PathBuf) {
+    let (rig, id, cwd) = entered().await;
+    run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
+    assert_eq!(a_day_later(&rig).await, json!([id]));
+    (rig, id, cwd)
 }
 
 async fn next_turn(rig: &Rig) -> Result<Option<JsonValue>, ScmFailure> {
@@ -68,9 +76,8 @@ async fn next_turn(rig: &Rig) -> Result<Option<JsonValue>, ScmFailure> {
 }
 
 #[tokio::test]
-async fn only_what_works_in_the_folder_keeps_it_and_the_next_turn_finds_it_again() {
-    let rig = rig();
-    let (id, cwd) = entered(&rig).await;
+async fn what_works_in_the_folder_keeps_it() {
+    let (rig, _, cwd) = entered().await;
     let folder = cwd.to_string_lossy().into_owned();
     let session = |id: &str, active: bool| LiveSession { id: id.into(), cwd: Some(folder.clone()), active, ..LiveSession::default() };
 
@@ -91,7 +98,12 @@ async fn only_what_works_in_the_folder_keeps_it_and_the_next_turn_finds_it_again
     assert_eq!(a_day_later(&rig).await, json!([]), "a worker is being started for it");
     drop(spawn);
     assert!(cwd.join("f.txt").exists());
+}
 
+#[tokio::test]
+async fn an_open_conversation_keeps_nothing_and_its_next_turn_finds_the_folder_again() {
+    let (rig, id, cwd) = entered().await;
+    let folder = cwd.to_string_lossy().into_owned();
     assert_eq!(a_day_later(&rig).await, json!([id]), "the conversation being open keeps nothing");
     assert!(!cwd.exists());
     next_turn(&rig).await.unwrap();
@@ -102,8 +114,7 @@ async fn only_what_works_in_the_folder_keeps_it_and_the_next_turn_finds_it_again
 
 #[tokio::test]
 async fn a_worktree_that_cannot_come_back_refuses_the_turn_and_never_moves_it() {
-    let rig = rig();
-    let (id, cwd) = entered(&rig).await;
+    let (rig, id, cwd) = entered().await;
     assert_eq!(a_day_later(&rig).await, json!([id]));
     git(&rig.repo, &["branch", "-D", "feat"]);
     let refused = next_turn(&rig).await.unwrap_err();
@@ -118,26 +129,26 @@ async fn a_worktree_that_cannot_come_back_refuses_the_turn_and_never_moves_it() 
 }
 
 #[tokio::test]
-async fn a_worktree_left_and_taken_is_entered_again_and_a_lost_one_is_replaced() {
-    let rig = rig();
-    let (id, cwd) = entered(&rig).await;
-    let back = |call: &str| SessionOp::Return { session_id: None, tx_id: format!("{call}:return") };
-    run(&rig, back("c2")).await.unwrap();
-    assert_eq!(a_day_later(&rig).await, json!([id]));
+async fn a_worktree_left_and_taken_is_entered_again() {
+    let (rig, id, cwd) = left_and_taken().await;
     let again = run(&rig, enter("other", "c4")).await.unwrap();
     assert_eq!((&again["workspace"]["worktreeId"], &again["workspace"]["branch"]), (&json!(id), &json!("feat")));
     assert!(cwd.join("f.txt").exists());
+}
 
-    run(&rig, back("c5")).await.unwrap();
-    assert_eq!(a_day_later(&rig).await, json!([id]));
+#[tokio::test]
+async fn a_worktree_left_and_taken_whose_branch_is_lost_is_replaced() {
+    let (rig, ..) = left_and_taken().await;
     git(&rig.repo, &["branch", "-D", "feat"]);
     let new = run(&rig, enter("other", "c6")).await.unwrap();
     assert_eq!(new["workspace"]["branch"], "other");
     assert!(Path::new(new["workspace"]["cwd"].as_str().unwrap()).join("f.txt").exists());
+}
 
-    // Its branch is all a merge needs, and a merge gives the worktree up as it always did.
-    run(&rig, back("c7")).await.unwrap();
-    assert_eq!(a_day_later(&rig).await, json!([new["workspace"]["worktreeId"]]));
+/// Its branch is all a merge needs, and a merge gives the worktree up as it always did.
+#[tokio::test]
+async fn a_worktree_left_and_taken_is_merged_and_given_up() {
+    let (rig, ..) = left_and_taken().await;
     let merged = run(&rig, SessionOp::Merge { session_id: None, tx_id: "c8:merge".into() }).await.unwrap();
     assert_eq!((&merged["merged"], &merged["cleanup"]["removed"]), (&json!(true), &json!(true)), "{merged}");
     assert!(rig.worktrees.retired_of_session("lead", &CancellationToken::new()).await.unwrap().is_none());
@@ -146,8 +157,7 @@ async fn a_worktree_left_and_taken_is_entered_again_and_a_lost_one_is_replaced()
 /// Rule 5: a record that is only kept does not block; a turn running in the folder, and a sub-agent that can go on, do.
 #[tokio::test]
 async fn a_closed_sub_agents_record_does_not_block_a_removal() {
-    let rig = rig();
-    let (_, cwd) = entered(&rig).await;
+    let (rig, _, cwd) = entered().await;
     run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
     let sub = LiveSession { id: "sub".into(), cwd: Some(cwd.to_string_lossy().into_owned()), owner_closed: true, ..LiveSession::default() };
     let admission = rig.ws.folder_admission(Some("lead"));

@@ -401,16 +401,29 @@ async fn a_question_nobody_answers_ends_the_command_with_a_plain_result() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_closed_prompt_does_not_come_back_and_the_command_goes_to_the_background() {
-    let on = asking();
-    let call = on.run("x1", serde_json::json!({ "command": "Read-Host 'Name?'", "interactive": true, "wait_ms": 60_000 }));
+    let (on, goes_on, asked_again, other) = (asking(), Gate::new(), Gate::new(), Gate::new());
+    let again = "[Console]::Write('Sure? [y/n] ')";
+    let asks_twice = format!("[Console]::Write('Name? '); {}; {again}; {}; Read-Host", goes_on.wait(), asked_again.wait());
+    let asks_later = format!("{}; Start-Sleep -Milliseconds 300; {again}; Read-Host", other.wait());
+    let run = |call: &str, command: &str| on.run(call, serde_json::json!({ "command": command, "interactive": true, "wait_ms": 60_000 }));
+    let (closed, asking_still) = (run("x1", &asks_twice), run("x2", &asks_later));
     let prompt = on.prompt("").await;
     assert_eq!(on.reply(&prompt.id, PromptReply::Dismiss).await, Ok(PromptOutcome::Accepted));
+    goes_on.open().await;
+    asked_again.open().await;
+    // The same question, asked later by a command whose prompt nobody closed, does open one.
+    other.open().await;
+    on.prompt(&prompt.id).await;
+    let open: Vec<String> = on.runtime.prompts().0.into_iter().map(|open| open.task_id).collect();
+    assert_eq!(open, ["task-x2"], "the closed prompt came back");
     pass(Duration::from_secs(60)).await;
-    let shown = result(call).await;
+    let shown = result(closed).await;
     assert!(shown.contains("moved to background") && !shown.contains("input:"), "{shown}");
-    assert!(on.runtime.prompts().0.is_empty());
-    on.rig.manager.kill(&ProcessHandle::from("task-x1")).unwrap();
+    for task in ["task-x1", "task-x2"] {
+        on.rig.manager.kill(&ProcessHandle::from(task)).unwrap();
+    }
     on.completion("task-x1").await;
+    result(asking_still).await;
 }
 
 /// `choice` reads the hidden console of an ordinary background command: a person may stop it, or have it run again where it can ask.
