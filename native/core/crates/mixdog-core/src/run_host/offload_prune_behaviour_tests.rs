@@ -143,6 +143,52 @@ async fn a_github_raw_output_the_stored_transcript_no_longer_names_goes_at_the_o
     assert!(!exists(&shown), "the raw output the stored compaction no longer names is removed");
 }
 
+/// The results of a session that is not open go by what is stored alone: its own transcript and archives, and those of the
+/// sessions that copied from it, also once it is deleted itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_tool_results_no_conversation_references_go() {
+    let data = tempfile::tempdir().expect("data dir");
+    let id = ThreadId::from("sess_stored");
+    let store = ToolResultArtifacts::new(io(), data.path(), id.as_str());
+    let deleted = ToolResultArtifacts::new(io(), data.path(), "sess_gone");
+    let reached = persist(&store, "reached through the kept archive").await;
+    let kept = persist(&store, &json!({ "path": reached }).to_string()).await;
+    let stray = persist(&store, "nothing names this").await;
+    let copied = persist(&deleted, "a copy names this").await;
+    let lost = persist(&deleted, "its session is gone").await;
+    for path in [&reached, &kept, &stray, &copied, &lost] {
+        age(path);
+    }
+    let rig = Rig::new();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    let (listings, prunes) = (tokio::sync::watch::channel(0).0, tokio::sync::watch::channel(0).0);
+    deps.compaction = Arc::new(Pruning { rig: rig.compaction.clone(), data: data.path().to_path_buf(), listings, prunes });
+    let creator = SessionDirectory::new(rig.deps());
+    for (session, fields, named) in
+        [(&id, json!({ "cwd": "/ws" }), &kept), (&ThreadId::from("sess_copy"), json!({ "cwd": "/ws", "offloadSources": ["sess_gone"] }), &copied)]
+    {
+        creator.create_with_id(session.clone(), fields.as_object().cloned().expect("object"), json!({})).await.expect("create");
+        rig.store.seed(session, vec![item("a1".to_owned(), &json!({ "role": "assistant", "content": format!("[archived: {named}]") }))]);
+    }
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let paths = |paths: &[&String]| paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+    assert!(directory.prune_stored_tool_results("sess_stored", std::slice::from_ref(&id), paths(&[&reached, &kept, &stray]), &cancel).await);
+    assert!(directory.prune_stored_tool_results("sess_gone", &[], paths(&[&copied, &lost]), &cancel).await);
+    assert_eq!([&reached, &kept, &stray, &copied, &lost].map(|path| exists(path)), [true, true, false, true, false]);
+
+    // Work in the background uses the session's files after its turn; an open session's own prune judges its results.
+    assert!(!directory.thread_or_its_work_running(&id).await);
+    rig.work.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(directory.thread_or_its_work_running(&id).await);
+    rig.work.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+    let unsaved = persist(&store, "named by what is not saved yet").await;
+    age(&unsaved);
+    assert!(directory.prune_stored_tool_results("sess_stored", &[id], paths(&[&unsaved]), &cancel).await);
+    assert!(exists(&unsaved));
+}
+
 #[async_trait]
 impl ManualCompaction for Pruning {
     async fn compact(

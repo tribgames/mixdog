@@ -1318,6 +1318,8 @@ pub struct Real {
     pub acp_agents: Arc<mixdog_acp::agents::Agents>,
     /// The reconcile of the agents' session storage the idle sweep repeats while a preset was busy; none for a core borrowing another's agent home.
     pub acp_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>,
+    /// The sessions that came to rest, for the sweep of their TEMP.
+    pub rested_temps: Arc<crate::temp_sweep::RestedSessions>,
     /// The agent registry, as composed: a test reads the worker rows through it, as the pool and the status do.
     #[cfg(test)]
     pub agent_registry: Arc<mixdog_core_session::session::agent_registry::AgentRegistry>,
@@ -1576,6 +1578,23 @@ impl Real {
                 .with_agent_storage(self.acp_storage.clone())
                 .with_session_files(session_files),
         )
+    }
+
+    /// The sweeps of what the sessions leave to be thrown away; `migration_ready` is off while an earlier version's sessions convert.
+    pub fn temp_sweeper(
+        &self,
+        data_dir: &std::path::Path,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        migration_ready: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<crate::temp_sweep::TempSweeper> {
+        let sessions = Arc::new(crate::temp_sweep::CoreTempSessions {
+            index: self.catalog_index.clone(),
+            directory: self.directory.clone(),
+            exec: self.exec.clone(),
+            terminal: self.terminal.clone(),
+            earlier: std::sync::Mutex::new(None),
+        });
+        Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions, self.rested_temps.clone()))
     }
 
     /// The very first stop step (daemon.mjs:285, `stopHeartbeat?.()`): the timers are cleared at once and no check begins after it.
@@ -2205,6 +2224,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The sessions' result caches (Node's `read-cache.mjs` maps): they live as long as the session, so one value serves every run, the manual
     // compaction and the workspace change; a session the read state releases or forgets loses them.
     let reuses: Arc<mixdog_core::run_host::result_reuse::LiveReuses> = Arc::default();
+    let rested_temps: Arc<crate::temp_sweep::RestedSessions> = Arc::default();
     reuses.bind(&read_state);
     let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
     let process = ProcessServices::production(ProcessInputs {
@@ -4518,6 +4538,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let acp_processes: Arc<dyn mixdog_core_session::session::purge::SessionAgentProcesses> =
                 Arc::new(crate::acp_tools::SessionAgents { agents: acp_agents.clone(), config: config.clone() });
             let forget_shell_strip = crate::exec::forget_thread_for(&b.exec);
+            let rested_temps = rested_temps.clone();
             move |runs| mixdog_core_session::session::SessionDeps {
                 archive: archive.clone(),
                 completion_holders: Arc::default(),
@@ -4576,6 +4597,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                             session_ext_host.clone(),
                         );
                         let (rested_reuses, rested_sides) = (reuses.clone(), side_store.clone());
+                        let (resting_temps, unloaded_temps) = (rested_temps.clone(), rested_temps.clone());
                         let (routes, exclusions, logins, delegated, deleted_goals) =
                             (session_routes.clone(), exclusions.clone(), session_saved_logins.clone(), session_delegated.clone(), early_goals.clone());
                         let ended_providers = registry.clone();
@@ -4584,6 +4606,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                             // The thread rested: drop its reusable read-text cache; its last side-question request and the warm chain's copy become the stored form (one store read for both).
                             rested: vec![
                                 Arc::new(move |id: &str| rested_reuses.release_rested(id)),
+                                Arc::new(move |id: &str| resting_temps.note(id)),
                                 Arc::new(move |id: &str| {
                                     if tokio::runtime::Handle::try_current().is_ok() {
                                         let sides = rested_sides.clone();
@@ -4596,6 +4619,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                             ],
                             // The runtime is gone: its parked provider sockets and chains (the session's HTTP pin and throttled conversation stay until it ends), the listener on its turns, its Lead's view of its agents, its idle goal slot, idle room recent rows, and any pinned ext-host worker state.
                             unloaded: vec![
+                                Arc::new(move |id: &str| unloaded_temps.note(id)),
                                 Arc::new(move |id: &str| providers.release_unloaded_session(id)),
                                 Arc::new(move |id: &str| worker_turns.forget(id)),
                                 Arc::new(move |id: &str| agents.forget_scope(id)),
@@ -6708,6 +6732,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         handed_tools: kept_handed_tools,
         acp_agents,
         acp_storage,
+        rested_temps,
         #[cfg(test)]
         agent_registry,
         #[cfg(test)]

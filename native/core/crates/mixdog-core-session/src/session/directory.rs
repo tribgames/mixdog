@@ -2253,6 +2253,39 @@ impl SessionDirectory {
             .collect()
     }
 
+    /// Whether thread `id` may use its files now: a turn runs, starts, settles or waits to run, a call went on past its turn, or
+    /// the thread is being opened or created.
+    pub fn thread_working(&self, id: &ThreadId) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some(handle) = self.handle(id) else { return self.inner.lock_shard(id).contains_key(id) };
+        let cell = &handle.cell;
+        cell.run.load().is_some()
+            || [&cell.turn_held, &cell.turn_pending, &cell.queue_holds_work, &cell.ui_busy, &cell.compacting].into_iter().any(|flag| flag.load(SeqCst))
+            || [&cell.starting_turns, &cell.deferring].into_iter().any(|count| count.load(SeqCst) != 0)
+            || !cell.detached_tools_snapshot().is_empty()
+    }
+
+    /// [`Self::thread_working`], and the work the thread left in the background: an agent or a tool call it started, a shell
+    /// job, its external agent's process.
+    pub async fn thread_or_its_work_running(&self, id: &ThreadId) -> bool {
+        let (work, thread) = (&self.deps().work, id.as_str());
+        self.thread_working(id)
+            || self.deps().deletion.has_running_agent_process(thread)
+            || work.has_active(thread, "agent", false).await
+            || work.has_active(thread, "tool", false).await
+            || work.has_active(thread, "shell", false).await
+    }
+
+    /// Deletes of `candidates`, old tool results in the folder `segment`, those no stored conversation references
+    /// ([`super::actor::prune_stored`]); `owners` are the listed sessions the folder belongs to. An open one is left alone: its
+    /// own prune judges by what it has not saved yet too. `false` when no folder can be judged now.
+    pub async fn prune_stored_tool_results(&self, segment: &str, owners: &[ThreadId], candidates: Vec<std::path::PathBuf>, cancel: &CancellationToken) -> bool {
+        if owners.iter().any(|owner| self.inner.lock_shard(owner).contains_key(owner)) {
+            return true;
+        }
+        super::actor::prune_stored(self.deps(), segment, owners, candidates, cancel).await
+    }
+
     /// Number of loaded threads without cloning thread identifiers.
     pub fn loaded_count(&self) -> usize {
         self.inner.shards.iter().map(|shard| lock(shard).values().filter(|slot| matches!(slot, Slot_::Loaded(_))).count()).sum()

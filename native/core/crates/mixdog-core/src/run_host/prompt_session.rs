@@ -298,10 +298,10 @@ impl SessionPrompt {
 
 /// `scratchEnvironmentLine(sessionId)`.
 pub fn scratch_environment_line(session_id: &str, sources: &dyn PromptSources) -> String {
-    sources
-        .scratch_dir(session_id)
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(String::new, |dir| format!("- Scratch: {dir} — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point here."))
+    sources.scratch_dir(session_id).filter(|dir| !dir.is_empty()).map_or_else(String::new, |dir| {
+        let temp = mixdog_tools::exec::COMMAND_TEMP;
+        format!("- Scratch: {dir} — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point to its {temp} folder, which is thrown away.")
+    })
 }
 
 /// Compact notice telling an isolated worker (or sub-agent confined to the same copy) its copy root,
@@ -714,8 +714,8 @@ mod tests {
         fn shell_name(&self) -> &'static str {
             "Bash"
         }
-        fn scratch_dir(&self, _: &str) -> Option<String> {
-            None
+        fn scratch_dir(&self, id: &str) -> Option<String> {
+            (id == "sess_scratch").then(|| "/data/scratch/s.1".into())
         }
         fn shell_tools_line(&self) -> String {
             String::new()
@@ -741,6 +741,15 @@ mod tests {
         let paths =
             PromptPaths { plugin_root: Path::new("/no-rules"), data_dir: Path::new("/no-data"), files: &mixdog_core_prompt::prompt::source_files::LiveFiles };
         compose_session_prompt(input, &paths, &Sources)
+    }
+
+    #[test]
+    fn the_scratch_line_tells_the_kept_folder_from_the_one_thrown_away() {
+        assert_eq!(
+            scratch_environment_line("sess_scratch", &Sources),
+            "- Scratch: /data/scratch/s.1 — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point to its cmd-temp folder, which is thrown away."
+        );
+        assert_eq!(scratch_environment_line("sess_none", &Sources), "");
     }
 
     #[test]

@@ -1612,6 +1612,16 @@ impl ComposedCore {
         self.real.sweep_store(data_dir, stop)
     }
 
+    /// The sweeps of the sessions' temporary files (`Real::temp_sweeper`).
+    pub fn temp_sweeper(
+        &self,
+        data_dir: &std::path::Path,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        migration_ready: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<crate::temp_sweep::TempSweeper> {
+        self.real.temp_sweeper(data_dir, ownership, migration_ready)
+    }
+
     /// The one catalog index: the migration that converts the sessions behind the serving core takes each one in through it.
     pub fn catalog_index(&self) -> Arc<mixdog_store::sqlite::SqliteStore> {
         self.real.catalog_index.clone()

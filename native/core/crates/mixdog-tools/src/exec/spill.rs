@@ -612,6 +612,13 @@ impl LogWriter {
         if lock(&self.shared.state).gaps.iter().any(Option::is_some) { LogsClosed::Incomplete } else { LogsClosed::Complete }
     }
 
+    /// Names the job's owner and process in its ownership record, before the first drain writes it.
+    pub fn name_process(&self, owner: &str, pid: u32) {
+        let mut fields = lock(&self.shared.fields);
+        fields.insert("ownerSessionId".into(), owner.into());
+        fields.insert("pid".into(), pid.into());
+    }
+
     /// Adds `fields` to the job's ownership record (`publishShellJobRecord` of a promoted job): the record is written again
     /// with them on the logs' lane, not waited for; one the logs' creation has not written yet is written with them.
     pub fn describe(&self, fields: serde_json::Map<String, serde_json::Value>) {

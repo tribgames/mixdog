@@ -173,12 +173,20 @@ async fn copy_transcripts(deps: &SessionDeps, own: &ThreadId, unknown: oneshot::
     Some(mixdog_js::json_stringify(&Value::Array(out)))
 }
 
-/// A cancelled prune stops at the next session: the next prune reads the rest.
 async fn scan_unknown(deps: &SessionDeps, own: &ThreadId, unknown: Vec<(String, i64)>, jobs: &mpsc::UnboundedSender<JobDone>, cancel: &CancellationToken) {
+    if scanned(deps, own, unknown, cancel).await {
+        let (told, _) = oneshot::channel();
+        let _ = jobs.send(JobDone::PruneOffloads(told));
+    }
+}
+
+/// Reads the sets of `unknown`, a batch of them; whether fewer are unknown now. A cancelled scan stops at the next session: the
+/// next one reads the rest.
+async fn scanned(deps: &SessionDeps, own: &ThreadId, unknown: Vec<(String, i64)>, cancel: &CancellationToken) -> bool {
     let before = unknown.len();
     for (session, ordinal) in unknown.into_iter().take(OFFLOAD_SCAN_BATCH) {
         if cancel.is_cancelled() {
-            return;
+            return false;
         }
         match stored_messages(deps, &ThreadId::from(session.clone())).await {
             Ok(Some(messages)) => {
@@ -195,10 +203,54 @@ async fn scan_unknown(deps: &SessionDeps, own: &ThreadId, unknown: Vec<(String, 
             }
         }
     }
-    if deps.store.copies_of(own).await.is_ok_and(|after| after.unknown.len() < before) {
-        let (told, _) = oneshot::channel();
-        let _ = jobs.send(JobDone::PruneOffloads(told));
+    deps.store.copies_of(own).await.is_ok_and(|after| after.unknown.len() < before)
+}
+
+/// [`copy_transcripts`] with the sets not known yet read first; `None` when they cannot all be known.
+async fn known_copy_transcripts(deps: &SessionDeps, own: &ThreadId, cancel: &CancellationToken) -> Option<String> {
+    loop {
+        let (unknown_tx, unknown) = oneshot::channel();
+        if let Some(copies) = copy_transcripts(deps, own, unknown_tx).await {
+            return Some(copies);
+        }
+        if !scanned(deps, own, unknown.await.ok()?, cancel).await {
+            return None;
+        }
     }
+}
+
+/// A prune of `candidates`, tool results of one folder, by what is stored alone: for `owners`, the listed sessions the folder
+/// belongs to (`segment`, its name, when none does), none of them open here. A session with input still queued, or one that
+/// cannot be read, keeps them. `false` when no folder can be judged now: whom the results are referenced by is not known.
+pub(in crate::session) async fn prune_stored(
+    deps: &Arc<SessionDeps>,
+    segment: &str,
+    owners: &[ThreadId],
+    candidates: Vec<std::path::PathBuf>,
+    cancel: &CancellationToken,
+) -> bool {
+    let mut lists = Vec::new();
+    for owner in owners {
+        let (store, read) = (deps.store.clone(), owner.clone());
+        let queued = mixdog_core_base::support::on_lane(deps.lanes.io, cancel, move |lane| store.queued_ids(lane, &read)).await;
+        if !matches!(queued, Ok(Ok(queued)) if queued.is_empty()) {
+            return true;
+        }
+        let Ok(Some(messages)) = stored_messages(deps, owner).await else { return true };
+        lists.push(Value::Array(messages));
+    }
+    let own = owners.first().cloned().unwrap_or_else(|| ThreadId::from(segment));
+    let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let copies = {
+        let (deps, own, cancel, known) = (deps.clone(), own.clone(), cancel.clone(), known.clone());
+        Box::pin(async move {
+            let copies = known_copy_transcripts(&deps, &own, &cancel).await;
+            known.store(copies.is_some(), SeqCst);
+            copies
+        })
+    };
+    deps.compaction.prune_offloads(&own, candidates, mixdog_js::json_stringify(&Value::Array(lists)), copies).await;
+    known.load(SeqCst)
 }
 
 impl SessionActor {
