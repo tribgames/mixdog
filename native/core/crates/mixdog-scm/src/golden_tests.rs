@@ -198,7 +198,7 @@ pub(crate) fn engine_scratch() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("mixdog-scm-test-{}-{nanos}", std::process::id()))
 }
 
-fn scm() -> std::sync::Arc<Scm> {
+pub(crate) fn scm() -> std::sync::Arc<Scm> {
     Scm::new(TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, engine_scratch())
 }
 
@@ -993,7 +993,7 @@ async fn a_managed_worktree_is_created_refused_while_unmerged_then_merged_and_re
 }
 
 /// A store over a clean repository, holding one ready worktree for each `(session, name)`.
-async fn managed_worktrees<const N: usize>(
+pub(crate) async fn managed_worktrees<const N: usize>(
     owners: [(&str, &str); N],
 ) -> (
     tempfile::TempDir,
@@ -1023,8 +1023,8 @@ async fn managed_worktrees<const N: usize>(
     (guard, data, repo, worktrees, made.try_into().unwrap(), cancel)
 }
 
-const FIRST: (&str, &str) = ("s1", "first");
-const SECOND: (&str, &str) = ("s2", "second");
+pub(crate) const FIRST: (&str, &str) = ("s1", "first");
+pub(crate) const SECOND: (&str, &str) = ("s2", "second");
 
 #[tokio::test]
 async fn a_removal_is_decided_then_finished_and_keeps_work_reachable() {
@@ -1274,7 +1274,7 @@ async fn a_registered_recovery_store_keeps_its_worktree_through_a_restart_until_
     worktrees.with_recovery_store(data.path(), &directory, RecoveryAction::Write, || async { Ok(()) }, &cancel).await.unwrap();
 }
 
-fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+pub(crate) fn link_dir(target: &std::path::Path, link: &std::path::Path) {
     #[cfg(windows)]
     let made = std::os::windows::fs::symlink_dir(target, link).is_ok()
         || std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().is_ok_and(|o| o.status.success());
@@ -1343,8 +1343,7 @@ async fn a_snapshot_owned_by_another_session_is_refused_without_a_live_lease() {
     assert!(!path.exists());
 }
 
-/// A checkout someone linked shared folders into by hand goes once its links were found: they are taken off, and what they lead
-/// to keeps every file.
+/// A checkout someone linked shared folders into by hand goes, and what the links lead to keeps every file.
 #[tokio::test]
 async fn a_checkout_linked_by_hand_goes_without_what_its_links_lead_to() {
     let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
@@ -1356,7 +1355,6 @@ async fn a_checkout_linked_by_hand_goes_without_what_its_links_lead_to() {
     for parent in [&checkout, &nested] {
         link_dir(&shared, &parent.join("node_modules"));
     }
-    worktrees.record_found_links(&entry.id, &cancel).await.unwrap();
     let removed = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await.unwrap();
     assert_eq!(removed["removed"], true, "{removed}");
     assert!(!checkout.exists());
@@ -1364,19 +1362,16 @@ async fn a_checkout_linked_by_hand_goes_without_what_its_links_lead_to() {
 }
 
 #[tokio::test]
-async fn an_unrecorded_link_still_refuses_the_removal_and_nothing_is_deleted() {
+async fn an_unrecorded_link_is_unlinked_itself_and_the_removal_finishes() {
     let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     let shared = data.path().join("elsewhere");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("pkg.txt"), "kept\n").unwrap();
     link_dir(&shared, &std::path::Path::new(&entry.path).join("deps"));
-    let refused = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await;
-    let remaining = match refused {
-        Ok(result) => result["remaining"].to_string(),
-        Err(failure) => failure.to_string(),
-    };
-    assert!(remaining.contains("linked folders it did not create") || remaining.contains("unrecorded-links") || remaining.contains("deps"), "{remaining}");
-    assert!(std::path::Path::new(&entry.path).join("deps").exists());
+    let removed = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await.unwrap();
+    assert_eq!(removed["removed"], true, "{removed}");
+    assert!(!std::path::Path::new(&entry.path).exists());
+    assert!(worktrees.record(&cancel, &entry.id).await.unwrap().is_none(), "nothing is left deleting");
     assert_eq!(std::fs::read_to_string(shared.join("pkg.txt")).unwrap(), "kept\n");
 }
 
@@ -2135,6 +2130,35 @@ async fn a_new_transaction_of_a_session_that_retains_a_worktree_returns_it() {
         worktrees.create(CreateRequest { tx_id: "t3".into(), name_hint: "third".into(), branch: Some("topic".into()), ..request }, &cancel).await.unwrap();
     assert_ne!(exact.id, first.id, "an exact branch settles only its own transaction");
     assert_eq!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().len(), 2);
+}
+
+/// On a critically low disk no worktree is made, however small the checkout; the refusal carries what is free and what to do.
+#[tokio::test]
+async fn a_critically_low_disk_refuses_a_worktree_before_anything_is_made() {
+    use crate::worktree::manager::CreateRequest;
+    use crate::worktree::manager::Worktrees;
+    use mixdog_fsio::space::GIB;
+    use mixdog_fsio::space::Space;
+    use mixdog_fsio::space::testing::set_space;
+    let (_guard, repo, _head) = clean_fixture_repo();
+    let data = real_tempdir();
+    let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
+    let cancel = CancellationToken::new();
+    let request = CreateRequest { project_path: repo.clone(), session_id: "s1".into(), tx_id: "t1".into(), name_hint: "x".into(), ..CreateRequest::default() };
+    set_space(data.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+    let refused = worktrees.create(request.clone(), &cancel).await.unwrap_err();
+    assert_eq!(refused.code(), Some(crate::worktree::errors::WORKTREE_DISK_INSUFFICIENT));
+    let mixdog_core_api::CoreError::DomainError { code, detail, .. } = mixdog_core_api::CoreError::from(refused) else { panic!("not a domain error") };
+    let detail = serde_json::to_value(detail).unwrap();
+    assert_eq!((detail["reason"].as_str(), detail["freeBytes"].as_u64()), (Some("disk-critical"), Some(2 * GIB)));
+    let detail = serde_json::from_value(detail).unwrap();
+    assert_eq!(
+        crate::worktree::texts::failure_text(code.as_deref().unwrap(), Some(&detail)),
+        "The disk is almost full (2.0 GB free). Free up space, then try again."
+    );
+    assert!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().is_empty());
+    set_space(data.path(), Some(Space { free: 5 * GIB, total: 1000 * GIB }));
+    worktrees.create(request, &cancel).await.unwrap();
 }
 
 /// `resolveStartPoint`: a base branch that does not exist is an unsupported repository, a start commit is stored resolved.

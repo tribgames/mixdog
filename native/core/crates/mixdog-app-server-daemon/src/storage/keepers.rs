@@ -189,7 +189,7 @@ impl Checkouts for mixdog_core_session::project::service::ProjectService {
         self.inspected_worktree(id, cancel).await
     }
     async fn delete(&self, id: &str, force: bool, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
-        let answer = self.delete_worktree_with_links(id, force, cancel).await?;
+        let answer = self.delete_worktree_entry(id, force, cancel).await?;
         let removed = &answer["removed"];
         let left = removed["remaining"].as_array().and_then(|left| left.first());
         let why = left.map(|left| left["error"].as_str().or(left["path"].as_str()).unwrap_or_default().to_owned());

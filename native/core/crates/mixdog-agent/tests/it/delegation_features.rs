@@ -841,7 +841,12 @@ async fn a_wake_whose_completions_another_turn_took_leaves_no_task_and_tells_nob
 #[tokio::test(start_paused = true)]
 async fn a_wake_that_ended_quietly_leaves_no_task_and_tells_nobody() {
     backend();
-    let running = mixdog_agent::agent_tool::flow::seams::RunningTask { task_id: "task-1".into(), surface: "shell".into(), label: "npm run dev".into() };
+    let running = mixdog_agent::agent_tool::flow::seams::RunningTask {
+        task_id: "task-1".into(),
+        surface: "shell".into(),
+        label: "npm run dev".into(),
+        running_ms: Some(1_000),
+    };
     let ended = |content: &str| {
         let result = json!({ "content": content, "termination": "quiet" });
         json!([{ "terminal": result }, { "return": result }])

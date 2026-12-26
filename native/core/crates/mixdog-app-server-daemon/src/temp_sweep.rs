@@ -314,6 +314,26 @@ pub struct TempSweeper {
     sweeping: tokio::sync::Mutex<()>,
 }
 
+/// The sweeper as the low-disk check calls it: waited for until the core serves, since an answer of nothing freed would keep
+/// the check from asking again for a day.
+pub struct LateTemps(pub tokio::sync::watch::Receiver<Option<Arc<TempSweeper>>>);
+
+#[async_trait]
+impl mixdog_core_base::disk_watch::Reclaim for LateTemps {
+    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+        let mut bound = self.0.clone();
+        let sweeper = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return 0,
+            bound = bound.wait_for(Option::is_some) => bound.ok().and_then(|sweeper| sweeper.clone()),
+        };
+        match sweeper {
+            Some(sweeper) => sweeper.reclaim_for_space(cancel).await,
+            None => 0,
+        }
+    }
+}
+
 impl TempSweeper {
     #[allow(clippy::disallowed_types, reason = "see TempSweeper::sweeping")]
     pub fn new(data_dir: &Path, lane: MaintenanceIo, ownership: Arc<dyn Ownership>, migration_ready: Arc<AtomicBool>, sessions: Arc<dyn TempSessions>) -> Self {

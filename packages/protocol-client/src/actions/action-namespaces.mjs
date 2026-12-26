@@ -88,6 +88,8 @@ export const ACTION_NAMESPACES = Object.freeze({
     'pruneWorktrees',
     'deleteWorktree',
     'setArchivedSessionWorktrees',
+    'restoreWorktree',
+    'keepWorktree',
     'setProjectConnectorEnabled',
     'clearProjectUndoSnapshots',
   ],

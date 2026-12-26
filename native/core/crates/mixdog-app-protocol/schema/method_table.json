@@ -2325,6 +2325,54 @@
     },
     {
       "class": "C2",
+      "method": "project/restoreWorktree",
+      "mutation": {
+        "domain": "project",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "project",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "ProjectRestoreWorktreeParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "project/keepWorktree",
+      "mutation": {
+        "domain": "project",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "project",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "ProjectKeepWorktreeParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
       "method": "project/setArchivedSessionWorktrees",
       "mutation": {
         "domain": "project",

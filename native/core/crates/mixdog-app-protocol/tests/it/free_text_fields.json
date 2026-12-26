@@ -396,6 +396,22 @@
      ]
     }
    },
+   "project/restoreWorktree": {
+    "/input": {
+     "source": "native/core/crates/mixdog-core-session/src/session/project/service.rs",
+     "fields": [
+      "/entryId"
+     ]
+    }
+   },
+   "project/keepWorktree": {
+    "/input": {
+     "source": "native/core/crates/mixdog-core-session/src/session/project/service.rs",
+     "fields": [
+      "/entryId"
+     ]
+    }
+   },
    "project/setArchivedSessionWorktrees": {
     "/input": {
      "source": "native/core/crates/mixdog-core-session/src/session/project/service.rs",
@@ -4816,6 +4832,9 @@
     "request project/getProjectConnectors /threadId",
     "request project/getProjectUndoSnapshots /threadId",
     "request project/inspectProjectBranch /threadId",
+    "request project/keepWorktree /input/entryId",
+    "request project/keepWorktree /opId",
+    "request project/keepWorktree /threadId",
     "request project/listWorktrees /threadId",
     "request project/manageProjectBranch /opId",
     "request project/manageProjectBranch /threadId",
@@ -4826,6 +4845,9 @@
     "request project/pruneWorktrees /threadId",
     "request project/removeWorktree /opId",
     "request project/removeWorktree /threadId",
+    "request project/restoreWorktree /input/entryId",
+    "request project/restoreWorktree /opId",
+    "request project/restoreWorktree /threadId",
     "request project/selectProjectBranch /opId",
     "request project/selectProjectBranch /threadId",
     "request project/setArchivedSessionWorktrees /input/sessionIds/*",

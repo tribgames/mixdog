@@ -63,10 +63,71 @@ async fn a_task_list_counts_the_shell_work_other_sessions_hold() {
     background_of(&rig, "o2", "sess_elsewhere", "sleep 100").await;
     let listed = body(rig.task.call(&ctx(&rig, "l1"), serde_json::json!({"action": "list"})).await);
     assert!(listed.contains(
-        "[other sessions in this runtime] 0 foreground shell lease(s), 2 background shell job(s) — read-only; only their owner sessions can cancel them."
+        "[other sessions in this runtime] 0 foreground shell lease(s), 2 background shell job(s) — read-only; only their owner sessions, and an agent's lead, can cancel them."
     ));
     assert!(!listed.contains("sleep 100"));
     assert_eq!(rig.runtime.other_owner_shell_work(&ThreadId::from("sess_elsewhere")), (0, 0));
+}
+
+/// A lead ends a command its agent left running, by the id the agent's report names; it reads as unknown to any other session,
+/// the agent's own agents and siblings among them, and only a cancel reaches it.
+#[tokio::test]
+async fn a_lead_cancels_the_shell_of_its_own_agent_and_no_other_session_does() {
+    struct Leads;
+    #[async_trait::async_trait]
+    impl AgentLeads for Leads {
+        async fn leads(&self, lead: &ThreadId, agent: &ThreadId) -> bool {
+            (lead.as_str(), agent.as_str()) == ("t", "sess_agent")
+        }
+    }
+    let rig = rig();
+    let task = TaskTool::new(rig.runtime.clone()).with_leads(Arc::new(Leads));
+    background_of(&rig, "a1", "sess_agent", "sleep 100").await;
+    background_of(&rig, "s1", "sess_stranger", "sleep 100").await;
+    let call = |action: &str, id: &str| serde_json::json!({ "action": action, "task_id": id });
+    assert_eq!(body(task.call(&ctx(&rig, "c0"), call("cancel", "task-s1")).await), "Error: task not found: task-s1");
+    assert_eq!(body(task.call(&ctx(&rig, "c1"), call("read", "task-a1")).await), "Error: task not found: task-a1");
+    let mut agent = ctx(&rig, "c2");
+    agent.thread_id = ThreadId::from("sess_stranger");
+    assert_eq!(body(task.call(&agent, call("cancel", "task-a1")).await), "Error: task not found: task-a1");
+    assert!(rig.runtime.get(&ThreadId::from("sess_agent"), "task-a1").unwrap().is_running());
+
+    let cancelled = body(task.call(&ctx(&rig, "c3"), call("cancel", "task-a1")).await);
+    assert_eq!(cancelled, "status: completed\ntask_id: task-a1\ncancelled: shell/shell");
+    assert!(!rig.runtime.get(&ThreadId::from("sess_agent"), "task-a1").unwrap().is_running());
+    assert!(rig.runtime.get(&ThreadId::from("sess_stranger"), "task-s1").unwrap().is_running());
+}
+
+/// The end of a command names its lead beside the agent's notice only when the lead cancelled it, so the agent's session can keep
+/// it without a turn; the agent's own cancel names nobody.
+#[tokio::test]
+async fn a_command_its_lead_cancelled_says_so_beside_the_agents_notice() {
+    struct Leads;
+    #[async_trait::async_trait]
+    impl AgentLeads for Leads {
+        async fn leads(&self, lead: &ThreadId, _: &ThreadId) -> bool {
+            lead.as_str() == "t"
+        }
+    }
+    let rig = rig();
+    let task = TaskTool::new(rig.runtime.clone()).with_leads(Arc::new(Leads));
+    for (call, canceller, ended_by) in [("n1", "t", serde_json::json!("lead")), ("n2", "sess_agent", serde_json::Value::Null)] {
+        let told: Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let mut agent = ctx(&rig, call);
+        agent.thread_id = ThreadId::from("sess_agent");
+        let sink = told.clone();
+        agent.options.notify = Some(ToolNotify(Arc::new(move |_: &str, meta: &serde_json::Value| {
+            sink.lock().unwrap().push(meta.clone());
+            true
+        })));
+        rig.shell.call(&agent, serde_json::json!({ "command": "sleep 100", "background": true })).await.unwrap();
+        let mut by = ctx(&rig, "c");
+        by.thread_id = ThreadId::from(canceller);
+        let id = format!("task-{call}");
+        task.call(&by, serde_json::json!({ "action": "cancel", "task_id": id })).await.unwrap();
+        let told = told.lock().unwrap();
+        assert_eq!((told.len(), &told[0]["status"], &told[0]["card"]["endedBy"]), (1, &"cancelled".into(), &ended_by), "{told:?}");
+    }
 }
 
 /// A stop that cannot confirm the processes gone answers `unconfirmed` and records it: the row is

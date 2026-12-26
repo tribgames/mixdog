@@ -18,15 +18,15 @@ use crate::run_host::guards::RunningWork;
 /// The shell jobs as the guards ask about them.
 trait ShellWork: Send + Sync {
     fn has_active(&self, owner: &ThreadId, awaited_only: bool) -> bool;
-    /// The jobs `has_active` counts, as (task id, label).
-    fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)>;
+    /// The jobs `has_active` counts, as (task id, label, how long it has run in ms).
+    fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String, u64)>;
 }
 
 impl ShellWork for ExecRuntime {
     fn has_active(&self, owner: &ThreadId, awaited_only: bool) -> bool {
         ExecRuntime::has_active(self, owner, awaited_only)
     }
-    fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)> {
+    fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String, u64)> {
         ExecRuntime::active(self, owner, awaited_only)
     }
 }
@@ -57,13 +57,14 @@ impl RunningWork for ProcessWork {
     }
 
     fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask> {
-        let rows = match surface {
-            "agent" => self.board.running_of(session_id),
-            "tool" => self.calls.running_of(session_id),
-            "shell" => self.shell.active(&ThreadId::from(session_id), awaited_only),
+        let task = |task_id, label, running_ms| RunningTask { task_id, surface: surface.to_owned(), label, running_ms };
+        let untimed = |rows: Vec<(String, String)>| rows.into_iter().map(|(id, label)| task(id, label, None)).collect();
+        match surface {
+            "agent" => untimed(self.board.running_of(session_id)),
+            "tool" => untimed(self.calls.running_of(session_id)),
+            "shell" => self.shell.active(&ThreadId::from(session_id), awaited_only).into_iter().map(|(id, label, ms)| task(id, label, Some(ms))).collect(),
             _ => Vec::new(),
-        };
-        rows.into_iter().map(|(task_id, label)| RunningTask { task_id, surface: surface.to_owned(), label }).collect()
+        }
     }
 }
 
@@ -101,7 +102,7 @@ mod tests {
             fn has_active(&self, _: &ThreadId, _: bool) -> bool {
                 false
             }
-            fn active(&self, _: &ThreadId, _: bool) -> Vec<(String, String)> {
+            fn active(&self, _: &ThreadId, _: bool) -> Vec<(String, String, u64)> {
                 Vec::new()
             }
         }

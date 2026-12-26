@@ -10,6 +10,7 @@ import {
   visualizeFeedbackScriptFor,
   withVisualizeFeedbackScript,
 } from './visualize-feedback.ts';
+import { earlySoundScript, visualizeSoundScriptFor } from './visualize-sound.ts';
 
 const LONG_TOKEN = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0';
 const OPENAI_KEY = 'sk-proj1234567890abcdefXYZ';
@@ -1113,24 +1114,308 @@ test('a password is held, never told; a page that sets its own fields holds noth
   assert.doesNotMatch(JSON.stringify(sent), /hunter2/);
 });
 
-test('sound and a video the user started are told; a muted loop is not', async (t) => {
-  const { window, document, sent } = page(t, '<audio id="song"></audio><video id="loop" muted autoplay loop></video>');
-  const play = (id, muted) => {
-    const node = document.getElementById(id);
-    let paused = false;
-    Object.defineProperty(node, 'paused', { configurable: true, get: () => paused });
-    node.muted = muted;
+/** A page with the sound script in it, its media elements standing in for the browser's. */
+function soundPage(t, body, alone = false, before = () => {}) {
+  const dom = new JSDOM(`<!doctype html><body>${body}</body>`, { runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const media = window.HTMLMediaElement.prototype;
+  const running = new WeakSet();
+  /** Those a `pause` keeps from starting by themselves, until their next source. */
+  const halted = new WeakSet();
+  Object.defineProperty(media, 'paused', {
+    configurable: true,
+    get() {
+      return !running.has(this);
+    },
+  });
+  Object.defineProperty(media, 'currentTime', { configurable: true, writable: true, value: 0 });
+  const start = (node) => {
+    running.add(node);
     node.dispatchEvent(new window.Event('play'));
-    return () => {
-      paused = true;
-      node.dispatchEvent(new window.Event('pause'));
-    };
   };
-  const told = () => sent.filter(({ type }) => type === 'playing').map(({ on }) => on);
-  play('loop', true);
-  assert.deepEqual(told(), []);
-  const stop = play('song', false);
-  assert.deepEqual(told(), [true]);
-  stop();
-  assert.deepEqual(told(), [true, false]);
+  media.play = async function () {
+    start(this);
+  };
+  media.pause = function () {
+    halted.add(this);
+    if (running.delete(this)) this.dispatchEvent(new window.Event('pause'));
+  };
+  window.AudioContext = class extends window.EventTarget {
+    state = 'running';
+    async suspend() {
+      this.turn('suspended');
+    }
+    async resume() {
+      this.turn('running');
+    }
+    async close() {}
+    turn(state) {
+      this.state = state;
+      this.dispatchEvent(new window.Event('statechange'));
+    }
+  };
+  window.AudioNode = class {
+    constructor(context) {
+      this.context = context;
+    }
+    connect() {}
+  };
+  const sent = [];
+  window.__panel = { postMessage: (message) => sent.push(JSON.parse(JSON.stringify(message))) };
+  const trusted = (target, event) => {
+    const impl = jsdomUtils.implForWrapper(event);
+    impl.isTrusted = true;
+    jsdomUtils.implForWrapper(target)._dispatch(impl);
+  };
+  before(window);
+  window.eval(visualizeSoundScriptFor('window.__panel', alone));
+  return {
+    window,
+    halted,
+    start,
+    document: window.document,
+    sent,
+    say: (data, source = window.__panel) =>
+      trusted(window, new window.MessageEvent('message', { data: { ...data, ...tag }, source })),
+    press: async () => {
+      trusted(window.document.body, new window.MouseEvent('click', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    },
+    media: () => visualizeFeedbackPageMessage(sent.filter(({ type }) => type === 'media').at(-1)),
+  };
+}
+
+test('out of sight a page is silent at once; shown again its video stands where it was, and a muted loop never stopped', (t) => {
+  const page = soundPage(t, '<video id="film"></video><video id="loop" muted loop></video><audio id="late"></audio>');
+  const { document, say, sent } = page;
+  const [film, loop, late] = ['film', 'loop', 'late'].map((id) => document.getElementById(id));
+  assert.deepEqual(sent, [{ type: 'sounds', ...tag }], 'it asks whether it is seen');
+  loop.muted = true;
+  loop.play();
+  film.play();
+  film.currentTime = 42;
+  say({ type: 'seen', on: false });
+  assert.deepEqual([film.paused, loop.paused], [true, false]);
+  assert.deepEqual(page.media(), { type: 'media', held: true, places: [{ at: 0, time: 42 }] });
+
+  // Nothing in it starts meanwhile, by its script, by an attribute or a key, or by turning its sound on.
+  film.play();
+  late.play();
+  assert.deepEqual([film.paused, late.paused], [true, true]);
+  loop.muted = false;
+  loop.dispatchEvent(new page.window.Event('volumechange'));
+  assert.equal(loop.paused, true);
+
+  say({ type: 'seen', on: true });
+  assert.deepEqual([film.paused, film.currentTime], [true, 42]);
+  film.play();
+  assert.equal(film.paused, false);
+});
+
+test('a page of muted loops alone holds nothing and plays on', (t) => {
+  const page = soundPage(t, '<video id="loop"></video>');
+  const loop = page.document.getElementById('loop');
+  loop.muted = true;
+  loop.play();
+  page.say({ type: 'seen', on: false });
+  assert.equal(loop.paused, false);
+  assert.equal(page.media(), null);
+});
+
+test('a page cannot tell itself that it is seen', (t) => {
+  const { window, document, say } = soundPage(t, '<audio id="song"></audio>');
+  const song = document.getElementById('song');
+  say({ type: 'seen', on: false });
+  const data = { type: 'seen', on: true, ...tag };
+  window.dispatchEvent(new window.MessageEvent('message', { data, source: window.__panel }));
+  say({ type: 'seen', on: true }, window);
+  song.play();
+  assert.equal(song.paused, true);
+});
+
+test('Web Audio and a sound outside the document rest unseen and go on with the next press', async (t) => {
+  const { window, say, press, media } = soundPage(t, '<button>x</button>');
+  const context = new window.AudioContext();
+  new window.AudioNode(context).connect();
+  const music = new window.Audio();
+  music.play();
+  say({ type: 'seen', on: false });
+  assert.deepEqual([context.state, music.paused, media().held], ['suspended', true, true]);
+  context.resume();
+  context.turn('running');
+  assert.equal(context.state, 'suspended', 'not before it is seen');
+  const second = new window.AudioContext();
+  new window.AudioNode(second).connect();
+  assert.equal(second.state, 'suspended', 'one made meanwhile neither');
+
+  say({ type: 'seen', on: true });
+  assert.deepEqual([context.state, music.paused], ['suspended', true]);
+  await press();
+  assert.deepEqual([context.state, music.paused, media().held], ['running', false, false]);
+
+  // What the page itself stopped stays stopped.
+  say({ type: 'seen', on: false });
+  say({ type: 'seen', on: true });
+  context.suspend();
+  music.pause();
+  await press();
+  assert.deepEqual([context.state, music.paused], ['suspended', true]);
+});
+
+test('the frames inside a page hear of it too, and one that was stopped holds the page', (t) => {
+  const { document, say, media } = soundPage(t, '<iframe id="embed"></iframe>');
+  const embed = document.getElementById('embed').contentWindow;
+  const heard = [];
+  embed.postMessage = ({ type, on }) => heard.push([type, on]);
+  say({ type: 'sounds' }, embed);
+  say({ type: 'seen', on: false });
+  assert.deepEqual(heard, [
+    ['seen', true],
+    ['seen', false],
+  ]);
+  say({ type: 'media', held: true, places: [] }, embed);
+  assert.equal(media().held, true);
+  say({ type: 'sounds' }, embed);
+  assert.deepEqual(heard.at(-1), ['seen', false], 'one that loads again out of sight starts silent');
+});
+
+test('where nothing runs in an inner frame, a player that takes commands is told to pause', (t) => {
+  const { document, say } = soundPage(t, '<iframe id="tube"></iframe>', true);
+  const tube = document.getElementById('tube');
+  Object.defineProperty(tube, 'src', { value: 'https://www.youtube.com/embed/x?enablejsapi=1' });
+  const heard = [];
+  tube.contentWindow.postMessage = (message) => heard.push(message);
+  say({ type: 'seen', on: false });
+  assert.equal(JSON.parse(heard.find((message) => typeof message === 'string')).func, 'pauseVideo');
+});
+
+/** `node` with its source as Chromium loads one: a new source lets `autoplay` start it again, and a seek lands only in what
+ *  is seekable. */
+function loadable({ window, halted, start }, node) {
+  let time = 0;
+  const tell = (type) => node.dispatchEvent(new window.Event(type));
+  const state = { readyState: 0, duration: Number.NaN, end: 0 };
+  const seek = (to) => {
+    time = state.readyState ? Math.min(to, state.end) : to;
+  };
+  Object.defineProperties(node, {
+    readyState: { get: () => state.readyState },
+    duration: { get: () => state.duration },
+    seekable: { get: () => ({ length: state.readyState ? 1 : 0, end: () => state.end }) },
+    currentTime: { get: () => time, set: seek },
+  });
+  return {
+    source() {
+      Object.assign(state, { readyState: 0, duration: Number.NaN, end: 0 });
+      time = 0;
+      halted.delete(node);
+      tell('emptied');
+    },
+    metadata(end) {
+      Object.assign(state, { readyState: 1, duration: 120, end });
+      seek(time);
+      tell('loadedmetadata');
+    },
+    seekableTo(end) {
+      state.end = end;
+      tell('progress');
+    },
+    /** Enough of it is there: the browser starts it by itself, with no script's `play`. */
+    enough() {
+      state.readyState = 4;
+      tell('canplay');
+      if (node.autoplay && node.paused && !halted.has(node)) start(node);
+    },
+  };
+}
+
+for (const [name, load] of [
+  ['its source is there at once', (film) => film.metadata(120)],
+  [
+    'its source comes late',
+    (film) => {
+      film.source();
+      film.metadata(120);
+    },
+  ],
+  [
+    'it can be sought only later',
+    (film) => {
+      film.metadata(0);
+      film.seekableTo(120);
+    },
+  ],
+]) {
+  test(`a page that was let go gets its video back at its place, paused: ${name}`, async (t) => {
+    const page = soundPage(t, '<video id="film" autoplay></video>');
+    const node = page.document.getElementById('film');
+    const film = loadable(page, node);
+    page.say({ type: 'media-to', places: [{ at: 0, time: 42 }] });
+    await new Promise((resolve) => page.window.addEventListener('load', resolve));
+    assert.deepEqual(page.media().places, [{ at: 0, time: 42 }], 'left again before it loads, it keeps its place');
+    load(film);
+    film.enough();
+    assert.deepEqual([node.paused, node.currentTime], [true, 42]);
+    node.play();
+    assert.equal(node.paused, false, 'the page may play it from there');
+  });
+}
+
+test('a video the user starts before it has loaded plays on from its place', async (t) => {
+  const page = soundPage(t, '<video id="film"></video>');
+  const node = page.document.getElementById('film');
+  const film = loadable(page, node);
+  page.say({ type: 'media-to', places: [{ at: 0, time: 42 }] });
+  await new Promise((resolve) => page.window.addEventListener('load', resolve));
+  Object.defineProperty(page.window.navigator, 'userActivation', { value: { isActive: true } });
+  node.play();
+  film.metadata(120);
+  film.enough();
+  assert.deepEqual([node.paused, node.currentTime], [false, 42]);
+});
+
+test('what a page played before the script came is silenced through the note its server put in', (t) => {
+  let context;
+  let music;
+  const { say } = soundPage(t, '', false, (window) => {
+    // A page is noted only in a frame, which this window stands in for.
+    window.eval(earlySoundScript().replace('window.parent === window', 'false'));
+    context = new window.AudioContext();
+    new window.AudioNode(context).connect();
+    music = new window.Audio();
+    music.play();
+  });
+  say({ type: 'seen', on: false });
+  assert.deepEqual([context.state, music.paused], ['suspended', true]);
+});
+
+test('a frame of another site that still sounds is emptied while unseen and loads again when shown', (t) => {
+  const { document, window, say, sent } = soundPage(t, '<iframe id="late"></iframe><iframe id="reached"></iframe>');
+  const went = [];
+  const frames = ['late', 'reached'].map((id) => {
+    const frame = document.getElementById(id);
+    const inner = { postMessage() {}, location: { replace: (url) => went.push([id, url]) } };
+    Object.defineProperties(frame, { src: { value: `https://${id}.test/` }, contentWindow: { value: inner } });
+    return inner;
+  });
+  const hello = (source, late) => {
+    // The event takes only a real window for its source.
+    const event = new window.MessageEvent('message', { data: { type: 'sounds', late, ...tag } });
+    jsdomUtils.implForWrapper(event).isTrusted = true;
+    jsdomUtils.implForWrapper(event).source = source;
+    jsdomUtils.implForWrapper(window)._dispatch(jsdomUtils.implForWrapper(event));
+  };
+  hello(frames[0], true);
+  hello(frames[1], false);
+  say({ type: 'seen', on: false });
+  assert.ok(
+    sent.some(({ type }) => type === 'late'),
+    'it says that one is out of its reach'
+  );
+  assert.deepEqual(went, []);
+  say({ type: 'empty' });
+  assert.deepEqual(went, [['late', 'about:blank']]);
+  say({ type: 'seen', on: true });
+  assert.deepEqual(went.at(-1), ['late', 'https://late.test/']);
 });

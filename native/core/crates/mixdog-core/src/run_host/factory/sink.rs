@@ -649,6 +649,7 @@ impl crate::run_host::steer::SteerCommitter for PortSink {
             }
             Ok(Err(RunError::Cancelled)) => Err(SteerCommitError::Aborted),
             Ok(Err(RunError::Closed)) | Err(_) if self.port.is_cancelled() => Err(SteerCommitError::Aborted),
+            Ok(Err(RunError::DiskFull)) => Err(SteerCommitError::Commit(CommitError::DiskFull)),
             Ok(Err(RunError::NotApplied | RunError::Closed)) | Err(_) => Err(SteerCommitError::Commit(CommitError::NotApplied)),
         }
     }
@@ -817,5 +818,13 @@ impl TranscriptSink for PortSink {
         }
         let mut accepted = self.accepted.clone();
         accepted.wait_for(|a| *a >= job).await.is_ok() && self.port.writes_landed().await.is_ok()
+    }
+
+    fn disk_full(&self) -> bool {
+        self.port.disk_full()
+    }
+
+    async fn still_full(&self) -> bool {
+        self.port.still_full().await
     }
 }

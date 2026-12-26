@@ -2677,7 +2677,12 @@ impl mixdog_core_run::run_host::guards::RunningWork for TestWork {
     fn running(&self, _: &str, surface: &str, _: bool) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
         let running = surface == "agent" && self.0.load(Ordering::SeqCst);
         running
-            .then(|| mixdog_agent::agent_tool::flow::seams::RunningTask { task_id: "task_agent".into(), surface: surface.into(), label: "agent".into() })
+            .then(|| mixdog_agent::agent_tool::flow::seams::RunningTask {
+                task_id: "task_agent".into(),
+                surface: surface.into(),
+                label: "agent".into(),
+                running_ms: None,
+            })
             .into_iter()
             .collect()
     }

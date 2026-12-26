@@ -54,6 +54,19 @@ pub fn entry(surface: &str, task_id: &str, status: &str, text: &str, now: i64, h
     Some((id, entry))
 }
 
+/// The member that keeps a queued completion from starting a turn of its own.
+const UNWOKEN: &str = "unwoken";
+
+/// Keeps `entry` for the next turn, whatever starts it: no turn starts for it, now or once reopened.
+pub fn keep_unwoken(entry: &mut Value) {
+    entry[UNWOKEN] = Value::Bool(true);
+}
+
+/// Whether the entry waits for a turn something else starts ([`keep_unwoken`]).
+pub fn is_unwoken(entry: &Value) -> bool {
+    entry.get(UNWOKEN) == Some(&Value::Bool(true))
+}
+
 /// `PROMPT_ORIGIN_CHANNEL` (`shared/prompt-origin.mjs:8`).
 pub const ORIGIN_CHANNEL: &str = "channel";
 

@@ -239,6 +239,42 @@ async fn a_user_attends_a_worker_delegated_under_a_session_they_can_answer_in() 
     drop(schedule_mark);
 }
 
+/// Who may end an agent's shell command (`task cancel`): the session that started the agent, at any depth, never the agent's
+/// sibling, its own agents, or the session a conversation that is no agent came from.
+#[tokio::test]
+async fn a_session_leads_the_agents_it_started_at_any_depth_and_no_other_session() {
+    use mixdog_tools::exec::AgentLeads;
+
+    let threads = Threads::with("sess_lead", json!({}));
+    {
+        let mut map = threads.0.lock().expect("threads");
+        for (id, header) in [
+            ("sess_worker", json!({ "owner": "agent", "parentSessionId": "sess_lead" })),
+            ("sess_sub", json!({ "owner": "agent", "parentSessionId": "sess_worker" })),
+            ("sess_sibling", json!({ "owner": "agent", "parentSessionId": "sess_lead" })),
+            ("sess_fork", json!({ "parentSessionId": "sess_lead" })),
+            ("sess_loop_a", json!({ "owner": "agent", "parentSessionId": "sess_loop_b" })),
+            ("sess_loop_b", json!({ "owner": "agent", "parentSessionId": "sess_loop_a" })),
+        ] {
+            map.insert(id.into(), header.as_object().expect("object").clone());
+        }
+    }
+    let callers = ThreadCallers::new(threads, HeartbeatSessions::new(), UnattendedRunRegistry::new(Arc::new(NoStamps)));
+    for (lead, agent, leads) in [
+        ("sess_lead", "sess_worker", true),
+        ("sess_lead", "sess_sub", true),
+        ("sess_worker", "sess_sub", true),
+        ("sess_worker", "sess_lead", false),
+        ("sess_worker", "sess_sibling", false),
+        ("sess_sub", "sess_worker", false),
+        ("sess_lead", "sess_fork", false),
+        ("sess_lead", "sess_loop_a", false),
+        ("sess_lead", "sess_gone", false),
+    ] {
+        assert_eq!(callers.leads(&ThreadId::from(lead), &ThreadId::from(agent)).await, leads, "{lead} leads {agent}");
+    }
+}
+
 fn ctx() -> ToolContext {
     let tokens = mixdog_rt::testing::tokens();
     ToolContext {

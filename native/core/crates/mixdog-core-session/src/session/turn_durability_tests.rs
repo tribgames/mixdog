@@ -398,6 +398,108 @@ async fn a_failed_save_keeps_the_turn_and_holds_the_next_until_it_lands() {
     assert_eq!(texts, ["first task", "re: first task", "second task", "re: second task"]);
 }
 
+/// A full disk keeps the rows in memory and says so to the run before its next tool call; they are saved by themselves, with no
+/// other write or turn asking for it, once the disk takes writes again.
+#[tokio::test(start_paused = true)]
+async fn rows_a_full_disk_refused_are_kept_told_to_the_run_and_saved_by_themselves() {
+    let rig = Rig::new();
+    let failing = rig.store.failing.clone();
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let sees = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (failing, sees) = (failing.clone(), sees.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let before = run.port.disk_full();
+            *failing.lock().unwrap() = Some(mixdog_store::log::DISK_FULL.into());
+            let body = json!({ "role": "assistant", "text": "kept" });
+            let item = ItemCommit { iid: ItemId::from("a"), role: Some("assistant".into()), model: true, visible: true, body, prompt: None };
+            run.port.commit_item(item).await.expect("the row is kept");
+            let after = run.port.disk_full();
+            let landed = run.port.writes_landed().await.is_ok();
+            *sees.lock().unwrap() = vec![before, after, landed];
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "work", "op-1").await;
+    crate::eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy() && rows(&handle).len() == 2).then_some(())).await;
+    assert_eq!(*seen.lock().unwrap(), [false, true, false], "full only once a save met it, and a fresh save fails too");
+    mixdog_rt::time::sleep(std::time::Duration::from_secs(30)).await;
+    assert_eq!(texts(&rig, &handle.id), ["work"]);
+    *rig.store.failing.lock().unwrap() = None;
+    mixdog_rt::time::sleep(std::time::Duration::from_secs(5)).await;
+    crate::eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (texts(&rig, &handle.id) == ["work", "kept"]).then_some(())).await;
+    directory.shutdown().await;
+}
+
+/// The disk counts as full only while the last failure of rows still unsaved was a full disk: not once those rows are saved, and
+/// not when their fresh save fails for another cause.
+#[tokio::test(start_paused = true)]
+async fn a_full_disk_is_told_no_longer_than_it_keeps_rows() {
+    let rig = Rig::new();
+    let failing = rig.store.failing.clone();
+    let seen: Arc<Mutex<Vec<(&str, bool)>>> = Arc::default();
+    let sees = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (failing, sees) = (failing.clone(), sees.clone());
+        Box::pin(async move {
+            let set = |cause: Option<&str>| *failing.lock().unwrap() = cause.map(Into::into);
+            let see = |what, told| sees.lock().unwrap().push((what, told));
+            let row = |iid: &str| ItemCommit {
+                iid: ItemId::from(iid),
+                role: Some("assistant".into()),
+                model: true,
+                visible: true,
+                body: json!({ "role": "assistant", "text": iid }),
+                prompt: None,
+            };
+            run.port.input_durable().await.expect("input durable");
+            set(Some(mixdog_store::log::DISK_FULL));
+            run.port.commit_item(row("a")).await.expect("the row is kept");
+            see("still full", run.port.still_full().await);
+            set(None);
+            run.port.writes_landed().await.expect("saved");
+            see("after the save", run.port.disk_full());
+            set(Some(mixdog_store::log::DISK_FULL));
+            run.port.commit_item(row("b")).await.expect("the row is kept");
+            see("full again", run.port.disk_full());
+            set(Some("EIO: injected"));
+            see("another cause", run.port.still_full().await);
+            see("and after it", run.port.disk_full());
+            set(None);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "work", "op-1").await;
+    crate::eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    let expected = [("still full", true), ("after the save", false), ("full again", true), ("another cause", false), ("and after it", false)];
+    assert_eq!(*seen.lock().unwrap(), expected);
+    directory.shutdown().await;
+}
+
+/// A room post a full disk refused is kept unshown, and saved by itself once there is room, with no other write asking for it.
+#[tokio::test(start_paused = true)]
+async fn a_room_post_a_full_disk_refused_is_saved_by_itself() {
+    use super::room_log::RoomLog;
+    let rig = Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    *rig.store.failing.lock().unwrap() = Some(mixdog_store::log::DISK_FULL.into());
+    let post = json!({ "role": "user", "content": "posted", "meta": { "transcript": { "messageId": "m1" } } });
+    let log = super::room_log::SessionRoomLog::new(directory.clone());
+    log.append_rows(handle.id.as_str(), vec![post]).await.expect_err("the post hears that it is not saved");
+    mixdog_rt::time::sleep(std::time::Duration::from_secs(12)).await;
+    assert!(texts(&rig, &handle.id).is_empty());
+    *rig.store.failing.lock().unwrap() = None;
+    mixdog_rt::time::sleep(std::time::Duration::from_secs(5)).await;
+    crate::eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (texts(&rig, &handle.id) == ["posted"]).then_some(())).await;
+    directory.shutdown().await;
+}
+
 impl super::seams::RecordCodec for HeldEncode {
     fn encode(&self, lane: &mixdog_rt::InLane<mixdog_rt::CpuInteractive>, record: &Record) -> Result<super::seams::EncodedRecord, CoreError> {
         if let Record::Item(item) = record

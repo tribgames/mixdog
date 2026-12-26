@@ -78,6 +78,7 @@ const VISUALIZE = rights(
     DESKTOP_IPC.visualizePanelSize,
     DESKTOP_IPC.visualizeFeedbackAttach,
     DESKTOP_IPC.visualizeCaptureRect,
+    DESKTOP_IPC.visualizeSounding,
     DESKTOP_IPC.visualizeConsumeGesture,
   ],
   [DESKTOP_IPC.visualizeChanged],

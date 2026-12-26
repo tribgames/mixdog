@@ -214,6 +214,7 @@ export function createHostApi({
       invokeIpc(DESKTOP_IPC.visualizeOpenFile, sessionId, tabId, index, confirmedPath),
     visualizeFeedbackAttach: (sessionId, tabId) => invokeIpc(DESKTOP_IPC.visualizeFeedbackAttach, sessionId, tabId),
     visualizeCaptureRect: (rect) => invokeIpc(DESKTOP_IPC.visualizeCaptureRect, rect),
+    visualizeSounding: () => invokeIpc(DESKTOP_IPC.visualizeSounding),
     visualizeConsumeGesture: (target) => invokeIpc(DESKTOP_IPC.visualizeConsumeGesture, target),
     visualizePanelSize: (size) => invokeIpc(DESKTOP_IPC.visualizePanelSize, size),
     onBrowserSessionReleased: (listener) => subscribeIpc(DESKTOP_IPC.browserSessionReleased, listener),

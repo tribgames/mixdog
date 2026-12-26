@@ -89,6 +89,30 @@ test("a shell row's title is its first command, quoted text kept whole", () => {
   assert.equal(shellCommandTitle('| odd'), '| odd');
 });
 
+test("a shell row's title passes over the sleeps and set-up its command opens with", () => {
+  assert.equal(
+    shellCommandTitle('Start-Sleep -Milliseconds 100; node "C:/t/a;b.cjs"; Get-Content C:/t/task-*.log -Tail 14 | Select-Object -Last 14'),
+    'node "C:/t/a;b.cjs"'
+  );
+  assert.equal(shellCommandTitle('sleep 5 && cd "/w/my app" && npm run dev'), 'npm run dev');
+  assert.equal(shellCommandTitle('set -e\nexport CI=1\n./build.sh'), './build.sh');
+  assert.equal(shellCommandTitle("$env:CI = '1'; $ErrorActionPreference = 'Stop'; cargo test"), 'cargo test');
+  assert.equal(shellCommandTitle('Start-Sleep 30'), 'Start-Sleep 30', 'nothing else runs');
+  assert.equal(shellCommandTitle('cd app; sleep 100;'), 'sleep 100');
+  assert.equal(shellCommandTitle('export TOKEN=$(slow-login); run'), 'export TOKEN=$(slow-login)', 'an assignment that runs a command');
+  assert.equal(shellCommandTitle('sleepwalk --all; run'), 'sleepwalk --all');
+  for (const runs of [
+    '$env:TOKEN = gh auth token',
+    '$env:TOKEN = "$(gh auth token)"',
+    'export TOKEN=`gh auth token`',
+    'export TOKEN="`gh auth token`"',
+    'cd `git rev-parse --show-toplevel`',
+  ])
+    assert.equal(shellCommandTitle(`${runs}; cargo test`), runs);
+  for (const literal of ["$env:A = 'x (y)'", '$env:A = "$env:B/bin"', '$env:A = 1', '$env:A = $null', 'export A=1 B="two words"'])
+    assert.equal(shellCommandTitle(`${literal}; cargo test`), 'cargo test');
+});
+
 test('a shell job row carries its working directory', () => {
   assert.equal(
     backgroundJobRows({

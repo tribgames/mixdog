@@ -534,6 +534,8 @@ export interface DesktopApi {
   /** A problem the service or main process detected (sign-in expired, secure
    *  storage failing, a conversation not saved), raised once per condition. */
   subscribeDesktopNotices?(listener: (notice: DesktopNotice) => void): () => void;
+  /** The user put the low-disk notice away: it leaves every client of this core for a day. */
+  dismissDiskNotice?(): Promise<void>;
   listSessions(): Promise<DesktopSessionSummary[]>;
   /** Persist and fan out a read cursor. `consumedUnread` covers a completion
    *  marker whose message count did not advance. */
@@ -1210,6 +1212,8 @@ export interface DesktopApi {
   visualizeFeedbackAttach?(sessionId: string, tabId: string): Promise<void>;
   /** Desktop only: base64 PNG of an area of this window (CSS px), a pin's crop. */
   visualizeCaptureRect?(rect: { x: number; y: number; width: number; height: number }): Promise<string>;
+  /** Desktop window: whether anything in this window is heard now. */
+  visualizeSounding?(): Promise<boolean>;
   /** Desktop only: spend one real user gesture main saw inside this pane on
    *  a `data-choice` pick; false when there is none. */
   visualizeConsumeGesture?(target: { sessionId: string; tabId: string; pane: number }): Promise<boolean>;

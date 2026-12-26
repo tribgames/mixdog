@@ -6173,6 +6173,22 @@
         "kind": "method",
         "target": "project/setArchivedSessionWorktrees"
       }
+    },
+    {
+      "list": "actions",
+      "name": "restoreWorktree",
+      "target": {
+        "kind": "method",
+        "target": "project/restoreWorktree"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "keepWorktree",
+      "target": {
+        "kind": "method",
+        "target": "project/keepWorktree"
+      }
     }
   ]
 }

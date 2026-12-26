@@ -132,12 +132,13 @@ pub struct AssistantText {
 }
 
 /// A task a session started that still runs and whose end wakes it (`awaitingBackgroundWork` counts it): the id `task`
-/// takes, its surface (`agent`, `tool`, `shell`) and what it runs.
+/// takes, its surface (`agent`, `tool`, `shell`), what it runs and, of a shell command, for how long.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct RunningTask {
     pub task_id: String,
     pub surface: String,
     pub label: String,
+    pub running_ms: Option<u64>,
 }
 
 /// The background shell jobs a timeout reap stopped (`takeStoppedShellJobs`): `stopped` are

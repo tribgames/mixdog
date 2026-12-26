@@ -22,9 +22,9 @@ pub struct WorktreeSettings {
     /// Remove clean, merged worktrees when their session ends. The settings below apply only
     /// while it is on.
     pub auto_cleanup: bool,
-    /// Keep at most this many managed worktrees (oldest activity cleaned first); 0 keeps any.
+    /// Above this many managed worktrees without work in them, the longest unused go after a day already; 0 keeps any.
     pub max_worktrees: u64,
-    /// Clean up worktrees unused this many days; 0 never.
+    /// Clean up worktrees unused this many days; 0 never, which also keeps their installed dependencies.
     pub unused_days: u64,
     /// Archiving a session makes its worktrees disposable.
     pub cleanup_archived: bool,

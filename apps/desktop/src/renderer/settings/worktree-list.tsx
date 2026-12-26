@@ -78,7 +78,8 @@ function useWorktreeRows(active: boolean) {
       try {
         const value = await invokeWorktree<DesktopManagedWorktreeRow[]>('listWorktrees');
         if (!live || epoch !== readEpoch.current) return;
-        setRows(value);
+        // Taken ones have no folder: nothing here measures or opens them.
+        setRows(value.filter((row) => row.state !== 'retired'));
         setReadError(null);
         setShownEpoch(epoch);
       } catch (reason) {

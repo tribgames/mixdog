@@ -126,7 +126,7 @@ async fn a_background_command_is_work_its_owner_waits_on_until_it_ends() {
     assert!(rig.runtime.has_active(&owner, true));
     assert!(rig.runtime.has_active(&owner, false));
     assert!(!rig.runtime.has_active(&ThreadId::from("other"), false));
-    assert_eq!(rig.runtime.active(&owner, true), [("task-c1".to_owned(), "sleep 100".to_owned())], "named by its id and what it runs");
+    assert_eq!(rig.runtime.active(&owner, true), [("task-c1".to_owned(), "sleep 100".to_owned(), 0)], "named by its id and what it runs");
     assert!(rig.runtime.active(&ThreadId::from("other"), true).is_empty());
     rig.task.call(&ctx(&rig, "c2"), serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await.unwrap();
     assert!(!rig.runtime.has_active(&owner, false), "an ended task is not work");

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use mixdog_fsio::Unlaned;
+use mixdog_fsio::space::{critical_text, critically_low, volume_space};
 use mixdog_rt::DurabilityIo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -224,40 +226,15 @@ pub fn exact_file(path: &Path, size: i64) -> bool {
 }
 
 /// Free bytes on the volume that holds `path` (or its nearest existing parent).
-#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 pub fn available_bytes(path: &Path) -> Option<i64> {
-    let mut candidate = path.to_path_buf();
-    loop {
-        if candidate.exists() {
-            return free_space(&candidate);
-        }
-        if !candidate.pop() {
-            return None;
-        }
-    }
-}
-
-#[cfg(unix)]
-fn free_space(path: &Path) -> Option<i64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c` is NUL-terminated and `stat` is a valid out-pointer.
-    (unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0).then(|| (stat.f_bavail as i64).saturating_mul(stat.f_frsize as i64))
-}
-
-#[cfg(windows)]
-fn free_space(path: &Path) -> Option<i64> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut free: u64 = 0;
-    // SAFETY: `wide` is NUL-terminated and `free` is a valid out-pointer; the others may be null.
-    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then_some(free.min(i64::MAX as u64) as i64)
+    volume_space(&Unlaned, path).map(|space| i64::try_from(space.free).unwrap_or(i64::MAX))
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 pub fn ensure_disk_space(path: &Path, required: i64) -> Result<(), String> {
+    if let Some(free) = critically_low(&Unlaned, path) {
+        return Err(format!("[local-provider] {}", critical_text(free)));
+    }
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
     match available_bytes(path) {
         Some(available) if available < required + DISK_HEADROOM_BYTES => {
@@ -295,6 +272,20 @@ pub(crate) mod tests {
         assert!(exact_file(&p, 100) && !exact_file(&p, 99));
         assert!(!file_has_data(&dir.path().join("missing")));
         assert!(available_bytes(&dir.path().join("a/b/c")).is_some());
+    }
+
+    #[test]
+    fn a_critically_low_disk_refuses_even_a_small_model_before_its_folder_is_made() {
+        use mixdog_fsio::space::{GIB, Space, testing::set_space};
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+        assert_eq!(ensure_disk_space(&models, 1).unwrap_err(), "[local-provider] The disk is almost full (2.0 GB free). Free up space, then try again.");
+        assert!(!models.exists());
+        set_space(dir.path(), Some(Space { free: 5 * GIB, total: 1000 * GIB }));
+        assert_eq!(ensure_disk_space(&models, 1), Ok(()));
+        set_space(dir.path(), None);
+        assert_eq!(ensure_disk_space(&models, 1), Ok(()));
     }
 
     /// Defect caught: semver/string fallbacks in `is_newer_runtime_version` could offer a downgrade or non-build tag as an update.

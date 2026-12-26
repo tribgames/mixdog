@@ -56,6 +56,8 @@ export const WORKTREE_CAPABILITY_ARITY = {
   pruneWorktrees: [0, 1],
   previewWorktreeCleanup: [0, 1],
   deleteWorktree: [1, 1],
+  restoreWorktree: [1, 1],
+  keepWorktree: [1, 1],
   getWorktreeSettings: [0, 0],
   setWorktreeSettings: [1, 1],
 } as const satisfies Record<DesktopWorktreeCapability, readonly [number, number]>;
@@ -284,6 +286,19 @@ export function validateWorktreeCapabilityArgs(capability: DesktopWorktreeCapabi
       allowKeys(input, ['entryId', 'force'], 'deleteWorktree input');
       refText(input.entryId, 'deleteWorktree input.entryId');
       optionalBoolean(input, 'force', 'deleteWorktree input');
+      return;
+    }
+    case 'restoreWorktree': {
+      const input = objectArg(args[0], 'restoreWorktree input');
+      allowKeys(input, ['entryId'], 'restoreWorktree input');
+      refText(input.entryId, 'restoreWorktree input.entryId');
+      return;
+    }
+    case 'keepWorktree': {
+      const input = objectArg(args[0], 'keepWorktree input');
+      allowKeys(input, ['entryId', 'kept'], 'keepWorktree input');
+      refText(input.entryId, 'keepWorktree input.entryId');
+      optionalBoolean(input, 'kept', 'keepWorktree input');
       return;
     }
     case 'pruneWorktrees':

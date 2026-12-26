@@ -695,6 +695,8 @@ impl Run {
             mirrored_plan: self.mirrored_plan,
             background: self.background.clone(),
             artifacts: self.env.artifacts.clone(),
+            sink: Arc::clone(&self.env.sink),
+            disk_stop: Arc::clone(&self.disk_stop),
         })
     }
 
@@ -741,6 +743,7 @@ impl Run {
     fn can_try_eager(&self, step: &StepCalls, k: usize, decided: Decided<'_>) -> bool {
         let call = &step.calls[k];
         if self.turn_limit_noticed
+            || self.env.sink.disk_full()
             || call.id.is_empty()
             || self.eager_settles.contains_key(&call.id)
             || decided.of(k) == Some(false)
@@ -965,6 +968,7 @@ impl Run {
     fn next_step(&mut self) {
         self.step = crate::execution::Step::over(&self.tool_env.progress, &self.cancel);
         self.response_number = next_response();
+        self.disk_stop = Arc::default();
     }
 
     /// The response's final call list is `listed`: a streamed call it leaves out is no call of the turn's (no listed call
@@ -1477,6 +1481,9 @@ impl Run {
             if !reason.is_empty() {
                 self.push(AgentMessage::sourced(Source::Hook, format!("<system-reminder>\n{reason}\n</system-reminder>"))).await?;
             }
+        }
+        if env.disk_stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(AgentError::Commit(crate::env::CommitError::DiskFull));
         }
         Ok(())
     }

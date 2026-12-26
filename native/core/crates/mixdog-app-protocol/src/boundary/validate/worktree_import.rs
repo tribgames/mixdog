@@ -164,6 +164,8 @@ pub fn check(method: &str, params: Option<&Value>) -> Option<Result<(), ErrorDat
         "project/removeWorktree" => remove_worktree(params),
         "config/setWorktreeSettings" => set_worktree_settings(params),
         "project/deleteWorktree" => delete_worktree(params),
+        "project/restoreWorktree" => restore_worktree(params),
+        "project/keepWorktree" => keep_worktree(params),
         "project/pruneWorktrees" => repo_common_dir(params, "pruneWorktrees input"),
         "project/previewWorktreeCleanup" => repo_common_dir(params, "previewWorktreeCleanup input"),
         "import/listImportableConversations" => list_importable_conversations(params),
@@ -344,6 +346,23 @@ fn delete_worktree(params: &Value) -> Checked {
         allow_keys(input, &["entryId", "force"], name)?;
         ref_text(input, "entryId", "deleteWorktree input.entryId")?;
         optional_boolean(input, "force", name)
+    })
+}
+
+fn restore_worktree(params: &Value) -> Checked {
+    let name = "restoreWorktree input";
+    with_object(params, "input", name, false, |input| {
+        allow_keys(input, &["entryId"], name)?;
+        ref_text(input, "entryId", "restoreWorktree input.entryId")
+    })
+}
+
+fn keep_worktree(params: &Value) -> Checked {
+    let name = "keepWorktree input";
+    with_object(params, "input", name, false, |input| {
+        allow_keys(input, &["entryId", "kept"], name)?;
+        ref_text(input, "entryId", "keepWorktree input.entryId")?;
+        optional_boolean(input, "kept", name)
     })
 }
 

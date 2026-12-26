@@ -434,6 +434,23 @@ async fn reclaim_for_space_frees_all_that_is_disposable_and_answers_the_bytes() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_low_disk_before_the_core_serves_waits_for_the_sweeper() {
+    use mixdog_core_base::disk_watch::Reclaim;
+    let rig = Rig::new();
+    let own = rig.temp_file("sess_a", "a", 20);
+    let bound = tokio::sync::watch::Sender::new(None);
+    let late = LateTemps(bound.subscribe());
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    assert_eq!(late.reclaim_for_space(&stopped).await, 0, "a stopping core is not kept waiting");
+    let asked = tokio::spawn(async move { late.reclaim_for_space(&CancellationToken::new()).await });
+    tokio::task::yield_now().await;
+    bound.send_replace(Some(Arc::new(rig.sweeper)));
+    assert_eq!(asked.await.unwrap(), 20);
+    assert!(!own.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     let rig = Rig::new();
     let results = rig.data().join("tool-results");

@@ -19,6 +19,8 @@ interface StandingPanel {
   landings(): Map<string, VisualizePageLanding>;
   /** Pictures of the pages on screen, kept as their last ones. */
   picture(): Promise<void>;
+  /** Silences what it shows. */
+  rest(): void;
 }
 
 const standing = new Map<string, StandingPanel>();

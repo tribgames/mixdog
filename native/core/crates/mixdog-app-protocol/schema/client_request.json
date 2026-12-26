@@ -9495,6 +9495,26 @@
       ],
       "type": "object"
     },
+    "ProjectKeepWorktreeParams": {
+      "description": "Params of `project/keepWorktree`.",
+      "properties": {
+        "input": true,
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
+      ],
+      "type": "object"
+    },
     "ProjectListParams": {
       "description": "Params of `project/list`.",
       "type": "object"
@@ -9623,6 +9643,26 @@
         }
       },
       "required": [
+        "opId"
+      ],
+      "type": "object"
+    },
+    "ProjectRestoreWorktreeParams": {
+      "description": "Params of `project/restoreWorktree`.",
+      "properties": {
+        "input": true,
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
         "opId"
       ],
       "type": "object"
@@ -18644,6 +18684,52 @@
         },
         "params": {
           "$ref": "#/definitions/ProjectDeleteWorktreeParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Makes a worktree the idle cleanup took again now.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "project/restoreWorktree"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ProjectRestoreWorktreeParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Keeps a worktree from every automatic removal, or gives it back to them.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "project/keepWorktree"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ProjectKeepWorktreeParams"
         }
       },
       "required": [

@@ -341,6 +341,12 @@ impl AdmissionGate {
         session_ids.iter().find_map(|id| state.cwd_locks.get(&key(id)).cloned())
     }
 
+    /// Whether a worker is being started for a Lead whose workers run in `folder`.
+    pub(super) fn spawning_in(&self, folder: &str) -> bool {
+        let state = self.state();
+        state.spawns.iter().any(|(id, starting)| *starting > 0 && state.cwd_locks.get(id).is_some_and(|cwd| is_within(folder, cwd)))
+    }
+
     fn release(&self, f: impl FnOnce(&mut State)) {
         f(&mut self.state());
         self.changed.notify_waiters();

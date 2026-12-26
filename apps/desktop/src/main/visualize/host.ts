@@ -52,6 +52,7 @@ import { inlinePageUrl, panePreviewUrl, revokeInlinePageUrl } from './host-pane-
 import { watchPageContents, watchPageRequests } from './host-page-observer';
 import { annotatePanes, inspectPanes, requireShownWindow, shownHtmlFrames } from './host-page-ops';
 import { watchVisualizeZoomInput } from './host-zoom-input';
+import { watchPaneSound } from './host-sound';
 import { PAGE_SETTLE_LIMIT_MS, pauseAbortable, showsContent, stabilitySample } from './page-content';
 import { preparePaneFrame } from './host-pane-frame';
 import {
@@ -392,6 +393,7 @@ export function createDesktopVisualize(options: {
     observed.add(contents);
     watchPageContents(contents, service);
     watchVisualizeZoomInput(contents);
+    watchPaneSound(contents, (url) => service.isPaneFrame(url));
     // A pane page that loaded again within its revision gets the tab's marks back.
     contents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
       if (isMainFrame) return;

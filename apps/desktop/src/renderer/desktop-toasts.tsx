@@ -23,6 +23,7 @@ import { type DesktopNotice, readDesktopNotice } from '../shared/desktop-notice'
 import { useSectionEntries } from './section-store';
 import { customProviderDisplayNames } from './model-catalog';
 import { readSidebarReference } from './sidebar-reference-cache';
+import { formatByteSize } from './worktree-branch-model';
 import { Button } from './ui/primitives';
 
 function toastTitle(tone: string): string {
@@ -41,6 +42,8 @@ type DesktopToastOptions = {
   details?: string;
   headline?: boolean;
   action?: ToastAction;
+  standing?: boolean;
+  onDismiss?(): void;
 };
 
 export function showDesktopToast(
@@ -138,6 +141,14 @@ function desktopNoticeToast(notice: DesktopNotice): { text: string; tone: Deskto
         ),
         tone: 'warn',
       };
+    case 'worktrees-first-cleanup':
+      return {
+        text: t(
+          'Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.',
+          { count: Number(notice.params.count) }
+        ),
+        tone: 'info',
+      };
     case 'memory-runtime-preparing':
       return {
         text:
@@ -151,6 +162,17 @@ function desktopNoticeToast(notice: DesktopNotice): { text: string; tone: Deskto
         text: t('Remote could not be turned back on because its session no longer exists. Turn it on again.'),
         tone: 'warn',
       };
+    case 'disk-low': {
+      const { drive = '' } = notice.params;
+      const free = formatByteSize(Number(notice.params.freeBytes)) || '0 B';
+      const size = formatByteSize(Number(notice.params.reclaimableBytes));
+      return {
+        text: size
+          ? t('Low disk space on {{drive}} ({{free}} free). A cleanup would free {{size}}.', { drive, free, size })
+          : t('Low disk space on {{drive}} ({{free}} free).', { drive, free }),
+        tone: 'warn',
+      };
+    }
   }
 }
 
@@ -186,7 +208,7 @@ function useToastExpiry(records: ToastRecords, dispatch: ToastDispatch) {
       }
     }
     for (const record of records) {
-      if (record.dismissed) continue;
+      if (record.dismissed || record.standing) continue;
       const pending = pendingTimers.get(record.id);
       if (pending?.record === record) continue;
       if (pending) window.clearTimeout(pending.timer);
@@ -209,6 +231,11 @@ function useToastExpiry(records: ToastRecords, dispatch: ToastDispatch) {
   }, []);
 }
 
+function dismissDiskNotice() {
+  // Lost with the connection, it only comes back where the notice still stands.
+  void window.mixdogDesktop?.dismissDiskNotice?.().catch(() => undefined);
+}
+
 /** One toast per standing `notice` section entry (key = notice key), shown again only after the key left and came back; a withdrawn notice leaves with its toast. */
 function useStandingNoticeToasts() {
   const noticeEntries = useSectionEntries('notice');
@@ -224,7 +251,14 @@ function useStandingNoticeToasts() {
       standing.add(notice.key);
       if (shown.has(notice.key)) continue;
       const { text, tone } = desktopNoticeToast(notice);
-      shown.set(notice.key, showDesktopToast(text, tone, { groupKey: notice.key, headline: true }));
+      shown.set(
+        notice.key,
+        showDesktopToast(text, tone, {
+          groupKey: notice.key,
+          headline: true,
+          ...(notice.code === 'disk-low' ? { standing: true, onDismiss: dismissDiskNotice } : {}),
+        })
+      );
     }
     for (const [key, toastId] of shown) {
       if (standing.has(key)) continue;
@@ -402,6 +436,7 @@ export function DesktopToastRegion({
         const dismiss = () => {
           dispatch({ type: 'dismiss', ids: entry.ids });
           if (entry.ids.includes('host:desktop-bridge')) onDismissBridgeError();
+          entry.onDismiss?.();
         };
         const ToastGlyph = entry.tone === 'success' ? Check : Sparkles;
         const action = entry.action;

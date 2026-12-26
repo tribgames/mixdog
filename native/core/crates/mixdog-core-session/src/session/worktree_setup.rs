@@ -19,6 +19,7 @@ use mixdog_scm::error::ScmFailure;
 use mixdog_scm::worktree::dependencies::PlanInput;
 use mixdog_scm::worktree::dependencies::plan_dependency_setup;
 use mixdog_scm::worktree::manager::Worktrees;
+use mixdog_scm::worktree::setup_claim::SetupClaim;
 use serde_json::Value;
 
 use super::Workspace;
@@ -128,7 +129,7 @@ impl WorktreeSetup {
                 blocked.join(", "),
                 if blocked.len() > 1 { "are links" } else { "is a link" },
             ));
-            return Ok(self.finish(&root, &claimed.prepared, &dependency_notes, installs.as_ref(), &notes, false));
+            return Ok(self.finish(&root, &claimed, &dependency_notes, installs.as_ref(), &notes, false));
         }
         let planned = plan_dependency_setup(
             self.worktrees.scm(),
@@ -137,6 +138,7 @@ impl WorktreeSetup {
                 worktree_dir: here.cwd.clone().into(),
                 main_dir: Some(here.project_path.clone().into()),
                 shared: claimed.shared.clone(),
+                reinstall: claimed.reinstall.clone(),
                 path_var: None,
             },
         )
@@ -155,19 +157,19 @@ impl WorktreeSetup {
                 }
             }
         }
-        Ok(self.finish(&root, &claimed.prepared, &dependency_notes, installs.as_ref(), &notes, cancel.is_cancelled()))
+        Ok(self.finish(&root, &claimed, &dependency_notes, installs.as_ref(), &notes, cancel.is_cancelled()))
     }
 
     fn finish(
         &self,
         root: &str,
-        prepared: &Option<Value>,
+        claimed: &SetupClaim,
         dependency_notes: &[String],
         installs: Option<&SetupReport>,
         notes: &[String],
         cancelled: bool,
     ) -> SetupRun {
-        let content = worktree_preparation_note(&PreparationReport { root, prepared: prepared.as_ref(), dependency_notes, installs, notes });
-        SetupRun { notice: Some(SetupNotice { revision: now_ms(), content }), cancelled }
+        let report = PreparationReport { root, restored: claimed.restored, prepared: claimed.prepared.as_ref(), dependency_notes, installs, notes };
+        SetupRun { notice: Some(SetupNotice { revision: now_ms(), content: worktree_preparation_note(&report) }), cancelled }
     }
 }

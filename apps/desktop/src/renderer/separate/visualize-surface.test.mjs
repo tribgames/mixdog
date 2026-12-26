@@ -79,7 +79,7 @@ test('the view goes along: one pane alone, source, comment mode and a comment ha
   await elsewhere();
 });
 
-test('a player goes on where it stood in the other window, not where this one last had it', async () => {
+test('a player stands paused where its window had it, and plays on in the window it goes to', async () => {
   let paused = true;
   const media = window.HTMLMediaElement.prototype;
   media.play = async () => {
@@ -112,10 +112,18 @@ test('a player goes on where it stood in the other window, not where this one la
   await pane();
   await loaded();
   assert.equal($('video').currentTime, 40);
-  assert.equal(paused, false);
+  assert.equal(paused, true);
 
   // Taken once: a later mount is this window's own again.
   assert.equal((await collect()).pages.pages[0][1].landing.media.time, 40);
+  await elsewhere();
+
+  paused = true;
+  await render(React.createElement(visualizeSurface.Surface, { part: PART, handover: out, onClose() {} }));
+  await loaded();
+  assert.deepEqual([$('video').currentTime, paused], [40, false]);
+  await collect();
+  assert.equal(paused, true, 'silent from the press that closes its window');
   await elsewhere();
 });
 

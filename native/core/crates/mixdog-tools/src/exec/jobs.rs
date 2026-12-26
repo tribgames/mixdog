@@ -96,6 +96,7 @@ pub use registry::ExecRuntime;
 pub(crate) use registry::KeptJob;
 pub use registry::StartError;
 pub use state::Job;
+pub use state::ended_by_lead;
 use state::*;
 pub(super) use stream::ForegroundStream;
 use stream::*;

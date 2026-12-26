@@ -100,6 +100,8 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "pruneWorktrees",
             "deleteWorktree",
             "setArchivedSessionWorktrees",
+            "restoreWorktree",
+            "keepWorktree",
             "setProjectConnectorEnabled",
             "clearProjectUndoSnapshots",
         ],

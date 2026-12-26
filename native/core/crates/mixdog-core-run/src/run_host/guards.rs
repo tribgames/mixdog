@@ -183,7 +183,7 @@ mod tests {
         }
         fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask> {
             let counted = self.0.iter().filter(|(s, sf, detached)| *s == session_id && *sf == surface && !(awaited_only && *detached));
-            counted.map(|(_, sf, _)| RunningTask { task_id: format!("{sf}-task"), surface: (*sf).to_owned(), label: String::new() }).collect()
+            counted.map(|(_, sf, _)| RunningTask { task_id: format!("{sf}-task"), surface: (*sf).to_owned(), label: String::new(), running_ms: None }).collect()
         }
     }
 

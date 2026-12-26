@@ -1,0 +1,394 @@
+//! Deleting a checkout without following a link out of it. A folder that goes on its own is first
+//! renamed into the store's `.trash`: one step that either takes the whole checkout or none of it
+//! (Windows refuses while a process has anything of it open), so an interrupted removal never
+//! leaves half a worktree in place. What the trash still holds is swept by every later pass.
+//!
+//! The sync functions are bodies of lane jobs.
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+
+use crate::error::ScmFailure;
+use crate::repo::on_lane;
+use crate::worktree::manager::Worktrees;
+use crate::worktree::now_ms;
+use crate::worktree::registry::STORE_DIR;
+
+pub(crate) const TRASH_DIR: &str = ".trash";
+const RETRIES: u32 = 6;
+const RETRY_DELAY: Duration = Duration::from_millis(150);
+
+/// What a deletion freed, and the first entry that could not go (relative to the folder) with why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cleared {
+    pub bytes: u64,
+    pub blocked: Option<(String, String)>,
+}
+
+impl Cleared {
+    pub(crate) fn blocker(&self) -> Option<String> {
+        self.blocked.as_ref().map(|(path, error)| if path.is_empty() { error.clone() } else { format!("{path}: {error}") })
+    }
+}
+
+/// The mount points of this process, so a bind mount of the same volume is not entered either.
+#[cfg(target_os = "linux")]
+fn mount_points() -> HashSet<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let text = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+    let unescape = |field: &[u8]| {
+        let (mut out, mut at) = (Vec::with_capacity(field.len()), 0);
+        while at < field.len() {
+            let code = field.get(at + 1..at + 4).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match code {
+                Some(byte) if field[at] == b'\\' => {
+                    out.push(byte);
+                    at += 4;
+                }
+                _ => {
+                    out.push(field[at]);
+                    at += 1;
+                }
+            }
+        }
+        PathBuf::from(std::ffi::OsString::from_vec(out))
+    };
+    text.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4)).map(unescape).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_points() -> HashSet<PathBuf> {
+    HashSet::new()
+}
+
+/// A directory whose contents are somewhere else: a mount point (unix), or a reparse point that
+/// names no other path (Windows; a link that does is a symlink to the standard library).
+fn holds_foreign_contents(path: &Path, meta: &std::fs::Metadata, volume: u64, mounts: &HashSet<PathBuf>) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.dev() != volume || mounts.contains(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, volume, mounts);
+        crate::worktree::include::is_junction(meta)
+    }
+}
+
+fn volume_of(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::MetadataExt::dev(meta)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+/// The bytes the deletion of a file gives back: none while another name keeps them (unix).
+fn freed_by(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::MetadataExt::nlink(meta) > 1 {
+            return 0;
+        }
+    }
+    meta.len()
+}
+
+/// A read-only file (Windows) or a folder without write access (unix) must not keep its checkout.
+fn make_writable(path: &Path, meta: &std::fs::Metadata) {
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() | 0o700);
+    }
+    #[cfg(not(unix))]
+    {
+        #[allow(clippy::permissions_set_readonly_false, reason = "Windows only: the attribute, not a mode")]
+        permissions.set_readonly(false);
+    }
+    let _ = std::fs::set_permissions(path, permissions);
+}
+
+struct Sweeper {
+    root: PathBuf,
+    volume: u64,
+    mounts: HashSet<PathBuf>,
+    cleared: Cleared,
+}
+
+impl Sweeper {
+    fn block(&mut self, path: &Path, error: String) -> bool {
+        if self.cleared.blocked.is_none() {
+            let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+            self.cleared.blocked = Some((rel, error));
+        }
+        false
+    }
+
+    /// Removes `path` whole; `false` when something of it stays.
+    fn remove(&mut self, path: &Path) -> bool {
+        mixdog_rt::job_progress();
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(error) => return self.block(path, error.to_string()),
+        };
+        if meta.file_type().is_symlink() {
+            // The link itself: a directory link goes as a folder on Windows, as a file elsewhere.
+            return match std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path)) {
+                Ok(()) => true,
+                Err(error) => self.block(path, format!("a link could not be removed ({error})")),
+            };
+        }
+        if !meta.is_dir() {
+            let removed = std::fs::remove_file(path).or_else(|error| {
+                if error.kind() != std::io::ErrorKind::PermissionDenied {
+                    return Err(error);
+                }
+                make_writable(path, &meta);
+                std::fs::remove_file(path)
+            });
+            return match removed {
+                Ok(()) => {
+                    self.cleared.bytes += freed_by(&meta);
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(error) => self.block(path, error.to_string()),
+            };
+        }
+        if path != self.root && holds_foreign_contents(path, &meta, self.volume, &self.mounts) {
+            return match std::fs::remove_dir(path) {
+                Ok(()) => true,
+                Err(error) => self.block(path, format!("a folder mounted from elsewhere ({error})")),
+            };
+        }
+        self.remove_folder(path, &meta)
+    }
+
+    fn remove_folder(&mut self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        #[cfg(unix)]
+        make_writable(path, meta);
+        let entries = match std::fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(error) => return self.block(path, error.to_string()),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => names.push(entry.file_name()),
+                Err(error) => return self.block(path, error.to_string()),
+            }
+        }
+        // The checkout's `.git` goes last and only once nothing else is left, so what stays is still a worktree git knows.
+        let (git, rest): (Vec<_>, Vec<_>) = names.into_iter().partition(|name| path == self.root && name.eq_ignore_ascii_case(".git"));
+        let mut clear = true;
+        for name in rest {
+            clear &= self.remove(&path.join(name));
+        }
+        if !clear || !git.iter().all(|name| self.remove(&path.join(name))) {
+            return false;
+        }
+        match std::fs::remove_dir(path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                #[cfg(not(unix))]
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    make_writable(path, meta);
+                    if std::fs::remove_dir(path).is_ok() {
+                        return true;
+                    }
+                }
+                self.block(path, error.to_string())
+            }
+        }
+    }
+}
+
+/// Deletes `root`: every link in it is unlinked itself and its target never entered, its `.git`
+/// goes last. Tried again for a moment, as a busy Windows folder needs.
+pub(crate) fn remove_tree(root: &Path) -> Cleared {
+    let mut total = Cleared::default();
+    for attempt in 0..=RETRIES {
+        let Ok(meta) = std::fs::symlink_metadata(root) else {
+            total.blocked = None;
+            return total;
+        };
+        // The verbatim form reaches names the plain one cannot (`nul`, a trailing dot, long paths); a link is not resolved.
+        let real = if meta.is_dir() { std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()) } else { root.to_path_buf() };
+        let mut sweeper = Sweeper { root: real.clone(), volume: volume_of(&meta), mounts: mount_points(), cleared: Cleared::default() };
+        let gone = sweeper.remove(&real);
+        total.bytes += sweeper.cleared.bytes;
+        total.blocked = sweeper.cleared.blocked;
+        if gone {
+            total.blocked = None;
+            return total;
+        }
+        if attempt < RETRIES {
+            std::thread::sleep(RETRY_DELAY);
+        }
+    }
+    total
+}
+
+/// Renames `folder` into the trash of `store_root`; the text of the refusal when it stays.
+pub(crate) fn into_trash(folder: &Path, store_root: &Path, label: &str) -> Result<PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let trash = store_root.join(TRASH_DIR);
+    let target = trash.join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut last = String::new();
+    for attempt in 0..=RETRIES {
+        // Made again for every try: a deletion that ends removes the empty trash.
+        match std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target)) {
+            Ok(()) => return Ok(target),
+            Err(error) => last = error.to_string(),
+        }
+        if attempt < RETRIES {
+            std::thread::sleep(RETRY_DELAY);
+        }
+    }
+    Err(format!("something still has the folder open ({last})"))
+}
+
+/// Renames `folder` to `target`, where nothing may be; tried again for a moment, as a busy Windows folder needs.
+pub(crate) fn move_to_free(folder: &Path, target: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        match std::fs::rename(folder, target) {
+            Err(_) if attempt < RETRIES => std::thread::sleep(RETRY_DELAY),
+            done => return done,
+        }
+        attempt += 1;
+    }
+}
+
+/// Every folder an earlier deletion left in the trash of any repository's store.
+fn leftovers(store: &Path) -> Vec<PathBuf> {
+    let list = |dir: &Path| -> Vec<PathBuf> { std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default() };
+    list(store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect()
+}
+
+impl Worktrees {
+    /// Deletes one folder of the trash; what it freed counts even when something stays.
+    pub(crate) async fn empty_trash(&self, folder: PathBuf) -> Result<Cleared, ScmFailure> {
+        // Decided already: a cancelled pass still finishes the folder it began.
+        let cleared = on_lane(self.scm().lane, &CancellationToken::new(), move || {
+            let cleared = remove_tree(&folder);
+            if let Some(trash) = folder.parent() {
+                // Only when empty: another deletion may still use it.
+                let _ = std::fs::remove_dir(trash);
+                if let Some(root) = trash.parent() {
+                    crate::worktree::housekeeping::prune_empty_root(root);
+                }
+            }
+            cleared
+        })
+        .await?;
+        self.freed().fetch_add(cleared.bytes, Ordering::Relaxed);
+        Ok(cleared)
+    }
+
+    /// Finishes what earlier deletions left in the trash: `(folder, what blocks it)` of each that stays.
+    pub(crate) async fn sweep_trash(&self, cancel: &CancellationToken) -> Result<Vec<(PathBuf, String)>, ScmFailure> {
+        let store = self.data_dir().join(STORE_DIR);
+        let mut stuck = Vec::new();
+        for folder in on_lane(self.scm().lane, cancel, move || leftovers(&store)).await? {
+            if cancel.is_cancelled() {
+                return Err(ScmFailure::Cancelled);
+            }
+            if let Some(blocker) = self.empty_trash(folder.clone()).await?.blocker() {
+                stuck.push((folder, blocker));
+            }
+        }
+        Ok(stuck)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::golden_tests::link_dir;
+    use crate::golden_tests::real_tempdir;
+
+    #[test]
+    fn links_inside_a_deleted_folder_are_unlinked_and_their_targets_untouched() {
+        let dir = real_tempdir();
+        let (doomed, outside) = (dir.path().join("doomed"), dir.path().join("outside"));
+        std::fs::create_dir_all(doomed.join("a/b")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("kept.txt"), "kept").unwrap();
+        std::fs::write(doomed.join("a/b/file"), "12345").unwrap();
+        link_dir(&outside, &doomed.join("a").join("link"));
+        link_dir(&dir.path().join("a-target-long-gone"), &doomed.join("dangling"));
+        let cleared = remove_tree(&doomed);
+        assert_eq!(cleared, Cleared { bytes: 5, blocked: None });
+        assert!(!doomed.exists());
+        assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_link_given_as_the_folder_goes_alone() {
+        let dir = real_tempdir();
+        let (outside, link) = (dir.path().join("outside"), dir.path().join("link"));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("kept.txt"), "kept").unwrap();
+        link_dir(&outside, &link);
+        assert_eq!(remove_tree(&link).blocked, None);
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(outside.join("kept.txt").exists());
+    }
+
+    #[test]
+    fn read_only_files_and_folders_go_too() {
+        let dir = real_tempdir();
+        let doomed = dir.path().join("doomed");
+        std::fs::create_dir_all(doomed.join("cache")).unwrap();
+        let file = doomed.join("cache/locked");
+        std::fs::write(&file, "x").unwrap();
+        for path in [&file, &doomed.join("cache")] {
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(path, permissions).unwrap();
+        }
+        assert_eq!(remove_tree(&doomed).blocked, None);
+        assert!(!doomed.exists());
+    }
+
+    /// A file a program holds open keeps its folder, is named as the blocker, and leaves `.git` in place.
+    #[cfg(windows)]
+    #[test]
+    fn what_blocks_a_deletion_is_named_and_git_stays_until_the_rest_is_gone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = real_tempdir();
+        let doomed = dir.path().join("doomed");
+        std::fs::create_dir_all(doomed.join("sub")).unwrap();
+        std::fs::write(doomed.join(".git"), "gitdir: elsewhere").unwrap();
+        std::fs::write(doomed.join("sub/open.txt"), "x").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(doomed.join("sub/open.txt")).unwrap();
+        let cleared = remove_tree(&doomed);
+        assert_eq!(cleared.blocked.as_ref().map(|(path, _)| path.as_str()), Some("sub/open.txt"));
+        assert!(doomed.join(".git").exists());
+        assert!(into_trash(&doomed, dir.path(), "doomed").is_err(), "an open file refuses the rename");
+        assert!(doomed.join("sub/open.txt").exists());
+        drop(held);
+        assert_eq!(remove_tree(&doomed).blocked, None);
+        assert!(!doomed.exists());
+    }
+}

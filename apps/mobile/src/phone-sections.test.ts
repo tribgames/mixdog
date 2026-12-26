@@ -116,6 +116,22 @@ const sections = (value: ReturnType<typeof boot>) =>
   createPhoneSections(value as unknown as Parameters<typeof createPhoneSections>[0], source);
 const watchCalls = (value: FakeClient) => value.calls.filter(({ method }) => method === 'fs/watch');
 
+test('a phone that connects later is handed the low-disk notice that stands, and no other notice', async () => {
+  const pc = client('pc');
+  const notice = (key: string, code: string) =>
+    pc.entries.set(`notice:${key}`, { section: 'notice', key, revision: 1, value: { key, code, params: {} } });
+  notice('disk-low:C:', 'disk-low');
+  notice('secret-storage', 'secret-storage-failed');
+  const api = sections(boot(pc));
+  const keys = (entries: readonly any[]) => entries.filter((e) => e.section === 'notice').map((e) => e.key);
+  assert.deepEqual(keys((await api.snapshot()).entries), ['disk-low:C:']);
+  const pushes: any[] = [];
+  const stop = api.subscribe((push) => pushes.push(push));
+  await flush();
+  assert.deepEqual(keys(pushes.find((push) => push.stage === 'chunk').entries), ['disk-low:C:']);
+  stop();
+});
+
 test('installed phone re-pairs in the same page: all existing listeners move to the new client', async () => {
   const a = client('old');
   a.section('old settings');

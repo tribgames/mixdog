@@ -972,6 +972,24 @@ crate::client_request_definitions! {
         mutation: op(Project),
         origins: [Local, Ssh, Relay],
     },
+    /// Makes a worktree the idle cleanup took again now.
+    ProjectRestoreWorktree => "project/restoreWorktree" {
+        params: ProjectRestoreWorktreeParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Project),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Keeps a worktree from every automatic removal, or gives it back to them.
+    ProjectKeepWorktree => "project/keepWorktree" {
+        params: ProjectKeepWorktreeParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Project),
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session configure action `setArchivedSessionWorktrees`.
     ProjectSetArchivedSessionWorktrees => "project/setArchivedSessionWorktrees" {
         params: ProjectSetArchivedSessionWorktreesParams,

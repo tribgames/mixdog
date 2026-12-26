@@ -4,6 +4,10 @@ import { PaneHandOverContext } from './session-rail-layout';
 /** True outside a retained-surface owner: standalone mounts stay active. */
 export const SurfaceActiveContext = createContext(true);
 
+/** Whether the dock a panel stands in is open, from the press that closes it (a phone's sheet still slides away then);
+ *  null outside a dock. */
+export const DockOpenContext = createContext<boolean | null>(null);
+
 export function useSurfaceActive(): boolean {
   return useContext(SurfaceActiveContext);
 }

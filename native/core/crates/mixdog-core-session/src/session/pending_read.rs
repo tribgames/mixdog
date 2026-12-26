@@ -161,11 +161,15 @@ impl PendingQueue {
     }
 
     /// `owedAgentResults`: the completions queued for the session that no turn has taken and
-    /// that did not already reach the model, as the notification bus delivers them.
+    /// that did not already reach the model, as the notification bus delivers them. One no turn starts for
+    /// ([`completions::is_unwoken`]) is not waited on.
     pub async fn owed_results(&self, session_id: &str) -> Vec<Owed> {
-        self.pending_messages(session_id)
+        let now = self.now();
+        self.queue_of(session_id)
             .await
-            .into_iter()
+            .iter()
+            .filter(|q| !completions::is_unwoken(&q.entry))
+            .filter_map(|q| pending_entry(&q.qid, &q.entry, now))
             .filter(|entry| is_completion(entry) && !self.completion_is_delivered(entry))
             .map(|entry| {
                 let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);

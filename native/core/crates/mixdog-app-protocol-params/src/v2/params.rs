@@ -740,6 +740,34 @@ pub struct ProjectDeleteWorktreeParams {
 
 has_op_id!(ProjectDeleteWorktreeParams);
 
+/// Params of `project/restoreWorktree`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ProjectRestoreWorktreeParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub input: JsonValue,
+}
+
+has_op_id!(ProjectRestoreWorktreeParams);
+
+/// Params of `project/keepWorktree`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ProjectKeepWorktreeParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub input: JsonValue,
+}
+
+has_op_id!(ProjectKeepWorktreeParams);
+
 /// Params of `project/setArchivedSessionWorktrees`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

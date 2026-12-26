@@ -64,6 +64,10 @@ pub trait HostRuntime: Send + Sync + 'static {
     /// [`StoredConsumers::list`](super::worktree_consumers::StoredConsumers::list).
     async fn stored_consumers(&self) -> Result<Vec<LiveSession>, ScmFailure>;
     async fn running_jobs(&self) -> Vec<JobCwd>;
+    /// The folders the running terminals were started in.
+    async fn terminal_folders(&self) -> Vec<String> {
+        Vec::new()
+    }
     async fn shell_job_count(&self, session_ids: &[String]) -> u64;
     /// `copyProjectIdentity`: writes `<worktree>/.mixdog/project.id` unless it holds data.
     async fn copy_project_identity(&self, project_path: &str, worktree_path: &str) -> Result<bool, ScmFailure>;
@@ -217,6 +221,10 @@ impl WorkspaceHost for SessionWorkspaceHost {
         self.runtime.running_jobs().await
     }
 
+    async fn terminal_folders(&self) -> Vec<String> {
+        self.runtime.terminal_folders().await
+    }
+
     async fn shell_job_count(&self, session_ids: &[String]) -> u64 {
         self.runtime.shell_job_count(session_ids).await
     }
@@ -246,6 +254,10 @@ impl WorkspaceHost for SessionWorkspaceHost {
             return Err(ScmFailure::Cancelled);
         }
         Ok(())
+    }
+
+    async fn checkout_restored(&self, session_id: &str) {
+        self.warm_code_graph(session_id, false);
     }
 }
 
@@ -318,13 +330,18 @@ impl SessionWorkspaceHost {
         }
         self.lock().remove(session_id);
         // The code graph is warmed on every apply, the same folder included.
-        if lead
-            && let Some(handle) = self.directory.handle(&ThreadId::from(session_id))
-            && let Err(error) = handle.cwd_applied(moves)
+        if lead {
+            self.warm_code_graph(session_id, moves);
+        }
+        Ok(self.restore_record(session_id, undos, prior_keys))
+    }
+
+    fn warm_code_graph(&self, session_id: &str, moved: bool) {
+        if let Some(handle) = self.directory.handle(&ThreadId::from(session_id))
+            && let Err(error) = handle.cwd_applied(moved)
         {
             tracing::warn!("code-graph warm for the applied cwd not scheduled: {error}");
         }
-        Ok(self.restore_record(session_id, undos, prior_keys))
     }
 
     /// The undo of a change: the effects first, then the record's keys back to what they were.

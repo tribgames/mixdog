@@ -170,6 +170,22 @@ async fn a_blank_prompt_registers_no_job() {
     assert!(jobs.list().is_empty());
 }
 
+/// On a critically low disk neither the studio nor the agent tool starts a generation: nothing is asked of the provider.
+#[tokio::test]
+async fn a_critically_low_disk_refuses_a_generation_before_it_starts() {
+    use mixdog_fsio::space::{GIB, Space, testing::set_space};
+    let (dir, jobs, generator, _rows) = billed_jobs(Ok(image(None)), None);
+    set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+    for refused in [jobs.start(&request()).await.unwrap_err(), jobs.start_for_tool(&request()).await.unwrap_err()] {
+        assert_eq!(refused.code.as_deref(), Some("MEDIA_DISK_CRITICAL"));
+        assert_eq!(refused.message, "The disk is almost full (2.0 GB free). Free up space, then try again.");
+    }
+    assert!(jobs.list().is_empty() && generator.asked.lock().unwrap().is_empty());
+    set_space(dir.path(), Some(Space { free: 5 * GIB, total: 1000 * GIB }));
+    let id = jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(settled(&jobs, &id).await["status"], "done");
+}
+
 /// A generator that answers as scripted at once, and what it was asked.
 struct Scripted {
     outcome: Result<GeneratedMedia, MediaFailure>,

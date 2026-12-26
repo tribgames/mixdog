@@ -183,6 +183,9 @@ pub(super) struct Sink {
     pub(super) refused: std::sync::atomic::AtomicBool,
     /// The save of every rewrite fails.
     pub(super) unstored: std::sync::atomic::AtomicBool,
+    /// Messages wait for a full disk; and a fresh save of them fails too.
+    pub(super) disk_full: std::sync::atomic::AtomicBool,
+    pub(super) still_full: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -210,6 +213,12 @@ impl TranscriptSink for Sink {
     }
     async fn replaced(&self) -> bool {
         !self.unstored.load(Ordering::Relaxed)
+    }
+    fn disk_full(&self) -> bool {
+        self.disk_full.load(Ordering::Relaxed)
+    }
+    async fn still_full(&self) -> bool {
+        self.still_full.load(Ordering::Relaxed)
     }
 }
 

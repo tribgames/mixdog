@@ -17,6 +17,7 @@ import {
   rememberVisualizePage,
   takeVisualizePageLanding,
   visualizePageFields,
+  visualizePagePlaces,
   visualizePageRecord,
 } from './visualize-page-memory';
 
@@ -148,7 +149,13 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
         noteVisualizePageMessage(frontFrame.current, message);
         const key = frontKeyRef.current;
         if (message.type === 'ready') placeFront.current();
+        else if (key && putBack.current && message.type === 'sounds' && frontFrame.current) {
+          const places = visualizePagePlaces(key, frontRevisionRef.current);
+          if (places.length) postToPage(frontFrame.current, { type: 'media-to', places: [...places] });
+        }
         // Until it is put back, what the page says is not yet the user's.
+        else if (key && !putBack.current && message.type === 'media')
+          rememberVisualizePage(key, { media: { places: message.places, revision: frontRevisionRef.current } });
         else if (key && !putBack.current && message.type === 'filled')
           rememberVisualizePage(key, { fields: message.fields, revision: frontRevisionRef.current });
         else if (key && !putBack.current && message.type === 'scrolled')
@@ -162,7 +169,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
         (message.type === 'ready' ||
           message.type === 'tweaks' ||
           message.type === 'filled' ||
-          message.type === 'playing') &&
+          message.type === 'media') &&
         event.source === backFrame.current?.contentWindow
       ) {
         // Elements, Comment and Tweaks bind to the shown frame, which this one

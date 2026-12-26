@@ -2374,6 +2374,10 @@ pub(crate) struct SessionActor {
     pending: bool,
     indeterminate: bool,
     save_risk: SaveRisk,
+    /// Records wait in memory because the disk was full at their last save, for the runs to see ([`RunPort::disk_full`]).
+    disk_full: Arc<std::sync::atomic::AtomicBool>,
+    /// While they do: when they are saved again, with nothing else asking for it.
+    save_retry_at: Option<tokio::time::Instant>,
     published_storage: StorageState,
     /// A hidden input's start changed the runtime and no runtime note published it yet (`RunSlot::hidden`): a snapshot shows the
     /// runtime as last published, idle, as Node's store held it (a kickoff sets no busy until the turn's next runtime change).
@@ -2752,6 +2756,8 @@ impl SessionActor {
             pending: false,
             indeterminate: false,
             save_risk: SaveRisk::default(),
+            disk_full: Arc::default(),
+            save_retry_at: None,
             published_storage: StorageState::Ok,
             runtime_held: std::sync::atomic::AtomicBool::new(false),
             ch,
@@ -2827,6 +2833,11 @@ impl SessionActor {
                 _ = sleep_until(self.idle_evict_at), if self.idle_evict_at.is_some() => { self.stepping(); self.on_idle_evict() }
                 _ = sleep_until(self.rest_at), if self.rest_at.is_some() => { self.stepping(); self.on_rest() }
                 _ = sleep_until(self.agent_idle_at), if self.agent_idle_at.is_some() => { self.stepping(); self.on_agent_process_idle() }
+                _ = sleep_until(self.save_retry_at), if self.save_retry_at.is_some() => {
+                    self.stepping();
+                    self.save_retry_at = None;
+                    self.retry_due |= self.outbox.has_failed_writes();
+                }
                 _ = sleep_until(self.frames.due()), if self.frames.due().is_some() => {
                     self.stepping();
                     let flushed = self.frames.flush();
@@ -5260,6 +5271,14 @@ impl SessionActor {
             return;
         };
         let acks = |durable: Option<oneshot::Sender<Result<(), RunError>>>| durable.map(Effect::ItemAck).into_iter().collect::<Vec<_>>();
+        // The lead ended the command and has its answer: an agent that has reported owes no second report for it. One whose turn runs
+        // learns of it as of any other end.
+        let unwoken = card.as_ref().is_some_and(mixdog_tools::exec::ended_by_lead) && !self.turn_busy();
+        if unwoken {
+            completions::keep_unwoken(&mut entry);
+            // No turn follows to have the agents' list read again without the command.
+            self.deps.agent_signals.session_record(self.id.as_str());
+        }
         if let Some(card) = card
             && let Some(execution) = entry.get_mut("execution").and_then(Value::as_object_mut)
         {

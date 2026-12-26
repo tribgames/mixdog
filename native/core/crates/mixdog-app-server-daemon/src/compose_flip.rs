@@ -1333,6 +1333,8 @@ pub struct StoragePage {
     pub projects: Arc<mixdog_core_session::project::service::ProjectService>,
     pub media: Arc<mixdog_services::media::MediaStore>,
     pub announce: Arc<dyn Fn(crate::storage::house::News) + Send + Sync>,
+    /// The low-disk check was composed before the temporary-file sweeper there is once the core serves.
+    pub temps: tokio::sync::watch::Sender<Option<Arc<crate::temp_sweep::TempSweeper>>>,
 }
 
 /// How long the code graph helper may take to drain before it is killed, when it retires idle and at the stop: the budget the
@@ -1617,6 +1619,7 @@ impl Real {
         if let Err(error) = self.storage.media.run(|store| store.finish_deletes()).await.and_then(|ended| ended) {
             tracing::warn!(%error, "a deletion of pictures an earlier core began was not ended");
         }
+        self.storage.temps.send_replace(Some(temps.clone()));
         let (data, lane) = (temps.data_dir().to_path_buf(), self.maintenance_io);
         let conversations: Arc<dyn crate::storage::conversations::Conversations> = Arc::new(crate::storage::conversations::CoreConversations {
             data: data.clone(),
@@ -3693,12 +3696,16 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The first start downloads the database runtime and the embedding model: each is a desktop notice while it runs, so the app says so instead of looking hung (Node reported no progress here; the nothing-lost finding mem.pg-progress asks for it).
     let start_notices = MemoryStartNotices::new(desktop_notices.clone());
     let pg_runtime = pg_runtime_install(&b, &now_ms, &start_notices);
+    let disk_reserve = Arc::new(mixdog_store::reserve::Reserve::new(&b.data_dir));
+    // A full disk the index meets first gives the reserve up as the logs do.
+    let reserve_of_index = disk_reserve.clone();
+    catalog_index.make_room_with(Box::new(move || reserve_of_index.release())).expect("the index of this core is opened once");
     let store_threads = Arc::new(mixdog_core_session::session::StoreThreads::new(
         &b.data_dir,
         blobs.clone(),
         catalog_index.clone(),
         mixdog_store::log::WriterDeps {
-            io: Arc::new(mixdog_store::log::OsIo),
+            io: Arc::new(mixdog_store::reserve::ReservedIo::new(disk_reserve.clone())),
             blobs: blobs.clone(),
             ownership: ownership.clone(),
             index: Arc::new(catalog_index.clone()),
@@ -3875,15 +3882,21 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             late.directory().expect("session directory bound (compose::verify_bound)").loaded_ids().into_iter().map(|id| id.as_str().to_owned()).collect()
         })
     };
-    let worktree_maintenance = Arc::new(mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance::new(
-        worktrees.clone(),
-        worktree_sessions.clone(),
-        {
-            let ids = live_ids.clone();
-            Arc::new(move || ids().into_iter().collect())
-        },
-        snapshot_cleanups.cancel_hook(),
-    ));
+    let worktree_maintenance = Arc::new(
+        mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance::new(
+            worktrees.clone(),
+            worktree_sessions.clone(),
+            {
+                let ids = live_ids.clone();
+                Arc::new(move || ids().into_iter().collect())
+            },
+            snapshot_cleanups.cancel_hook(),
+        )
+        .with_first_removal_notice({
+            let notices = desktop_notices.clone();
+            Arc::new(move |count| notices.worktrees_first_cleanup(count))
+        }),
+    );
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
     let search_usage = builtin_tools::push_builtin_tools(
         &b,
@@ -3898,6 +3911,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             late_workspaces: &late_workspaces,
             job_board: &job_board,
             call_board: &call_board,
+            thread_callers: &thread_callers,
             routes: &routes,
             provider_facts: &provider_facts,
             broker: &broker,
@@ -4529,6 +4543,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             };
             let session_surface = surface_generation.clone();
             let store_threads = store_threads.clone();
+            let desktop_notices = desktop_notices.clone();
             let thread_deletions = thread_deletions.clone();
             let transcript_files = transcript_files.clone();
             let task_workspace: Arc<dyn mixdog_core_session::session::TaskWorkspace> = agents.clone();
@@ -4809,7 +4824,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             Arc::new(move || directory.loaded_ids())
         }),
     ));
-    // The idle-time maintenance schedule (Node `startDaemonMaintenance`, daemon.mjs:938-980): one idle probe, the hourly `worktree-cleanup` task, a 60 s tick.
+    // The maintenance schedule (Node `startDaemonMaintenance`, daemon.mjs:938-980): one idle probe for the tasks that need a quiet moment, the hourly
+    // `worktree-cleanup` task, which runs beside working sessions (it asks what uses a folder before it takes one), a 60 s tick.
     // Idle = no loaded session has a turn running or a stage still owning provider/tool work (`IN_FLIGHT_STAGES`, runtime-state.mjs:13: connecting,
     // requesting, streaming, tool_running, cancelling). `WorktreeMaintenance::start` also spawns the startup reconcile off the boot path (daemon.mjs:1001-1015) and
     // registers `worktree-cleanup` with `interval 60 * 60_000`, `initialDelay 3 * 60_000` (daemon.mjs:972-976; worktree_maintenance.rs CLEANUP_INTERVAL /
@@ -4835,6 +4851,34 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     }
     let worktree_task = worktree_maintenance.start(&maintenance_schedule, &now_ms, b.log.line_log(), worktree_stop.clone());
     let maintenance_loop = maintenance_schedule.start(mixdog_core_base::maintenance::DEFAULT_TICK, now_ms.clone(), maintenance_stop.clone());
+    let late_temps = tokio::sync::watch::Sender::new(None);
+    // Not in a run's core (`mixdog exec`): it lives for one turn, on a data folder of its own.
+    if b.acp_data_dir.is_none() {
+        let reclaimers: Vec<Arc<dyn mixdog_core_base::disk_watch::Reclaim>> =
+            vec![worktree_maintenance.clone(), Arc::new(crate::temp_sweep::LateTemps(late_temps.subscribe()))];
+        let watch = mixdog_core_base::disk_watch::DiskWatch::new(mixdog_core_base::disk_watch::DiskWatchDeps {
+            probe: Arc::new(mixdog_core_base::disk_watch::DrivesInUse {
+                data_dir: b.data_dir.clone(),
+                folders: {
+                    let (directory, late) = (directory.clone(), late.clone());
+                    Arc::new(move || {
+                        let headers = directory.loaded_ids().into_iter().filter_map(|id| late.live_header(id.as_str()));
+                        headers.flat_map(|header| mixdog_mcp::permissions::session_project_paths(&header)).collect()
+                    })
+                },
+                lane: b.tokens.maintenance_io,
+            }),
+            reclaimers,
+            notices: desktop_notices.clone(),
+            dismissed_at: {
+                let config = config.clone();
+                Arc::new(move || config.get(mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT)?.as_i64())
+            },
+            now: now_ms.clone(),
+            reserve: Some((disk_reserve, b.tokens.maintenance_io)),
+        });
+        drop(mixdog_rt::spawn("disk-watch", mixdog_rt::TaskClass::Work, watch.run(config.changes(), maintenance_stop.clone())));
+    }
     // The ReadState 30-day sweep (Node `sweepStaleSnapshotScopes`), once at start, best effort, a maintenance-lane job (hang-lanes-143); not on the readiness path.
     {
         let (persist, lane) = (snapshot_persist.clone(), b.tokens.maintenance_io);
@@ -5819,6 +5863,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         }),
         config: config.clone(),
         feature_denied: run_workflow_surface.clone(),
+        terminals: terminal.tabs().clone(),
     });
     let workspaces = mixdog_core_session::session::worktree::SessionWorkspaces::new(
         worktrees.clone(),
@@ -5979,7 +6024,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
     ));
     builder.register(projects.clone())?;
-    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news };
+    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news, temps: late_temps };
     let storage_ops = domain_inputs.scopes.scopes("storage").map_err(ComposeError::ComposeDomains)?;
     builder.register(Arc::new(crate::storage::service::StorageService::new(storage.house.clone(), storage_ops)))?;
     let thread_scm = Arc::new(

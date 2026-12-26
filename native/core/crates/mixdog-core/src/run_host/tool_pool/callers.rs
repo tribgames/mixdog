@@ -10,6 +10,7 @@ use mixdog_core_ports::ports::setup_actions::CallerScope;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_core_session::session::session_options::approval_implicit;
 use mixdog_store::schema::record::Header;
+use mixdog_tools::exec::AgentLeads;
 use mixdog_tools::orch::ports::CallerFacts;
 use mixdog_tools::orch::util::PortError;
 use mixdog_tools::policy::RunKind;
@@ -133,6 +134,28 @@ impl ThreadCallers {
             walked.push(current.as_str().to_owned());
             current = ThreadId::from(parent.as_str());
         }
+    }
+}
+
+#[async_trait]
+impl AgentLeads for ThreadCallers {
+    /// Only delegated sessions are walked: a conversation with a parent of another kind is nobody's agent.
+    async fn leads(&self, lead: &ThreadId, agent: &ThreadId) -> bool {
+        let mut current = agent.clone();
+        // Records come from disk: a parent chain that loops ends the walk.
+        let mut walked: Vec<ThreadId> = Vec::new();
+        while !walked.contains(&current) {
+            let Ok(Some(header)) = self.header(&current).await else { return false };
+            let parent = ThreadId::from(text(&header, "parentSessionId"));
+            if !is_agent_owner(&header) || parent.as_str().is_empty() || parent == current {
+                return false;
+            }
+            if parent == *lead {
+                return true;
+            }
+            walked.push(std::mem::replace(&mut current, parent));
+        }
+        false
     }
 }
 

@@ -1,10 +1,10 @@
-//! The one idle-time maintenance schedule of the process (Node `maintenance-schedule.mjs`):
+//! The one maintenance schedule of the process (Node `maintenance-schedule.mjs`):
 //! periodic housekeeping registers a task here instead of keeping a timer of its own.
 //!
-//! One timer ticks every `tick`. A tick runs the due tasks one at a time, each only when every
-//! registered idle probe reports idle right before it; once a probe reports busy the tick stops
-//! and the remaining due tasks wait for a later idle tick (never dropped). Idleness only picks a
-//! quiet moment: a task still guards its own work against activity that starts while it runs.
+//! One timer ticks every `tick`. A tick runs the due tasks one at a time. One that needs an idle
+//! process runs only when every registered idle probe reports idle right before it; once a probe
+//! reports busy, such tasks wait for a later idle tick (never dropped), and the others still run.
+//! Idleness only picks a quiet moment: a task guards its own work against activity beside it.
 //! A task is due `initial_delay` after it registered, then `interval` after its previous run
 //! started. A failing task is reported to its `on_error` and rescheduled like a successful one.
 
@@ -43,6 +43,8 @@ pub struct TaskOptions {
     pub interval: Duration,
     pub initial_delay: Duration,
     pub on_error: Option<ErrorSink>,
+    /// It runs only while the process is idle.
+    pub needs_idle: bool,
 }
 
 struct Task {
@@ -50,6 +52,7 @@ struct Task {
     run: TaskFn,
     interval_ms: i64,
     on_error: Option<ErrorSink>,
+    needs_idle: bool,
     due_at: Mutex<i64>,
 }
 
@@ -136,7 +139,7 @@ mod tests {
     }
 
     fn options(interval_ms: u64, delay_ms: u64, on_error: Option<ErrorSink>) -> TaskOptions {
-        TaskOptions { interval: Duration::from_millis(interval_ms), initial_delay: Duration::from_millis(delay_ms), on_error }
+        TaskOptions { interval: Duration::from_millis(interval_ms), initial_delay: Duration::from_millis(delay_ms), on_error, needs_idle: true }
     }
 
     fn probe(idle: &Arc<AtomicBool>) -> IdleProbe {
@@ -161,8 +164,8 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
-    /// Once a probe reports busy the tick stops; the due tasks are kept for a later idle tick,
-    /// and `force` runs every task whatever the probes say.
+    /// Once a probe reports busy the due tasks that need an idle process are kept for a later idle
+    /// tick, and `force` runs every task whatever the probes say.
     #[tokio::test]
     async fn a_busy_probe_defers_the_due_tasks_and_force_overrides_it() {
         let schedule = MaintenanceSchedule::new();
@@ -177,6 +180,19 @@ mod tests {
         assert_eq!(schedule.run_tasks(false, 2).await, TickReport { ran: vec!["a".into(), "b".into()], busy: false });
         idle.store(false, Ordering::SeqCst);
         assert_eq!(schedule.run_tasks(true, 3).await.ran, ["a", "b"], "force runs while busy");
+    }
+
+    /// A process that is never idle still gets the tasks that do not ask for it, whatever waits before them.
+    #[tokio::test]
+    async fn a_task_that_needs_no_idle_process_runs_beside_the_work() {
+        let schedule = MaintenanceSchedule::new();
+        let (waits, runs) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        schedule.register_task("waits", counting(&waits, false), options(100, 0, None), 0);
+        schedule.register_task("runs", counting(&runs, false), TaskOptions { needs_idle: false, ..options(100, 0, None) }, 0);
+        schedule.register_idle_probe(probe(&Arc::new(AtomicBool::new(false))));
+        assert_eq!(schedule.run_tasks(false, 1).await, TickReport { ran: vec!["runs".into()], busy: true });
+        assert_eq!(schedule.run_tasks(false, 101).await.ran, ["runs"]);
+        assert_eq!((waits.load(Ordering::SeqCst), runs.load(Ordering::SeqCst)), (0, 2));
     }
 
     /// The probe is asked before every task: work that starts during the first defers the rest.
@@ -394,6 +410,7 @@ impl MaintenanceSchedule {
             run,
             interval_ms: millis(options.interval),
             on_error: options.on_error,
+            needs_idle: options.needs_idle,
             due_at: Mutex::new(now.saturating_add(millis(options.initial_delay))),
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -464,6 +481,7 @@ impl MaintenanceSchedule {
             .cloned()
             .collect();
         let mut ran = Vec::new();
+        let mut busy = false;
         for task in due {
             // After shutdown no further task is admitted; the one running has finished.
             if self.is_shut_down() {
@@ -474,8 +492,11 @@ impl MaintenanceSchedule {
             }
             // Asked before every task: work that began during an earlier task defers the rest
             // to a later idle tick.
-            if !force && !self.is_idle().await {
-                return TickReport { ran, busy: true };
+            if !force && task.needs_idle {
+                busy = busy || !self.is_idle().await;
+                if busy {
+                    continue;
+                }
             }
             // Shutdown may have arrived while the probes were asked.
             if self.is_shut_down() {
@@ -490,11 +511,11 @@ impl MaintenanceSchedule {
             }
             ran.push(task.name.clone());
         }
-        TickReport { ran, busy: false }
+        TickReport { ran, busy }
     }
 
-    /// One tick: when idle (or `force`), runs each due task (every task with `force`) in
-    /// registration order. Concurrent calls share the tick under way.
+    /// One tick: runs each due task (every task with `force`) in registration order, one that
+    /// needs an idle process only when it is idle. Concurrent calls share the tick under way.
     pub fn run_tasks(self: &Arc<Self>, force: bool, now: i64) -> Tick {
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tick) = running.as_ref() {

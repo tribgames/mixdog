@@ -786,6 +786,16 @@ impl MediaJobs {
         if mixdog_js::utf16_len(&prompt) > MAX_PROMPT_CHARS {
             return Err(MediaFailure::new(format!("prompt is too long (maximum {MAX_PROMPT_CHARS} characters)"), "MEDIA_PROMPT_TOO_LONG"));
         }
+        // A restored job was already sent, or paid for: its result is still taken in.
+        if restored.is_none()
+            && let Some(free) = self
+                .store
+                .run(|store| mixdog_fsio::space::critically_low(&mixdog_fsio::Unlaned, &media_dir_of(store)))
+                .await
+                .map_err(|e| MediaFailure::new(e.to_string(), "MEDIA_STORAGE_ERROR"))?
+        {
+            return Err(MediaFailure::new(mixdog_fsio::space::critical_text(free), "MEDIA_DISK_CRITICAL"));
+        }
         let account = mixdog_js::js_trim(text("account")).to_owned();
         let (session_id, source_type) = (text("sessionId").to_owned(), text("sourceType").to_owned());
         let edit = EditRequest::from_json(input.get("edit"))?;

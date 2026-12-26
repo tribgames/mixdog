@@ -4124,6 +4124,71 @@ async fn mid_stream_surface_storage_failure_returns_save_failed_instead_of_inter
     }
 }
 
+/// The row of an outside agent's call that a full disk keeps in memory ends the turn, in the words and with the notice of any
+/// other turn a full disk stops; one kept for another cause does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_disk_ends_an_outside_agents_turn_in_the_loops_own_words() {
+    use mixdog_core_api::ThreadHandle;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::ThreadId;
+    use mixdog_core_session::session::RunOutcome;
+    use mixdog_core_session::session::SessionDirectory;
+    use mixdog_core_session::session::testing::Rig;
+
+    let _ = mixdog_rt::testing::tokens();
+    let rig = Rig::new();
+    let id = ThreadId::from("sess-acp-disk-full");
+    let seen: Arc<std::sync::Mutex<Vec<Result<(), RunError>>>> = Arc::default();
+    rig.set_script(Arc::new({
+        let (failing, seen) = (rig.store.failing.clone(), seen.clone());
+        move |start| {
+            let (failing, seen) = (failing.clone(), seen.clone());
+            Box::pin(async move {
+                start.port.input_durable().await.expect("input durable");
+                for (iid, cause) in [("c1", "EIO: injected"), ("c2", mixdog_store::log::DISK_FULL)] {
+                    *failing.lock().unwrap() = Some(cause.into());
+                    let body = json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": iid, "name": "read", "arguments": {} }] });
+                    let item = ItemCommit {
+                        iid: mixdog_core_api::ids::ItemId::from(iid),
+                        role: Some("assistant".into()),
+                        model: true,
+                        visible: true,
+                        body,
+                        prompt: None,
+                    };
+                    let told = TurnSurface::commit(&start.port, item).await;
+                    seen.lock().unwrap().push(told);
+                }
+                *failing.lock().unwrap() = None;
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let header = json!({ "cwd": "/ws", "provider": "custom-harness", "model": "harness-model" }).as_object().cloned().expect("header");
+    directory.create_with_id(id.clone(), header, json!({})).await.expect("create");
+    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+    handle
+        .request(CoreRequest {
+            method: Method("turn/start"),
+            params: json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }),
+            op: Some(OpId::from("op-1")),
+            ctx: CallContext::internal("test"),
+        })
+        .await
+        .expect("turn");
+    wait_until_notified(&rig.store.committed, handle.stepped(), || seen.lock().unwrap().len() == 2).await;
+    assert_eq!(*seen.lock().unwrap(), [Ok(()), Err(RunError::DiskFull)]);
+    directory.shutdown().await;
+
+    let end = crate::runs::save_failed_end("The turn's reply", &RunError::DiskFull);
+    let TurnEnd::Failed { message, notice: Some(notice), .. } = end else { panic!("{end:?}") };
+    assert_eq!((message, notice.code.as_str()), (mixdog_agent::env::CommitError::DiskFull.to_string(), "disk-full-stopped"));
+}
+
 #[derive(Clone, Default)]
 struct CommitCaptureSurface {
     commits: Arc<std::sync::Mutex<Vec<Value>>>,

@@ -771,6 +771,8 @@
   "pruneWorktrees",
   "deleteWorktree",
   "setArchivedSessionWorktrees",
+  "restoreWorktree",
+  "keepWorktree",
   "imageRecovery"
  ]
 }

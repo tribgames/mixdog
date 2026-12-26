@@ -34,6 +34,9 @@ use mixdog_tools::git::SessionOp;
 use mixdog_tools::git::SessionWorktrees;
 use serde_json::json;
 
+#[cfg(test)]
+#[path = "worktree_cleanup_tests.rs"]
+mod worktree_cleanup_tests;
 #[path = "worktree_consumers.rs"]
 pub mod worktree_consumers;
 #[path = "worktree_gate.rs"]
@@ -82,6 +85,8 @@ mod worktree_steps;
 pub mod worktree_tests;
 #[path = "worktree_texts.rs"]
 mod worktree_texts;
+#[path = "worktree_users.rs"]
+mod worktree_users;
 
 pub use self::worktree_consumers::StoredConsumers;
 pub use self::worktree_gate::AdmissionGate;
@@ -410,21 +415,21 @@ impl SessionWorkspaces {
         host: Arc<dyn WorkspaceHost>,
         gate: Arc<AdmissionGate>,
     ) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                ops: Ops { wt: worktrees, settings, runtime_token: new_tx_id() },
-                sessions,
-                live,
-                host,
-                gate,
-                intents: Mutex::new(HashMap::new()),
-                settled_moves: Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                before_remove: Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                fail_project_switch: Mutex::new(None),
-            }),
-        }
+        let inner = Arc::new(Inner {
+            ops: Ops { wt: worktrees.clone(), settings, runtime_token: new_tx_id() },
+            sessions,
+            live,
+            host,
+            gate,
+            intents: Mutex::new(HashMap::new()),
+            settled_moves: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            before_remove: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            fail_project_switch: Mutex::new(None),
+        });
+        worktrees.set_folder_users(Arc::new(self::worktree_users::CheckoutUsers(Arc::downgrade(&inner))));
+        Self { inner }
     }
 
     pub fn gate(&self) -> &Arc<AdmissionGate> {
@@ -620,6 +625,17 @@ impl SessionWorkspaces {
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
         self.inner.remove_worktree(session, force, expected_revision, own_turn, cancel).await
+    }
+
+    /// Makes the worktree the cleanup took again now, as the next turn of its conversation would.
+    pub async fn restore_worktree(&self, entry_id: &str, cancel: &CancellationToken) -> Result<WorktreeRecord, ScmFailure> {
+        let record = self.inner.ops.wt.restore_worktree(entry_id, cancel).await?;
+        let subdir = record.extra.get("projectSubdir").and_then(JsonValue::as_str).unwrap_or_default();
+        let folder = subdir.split('/').filter(|part| !part.is_empty()).fold(PathBuf::from(&record.path), |path, part| path.join(part));
+        if let Err(error) = self.inner.host.copy_project_identity(&record.project_path, &folder.to_string_lossy()).await {
+            tracing::warn!(id = %record.id, "the restored worktree has no project identity: {error}");
+        }
+        Ok(record)
     }
 }
 

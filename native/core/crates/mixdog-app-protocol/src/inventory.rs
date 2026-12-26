@@ -823,4 +823,6 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "pruneWorktrees", Target::Method("project/pruneWorktrees")),
     (InventoryList::Actions, "deleteWorktree", Target::Method("project/deleteWorktree")),
     (InventoryList::Actions, "setArchivedSessionWorktrees", Target::Method("project/setArchivedSessionWorktrees")),
+    (InventoryList::Actions, "restoreWorktree", Target::Method("project/restoreWorktree")),
+    (InventoryList::Actions, "keepWorktree", Target::Method("project/keepWorktree")),
 ];
