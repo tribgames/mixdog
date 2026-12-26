@@ -322,6 +322,36 @@ async fn a_terse_answer_keeps_its_question() {
     }
 }
 
+/// What the runtime adds to a turn is not the person's words: "yes" beside a reminder or a file note is still a terse answer,
+/// in the turn that is running and in every one after it.
+#[tokio::test]
+async fn a_terse_answer_that_carries_the_runtimes_reminders_keeps_its_question() {
+    let suffix = "\n\n<system-reminder>\n<goal_state>release the build, then report every step of it</goal_state>\n</system-reminder>";
+    let note = json!({ "type": "text", "text": "[Attached files on this PC:\n- /work/a.pdf\n]", "attachmentReference": { "kind": "files", "files": [] } });
+    let recorded = json!({ "runtimeUserContext": { "prefix": "", "suffix": suffix } });
+    let answers = [
+        json!({ "role": "user", "content": format!("ㅇㅇ{suffix}"), "meta": recorded }),
+        json!({ "role": "user", "content": format!("ㅇㅇ{suffix}") }),
+        json!({ "role": "user", "content": [{ "type": "text", "text": "ㅇㅇ" }, note, { "type": "text", "text": suffix }], "meta": recorded }),
+    ];
+    fresh!(_meter, ctx, &NoAttachments);
+    for answer in answers {
+        let mut messages = vec![AgentMessage::user("clean up"), AgentMessage::assistant("May I delete build/ and out/?", Vec::new())];
+        messages.push(mixdog_agent::message_row::message_of(&answer).unwrap());
+        for later in [None, Some("now write the report")] {
+            messages.extend(later.map(AgentMessage::user));
+            for n in 0..12 {
+                messages.extend(ran(&format!("{}{n}", later.map_or("a", |_| "b")), &"data ".repeat(2_000)));
+            }
+            let opts = FreshOptions { active_turn: true, ..options(&valid_summary("clean")) };
+            messages = fresh_context_compact_messages(&ctx, &messages, 50_000, &opts).await.unwrap().messages;
+            let texts = texts(&messages);
+            let yes = texts.iter().position(|t| t.starts_with("ㅇㅇ")).expect("the answer stays");
+            assert_eq!(texts[yes - 1], "May I delete build/ and out/?", "{later:?}: {answer}");
+        }
+    }
+}
+
 /// What a cut or left out step worked on stays by name, and a later compaction still lists it.
 #[tokio::test]
 async fn the_names_a_compaction_drops_are_listed_and_carried_on() {

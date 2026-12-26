@@ -3201,11 +3201,22 @@ mod tests {
         let whole = valid_summary("ALL");
         let missing = whole.split("## Next Steps").next().expect("a head").to_owned();
         let in_last_line = format!("{whole}\n- src/half");
+        let short = || (valid_summary("SHORT"), false);
+        let files_first = |end: &str| {
+            let (before, rest) = whole.split_once("## Next Steps").expect("next steps");
+            format!("{before}## Relevant Files\n- src/a.rs\n\n## Next Steps{}{end}", rest.split("## Relevant Files").next().expect("the rest"))
+        };
+        let swapped =
+            files_first("").replace("## Next Steps\n- (none)\n\n## Critical Context\n- (none)", "## Critical Context\n- (none)\n\n## Next Steps\n- (none)");
 
         for (answers, shorter, summary) in [
             (vec![(in_last_line, true)], 0, Some(whole.clone())),
-            (vec![(missing.clone(), true), (valid_summary("SHORT"), false)], 1, Some(valid_summary("SHORT"))),
+            (vec![(missing.clone(), true), short()], 1, Some(valid_summary("SHORT"))),
             (vec![(missing.clone(), true), (missing, true)], 1, None),
+            (vec![(files_first("- the core ru"), true), short()], 1, Some(valid_summary("SHORT"))),
+            (vec![(format!("{swapped}\n- then push the br"), true), short()], 1, Some(valid_summary("SHORT"))),
+            (vec![(format!("{whole}\n```\nsrc/a.rs\nsrc/half"), true), short()], 1, Some(valid_summary("SHORT"))),
+            (vec![(format!("{whole}\n\n## Permissions\n- user: never pu"), true), short()], 1, Some(valid_summary("SHORT"))),
         ] {
             let fork = CutFork::new(answers);
             match summarize_on_shared_prefix(&fork, &route, &input).await.expect("no abort") {

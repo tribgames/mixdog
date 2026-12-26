@@ -2,9 +2,10 @@
 //! forbade, took back or asked for stands as they wrote it.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use mixdog_core_api::domain::provider::{Content, ContentPart, Role};
-use mixdog_js::utf16_len;
+use mixdog_js::{JsRegex, js_trim, utf16_len};
 
 use super::quote::Quoter;
 use super::{GroupSpan, KeptGroup, KeptRows, TailContext, execution_tokens, without_replay};
@@ -12,7 +13,7 @@ use crate::compact::conversation::{asks_user, head_tail_bounded};
 use crate::compact::messages::{is_protected_context_ack, latest_actual_user_instruction_index, request_start};
 use crate::compact::sizes::{QUESTION_HEAD_CHARS, QUESTION_MAX_CHARS, QUESTION_TAIL_CHARS};
 use crate::message::{AgentMessage, Source};
-use crate::project::is_actual_user_instruction;
+use crate::project::{is_actual_user_instruction, strip_runtime_user_context};
 
 /// A message this short may say nothing without the question it answers (UTF-16 units).
 const TERSE_ANSWER_CHARS: usize = 10;
@@ -158,7 +159,7 @@ impl Words<'_> {
     /// What the assistant said right before a terse message, unless it is kept anyway.
     fn question_before(&self, index: usize, rows: &KeptRows, kept: &BTreeMap<usize, KeptGroup>) -> Option<(usize, AgentMessage)> {
         let message = &self.messages[index];
-        if !matches!(&message.message.content, Content::Text(text) if utf16_len(text) <= TERSE_ANSWER_CHARS) {
+        if own_words_len(message) > TERSE_ANSWER_CHARS {
             return None;
         }
         let at = self.messages[..index]
@@ -178,6 +179,17 @@ impl Words<'_> {
         question.stored = None;
         Some((at, question))
     }
+}
+
+/// The length of what the person wrote in `message` (UTF-16 units), without what the runtime put around it.
+fn own_words_len(message: &AgentMessage) -> usize {
+    static REMINDER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"<system-reminder>[\s\S]*?</system-reminder>", "gi"));
+    let text = match strip_runtime_user_context(message).message.content {
+        Content::Text(text) => text.to_string(),
+        // A text part with a record is the runtime's word on an attached file.
+        Content::Parts(parts) => parts.into_iter().filter_map(|part| if let ContentPart::Text(text, None) = part { Some(text) } else { None }).collect(),
+    };
+    utf16_len(js_trim(&REMINDER.replace_all_with(&text, |_| String::new())))
 }
 
 /// The step with nothing but its questions to the user and their answers.

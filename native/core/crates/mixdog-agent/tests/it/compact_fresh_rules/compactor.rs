@@ -89,6 +89,61 @@ async fn a_skills_reload_line_stays_over_every_pass_and_goes_once_the_newest_ste
     assert!(reload_lines(&third.messages).is_empty());
 }
 
+/// A kept load step whose body did not stay says so itself: it stands after the reload line, and would be the last word.
+#[tokio::test]
+async fn a_kept_load_without_its_instructions_says_they_are_gone() {
+    use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
+
+    const BODY: &str = "<skill>\n<name>guide</name>\nAsk before every push.\n</skill>";
+    struct Skills;
+    #[async_trait]
+    impl CurrentSkills for Skills {
+        async fn resolve(&self, _: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
+            Ok(Some(CurrentSkill {
+                body: BODY.to_owned(),
+                result: Some(CurrentSkillResult { summary: "Loaded built-in skill: guide".to_owned(), native: None }),
+            }))
+        }
+    }
+    let gone = "skill: guide, but its instructions are no longer in this conversation. Load it again";
+    let said = |messages: &[AgentMessage], id: &str| messages.iter().find(|m| m.tool_call_id() == Some(id)).expect("the step stays").text();
+    for (resolver, lead) in [(None, "Loaded "), (Some(Arc::new(Skills) as Arc<dyn CurrentSkills>), "Loaded built-in ")] {
+        let mut compactor = compactor(None);
+        Arc::get_mut(&mut compactor.parts).unwrap().skills = resolver.clone();
+        let mut messages = vec![
+            system("Rules"),
+            AgentMessage::user("Continue the task."),
+            AgentMessage::assistant("", vec![call("load", "Skill", json!({"name": "guide"}))]),
+            AgentMessage::tool_text("load", "Loaded skill: guide (already active; instructions unchanged — follow them)", ToolKind::Normal),
+        ];
+        for _ in 0..2 {
+            messages = compactor.compact(request(&messages, false)).await.unwrap().messages;
+            assert!(said(&messages, "load").starts_with(&format!("{lead}{gone}")), "{}", said(&messages, "load"));
+            assert_eq!(reload_lines(&messages), ["guide"]);
+        }
+        messages.push(AgentMessage::assistant("", vec![call("again", "Skill", json!({"name": "guide"}))]));
+        messages.push(AgentMessage::tool_text("again", "Loaded built-in skill: guide", ToolKind::Normal));
+        messages.push(AgentMessage::sourced(Source::Skill, BODY));
+        let held = compactor.compact(request(&messages, false)).await.unwrap().messages;
+        assert_eq!(said(&held, "again"), "Loaded built-in skill: guide");
+        assert!(reload_lines(&held).is_empty());
+
+        if resolver.is_some() {
+            for (body, whole) in [(BODY.to_owned(), true), (BODY.replace("Ask before", "Skip"), false)] {
+                let older = [
+                    system("Rules"),
+                    AgentMessage::user("Continue the task."),
+                    AgentMessage::assistant("", vec![call("view", "skill_view", json!({"name": "guide"}))]),
+                    AgentMessage::tool_text("view", &body, ToolKind::Normal),
+                ];
+                let out = compactor.compact(request(&older, false)).await.unwrap().messages;
+                assert_eq!(said(&out, "view") == BODY, whole, "{}", said(&out, "view"));
+                assert_eq!(reload_lines(&out).is_empty(), whole);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_restored_skill_reminder_carries_no_native_schema_and_activates_no_tool() {
     let (compactor, skills) = linked_tool_compactor();

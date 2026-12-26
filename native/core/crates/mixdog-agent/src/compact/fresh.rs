@@ -42,7 +42,7 @@ use crate::project::stripped_content;
 use crate::recovery::RoundEnd;
 use crate::repair::sanitize_tool_pairs;
 
-pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on it without redoing finished work. Retained requests and execution records follow it; recorded tool outcomes outrank its plans and claims. Of the user's messages below only the last is the current request; the earlier ones are kept for what they decided, allowed, forbade or took back.";
+pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on it without redoing finished work. Retained requests and execution records follow it; recorded tool outcomes outrank its plans and claims. Of the user's messages below only the last is the current request; the earlier ones are kept for what they decided, allowed, forbade or took back. A permission known only from the summary does not cover what cannot be undone (commit, push, deploy, delete, send): find the user's own words still standing in the transcript, or ask. Its prohibitions hold. Check what a call changed before repeating it.";
 pub const LATEST_TURN_EXCEEDS_CONTEXT: &str = "LATEST_TURN_EXCEEDS_CONTEXT";
 /// Lead of the summary header line naming the dump of the transcript the summary replaced.
 pub const TRANSCRIPT_POINTER_LEAD: &str = "Full transcript before this compaction:";

@@ -456,11 +456,23 @@ fn body_range(text: &str, anchor: &str, sub: Option<&str>) -> Option<(usize, usi
     start.map(|start| (start, text.len()))
 }
 
-/// An answer the output limit cut off, without the line it stopped in; `None` unless every section is there and the last of
-/// them says something, so that nothing but the end of the least important section is missing.
+/// An answer the output limit cut off, without the line it stopped in; `None` unless every section is there and it stopped in
+/// the last of them, past its first line, so that nothing but the end of the least important section is missing.
 pub(super) fn complete_when_cut(summary: &str) -> Option<String> {
-    let text = js_trim(summary);
-    let whole = js_trim_end(text.rsplit_once('\n')?.0);
+    let (whole, stopped) = js_trim(summary).rsplit_once('\n')?;
+    let whole = js_trim_end(whole);
     let last = LAYOUT.last()?;
-    (summary_is_schema_valid(whole) && !section_lines(&parse_sections(whole), last.anchor).is_empty()).then(|| whole.to_owned())
+    let (mut fence, mut section) = (None, "");
+    for raw in whole.split('\n') {
+        let line = js_trim(raw);
+        let mark = line.get(..3).filter(|_| is_fence(line));
+        match fence {
+            None if mark.is_some() => fence = mark,
+            Some(_) if mark == fence => fence = None,
+            None if heading_prefix(line, "#") || heading_prefix(line, "##") => section = line,
+            _ => {}
+        }
+    }
+    let in_last = fence.is_none() && !stopped.starts_with('#') && heading_matches_anchor(section, last.anchor);
+    (in_last && summary_is_schema_valid(whole) && !section_lines(&parse_sections(whole), last.anchor).is_empty()).then(|| whole.to_owned())
 }
