@@ -6365,7 +6365,8 @@ export type ShellPromptKind = "yesNo" | "text" | "password" | "code" | "key";
 export type ShellPromptOutcome = "accepted" | "ended" | "gone";
 
 /**
- * `shell/prompt/provideSecret`: the answer to a `password` or `code` prompt. It goes to the command alone.
+ * `shell/prompt/provideSecret`: the private answer. A `password` or `code` prompt takes no other, and every other `interactive`
+ * prompt takes it too (a person may know that a question is one the core did not take for a secret). It goes to the command alone.
  */
 export type ShellPromptProvideSecretParams = { promptId: string, secret: string, };
 

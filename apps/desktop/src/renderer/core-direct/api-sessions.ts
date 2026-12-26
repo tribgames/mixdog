@@ -1,3 +1,4 @@
+import type { ShellPromptReplyResponse } from '../../../../../packages/protocol/src/index.ts';
 import type { DesktopApi, DesktopAgentPoolRow, SessionSnapshot, ToolApprovalDecision } from '../../shared/contract';
 import type { DirectKey } from '../../shared/desktop-api-split';
 import { createCapabilityLane, type CapabilityLane } from '../../shared/core-lanes/capability-route.ts';
@@ -133,6 +134,10 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
       withDirectErrors(capability.releaseShellJob(trimmed(sessionId), trimmed(taskId))),
     readShellJobOutput: (sessionId, taskId, offset, waitMs) =>
       withDirectErrors(capability.readShellJobOutput(trimmed(sessionId), trimmed(taskId), offset, waitMs)),
+    answerShellPrompt: (promptId, text) =>
+      withDirectErrors(connection.call('shell/prompt/answer', { promptId, text })) as Promise<ShellPromptReplyResponse>,
+    actOnShellPrompt: (promptId, action) =>
+      withDirectErrors(connection.call('shell/prompt/act', { promptId, action })) as Promise<ShellPromptReplyResponse>,
     getTaskWorkspace: () => svc('getTaskWorkspace'),
     // The device the core stamps this window's actions with (`connection.device` of the initialize reply).
     async viewerDevice() {

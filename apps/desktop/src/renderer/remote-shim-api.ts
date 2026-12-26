@@ -302,6 +302,8 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       if (offset !== undefined) return call('readShellJobOutput', [sessionId, taskId, offset]);
       return call('readShellJobOutput', [sessionId, taskId]);
     },
+    answerShellPrompt: (promptId, text) => call('answerShellPrompt', [promptId, text]),
+    actOnShellPrompt: (promptId, action) => call('actOnShellPrompt', [promptId, action]),
     getQuotaAutoResume: () => call('getQuotaAutoResume', []),
     viewerDevice: () => call('viewerDevice', []),
     getTaskWorkspace: () => call('getTaskWorkspace', []),

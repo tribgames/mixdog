@@ -139,6 +139,18 @@ test("the quota card's actions on the phone address the thread they were made on
   ]);
 });
 
+test("a command's question is answered, closed or stopped from the phone, and what the core says of it comes back", async () => {
+  const ended = { outcome: 'ended', ended: { promptId: 'task_1:2', reason: 'answered', device: 'PC' } };
+  const { api, sent } = adapterFor({ 'shell/prompt/answer': { outcome: 'accepted' }, 'shell/prompt/act': ended });
+  assert.deepEqual(await api.answerShellPrompt('task_1:2', 'y'), { outcome: 'accepted' });
+  assert.deepEqual(await api.actOnShellPrompt('task_1:2', 'stop'), ended);
+  assert.deepEqual(sent, [
+    { method: 'shell/prompt/answer', params: { promptId: 'task_1:2', text: 'y' } },
+    { method: 'shell/prompt/act', params: { promptId: 'task_1:2', action: 'stop' } },
+  ]);
+  assert.equal(api.provideShellPromptSecret, undefined, 'a private answer goes from the PC alone');
+});
+
 test('prefetchSession of a thread the phone does not follow resumes it with the requested window of the last 40 items', async () => {
   const { api, sent } = adapterFor({});
   assert.equal(await api.prefetchSession(SESSION, 40, 'trace1'), true);
