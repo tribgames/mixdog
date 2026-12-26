@@ -281,7 +281,7 @@ async fn rewind_refuses_a_commit_after_the_previewed_history_changes() {
     let item = source.view_items()[0].id().clone();
     let (tx, rx) = oneshot::channel();
     source.inbox.send(Inbox::RewindRevision { tx }).await.expect("revision request");
-    let preview = RewindPreview { revision: rx.await.unwrap().expect("revision"), item: item.clone(), text: "first".into() };
+    let preview = RewindPreview { revision: rx.await.unwrap().expect("revision"), item: item.clone() };
     assert!(source.rewind_restore(&preview, true).await.expect("restore").is_none());
     append(&source, json!([{ "role": "user", "content": "second" }])).await;
     let req = request("thread/rewind", json!({ "threadId": source.id, "opId": "stale", "itemId": item }), "stale");

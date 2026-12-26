@@ -1233,7 +1233,6 @@ impl SessionHandle {
         let preview = RewindPreview {
             revision: HistoryRevision { log_id: actor.log_id.clone(), end: actor.acked_end, revision: scope.history_rev },
             item: scope.occurrence.iid.clone(),
-            text: scope.occurrence.text.clone(),
         };
         let restore =
             mixdog_rt::Scope::new().cancel(cancel).run(self.rewind_restore(&preview, true)).await.done().ok_or_else(super::seams::turn_read_cancelled)??;

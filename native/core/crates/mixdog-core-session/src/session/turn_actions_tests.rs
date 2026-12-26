@@ -543,8 +543,9 @@ async fn a_queued_message_taken_back_gives_each_image_its_sent_place_though_two_
     super::tests::caught_up(&handle).await;
 }
 
-/// A message with a picture, taken back from the queue or by a Stop as it runs: the composer gets the picture and only what the
-/// person wrote, never the caption the client sends ahead of a picture for the model.
+/// A message with a picture, taken back from the queue or by a Stop as it runs: the composer gets the picture, a text pasted
+/// after it under its own number, and only what the person wrote, never the caption the client sends ahead of a picture for the
+/// model.
 #[tokio::test(start_paused = true)]
 async fn a_message_taken_back_gives_its_image_without_the_caption_sent_for_the_model() {
     let (rig, deps, _gate, _seen) = queue_rig();
@@ -564,6 +565,7 @@ async fn a_message_taken_back_gives_its_image_without_the_caption_sent_for_the_m
     assert_eq!(super::tests::turn(&handle, "first", "op-first").await["kind"], "started");
     let caption = "[Image: source: 11-options.png, 984x797]";
     let own = "[Image: a line of my own]";
+    let pasted = "look\nat [Pasted text #2 +2 lines] please";
     let sent = |op, written: &str, shown: bool| {
         let texts = [written, caption].into_iter().filter(|text| !text.is_empty()).map(|text| json!({ "type": "text", "text": text }));
         let image = json!({ "type": "image", "data": png, "mimeType": "image/png", "pasteId": 1 });
@@ -572,33 +574,40 @@ async fn a_message_taken_back_gives_its_image_without_the_caption_sent_for_the_m
         if shown {
             options["displayText"] = json!(written);
         }
+        if written == pasted {
+            options["pastedTexts"] = json!({ "2": { "id": 2, "text": "one\ntwo", "source": "paste" } });
+        }
         let prompt: Vec<Value> = texts.chain([image]).collect();
         json!({ "threadId": handle.id, "opId": format!("op-look-{op}"), "input": { "prompt": prompt, "options": options } })
     };
-    let image_back = |reply: &Value| {
+    let all_back = |reply: &Value, text: &Value, written: &str| {
+        assert_eq!(text, &json!(written), "{reply}");
         let images = reply["pastedImages"].as_object().expect("the image");
         assert_eq!(images.len(), 1, "{reply}");
         assert!(images["1"]["content"].as_str().is_some_and(|content| !content.is_empty()), "{reply}");
         assert_eq!(images["1"]["metadataText"], json!(caption), "{reply}");
+        let texts = if written == pasted { json!("one\ntwo") } else { Value::Null };
+        assert_eq!(reply["pastedTexts"]["2"]["text"], texts, "{reply}");
     };
     // What the person wrote, and whether it goes beside the parts as the shown text.
-    for (op, written, shown) in [(2, "", false), (4, "look", true), (6, "look", false), (8, own, true)] {
+    for (op, written, shown) in [(2, "", false), (4, "look", true), (6, "look", false), (8, own, true), (10, pasted, true)] {
         let Reply::Value(queued) = handle.request(request("turn/start", sent(op, written, shown), Some(op))).await.unwrap() else { panic!("a value") };
         assert_eq!(queued["kind"], "queued", "{op}: {queued}");
         let take_back = json!({ "threadId": handle.id, "opId": format!("op-take-back-{op}"), "queuedId": queued["queuedId"], "restore": true });
         let Reply::Value(restored) = handle.request(request("thread/queue/delete", take_back, Some(op + 1))).await.unwrap() else { panic!("a value") };
-        assert_eq!(restored["text"], json!(written), "{op}: {restored}");
-        image_back(&restored);
+        all_back(&restored, &restored["text"], written);
     }
     let stop = || mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx: super::tests::connection() };
     handle.stop(stop()).await.expect("the first turn stops");
-    super::tests::caught_up(&handle).await;
-    let start = super::tests::request("turn/start", sent(10, "", false), "op-10");
-    let Reply::Value(started) = handle.request(start).await.unwrap() else { panic!("a value") };
-    assert_eq!(started["kind"], "started", "{started}");
-    let stopped = handle.stop(stop()).await.expect("stopped");
-    assert_eq!((&stopped["restoreText"], &stopped["restoredSubmissionIds"]), (&json!(""), &json!(["submission-10"])), "{stopped}");
-    image_back(&stopped);
+    for (op, written, shown) in [(12, "", false), (14, pasted, true)] {
+        super::tests::caught_up(&handle).await;
+        let start = super::tests::request("turn/start", sent(op, written, shown), &format!("op-{op}"));
+        let Reply::Value(started) = handle.request(start).await.unwrap() else { panic!("a value") };
+        assert_eq!(started["kind"], "started", "{started}");
+        let stopped = handle.stop(stop()).await.expect("stopped");
+        assert_eq!(stopped["restoredSubmissionIds"], json!([format!("submission-{op}")]), "{stopped}");
+        all_back(&stopped, &stopped["restoreText"], written);
+    }
     super::tests::caught_up(&handle).await;
 }
 

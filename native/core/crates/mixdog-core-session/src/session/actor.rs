@@ -461,7 +461,6 @@ impl Drop for UndoFlightGuard {
 pub(crate) struct RewindPreview {
     pub revision: HistoryRevision,
     pub item: mixdog_core_api::ids::ItemId,
-    pub text: String,
 }
 
 /// The refusal of what a pending undo blocks.
@@ -903,7 +902,7 @@ impl Taken {
         // (`materializePromptSubmission`); else the prompt's text, less the captions its images come back with.
         let shown = queued.entry.pointer("/options/displayText").and_then(Value::as_str).filter(|text| !mixdog_js::js_trim(text).is_empty());
         let written = || match &queued.entry["message"] {
-            Value::Array(parts) => Value::Array(super::restore_hydrate::without_captions(parts, None)),
+            Value::Array(parts) => Value::Array(super::restore_hydrate::without_captions(parts, None).into_iter().cloned().collect()),
             message => message.clone(),
         };
         let text = shown.map_or_else(|| message_text(written()), str::to_owned);
