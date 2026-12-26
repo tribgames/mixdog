@@ -88,6 +88,8 @@ async function open(t, core) {
 }
 
 const button = (row) => row.querySelector('button.mx-button');
+const retryOf = (row) => [...row.querySelectorAll('button')].find((each) => each.textContent === 'Retry');
+const namesIn = (page) => [...page.dialog().querySelectorAll('.clean-item-name')].map((name) => name.textContent);
 const checked = (item) => item.querySelector('input').checked;
 /** A long list mounts the rows in view by their height, which the test's DOM has not. */
 const sizeRows = (window) =>
@@ -103,8 +105,16 @@ const previewed = (core) => sent(core, 'storage/previewStorageClean').map(({ ids
 test('the page names every kind with its size; a figure still being taken carries the working mark', async (t) => {
   const core = fakeStorageCore(disk());
   const page = await open(t, core);
-  const names = ['Total', 'Worktrees', 'Temporary files', 'Conversation history', 'Agent work'];
-  names.push('Images and video', 'Attachments', 'Other');
+  const names = [
+    'Total',
+    'Worktrees',
+    'Temporary files',
+    'Conversation history',
+    'Agent work',
+    'Images and video',
+    'Attachments',
+    'Other',
+  ];
   assert.deepEqual(
     [...document.querySelectorAll('.storage-row .mixdog-settings__row-title')].map((title) => title.textContent),
     names
@@ -130,10 +140,7 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
   const page = await open(t, core);
   await page.click(button(page.row('Total')));
   assert.equal(page.title(), 'Clean up 2 items · 3.5 GB');
-  assert.deepEqual(
-    [...page.dialog().querySelectorAll('.clean-item-name')].map((name) => name.textContent),
-    ['Worktrees', 'w1', 'Temporary files', 't1']
-  );
+  assert.deepEqual(namesIn(page), ['Worktrees', 'w1', 'Temporary files', 't1']);
   assert.equal(
     [...page.dialog().querySelectorAll('input')].every((box) => box.checked),
     true
@@ -163,7 +170,7 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
     [...total.querySelectorAll('li')].map((left) => left.textContent),
     ['t1Open in another program', 'w1Changed since', '+203']
   );
-  await page.click([...total.querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
+  await page.click(retryOf(total));
   assert.deepEqual(cleaned(core).at(-1), ['t1'], 'what changed is chosen anew from the list');
 });
 
@@ -171,10 +178,7 @@ test('a kind lists its largest first, disposable ones checked; what is in use sa
   const core = fakeStorageCore(disk());
   const page = await open(t, core);
   await page.click(button(page.row('Worktrees')));
-  assert.deepEqual(
-    [...page.dialog().querySelectorAll('.clean-item-name')].map((name) => name.textContent),
-    ['Select all', 'w2', 'w1', 'w3']
-  );
+  assert.deepEqual(namesIn(page), ['Select all', 'w2', 'w1', 'w3']);
   assert.equal(page.title(), 'Clean up 1 item · 3 GB');
   const all = page.item('Select all').querySelector('input');
   assert.deepEqual([all.checked, all.indeterminate], [false, true]);
@@ -370,12 +374,10 @@ test('Retry asks about, and sends, one list: what stayed and is still there', as
     { id: 'w9', kind: 'worktrees', name: 'w9', reason: 'unmerged' },
     { id: 'w1', kind: 'worktrees', name: 'w1', reason: 'changed' },
   ];
-  const retry = () =>
-    page.click([...page.row('Total').querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
   await page.tell(() => core.step({ runId: 'a', startedAt: 1, state: 'completed', total: 5, done: 5, failures }));
   const decide = page.think();
-  await retry();
-  const again = [...page.row('Total').querySelectorAll('button')].find((each) => each.textContent === 'Retry');
+  await page.click(retryOf(page.row('Total')));
+  const again = retryOf(page.row('Total'));
   assert.deepEqual([again.disabled, again.getAttribute('aria-busy')], [true, null], 'locked behind the question');
   await page.tell(() => decide(true));
   assert.deepEqual(page.questions[0].split('\n'), [
@@ -403,14 +405,10 @@ test('Retry of a picture another device chose asks here too, over the ids it sen
   await page.tell(() =>
     core.step({ runId: 'a', kind: 'media', startedAt: 1, state: 'completed', total: 2, done: 2, failures })
   );
-  const pictures = page.row('Images and video');
-  await page.click([...pictures.querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
+  await page.click(retryOf(page.row('Images and video')));
   assert.match(page.questions[0], /^Delete 1 item · 30 MB\n(.*\n)*No longer shown in 2 conversations$/);
-  const inputs = ['storage/previewStorageClean', 'storage/cleanStorage'].map(
-    (method) => core.calls.findLast(([called]) => called === method)[1].input
-  );
-  assert.deepEqual(inputs[0], inputs[1]);
-  assert.deepEqual(inputs[1].ids, ['m1']);
+  assert.deepEqual(cleaned(core), [['m1']]);
+  assert.deepEqual(sent(core, 'storage/previewStorageClean'), sent(core, 'storage/cleanStorage'));
 });
 
 const listed = (page) =>
@@ -554,7 +552,7 @@ test('a list of thousands mounts the rows in view, and "Select all" takes as man
   const page = await open(t, core);
   sizeRows(page.window);
   await page.click(button(page.row('Conversation history')));
-  const lists = () => core.calls.filter(([method]) => method === 'storage/listStorageItems').length;
+  const lists = () => sent(core, 'storage/listStorageItems').length;
   assert.equal(lists(), 1);
   await page.click(page.item('Select all').querySelector('input'));
   assert.equal(lists(), 12, 'the other 5100, 500 at a time');
