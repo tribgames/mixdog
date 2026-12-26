@@ -275,7 +275,9 @@ export interface DesktopMergeProjectBranchResult {
 }
 
 /** One row of listWorktrees: a managed worktree and who keeps it. */
-export interface DesktopManagedWorktreeRow extends DesktopRetainedWorktree {
+export interface DesktopManagedWorktreeRow extends Omit<DesktopRetainedWorktree, 'state'> {
+  /** `retired`: the cleanup took the checkout (retiredAt). */
+  state: DesktopWorktreeEntryState | 'retired';
   projectPath: string;
   ownerSessionId: string | null;
   /** Its session is still in the session store (never pruned). */
@@ -312,7 +314,7 @@ export interface DesktopRestoreWorktreeInput {
   entryId: string;
 }
 
-/** keepWorktree's input: the row's id, and whether the automatic cleanup must leave it alone. */
+/** keepWorktree's input: the row's id, and whether the automatic cleanup must leave it alone (default true). */
 export interface DesktopKeepWorktreeInput {
   entryId: string;
   kept?: boolean;

@@ -381,11 +381,11 @@ impl ProjectService {
         Ok(json!({ "restored": true, "entryId": made.id, "path": made.path }))
     }
 
-    /// Keep managed worktree `entryId` from every automatic removal (`kept`), or give it back to them.
+    /// Keep managed worktree `entryId` from every automatic removal, or give it back to them (`kept: false`).
     async fn keep_worktree(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let input = fields(input, "entryId")?;
         let entry_id = require_text(input.get("entryId"), "entryId")?;
-        let kept = flag(&input, "kept");
+        let kept = input.get("kept") != Some(&Value::Bool(false));
         self.worktrees.set_pinned(&entry_id, kept, cancel).await?;
         Ok(json!({ "entryId": entry_id, "kept": kept }))
     }
