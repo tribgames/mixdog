@@ -141,7 +141,8 @@ async fn listed(world: &World) -> Vec<Value> {
 
 /// The lists a turn on a finished agent publishes, in the order its session makes them: the start counted on the row, the
 /// drive, its end, the row settled. The agent reads working from its start to its end and then ended once, under a settle
-/// identity of its own; no list shows its last outcome again, as a new one, and none leaves the agent out in between.
+/// identity of its own; no list shows its last outcome again, as a new one, and none leaves the agent out in between. So it is
+/// for a cancelled agent too when the clock tells the new turn no later than the cancel: the same millisecond, or set back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_finished_agent_that_starts_again_reads_working_until_it_has_ended_once() {
     use std::sync::Mutex;
@@ -211,7 +212,13 @@ async fn a_finished_agent_that_starts_again_reads_working_until_it_has_ended_onc
     }
 
     let id = ThreadId::from("sess_alpha");
-    for (finished, first) in [(NOW - 1000, json!("completed")), (NOW - 7_200_000, Value::Null)] {
+    let starts = [
+        ("idle", NOW - 1000, json!("completed")),
+        ("idle", NOW - 7_200_000, Value::Null),
+        ("cancelled", NOW + 5000, json!("cancelled")),
+        ("cancelled", NOW, json!("cancelled")),
+    ];
+    for (status, finished, first) in starts {
         let world = world(&[]).await;
         let liveness = RuntimeLiveness::new();
         let nothing = Arc::new(Nothing);
@@ -238,7 +245,7 @@ async fn a_finished_agent_that_starts_again_reads_working_until_it_has_ended_onc
                 RunOutcome::Completed(Default::default())
             })
         }));
-        let mut header = worker_header(id.as_str(), "alpha", "idle");
+        let mut header = worker_header(id.as_str(), "alpha", status);
         header["worker"].as_object_mut().unwrap().extend(json!({ "startedTurns": 1, "finishedAt": finished }).as_object().unwrap().clone());
         world.directory.create_with_id(id.clone(), header, json!({})).await.expect("alpha");
         let handle = world.directory.handle(&id).expect("loaded");

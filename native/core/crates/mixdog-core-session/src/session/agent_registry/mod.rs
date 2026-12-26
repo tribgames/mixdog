@@ -1968,7 +1968,12 @@ impl super::TurnStarts for AgentRegistry {
             if let Some(mut map) = st.map(id).cloned() {
                 let released = map.shift_remove("releasedAt").is_some();
                 let counted = normalize_row(&map).is_some() && pool_docs::count_turn_start(&mut map, turn.as_str());
-                // With the count, so a cancel or a finish the row still states is told from this newer work at once.
+                // With the count: the cancel was the turn's before this one, and no two clock readings need say so.
+                if counted && worker_view::states_cancel(&map) {
+                    map.insert("status".into(), "idle".into());
+                    map.insert("stage".into(), "idle".into());
+                    map.shift_remove("finishedAt");
+                }
                 if counted && is_terminal_row(&map) {
                     map.insert("turnStartedAt".into(), Value::String(iso(self.now())));
                 }

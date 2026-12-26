@@ -375,16 +375,17 @@ fn cancel_state(source: Option<&Row>) -> Option<Cancel> {
     Some(Cancel { status: status.clone(), at: cancel_stamp(Some(source)) })
 }
 
-/// `effectiveCancel(row, session)`: the cancel that still holds across the index row and the header.
+/// `effectiveCancel(row, session)`: the cancel that still holds across the index row and the header. A row's own holds when
+/// the row counts its turns: counting a turn takes the cancel of the one before off the row.
 fn effective_cancel(row: &Row, session: Option<&Row>) -> Option<Cancel> {
     let row_cancel = cancel_state(Some(row));
     let session_cancel = cancel_state(session);
-    let cancel = match (row_cancel, session_cancel) {
-        (Some(row_cancel), Some(session_cancel)) if status_is(&CANCEL_UNCONFIRMED, &session_cancel.status) => {
-            if status_is(&CANCEL_UNCONFIRMED, &row_cancel.status) { row_cancel } else { session_cancel }
-        }
-        (row_cancel, session_cancel) => row_cancel.or(session_cancel)?,
-    };
+    let unconfirmed = |cancel: &Option<Cancel>| cancel.as_ref().is_some_and(|cancel| status_is(&CANCEL_UNCONFIRMED, &cancel.status));
+    let row_decides = row_cancel.is_some() && (unconfirmed(&row_cancel) || !unconfirmed(&session_cancel));
+    let cancel = if row_decides { row_cancel } else { session_cancel }?;
+    if row_decides && row.get("startedTurns").is_some() {
+        return Some(cancel);
+    }
     let newer_work = cancel.at > 0.0 && work_stamp(Some(row)).max(work_stamp(session)) > cancel.at;
     (!newer_work).then_some(cancel)
 }

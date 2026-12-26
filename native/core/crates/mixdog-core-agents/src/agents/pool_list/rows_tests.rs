@@ -301,6 +301,16 @@ async fn a_cancelled_agent_reads_working_once_a_newer_turn_is_counted_on_it() {
     }
 }
 
+/// The cancel a row states is of the last turn counted on it, whatever the two clock readings say: a clock set back while
+/// that turn ran neither takes the cancel for an earlier one nor leaves the agent out.
+#[tokio::test]
+async fn a_cancel_told_before_its_own_turns_start_still_reads_cancelled() {
+    let mut row = worker("s1", "a1", "cancelled");
+    row.as_object_mut().unwrap().extend(object(json!({ "startedTurns": 2, "turnStartedAt": NOW - 1000.0, "finishedAt": NOW - 5000.0 })));
+    let rows = list(Rig { workers: vec![row], ..Rig::default() }).await;
+    assert_eq!(rows.iter().map(|row| &row["status"]).collect::<Vec<_>>(), ["cancelled"]);
+}
+
 #[tokio::test]
 async fn a_child_route_is_empty_until_send_and_switches_as_one_tuple_on_fallback() {
     let mut queued = worker("queued", "queued", "queued");
