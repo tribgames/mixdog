@@ -16,6 +16,7 @@ use crate::git::Git;
 use crate::git::RunOptions;
 use crate::git::nul_records;
 use crate::inspect::status::parse_numstat;
+use crate::mutate::LITERAL;
 
 const BRANCH_FORMAT: &str = "--format=%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)\
 %00%(committerdate:iso-strict)%00%(committerdate:relative)%00%(ahead-behind:HEAD)";
@@ -401,7 +402,7 @@ mod untracked_join_tests {
 
 pub const DISPLAY_DIFF_ARGS: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--no-color"];
 pub async fn show_diff(git: &Git, cancel: &CancellationToken, cwd: &Path, hash: &str, path: &str) -> Result<String, ScmFailure> {
-    let mut args = vec!["show"];
+    let mut args = vec![LITERAL, "show"];
     args.extend(DISPLAY_DIFF_ARGS);
     args.extend(["--format=", "--patch", "--find-renames", "--first-parent", hash, "--", path]);
     git.read(cancel, cwd, &args).await
@@ -453,7 +454,7 @@ pub async fn diff(
         // resolveReviewRef(root, 'uncommitted'): the unborn case hashes the empty tree as Node does.
         crate::phone_review::resolve_review_ref(git, cancel, root, "uncommitted").await?.1
     };
-    let mut args = vec!["--no-optional-locks", "diff"];
+    let mut args = vec!["--no-optional-locks", LITERAL, "diff"];
     args.extend(DISPLAY_DIFF_ARGS);
     if !base.is_empty() {
         args.push(&base);

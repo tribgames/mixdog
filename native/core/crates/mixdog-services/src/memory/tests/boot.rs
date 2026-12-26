@@ -102,6 +102,7 @@ const KILLED_CORE_PROFILE: &str = "MIXDOG_TEST_KILLED_CORE_PROFILE";
 /// The line [`a_killed_core`] prints once its database is open.
 const OPENED: &str = "the killed core's database is open";
 
+mod deleted_conversations;
 mod stop_target;
 
 /// A custom model with no saved dimension does not block schema opening.

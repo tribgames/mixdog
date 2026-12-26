@@ -13,7 +13,6 @@ setMainOutputDir(import.meta.dirname);
 
 import {
   app,
-  BrowserWindow,
   clipboard,
   crashReporter,
   dialog,
@@ -27,6 +26,7 @@ import {
   webContents,
 } from 'electron';
 
+import { BrowserWindow, windowsHeldHidden } from './browser-window';
 import { type CoreTakeoverState, takeoverGate } from './takeover-gate';
 import {
   allowsTaskbarFlash,
@@ -176,7 +176,7 @@ import { installDefaultContextMenu } from './context-menu';
 import { nativeT, nativeUiLanguage, refreshNativeUiLanguage } from './native-i18n';
 import { readHostWindowDisplayPreferences } from './host-display-preferences';
 import { DesktopSettingsStore, desktopSettingsPort } from './settings-store';
-import { desktopUpdater, startAutoUpdater } from './updater';
+import { desktopUpdater, PACKAGED_USER_DATA_DIRECTORY, startAutoUpdater } from './updater';
 import {
   DESKTOP_WINDOW_OPTIONS,
   configureTitleBarThemePersistence,
@@ -252,9 +252,6 @@ const desktopBootScenario = String(process.env.MIXDOG_BOOT_SCENARIO || '')
   .replace(/[^A-Za-z0-9_.:-]/g, '')
   .slice(0, 80);
 const DESKTOP_WINDOW_SHOW_DEADLINE_MS = 3_000;
-// Start checks (app-start.electron.test.mjs) run the whole app with its window held off every display: the boot, the
-// renderer handshake and the core connection happen as usual, only the show step is skipped.
-const desktopWindowHeldHidden = process.env.MIXDOG_DESKTOP_HIDDEN_WINDOW === '1';
 let launchFollowsUpdate: Promise<boolean> | null = null;
 const launchVersionPath = () => join(app.getPath('userData'), LAUNCH_VERSION_FILE);
 const launchRecordWriteFailure = (error: unknown) =>
@@ -272,7 +269,6 @@ const profileFileFailure =
     });
 
 // Unpackaged Electron derives userData from the package name (@mixdog/desktop); pin it to the packaged app's profile.
-const PACKAGED_USER_DATA_DIRECTORY = 'mixdog-desktop';
 if (process.env.MIXDOG_DESKTOP_USER_DATA) {
   app.setPath('userData', resolve(process.env.MIXDOG_DESKTOP_USER_DATA));
   if (!process.env.MIXDOG_DATA_DIR && !process.env.MIXDOG_BRIDGE_DISCOVERY_DIR) {
@@ -1888,6 +1884,8 @@ function scheduleDeferredDesktopServices(window: BrowserWindow): void {
           const update = (await localProtocol.call('config/getUpdateSettings', {})) as { autoUpdate?: boolean } | null;
           return typeof update?.autoUpdate === 'boolean' ? update.autoUpdate : undefined;
         },
+        // The core looks at the published statistics with each check; what fails is left to the next one.
+        () => void localProtocol.call('stats/lookIn', {}).catch(() => undefined),
         (message, data) => {
           diagnostics?.write('updater', { message, ...data });
         }
@@ -2662,7 +2660,7 @@ function createWindowPresentation(
     shown = true;
     if (showDeadline) clearTimeout(showDeadline);
     showDeadline = null;
-    if (desktopWindowHeldHidden) {
+    if (windowsHeldHidden) {
       diagnostics?.write('window-held-hidden', { durationMs: Date.now() - startupStartedAt, forced: force, reason });
       afterWindowShown?.();
       return;

@@ -16,12 +16,11 @@ import {
   type EditorOutlineItem,
 } from './editor-language-store';
 import { t } from './i18n';
-import { DialogBackButton } from './ui/primitives';
+import { Dialog } from './ui/dialog';
+import { Button, DialogBackButton } from './ui/primitives';
 import { scrimDismiss } from './scrim-dismiss';
 import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { isPhoneSurfaceMarked } from './mobile-surface';
-import { acquireModalLayer } from './modal-layer';
-import { acquireTitleBarDim } from './titlebar-dim';
 import { emptyStateHost } from './empty-state-host';
 import { useQuickAccessModalLayer } from './SessionSearchDialog';
 
@@ -526,90 +525,19 @@ export function UnsavedChangesDialog({
   onDiscard(): void;
   onCancel(): void;
 }) {
-  const surfaceRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLElement>(null);
-  const saveRef = useRef<HTMLButtonElement>(null);
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  useEffect(() => {
-    const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const shell = document.querySelector<HTMLElement>('.app-shell');
-    const layer = acquireModalLayer(shell ? [shell] : []);
-    layer.attachSurface(surfaceRef.current);
-    saveRef.current?.focus({ preventScroll: true });
-    // The scrim cannot reach the NATIVE caption band; this claim dims it.
-    const captionDim = acquireTitleBarDim();
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!layer.isTop()) return;
-      if (event.key === 'Escape' && !busyRef.current) {
-        event.preventDefault();
-        event.stopPropagation();
-        onCancelRef.current();
-        return;
+  return (
+    <Dialog
+      size="question"
+      title={t('Save changes to {{title}}?', { title })}
+      text={t('Your changes will be lost if you don’t save them.')}
+      error={error}
+      onClose={onCancel}
+      left={
+        <Button variant="quiet" disabled={busy} onClick={onDiscard}>
+          {t('Don’t Save')}
+        </Button>
       }
-      if (event.key !== 'Tab') return;
-      const controls = Array.from(
-        dialogRef.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') || []
-      );
-      if (!controls.length) {
-        event.preventDefault();
-        dialogRef.current?.focus();
-        return;
-      }
-      const current = controls.indexOf(document.activeElement as HTMLButtonElement);
-      let next: number;
-      if (event.shiftKey) next = current <= 0 ? controls.length - 1 : current - 1;
-      else next = current < 0 || current === controls.length - 1 ? 0 : current + 1;
-      event.preventDefault();
-      controls[next]?.focus();
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      layer.release();
-      captionDim();
-      prior?.focus({ preventScroll: true });
-    };
-  }, []);
-
-  return createPortal(
-    // Backdrop click-away layer; the dialog inside carries the semantics.
-    <div
-      ref={surfaceRef}
-      className="settings-confirm-layer"
-      {...scrimDismiss(() => {
-        if (!busy) onCancel();
-      })}
-    >
-      <section
-        ref={dialogRef}
-        className="settings-confirm-dialog workbench-unsaved-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="workbench-unsaved-title"
-        aria-describedby="workbench-unsaved-description"
-        tabIndex={-1}
-      >
-        <header>
-          <h3 id="workbench-unsaved-title">{t('Save changes to {{title}}?', { title })}</h3>
-        </header>
-        <p id="workbench-unsaved-description">{t('Your changes will be lost if you don’t save them.')}</p>
-        {error && <ErrorNotice {...screenNoticeProps(error)} />}
-        <footer>
-          <button type="button" disabled={busy} onClick={onCancel}>
-            {t('Cancel')}
-          </button>
-          <button type="button" disabled={busy} onClick={onDiscard}>
-            {t('Don’t Save')}
-          </button>
-          <button ref={saveRef} type="button" className="primary" disabled={busy} onClick={onSave}>
-            {busy ? t('Saving…') : t('Save')}
-          </button>
-        </footer>
-      </section>
-    </div>,
-    document.body
+      main={{ label: busy ? t('Saving…') : t('Save'), busy, onClick: onSave }}
+    />
   );
 }

@@ -6,6 +6,7 @@ import { sendTextToComposer } from '../composer-text-inbox';
 import type { SettingsSection as SlashSettingsSection } from '../slash-commands';
 import type { DesktopModelSelection, DesktopSessionSummary } from '../../shared/contract';
 import { SessionSearchHost } from '../SessionSearchDialog';
+import { SharedStatsHost } from '../stats/SharedStatsHost';
 import { EMPTY_SNAPSHOT, type Snapshot } from '../desktop-types';
 import type { WorkspaceSelection } from '../navigation';
 import { navigationKey } from '../text-format';
@@ -174,6 +175,7 @@ export function AppShellOverlays({
         />
       )}
       <SessionSearchHost sessions={sessions} onOpenSession={openSearchSession} />
+      <SharedStatsHost openSettings={openSettings} />
       {tabSwitcher && (
         <div className="workspace-tab-switcher" role="listbox" aria-label={t('Open tabs, most recent first')}>
           {tabSwitcher.keys.map((key, index) => {

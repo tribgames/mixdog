@@ -15,6 +15,7 @@ use crate::inspect::history;
 use crate::inspect::status::path_text;
 use crate::inspect::status::short_status_lines;
 use crate::inspect::status::worktree_content_changes;
+use crate::mutate::LITERAL;
 use crate::repo::on_lane;
 
 fn to_value(value: impl Serialize) -> Result<Value, ScmFailure> {
@@ -103,7 +104,7 @@ impl Scm {
         let untracked: std::collections::HashSet<String> = if paths.is_empty() {
             Default::default()
         } else {
-            let mut args = vec!["ls-files".to_owned(), "--others".into(), "--exclude-standard".into(), "-z".into(), "--".into()];
+            let mut args = vec![LITERAL.to_owned(), "ls-files".into(), "--others".into(), "--exclude-standard".into(), "-z".into(), "--".into()];
             args.extend(paths.iter().cloned());
             attempt(args).await.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect()
         };
@@ -124,7 +125,7 @@ impl Scm {
                     .map(|out| out.stdout_text())
                     .unwrap_or_default()
             } else {
-                attempt(vec!["diff".into(), "HEAD".into(), "--".into(), path.clone()]).await
+                attempt(vec![LITERAL.into(), "diff".into(), "HEAD".into(), "--".into(), path.clone()]).await
             };
             let truncated = patch.chars().count() > FILE_PATCH_LIMIT;
             json!({

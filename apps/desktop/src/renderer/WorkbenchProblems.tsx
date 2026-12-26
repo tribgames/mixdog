@@ -1,10 +1,11 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronRight, CircleX, FileText, Filter, Info, Lightbulb, TriangleAlert, X } from 'lucide-react';
+import { ChevronRight, CircleX, FileText, Info, Lightbulb, TriangleAlert } from 'lucide-react';
 
 import { getEditorLanguageSnapshot, subscribeEditorLanguageStore, type EditorProblem } from './editor-language-store';
 import { t } from './i18n';
 import { RowOverflowMenu } from './RowOverflowMenu';
 import { emptyStateHost } from './empty-state-host';
+import { SearchField } from './ui/fields';
 
 export interface ProblemsPanelFilter {
   query: string;
@@ -60,20 +61,15 @@ export const WorkbenchProblemsFilter = memo(function WorkbenchProblemsFilter({
 }) {
   const update = (patch: Partial<ProblemsPanelFilter>) => onFilter({ ...filter, ...patch });
   return (
-    <label className="problems-panel-filter">
-      <Filter size={14} aria-hidden="true" />
-      <input
+    <div className="problems-panel-filter">
+      <SearchField
+        size="sm"
         value={filter.query}
-        onChange={(event) => update({ query: event.target.value })}
+        onChange={(query) => update({ query })}
         placeholder={t('Filter problems')}
-        aria-label={t('Filter Problems')}
+        label={t('Filter Problems')}
       />
-      {filter.query && (
-        <button type="button" aria-label={t('Clear Problems filter')} onClick={() => update({ query: '' })}>
-          <X size={14} aria-hidden="true" />
-        </button>
-      )}
-    </label>
+    </div>
   );
 });
 

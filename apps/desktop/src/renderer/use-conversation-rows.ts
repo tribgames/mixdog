@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deliveryUncertain, itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
 import { noteTurnRowsReveal, turnCardsRevealed, turnOf } from './conversation-turn-index';
-import type { TranscriptItem } from './desktop-types';
+import type { Snapshot, TranscriptItem } from './desktop-types';
 import { useAgentChatSession } from './agent-chat-mode';
 import { agentReplyStands, agentReplyUnfinished, isRoomTypingItem } from './agent-chat-place';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
@@ -38,6 +38,9 @@ import {
 } from './transcript-turn-lifecycle';
 import type { TurnChangesRef } from './turn-changes-model';
 import { streamingTextPaints } from './use-transcript-text-reveal';
+import { useSessionLaneSelector } from './session-lane-store';
+import { useToolActivityView } from './tool-activity-expansion';
+import { hostsWorkingLine } from './working-line';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 import { callRowsOf, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
 
@@ -85,6 +88,9 @@ function hasVisiblePromptAfter(items: readonly TranscriptItem[], from: number): 
 }
 
 const NO_ITEMS: readonly TranscriptItem[] = [];
+
+/** A compaction runs: it is no work of the tool group above it, and its divider takes the place of a band of its own. */
+const laneCompacts = (lane: Snapshot | null): boolean => lane?.spinner?.mode === 'compacting';
 
 /** Where the calls a streaming reply announced after its text begin in `items`: the first call after `follows`, the row the
  *  text began after (null: it began on an empty transcript), alone or as a call of a card. A background task's report that
@@ -226,6 +232,7 @@ export function useTranscriptRows({
   pendingItems,
   steerItems,
   liveItem,
+  liveThought = null,
   busy,
   commandBusy,
   commandActivityVisible,
@@ -253,6 +260,8 @@ export function useTranscriptRows({
   /** Messages sent while the turn runs that the model has not read yet. */
   steerItems?: PendingPromptItem[];
   liveItem: TranscriptItem | null;
+  /** The thought the model is at: told by its id, what shows its words hears them from the lane. */
+  liveThought?: TranscriptItem | null;
   busy: boolean | undefined;
   commandBusy: boolean | undefined;
   commandActivityVisible: boolean;
@@ -260,6 +269,8 @@ export function useTranscriptRows({
   room?: boolean;
 }) {
   const chat = useAgentChatSession(sessionKey);
+  const { mode } = useToolActivityView();
+  const compacting = useSessionLaneSelector(sessionKey, laneCompacts);
   const failedTurns = useMemo(() => new Set(failedTurnKeys || []), [failedTurnKeys]);
   const turnKeys = Array.isArray(precomputedTurnKeys) ? (precomputedTurnKeys as string[]) : null;
   const matchedTurnKeys = turnKeys?.length === settledItems.length ? turnKeys : null;
@@ -328,7 +339,7 @@ export function useTranscriptRows({
   // An item after those calls that is no call (a steered prompt, a notice, the turn's end) takes the turn it settles in.
   const afterLiveTurnKeys = useMemo(
     () =>
-      callsAfterLive.some((item) => item.kind !== 'tool')
+      callsAfterLive.some((item) => item.kind !== 'tool' && item.kind !== 'thought')
         ? (transcriptTurnKeys(settledRowItems) as string[]).slice(callsFrom)
         : undefined,
     [callsAfterLive, settledRowItems, callsFrom]
@@ -482,6 +493,9 @@ export function useTranscriptRows({
     commandBaseline !== null &&
     trailingDividerId !== commandBaseline.divider;
   const shownRows = useRef<readonly TranscriptRowModel[] | undefined>(undefined);
+  const heldThought = useRef(liveThought);
+  if (heldThought.current?.id !== liveThought?.id) heldThought.current = liveThought;
+  const thoughtRow = busy ? heldThought.current : null;
   const thinking = Boolean(
     (busy && !turnSettled) ||
       endFooterHeld ||
@@ -521,6 +535,7 @@ export function useTranscriptRows({
       pendingItems,
       steerItems,
       liveItem: liveRowItem,
+      liveThought: thoughtRow,
       callsAfterLive,
       afterLiveTurnKeys,
       thinking,
@@ -530,6 +545,7 @@ export function useTranscriptRows({
       opening,
       closing: closingRowStreaming,
       turnRunning: Boolean(busy),
+      hostsLine: chat || compacting ? undefined : (group) => hostsWorkingLine(group, mode),
       bandTaken: chat ? agentReplyStands : undefined,
       prior: shownRows.current,
     });
@@ -549,9 +565,12 @@ export function useTranscriptRows({
     opening,
     closingRowStreaming,
     liveRowItem,
+    thoughtRow,
     callsAfterLive,
     afterLiveTurnKeys,
     chat,
+    mode,
+    compacting,
     trailingTurnRunning,
     trailingCheckpointShown,
   ]);

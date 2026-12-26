@@ -166,7 +166,7 @@ test('edit opens the sub-page; save sends the draft; reset asks once and clears 
   assert.equal(calls.length, 1, 'no reset before the confirmation');
   await act(async () => confirms[0].onConfirm());
   assert.deepEqual(calls[1], ['resetInstructionFile', ['delegation', 'swarm', 'swarm-2']]);
-  assert.equal(host.querySelector('.instruction-meta .settings-status'), null, 'Modified badge is gone');
+  assert.equal(host.querySelector('.instruction-meta .mx-chip'), null, 'Modified badge is gone');
   assert.equal(button(host, 'Reset to default').disabled, true);
   await unmount();
 });

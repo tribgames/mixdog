@@ -76,7 +76,8 @@ pub struct Interrupted {
     pub current_user_text: String,
     pub response_started: bool,
     pub partial_assistant: String,
-    pub partial_reasoning: String,
+    /// The response had a thought by then: with nothing said, an answer without words stands for it.
+    pub thought: bool,
     pub observed_tool_calls: Vec<ToolCall>,
     pub observed_tool_results: Vec<AgentMessage>,
     pub phase: Phase,
@@ -107,17 +108,8 @@ fn interruption_marker(reason: AbortReason, phase: Phase) -> Option<&'static str
 }
 
 pub fn finalize_interrupted_turn(input: Interrupted) -> Finalized {
-    let Interrupted {
-        transcript,
-        current_user_text,
-        response_started,
-        partial_assistant,
-        partial_reasoning,
-        observed_tool_calls,
-        observed_tool_results,
-        phase,
-        reason,
-    } = input;
+    let Interrupted { transcript, current_user_text, response_started, partial_assistant, thought, observed_tool_calls, observed_tool_results, phase, reason } =
+        input;
     let mut messages = transcript;
     let user_cancelled = reason.user_cancel();
     let provisional = provisional_user_turn(&messages, &current_user_text);
@@ -148,7 +140,7 @@ pub fn finalize_interrupted_turn(input: Interrupted) -> Finalized {
     }
     let sent_tail = messages.last().filter(|last| phase == Phase::Streaming && matches!(last.role(), Role::Tool | Role::User)).cloned();
     let unanswered = if reason == AbortReason::ProcessCrash { RESTART_TOOL_RESULT } else { INTERRUPTED_TOOL_RESULT };
-    append_observed_output(&mut messages, &partial_assistant, &partial_reasoning, observed_tool_calls, &observed_tool_results, unanswered);
+    append_observed_output(&mut messages, &partial_assistant, thought, observed_tool_calls, &observed_tool_results, unanswered);
     let mut paired = sanitize_tool_pairs(&messages);
     // The marker is omitted when a queued user submission interrupted the
     // request: that message is the boundary.
@@ -219,7 +211,7 @@ pub fn recover_after_restart(rows: &[serde_json::Value]) -> Result<Vec<Recovered
         current_user_text: String::new(),
         response_started: last.is_some_and(|message| message.role() != Role::User),
         partial_assistant: String::new(),
-        partial_reasoning: String::new(),
+        thought: false,
         observed_tool_calls: Vec::new(),
         observed_tool_results: Vec::new(),
         phase: if last.is_some_and(|message| !message.assistant_call_ids().is_empty()) { Phase::Tools } else { Phase::Streaming },
@@ -258,19 +250,15 @@ pub fn recover_after_restart(rows: &[serde_json::Value]) -> Result<Vec<Recovered
 fn append_observed_output(
     messages: &mut Vec<AgentMessage>,
     partial_assistant: &str,
-    partial_reasoning: &str,
+    thought: bool,
     observed_calls: Vec<ToolCall>,
     observed_results: &[AgentMessage],
     unanswered: &str,
 ) {
     let represented: Vec<String> = messages.iter().flat_map(AgentMessage::assistant_call_ids).collect();
     let unrepresented: Vec<ToolCall> = observed_calls.into_iter().filter(|call| !call.id.is_empty() && !represented.contains(&call.id)).collect();
-    if !partial_assistant.is_empty() || !partial_reasoning.is_empty() || !unrepresented.is_empty() {
-        let mut assistant = AgentMessage::assistant(partial_assistant, unrepresented);
-        if !partial_reasoning.is_empty() {
-            assistant.reasoning = Some(partial_reasoning.to_owned());
-        }
-        messages.push(assistant);
+    if !partial_assistant.is_empty() || thought || !unrepresented.is_empty() {
+        messages.push(AgentMessage::assistant(partial_assistant, unrepresented));
     }
     let mut answered: Vec<String> = messages.iter().filter(|m| m.role() == Role::Tool).filter_map(|m| m.tool_call_id().map(str::to_owned)).collect();
     for result in observed_results {
@@ -314,7 +302,7 @@ mod tests {
             current_user_text: "go".into(),
             response_started: true,
             partial_assistant: String::new(),
-            partial_reasoning: String::new(),
+            thought: false,
             observed_tool_calls: Vec::new(),
             observed_tool_results: Vec::new(),
             phase: Phase::Streaming,
@@ -364,7 +352,7 @@ mod tests {
     #[test]
     fn thinking_only_cancel_rewinds_the_prompt() {
         let mut turn = input(vec![AgentMessage::user("earlier"), AgentMessage::user("go")]);
-        turn.partial_reasoning = "hmm".into();
+        turn.thought = true;
         let done = finalize_interrupted_turn(turn);
         assert_eq!(done.transcript.len(), 1);
         assert!(!done.user_turn_preserved && !done.response_preserved);
@@ -388,7 +376,7 @@ mod tests {
             AgentMessage::tool_text("skill-selection-1", "Loaded skill: b", ToolKind::Normal),
             AgentMessage::sourced(crate::message::Source::SkillUpdateNotice, "<system-reminder>skill c changed</system-reminder>"),
         ]);
-        turn.partial_reasoning = "hmm".into();
+        turn.thought = true;
         let done = finalize_interrupted_turn(turn);
         assert_eq!(done.transcript.iter().map(AgentMessage::text).collect::<Vec<_>>(), ["earlier"]);
         assert!(!done.user_turn_preserved && !done.response_preserved);

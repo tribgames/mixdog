@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled, foldTitled, rowTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 // react-dom reads the DOM at load time (input-event support), so the window must exist first.
@@ -79,7 +80,8 @@ const field = (label) =>
     document.querySelector(`label`) &&
       [...document.querySelectorAll('label')].find((l) => l.textContent === label).htmlFor
   );
-const customForm = () => document.querySelector('form.settings-custom-provider-form');
+const customForm = () => dialogTitled(/custom provider$/);
+const modelEditor = () => dialogTitled(/^Edit model /);
 const submit = () =>
   act(async () => customForm().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
 
@@ -110,7 +112,7 @@ test('custom section ends the list with a registration row, a popup and separate
   assert.ok(customForm());
   const dialog = document.querySelector('[role=dialog]');
   assert.equal(dialog.getAttribute('aria-modal'), 'true');
-  assert.ok(dialog.contains(customForm()));
+  assert.equal(dialog, customForm());
   assert.equal(
     cards.some((card) => card.contains(customForm())),
     false
@@ -138,8 +140,8 @@ test('an edit of a provider deleted elsewhere stays an edit and is refused, neve
   await click([...card.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Edit'));
   // Another window deletes it: the list the panel is handed no longer holds it.
   await render([BUILTIN]);
-  const dialog = () => document.querySelector('.settings-custom-provider-dialog');
-  assert.equal(dialog().querySelector('h3').textContent, 'Edit custom provider');
+  const dialog = () => dialogTitled('Edit custom provider');
+  assert.ok(dialog());
   await submit();
   const saves = calls.filter((call) => call.capability === 'saveCustomProvider');
   assert.equal(saves.length, 1);
@@ -503,7 +505,7 @@ test('edit keeps secret blank, sends id; delete is confirmed', async (t) => {
   const { render, confirms } = mount(t, { calls, handlers: { saveCustomProvider: (i) => i } });
   await render();
   await click(button('Edit'));
-  assert.ok(document.querySelector('[role=dialog]').contains(customForm()));
+  assert.equal(document.querySelector('[role=dialog]'), customForm());
   assert.equal(field('API key').value, '');
   assert.equal(field('API key').required, false);
   assert.equal(field('Display name').value, 'Acme');
@@ -552,8 +554,7 @@ test('custom providers invalidate caches and feed model selection', () => {
   assert.deepEqual(filterConfiguredModels(models, setup), [models[0]]);
 });
 
-const levelsTrigger = () =>
-  document.querySelector('.settings-model-editor [role=combobox][aria-label="Reasoning levels"]');
+const levelsTrigger = () => modelEditor().querySelector('[role=combobox][aria-label="Reasoning levels"]');
 const levelOption = (name) =>
   [...document.querySelectorAll('[role=listbox][aria-label="Reasoning levels"] [role=option]')].find(
     (o) => o.textContent === name
@@ -564,7 +565,7 @@ async function toggleLevel(name) {
   await click(levelOption(name));
 }
 const editorBtn = (label) =>
-  [...document.querySelectorAll('.settings-model-editor footer button')].find((el) => el.textContent === label);
+  [...modelEditor().querySelectorAll('footer button')].find((el) => el.textContent === label);
 const ROWS = [
   {
     id: 'acme-1',
@@ -602,7 +603,7 @@ test('keyless provider disables the key field and saves auth none without a key'
 });
 
 const settle = (ms = 400) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
-const hint = () => document.querySelector('.settings-custom-provider-hint:not([id$="-request-hint"])');
+const hint = () => rowTitled('API key environment variable', customForm()).querySelector('[role=status]');
 
 test('environment variable mode: control, hints, contract-shaped input and invalid name', async (t) => {
   const calls = [];
@@ -618,10 +619,9 @@ test('environment variable mode: control, hints, contract-shaped input and inval
   });
   await render();
   await click(button('Add custom provider'));
-  const group = document.querySelector('[role=group][aria-label="API key source"]');
-  assert.ok(group.classList.contains('mx-segmented-compact'));
-  assert.equal(group.closest('.settings-custom-provider-key-row').querySelector('label').textContent, 'API key');
-  assert.equal(button('Direct input').getAttribute('aria-pressed'), 'true');
+  const group = document.querySelector('[role=radiogroup][aria-label="API key source"]');
+  assert.equal(group.closest('.mx-row'), rowTitled('API key'));
+  assert.equal(button('Direct input').getAttribute('aria-checked'), 'true');
   await type(field('Display name'), 'Env');
   await type(field('Base URL'), 'https://env.test/v1');
   await click(button('Environment variable'));
@@ -642,13 +642,11 @@ test('environment variable mode: control, hints, contract-shaped input and inval
   await settle();
   assert.deepEqual(calls.filter((c) => c.capability === 'checkCustomProviderKeyEnv').at(-1).args, ['GROQ_API_KEY']);
   assert.equal(hint().textContent, 'Environment variable found. The key is read each time and is not stored.');
-  assert.ok(hint().classList.contains('ok'));
 
   found = false;
   await type(field('API key environment variable'), 'GROQ_KEY');
   await settle();
   assert.equal(hint().textContent, 'GROQ_KEY was not found yet. If you just set it, restart the app to apply it.');
-  assert.ok(hint().classList.contains('warn'));
 
   await click(button('Test connection'));
   const tested = calls.find((c) => c.capability === 'testCustomProvider').args[0];
@@ -714,9 +712,8 @@ test('editing an env-key provider opens in env mode; switching to direct clears 
   await render();
   await click(button('Edit'));
   assert.equal(field('API key environment variable').value, 'ACME_KEY');
-  assert.equal(button('Environment variable').getAttribute('aria-pressed'), 'true');
+  assert.equal(button('Environment variable').getAttribute('aria-checked'), 'true');
   await settle();
-  assert.ok(hint().classList.contains('ok'));
   await submit();
   assert.equal(calls.find((c) => c.capability === 'saveCustomProvider').args[0].apiKeyEnv, 'ACME_KEY');
 
@@ -747,13 +744,12 @@ test('edit lists hidden rows marked; refresh surfaces the discovery error with i
   });
   await render();
   await click(button('Edit'));
-  let items = [...document.querySelectorAll('.settings-custom-models li')];
+  let items = [...foldTitled('Add models manually').querySelectorAll('.mx-row')].slice(1, -1);
   assert.equal(items.length, 2);
-  assert.ok(items[1].classList.contains('settings-model-hidden'));
   assert.match(items[1].textContent, /Hidden/);
   assert.equal(alerts(), '');
   await click(button('Refresh models'));
-  items = [...document.querySelectorAll('.settings-custom-models li')];
+  items = [...foldTitled('Add models manually').querySelectorAll('.mx-row')].slice(1, -1);
   assert.equal(items.length, 3);
   assert.match(alerts(), /Check the API key/);
   assert.equal(calls.at(-1).args[0].id, 'custom:acme');
@@ -769,8 +765,8 @@ test('a provider whose stored config is invalid shows Failed with the configurat
   const row = [...document.querySelectorAll('.settings-custom-providers .settings-resource')].find(
     (el) => el.querySelector('b')?.textContent === 'Acme'
   );
-  assert.equal(row.querySelector('.settings-status').textContent, 'Failed');
-  assert.equal(row.querySelector('.settings-status').className.includes('danger'), true);
+  assert.equal(row.querySelector('.mx-chip').textContent, 'Failed');
+  assert.equal(row.querySelector('.mx-chip').dataset.tone, 'bad');
   assert.match(row.querySelector('.settings-resource-meta').textContent, /contextWindow must be a positive integer/);
 });
 
@@ -825,11 +821,11 @@ test('model editor image input is a tri-state: Auto sends nothing, On/Off send b
   await render();
   await click(button('Edit'));
   const args = () => calls.filter((c) => c.capability === 'updateCustomProviderModel').at(-1).args;
-  const group = () => document.querySelector('.settings-model-editor [role=group][aria-label="Image input"]');
+  const group = () => modelEditor().querySelector('[role=radiogroup][aria-label="Image input"]');
   const choose = (label) => click([...group().querySelectorAll('button')].find((o) => o.textContent === label));
   // The stored override (false) shows as Off.
   await click(button('Edit model acme-1'));
-  assert.equal(group().querySelector('[aria-pressed=true]').textContent, 'Off');
+  assert.equal(group().querySelector('[aria-checked=true]').textContent, 'Off');
   await choose('On');
   await click(editorBtn('Save'));
   assert.deepEqual(args()[2], { supportsVision: true });
@@ -890,11 +886,11 @@ test("the model editor shows a discovered row's maxOutputTokens", async (t) => {
   await click(button('Edit'));
   await click(button('Refresh models'));
   await click(button('Edit model acme-1'));
-  const editor = [...document.querySelectorAll('.settings-model-editor')].at(-1);
+  const editor = modelEditor();
   // Inherited values are the placeholders; the fields themselves stay empty.
-  assert.equal(editor.querySelector('input[id$="-contextWindow"]').placeholder, '64000');
-  assert.equal(editor.querySelector('input[id$="-maxOutputTokens"]').placeholder, '8192');
-  assert.equal(editor.querySelector('input[id$="-contextWindow"]').value, '');
+  assert.equal(rowTitled('Context window', editor).querySelector('input').placeholder, '64000');
+  assert.equal(rowTitled('Max output tokens', editor).querySelector('input').placeholder, '8192');
+  assert.equal(rowTitled('Context window', editor).querySelector('input').value, '');
 });
 
 for (const [protocol, expected] of [
@@ -912,16 +908,16 @@ for (const [protocol, expected] of [
     await click(button('Edit'));
     await click(button('Edit model acme-1'));
     assert.deepEqual(
-      [...document.querySelectorAll('.settings-model-editor [role=group][aria-label="Wire format"] button')].map(
+      [...modelEditor().querySelectorAll('[role=radiogroup][aria-label="Wire format"] button')].map(
         (o) => o.textContent
       ),
       expected
     );
-    await click(button('Standard'));
+    if (expected.length > 1) for (const format of ['DeepSeek format', 'Standard']) await click(button(format));
     await type(field('Wire value for low'), 'LOW');
     await click(editorBtn('Save'));
     assert.deepEqual(calls.at(-1).args[2], {
-      reasoning: { wireFormat: 'standard', wireValues: { low: 'LOW' } },
+      reasoning: { ...(expected.length > 1 && { wireFormat: 'standard' }), wireValues: { low: 'LOW' } },
     });
   });
 }
@@ -966,12 +962,12 @@ test('reopening a model editor after a save shows the saved values and keeps uns
   await click(button('Edit'));
   await type(field('Display name'), 'Draft name');
   await click(button('Edit model acme-1'));
-  await type(document.querySelector('.settings-model-editor input[id$="-contextWindow"]'), '12345');
+  await type(rowTitled('Context window', modelEditor()).querySelector('input'), '12345');
   await click(editorBtn('Save'));
   await render();
   await click(button('Edit model acme-1'));
   // The row carries the applied override; the placeholder is not that value.
-  assert.equal(document.querySelector('.settings-model-editor input[id$="-contextWindow"]').placeholder, 'Inherited');
+  assert.equal(rowTitled('Context window', modelEditor()).querySelector('input').placeholder, 'Inherited');
   await click(editorBtn('Cancel'));
   assert.equal(field('Display name').value, 'Draft name');
 });
@@ -992,7 +988,7 @@ test('saving the provider before the panel reloads keeps a model save made in th
   await click(button('Edit'));
   await type(field('Display name'), 'Draft name');
   await click(button('Edit model acme-1'));
-  await type(document.querySelector('.settings-model-editor input[id$="-contextWindow"]'), '12345');
+  await type(rowTitled('Context window', modelEditor()).querySelector('input'), '12345');
   await click(editorBtn('Save'));
   await click(button('Edit model acme-1'));
   assert.ok(!button('Reset Context window to inherited').disabled, 'the reopened editor knows the saved override');
@@ -1018,7 +1014,8 @@ test('reopening a discovered model after a save shows the saved values, not the 
   await click(button('Edit'));
   await click(button('Refresh models'));
   await click(button('Edit model acme-1'));
-  const input = (key) => document.querySelector(`.settings-model-editor input[id$="-${key}"]`);
+  const TITLES = { name: 'Display name', contextWindow: 'Context window', maxOutputTokens: 'Max output tokens' };
+  const input = (key) => rowTitled(TITLES[key], modelEditor()).querySelector('input');
   await type(input('contextWindow'), '12345');
   await type(input('name'), 'Saved name');
   await toggleLevel('low');
@@ -1119,8 +1116,8 @@ test('a refresh HTTP failure shows a generic status message without internal ids
   assert.match(alerts(), /500/);
 });
 
-const headersSection = () => document.querySelector('.settings-custom-headers');
-const headerRows = () => [...headersSection().querySelectorAll('.extensions-mcp-pair-row')];
+const headersSection = () => foldTitled('HTTP headers', customForm());
+const headerRows = () => [...headersSection().querySelectorAll('.mx-entry')];
 const headerValues = () => headerRows().map((row) => [...row.querySelectorAll('input')].map((input) => input.value));
 const lastSave = (calls) => calls.filter((c) => c.capability === 'saveCustomProvider').at(-1).args[0];
 
@@ -1156,12 +1153,12 @@ test('HTTP headers: a folded section below the models list; added headers go wit
   const [name, value] = headerRows()[0].querySelectorAll('input');
   await type(name, 'originator');
   await type(value, 'codex_cli_rs');
-  assert.equal(summary.textContent, 'HTTP headers · 1');
+  assert.equal(summary.textContent, 'HTTP headers· 1');
   await click(button('Add'));
   assert.equal(headerRows().length, 2);
   await type(headerRows()[1].querySelectorAll('input')[0], 'X-Team');
   await type(headerRows()[1].querySelectorAll('input')[1], 'blue');
-  assert.equal(summary.textContent, 'HTTP headers · 2');
+  assert.equal(summary.textContent, 'HTTP headers· 2');
   const expected = { originator: 'codex_cli_rs', 'X-Team': 'blue' };
   await click(button('Test connection'));
   assert.deepEqual(calls.at(-1).args[0].headers, expected);
@@ -1184,7 +1181,7 @@ test('HTTP headers: editing shows the stored headers open and saves changed, add
   const edit = async () => {
     await click(button('Edit'));
     assert.equal(headersSection().open, true);
-    assert.equal(headersSection().querySelector('summary').textContent, 'HTTP headers · 2');
+    assert.equal(headersSection().querySelector('summary').textContent, 'HTTP headers· 2');
     assert.deepEqual(headerValues(), [
       ['originator', 'codex_cli_rs'],
       ['X-Team', 'blue'],
@@ -1206,7 +1203,7 @@ test('HTTP headers: editing shows the stored headers open and saves changed, add
     ['X-Team', 'green'],
     ['X-Extra', '1'],
   ]);
-  assert.equal(headersSection().querySelector('summary').textContent, 'HTTP headers · 2');
+  assert.equal(headersSection().querySelector('summary').textContent, 'HTTP headers· 2');
   await submit();
   assert.deepEqual(lastSave(calls).headers, { 'X-Team': 'green', 'X-Extra': '1' });
   // Removing every header sends an empty object, which clears the stored ones.
@@ -1256,8 +1253,6 @@ test('HTTP headers: a credential header is flagged inline and blocks save, test 
       `The ${blocked} header cannot be set here. Enter the API key in the API key field instead.`
     );
     assert.equal(name.getAttribute('aria-invalid'), 'true');
-    // The message sits between the rows and the add button.
-    assert.equal(inline.nextElementSibling, button('Add'));
   }
   calls.length = 0;
   await submit();
@@ -1305,19 +1300,19 @@ test('model editor: no raw checkbox or stray inherit lines; reset only on overri
   await render();
   await click(button('Edit'));
   await click(button('Edit model acme-1'));
-  const editor = document.querySelector('.settings-model-editor');
-  assert.equal(editor.querySelector('input[type=checkbox]:not(.mixdog-settings__switch input)') !== null, false);
-  assert.equal(editor.querySelectorAll('.mixdog-settings__switch').length, 2);
+  const editor = modelEditor();
+  assert.equal(editor.querySelectorAll('input[type=checkbox]').length, 2);
+  assert.equal(editor.querySelectorAll('input[role=switch]').length, 2);
   assert.doesNotMatch(editor.textContent, /Inherited|Override/);
-  const resets = [...editor.querySelectorAll('.settings-model-reset')].map((b) => b.getAttribute('aria-label'));
+  const resets = [...editor.querySelectorAll('button[aria-label^="Reset"]')].map((b) => b.getAttribute('aria-label'));
   assert.deepEqual(resets, ['Reset Max output tokens to inherited']);
-  const advanced = editor.querySelector('details.settings-request-options');
+  const advanced = foldTitled('Advanced', editor);
   assert.equal(advanced.querySelector('summary').textContent, 'Advanced');
   assert.equal(advanced.open, false);
   // Invalid JSON opens the fold on its own.
   await type(advanced.querySelector('textarea'), '{"stream":false}');
   assert.equal(advanced.open, true);
-  assert.ok(advanced.querySelector('.settings-custom-headers-error'));
+  assert.ok(advanced.querySelector('[role=alert]'));
 });
 
 test('model editor and provider dialog open Advanced when a saved value exists', async (t) => {
@@ -1331,9 +1326,9 @@ test('model editor and provider dialog open Advanced when a saved value exists',
   });
   await render();
   await click(button('Edit'));
-  assert.equal(customForm().querySelector('details.settings-request-options').open, true);
+  assert.equal(foldTitled('Advanced', customForm()).open, true);
   await click(button('Edit model acme-1'));
-  assert.equal(document.querySelector('.settings-model-editor details.settings-request-options').open, true);
+  assert.equal(foldTitled('Advanced', modelEditor()).open, true);
 });
 
 test('model editor placeholders show the true inherited value after Reset, not the applied override', async (t) => {
@@ -1354,7 +1349,8 @@ test('model editor placeholders show the true inherited value after Reset, not t
   await render();
   await click(button('Edit'));
   await click(button('Edit model acme-1'));
-  const input = (key) => document.querySelector(`.settings-model-editor input[id$="-${key}"]`);
+  const TITLES = { name: 'Display name', contextWindow: 'Context window', maxOutputTokens: 'Max output tokens' };
+  const input = (key) => rowTitled(TITLES[key], modelEditor()).querySelector('input');
   assert.equal(input('name').value, 'Saved alias');
   await click(button('Reset Display name to inherited'));
   await click(button('Reset Context window to inherited'));

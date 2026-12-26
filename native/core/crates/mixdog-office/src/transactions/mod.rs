@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 
 use self::documents::{diff, document_snapshot_fingerprint, operation_change_kind, operation_document_paths};
 use crate::session::registry::{Registry, lock};
+use crate::session::working_copy::remember_edit;
 use crate::session::{SessionHandle, SessionState, Transaction, TransactionPhase};
 use crate::snapshot::{ComHost, SnapshotContext, snapshot};
 
@@ -576,7 +577,12 @@ pub async fn rollback_transaction<P: WriteProof, H: ComHost>(cx: &TransactionCon
         }
     }
     // The checkpoint restored the document behind the snapshot version.
-    lock(handle).caches.snapshot = None;
+    {
+        let mut session = lock(handle);
+        session.caches.snapshot = None;
+        session.wrote_document = true;
+    }
+    remember_edit(cx.lane(), cx.env, handle);
     let restored = capture_session_state(cx, handle, "").await?;
     let remaining = diff(&transaction.before_document, &restored.document);
     let fingerprint_restored = json!(restored.fingerprint) == transaction.before_fingerprint;

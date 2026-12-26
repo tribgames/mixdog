@@ -210,6 +210,8 @@ pub(crate) struct Smtp {
     pub(crate) ehlo: Vec<String>,
     /// The reply to a finished login.
     pub(crate) auth: String,
+    /// Recipients refused with `550 5.1.1 No such user`.
+    pub(crate) unknown: Vec<String>,
 }
 
 impl Smtp {
@@ -224,6 +226,7 @@ impl Smtp {
                 "250 SMTPUTF8".into(),
             ],
             auth: "235 2.7.0 Accepted".into(),
+            unknown: Vec::new(),
         }
     }
 
@@ -242,6 +245,8 @@ impl Smtp {
                 chan.say(&self.auth).await;
             } else if line.starts_with("AUTH PLAIN ") {
                 chan.say(&self.auth).await;
+            } else if self.unknown.iter().any(|one| line == format!("RCPT TO:<{one}>")) {
+                chan.say("550 5.1.1 No such user").await;
             } else if line.starts_with("MAIL FROM:") || line.starts_with("RCPT TO:") {
                 chan.say("250 2.1.0 OK").await;
             } else if line == "DATA" {

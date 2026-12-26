@@ -1991,8 +1991,9 @@ pub(crate) struct SessionActor {
     /// The line of unit reads (`units.rs`), and whether one is being read.
     unit_jobs: std::collections::VecDeque<units::UnitJob>,
     unit_reading: bool,
-    /// The text items of the running turn that settled before a tool call ([`RunShown::TextSettled`]): at the turn's
-    /// close, one no record of the turn holds is stored as a record of its own.
+    /// The text items of the running turn that settled before a tool call or a thought ([`RunShown::TextSettled`]), and its
+    /// thoughts that wait for their response's row ([`RunShown::ThoughtSettled`]): at the turn's close, one no record of the
+    /// turn holds is stored as a record of its own.
     settled_texts: Vec<mixdog_core_api::ids::ItemId>,
     /// The rows of the running turn whose commit was accepted, stored or not yet: a text one of them holds is that
     /// record's, or the settle's when its record cannot be written ([`Change::Settled`]).
@@ -3004,6 +3005,11 @@ impl SessionActor {
             tracing::warn!("session {}: it ends owing draft file writes; the next open takes them", self.id.as_str());
         }
         self.cancel_toast_timers();
+        // A question nobody will answer any more leaves the chats that show a copy of it.
+        let unanswered: Vec<ApprovalId> = self.book.open_requests().map(|(aid, _)| aid).collect();
+        for aid in unanswered {
+            self.settle_question(aid, &ApprovalResolution::Interrupted { at: self.deps.clock.now_ms() });
+        }
         self.deps.runtime_hooks.stopped(&self.id, self.runtime);
         self.deps.snapshots.runtime_stopped(&self.id);
         // What its background summaries spent reaches the usage log as a run's summaries do: no run will bill it now.
@@ -4795,9 +4801,18 @@ impl SessionActor {
         }
     }
 
-    /// A finished thinking row: a display record of the turn, no message of it.
+    /// A finished thinking row: a display record of the turn, no message of it. It states when the thinking began and
+    /// ended, so its length reads the same live and reloaded.
     fn show_reasoning(&mut self, turn: &TurnId, id: &str, content: &[String]) {
-        self.show_stored(Some(turn), id, json!({ "kind": "reasoning", "id": id, "content": content }));
+        let mut row = json!({ "kind": "reasoning", "id": id, "content": content, "at": self.deps.clock.now_ms() });
+        let started = self.projected.live.iter().find_map(|live| match &live.item {
+            ThreadItem::Reasoning { id: live_id, meta, .. } if live_id.as_str() == id => meta.at,
+            _ => None,
+        });
+        if let Some(started) = started {
+            row["startedAt"] = json!(started);
+        }
+        self.show_stored(Some(turn), id, row);
     }
 
     /// The run showed text: its prompt is committed as by output until that text settles as display only
@@ -4930,7 +4945,7 @@ impl SessionActor {
         card.map_or_else(|| name.clone(), |live| live.item.id().clone())
     }
 
-    /// Something comes that ends what the cards shown so far wait for (a text the calls after it stand below, another model, a
+    /// Something comes that ends what the cards shown so far wait for (a text or a thought the calls after it stand below, another model, a
     /// user's message, a compaction): no call of a retry takes any of them. Those a cut attempt left go now, `true` when there
     /// were any; those of the attempt still running go when it is cut ([`Self::hold_cut_cards`]).
     pub(super) fn pass_cards(&mut self) -> bool {

@@ -1,0 +1,95 @@
+/* The slider (slider.tsx): the switch's thumb on the meter's track. `:not(#_)`: see field.css. */
+.mx-slider {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--mx-field-height-sm);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mx-slider > output {
+  flex: none;
+  min-width: 4ch;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.mx-slider:not(#_) > input {
+  --thumb: 16px;
+  --fill: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--at));
+  --track: linear-gradient(to right, var(--ink, var(--mx-accent-bg)) var(--fill), var(--mx-meter-track) var(--fill));
+  box-sizing: border-box;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  appearance: none;
+  background: none;
+  box-shadow: none;
+  cursor: pointer;
+}
+.mx-slider:not(#_) > input:dir(rtl) {
+  --track: linear-gradient(to left, var(--ink, var(--mx-accent-bg)) var(--fill), var(--mx-meter-track) var(--fill));
+}
+.mx-slider:not(#_) > input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--mx-radius-pill);
+  background: var(--track);
+}
+.mx-slider:not(#_) > input::-webkit-slider-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: calc((4px - var(--thumb)) / 2);
+  border: var(--mx-hairline) solid var(--mx-switch-thumb-border);
+  border-radius: 50%;
+  appearance: none;
+  background: linear-gradient(180deg, var(--mx-grey-50), transparent), var(--mx-grey-200);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
+}
+.mx-slider:not(#_) > input::-moz-range-track {
+  height: 4px;
+  border-radius: var(--mx-radius-pill);
+  background: var(--track);
+}
+.mx-slider:not(#_) > input::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  border: var(--mx-hairline) solid var(--mx-switch-thumb-border);
+  border-radius: 50%;
+  background: var(--mx-grey-50);
+}
+.mx-slider:not(#_) > input:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  --ink: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
+}
+.mx-slider:not(#_) > input:focus-visible::-webkit-slider-thumb {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+.mx-slider:not(#_) > input:focus-visible::-moz-range-thumb {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+.mx-slider:not(#_) > input:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+html[data-mixdog-mobile-tabs] .mx-slider:not(#_) > input {
+  --thumb: 20px;
+  height: var(--mx-touch);
+}
+@media (forced-colors: active) {
+  .mx-slider:not(#_) > input,
+  .mx-slider:not(#_) > input::-webkit-slider-thumb {
+    appearance: auto;
+  }
+}

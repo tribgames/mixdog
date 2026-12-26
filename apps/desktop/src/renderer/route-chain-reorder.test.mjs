@@ -50,7 +50,7 @@ async function mount(t, route) {
   window.HTMLElement.prototype.setPointerCapture = () => {};
   window.HTMLElement.prototype.releasePointerCapture = () => {};
   const rows = () => [...host.querySelectorAll('.route-chain-row')];
-  const grip = (index) => rows()[index].querySelector('.route-chain-handle');
+  const grip = (index) => rows()[index].querySelector('[aria-label^="Reorder model"]');
   return { host, changes, rows, grip };
 }
 

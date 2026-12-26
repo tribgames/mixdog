@@ -10,6 +10,7 @@ import type { EditorFileLoad } from './editor-file-loader';
 import type { FilePreview } from './editor-pane-model';
 import { EditorDelimitedTable, EditorMarkdownPreview, EditorSvgPreview } from './EditorTextViews';
 import { explicitEditorLanguageIdForPath } from '../shared/editor-languages';
+import { Button } from './ui/primitives';
 
 const RichMarkdownEditor = lazy(() => import('./rich-markdown/RichMarkdownEditor'));
 
@@ -88,9 +89,9 @@ export function EditorPaneTextBody({
       {richNotice && (
         <p className="editor-pane-rich-notice" role="status">
           <span>{richNotice}</span>
-          <button type="button" onClick={onViewSource}>
+          <Button size="sm" onClick={onViewSource}>
             {t('View source')}
-          </button>
+          </Button>
         </p>
       )}
       <div className="editor-pane-body stable-surface-preserved stable-editor-surface">

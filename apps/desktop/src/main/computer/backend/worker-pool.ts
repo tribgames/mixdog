@@ -304,8 +304,9 @@ export function createWorkerPool(host: WorkerPoolHost) {
     timeoutMs = COMMAND_TIMEOUT_MS
   ): Promise<PowerShellResponse> {
     let sentTo: ChildProcessWithoutNullStreams | undefined;
+    const secrets = currentEndpoint()?.secrets;
     return fenced(request, () => {
-      const reply = sendPowerShell(request, timeoutMs, (child) => {
+      const reply = sendPowerShell(secrets ? { ...request, secrets } : request, timeoutMs, (child) => {
         sentTo = child;
       });
       return { reply, child: sentTo };

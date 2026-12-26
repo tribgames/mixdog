@@ -207,6 +207,12 @@
     {
       "feed": "app",
       "keyed": false,
+      "notification": "shell/prompts/updated",
+      "section": "shellPrompts"
+    },
+    {
+      "feed": "app",
+      "keyed": false,
       "notification": "terminal/activity/updated",
       "section": "terminalActivity"
     },

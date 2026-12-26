@@ -255,19 +255,27 @@ fn eval_averageif(args: &[Value]) -> Result<Value, Failure> {
         return Ok(Value::Error(ErrorValue::Na));
     }
     let raw = if is_truthy(arg(args, 2)) { arg(args, 2) } else { arg(args, 0) };
-    let defined: Vec<_> = flatten(std::slice::from_ref(raw)).into_iter().filter(is_defined).collect();
-    let averages = original!(parsed(&defined));
+    let averages = flatten(std::slice::from_ref(raw));
     let range = flatten(&[arg(args, 0).clone()]);
     let criteria = arg(args, 1);
     let mut count = 0.0;
     let mut sum = 0.0;
     for (i, value) in range.iter().enumerate() {
-        if wildcard(criteria) || meets_criteria(value, criteria) {
-            sum += at(&averages, i);
-            count += 1.0;
+        if !wildcard(criteria) && !meets_criteria(value, criteria) {
+            continue;
+        }
+        match averages.get(i) {
+            Some(Value::Number(number)) => {
+                sum += number;
+                count += 1.0;
+            }
+            Some(Value::Error(error)) => return Ok(Value::Error(*error)),
+            // Blank cells, text and logical values are left out of the average.
+            Some(_) => {}
+            None => return Err(Failure::unsupported("AVERAGEIF with an average range this engine cannot extend to the size of its range")),
         }
     }
-    Ok(Value::Number(sum / count))
+    Ok(if count == 0.0 { Value::Error(ErrorValue::Div0) } else { Value::Number(sum / count) })
 }
 fn eval_multi_criteria(name: &str, args: &[Value]) -> Result<Value, Failure> {
     let empty_args = [Value::Undefined];
@@ -541,15 +549,12 @@ fn eval_stdev(name: &str, args: &[Value]) -> Value {
 fn eval_trimmean(args: &[Value]) -> Result<Value, Failure> {
     let mut a = value_error!(array(arg(args, 0)));
     let p = value_error!(numeric(arg(args, 1)));
+    if !(0.0..=1.0).contains(&p) {
+        return Ok(Value::Error(ErrorValue::Num));
+    }
     sort(&mut a, true);
-    // FLOOR(n*p,2)/2, followed by rest/initial, whose `idx || 1`
-    // makes a zero trim remove one item from EACH end in this library.
-    let trim = ((a.len() as f64 * p / 2.0).floor() * 2.0) / 2.0;
-    let trim = if trim == 0.0 || trim.is_nan() { 1.0 } else { trim };
-    let start = slice_index(trim, a.len());
-    let rest = &a[start..];
-    let end = slice_index(rest.len() as f64 - trim, rest.len());
-    Ok(Value::Number(mean(&rest[..end])))
+    let trim = (a.len() as f64 * p / 2.0).floor() as usize;
+    Ok(Value::Number(mean(&a[trim..a.len() - trim])))
 }
 fn run(name: &str, args: &[Value]) -> Result<Value, Failure> {
     let result = match name {
@@ -591,10 +596,6 @@ fn extreme(iter: impl Iterator<Item = f64>, maximum: bool, empty: bool) -> Value
         return Value::Number(0.0);
     }
     Value::Number(iter.fold(if maximum { f64::NEG_INFINITY } else { f64::INFINITY }, |a, b| if maximum { math::max(a, b) } else { math::min(a, b) }))
-}
-fn slice_index(index: f64, length: usize) -> usize {
-    let n = length as f64;
-    if index < 0.0 { (n + index.trunc()).max(0.0) as usize } else { index.trunc().min(n).max(0.0) as usize }
 }
 fn regression_call(name: &str, args: &[Value]) -> Result<Value, Failure> {
     let offset = usize::from(name == "FORECAST");

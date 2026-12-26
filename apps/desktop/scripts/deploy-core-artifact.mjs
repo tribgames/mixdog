@@ -32,7 +32,11 @@ const KEYED_ENV = [
   'RUSTUP_TOOLCHAIN',
   'MIXDOG_GOOGLE_OAUTH_CLIENT_ID',
   'MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET',
+  'MIXDOG_STATS_RELEASE',
 ];
+/** What a deploy's core is built with beside the caller's environment: the address of the statistics' server, which
+ *  only a release's programs have otherwise (mixdog-app-server-daemon `shared_stats`). */
+export const DEPLOY_BUILD_ENV = { MIXDOG_STATS_RELEASE: '1' };
 const KEYED_ENV_PREFIXES = ['CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_'];
 const UNKEYED_ENV = new Set(['CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'CARGO_BUILD_JOBS']);
 const TOOLCHAIN_FILES = ['rust-toolchain.toml', 'rust-toolchain'].flatMap((name) => [
@@ -437,6 +441,18 @@ export async function lookupArtifact({
   return null;
 }
 
+/** Whether a core built from commit `left` and one built from `right` read the same files: the workspace, the toolchain
+ *  pin, and every file outside the workspace a stored build read. */
+export async function sameCoreInputs({ repo, left, right, store }) {
+  const paths = [
+    ...CORE_ROOT_INPUTS,
+    ...TOOLCHAIN_FILES,
+    ...(await readManifests(store)).flatMap((manifest) => manifest.external ?? []),
+  ];
+  const [ours, theirs] = await Promise.all([left, right].map((commit) => objectIds(repo, commit, paths)));
+  return stableJson(ours) === stableJson(theirs);
+}
+
 /** The worktree holds exactly `commit`: its HEAD, and no file that differs from it, untracked ones included. */
 async function assertWorktreeAt(worktree, commit) {
   const wanted = await commitOf(worktree, commit);
@@ -587,11 +603,14 @@ async function main() {
   };
   const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
   const profile = args.profile || CORE_PROFILE;
+  const env = { ...process.env, ...DEPLOY_BUILD_ENV };
   switch (args.action) {
     case 'locations':
       return print(deployLocations({ gate: args.gate || '' }));
     case 'build-args':
       return print(coreBuildArgs(profile));
+    case 'build-env':
+      return print(DEPLOY_BUILD_ENV);
     case 'lookup':
       return print(
         await lookupArtifact({
@@ -599,8 +618,13 @@ async function main() {
           commit: need('commit'),
           store: need('store'),
           privateRoot: args['private-root'] || args.repo,
+          env,
           profile,
         })
+      );
+    case 'same-core':
+      return print(
+        await sameCoreInputs({ repo: need('repo'), left: need('left'), right: need('right'), store: need('store') })
       );
     case 'prepare':
       return print({
@@ -620,6 +644,7 @@ async function main() {
           targetDir: need('target-dir'),
           messages: await readFile(need('messages'), 'utf8'),
           store: need('store'),
+          env,
           profile,
           buildMs: args['build-ms'] ? Number(args['build-ms']) : null,
           keepCore: installedCore ? await sha256File(installedCore) : '',

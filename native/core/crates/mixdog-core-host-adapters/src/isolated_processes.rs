@@ -27,11 +27,13 @@ use mixdog_core_api::domain::fs::SearchMatch;
 use mixdog_core_api::domain::fs::SearchRequest;
 use mixdog_core_api::domain::fs::WalkRequest;
 use mixdog_core_api::domain::fs::WriteRequest;
+use mixdog_core_api::domain::process::OutputFilter;
 use mixdog_core_api::domain::process::ProcessError;
 use mixdog_core_api::domain::process::ProcessEvent;
 use mixdog_core_api::domain::process::ProcessInfo;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
+use mixdog_core_api::domain::process::PtyInput;
 use mixdog_core_api::domain::process::PtySize;
 use mixdog_core_api::domain::process::SpawnRequest;
 use mixdog_core_api::domain::process::SpawnedProcess;
@@ -115,6 +117,15 @@ impl ProcessManager for IsolatedProcessManager {
         self.inner.spawn_subscribed(request).await
     }
 
+    async fn spawn_subscribed_filtered(
+        &self,
+        request: SpawnRequest,
+        filter: Box<dyn OutputFilter>,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        let request = self.prepare_request(request)?;
+        self.inner.spawn_subscribed_filtered(request, filter).await
+    }
+
     async fn spawn_subscribed_cancellable(
         &self,
         request: SpawnRequest,
@@ -146,6 +157,14 @@ impl ProcessManager for IsolatedProcessManager {
 
     fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError> {
         self.inner.resize_pty(handle, size)
+    }
+
+    fn pty_input(&self, handle: &ProcessHandle) -> Option<PtyInput> {
+        self.inner.pty_input(handle)
+    }
+
+    fn pty_is_read(&self, handle: &ProcessHandle) -> bool {
+        self.inner.pty_is_read(handle)
     }
 
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {

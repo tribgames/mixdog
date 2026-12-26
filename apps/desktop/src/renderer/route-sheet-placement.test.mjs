@@ -72,7 +72,7 @@ async function openAt(t, element, trigger) {
     host.remove();
   });
   await act(async () => root.render(element));
-  const button = host.querySelector('.model-trigger');
+  const button = host.querySelector('.model-trigger, .mx-pick-room button');
   button.getBoundingClientRect = () => trigger;
   await act(async () => button.click());
   return document.querySelector('.route-sheet');

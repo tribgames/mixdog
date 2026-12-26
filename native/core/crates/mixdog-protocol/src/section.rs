@@ -109,6 +109,8 @@ sections! {
     Usage => "usage", "usage/updated", App, keyed: true;
     /// Host-wide background shell totals.
     HostShellJobs => "hostShellJobs", "shellJobs/host/updated", App, keyed: false;
+    /// The questions running commands ask the user: a `ShellPrompts`.
+    ShellPrompts => "shellPrompts", "shell/prompts/updated", App, keyed: false;
     /// Terminal activity per tab.
     TerminalActivity => "terminalActivity", "terminal/activity/updated", App, keyed: false;
     /// Terminal tab list.

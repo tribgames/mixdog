@@ -301,11 +301,11 @@ test('ordinary selects open below, left edges aligned, and do not acquire compos
   assert.equal(trigger.hasAttribute('data-tooltip'), false);
 });
 
-test('a settings row select opens below with its right edge on the trigger right edge', async (t) => {
+test('a select aligned to its end opens below with its right edge on the trigger right edge', async (t) => {
   const trigger = await mount(
     React.createElement(OpenSelect, {
       ariaLabel: 'Settings select',
-      className: 'settings-select',
+      align: 'end',
       options: [{ value: 'one', label: 'One' }],
     }),
     t

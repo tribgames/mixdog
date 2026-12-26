@@ -101,20 +101,17 @@ fn header_text(headers: &HeaderMap, name: reqwest::header::HeaderName) -> String
     headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string()
 }
 
+/// The wait a `Retry-After` names; one that is no time a clock can hold names none.
 pub fn parse_retry_after(value: &str) -> Duration {
     let value = mixdog_js::js_trim(value);
     if value.is_empty() {
         return Duration::ZERO;
     }
-    if let Ok(seconds) = value.parse::<f64>() {
-        return Duration::from_secs_f64(seconds.max(0.0));
-    }
-    let at = mixdog_js::time::date_parse(value);
-    if !at.is_finite() {
-        return Duration::ZERO;
-    }
-    let wait_ms = at - chrono::Utc::now().timestamp_millis() as f64;
-    Duration::from_secs_f64(wait_ms.max(0.0) / 1000.0)
+    let seconds = value.parse::<f64>().unwrap_or_else(|_| {
+        let wait_ms = mixdog_js::time::date_parse(value) - chrono::Utc::now().timestamp_millis() as f64;
+        wait_ms / 1000.0
+    });
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO)
 }
 
 pub fn assert_document_response(status: u16, headers: &HeaderMap) -> Result<(), FetchError> {

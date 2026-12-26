@@ -118,15 +118,15 @@ export function useAppModuleWarmup(startupSettled: boolean) {
   useEffect(() => {
     if (!startupSettled) return undefined;
     const nativeWindow = isNativeDesktopWindow();
-    const cancels = [
-      ...(hiddenPanelsStayCold() ? phoneSheetPaneWarmups() : []),
-      // Downloaded only: a shown conversation with a goal evaluates it (PaneGoalIsland).
+    // Downloaded only: a shown conversation with a goal evaluates it (PaneGoalIsland).
+    const goal = () => [
       scheduleBootWarmup({
         id: 'module:session-goal',
         priority: BOOT_WARMUP.sessionGoalModule,
         run: () => fetchChunkGraph('session-goal'),
       }),
     ];
+    const cancels = hiddenPanelsStayCold() ? [...phoneSheetPaneWarmups(), ...afterFirstPhoneTouch(goal)] : goal();
     // In Electron these surfaces already load on restore, mount or open.
     // Keep the browser's idle warmup: its first open otherwise pays the relay
     // round trip for code as well as data.
@@ -405,23 +405,28 @@ function useBootWarmupArm(ready: boolean) {
 }
 
 /** Remote, SSH server, and browser surfaces download the utility dock, usage flyout and rail pages at idle; local
- *  native Electron loads local assets on hover, focus or open intent instead of warming unseen surfaces at boot. */
+ *  native Electron loads local assets on hover, focus or open intent instead of warming unseen surfaces at boot. A phone,
+ *  whose start shows none of them, downloads them once it is touched. */
 function useSidebarChunkWarmup(ready: boolean) {
   useEffect(() => {
     if (!ready || isLocalNativeDesktopWindow()) return undefined;
     const download = (id: string, priority: number, chunk: ChunkPrefetchName) =>
       scheduleBootWarmup({ id, priority, run: () => fetchChunkGraph(chunk) });
-    // The Bots page draws the dock chunk's Agents pane.
-    const cancels = [download('module:utility-dock', BOOT_WARMUP.utilityDockModule, 'utility-dock')];
-    if (desktopFeatureEnabled('usage')) {
-      cancels.push(download('module:usage-flyout', BOOT_WARMUP.usageFlyoutModule, 'usage-flyout'));
-    }
-    if (!hiddenPanelsStayCold() || connectionQuality() === 'normal') {
-      DEFAULT_SIDEBAR_VIEW_ORDER.forEach((panel, index) => {
-        if (!desktopSidebarDestinationEnabled(panel)) return;
-        cancels.push(download(`module:sidebar:${panel}`, BOOT_WARMUP.sidebarPanel + index, `sidebar:${panel}`));
-      });
-    }
+    const queue = () => {
+      // The Bots page draws the dock chunk's Agents pane.
+      const queued = [download('module:utility-dock', BOOT_WARMUP.utilityDockModule, 'utility-dock')];
+      if (desktopFeatureEnabled('usage')) {
+        queued.push(download('module:usage-flyout', BOOT_WARMUP.usageFlyoutModule, 'usage-flyout'));
+      }
+      if (!hiddenPanelsStayCold() || connectionQuality() === 'normal') {
+        DEFAULT_SIDEBAR_VIEW_ORDER.forEach((panel, index) => {
+          if (!desktopSidebarDestinationEnabled(panel)) return;
+          queued.push(download(`module:sidebar:${panel}`, BOOT_WARMUP.sidebarPanel + index, `sidebar:${panel}`));
+        });
+      }
+      return queued;
+    };
+    const cancels = hiddenPanelsStayCold() ? afterFirstPhoneTouch(queue) : queue();
     return () => {
       for (const cancel of cancels) cancel();
     };

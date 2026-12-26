@@ -44,7 +44,7 @@ const WATCHER = {
 const turn = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
 
 async function pickerText() {
-  await act(async () => document.querySelector('.agent-profile .model-trigger').click());
+  await act(async () => document.querySelector('.agent-profile .route-chain-row [aria-haspopup="menu"]').click());
   await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
   await act(async () => document.querySelector('.route-sheet .route-sheet-row').click());
   // The catalog drills into the sheet in a narrow panel and flies out beside it where there is room.
@@ -79,7 +79,7 @@ test('the profile model picker recovers from a partial boot catalog once its ret
   await act(async () =>
     root.render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api }))
   );
-  while (!reads || !document.querySelector('.agent-profile .model-trigger')) await turn();
+  while (!reads || !document.querySelector('.agent-profile .route-chain-row [aria-haspopup="menu"]')) await turn();
   await act(async () => t.mock.timers.tick(50));
   await turn();
   assert.equal(reads, 1);

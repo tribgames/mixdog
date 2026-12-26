@@ -56,7 +56,7 @@ pub fn encode_tool_image_jpeg(bytes: &[u8], width: u32, height: u32, allow_enlar
             return Err(ImagingError::invalid(format!("Expected positive integer for {name} but received 0 of type number")));
         }
     }
-    let decoded = decode(bytes, DEFAULT_PIXEL_LIMIT)?;
+    let decoded = decode(bytes, DEFAULT_PIXEL_LIMIT)?.upright();
     Ok(encode_raster(&decoded.raster, width, height, allow_enlargement, quality))
 }
 
@@ -157,7 +157,7 @@ pub fn fit_tool_image_jpeg<F>(bytes: &[u8], mut fits: F) -> Result<FittedToolJpe
 where
     F: FnMut(usize) -> bool,
 {
-    let decoded = decode(bytes, DECODE_PIXEL_LIMIT)?;
+    let decoded = decode(bytes, DECODE_PIXEL_LIMIT)?.upright();
     let target = target_dimensions(decoded.width, decoded.height, Profile::Anthropic);
     let fitted = fit_inside_view(&decoded.raster, target.width, target.height, !target.allow_enlargement);
     let rgb = crate::encode::flattened_rgb(&fitted, 255);

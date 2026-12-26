@@ -2697,7 +2697,8 @@
    "fields": [
     "notification client/perfLog /line",
     "notification terminal/input /data",
-    "request browser/command /input/text"
+    "request browser/command /input/text",
+    "request shell/prompt/answer /text"
    ]
   },
   {
@@ -3300,6 +3301,7 @@
     "request room/send /input/options/priority",
     "request room/send /input/prompt/*/textKind",
     "request room/send /input/prompt/*/type",
+    "request shell/prompt/act /action",
     "request storage/cleanStorage /input/kind",
     "request storage/listStorageItems /query/kind",
     "request storage/previewStorageClean /input/kind",
@@ -4011,7 +4013,8 @@
     "request connections/ssh/serverLoginComplete /redirectUrl",
     "request connector/addConnectorAccount /input/appPassword",
     "request connector/addConnectorAccount /input/email",
-    "request mcp/addMcpServer /input/email"
+    "request mcp/addMcpServer /input/email",
+    "request shell/prompt/provideSecret /secret"
    ]
   },
   {
@@ -4939,6 +4942,9 @@
     "request search/start /sessionId",
     "request search/stop /sessionId",
     "request search/update /sessionId",
+    "request shell/prompt/act /promptId",
+    "request shell/prompt/answer /promptId",
+    "request shell/prompt/provideSecret /promptId",
     "request skills/addSkill /opId",
     "request skills/addSkill /threadId",
     "request skills/getDisabledSkills /threadId",
@@ -4955,6 +4961,10 @@
     "request skills/skillContent /threadId",
     "request skills/skillsStatus /threadId",
     "request statusline/read /sessionId",
+    "request stats/getSharedStats /threadId",
+    "request stats/previewStatsReport /threadId",
+    "request stats/setStatsSharing /opId",
+    "request stats/setStatsSharing /threadId",
     "request storage/cancelStorageClean /opId",
     "request storage/cancelStorageClean /runId",
     "request storage/cancelStorageClean /threadId",

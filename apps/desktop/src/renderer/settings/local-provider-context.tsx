@@ -1,7 +1,7 @@
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
 import type { RecordValue } from './capability-data';
 import type { LocalProviderActions } from './local-provider-actions';
+import { Select } from '../ui/select';
 
 const CONTEXT_PRESETS = [16384, 32768, 65536, 131072, 262144];
 const RECOMMENDED_CONTEXT = 32768;
@@ -31,9 +31,11 @@ export function LocalProviderContext({ model, actions }: { model: RecordValue; a
     ...[...sizes].sort((a, b) => a - b).map((size) => ({ value: String(size), label: label(size) })),
   ];
   return (
-    <OpenSelect
-      className="extensions-select local-provider-context"
-      ariaLabel={`${String(model.name || id)} · ${t('Context size')}`}
+    <Select
+      size="sm"
+      width={84}
+      menuMinWidth={180}
+      label={`${String(model.name || id)} · ${t('Context size')}`}
       tooltip={t('32K or more is recommended for agent work.')}
       value={configured}
       displayValue={contextSize(current)}

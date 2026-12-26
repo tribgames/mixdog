@@ -128,6 +128,30 @@ pub struct SpawnRequest {
     pub no_child_processes: bool,
 }
 
+/// How a terminal's programs set it to take input.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PtyInput {
+    /// Whole lines are read and not shown, as a program that asks for a secret has it. A line editor hides them too, but reads
+    /// key by key and shows them itself.
+    pub hidden: bool,
+    /// Each key is read as it comes, without an Enter. A line editor also reads them so, but takes Enter untranslated.
+    pub single_keys: bool,
+}
+
+/// Rewrites a PTY's output on its reader thread before it reaches the feed (the terminal tab
+/// layer strips shell-integration markers and decodes text here).
+pub trait OutputFilter: Send {
+    fn filter(&mut self, bytes: &[u8]) -> Vec<u8>;
+    /// Output still held back when the stream ends.
+    fn finish(&mut self) -> Vec<u8>;
+    /// The chunk the last `filter` or `finish` returned is entering the feed (its flow gate let it in): called under the feed's lock,
+    /// never for a chunk the feed drops. True when something now waits for the pump to take exactly this chunk (a terminal tab's
+    /// activity change): the feed keeps the chunk an event of its own.
+    fn admitted(&mut self) -> bool {
+        false
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SpawnedProcess {
     pub handle: ProcessHandle,
@@ -303,6 +327,15 @@ pub trait ProcessManager: Send + Sync {
         let spawned = self.spawn(request).await?;
         Ok((spawned, self.subscribe_holding(&handle, Some(0))?))
     }
+    /// [`spawn_subscribed`](Self::spawn_subscribed) of a PTY process whose output `filter` takes before anything keeps or replays it.
+    async fn spawn_subscribed_filtered(
+        &self,
+        request: SpawnRequest,
+        filter: Box<dyn OutputFilter>,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        let _ = (request, filter);
+        Err(ProcessError::NotPty)
+    }
     /// [`spawn_subscribed`](Self::spawn_subscribed) that respects `cancel`: a queued spawn is
     /// abandoned promptly with [`ProcessError::Revoked`], and a launch already in progress is
     /// killed and waited until exit before returning [`ProcessError::Revoked`] (or
@@ -353,6 +386,16 @@ pub trait ProcessManager: Send + Sync {
     }
     fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError>;
     fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError>;
+    /// How the process's terminal takes input now; `None` where that cannot be told (a Windows pseudo-console).
+    fn pty_input(&self, handle: &ProcessHandle) -> Option<PtyInput> {
+        let _ = handle;
+        None
+    }
+    /// Whether a program of the process blocks reading its terminal; `false` where that cannot be told. Reads the process table.
+    fn pty_is_read(&self, handle: &ProcessHandle) -> bool {
+        let _ = handle;
+        false
+    }
     /// Tree kill; returns once the kill is issued, the exit follows as an event.
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError>;
     /// Whether any process in `handle`'s containment (root or surviving descendant) may still be

@@ -1,5 +1,12 @@
 //! Approval asks of a running turn: their ids, the person's decisions and their resolution.
 
+use mixdog_core_base::rooms::ids::agent_id_of_home_session;
+use mixdog_core_base::rooms::ids::room_member_of_session;
+use mixdog_tools::state::ask_user;
+
+use super::super::delegated_host::Answer;
+use super::super::delegated_host::CopyFor;
+use super::super::delegated_host::Delegated;
 use super::*;
 
 impl SessionActor {
@@ -116,6 +123,7 @@ impl SessionActor {
             run.paused.close(now);
         }
         let paused = run.paused;
+        mixdog_rt::uses::task_waits(run.turn.as_str(), waiting);
         self.patch_spinner([(super::super::spinner::PAUSED_MS, json!(paused.total)), (super::super::spinner::PAUSED_SINCE, json!(paused.since.unwrap_or(0)))]);
         true
     }
@@ -185,6 +193,7 @@ impl SessionActor {
             order: aid.0,
             frame: request_frame(&request, params.clone()),
         };
+        let question = super::super::room_approval::is_question(&request.ask).then(|| params["card"].clone());
         let mut persisted_params = params;
         strip_ephemeral_approval_media(&mut persisted_params);
         let record = Record::Approval(ApprovalRecord {
@@ -197,6 +206,51 @@ impl SessionActor {
             body: Some(Slot::Inline(json!({ "method": method.as_str(), "params": persisted_params }))),
         });
         self.book.insert(request, turn, Some(reply));
-        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval(pending)]);
+        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval { aid, request: pending, question }]);
+    }
+
+    /// `delegateToHandoffs`: the question `card` is shown, under its id, in every chat that handed this session work; an answer given
+    /// there is decided here as one of the card itself.
+    pub(super) fn hand_question(&self, aid: ApprovalId, card: Value) {
+        let id = card["id"].as_str().unwrap_or_default().to_owned();
+        let own = self.id.as_str();
+        let agent = agent_id_of_home_session(own).or_else(|| room_member_of_session(own).map(|member| member.agent_id));
+        let shown = card.clone();
+        let copy_for: CopyFor = Arc::new(move |chat, title| {
+            let mut copy = shown.clone();
+            copy["chain"] = json!([]);
+            copy["surfaceSessionId"] = json!(chat);
+            copy["handoff"] = json!({ "title": title });
+            if let Some(agent) = &agent {
+                copy["handoff"]["agentId"] = json!(agent);
+            }
+            copy
+        });
+        let (directory, thread) = (self.ch.directory.clone(), self.id.clone());
+        let answer: Answer = Arc::new(move |decision| {
+            let handle = directory.upgrade().and_then(|directory| directory.outer()).and_then(|directory| directory.handle(&thread));
+            Box::pin(async move {
+                let Some(handle) = handle else { return Ok(false) };
+                handle.decide_arbitrated(mixdog_core_api::thread::Decision { request: aid.request_id(), ..decision }).await
+            })
+        });
+        let session_id = self.id.as_str().to_owned();
+        self.deps.runtime_hooks.question_asked(Delegated { id, session_id, request: card, answer }, copy_for);
+    }
+
+    /// `withdrawDelegatedApproval`: the copies of question `aid` leave with the text its call returned, kept as their record; a call
+    /// that was stopped returned none.
+    pub(super) fn settle_question(&self, aid: ApprovalId, resolution: &ApprovalResolution) {
+        let Some(request) = self.book.request_of(aid).filter(|request| super::super::room_approval::is_question(&request.ask)) else { return };
+        let mut result = match resolution {
+            ApprovalResolution::Decided { decision, device, .. } => json!({ "approved": decision.approved, "device": device }),
+            _ => json!({ "approved": false, "device": "" }),
+        };
+        if !matches!(resolution, ApprovalResolution::Cancelled { .. } | ApprovalResolution::Interrupted { .. })
+            && let Ok(questions) = ask_user::validate_questions(&request.ask.payload)
+        {
+            result["record"] = json!(ask_user::result_text(&questions, resolution));
+        }
+        self.deps.runtime_hooks.question_settled(&super::super::room_approval::card_id(&aid.0.to_string()), &result);
     }
 }

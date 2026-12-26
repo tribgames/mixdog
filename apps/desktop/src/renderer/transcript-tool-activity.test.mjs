@@ -1204,7 +1204,7 @@ test('the live status token readout is its own span, hidden only while the pinne
   }
 });
 
-test('an open thinking block reads just thinking, without an effort level, and a finished one leaves nothing', async (t) => {
+test('the readout beside the line names no thinking, open or finished: the line itself does', async (t) => {
   const { initUiLanguage, setUiLanguagePreference } = await import('./i18n.ts');
   const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
   const start = freezeClock(t);
@@ -1238,19 +1238,14 @@ test('an open thinking block reads just thinking, without an effort level, and a
   };
   try {
     const open = await byline(start - 500, 0);
-    assert.match(open, /340 토큰 · 생각 중$/);
-    assert.doesNotMatch(open, /\(|tokens|thinking/);
-    // The block closed: nothing about thinking stays, however long it thought.
-    const ended = await byline(null, 5_000);
-    assert.match(ended, /340 토큰$/);
-    assert.doesNotMatch(ended, /생각/);
-    t.mock.timers.tick(10_000);
-    assert.doesNotMatch(await byline(null, 5_000), /생각/);
-    // The older flag reads the same.
-    assert.match(await byline(null, 0, { thinking: true }), /생각 중$/);
-    setUiLanguagePreference('en');
-    await initUiLanguage();
-    assert.match(await byline(start - 500, 0), /· Thinking$/);
+    assert.match(open, /340 토큰$/);
+    assert.doesNotMatch(open, /생각|\(|tokens|thinking/);
+    assert.equal(
+      document.querySelector('.live-activity-words [data-component="text-shimmer"]')?.textContent,
+      '생각 중'
+    );
+    assert.match(await byline(null, 5_000), /340 토큰$/);
+    assert.doesNotMatch(await byline(null, 0, { thinking: true }), /생각/);
   } finally {
     await act(async () => dom.root.unmount());
     dom.close();

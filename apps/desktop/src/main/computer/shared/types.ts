@@ -68,6 +68,9 @@ export interface ComputerCommand {
   max_ocr_words?: number;
   state?: 'minimize' | 'maximize' | 'restore';
   session_id?: string;
+  /** Core-supplied: the values a reply hides, each with its marker. They go to the worker alone, which hides them before it cuts
+   *  a text. */
+  secrets?: [value: string, marker: string][];
   /** Host-supplied: latest input injection tick seen across every worker, so
    *  another session's synthetic input is not mistaken for the user's. */
   known_injection_tick?: number | null;

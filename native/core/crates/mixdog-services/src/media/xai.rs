@@ -11,7 +11,7 @@ use mixdog_js::{json_number, slice_utf16, to_number_of, value_to_string};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::{JsonPost, PostReply};
+use super::adapter_http::{JsonPost, PostReply, read_status, with_job};
 use super::catalog_fetch::Auth;
 use super::download::{AdapterError, Limits, PublicFetch, download_public_media, parse_json_body};
 use super::image_api::{GeneratedImage, truthy};
@@ -27,9 +27,6 @@ const TOTAL_TIMEOUT_MS: i64 = 900_000;
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(180);
 /// A speech request answers with the whole file: up to 60,000 characters of text read aloud.
 const SPEECH_TIMEOUT: Duration = Duration::from_secs(300);
-/// Each poll needs its own ceiling: one hung request would otherwise keep the loop from ever
-/// reaching its deadline check.
-const POLL_REQUEST_TIMEOUT_MS: i64 = 60_000;
 
 /// Time for the poll loop: the clock and the wait between polls.
 #[async_trait]
@@ -336,21 +333,12 @@ async fn follow(
     cancel: &CancellationToken,
     on_progress: &(dyn Fn(f64) + Send + Sync),
 ) -> Result<GeneratedVideo, AdapterError> {
-    let headers = headers(auth);
+    let (url, headers) = (format!("{}/videos/{request_id}", auth.base_url), headers(auth));
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
-        if cancel.is_cancelled() {
-            return Err(media("canceled".to_owned(), "MEDIA_CANCELED", 499));
-        }
-        if pacer.now() > deadline {
-            return Err(media("xAI video poll budget exceeded".to_owned(), "MEDIA_TIMEOUT", 504));
-        }
-        pacer.sleep(POLL_INTERVAL_MS).await;
-        let remaining = (deadline - pacer.now()).max(1);
-        let timeout = Duration::from_millis(remaining.min(POLL_REQUEST_TIMEOUT_MS) as u64);
-        let poll = http.get(&format!("{}/videos/{request_id}", auth.base_url), &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
-        if !is_ok(&poll) && poll.status != 202 {
-            return Err(upstream_error("xAI video poll", poll.status, &read_error(&poll)).into());
+        let poll = read_status(http, pacer, (&url, &headers), (POLL_INTERVAL_MS, deadline), ("xAI video", request_id), cancel).await?;
+        if !is_ok(&poll) {
+            return Err(with_job(upstream_error("xAI video poll", poll.status, &read_error(&poll)).into(), request_id));
         }
         let data: Value = mixdog_js::json_parse(&poll.body).unwrap_or_else(|_| json!({}));
         if let Some(progress) = data.get("progress").and_then(Value::as_f64) {

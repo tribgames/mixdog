@@ -601,15 +601,15 @@ test('the live status line picks up spinner.response transitions and clearing on
   defaultSessionLaneStore.apply({ sessionId: 'lead-r', snapshot: initial });
   await act(async () => root.render(React.createElement(LiveActivity, { snapshot: initial })));
   const band = document.querySelector('.live-activity');
-  assert.equal(shimmer(), '모델 생각 중');
+  assert.equal(shimmer(), '생각 중');
   assert.match(meta(), /^5분/);
 
-  // Legacy model-thinking (no response sample) keeps the prior label, turn-total clock, and quiet cue.
+  // Model-thinking without a response sample keeps the line's words, the turn-total clock, and the quiet cue.
   await push(
     'lead-r',
     frame('lead-r', null, { quiet: { since: Date.now() - 150_100, wait: 'thinking', warnMs: 600_000 } })
   );
-  assert.equal(shimmer(), '모델 생각 중');
+  assert.equal(shimmer(), '생각 중');
   assert.match(meta(), /^5분/);
   assert.equal(document.querySelector('.live-activity-quiet')?.textContent, '모델 생각 중 2분째');
   await push(
@@ -631,17 +631,17 @@ test('the live status line picks up spinner.response transitions and clearing on
     'lead-r',
     frame('lead-r', null, { quiet: { since: Date.now() - 150_100, wait: 'slot', warnMs: 600_000 } })
   );
-  assert.equal(shimmer(), '모델 생각 중');
+  assert.equal(shimmer(), '생각 중');
   assert.match(meta(), /^5분/);
   assert.match(document.querySelector('.live-activity-quiet')?.textContent ?? '', /슬롯 대기/);
 
   // Short waiting and thinking phases keep the prior label and turn-total clock without restarting.
   await push('lead-r', frame('lead-r', { phase: 'waiting', since: Date.now() - 10_100 }, { quiet: null }));
-  assert.equal(shimmer(), '모델 생각 중');
+  assert.equal(shimmer(), '생각 중');
   assert.match(meta(), /^5분/);
   assert.equal(document.querySelector('.live-activity-quiet'), null);
   await push('lead-r', frame('lead-r', { phase: 'thinking', since: Date.now() - 12_100 }, { quiet: null }));
-  assert.equal(shimmer(), '모델 생각 중');
+  assert.equal(shimmer(), '생각 중');
   assert.match(meta(), /^5분/);
 
   // Stalled waiting (once the quiet cue fires for a response wait) switches to "응답 대기 중" while keeping the turn clock and quiet cue.
@@ -681,7 +681,7 @@ test('the live status line picks up spinner.response transitions and clearing on
       { quiet: { since: Date.now() - 150_100, wait: 'slot', warnMs: 600_000 } }
     )
   );
-  assert.equal(shimmer(), '모델 생각 중');
+  assert.equal(shimmer(), '생각 중');
   assert.match(document.querySelector('.live-activity-quiet')?.textContent ?? '', /슬롯 대기/);
 
   // Stalled quiet holds its fixed verb without a silence duration, dedupes covered quiet text, preserves escalated Stop, and keeps the turn-total clock.

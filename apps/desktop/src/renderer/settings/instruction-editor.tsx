@@ -5,8 +5,12 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { showLocalizedErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { registerMobileBack } from '../mobile-back';
-import { ActionButton, Group, ResourceRow } from './capability-controls';
+import { ResourceRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
+import { Chip } from '../ui/chip';
+import { TextArea } from '../ui/fields';
+import { Group } from '../ui/group';
+import { Button, IconButton } from '../ui/primitives';
 
 type InstructionGroup = 'delegation' | 'outputStyle';
 
@@ -49,8 +53,8 @@ function parseItems(value: unknown): InstructionFile[] {
 export function InstructionBadges({ file }: { file?: InstructionFile }) {
   return (
     <>
-      {file?.modified && <span className="settings-status settings-status--warning">{t('Modified')}</span>}
-      {file?.problem && <span className="settings-status settings-status--warning">{t('File ignored')}</span>}
+      {file?.modified && <Chip tone="warn">{t('Modified')}</Chip>}
+      {file?.problem && <Chip tone="warn">{t('File ignored')}</Chip>}
     </>
   );
 }
@@ -112,9 +116,7 @@ export function useInstructionEditor({ data, pending, run, confirm, notice }: Pa
     editor = (
       <>
         <div className="instruction-subhead">
-          <button type="button" className="instruction-back" aria-label={t('Back')} onClick={back}>
-            <ArrowLeft aria-hidden="true" size={16} />
-          </button>
+          <IconButton icon={<ArrowLeft aria-hidden="true" size={16} />} label={t('Back')} onClick={back} />
           <h2>
             {current.label} <span>· {crumb}</span>
           </h2>
@@ -126,18 +128,18 @@ export function useInstructionEditor({ data, pending, run, confirm, notice }: Pa
         {current.problem && (
           <p className="instruction-note">{t('Your file could not be used; the built-in text applies.')}</p>
         )}
-        <div className="workflows-md-field instruction-editor">
-          <textarea
-            name="instruction-text"
-            aria-label={`${current.label} · ${crumb}`}
-            value={draft}
-            spellCheck={false}
-            disabled={busy}
-            onChange={(event) => setDraft(event.currentTarget.value)}
-          />
-        </div>
+        <TextArea
+          mono
+          rows={18}
+          name="instruction-text"
+          label={`${current.label} · ${crumb}`}
+          value={draft}
+          spellCheck={false}
+          disabled={busy}
+          onChange={setDraft}
+        />
         <div className="instruction-foot">
-          <ActionButton
+          <Button
             disabled={busy || !current.userOverride}
             onClick={() =>
               confirm({
@@ -152,14 +154,14 @@ export function useInstructionEditor({ data, pending, run, confirm, notice }: Pa
             }
           >
             {t('Reset to default')}
-          </ActionButton>
+          </Button>
           <div className="instruction-foot-actions">
             <span className="instruction-hint">{t('Saving tells running conversations only what changed')}</span>
-            <ActionButton disabled={busy} onClick={back}>
+            <Button disabled={busy} onClick={back}>
               {t('Cancel')}
-            </ActionButton>
-            <ActionButton
-              primary
+            </Button>
+            <Button
+              variant="primary"
               disabled={busy || unchanged || !draft.trim()}
               onClick={() =>
                 guarded(current, 'saveInstructionFile', [
@@ -168,7 +170,7 @@ export function useInstructionEditor({ data, pending, run, confirm, notice }: Pa
               }
             >
               {t('Save')}
-            </ActionButton>
+            </Button>
           </div>
         </div>
       </>
@@ -178,9 +180,9 @@ export function useInstructionEditor({ data, pending, run, confirm, notice }: Pa
   const editButton = (id: string) => {
     const item = fileFor(id);
     return item ? (
-      <ActionButton disabled={Boolean(pending)} onClick={() => edit(item)}>
+      <Button disabled={Boolean(pending)} onClick={() => edit(item)}>
         {t('Edit')}
-      </ActionButton>
+      </Button>
     ) : null;
   };
   return { items: items.filter((item) => item.group === group), fileFor, editButton, editor };

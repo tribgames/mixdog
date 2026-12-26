@@ -37,6 +37,6 @@ test('a server window’s lost-connection banner has "View log" and opens its ow
   await settle();
   assert.deepEqual(refs, [''], 'a server window passes no reference; main answers with its own server');
   assert.match(dom.document.querySelector('pre.ssh-log').textContent, /tunnel exited code 255/);
-  const labels = [...dom.document.querySelectorAll('.conn-dialog footer button')].map((b) => b.textContent);
+  const labels = [...dom.document.querySelectorAll('.mx-dialog-card footer button')].map((b) => b.textContent);
   assert.deepEqual(labels, ['Fetch server log', 'Copy diagnostics', 'Copy', 'Close']);
 });

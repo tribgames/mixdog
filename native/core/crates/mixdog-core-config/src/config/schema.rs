@@ -43,6 +43,10 @@ pub(crate) enum Kind {
     NotificationDevices,
     NotificationDevice,
     NotificationOverrides,
+    /// `true`, for good.
+    Once,
+    /// A semantic version; a lower one than the stored is dropped.
+    Highest,
     /// Any JSON value; `null` removes it.
     Any,
 }
@@ -95,6 +99,8 @@ pub(crate) fn registry() -> Vec<Key> {
         key("desktop.retentionState", Kind::Any, None),
         // `{ volume, at }`, or of an earlier version the time alone.
         key("desktop.diskNoticeDismissedAt", Kind::Any, None),
+        key("desktop.statsAsked", Kind::Once, None),
+        key("desktop.releaseSeen", Kind::Highest, None),
         key("desktop.unclassifiedWorkspaceRoot", Kind::String, None),
         flag("agent.autoClear.enabled", true),
         flag("agent.compaction.auto", true),
@@ -137,6 +143,8 @@ pub(crate) fn expected(kind: Kind) -> String {
         Kind::IntRange(lo, hi) => format!("integer {lo}..={hi}"),
         Kind::IntChoice(choices) => format!("one of {choices:?}"),
         Kind::String => "string".into(),
+        Kind::Once => "true".into(),
+        Kind::Highest => "semantic version".into(),
         Kind::Pins => "Activity rail pins must be an array of supported destinations.".into(),
         Kind::MarkdownView => "any value".into(),
         Kind::BrowserPermissions => "site permission policy object".into(),
@@ -158,6 +166,8 @@ pub(crate) fn accepts(kind: Kind, value: &Value) -> bool {
         Kind::IntRange(lo, hi) => value.as_i64().is_some_and(|n| (lo..=hi).contains(&n)),
         Kind::IntChoice(choices) => value.as_i64().is_some_and(|n| choices.contains(&n)),
         Kind::String => value.is_string(),
+        Kind::Once => value == &Value::Bool(true),
+        Kind::Highest => version(value).is_some(),
         Kind::BrowserPermissions => value.is_object(),
         Kind::CookieAutoImport => cookie_auto_import(value).is_some(),
         Kind::NotificationsDoc | Kind::NotificationsMigratedAt | Kind::NotificationDevices | Kind::NotificationDevice | Kind::NotificationOverrides => {
@@ -166,6 +176,11 @@ pub(crate) fn accepts(kind: Kind, value: &Value) -> bool {
         Kind::Pins => normalize_pins(value).is_some(),
         Kind::MarkdownView | Kind::Any => true,
     }
+}
+
+/// A version of the app, as [`Kind::Highest`] takes it.
+pub(crate) fn version(value: &Value) -> Option<semver::Version> {
+    value.as_str().filter(|text| text.len() <= 64).and_then(|text| semver::Version::parse(text).ok())
 }
 
 /// `markdownDefaultViewSetting` (workspace-config.ts): the Markdown default view as stored.

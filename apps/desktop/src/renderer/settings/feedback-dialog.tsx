@@ -1,5 +1,4 @@
-import { Plus, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DesktopApi } from '../../shared/contract';
 import {
   FEEDBACK_ATTACHMENT_MAX_BYTES,
@@ -11,10 +10,11 @@ import {
   type DesktopFeedbackInput,
 } from '../../shared/contract-feedback';
 import { t } from '../i18n';
-import { scrimDismiss } from '../scrim-dismiss';
-import { useMobileBack } from '../mobile-back';
-import { acquireTitleBarDim } from '../titlebar-dim';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Dialog } from '../ui/dialog';
+import { Entries, Entry } from '../ui/entries';
+import { TextArea, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Segmented } from '../ui/segments';
 import './feedback-dialog.css';
 
 const FEEDBACK_MESSAGE_MAX = 8000;
@@ -164,7 +164,6 @@ export function FeedbackDialog({
   submit: DesktopApi['submitFeedback'] | undefined;
   onClose(): void;
 }) {
-  const uid = useId();
   const [kind, setKind] = useState<FeedbackKind>('bug');
   const [message, setMessage] = useState('');
   const [email, setEmail] = useState('');
@@ -181,25 +180,14 @@ export function FeedbackDialog({
   const busy = pending || reading;
   const { trimmedMessage, trimmedEmail, messageError, emailError } = validateFeedbackFields(message, email);
 
-  const close = () => {
-    if (!pendingRef.current) onClose();
-  };
-  useMobileBack(true, close);
-  // Fullscreen scrim: the native caption controls dim with it.
-  useEffect(() => acquireTitleBarDim(), []);
-  // Focus the message on open and give focus back to the opener on close.
   useEffect(() => {
     mountedRef.current = true;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    messageRef.current?.focus();
     return () => {
       mountedRef.current = false;
-      opener?.focus();
     };
   }, []);
 
-  const send = (event: FormEvent) => {
-    event.preventDefault();
+  const send = () => {
     if (pendingRef.current || readingRef.current || !submit) return;
     setAttempted(true);
     if (messageError) {
@@ -240,180 +228,104 @@ export function FeedbackDialog({
       });
   };
 
-  const formId = `${uid}-form`;
-  const messageId = `${uid}-message`;
-  const emailId = `${uid}-email`;
-  const sent = phase === 'sent';
-  return (
-    // A backdrop press closes the dialog; Escape and the close button are the keyboard routes.
-    <div className="settings-confirm-layer" {...scrimDismiss(close)}>
-      <section
-        className="settings-confirm-dialog settings-feedback-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${uid}-title`}
-        aria-describedby={sent ? `${uid}-receipt` : undefined}
-        data-settings-nested-dialog
+  if (phase === 'sent') {
+    return (
+      <Dialog
+        key="sent"
+        size="question"
+        title={t('Feedback')}
+        closeLabel={t('Close feedback')}
+        onClose={onClose}
+        cancel={false}
+        main={{ label: t('Close'), onClick: onClose }}
       >
-        <header>
-          <h3 id={`${uid}-title`}>{t('Feedback')}</h3>
-          <button
-            type="button"
-            aria-label={t('Close feedback')}
-            data-settings-nested-close
+        <p className="settings-feedback-receipt" role="status">
+          {t('Feedback received. Thank you!')}
+        </p>
+      </Dialog>
+    );
+  }
+  let failure = '';
+  if (!submit) failure = t('Feedback is not available in this version of the app.');
+  else if (phase === 'error') failure = t('Feedback could not be sent. Your draft is kept; try again.');
+  return (
+    <Dialog
+      key="form"
+      size="small"
+      title={t('Feedback')}
+      closeLabel={t('Close feedback')}
+      onClose={onClose}
+      onSubmit={send}
+      main={{ label: pending ? t('Sending…') : t('Send feedback'), busy: pending, disabled: reading || !submit }}
+      error={failure}
+    >
+      <Group>
+        <Row title={t('Type')} layout="auto">
+          <Segmented<FeedbackKind>
+            value={kind}
+            options={FEEDBACK_KINDS.map(({ value, label }) => ({ value, label: t(label) }))}
             disabled={pending}
-            onClick={close}
+            onChange={setKind}
+          />
+        </Row>
+        <Row title={t('Message')} layout="wide" error={attempted ? messageError : ''}>
+          <TextArea
+            ref={messageRef}
+            name="message"
+            rows={6}
+            value={message}
+            disabled={pending}
+            aria-required
+            placeholder={t('Describe what happened or what you would like to see.')}
+            onChange={setMessage}
+          />
+        </Row>
+        <Row title={t('Reply email')} layout="wide" error={attempted ? emailError : ''}>
+          <TextField
+            ref={emailRef}
+            name="email"
+            // The words over a refused address are the dialog's own: the browser's check would come before them.
+            inputMode="email"
+            value={email}
+            disabled={pending}
+            autoComplete="email"
+            spellCheck={false}
+            aria-required
+            onChange={setEmail}
+          />
+        </Row>
+        <Row title={t('Attach images')} layout="wide" error={attachError}>
+          <Entries
+            addLabel={reading ? t('Reading images…') : t('Add images')}
+            disabled={busy || attachments.length >= FEEDBACK_ATTACHMENT_MAX_COUNT}
+            onAdd={() => fileRef.current?.click()}
           >
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        <form id={formId} className="settings-feedback-form" noValidate onSubmit={send}>
-          {!sent && (
-            <>
-              <fieldset className="settings-feedback-kinds" disabled={pending}>
-                <legend>{t('Type')}</legend>
-                {FEEDBACK_KINDS.map((item) => (
-                  <label key={item.value}>
-                    <input
-                      type="radio"
-                      name={`${uid}-kind`}
-                      value={item.value}
-                      checked={kind === item.value}
-                      onChange={() => setKind(item.value)}
-                    />
-                    {t(item.label)}
-                  </label>
-                ))}
-              </fieldset>
-              <div className="settings-feedback-field">
-                <label htmlFor={messageId}>{t('Message')}</label>
-                <textarea
-                  id={messageId}
-                  ref={messageRef}
-                  value={message}
-                  disabled={pending}
-                  required
-                  aria-invalid={attempted && messageError ? 'true' : undefined}
-                  aria-describedby={attempted && messageError ? `${messageId}-error` : undefined}
-                  placeholder={t('Describe what happened or what you would like to see.')}
-                  onChange={(event) => setMessage(event.target.value)}
-                />
-                {attempted && messageError && (
-                  <p id={`${messageId}-error`} className="settings-feedback-field-error" role="alert">
-                    {messageError}
-                  </p>
-                )}
-              </div>
-              <div className="settings-feedback-field">
-                <label htmlFor={emailId}>{t('Reply email')}</label>
-                <input
-                  id={emailId}
-                  ref={emailRef}
-                  type="email"
-                  value={email}
-                  disabled={pending}
-                  autoComplete="email"
-                  spellCheck={false}
-                  required
-                  aria-invalid={attempted && emailError ? 'true' : undefined}
-                  aria-describedby={attempted && emailError ? `${emailId}-error` : undefined}
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-                {attempted && emailError && (
-                  <p id={`${emailId}-error`} className="settings-feedback-field-error" role="alert">
-                    {emailError}
-                  </p>
-                )}
-              </div>
-              <div className="settings-feedback-field">
-                <div className="settings-feedback-field-head">
-                  <span id={`${uid}-images`} className="settings-feedback-label">
-                    {t('Attach images')}
-                  </span>
-                  <button
-                    type="button"
-                    className="settings-feedback-attach"
-                    aria-label={reading ? t('Reading images…') : t('Add images')}
-                    title={reading ? t('Reading images…') : t('Add images')}
-                    disabled={busy || attachments.length >= FEEDBACK_ATTACHMENT_MAX_COUNT}
-                    onClick={() => fileRef.current?.click()}
-                  >
-                    <Plus aria-hidden="true" size={16} />
-                  </button>
-                </div>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  hidden
-                  multiple
-                  accept={IMAGE_TYPES.join(',')}
-                  aria-labelledby={`${uid}-images`}
-                  data-feedback-file
-                  onChange={(event) => void pickFiles(event.target.files)}
-                />
-                {attachments.length > 0 && (
-                  <ul className="settings-feedback-attachments">
-                    {attachments.map((item) => (
-                      <li key={item.key}>
-                        <img src={`data:${item.mimeType};base64,${item.data}`} alt="" />
-                        <span className="settings-feedback-attachment-name" title={item.name}>
-                          {item.name}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={t('Remove {{name}}', { name: item.name })}
-                          disabled={busy}
-                          onClick={() => removeAttachment(item.key)}
-                        >
-                          <X aria-hidden="true" size={14} />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {attachError && (
-                  <p className="settings-feedback-field-error" role="alert">
-                    {attachError}
-                  </p>
-                )}
-              </div>
-            </>
-          )}
-          <div aria-live="polite">
-            {!submit && (
-              <p className="settings-feedback-status" data-tone="error" role="alert">
-                {t('Feedback is not available in this version of the app.')}
-              </p>
-            )}
-            {phase === 'error' && (
-              <p className="settings-feedback-status" data-tone="error" role="alert">
-                {t('Feedback could not be sent. Your draft is kept; try again.')}
-              </p>
-            )}
-            {sent && (
-              <p id={`${uid}-receipt`} className="settings-feedback-status" data-tone="success" role="status">
-                {t('Feedback received. Thank you!')}
-              </p>
-            )}
-          </div>
-        </form>
-        <footer>
-          {sent ? (
-            <button type="button" className="primary" onClick={close}>
-              {t('Close')}
-            </button>
-          ) : (
-            <>
-              <button type="button" disabled={pending} onClick={close}>
-                {t('Cancel')}
-              </button>
-              <button type="submit" form={formId} className="primary" disabled={busy || !submit}>
-                {pending ? t('Sending…') : t('Send feedback')}
-              </button>
-            </>
-          )}
-        </footer>
-      </section>
-    </div>
+            {attachments.map((item) => (
+              <Entry
+                key={item.key}
+                removeLabel={t('Remove {{name}}', { name: item.name })}
+                disabled={busy}
+                onRemove={() => removeAttachment(item.key)}
+              >
+                <img className="settings-feedback-image" src={`data:${item.mimeType};base64,${item.data}`} alt="" />
+                <span className="settings-feedback-image-name" title={item.name}>
+                  {item.name}
+                </span>
+              </Entry>
+            ))}
+          </Entries>
+          <input
+            ref={fileRef}
+            type="file"
+            hidden
+            multiple
+            accept={IMAGE_TYPES.join(',')}
+            aria-label={t('Attach images')}
+            data-feedback-file
+            onChange={(event) => void pickFiles(event.target.files)}
+          />
+        </Row>
+      </Group>
+    </Dialog>
   );
 }

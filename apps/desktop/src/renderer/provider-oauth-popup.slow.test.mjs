@@ -78,7 +78,7 @@ async function openPage(t) {
  *  the card, and the card's own plate must be opaque. */
 const probePopup = (page) =>
   page.evaluate(() => {
-    const card = document.querySelector('.settings-oauth-dialog');
+    const card = document.querySelector('.mx-dialog-card');
     const box = card.getBoundingClientRect();
     const strays = [];
     for (let x = 0.05; x < 1; x += 0.1) {
@@ -92,7 +92,7 @@ const probePopup = (page) =>
     return {
       strays,
       plate: getComputedStyle(card).backgroundColor,
-      scrimOver: scrim?.classList.contains('settings-oauth-layer') ?? false,
+      scrimOver: scrim?.classList.contains('mx-dialog-layer') ?? false,
     };
   });
 
@@ -110,7 +110,7 @@ test('the provider sign-in popup shows only its own content over the provider ca
   ];
   for (const [name, selector] of openers) {
     await page.$eval(selector, (button) => button.click());
-    await page.waitForSelector('.settings-oauth-dialog');
+    await page.waitForSelector('.mx-dialog-card');
     for (const theme of ['basic', 'light']) {
       await page.evaluate((theme) => {
         document.documentElement.dataset.mixdogTheme = theme;
@@ -120,7 +120,7 @@ test('the provider sign-in popup shows only its own content over the provider ca
       assert.equal(alpha(plate), 1, `${name} (${theme}): the popup's plate is opaque (${plate})`);
       assert.ok(scrimOver, `${name} (${theme}): the scrim covers the settings around the popup`);
     }
-    await page.$eval('.settings-oauth-dialog > footer button', (button) => button.click());
-    await page.waitForFunction(() => !document.querySelector('.settings-oauth-dialog'));
+    await page.$eval('.mx-dialog-card > footer button', (button) => button.click());
+    await page.waitForFunction(() => !document.querySelector('.mx-dialog-card'));
   }
 });

@@ -1,5 +1,7 @@
+import { useId } from 'react';
 import { t } from './i18n';
 import type { SubmenuItemProps } from './submenu';
+import { Switch } from './ui/switch';
 
 type RouteSheetSwitchProps = {
   enabled: boolean;
@@ -31,24 +33,13 @@ function RouteSheetSwitch({
   itemProps,
   onChange,
 }: RouteSheetSwitchProps & { label: string; description?: string; dataRow?: string }) {
+  const id = useId();
   return (
-    <label
-      className="route-sheet-row route-sheet-toggle"
-      title={description}
-      data-route-toggle={dataRow}
-      {...itemProps}
-    >
-      <span className="route-sheet-label">{label}</span>
-      <span className="mixdog-settings__switch compact-switch">
-        <input
-          type="checkbox"
-          aria-label={label}
-          checked={enabled}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.checked)}
-        />
-        <span aria-hidden="true" />
-      </span>
-    </label>
+    <div className="route-sheet-row route-sheet-toggle" title={description} data-route-toggle={dataRow} {...itemProps}>
+      <label className="route-sheet-label" htmlFor={id}>
+        {label}
+      </label>
+      <Switch id={id} label={label} checked={enabled} disabled={disabled} onChange={onChange} />
+    </div>
   );
 }

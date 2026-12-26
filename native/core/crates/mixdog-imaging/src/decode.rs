@@ -209,6 +209,14 @@ pub struct Decoded {
     pub raster: Raster,
 }
 
+impl Decoded {
+    /// The picture turned upright by its orientation: what a re-encode writes, which carries no EXIF to turn it by.
+    pub(crate) fn upright(self) -> Self {
+        let raster = crate::still::orient(self.raster, self.orientation);
+        Self { format: self.format, width: raster.width, height: raster.height, orientation: 1, raster }
+    }
+}
+
 /// Where a failure happened, which decides the libvips sentence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -507,6 +515,23 @@ pub fn drawn_size(head: &[u8]) -> Option<(u32, u32)> {
         Format::Tiff | Format::Svg | Format::Avif => return None,
     };
     (width > 0 && height > 0).then_some((width, height))
+}
+
+/// The EXIF orientation of the picture as its decode answers it (1 when there is none), from the headers with nothing decoded: a
+/// JPEG's may be cut off after them, any other file is given whole. `None` when they cannot be read.
+pub fn stored_orientation(bytes: &[u8]) -> Option<u8> {
+    let of = |exif: Option<&[u8]>| exif.and_then(Orientation::from_exif_chunk).map_or(1, Orientation::to_exif);
+    Some(match Format::sniff(bytes)? {
+        Format::Jpeg => {
+            let mut header = JpegDecoder::new(ZCursor::new(bytes));
+            header.decode_headers().ok()?;
+            of(header.exif().map(Vec::as_slice))
+        }
+        Format::Png => of(png_metadata(bytes).exif),
+        Format::Webp => of(webp_hold(bytes, u64::MAX, false).ok()?.exif.and_then(|(at, size)| bytes.get(at as usize..(at + size) as usize))),
+        Format::Tiff => tiff_metadata(bytes).1,
+        Format::Gif | Format::Svg | Format::Avif => 1,
+    })
 }
 
 /// A TIFF whose strips are JPEG-compressed YCbCr is read here: the `image` crate refuses that colour type. The

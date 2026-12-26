@@ -97,6 +97,16 @@ test('what only Vite can import is left out, unless the caller says what to make
   assert.doesNotMatch(named, /moving/);
 });
 
+test('a part that brings its own styles bundles without a named output: the script comes first', async (t) => {
+  const { bundle } = project(t, {
+    'entry.js': "import './part.css'; console.log('part');",
+    'part.css': '.part { color: red; }',
+  });
+  const script = await bundle();
+  assert.match(script, /part/);
+  assert.doesNotMatch(script, /color/);
+});
+
 test('a module a plugin loads is checked again: served while it is the same, rebuilt once it changes', async (t) => {
   let value = 'one';
   const virtual = {

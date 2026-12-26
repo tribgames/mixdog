@@ -17,6 +17,7 @@ on:
       - Refresh Runtime Manifest
       - tidy-engines-mirror
       - Windows dependency cache
+      - Linux dependency cache
     # At a run's start only the retired families go (RETIRED_ONLY): their room is free before the run saves its own entries.
     types: [requested, completed]
   workflow_dispatch:

@@ -73,11 +73,16 @@ impl ReviewGit for ScmGit {
     async fn run_with(&self, cwd: &str, args: &[String], input: Vec<u8>, options: &GitOptions) -> Result<GitRun, String> {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let timeout = options.timeout;
+        let mut extra_env = options.extra_env.clone();
+        // Every path after `--` is the file of that name: no caller can pass a pattern.
+        if args.iter().any(|arg| arg == "--") {
+            extra_env.push(("GIT_LITERAL_PATHSPECS".to_owned(), "1".to_owned()));
+        }
         let options = RunOptions {
             input: (!input.is_empty()).then_some(input),
             max_output: Some(options.max_bytes.unwrap_or(COMMAND_MAX_BYTES)),
             index_file: options.index_file.clone(),
-            extra_env: options.extra_env.clone(),
+            extra_env,
             time_limit: Some(timeout),
             ..RunOptions::default()
         };

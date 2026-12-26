@@ -75,7 +75,8 @@ param(
     # The checkout the core is built in; the detached worker (started through WMI, which passes no environment)
     # gets it here.
     [string]$CoreBuildRoot = '',
-    # A mixdogd built ahead (see `dev-fast-direct.mjs --action=stamp-core-binary`): used instead of running cargo.
+    # A mixdogd built ahead with MIXDOG_STATS_RELEASE=1 (see `dev-fast-direct.mjs --action=stamp-core-binary`): used
+    # instead of running cargo.
     [string]$CoreBinary = '',
     # An in-flight core cargo build started earlier (by dev-fast-snapshot.ps1) to overlap with snapshot prep.
     [int]$CoreBuildPid = 0,
@@ -1018,18 +1019,26 @@ function Start-LocalCoreBuild {
     Write-Step "building mixdogd and mixdog-askpass (cargo build $($profileArguments -join ' ') -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass)"
     $cargoArguments = @('build') + $profileArguments + @('--locked', '-p', 'mixdog-cli', '--bin', 'mixdogd', '-p', 'mixdog-askpass', '--bin', 'mixdog-askpass')
     $workingDirectory = Join-Path $coreBuildRoot 'native\core'
+    $buildEnv = (Invoke-ArtifactHelper @('--action=build-env')).PSObject.Properties
     $buildTimer = [Diagnostics.Stopwatch]::StartNew()
-    if (Test-Path -LiteralPath $cargoGate -PathType Leaf) {
-        # The gate reads the checkout from the working directory; a target folder named by the caller's
-        # environment would move the build away from the one Get-CoreTargetDir names.
-        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
-        $gateShell = (Get-Command pwsh.exe -ErrorAction Stop).Source
-        $process = Start-Process -FilePath $gateShell -WorkingDirectory $workingDirectory -NoNewWindow -PassThru `
-            -ArgumentList (@('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cargoGate) + $cargoArguments)
+    # The build takes its copy of the environment as it starts.
+    foreach ($variable in $buildEnv) { Set-Item "Env:$($variable.Name)" $variable.Value }
+    try {
+        if (Test-Path -LiteralPath $cargoGate -PathType Leaf) {
+            # The gate reads the checkout from the working directory; a target folder named by the caller's
+            # environment would move the build away from the one Get-CoreTargetDir names.
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+            $gateShell = (Get-Command pwsh.exe -ErrorAction Stop).Source
+            $process = Start-Process -FilePath $gateShell -WorkingDirectory $workingDirectory -NoNewWindow -PassThru `
+                -ArgumentList (@('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cargoGate) + $cargoArguments)
+        }
+        else {
+            $process = Start-Process -FilePath (Get-Command cargo -ErrorAction Stop).Source -WorkingDirectory $workingDirectory `
+                -NoNewWindow -PassThru -ArgumentList $cargoArguments
+        }
     }
-    else {
-        $process = Start-Process -FilePath (Get-Command cargo -ErrorAction Stop).Source -WorkingDirectory $workingDirectory `
-            -NoNewWindow -PassThru -ArgumentList $cargoArguments
+    finally {
+        foreach ($variable in $buildEnv) { Remove-Item "Env:$($variable.Name)" -ErrorAction SilentlyContinue }
     }
     $null = $process.Handle
     return [pscustomobject]@{ Process = $process; Binary = $null; ExternalPid = 0; ResultPath = ''; LogPath = ''; Stopwatch = $buildTimer }

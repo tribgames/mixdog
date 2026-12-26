@@ -71,16 +71,18 @@ fn redact_secret(text: &str, secret: &str, marker: &str) -> String {
     next
 }
 
-/// `text` with every one of `secrets` (non-empty, given longest first, so a secret containing a
-/// shorter one is replaced whole) replaced by `marker`, passes repeated until no secret occurs
-/// outside the markers: a replacement can join a secret that holds marker text (`a[redacted]`)
-/// to the text before it, so one pass is not enough. The result is stable.
+/// `text` with every one of `secrets` (non-empty, longest first, so one containing a shorter one is replaced whole), as it is and
+/// as the inside of a JSON string, replaced by `marker`; passes repeated until none occurs outside the markers: a replacement can
+/// join a secret that holds marker text (`a[redacted]`) to the text before it, so one pass is not enough. The result is stable.
 pub fn redact_secrets(text: &str, secrets: &[String], marker: &str) -> String {
     let mut out = text.to_owned();
     loop {
         let before = out.clone();
         for secret in secrets {
-            out = redact_secret(&out, secret, marker);
+            let quoted = mixdog_js::json_stringify(&serde_json::Value::String(secret.clone()));
+            for spelling in [&quoted[1..quoted.len() - 1], secret.as_str()] {
+                out = redact_secret(&out, spelling, marker);
+            }
         }
         if out == before {
             return out;
@@ -130,19 +132,22 @@ impl SessionSecrets {
         self.held().secrets.get(session).cloned().unwrap_or_default()
     }
 
-    /// Whether `value` is, whole, a secret `session` filled, of any length: a field showing it is
-    /// where that secret is known to be.
+    /// Whether `value` is, whole, a secret `session` filled, of any length: a field showing it is where that secret is known to be.
     pub fn holds(&self, session: &str, value: &str) -> bool {
         self.held().secrets.get(session).is_some_and(|secrets| secrets.iter().any(|secret| secret == value))
     }
 
-    /// `redact`: `text` with every [`searchable`] secret of `session` replaced by
-    /// [`REDACTED_MARKER`], longest first (UTF-16 length, ties in fill order); markers already in
-    /// `text` are left as they are.
-    pub fn redact(&self, session: &str, text: &str) -> String {
+    /// The [`searchable`] secrets of `session`, longest first (UTF-16 length, ties in fill order).
+    pub(super) fn searched(&self, session: &str) -> Vec<String> {
         let mut secrets: Vec<String> = self.secrets_of(session).into_iter().filter(|secret| searchable(secret)).collect();
         secrets.sort_by_key(|secret| std::cmp::Reverse(mixdog_js::utf16_len(secret)));
-        redact_secrets(text, &secrets, REDACTED_MARKER)
+        secrets
+    }
+
+    /// `redact`: `text` with every secret [`Self::searched`] for replaced by [`REDACTED_MARKER`]; markers already in `text` are
+    /// left as they are.
+    pub fn redact(&self, session: &str, text: &str) -> String {
+        redact_secrets(text, &self.searched(session), REDACTED_MARKER)
     }
 
     /// `forget`: the session ended; its secrets and focus leave memory.
@@ -185,5 +190,21 @@ mod tests {
         assert_eq!(secrets.redact("s1", &format!("code {code} accepted")), "code [redacted] accepted");
         assert!(code.chars().all(|character| secrets.holds("s1", &character.to_string())));
         assert!(secrets.holds("s1", code) && !secrets.holds("s1", "DC1") && !secrets.holds("s2", "5"));
+    }
+
+    /// A Computer Use reply is JSON text, which spells `\` and `"` with a `\` before them; a text that only begins like a secret
+    /// is none.
+    #[test]
+    fn a_secret_is_hidden_as_it_is_and_inside_json_and_its_beginning_is_not() {
+        let secrets = SessionSecrets::new();
+        let phrase = "first \"half\" and C:\\end";
+        let key: String = (0..100).map(|n| format!("k{n:03}")).collect();
+        secrets.remember("s1", phrase);
+        secrets.remember("s1", &key);
+        assert_eq!(secrets.redact("s1", &format!("reads {phrase}.")), "reads [redacted].");
+        assert_eq!(secrets.redact("s1", &serde_json::json!({ "value": phrase, "name": &key }).to_string()), r#"{"value":"[redacted]","name":"[redacted]"}"#);
+        let alike = format!("{}-other", &key[..120]);
+        assert_eq!(secrets.redact("s1", &alike), alike);
+        assert!(secrets.holds("s1", phrase) && !secrets.holds("s1", &key[..120]));
     }
 }

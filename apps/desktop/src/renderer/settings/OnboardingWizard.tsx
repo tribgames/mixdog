@@ -5,16 +5,15 @@ import { createPortal } from 'react-dom';
 import type { DesktopApi, DesktopCapability, DesktopGithubCliLoginFlow } from '../../shared/contract';
 import { t } from '../i18n';
 import { scrimDismiss } from '../scrim-dismiss';
-import { useMobileBack } from '../mobile-back';
 import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability-guard';
 import { ErrorNotice, screenNoticeProps } from '../ErrorNotice';
-import { OpenSelect } from '../OpenSelect';
 import { PaneSurfaceGate } from '../PaneSurfaceGate';
 import { providerDisplayName } from '../provider-display';
 import { rows } from '../record-utils';
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { AppearanceChoice } from './appearance-choice';
+import { SettingsConfirmDialog } from './capability-controls';
 import type { RecordValue } from './capability-data';
 import { ClientManagedProviders } from './client-managed-providers';
 import { OAuthControl } from './CapabilitySettings';
@@ -29,6 +28,11 @@ import { probeGithubStarred, readGithubStarred, rememberGithubStarred } from './
 import '../desktop/21-onboarding.css';
 import { errorMessage } from '../editor-pane-session-errors';
 import { openExternalOn, openExternalUrl } from './desktop-bridge';
+import { Chip } from '../ui/chip';
+import { PasswordField, TextField } from '../ui/fields';
+import { Row } from '../ui/group';
+import { Button, IconButton } from '../ui/primitives';
+import { Select } from '../ui/select';
 
 type RunCapability = <T = unknown>(
   capability: DesktopCapability,
@@ -224,18 +228,6 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
     setConfirmSkip(true);
   };
 
-  const closeSkipConfirmation = () => {
-    setConfirmSkip(false);
-    queueMicrotask(() => skipTriggerRef.current?.isConnected && skipTriggerRef.current.focus());
-  };
-
-  useMobileBack(confirmSkip, closeSkipConfirmation);
-
-  const confirmSkipOnboarding = () => {
-    setConfirmSkip(false);
-    void finish();
-  };
-
   const activateGit = async () => {
     const github = await api.githubCliStatus?.();
     if (github?.authenticated !== true) return;
@@ -287,15 +279,13 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
           )}
           <div className="onboarding-top-actions">
             <OnboardingProgress steps={STEPS} step={step} busy={Boolean(pending)} onGo={goToStep} />
-            <button
+            <IconButton
               ref={closeRef}
-              type="button"
-              aria-label={t('Skip setup')}
+              icon={<X size={16} aria-hidden="true" />}
+              label={t('Skip setup')}
               disabled={Boolean(pending)}
               onClick={(event) => requestSkip(event.currentTarget)}
-            >
-              <X size={16} />
-            </button>
+            />
           </div>
         </header>
         <div className="onboarding-body">
@@ -356,52 +346,21 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
           onStarAndFinish={() => void finish(true)}
         />
         {confirmSkip && (
-          <OnboardingSkipConfirmation onCancel={closeSkipConfirmation} onConfirm={confirmSkipOnboarding} />
+          <SettingsConfirmDialog
+            options={{
+              title: t('Skip Mixdog setup?'),
+              description: t('You can configure providers, models, Git, themes, and output style later in Settings.'),
+              confirmLabel: t('Skip setup'),
+              danger: true,
+              onConfirm: () => void finish(),
+            }}
+            returnFocus={skipTriggerRef.current}
+            onClose={() => setConfirmSkip(false)}
+          />
         )}
       </section>
     </div>,
     document.body
-  );
-}
-
-function OnboardingSkipConfirmation({ onCancel, onConfirm }: { onCancel(): void; onConfirm(): void }) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    cancelRef.current?.focus();
-  }, []);
-  // This scrim stacks on the wizard's: the native caption band has to darken
-  // by the same amount the DOM does.
-  useEffect(() => acquireTitleBarDim(), []);
-  return (
-    // Scrim click-to-dismiss; keyboard dismissal is the dialog's cancel button and Escape.
-    <div className="settings-confirm-layer" {...scrimDismiss(onCancel)}>
-      <section
-        className="settings-confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="onboarding-skip-title"
-        aria-describedby="onboarding-skip-description"
-        data-settings-nested-dialog
-      >
-        <header>
-          <h3 id="onboarding-skip-title">{t('Skip Mixdog setup?')}</h3>
-          <button type="button" aria-label={t('Close skip confirmation')} data-settings-nested-close onClick={onCancel}>
-            <X aria-hidden="true" size={16} />
-          </button>
-        </header>
-        <p id="onboarding-skip-description">
-          {t('You can configure providers, models, Git, themes, and output style later in Settings.')}
-        </p>
-        <footer>
-          <button ref={cancelRef} type="button" onClick={onCancel}>
-            {t('Cancel')}
-          </button>
-          <button type="button" className="danger" onClick={onConfirm}>
-            {t('Skip setup')}
-          </button>
-        </footer>
-      </section>
-    </div>
   );
 }
 
@@ -465,14 +424,9 @@ function ProviderStep({
                     </span>
                   )}
                   {!checking && Boolean(provider.authenticated || provider.reauthRequired) && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={Boolean(pending)}
-                      onClick={() => forget(provider)}
-                    >
+                    <Button variant="quiet" disabled={Boolean(pending)} onClick={() => forget(provider)}>
                       {t('Forget')}
-                    </button>
+                    </Button>
                   )}
                 </div>
               );
@@ -503,36 +457,28 @@ function ProviderStep({
                     </small>
                   </div>
                   {!provider.authenticated && typeof provider.url === 'string' && /^https:\/\//.test(provider.url) && (
-                    <button
-                      type="button"
-                      className="ghost"
+                    <Button
+                      variant="quiet"
                       disabled={Boolean(pending)}
                       onClick={() => openExternalUrl(String(provider.url))}
                     >
                       {t('Get API key ↗')}
-                    </button>
+                    </Button>
                   )}
-                  <input
+                  <PasswordField
                     name="secret"
-                    type="password"
-                    autoComplete="off"
-                    aria-label={t('{{value0}} API key', { value0: providerTitle(provider) })}
+                    label={t('{{value0}} API key', { value0: providerTitle(provider) })}
                     disabled={Boolean(pending)}
                     placeholder={provider.authenticated ? t('Replace API key') : t('API key')}
                     required
                   />
-                  <button type="submit" disabled={Boolean(pending)}>
+                  <Button type="submit" disabled={Boolean(pending)}>
                     {provider.authenticated ? t('Replace') : t('Connect')}
-                  </button>
+                  </Button>
                   {Boolean(provider.stored || (!provider.env && provider.authenticated)) && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={Boolean(pending)}
-                      onClick={() => forget(provider)}
-                    >
+                    <Button variant="quiet" disabled={Boolean(pending)} onClick={() => forget(provider)}>
                       {t('Forget')}
-                    </button>
+                    </Button>
                   )}
                 </form>
               )
@@ -587,7 +533,7 @@ function GitCliCard({
         </span>
         <div className="onboarding-card-heading">
           <b className="onboarding-card-title">{t('Git')}</b>
-          <span className="onboarding-pill warn">{missing ? t('Not installed') : t('Not checked')}</span>
+          <Chip tone="warn">{missing ? t('Not installed') : t('Not checked')}</Chip>
         </div>
       </div>
       {missing && (
@@ -599,9 +545,9 @@ function GitCliCard({
       )}
       {(!missing || api.installGitCli) && (
         <div className="onboarding-card-actions">
-          <button type="button" disabled={Boolean(pending) || checking} onClick={handleClick}>
+          <Button disabled={Boolean(pending) || checking} onClick={handleClick}>
             {checking || pending === 'install-git' ? busyLabel : actionLabel}
-          </button>
+          </Button>
         </div>
       )}
       <ErrorNotice errors={[error]} />
@@ -725,8 +671,8 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
         </span>
         <div className="onboarding-card-heading">
           <b className="onboarding-card-title">{authenticated && login ? login : t('Connect GitHub')}</b>
-          <span className={`onboarding-pill ${pill[0]}`}>{pill[1]}</span>
-          {Boolean(status?.version) && <span className="onboarding-pill neutral">gh {status?.version}</span>}
+          <Chip tone={pill.tone}>{pill.text}</Chip>
+          {Boolean(status?.version) && <Chip>gh {status?.version}</Chip>}
           {authenticated && Boolean(account?.email) && <span className="onboarding-card-meta">{account?.email}</span>}
         </div>
       </div>
@@ -749,11 +695,15 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
         <div className="onboarding-card-actions">
           {!loading && !status?.installed && (
             <>
-              <button type="button" className="ghost" disabled={busyAny} onClick={() => open(CLI_DOWNLOAD_URL)}>
-                <ExternalLink size={14} /> {t('Manual download')}
-              </button>
-              <button
-                type="button"
+              <Button
+                variant="quiet"
+                icon={<ExternalLink size={14} aria-hidden="true" />}
+                disabled={busyAny}
+                onClick={() => open(CLI_DOWNLOAD_URL)}
+              >
+                {t('Manual download')}
+              </Button>
+              <Button
                 disabled={busyAny}
                 onClick={() =>
                   act('install', () =>
@@ -766,12 +716,12 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
                 }
               >
                 {busy === 'install' ? t('Installing…') : t('Install GitHub CLI')}
-              </button>
+              </Button>
             </>
           )}
           {status?.installed && !status.authenticated && !flowLive && (
-            <button
-              type="button"
+            <Button
+              icon={<Github size={14} aria-hidden="true" />}
               disabled={busyAny}
               onClick={() =>
                 act('connect', () =>
@@ -781,22 +731,17 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
                 )
               }
             >
-              <Github size={14} /> {t('Sign in with GitHub')}
-            </button>
+              {t('Sign in with GitHub')}
+            </Button>
           )}
           {flowLive && deviceCode.active && (
-            <button
-              type="button"
-              disabled={busyAny}
-              onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}
-            >
+            <Button disabled={busyAny} onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}>
               {deviceCode.opened ? t('Open GitHub again ↗') : t('Copy & open GitHub ↗')}
-            </button>
+            </Button>
           )}
           {flowLive && (
-            <button
-              type="button"
-              className="ghost"
+            <Button
+              variant="quiet"
               disabled={busyAny}
               onClick={() => {
                 const id = flowId;
@@ -805,7 +750,7 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
               }}
             >
               {t('Cancel')}
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -827,10 +772,14 @@ function providerStatusText(provider: { reauthRequired?: unknown; authenticated?
   return provider.authenticated ? 'Connected' : 'Not connected';
 }
 
-function githubPill(loading: boolean, installed: boolean, authenticated: boolean): [string, string] {
-  if (loading) return ['neutral', t('Checking…')];
-  if (!installed) return ['warn', t('CLI not installed')];
-  return authenticated ? ['ok', t('Connected')] : ['warn', t('Not connected')];
+function githubPill(
+  loading: boolean,
+  installed: boolean,
+  authenticated: boolean
+): { tone?: 'ok' | 'warn'; text: string } {
+  if (loading) return { text: t('Checking…') };
+  if (!installed) return { tone: 'warn', text: t('CLI not installed') };
+  return authenticated ? { tone: 'ok', text: t('Connected') } : { tone: 'warn', text: t('Not connected') };
 }
 
 function CompleteStep({ title: heading, note, starred }: { title: string; note: string; starred: boolean }) {
@@ -973,10 +922,7 @@ function ProfileStep({
   return (
     <div className="onboarding-card onboarding-profile-card">
       <div className="onboarding-card-head">
-        <span
-          className={`onboarding-card-icon round onboarding-profile-avatar${initial ? ' has-initial' : ''}`}
-          aria-hidden="true"
-        >
+        <span className={`onboarding-card-icon round${initial ? ' has-initial' : ''}`} aria-hidden="true">
           {initial ? <b>{initial}</b> : <UserRound size={20} />}
         </span>
         <p className="onboarding-card-title" aria-live="polite">
@@ -984,38 +930,30 @@ function ProfileStep({
         </p>
       </div>
       <div className="onboarding-profile-fields">
-        <label>
-          <span>
-            <b>{t('Profile: Title')}</b>
-          </span>
-          <input
+        <Row title={t('Profile: Title')}>
+          <TextField
             name="title"
+            label={t('Profile title')}
             value={draft}
             placeholder={t('Your name or role')}
-            aria-label={t('Profile title')}
             disabled={Boolean(pending)}
-            onChange={(event) => {
+            onChange={(value) => {
               setTouched(true);
-              setDraft(event.currentTarget.value);
+              setDraft(value);
             }}
             onBlur={commitTitle}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur();
             }}
           />
-        </label>
-        {/* biome-ignore lint/a11y/noLabelWithoutControl: wraps the custom OpenSelect, which carries its own aria-label. */}
-        <label>
-          <span>
-            <b>{t('Experience level')}</b>
-            <small>
-              {t(
-                'How much development experience do you have? This only adjusts terminology and assumed background, not response length.'
-              )}
-            </small>
-          </span>
-          <OpenSelect
-            ariaLabel={t('Experience level')}
+        </Row>
+        <Row
+          title={t('Experience level')}
+          description={t(
+            'How much development experience do you have? This only adjusts terminology and assumed background, not response length.'
+          )}
+        >
+          <Select
             value={String(profile.experienceLevel || '')}
             disabled={Boolean(pending)}
             options={[
@@ -1031,20 +969,15 @@ function ProfileStep({
             ]}
             onChange={(experienceLevel) => saveField({ experienceLevel }, 'experience')}
           />
-        </label>
-        {/* biome-ignore lint/a11y/noLabelWithoutControl: wraps the custom OpenSelect, which carries its own aria-label. */}
-        <label>
-          <span>
-            <b>{t('Response language')}</b>
-          </span>
-          <OpenSelect
-            ariaLabel={t('Response language')}
+        </Row>
+        <Row title={t('Response language')}>
+          <Select
             value={String(profile.language || 'system')}
             disabled={Boolean(pending)}
             options={languages.length ? languages : [{ value: 'system', label: t('System') }]}
             onChange={(language) => saveField({ language }, 'language')}
           />
-        </label>
+        </Row>
       </div>
     </div>
   );

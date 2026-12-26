@@ -145,7 +145,7 @@ test('the agent-role editor saves Blue on that route only', async (t) => {
       })
     )
   );
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.mx-pick-room button').click());
   await act(async () => daybreakSwitch().click());
   assert.equal(selections.length, 1);
   assert.equal(selections[0].model, 'gpt-6-sol');

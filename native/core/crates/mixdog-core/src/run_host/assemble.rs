@@ -2129,6 +2129,7 @@ impl HostRunParts {
         // Each provider attempt of the loop, whatever provider a route hop moved it to, begins a new set;
         // a side question's attempts do not (Node's `send-phase` is the loop's).
         config.request_begin = Some(super::tool_exclusions::request_begin(s.exclusions.clone(), thread.clone(), s.directory.clone()));
+        config.tool_dropped = Some(super::tool_exclusions::dropped(s.exclusions.clone(), thread.clone(), s.directory.clone()));
         config.options = options;
         // `prepareToolCall` rereads the session's folder for each call: a Project switch the turn makes moves the calls after it.
         config.live_cwd = Some(live_cwd(&directory, thread));

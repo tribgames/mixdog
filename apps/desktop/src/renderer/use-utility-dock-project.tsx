@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DesktopProjectSummary, DesktopWorkspaceFolder } from '../shared/contract';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
-import { OpenSelect } from './OpenSelect';
+import { Select } from './ui/select';
 
 /** Final folder or file name of a path, ignoring trailing separators. */
 function lastPathSegment(path: string): string {
@@ -87,9 +87,9 @@ export function useUtilityDockProject({
   const projectSelectControl = useMemo(() => {
     if (dockProjectOptions.length === 0) return null;
     return (
-      <OpenSelect
-        ariaLabel={t('Switch project')}
-        className="dock-project-select"
+      <Select
+        size="sm"
+        label={t('Switch project')}
         value={dockProjectPath}
         displayValue={dockProjectPath ? undefined : t('Select project')}
         options={dockProjectSelectOptions}

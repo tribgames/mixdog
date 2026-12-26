@@ -63,6 +63,7 @@ use super::describe_type;
 use super::direct::plan_direct_exe;
 use super::env::ShellEnv;
 use super::env::env_flag;
+use super::env::make_interactive;
 use super::env::session_scratch_dir;
 use super::env::shell_env;
 use super::guard::Guarded;
@@ -70,7 +71,9 @@ use super::guard::guard_call;
 use super::hoist::plan_hoist;
 use super::hygiene::preflight_powershell_hygiene;
 use super::invocation::EVAL_SCRIPT;
+use super::invocation::INTERACTIVE_SCRIPT_ENV;
 use super::invocation::POWERSHELL_BOOTSTRAP;
+use super::invocation::POWERSHELL_INTERACTIVE_BOOTSTRAP;
 use super::invocation::build_powershell_filter_tee_plan;
 use super::invocation::extract_powershell_last_exit_code;
 use super::invocation::filter_rescue_note;
@@ -80,14 +83,17 @@ use super::invocation::wrap_with_snapshot;
 use super::jobs::ExecRuntime;
 use super::jobs::ExitFacts;
 use super::jobs::ForegroundStream;
+use super::jobs::InputNote;
 use super::jobs::Job;
 use super::jobs::ReadOptions;
+use super::jobs::Rerun;
 use super::jobs::StartError;
 use super::jobs::shown_path;
 use super::jobs::signal_name;
 use super::normalize_string_list_args;
 use super::psfix::powershell_bashism_hint;
 use super::psfix::rewrite_wmic_process;
+use super::pty_text::PTY_SIZE;
 use super::shell_choice::chosen_shell;
 use super::shell_choice::default_program;
 use super::snapshot::SnapshotRequest;
@@ -160,6 +166,7 @@ pub(super) struct Args {
     timeout_ms: Option<u64>,
     wait_ms: Option<u64>,
     background: Option<bool>,
+    interactive: Option<bool>,
 }
 
 /// `validateBuiltinArgs('shell', args)` (`arg-guard.mjs`): the null drops and list normalisation that come first, then
@@ -175,18 +182,18 @@ pub(super) fn guard_shell_args(args: JsonValue) -> Result<JsonValue, String> {
     };
     a.retain(|_, v| !v.is_null());
     normalize_string_list_args(&mut a);
-    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background")) {
-        return Err(format!("Error: shell arg \"{key}\" is unsupported; use only command, cwd, timeout_ms, wait_ms, and background"));
+    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background" | "interactive")) {
+        return Err(format!("Error: shell arg \"{key}\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and interactive"));
     }
     if let Some(cwd) = a.get("cwd")
         && !cwd.as_str().is_some_and(|s| !mixdog_js::js_trim(s).is_empty())
     {
         return Err(format!("Error: shell arg \"cwd\" must be a non-empty string (got {})", describe_type(cwd)));
     }
-    if let Some(background) = a.get("background")
-        && !background.is_boolean()
-    {
-        return Err(format!("Error: shell arg \"background\" must be a boolean (got {})", describe_type(background)));
+    for key in ["background", "interactive"] {
+        if let Some(flag) = a.get(key).filter(|flag| !flag.is_boolean()) {
+            return Err(format!("Error: shell arg \"{key}\" must be a boolean (got {})", describe_type(flag)));
+        }
     }
     let whole = |v: &JsonValue| v.as_f64().filter(|n| n.is_finite() && n.fract() == 0.0);
     if let Some(wait) = a.get("wait_ms") {
@@ -579,6 +586,8 @@ struct ForegroundOutput {
     has_stdout: bool,
     has_stderr: bool,
     last_exit_code: Option<i32>,
+    /// What became of the question the command asked a person.
+    input: Option<InputNote>,
 }
 
 impl ForegroundOutput {
@@ -662,6 +671,7 @@ fn foreground_payload(
             has_stdout: !out_empty,
             has_stderr: !err_empty && !warnings_only,
             last_exit_code,
+            input: None,
         }
     })
 }
@@ -779,6 +789,8 @@ async fn completed(
             tee_tail.is_some(),
         ),
     };
+    output.last_exit_code = output.last_exit_code.or_else(|| job.last_exit_code());
+    output.input = job.input_note();
     // The result points at the logs: say when one of them lacks part of the output.
     if let Some(note) = job.log_note() {
         output.payload.push_str(&format!("\n\n{note}"));
@@ -845,7 +857,7 @@ fn render_foreground_result(
     cancel: &tokio_util::sync::CancellationToken,
     tee_tail: Option<&str>,
 ) -> ToolOutcome {
-    let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue, has_stdout, has_stderr, last_exit_code } = output;
+    let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue, has_stdout, has_stderr, last_exit_code, input } = output;
     let clean_exit = clean_exit_code(exit);
     let benign = if clean_exit == Some(1) { benign_search } else { None };
     if attach_rescue
@@ -855,13 +867,22 @@ fn render_foreground_result(
     {
         payload.push_str(&filter_rescue_note(tail));
     }
+    // One ended over its question says that in place of the kill's marker.
+    let ended_over =
+        matches!(exit, Some(ProcessExit { killed: Some(kill), .. }) if kill != KillReason::TimeLimit) && input.as_ref().is_some_and(InputNote::ended);
+    let asked = input.map(|note| format!("[input: {}]", note.text()));
     // `_composeShellFailure`: the rewrite note rides the status; the PowerShell hint follows the
     // payload of a command that failed.
     let compose = |marker: String, error: bool, failed_command: bool| {
         let prefix = if error { "Error: " } else { "" };
         let notes = if warning_block.is_empty() { String::new() } else { format!("\n{warning_block}") };
         let shown = if (error || failed_command) && !hint.is_empty() { format!("{payload}\n{hint}") } else { payload.clone() };
-        place_warnings_after_status(command, format!("{prefix}{marker}{notes}\n\n{shown}"))
+        let text = place_warnings_after_status(command, format!("{prefix}{marker}{notes}\n\n{shown}"));
+        match &asked {
+            Some(line) if !error => format!("{line}\n{text}"),
+            Some(line) if !ended_over => format!("{text}\n\n{line}"),
+            _ => text,
+        }
     };
     let Some(exit) = exit else {
         if cancel.is_cancelled() {
@@ -887,7 +908,8 @@ fn render_foreground_result(
         }
         (Some(_), status) => {
             let signal = signal_of(status).unwrap_or_default();
-            let text = compose(format!("[shell-run-failed] [signal: {signal} cause: cancellation]"), true, false);
+            let why = asked.as_ref().filter(|_| ended_over).cloned().unwrap_or_else(|| format!("[signal: {signal} cause: cancellation]"));
+            let text = compose(format!("[shell-run-failed] {why}"), true, false);
             Err(partial_failure(ToolErrorCode::Cancelled, text, payload))
         }
         (None, ExitStatus::Signal(n)) => {
@@ -1227,10 +1249,11 @@ async fn shell_command_spec(
     cwd: &AbsPath,
     launcher_dir: Option<&Path>,
     env: &mut EnvSpec,
+    interactive: bool,
 ) -> (CommandSpec, Option<PathBuf>, Option<FedScript>) {
     let skill = runtime.config.skill_runtime.as_ref();
     if runtime.config.powershell {
-        let (body, tee_path) = if runtime.config.windows {
+        let (body, tee_path) = if runtime.config.windows && !interactive {
             // Filter-swallow rescue: tee the unfiltered producer stream of an exactly-recognised filter pipeline, so a
             // failing run can attach the original tail in this call. UTF-8 runs inside POWERSHELL_BOOTSTRAP and the skill
             // function runs in the setup block so user script line numbers stay 1-based.
@@ -1242,7 +1265,13 @@ async fn shell_command_spec(
             (command.to_owned(), None)
         };
         let setup = skill.map(render_powershell_skill_function).unwrap_or_default();
-        let spec = CommandSpec::Shell { script: POWERSHELL_BOOTSTRAP.to_owned(), shell: Some(shell_program) };
+        let spec = if interactive {
+            // `CommandSpec::Shell` starts PowerShell with `-NonInteractive`, where `Read-Host` fails.
+            let args = ["-NoLogo", "-NoProfile", "-Command", POWERSHELL_INTERACTIVE_BOOTSTRAP.as_str()].map(str::to_owned).into();
+            CommandSpec::Argv { program: shell_program, args }
+        } else {
+            CommandSpec::Shell { script: POWERSHELL_BOOTSTRAP.to_owned(), shell: Some(shell_program) }
+        };
         (spec, tee_path, Some(FedScript { setup, body }))
     } else if !runtime.config.windows && (shell_program.contains("bash") || shell_program.contains("zsh")) {
         // The command travels in the environment, not argv, behind a snapshot of the user's shell state when one can
@@ -1326,26 +1355,23 @@ async fn acquire_shell_slot(
 }
 
 struct SpawnPlan {
-    spec: CommandSpec,
-    env: mixdog_core_api::domain::process::EnvSpec,
+    request: SpawnRequest,
     tee_path: Option<PathBuf>,
     fed_script: Option<FedScript>,
+    /// The file an interactive PowerShell run reads its script from.
+    script_file: Option<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments, reason = "Shared by foreground and queued background shell spawns without coupling to ToolContext.")]
 async fn prepare_shell_spawn(
     runtime: &ExecRuntime,
     processes: &Arc<dyn ProcessManager>,
     cancel: &CancellationToken,
     thread_id: &ThreadId,
     call_id: &ToolCallId,
-    command: &str,
-    shell_program: String,
-    cwd: &AbsPath,
-    vars: &[(String, String)],
-    temp: Option<&Path>,
-    launcher_dir: Option<&Path>,
-) -> SpawnPlan {
+    plan: &RunPlan,
+) -> Result<SpawnPlan, ToolError> {
+    let RunPlan { command, cwd, vars, interactive, .. } = plan;
+    let (interactive, launcher_dir) = (*interactive, plan.launcher_dir.as_deref());
     let scratch = runtime.config.data_dir.as_deref().and_then(|data| session_scratch_dir(data, thread_id.as_str()));
     let mut env = shell_env(
         vars,
@@ -1353,25 +1379,57 @@ async fn prepare_shell_spawn(
             cwd: &cwd.as_path().to_string_lossy(),
             windows: runtime.config.windows,
             scratch_dir: scratch.as_deref(),
-            temp_dir: temp,
+            temp_dir: plan.temp.as_deref(),
             skill_launcher_dir: launcher_dir,
         },
     );
+    if interactive {
+        make_interactive(&mut env);
+    }
     // A simple native `.exe` skips the PowerShell startup (Windows + PowerShell only).
     let path_value = env.set.iter().chain(vars.iter()).find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone()).unwrap_or_default();
     let direct =
         plan_direct_exe(runtime.config.lanes.spawn, cancel, command, runtime.config.windows, runtime.config.powershell, cwd.as_path(), &path_value).await;
     let (spec, tee_path, fed_script) = match direct {
         Some(direct) => (CommandSpec::Argv { program: direct.exe.to_string_lossy().into_owned(), args: direct.argv }, None, None),
-        None => shell_command_spec(runtime, processes, cancel, thread_id, call_id, command, shell_program, cwd, launcher_dir, &mut env).await,
+        None => {
+            shell_command_spec(runtime, processes, cancel, thread_id, call_id, command, plan.shell_program.clone(), cwd, launcher_dir, &mut env, interactive)
+                .await
+        }
     };
-    SpawnPlan { spec, env, tee_path, fed_script }
+    let (fed_script, script_file) = match fed_script {
+        Some(script) if interactive => {
+            let framed = frame_powershell_with_setup(&script.setup, &script.body);
+            let Some(file) = spill::write_hoist_file(runtime.config.lanes.spawn, cancel, ".txt", &framed).await else {
+                return Err(failed(ToolErrorCode::Io { os_code: None }, tool_failure("the command was not run: its script file could not be written")));
+            };
+            env.set.push((INTERACTIVE_SCRIPT_ENV.to_owned(), file.to_string_lossy().into_owned()));
+            (None, Some(file))
+        }
+        script => (script, None),
+    };
+    let request = SpawnRequest {
+        handle: ProcessHandle(plan.task_id.clone()),
+        command: spec,
+        cwd: cwd.clone(),
+        env,
+        pty: interactive.then_some(PTY_SIZE),
+        stdin_piped: fed_script.is_some(),
+        output: OutputMode::Separate,
+        owner: ProcessOwner::Tool { thread_id: thread_id.clone(), tool_call_id: call_id.clone() },
+        // An interactive command's own limit stands still while a person is asked: its job keeps it.
+        time_limit: (plan.time_limit > 0 && !interactive).then(|| Duration::from_millis(plan.time_limit)),
+        no_child_processes: false,
+    };
+    Ok(SpawnPlan { request, tee_path, fed_script, script_file })
 }
 
 /// What a call runs once its command is prepared, shared by the foreground run and a queued background start.
 struct RunPlan {
     task_id: String,
     command: String,
+    /// What the agent wrote, where `command` was made from it.
+    written: Option<String>,
     shell_program: String,
     cwd: AbsPath,
     vars: Vec<(String, String)>,
@@ -1382,6 +1440,7 @@ struct RunPlan {
     background_limit: u64,
     hold: u64,
     at_hold_end: Option<PromotionReason>,
+    interactive: bool,
 }
 
 struct QueuedShell {
@@ -1409,47 +1468,30 @@ async fn run_queued_shell(q: QueuedShell) {
             return;
         }
     };
-    let fallback_shell = q.plan.shell_program.clone();
-    let SpawnPlan { spec, env, tee_path, fed_script } = prepare_shell_spawn(
-        &q.runtime,
-        &q.processes,
-        &q.queued_cancel,
-        &q.thread_id,
-        &q.call_id,
-        &q.plan.command,
-        q.plan.shell_program,
-        &q.plan.cwd,
-        &q.plan.vars,
-        q.plan.temp.as_deref(),
-        q.plan.launcher_dir.as_deref(),
-    )
-    .await;
+    let prepared = prepare_shell_spawn(&q.runtime, &q.processes, &q.queued_cancel, &q.thread_id, &q.call_id, &q.plan).await;
+    let SpawnPlan { request, tee_path, fed_script, script_file } = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            discard(&q.runtime, q.plan.hoist_path).await;
+            drop(lease);
+            q.runtime.finish_queued_unstarted(&q.job, ExitFacts::failed(Some(error.message_for_model))).await;
+            return;
+        }
+    };
     if q.queued_cancel.is_cancelled() {
-        discard(&q.runtime, q.plan.hoist_path.into_iter().chain(tee_path)).await;
+        discard(&q.runtime, q.plan.hoist_path.into_iter().chain(tee_path).chain(script_file)).await;
         drop(lease);
         q.runtime.finish_queued_unstarted(&q.job, ExitFacts::cancelled()).await;
         return;
     }
-    let fresh = q.job.handle.clone();
-    let request = SpawnRequest {
-        handle: fresh.clone(),
-        command: spec,
-        cwd: q.plan.cwd,
-        env,
-        pty: None,
-        stdin_piped: fed_script.is_some(),
-        output: OutputMode::Separate,
-        owner: ProcessOwner::Tool { thread_id: q.thread_id, tool_call_id: q.call_id },
-        time_limit: (q.plan.time_limit > 0).then(|| Duration::from_millis(q.plan.time_limit)),
-        no_child_processes: false,
-    };
+    let fresh = request.handle.clone();
     let queued_spawn_limit = Some(spawn_limit(q.plan.time_limit, q.plan.background_limit, None));
     if let Err(error) = q.runtime.attach_queued(&q.job, &q.processes, request, q.logs, &q.queued_cancel, queued_spawn_limit).await {
-        discard(&q.runtime, q.plan.hoist_path.into_iter().chain(tee_path)).await;
+        discard(&q.runtime, q.plan.hoist_path.into_iter().chain(tee_path).chain(script_file)).await;
         drop(lease);
         let facts = match error {
             StartError::Cancelled => ExitFacts::cancelled(),
-            other => ExitFacts::failed(Some(start_failure(other, &fallback_shell).message_for_model)),
+            other => ExitFacts::failed(Some(start_failure(other, &q.plan.shell_program).message_for_model)),
         };
         q.runtime.finish_queued_unstarted(&q.job, facts).await;
         return;
@@ -1457,7 +1499,7 @@ async fn run_queued_shell(q: QueuedShell) {
     if let Some(script) = fed_script {
         drop(feed_script(&q.processes, &q.job, script, &fresh, ""));
     }
-    for path in q.plan.hoist_path.into_iter().chain(tee_path) {
+    for path in q.plan.hoist_path.into_iter().chain(tee_path).chain(script_file) {
         q.runtime.remove_when_settled(&q.job, path).await;
     }
     // Mirror Node's queued foreground-then-promote lifecycle: hold the slot until the job
@@ -1470,9 +1512,9 @@ async fn run_queued_shell(q: QueuedShell) {
             () = q.queued_cancel.cancelled() => {
                 let _ = q.processes.kill(&q.job.handle);
             }
-            () = mixdog_rt::time::sleep(Duration::from_millis(q.plan.hold)) => {
+            () = q.job.unasked(Duration::from_millis(q.plan.hold)) => {
                 drop(lease);
-                if q.plan.background_limit > 0 {
+                if q.plan.background_limit > 0 && !q.plan.interactive {
                     let remaining = q.job.remaining_time_limit_ms(q.runtime.now_ms());
                     let _ = q.processes.arm_time_limit(&q.job.handle, Duration::from_millis(remaining));
                 }
@@ -1515,6 +1557,7 @@ async fn queue_saturated(
     let (job, queued_cancel, logs) = runtime.start_queued(
         plan.task_id.clone(),
         plan.command.clone(),
+        plan.written.clone(),
         plan.cwd.as_path().to_string_lossy().into_owned(),
         ctx.thread_id.clone(),
         plan.time_limit.max(plan.background_limit),
@@ -1806,6 +1849,7 @@ fn build_shell_provenance(
 impl ShellTool {
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     pub(super) async fn run(&self, ctx: &ToolContext, args: JsonValue, posix: bool, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> ToolOutcome {
+        let given = args.clone();
         let args = guard_shell_args(args).map_err(|text| failed(ToolErrorCode::InvalidArgs { field: "arguments".into(), reason: text.clone() }, text))?;
         let args: Args = serde_json::from_value(args).map_err(|e| {
             failed(ToolErrorCode::InvalidArgs { field: "arguments".into(), reason: e.to_string() }, tool_failure(&format!("invalid arguments: {e}")))
@@ -1852,7 +1896,24 @@ impl ShellTool {
             discard(runtime, hoist_path).await;
             return Err(admit_error_outcome(error));
         }
-        let plan = RunPlan { task_id, command, shell_program, cwd, vars, temp, launcher_dir, hoist_path, time_limit, background_limit, hold, at_hold_end };
+        let interactive = args.interactive == Some(true);
+        let written = given["command"].as_str().filter(|written| *written != command).map(str::to_owned);
+        let plan = RunPlan {
+            task_id,
+            command,
+            written,
+            shell_program,
+            cwd,
+            vars,
+            temp,
+            launcher_dir,
+            hoist_path,
+            time_limit,
+            background_limit,
+            hold,
+            at_hold_end,
+            interactive,
+        };
 
         let (lease, plan) = match take_shell_slot(runtime, ctx, plan, slot_wait, slot_answer_by, background_enabled, &guard_note).await {
             Ok(held) => held,
@@ -1860,6 +1921,9 @@ impl ShellTool {
         };
         let background = args.background == Some(true);
         let Launched { job, command, tee_path, hoist_path, input_failed } = start_command(runtime, ctx, plan, background).await?;
+        if cfg!(windows) && !interactive {
+            offer_rerun(runtime, ctx, &job, given, posix);
+        }
         let write_failed = async {
             match input_failed {
                 Some(failure) => match failure.await {
@@ -1884,7 +1948,20 @@ impl ShellTool {
         let ends = hold_ends(hold, at_hold_end, ctx.options.answer_by);
         let hold_timer = async {
             match ends {
-                Some((at, _)) => mixdog_rt::time::sleep(at.saturating_duration_since(std::time::Instant::now())).await,
+                // The time the user is asked does not count, except against a caller that must have its answer.
+                Some((at, _)) => {
+                    let left = at.saturating_duration_since(std::time::Instant::now());
+                    let by_caller = async {
+                        match ctx.options.answer_by {
+                            Some(by) => mixdog_rt::time::sleep(by.saturating_duration_since(std::time::Instant::now())).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        () = job.unasked(left) => {}
+                        () = by_caller => {}
+                    }
+                }
                 None => std::future::pending::<()>().await,
             }
         };
@@ -1994,39 +2071,20 @@ struct Launched {
 /// discards the plan's files.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunPlan, background: bool) -> Result<Launched, ToolError> {
-    let RunPlan { task_id, command, shell_program, cwd, vars, temp, launcher_dir, hoist_path, time_limit, background_limit, .. } = plan;
-    let fallback_shell = shell_program.clone();
-    let SpawnPlan { spec, env: spawn_env, tee_path, fed_script } = prepare_shell_spawn(
-        runtime,
-        &ctx.processes,
-        &ctx.cancel,
-        &ctx.thread_id,
-        &ctx.call_id,
-        &command,
-        shell_program,
-        &cwd,
-        &vars,
-        temp.as_deref(),
-        launcher_dir.as_deref(),
-    )
-    .await;
+    let prepared = prepare_shell_spawn(runtime, &ctx.processes, &ctx.cancel, &ctx.thread_id, &ctx.call_id, &plan).await;
+    let RunPlan { task_id, command, written, shell_program: fallback_shell, hoist_path, time_limit, background_limit, .. } = plan;
+    let SpawnPlan { request, tee_path, fed_script, script_file } = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            discard(runtime, hoist_path).await;
+            return Err(error);
+        }
+    };
     if ctx.cancel.is_cancelled() {
-        discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
+        discard(runtime, hoist_path.into_iter().chain(tee_path).chain(script_file)).await;
         return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
     }
 
-    let request = SpawnRequest {
-        handle: ProcessHandle(task_id.clone()),
-        command: spec,
-        cwd,
-        env: spawn_env,
-        pty: None,
-        stdin_piped: fed_script.is_some(),
-        output: OutputMode::Separate,
-        owner: ProcessOwner::Tool { thread_id: ctx.thread_id.clone(), tool_call_id: ctx.call_id.clone() },
-        time_limit: (time_limit > 0).then(|| Duration::from_millis(time_limit)),
-        no_child_processes: false,
-    };
     // A PowerShell script runs in the parked warm standby when it matches (`takeStandby`, `shell-run-spawn.mjs`),
     // fed what the hand-off sets first; any miss spawns.
     let fresh = request.handle.clone();
@@ -2051,7 +2109,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
     let pre_admitted_prov = match pre_admission {
         Ok(admitted) => admitted,
         Err(error) => {
-            discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
+            discard(runtime, hoist_path.into_iter().chain(tee_path).chain(script_file)).await;
             return Err(admit_error_outcome(error));
         }
     };
@@ -2062,6 +2120,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
             standby,
             task_id,
             command.clone(),
+            written,
             ctx.thread_id.clone(),
             time_limit.max(background_limit),
             ctx.review.clone(),
@@ -2095,10 +2154,13 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
             if background && let Some(prov) = runtime.provenance() {
                 prov.mark_settled(&format!("task-{}", ctx.call_id), mixdog_core_api::work_provenance::WorkState::Failed, runtime.now_ms()).await;
             }
-            discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
+            discard(runtime, hoist_path.into_iter().chain(tee_path).chain(script_file)).await;
             return Err(start_failure(error, &fallback_shell));
         }
     };
+    if let Some(file) = script_file {
+        runtime.remove_when_settled(&job, file).await;
+    }
     let input_failed = fed_script.map(|script| feed_script(&ctx.processes, &job, script, &fresh, &hand_off));
     Ok(Launched { job, command, tee_path, hoist_path, input_failed })
 }
@@ -2173,7 +2235,7 @@ impl StartedCommand<'_> {
             // Promoting to the background releases the foreground shell slot immediately so running
             // background jobs never count toward the concurrency limit.
             drop(lease);
-            if self.background_limit > 0 {
+            if self.background_limit > 0 && !job.interactive() {
                 let remaining = job.remaining_time_limit_ms(promoted);
                 // The process may exit between detach and arming the limit.
                 let _ = ctx.processes.arm_time_limit(&job.handle, Duration::from_millis(remaining));
@@ -2193,6 +2255,65 @@ impl StartedCommand<'_> {
             self.finish().await
         }
     }
+}
+
+/// The progress of a command nobody's call waits for.
+struct Unwatched;
+
+impl ProgressSink for Unwatched {
+    fn progress(&self, _: ToolProgress) {}
+}
+
+/// The approvals of a command run again: what it runs was approved with its first run.
+struct Unasked;
+
+#[async_trait]
+impl mixdog_core_api::domain::approval::ApprovalGate for Unasked {
+    async fn request(&self, _: mixdog_core_api::domain::approval::ApprovalAsk) -> mixdog_protocol::ApprovalResolution {
+        mixdog_protocol::ApprovalResolution::Unavailable { at: 0 }
+    }
+}
+
+/// Lets a person who finds `job` waiting have its command run again where it can ask: a background task of its own, with the
+/// call's arguments.
+fn offer_rerun(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &Job, mut args: JsonValue, posix: bool) {
+    if let Some(args) = args.as_object_mut() {
+        args.remove("wait_ms");
+        args.insert("background".to_owned(), true.into());
+        args.insert("interactive".to_owned(), true.into());
+    }
+    let call_id = ToolCallId::from(format!("{}-again", ctx.call_id).as_str());
+    let task_id = format!("task-{call_id}");
+    let weak = Arc::downgrade(runtime);
+    let (thread_id, turn_id, tool, cwd, surface) = (ctx.thread_id.clone(), ctx.turn_id.clone(), ctx.tool.clone(), ctx.cwd.clone(), ctx.surface);
+    let (io, files, processes, options, review) = (ctx.io, ctx.files.clone(), ctx.processes.clone(), ctx.options.clone(), ctx.review.clone());
+    let start = Box::new(move || {
+        let ctx = ToolContext {
+            call_id: call_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: turn_id.clone(),
+            tool: tool.clone(),
+            cwd: cwd.clone(),
+            surface,
+            cancel: CancellationToken::new(),
+            deadline: None,
+            progress: Arc::new(Unwatched),
+            io,
+            approvals: Arc::new(Unasked),
+            files: files.clone(),
+            processes: processes.clone(),
+            options: mixdog_core_api::domain::tool::CallOptions { answer_by: None, background: None, ..options.clone() },
+            review: review.clone(),
+        };
+        let (weak, args) = (weak.clone(), args.clone());
+        let run: futures::future::BoxFuture<'static, Result<(), String>> = Box::pin(async move {
+            let runtime = weak.upgrade().ok_or("the core is ending")?;
+            let shell = ShellTool::with_background(runtime, true);
+            shell.run(&ctx, args, posix, &process_env).await.map(drop).map_err(|error| error.message_for_model)
+        });
+        run
+    });
+    job.offer_rerun(Rerun { task_id, start });
 }
 
 struct LiveTailGuard(CancellationToken);

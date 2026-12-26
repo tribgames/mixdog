@@ -1039,6 +1039,12 @@ async fn tabs_reuse_ids_share_one_spawn_and_report_exit() {
     let generated = rig.tabs.ensure(Some("not a valid id"), rig.request()).await.unwrap();
     assert!(generated.id.starts_with("term_"), "{}", generated.id);
     assert_ne!(generated.id, "not a valid id");
+    // A tab's number is any 32-bit one; past that the id is not requestable.
+    let drawn = rig.tabs.ensure(Some("session-terminal:drawn:4294967295"), rig.request()).await.unwrap();
+    assert_eq!(drawn.id, "session-terminal:drawn:4294967295");
+    assert_eq!(rig.tabs.session_tabs("drawn").iter().map(|tab| tab.tab).collect::<Vec<_>>(), [u32::MAX]);
+    let past = rig.tabs.ensure(Some("session-terminal:drawn:4294967296"), rig.request()).await.unwrap();
+    assert!(past.id.starts_with("term_"), "{}", past.id);
 
     let _ = rig.tabs.write("term_shared", "exit 3\r");
     rig.wait_text("term_shared", "[process exited with code 3]").await;

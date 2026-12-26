@@ -178,7 +178,7 @@ fn fit_to_token_budget(decoded: &Decoded, fitted: Option<std::borrow::Cow<'_, Ra
 }
 
 fn resize_uncached(bytes: &[u8], options: ResizeOptions) -> Result<Resized, ImagingError> {
-    let decoded = decode(bytes, DECODE_PIXEL_LIMIT)?;
+    let decoded = decode(bytes, DECODE_PIXEL_LIMIT)?.upright();
     let (mut rendition, fitted) = render_rendition(bytes, &decoded, options.profile)?;
     if est_tokens_of_bytes(rendition.data.len()) > options.max_tokens {
         fit_to_token_budget(&decoded, fitted, &mut rendition, options.max_tokens);
@@ -231,10 +231,11 @@ pub fn image_blocks_from_buffer(bytes: &[u8], mime_type: &str, source_path: Opti
     Some(ImageBlocks { text: image_metadata_text(Some(&resized.dimensions), source_path), data: resized.data, mime: resized.mime })
 }
 
-/// The `image.probe` call: the dimensions after one full decode (a corrupt stream the header does not show is
-/// rejected).
+/// The `image.probe` call: the dimensions the picture is seen at, upright, after one full decode (a corrupt stream the
+/// header does not show is rejected).
 pub fn probe(bytes: &[u8]) -> Result<(u32, u32), ImagingError> {
-    decoded_dimensions(bytes)
+    let decoded = decode(bytes, DECODE_PIXEL_LIMIT)?;
+    Ok(if decoded.orientation > 4 { (decoded.height, decoded.width) } else { (decoded.width, decoded.height) })
 }
 
 /// The `image.validate` call: whether the decoder takes the image, as the provider image preparation asks it (the

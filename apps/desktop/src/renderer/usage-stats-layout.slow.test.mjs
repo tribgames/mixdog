@@ -126,7 +126,7 @@ test('token usage stays centered and scrollable with titlebar insets, empty resu
           if (surface.dataset.loading === 'true') return false;
           return state === 'empty'
             ? surface.dataset.empty === 'true'
-            : Boolean(surface.querySelector('.stats-provider-row'));
+            : Boolean(surface.querySelector('tr[data-heading]'));
         },
         {},
         state

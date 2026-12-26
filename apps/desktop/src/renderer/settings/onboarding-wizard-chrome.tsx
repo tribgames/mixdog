@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowRight, Star } from 'lucide-react';
 import { t } from '../i18n';
+import { Button } from '../ui/primitives';
 
 function progressBarState(index: number, step: number): string {
   if (index === step) return ' active';
@@ -72,39 +73,31 @@ export function OnboardingFooter({
   return (
     <footer className={isFinal ? 'onboarding-footer-final' : undefined}>
       {!isFinal && (
-        <button type="button" className="secondary" disabled={busy} onClick={(event) => onSkip(event.currentTarget)}>
+        <Button variant="quiet" disabled={busy} onClick={(event) => onSkip(event.currentTarget)}>
           {t('Skip setup')}
-        </button>
+        </Button>
       )}
       <div>
         {step > 0 && (
-          <button
-            type="button"
-            className={isFinal ? 'onboarding-footer-back' : undefined}
-            disabled={busy}
-            onClick={onBack}
-          >
-            <ArrowLeft size={14} aria-hidden="true" /> {t('Back')}
-          </button>
+          <Button icon={<ArrowLeft size={14} aria-hidden="true" />} disabled={busy} onClick={onBack}>
+            {t('Back')}
+          </Button>
         )}
         {!isFinal ? (
-          <button type="button" className="primary" disabled={loading || busy} onClick={onNext}>
-            {t('Next')} <ArrowRight size={14} aria-hidden="true" />
-          </button>
+          <Button variant="primary" disabled={loading || busy} onClick={onNext}>
+            {t('Next')}
+            <ArrowRight size={14} aria-hidden="true" />
+          </Button>
         ) : (
           <>
-            <button
-              type="button"
-              className={starred ? 'primary' : undefined}
-              disabled={loading || busy}
-              onClick={onFinish}
-            >
+            <span className="onboarding-footer-gap" />
+            <Button variant={starred ? 'primary' : 'secondary'} disabled={loading || busy} onClick={onFinish}>
               {t('Start')}
-            </button>
+            </Button>
             {!starred && (
-              <button
-                type="button"
-                className="primary onboarding-star-start"
+              <Button
+                variant="primary"
+                icon={<Star size={14} fill="none" aria-hidden="true" />}
                 aria-label={`${starStartLabel} (${t('GitHub')})`}
                 disabled={loading || busy}
                 onClick={(event) => {
@@ -113,8 +106,8 @@ export function OnboardingFooter({
                   onStarAndFinish();
                 }}
               >
-                <Star size={14} fill="none" aria-hidden="true" /> {starStartLabel}
-              </button>
+                {starStartLabel}
+              </Button>
             )}
           </>
         )}

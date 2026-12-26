@@ -4,8 +4,9 @@ import { t } from '../i18n';
 import { record } from '../record-utils';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { refreshUsageDashboardAfterAuth } from '../usage-dashboard-store';
-import { Group, ListEmpty, ToggleRow } from './capability-controls';
+import { ListEmpty, ToggleRow } from './capability-controls';
 import { rows, sectionError, sectionLoaded, type PanelContext } from './capability-data';
+import { Group } from '../ui/group';
 
 // Rendered entirely from the runtime's getDeveloperSettings() payload: new
 // sub-categories and options appear here without desktop changes. An option
@@ -17,7 +18,7 @@ import { rows, sectionError, sectionLoaded, type PanelContext } from './capabili
 // confirmation is asked here.
 const HOST_CONFIRMED_OPTIONS: ReadonlySet<string> = new Set(['allowAllActions']);
 
-export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContext) {
+export function DeveloperPanel({ api, data, pending, save, confirm }: PanelContext) {
   const failure = sectionError(data, 'developer');
   if (failure)
     return <ErrorNotice failed={t("Couldn't load developer settings.")} error={failure} role="status" alone />;
@@ -47,7 +48,7 @@ export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContex
             const localEnableOnly = HOST_CONFIRMED_OPTIONS.has(id) && cannotEnableLocally;
             const description = option.description ? t(String(option.description)) : undefined;
             const set = (enabled: boolean) =>
-              void run('setDeveloperOption', [id, enabled]).then((view) => {
+              save('setDeveloperOption', [id, enabled]).then((view) => {
                 if (view && provider) void refreshUsageDashboardAfterAuth(api, [provider]).catch(() => {});
               });
             // Not optimistic while a warning applies: the switch must not flip
@@ -66,18 +67,16 @@ export function DeveloperPanel({ api, data, pending, run, confirm }: PanelContex
                 disabled={Boolean(pending) || (localEnableOnly && option.enabled !== true)}
                 optimistic={!warning}
                 onChange={(enabled) => {
-                  if (enabled && localEnableOnly) return;
-                  if (!enabled || !warning || HOST_CONFIRMED_OPTIONS.has(id)) {
-                    set(enabled);
-                    return;
-                  }
+                  if (enabled && localEnableOnly) return undefined;
+                  if (!enabled || !warning || HOST_CONFIRMED_OPTIONS.has(id)) return set(enabled);
                   confirm({
                     title: t('Turn on {{name}}', { name: t(label) }),
                     description: t(warning),
                     confirmLabel: t('Accept risk and turn on'),
                     danger: true,
-                    onConfirm: () => set(true),
+                    onConfirm: () => void set(true),
                   });
+                  return undefined;
                 }}
               />
             );

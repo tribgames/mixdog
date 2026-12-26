@@ -33,7 +33,7 @@ function harness(t) {
 }
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 // 외형 (the face editor) is folded until its row is opened.
-const lookToggle = () => document.querySelector('.agent-profile .agent-create-advanced[aria-expanded]');
+const lookToggle = () => document.querySelector('.agent-profile .agent-create-section button[aria-expanded]');
 const openLook = () => act(async () => lookToggle().click());
 async function type(input, value) {
   const proto =
@@ -44,8 +44,10 @@ async function type(input, value) {
 // The catalog drills into the sheet in a narrow panel and flies out beside it where there is room.
 const openCatalog = () =>
   document.querySelector('.route-sheet[data-drilled], .route-sheet-flyout--model:not([hidden])');
+/** The model fields of the profile's route chain, first to last. */
+const chainFields = () => [...document.querySelectorAll('.route-chain-row [aria-haspopup="menu"]')];
 async function pickModel(display) {
-  await act(async () => document.querySelector('.agent-profile .model-trigger').click());
+  await act(async () => chainFields()[0].click());
   await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
   await act(async () => document.querySelector('.route-sheet .route-sheet-row').click());
   const option = [...openCatalog().querySelectorAll('button')].find((button) => button.textContent.includes(display));
@@ -130,7 +132,7 @@ const contextRoute = {
   contextPercent: 30,
 };
 async function openProfileContext(fallback) {
-  const trigger = document.querySelectorAll('.model-trigger')[fallback ? 1 : 0];
+  const trigger = chainFields()[fallback ? 1 : 0];
   await act(async () => trigger.click());
   const context = [...document.querySelectorAll('.route-sheet-row[role="menuitem"]')].find((row) =>
     row.textContent.startsWith('Context')
@@ -155,6 +157,7 @@ export {
   agentContactMenuItems,
   agentPanelTab,
   button,
+  chainFields,
   commitProfileContext,
   contextModel,
   contextRoute,

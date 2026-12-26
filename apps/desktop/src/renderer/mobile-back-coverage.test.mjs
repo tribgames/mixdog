@@ -52,7 +52,7 @@ dom.window.matchMedia = () => ({
   },
 });
 
-const { DialogFrame } = await import('./ui/primitives.tsx');
+const { Dialog } = await import('./ui/dialog.tsx');
 const { ComposerIsland } = await import('./ComposerIsland.tsx');
 const { useTurnReviewDisclosure } = await import('./use-turn-review-disclosure.ts');
 const { StudioBoardPicker } = await import('./studio-board-components.tsx');
@@ -127,15 +127,16 @@ async function withRoot(renderFn) {
   }
 }
 
-test('DialogFrame registers one Back sentinel and closes on Back', async () => {
+test('a dialog registers one Back sentinel and closes on Back', async () => {
   await withRoot(async (root) => {
     let closed = 0;
     function Harness() {
       const [open, setOpen] = useState(true);
       if (!open) return null;
       return React.createElement(
-        DialogFrame,
+        Dialog,
         {
+          size: 'question',
           title: 'Test Dialog',
           onClose: () => {
             closed += 1;

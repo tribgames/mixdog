@@ -69,6 +69,23 @@ impl ComputerCommands for Computer {
     }
 }
 
+/// What a session's helper is told to hide: every saved password, then the session's own secrets, the longest first of each.
+#[test]
+fn the_helper_is_told_the_saved_passwords_and_the_sessions_secrets() {
+    let sessions = Arc::new(browser_fill(&Desk::new(), open()).1);
+    let (own, other) = (ThreadId::from("S1"), ThreadId::from("S2"));
+    for value in ["Tr0ub4dor", "7", "Tr0ub4dor&3"] {
+        sessions.remember(&own, value);
+    }
+    let saved = SavedLoginRegistry::new();
+    assert!(saved.remember(&SavedLoginTurn { session: "S3".to_owned(), turn: 1 }, &["Pa55-word".to_owned()]));
+    let hidden = FullRedactor { saved, sessions };
+    let password = ("Pa55-word".to_owned(), "[saved login]");
+    let session = [("Tr0ub4dor&3".to_owned(), "[redacted]"), ("Tr0ub4dor".to_owned(), "[redacted]")];
+    assert_eq!(hidden.secrets(&own), [vec![password.clone()], session.to_vec()].concat());
+    assert_eq!(hidden.secrets(&other), [password]);
+}
+
 fn idle_computer() -> Arc<Computer> {
     Arc::new(Computer { script: Vec::new(), sent: Mutex::new(Vec::new()) })
 }

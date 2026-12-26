@@ -1,6 +1,5 @@
-import { BrowserWindow } from 'electron';
-
 import type { DesktopRemoteAccessInfo } from '../shared/contract';
+import { BrowserWindow } from './browser-window';
 
 export async function showRemoteAccessWindow(
   info: DesktopRemoteAccessInfo,

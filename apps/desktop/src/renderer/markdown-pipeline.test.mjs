@@ -423,6 +423,41 @@ test('a streaming table appears only once its delimiter row is complete', () => 
   assert.equal(render(`${caption}A | B\n---|---\n1 | 2`).table, true);
 });
 
+test('a table column is a figure column only where every cell is one, and the author’s own alignment stands', () => {
+  const kinds = (text) => {
+    const cells = [];
+    const visit = (node) => {
+      if (node.tagName === 'th') cells.push(node.properties?.dataKind ?? node.properties?.align ?? 'text');
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(parseMarkdownToHast(text));
+    return cells;
+  };
+  const table = (head, rule, ...lines) => [head, rule, ...lines].map((line) => `| ${line} |`).join('\n');
+  assert.deepEqual(
+    kinds(
+      table(
+        '# | Model | Calls | Cost | Rate | Size | Date | Version | Note',
+        '--- | --- | --- | --- | --- | --- | --- | --- | ---',
+        '1 | Opus | 1,388 | $31.10 | 93.8% | 1.4 GB | 2026-09-27 | 1.2.3 | 12',
+        '2 | Codex | 301 | — | −2% | **9** KB | 2026-09-28 | 1.2.4 | twelve'
+      )
+    ),
+    ['rank', 'text', 'figure', 'figure', 'figure', 'figure', 'text', 'text', 'text']
+  );
+  assert.deepEqual(kinds(table('Year | Calls', ':-- | :-:', '2 | 3', '1 | 4')), ['left', 'center']);
+  assert.deepEqual(
+    kinds(table('Calls | Cost', '--- | ---', '7 | n/a', '5 | ')),
+    ['figure', 'text'],
+    'no figure at all'
+  );
+  assert.deepEqual(
+    kinds(table('Calls | Cost', '--- | ---', '7 | $31.10', '5 | $')),
+    ['figure', 'figure'],
+    'one half written'
+  );
+});
+
 test('a block cut from the live tail keeps its last parse until its own parse lands', async () => {
   const { dom, restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' } });
   const host = dom.window.document.getElementById('root');

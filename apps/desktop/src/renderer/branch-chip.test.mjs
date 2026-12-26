@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { drawnMenuRow } from './test-support/menu-rows.mjs';
+import { dialogTitled, enter, footButton, footButtons, rowTitled } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 const { overrideConfirmAction, overridePromptAction } = await import('./app-confirm.tsx');
 
@@ -158,25 +159,22 @@ for (const draft of [false, true]) {
     const menu = await openMenu(trigger);
     calls.length = 0;
     await act(async () => menu.querySelector('[data-kind="create"]').click());
-    const dialog = document.querySelector('.branch-name-dialog');
+    const dialog = dialogTitled('New branch');
     assert.ok(dialog, 'New branch must open a separate name dialog');
     assert.equal(document.querySelector('.branch-menu'), null);
     assert.equal(dialog.getAttribute('role'), 'dialog');
-    assert.equal(dialog.getAttribute('aria-modal'), 'true');
-    assert.equal(document.getElementById(dialog.getAttribute('aria-labelledby')).textContent, 'New branch');
-    const input = dialog.querySelector('input');
-    assert.equal(input.closest('label').querySelector('span').textContent, 'New branch name');
+    const input = rowTitled('New branch name', dialog).querySelector('input');
     assert.equal(document.activeElement, input);
     assert.equal(prompt.mock.callCount(), 0);
     assert.deepEqual(calls, []);
     await typeBranchName(input, '   ');
-    await pressBranchKey(input, 'Enter');
+    await act(async () => enter(input));
     assert.deepEqual(calls, [], 'blank names must not reach the runtime');
     await typeBranchName(input, '  feat/dialog  ');
     await pressBranchKey(input, 'Enter', { isComposing: true });
     assert.deepEqual(calls, [], 'IME confirmation must not create a branch');
     if (draft) await act(async () => dialog.querySelector('[type="submit"]').click());
-    else await pressBranchKey(input, 'Enter');
+    else await act(async () => enter(input));
     assert.deepEqual(
       calls.filter((call) => call.capability === capability),
       draft
@@ -184,7 +182,7 @@ for (const draft of [false, true]) {
         : [{ capability, args: [{ branch: 'feat/dialog', create: true, expectedRevision: 3 }], sessionId: 's1' }]
     );
     assert.equal(document.querySelector('.branch-menu'), null);
-    assert.equal(document.querySelector('.branch-name-dialog'), null);
+    assert.equal(dialogTitled('New branch'), null);
     assert.equal(trigger.querySelector('.branch-chip-label').textContent, 'feat/dialog');
     assert.equal(document.activeElement, trigger);
     if (draft) {
@@ -219,12 +217,12 @@ for (const dismissal of ['Escape', 'Cancel', 'backdrop']) {
     const { trigger } = await mount(t);
     let menu = await openMenu(trigger);
     await act(async () => menu.querySelector('[data-kind="create"]').click());
-    const dialog = document.querySelector('.branch-name-dialog');
+    const dialog = dialogTitled('New branch');
     const input = dialog.querySelector('input');
     assert.ok(input);
     await typeBranchName(input, 'feat/cancelled');
     if (dismissal === 'Escape') await pressBranchKey(input, 'Escape');
-    else if (dismissal === 'Cancel') await act(async () => dialog.querySelector('[type="button"]').click());
+    else if (dismissal === 'Cancel') await act(async () => footButton('Cancel', dialog).click());
     else {
       await act(async () => {
         dialog.parentElement.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
@@ -232,7 +230,7 @@ for (const dismissal of ['Escape', 'Cancel', 'backdrop']) {
       });
     }
     assert.equal(document.querySelector('.branch-menu'), null);
-    assert.equal(document.querySelector('.branch-name-dialog'), null);
+    assert.equal(dialogTitled('New branch'), null);
     assert.equal(document.activeElement, trigger);
     assert.equal(
       calls.some((call) => call.capability === 'selectBranch'),
@@ -254,28 +252,28 @@ test('branch name dialog blocks duplicate requests and preserves failed names fo
     });
   const menu = await openMenu(trigger);
   await act(async () => menu.querySelector('[data-kind="create"]').click());
-  const dialog = document.querySelector('.branch-name-dialog');
+  const dialog = dialogTitled('New branch');
   const input = dialog.querySelector('input');
   assert.ok(input);
   await typeBranchName(input, 'feat/retry');
-  await pressBranchKey(input, 'Enter');
-  await pressBranchKey(input, 'Enter');
+  await act(async () => enter(input));
+  await act(async () => enter(input));
   await act(async () => dialog.querySelector('[type="submit"]').click());
   await pressBranchKey(input, 'Escape');
   await act(async () => {
     dialog.parentElement.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
     dialog.parentElement.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   });
-  assert.equal(document.querySelector('.branch-name-dialog'), dialog, 'busy creation cannot be dismissed');
+  assert.equal(dialogTitled('New branch'), dialog, 'busy creation cannot be dismissed');
   assert.equal(calls.filter((call) => call.capability === 'selectBranch').length, 1);
   await act(async () => rejectCreation(new Error('Branch creation failed')));
-  assert.match(dialog.querySelector('[role="alert"]').textContent, /Branch creation failed/);
+  assert.match(dialog.querySelector('.mx-dialog-notes').textContent, /Branch creation failed/);
   assert.equal(input.value, 'feat/retry');
   handlers.selectBranch = () => ({ workspace: workspace(), revision: 4 });
-  await pressBranchKey(input, 'Enter');
+  await act(async () => enter(input));
   assert.equal(calls.filter((call) => call.capability === 'selectBranch').length, 2);
   assert.equal(document.querySelector('.branch-menu'), null);
-  assert.equal(document.querySelector('.branch-name-dialog'), null);
+  assert.equal(dialogTitled('New branch'), null);
 });
 
 test('menu structure: search, grouped branches, a footer with New branch · New worktree · Clean up', async (t) => {
@@ -287,7 +285,6 @@ test('menu structure: search, grouped branches, a footer with New branch · New 
   assert.equal(trigger.querySelector('.branch-chip-fork'), null);
   const menu = await openMenu(trigger);
   assert.equal(menu.querySelector('input[type="search"]').placeholder, 'Search branches');
-  assert.ok(menu.querySelector('input[type="search"]').closest('.schedules-search'));
   const list = menu.querySelector('.branch-menu-list');
   assert.equal(list.querySelectorAll('.branch-row-more').length, 4, 'every branch exposes its own actions');
   const rows = items(list);
@@ -431,7 +428,7 @@ test("a row action confirmed in the Branch row's popup leaves the popup open on 
   let confirm = null;
   for (let tries = 0; tries < 50 && !confirm; tries += 1) {
     await wait();
-    confirm = document.querySelectorAll('.settings-confirm-dialog footer button')[1] ?? null;
+    confirm = document.querySelector('.mx-dialog-foot .is-danger');
   }
   assert.ok(confirm, 'the confirmation is shown');
   projectMenuReply = menuFor({
@@ -1087,18 +1084,18 @@ test('uncommitted project files ask leave / carry / cancel and resend with carry
     }
     return { revision: 4, workspace: workspace({ revision: 4 }) };
   };
-  const dialog = () => document.querySelector('.worktree-carry-dialog');
-  const choice = (id) => dialog().querySelector(`footer [data-choice="${id}"]`);
+  const dialog = () => dialogTitled('Uncommitted files in the project folder: 3');
+  const choice = (label) => footButton(label, dialog());
   const sent = () => calls.filter((call) => call.capability === 'requestWorktree').map((call) => call.args[0]);
   // The choice replaces the menu (nothing of it is drawn over the dialog);
   // Cancel sends nothing more and leaves both closed.
   let menu = await openMenu(trigger);
   await act(async () => worktreeButton(menu).click());
   assert.equal(document.querySelector('.branch-menu'), null, 'the menu closes before the dialog opens');
-  assert.equal(dialog().querySelector('h3').textContent, 'Uncommitted files in the project folder: 3');
+  assert.ok(dialog(), 'the choice opens');
   assert.deepEqual(
-    [...dialog().querySelectorAll('footer button')].map((node) => node.textContent),
-    ['Cancel', 'Bring changes', 'Leave changes and move']
+    footButtons(dialog()).map((node) => node.textContent),
+    ['Bring changes', 'Cancel', 'Leave changes and move']
   );
   // A capped preview of the paths; the rest is marked.
   assert.deepEqual(
@@ -1106,9 +1103,9 @@ test('uncommitted project files ask leave / carry / cancel and resend with carry
     ['src/a.ts', 'b.md', '…']
   );
   assert.match(dialog().querySelector('[data-choice="leave"] span').textContent, /without these edits/);
-  assert.equal(document.activeElement, choice('leave'), 'leaving the changes is the default');
-  assert.ok(choice('leave').classList.contains('primary'));
-  await act(async () => choice('cancel').click());
+  assert.equal(document.activeElement, choice('Leave changes and move'), 'leaving the changes is the default');
+  assert.ok(choice('Leave changes and move').classList.contains('is-primary'));
+  await act(async () => choice('Cancel').click());
   assert.equal(dialog(), null);
   assert.deepEqual(sent(), [{ expectedRevision: 3, provision: true }]);
   assert.equal(document.querySelector('.branch-menu'), null);
@@ -1116,7 +1113,7 @@ test('uncommitted project files ask leave / carry / cancel and resend with carry
   calls.length = 0;
   menu = await openMenu(trigger);
   await act(async () => worktreeButton(menu).click());
-  await act(async () => choice('carry').click());
+  await act(async () => choice('Bring changes').click());
   assert.deepEqual(sent(), [
     { expectedRevision: 3, provision: true },
     { expectedRevision: 3, provision: true, carryChanges: 'carry' },
@@ -1130,7 +1127,7 @@ test('uncommitted project files ask leave / carry / cancel and resend with carry
   calls.length = 0;
   menu = document.querySelector('.branch-menu');
   await act(async () => worktreeButton(menu).click());
-  await act(async () => choice('leave').click());
+  await act(async () => choice('Leave changes and move').click());
   assert.deepEqual(sent().at(-1), { expectedRevision: 3, provision: true, carryChanges: 'leave' });
   assert.equal(document.querySelector('.branch-menu'), null);
 });

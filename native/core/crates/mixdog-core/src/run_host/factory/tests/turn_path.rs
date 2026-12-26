@@ -335,6 +335,191 @@ async fn a_failure_after_a_mid_turn_hop_names_the_provider_the_turn_ended_on() {
     assert_eq!(detail["providerError"]["provider"], "openai-oauth", "{detail}");
 }
 
+/// A tool whose schema the provider refused is left out of the session's later turns too: a turn that offered it again would pay for
+/// the same refusal before its first answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_the_provider_refused_stays_out_of_the_sessions_next_turn() {
+    use mixdog_core_api::domain::provider::ErrorKind;
+    let inner = scripted(&["without it", "next", "elsewhere"]);
+    let provider = ArmedRefusal::new(inner.clone());
+    let mut refused = ProviderError::new(ErrorKind::ToolSchemaRejected, DeliveryState::Accepted);
+    refused.status = Some(400);
+    refused.message = "Invalid schema for function 'list'".into();
+    refused.rejected_tool = Some("list".into());
+    *lock(&provider.refusal) = Some(refused);
+    let world = turn_world_full(provider, Arc::new(NoMcp), Vec::new(), false, None, None, Arc::new(MockFileService::default()), true).await;
+    let (id, handle) = started_thread(&world, json!({ "provider": "scripted", "model": "m", "tools": [{ "name": "list" }] })).await;
+    let run_turn = |op: &'static str, count: usize| {
+        let (handle, id, world) = (handle.clone(), id.clone(), &world);
+        async move {
+            handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": op } }), op)).await.expect("turn/start");
+            let ended = || (ended_runs(&world.rig, &id) >= count && !handle.turn_busy()).then_some(());
+            eventually_on_awaiting(|| format!("the end of turn {count}"), &[&world.rig.store.committed, handle.stepped()], ended).await;
+        }
+    };
+    let offered = |at: usize| lock(&inner.requests)[at].tools.iter().any(|tool| tool.name == "list");
+    run_turn("op-1", 1).await;
+    assert!(!offered(0), "the refused turn went on without the tool");
+    run_turn("op-2", 2).await;
+    assert!(!offered(1), "the next turn does not offer it again");
+
+    // Another wire family has a schema rule of its own.
+    let route = json!({ "threadId": id, "set": { "provider": "scripted", "model": "gemini-3" } });
+    handle.request(CoreRequest { method: Method("thread/header/patch"), params: route, op: None, ctx: CallContext::internal("test") }).await.expect("route");
+    run_turn("op-3", 3).await;
+    assert!(offered(2), "a route on another wire family is offered it");
+}
+
+/// An adapter that refuses a model's first request as told, reaches each model on the wire it names, and notes the tools of every request.
+struct RefusesByModel {
+    inner: Arc<ArmedRefusal>,
+    refusals: Arc<Mutex<Vec<(&'static str, ProviderError)>>>,
+    /// A model, the wire a session is pinned to for it (empty: none), and the wire its requests go out on.
+    wires: Vec<(&'static str, &'static str, &'static str)>,
+    asked: Arc<Mutex<Vec<Arc<ModelRequest>>>>,
+}
+
+impl RefusesByModel {
+    fn wires_of(&self, model: &str) -> (&'static str, &'static str) {
+        self.wires.iter().find(|(named, ..)| *named == model).map(|(_, pinned, sent)| (*pinned, *sent)).expect("a served model")
+    }
+}
+
+#[async_trait]
+impl ProviderAdapter for RefusesByModel {
+    fn release_send(&self, group: &str) {
+        self.inner.release_send(group);
+    }
+    fn id(&self) -> &ProviderId {
+        self.inner.id()
+    }
+    fn codec(&self) -> &dyn WireCodec {
+        self.inner.codec()
+    }
+    fn retry_policy(&self) -> &RetryPolicy {
+        self.inner.retry_policy()
+    }
+    fn keepalive(&self) -> &KeepaliveSchedule {
+        self.inner.keepalive()
+    }
+    fn wire_routing(&self) -> Option<&dyn mixdog_core_api::domain::provider::WireRouting> {
+        Some(self)
+    }
+    async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+        lock(&self.asked).push(request.clone());
+        request.options.send_identity.set_wire(self.wires_of(&request.model).1);
+        let refusal = {
+            let mut refusals = lock(&self.refusals);
+            refusals.iter().position(|(model, _)| *model == request.model).map(|at| refusals.remove(at).1)
+        };
+        match refusal {
+            Some(refusal) => Err(refusal),
+            None => self.inner.attempt(request).await,
+        }
+    }
+}
+
+#[async_trait]
+impl mixdog_core_api::domain::provider::WireRouting for RefusesByModel {
+    async fn resolve_wire_route(
+        &self,
+        model: &str,
+        _: &mixdog_core_api::domain::provider::WireRouteContext,
+    ) -> Result<Option<mixdog_core_api::domain::provider::WireRoute>, ProviderError> {
+        let wire = self.wires_of(model).0.to_owned();
+        Ok((!wire.is_empty()).then(|| mixdog_core_api::domain::provider::WireRoute { wire, source: "catalog".into(), profile_id: String::new() }))
+    }
+}
+
+/// A tool refused after a fallback in the middle of a turn is left out on the route that refused it, whichever of the
+/// provider, the model and the wire the fallback moved, and the route it left keeps the tools it was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_refused_after_a_fallback_stays_out_on_the_route_that_refused_it() {
+    use mixdog_core_api::domain::provider::ErrorKind;
+    let refusal = |kind: ErrorKind, status: u16| {
+        let mut error = ProviderError::new(kind, DeliveryState::Accepted);
+        error.status = Some(status);
+        error
+    };
+    let mut kept = Vec::new();
+    // The provider left, and the model the fallback lands on: the wire it is pinned to and the wire its requests go out on.
+    let rows = [
+        ("openai-oauth", ("google/gemini-3", "chat", "chat")),
+        ("openai-oauth", ("m2", "messages", "messages")),
+        ("openai-oauth", ("m2", "chat", "messages")),
+        ("primary", ("m2", "messages", "messages")),
+        ("primary", ("m2", "", "messages")),
+    ];
+    for (left, landed) in rows {
+        let (primary, fallback, _) = switched_off_pair(3);
+        let mut rejected = refusal(ErrorKind::ToolSchemaRejected, 400);
+        rejected.rejected_tool = Some("list".into());
+        let refusals = Arc::new(Mutex::new(vec![("m1", refusal(ErrorKind::Transient, 503)), (landed.0, rejected)]));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |inner: Arc<Scripted>| -> Arc<dyn ProviderAdapter> {
+            Arc::new(RefusesByModel {
+                inner: ArmedRefusal::new(inner),
+                refusals: refusals.clone(),
+                wires: vec![("m1", "chat", "chat"), landed],
+                asked: asked.clone(),
+            })
+        };
+        let providers = GatedProviders::new(vec![("primary", adapter(primary.clone())), ("openai-oauth", adapter(fallback))]);
+        let config = json!({
+            "default": "lead-route",
+            "presets": [{ "id": "lead-route", "provider": left, "model": "m1", "fallbacks": [{ "provider": "openai-oauth", "model": landed.0 }] }],
+            "providers": { "primary": { "enabled": true }, "openai-oauth": { "enabled": true } },
+        });
+        let world = turn_world_routed(
+            primary,
+            Arc::new(NoMcp),
+            Vec::new(),
+            false,
+            None,
+            None,
+            Arc::new(MockFileService::default()),
+            true,
+            Arc::new(Fixed),
+            Arc::new(Config),
+            false,
+            None,
+            Some(routed(providers, config)),
+        )
+        .await;
+        let (id, handle) = started_thread(&world, json!({ "provider": left, "model": "m1", "agent": "lead", "tools": [{ "name": "list" }] })).await;
+        let run_turn = |op: &'static str, count: usize| {
+            let (handle, id, world) = (handle.clone(), id.clone(), &world);
+            async move {
+                handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": op } }), op)).await.expect("turn/start");
+                let ended = || (ended_runs(&world.rig, &id) >= count && !handle.turn_busy()).then_some(());
+                eventually_on_awaiting(|| format!("the end of turn {count}"), &[&world.rig.store.committed, handle.stepped()], ended).await;
+            }
+        };
+        // The session without its fallback order, on `model`.
+        let stand_on = |provider: &'static str, model: &'static str, wire: &'static str| {
+            let pin = json!({ "provider": provider, "model": model, "wire": wire });
+            let set = json!({ "agent": null, "provider": provider, "model": model, "wireRoute": pin });
+            let params = json!({ "threadId": id, "set": set });
+            handle.request(CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") })
+        };
+        run_turn("op-1", 1).await;
+        stand_on("openai-oauth", landed.0, landed.2).await.expect("route");
+        run_turn("op-2", 2).await;
+        stand_on(left, "m1", "chat").await.expect("route");
+        run_turn("op-3", 3).await;
+        let asked = lock(&asked).clone();
+        assert_eq!(
+            asked.iter().map(|request| request.model.as_str()).collect::<Vec<_>>(),
+            ["m1", landed.0, landed.0, landed.0, "m1"],
+            "the primary's 503, the refusal, the request without the tool, and a turn on each route"
+        );
+        let offered = |at: usize| asked[at].tools.iter().any(|tool| tool.name == "list");
+        assert_eq!([offered(0), offered(1), offered(2)], [true, true, false]);
+        kept.push((offered(3), asked[4].tools == asked[0].tools));
+    }
+    assert_eq!(kept, [(false, true); 5], "offered again where it was refused, and the tools of the route that refused nothing");
+}
+
 /// A → B → C with A not available at preflight and B a removed custom provider (no family serves it): B is absent, not
 /// an error, and the turn runs on C.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

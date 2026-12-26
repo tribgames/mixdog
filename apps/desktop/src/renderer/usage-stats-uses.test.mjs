@@ -48,7 +48,7 @@ function host(list, asked, stats = (question) => told(question.view)) {
   };
 }
 
-const table = () => document.querySelector('.stats-conversations');
+const table = () => document.querySelector(`table[aria-label="${t('Conversations')}"]`);
 const names = () => [...table().querySelectorAll('tbody tr')].map((row) => row.cells[0].textContent);
 const conversation = (n, more) =>
   figures(10 - n, { sessionId: `s${n}`, title: `Talk ${n}`, deleted: false, openable: true, ...more });
@@ -66,7 +66,7 @@ test('the cost is split between the conversations, their agents and everything e
   const render = harness(context);
   await render({ data: { getUsageStats: told() }, request: host([], []) });
   const card = document.querySelectorAll('.stats-mix')[1];
-  assert.equal(card.querySelector('header').textContent, `${t('Usage purpose')}${t('Cost')}`);
+  assert.equal(card.querySelector('header').textContent, `${t('Usage purpose')}${t('Cost')} $2.00`);
   assert.deepEqual(
     [...card.querySelectorAll('.stats-mix-bar i')].map((part) => part.style.width),
     ['50%', '25%', '25%']
@@ -126,7 +126,7 @@ test('the pager names the page the host answered when the list has grown shorter
   await render({ data: { getUsageStats: { ...stats, generatedAt: stats.generatedAt + 1 } }, request });
   assert.equal(at(), '2 / 2');
   assert.equal(step('Next').disabled, true);
-  assert.equal(document.querySelector('.quota-history').getAttribute('aria-busy'), null);
+  assert.equal(document.querySelector('.mx-table-card:has(.quota-history-pager)').getAttribute('aria-busy'), null);
   await act(async () => step('Previous').click());
   assert.equal(at(), '1 / 2');
 });
@@ -171,14 +171,15 @@ test('a page that cannot be read says so and leaves the statistics', async (cont
   assert.equal(table(), null);
 });
 
-test('on a phone each conversation reads as two lines whose figures name themselves', async (context) => {
+test('on a phone each conversation keeps its cost beside it and its other figures, named, under it', async (context) => {
   const render = harness(context);
   window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
   await render({ data: { getUsageStats: told() }, request: host([conversation(1)], []) });
-  assert.ok(table().matches('.usage-two-line'));
-  const cells = table().tBodies[0].rows[0].cells;
-  assert.deepEqual(
-    [1, 2, 3, 8, 9].map((at) => cells[at].getAttribute('aria-label')),
-    [`${t('Share')} 25%`, `${t('Requests')} 3`, 'tok/s 40', `${t('Tokens')} 1K`, `${t('Cost')} $9.00`]
+  const [name, cost] = table().tBodies[0].rows[0].cells;
+  assert.equal(cost.textContent, '$9.00');
+  assert.equal(name.querySelector('.mx-table-word').textContent, 'Talk 1');
+  assert.equal(
+    name.querySelector('.mx-table-sub').textContent,
+    `${t('Share')} 25% · ${t('Requests')} 3 · 40 tok/s · ${t('Tokens')} 1K`
   );
 });

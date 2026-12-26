@@ -12,16 +12,18 @@ pub(super) type SinkServices = (Arc<dyn Clock>, Arc<dyn mixdog_agent::compact::b
 pub(super) struct Observed {
     pub(super) started: bool,
     pub(super) text: String,
-    pub(super) reasoning: String,
+    /// The message in progress has thinking in words.
+    pub(super) thought: bool,
+    /// What its thoughts gained since the draft's last write.
+    pub(super) undrafted_thoughts: Vec<mixdog_core_session::session::turn_draft::DraftThought>,
     /// `markToolPhaseStarted`; a new send (`markProviderSendStarted`) puts it back.
     pub(super) tools: bool,
     pub(super) calls: Vec<mixdog_core_api::domain::provider::ToolCall>,
     /// Results that settled but were not committed in call order (`__earlyNotify`).
     pub(super) results: Vec<AgentMessage>,
-    /// How much of the above the run's draft holds (`journalDelta`'s cursor): the lengths of `text`, `reasoning` and
+    /// How much of the above the run's draft holds (`journalDelta`'s cursor): the lengths of `text` and
     /// `calls`, the phase, and the early results not yet written.
     pub(super) drafted_text: usize,
-    pub(super) drafted_reasoning: usize,
     pub(super) drafted_calls: usize,
     pub(super) drafted_tools: bool,
     pub(super) undrafted_results: Vec<Value>,
@@ -31,13 +33,23 @@ pub(super) struct Observed {
 }
 
 impl Observed {
+    /// `thought`, its text what it said since last told, or nothing as it begins.
+    pub(super) fn thinks(&mut self, thought: Thought) {
+        self.started = true;
+        self.thought |= !thought.text.is_empty();
+        match self.undrafted_thoughts.last_mut().filter(|last| last.thought.id == thought.id) {
+            Some(last) => last.grow(&thought),
+            None => self.undrafted_thoughts.push(mixdog_core_session::session::turn_draft::DraftThought { thought, behind: self.text.len() }),
+        }
+    }
+
     /// `markAssistantMessageCommitted`: the message holds what was drafted of it.
     pub(super) fn message_committed(&mut self) {
         self.text.clear();
-        self.reasoning.clear();
+        self.thought = false;
+        self.undrafted_thoughts.clear();
         self.calls.clear();
         self.drafted_text = 0;
-        self.drafted_reasoning = 0;
         self.drafted_calls = 0;
     }
 
@@ -48,9 +60,8 @@ impl Observed {
             body.insert("text".into(), json!(self.text[self.drafted_text..]));
             self.drafted_text = self.text.len();
         }
-        if self.reasoning.len() > self.drafted_reasoning {
-            body.insert("reasoning".into(), json!(self.reasoning[self.drafted_reasoning..]));
-            self.drafted_reasoning = self.reasoning.len();
+        if !self.undrafted_thoughts.is_empty() {
+            body.insert("thoughts".into(), std::mem::take(&mut self.undrafted_thoughts).iter().map(|thought| thought.told()).collect());
         }
         if self.calls.len() > self.drafted_calls {
             let calls = row_of(&AgentMessage::assistant("", self.calls[self.drafted_calls..].to_vec()));
@@ -86,9 +97,9 @@ pub(super) enum Job {
     /// A rewrite that is not a compaction: the model context restarts at these rows, with no divider.
     Rewound(u64, Vec<(ItemId, Value)>),
     Draft(u64, Value),
-    /// A cut attempt's shown output settled for display only ([`Jobs::settle`]): its text segments and the reasoning it was
-    /// still showing, with the settle's place among the run's shown reports.
-    Settle(u64, Vec<(ItemId, String)>, Option<(ItemId, String)>, Option<RowPlace>),
+    /// A cut attempt's shown output settled for display only ([`Jobs::settle`]), with the settle's place among the run's
+    /// shown reports.
+    Settle(u64, Vec<ShownPart>, Option<RowPlace>),
 }
 
 /// A test's hold of a settle on its way to the session, after [`Jobs::settle`] took the attempt's text and before the session
@@ -100,10 +111,10 @@ pub(super) type SettleHold = (String, Arc<tokio::sync::Notify>, Arc<tokio::sync:
 pub(super) static SETTLE_HOLDS: std::sync::Mutex<Vec<SettleHold>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-support"))]
-async fn settle_held(segments: &[(ItemId, String)]) {
+async fn settle_held(parts: &[ShownPart]) {
     let hold = {
         let mut holds = SETTLE_HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let at = holds.iter().position(|(text, ..)| segments.iter().any(|(_, shown)| shown == text));
+        let at = holds.iter().position(|(text, ..)| parts.iter().any(|part| matches!(part, ShownPart::Text(_, shown) if shown == text)));
         at.map(|at| holds.remove(at))
     };
     if let Some((_, held, go)) = hold {
@@ -222,11 +233,11 @@ impl Jobs {
     /// Queues the settle of a cut attempt's shown output for display only (`RunEvent::AttemptDisplaySettled`), which ends the
     /// draft's message as an assistant row does: in the one order of the run's jobs, so the session takes it after every
     /// draft of the attempt and before any of the next.
-    pub(super) fn settle(&self, segments: Vec<(ItemId, String)>, reasoning: Option<(ItemId, String)>) -> u64 {
+    pub(super) fn settle(&self, parts: Vec<ShownPart>) -> u64 {
         let mut observed = lock(&self.observed);
         observed.message_committed();
         let place = self.place();
-        self.queue(&mut observed, |n| Job::Settle(n, segments, reasoning, place))
+        self.queue(&mut observed, |n| Job::Settle(n, parts, place))
     }
 
     /// The rows and the shown reports reach the port on two tasks: a row takes its place among the reports here, after every
@@ -367,11 +378,11 @@ impl PortSink {
                             (n, wait, "[session] message save failed", false)
                         }
                         // Its write is the draft's: told once the draft no longer holds the attempt.
-                        Job::Settle(n, segments, reasoning, place) => {
+                        Job::Settle(n, parts, place) => {
                             #[cfg(any(test, feature = "test-support"))]
-                            settle_held(&segments).await;
+                            settle_held(&parts).await;
                             let handover = row_handover(place).await;
-                            let queued = handover.port(&worker, &unheld).queue_display_settled(segments, reasoning).await;
+                            let queued = handover.port(&worker, &unheld).queue_display_settled(parts).await;
                             handover.handed();
                             (n, queued.map(SaveWait::Queued), "[turn-checkpoint] write failed", false)
                         }
@@ -677,16 +688,12 @@ impl TranscriptSink for PortSink {
         // and the row that counts for prompt history carries its display text.
         let (row, visible, prompt) = if message.role() == Role::User { self.classify_user_row(row).await? } else { (row, true, None) };
         // The segments the reply was shown as: its row names them, so the transcript shows the same rows, live and on reload.
-        let shown = if message.role() == Role::Assistant {
+        let (shown, named) = if message.role() == Role::Assistant {
             let mut streaming = lock(&self.streaming);
             streaming.answered(&message.text());
             streaming.take()
         } else {
-            None
-        };
-        let (shown, named) = match shown {
-            Some((iid, named)) => (Some(iid), named),
-            None => (None, serde_json::Map::new()),
+            Default::default()
         };
         let mut row = row;
         with_shown(&mut row, named);

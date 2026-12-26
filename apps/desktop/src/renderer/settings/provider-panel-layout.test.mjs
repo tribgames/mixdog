@@ -600,10 +600,10 @@ test('OAuthControl for acp-antigravity supports manual redirect paste, wait labe
   const dialog = document.querySelector('[role="dialog"]');
   assert.ok(dialog);
   assert.equal(
-    dialog.querySelector('.settings-oauth-wait').textContent,
+    dialog.querySelector('[role="status"]').textContent,
     'Starting the agent and waiting for the sign-in page…'
   );
-  assert.equal(dialog.querySelector('form.settings-oauth-code'), null);
+  assert.equal(dialog.querySelector('input[name="code"]'), null);
   await act(async () => begin.resolve());
   assert.deepEqual(opened, []);
 
@@ -630,8 +630,11 @@ test('OAuthControl for acp-antigravity supports manual redirect paste, wait labe
   assert.deepEqual(opened, [authUrl]);
   await click(dialog.querySelector('button[aria-label="Open again"]'));
   assert.deepEqual(opened, [authUrl, authUrl]);
-  assert.equal(dialog.querySelector('.settings-oauth-wait').textContent, 'Finish signing in in your browser.');
-  assert.equal(dialog.querySelector('.settings-oauth-code b').textContent, 'Sign-in redirect URL or code');
+  assert.equal(dialog.querySelector('[role="status"]').textContent, 'Finish signing in in your browser.');
+  assert.equal(
+    dialog.querySelector('.mx-row.is-wide .mixdog-settings__row-title').textContent,
+    'Sign-in redirect URL or code'
+  );
   const codeInput = dialog.querySelector('input[name="code"]');
   assert.equal(codeInput.placeholder, 'Paste the final redirect URL or code');
 
@@ -671,8 +674,8 @@ test('OAuthControl for acp-antigravity supports manual redirect paste, wait labe
       },
     })
   );
-  assert.equal(dialog.querySelector('.settings-oauth-wait').textContent, 'Signed in. Reading the models…');
-  assert.equal(dialog.querySelector('form.settings-oauth-code'), null);
+  assert.equal(dialog.querySelector('[role="status"]').textContent, 'Signed in. Reading the models…');
+  assert.equal(dialog.querySelector('input[name="code"]'), null);
 
   // Terminal failed state from loginUpdated (and rejected complete promise): failure reason renders directly.
   const failureMessage = 'agy binary download failed: 503 Service Unavailable';

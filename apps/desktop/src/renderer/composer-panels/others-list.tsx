@@ -3,7 +3,7 @@ import { wrappedNavigationIndex } from '../list-navigation';
 import { useWholeRowList } from '../whole-row-list';
 
 const STOPS =
-  ':is(button, input):not(:disabled, [aria-disabled="true"], .composer-island-close, .session-outputs-close)';
+  ':is(button, input):not(:disabled, [aria-disabled="true"], .composer-island-close, .session-outputs-close, .mx-field-button)';
 
 /** Up and Down go round what can be pressed in the panel that `part` stands in, from wherever in it the focus is. */
 export function usePanelArrows(part: RefObject<HTMLElement | null>): void {

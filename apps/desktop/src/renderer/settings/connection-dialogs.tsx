@@ -1,157 +1,22 @@
 import { ArrowUp, Check, Folder } from 'lucide-react';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import type { DesktopRemoteAccessInfo } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t, uiFormatLocale } from '../i18n';
 import { timeFormatOptions } from '../time-format-preference';
-import { useMobileBack } from '../mobile-back';
-import { scrimDismiss } from '../scrim-dismiss';
 import { setRemoteClaimPromptActive } from '../remote-claim-prompt-state';
 import { claimDisplay, resolveClaim, useClaimQueue } from '../remote-claim-store';
-import { acquireTitleBarDim } from '../titlebar-dim';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
 import type { CapabilityApi } from './capability-data';
 import { ConnRow, KindIcon } from './connection-ui';
 import { AddressRow, PairCodeBlock, usePairCode } from './pair-code';
 import { errorMessage } from '../editor-pane-session-errors';
 import { joinHostPath, parentHostPath } from '../HostFolderBrowser';
-
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled)';
-
-/** The one dialog frame of the Connection page: 480 wide, 24 padding, title
- *  with a muted description and the shared close button, body, footer.
- *  Escape, the close button, a press on the dimmed backdrop and the cancel
- *  button close it; a phone fills the screen with it under a back arrow (the
- *  close button's phone face). An alert dialog has no close button: it is
- *  answered from its footer. Focus stays inside while it shows and returns to
- *  where it was afterwards. */
-export function ConnDialog({
-  title,
-  description,
-  footer,
-  onEscape,
-  onScrim,
-  scrimCloses = true,
-  closeDisabled = false,
-  viewKey = '',
-  role = 'dialog',
-  children,
-}: {
-  title: string;
-  description?: string;
-  footer: ReactNode;
-  onEscape(): void;
-  /** A press on the backdrop or the close button; defaults to onEscape. Set it
-   *  where Escape first folds an inner popup, so these still close the dialog
-   *  at once. */
-  onScrim?(): void;
-  /** Off where closing is an answer (a pairing request is declined), so a
-   *  stray press beside the dialog never decides it. */
-  scrimCloses?: boolean;
-  /** While the dialog cannot be left (a cleanup is running). */
-  closeDisabled?: boolean;
-  /** Changes when the content is swapped for another view in place. */
-  viewKey?: string;
-  role?: 'dialog' | 'alertdialog';
-  children?: ReactNode;
-}) {
-  const ref = useRef<HTMLElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const escapeRef = useRef(onEscape);
-  escapeRef.current = onEscape;
-  const scrimRef = useRef(onScrim ?? onEscape);
-  scrimRef.current = onScrim ?? onEscape;
-  const id = useId();
-  // Every Connection dialog closes on back through its Escape path.
-  useMobileBack(true, onEscape);
-  // The scrim cannot cover the native caption controls: hold the dim claim.
-  useEffect(() => acquireTitleBarDim(), []);
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const dialog = ref.current;
-      // A select menu portaled out of the dialog owns its keys: the first Escape closes only the menu.
-      const target = event.target as HTMLElement | null;
-      if (dialog && target && !dialog.contains(target) && target.closest?.('.mx-menu[role="listbox"]')) return;
-      if (event.key === 'Tab' && dialog) {
-        const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-        if (items.length === 0) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        const current = document.activeElement;
-        if (!dialog.contains(current) || (event.shiftKey && current === first)) {
-          event.preventDefault();
-          (event.shiftKey ? last : first).focus();
-        } else if (!event.shiftKey && current === last) {
-          event.preventDefault();
-          first.focus();
-        }
-        return;
-      }
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      escapeRef.current();
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      previous?.focus?.();
-    };
-  }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: viewKey is the trigger: a swapped view that lost the focused control gets focus back inside.
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog || dialog.contains(document.activeElement)) return;
-    // The header close button is the last resort: focus opens on the dialog's own controls.
-    const controls = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    (
-      dialog.querySelector<HTMLElement>('[data-autofocus]') ??
-      controls.find((control) => control !== closeRef.current) ??
-      controls[0]
-    )?.focus();
-  }, [viewKey]);
-  return (
-    <div
-      className="settings-confirm-layer"
-      {...scrimDismiss(() => {
-        if (scrimCloses) scrimRef.current();
-      })}
-    >
-      {/* Marked nested: inside Settings, Escape is this dialog's (its listener above), not Settings'. */}
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is dialog or alertdialog, both of which take aria-modal */}
-      <section
-        ref={ref}
-        className="conn-dialog"
-        role={role}
-        aria-modal="true"
-        aria-labelledby={`${id}-title`}
-        data-settings-nested-dialog="own-escape"
-      >
-        <header>
-          <div>
-            <h3 id={`${id}-title`}>{title}</h3>
-            {description && <p>{description}</p>}
-          </div>
-          {role === 'dialog' && (
-            <button
-              ref={closeRef}
-              type="button"
-              aria-label={t('Close')}
-              disabled={closeDisabled}
-              onClick={() => scrimRef.current()}
-            >
-              <DialogCloseGlyphs />
-            </button>
-          )}
-        </header>
-        {children}
-        <footer>{footer}</footer>
-      </section>
-    </div>
-  );
-}
 
 export function Steps({ items, start = 1 }: { items: ReactNode[]; start?: number }) {
   return (
@@ -181,11 +46,6 @@ function ConnectBody({
   setSegment(next: Segment): void;
   pair: ReturnType<typeof usePairCode>;
 }) {
-  const segments: Array<[Segment, string]> = [
-    ['phone', t('Phone')],
-    ['browser', t('Browser')],
-    ['pc', t('Other PC')],
-  ];
   const address = info?.relayConnectUrl?.replace(/^https?:\/\//u, '') ?? '';
   const codePair = api.getRemotePairCode ? pair : { ...pair, unsupported: true };
   let content: ReactNode;
@@ -231,19 +91,23 @@ function ConnectBody({
   }
   return (
     <div className="conn-body">
-      <div className="conn-seg" role="tablist">
-        {segments.map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={segment === id} onClick={() => setSegment(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <Segmented
+        fill
+        label={t('Connect a device')}
+        value={segment}
+        options={[
+          { value: 'phone', label: t('Phone') },
+          { value: 'browser', label: t('Browser') },
+          { value: 'pc', label: t('Other PC') },
+        ]}
+        onChange={setSegment}
+      />
       <div className="conn-view">{content}</div>
     </div>
   );
 }
 
-function ClaimBody({ claim, error }: { claim: ReturnType<typeof useClaimQueue>[number]; error: string }) {
+function ClaimBody({ claim }: { claim: ReturnType<typeof useClaimQueue>[number] }) {
   const shown = claimDisplay(claim);
   let method = t('QR code');
   if (claim.method === 'code') method = t('Code');
@@ -276,7 +140,6 @@ function ClaimBody({ claim, error }: { claim: ReturnType<typeof useClaimQueue>[n
       <p className="conn-note">
         {t('If you allow it, this device can use everything on this PC, including files, terminals and agents.')}
       </p>
-      {error && <ErrorNotice error={error} />}
     </div>
   );
 }
@@ -324,131 +187,58 @@ export function ConnectDeviceDialog({
     }
   };
 
-  const close = (
-    <button type="button" className="conn-btn" onClick={onClose}>
-      {t('Close')}
-    </button>
-  );
   if (claim) {
     return (
-      <ConnDialog
+      <Dialog
+        key="claim"
+        size="question"
         title={t('Connection request')}
-        description={t('Allow only if you made the request.')}
-        role="alertdialog"
-        viewKey="claim"
-        onEscape={() => void answer(false)}
-        scrimCloses={false}
-        footer={
-          <>
-            <span className="conn-grow" />
-            <button type="button" className="conn-btn" disabled={answering} onClick={() => void answer(false)}>
-              {t('Deny')}
-            </button>
-            <button
-              type="button"
-              className="conn-btn conn-btn--primary"
-              disabled={answering}
-              onClick={() => void answer(true)}
-            >
-              {t('Allow')}
-            </button>
-          </>
-        }
+        text={t('Allow only if you made the request.')}
+        mustAnswer
+        locked={answering}
+        onClose={() => void answer(false)}
+        cancel={t('Deny')}
+        main={{ label: t('Allow'), onClick: () => void answer(true) }}
+        error={answerError?.claimId === claim.claimId ? { error: answerError.reason } : ''}
       >
-        <ClaimBody claim={claim} error={answerError?.claimId === claim.claimId ? answerError.reason : ''} />
-      </ConnDialog>
+        <ClaimBody claim={claim} />
+      </Dialog>
     );
   }
   if (allowed) {
     return (
-      <ConnDialog
+      <Dialog
+        key="allowed"
+        size="question"
         title={t('Connected')}
-        viewKey="allowed"
-        onEscape={onClose}
-        footer={
-          <>
-            <button type="button" className="conn-link" onClick={() => setAllowed(null)}>
-              {t('Connect another device')}
-            </button>
-            <span className="conn-grow" />
-            <button type="button" className="conn-btn conn-btn--primary" onClick={onClose}>
-              {t('Done')}
-            </button>
-          </>
+        onClose={onClose}
+        left={
+          <Button variant="quiet" onClick={() => setAllowed(null)}>
+            {t('Connect another device')}
+          </Button>
         }
+        cancel={false}
+        main={{ label: t('Done'), onClick: onClose }}
       >
         <ConnRow
           icon={<Check size={16} aria-hidden="true" />}
           title={allowed.name}
           meta={t('{{kind}} · Just connected', { kind: allowed.type })}
         />
-      </ConnDialog>
+      </Dialog>
     );
   }
-  const link: ReactNode =
-    segment === 'browser' ? <span className="conn-footnote">{t('Notifications only work in the app.')}</span> : null;
   return (
-    <ConnDialog
+    <Dialog
+      key="connect"
+      size="small"
       title={t('Connect a device')}
-      viewKey="connect"
-      onEscape={onClose}
-      footer={
-        <>
-          {link}
-          <span className="conn-grow" />
-          {close}
-        </>
-      }
+      onClose={onClose}
+      left={segment === 'browser' && <span className="conn-footnote">{t('Notifications only work in the app.')}</span>}
+      cancel={t('Close')}
     >
       <ConnectBody api={api} info={info} segment={segment} setSegment={setSegment} pair={pair} />
-    </ConnDialog>
-  );
-}
-
-/** Confirmation for a change that cannot be undone (D1, D2). */
-export function ConfirmDialog({
-  title,
-  description,
-  confirmLabel,
-  onConfirm,
-  onClose,
-  children,
-}: {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  onConfirm(): void;
-  onClose(): void;
-  /** Options that belong to the confirmation (a checkbox). */
-  children?: ReactNode;
-}) {
-  return (
-    <ConnDialog
-      title={title}
-      description={description}
-      role="alertdialog"
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="conn-btn conn-btn--danger"
-            onClick={() => {
-              onClose();
-              onConfirm();
-            }}
-          >
-            {confirmLabel}
-          </button>
-        </>
-      }
-    >
-      {children}
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -513,44 +303,30 @@ export function ServerFolderDialog({
       {git && <span className="conn-row-meta">{t('Git')}</span>}
     </button>
   );
-  return createPortal(
-    <ConnDialog
+  return (
+    <Dialog
+      size="small"
       title={t('Choose a Mixdog project folder')}
-      description={serverName ? t('These folders are on {{server}}.', { server: serverName }) : undefined}
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="conn-btn conn-btn--primary"
-            disabled={!listing || Boolean(error)}
-            onClick={() => onSelect(here)}
-          >
-            {t('Choose')}
-          </button>
-        </>
-      }
+      text={serverName ? t('These folders are on {{server}}.', { server: serverName }) : undefined}
+      onClose={onClose}
+      main={{ label: t('Choose'), disabled: !listing || Boolean(error), onClick: () => onSelect(here) }}
     >
-      <div className="conn-field">
-        <input
-          type="text"
-          className="conn-input"
-          data-autofocus
-          value={draft}
-          aria-label={t('Path')}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={(event) => setDraft(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            setTarget(draft.trim());
-          }}
-        />
+      <Group>
+        <Row title={t('Path')} titleHidden layout="wide">
+          <TextField
+            value={draft}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={setDraft}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              setTarget(draft.trim());
+            }}
+          />
+        </Row>
+      </Group>
+      <div className="conn-stack">
         <div className="conn-list conn-list--picker">
           {parent !== null &&
             pickRow('..', false, () => setTarget(parent), <ArrowUp size={16} aria-hidden="true" />, t('Up'))}
@@ -565,8 +341,7 @@ export function ServerFolderDialog({
         </div>
         <div className="conn-field-msg">{error ? <ErrorNotice summary={error} /> : folderListingNote(listing)}</div>
       </div>
-    </ConnDialog>,
-    document.body
+    </Dialog>
   );
 }
 
@@ -593,7 +368,6 @@ export function RenameDialog({
   const [error, setError] = useState('');
   const trimmed = name.trim();
   const save = (): void => {
-    if (saving || (!allowEmpty && !trimmed)) return;
     setSaving(true);
     setError('');
     void onSave(trimmed)
@@ -604,44 +378,24 @@ export function RenameDialog({
       });
   };
   return (
-    <ConnDialog
+    <Dialog
+      size="question"
       title={title}
-      description={description}
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="conn-btn conn-btn--primary"
-            disabled={saving || (!allowEmpty && !trimmed)}
-            onClick={save}
-          >
-            {t('Save')}
-          </button>
-        </>
-      }
+      text={[description, helper].filter(Boolean).join(' ')}
+      onClose={onClose}
+      onSubmit={save}
+      main={{ label: t('Save'), busy: saving, disabled: !allowEmpty && !trimmed }}
+      error={error ? { error } : ''}
     >
-      <div className="conn-field">
-        <input
-          type="text"
-          className="conn-input"
-          data-autofocus
-          value={name}
-          maxLength={80}
-          aria-label={title}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={(event) => setName(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') save();
-          }}
-        />
-        <div className="conn-field-msg">{error ? <ErrorNotice error={error} /> : (helper ?? '\u00a0')}</div>
-      </div>
-    </ConnDialog>
+      <TextField
+        name="name"
+        label={title}
+        value={name}
+        maxLength={80}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={setName}
+      />
+    </Dialog>
   );
 }

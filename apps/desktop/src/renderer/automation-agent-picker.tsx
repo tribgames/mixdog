@@ -6,11 +6,12 @@ import { RoomMemberFace, type RoomMemberLabel } from './agent-room-parts';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
 import { OPEN_AGENTS_VIEW_EVENT, requestMixyDialog, useMixyStatus } from './mixy-identity';
-import { OpenSelect } from './OpenSelect';
 import { useSidebarReferences } from './sidebar-reference-cache';
 import { DEFAULT_AGENT_IDS, agentRosterOf } from './workflows-agent-rows';
 import { emptyStateHost } from './empty-state-host';
-import './mixy-first.css';
+import { Button } from './ui/primitives';
+import { Segmented } from './ui/segments';
+import { Select } from './ui/select';
 
 const AGENT_KEYS = ['agents'] as const;
 const NO_GROUPS = new Map();
@@ -66,14 +67,12 @@ export function ExecutorAgentPicker({
   api,
   value,
   disabled,
-  ariaLabel,
   onChange,
 }: {
   api: AgentsApi;
   /** The sub-agent id; '' for none. */
   value: string;
   disabled: boolean;
-  ariaLabel: string;
   onChange(executor: string): void;
 }) {
   const executors = useExecutorAgents(api, true);
@@ -83,9 +82,7 @@ export function ExecutorAgentPicker({
       ? [...executors.choices, { id: value, name: executors.label(value) }]
       : executors.choices;
   return (
-    <OpenSelect
-      className="automation-executor-picker"
-      ariaLabel={ariaLabel}
+    <Select
       value={value || NO_EXECUTOR}
       disabled={disabled}
       options={[
@@ -125,7 +122,7 @@ export function routinePausedText(row: RecordValue, pausedAfter: number | null):
   return row.enabled === false ? t('Paused') : '';
 }
 
-/** The side lists' single-select sort chips (routine-sideview-model.ts). */
+/** The side lists' order (routine-sideview-model.ts). */
 export function RoutineSortChips<T extends string>({
   value,
   options,
@@ -136,18 +133,8 @@ export function RoutineSortChips<T extends string>({
   onChange(next: T): void;
 }) {
   return (
-    <div className="routine-sort-chips" role="tablist" aria-label={t('Sort routines')}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          role="tab"
-          aria-selected={option.value === value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
+    <div className="routine-sort-chips">
+      <Segmented size="sm" fill label={t('Sort routines')} value={value} options={options} onChange={onChange} />
     </div>
   );
 }
@@ -189,16 +176,15 @@ export function RoutineNeedsBot() {
   return (
     <div className="utility-dock-empty routine-needs-bot mx-empty-state" ref={emptyStateHost}>
       <p>{t('Create the representative bot first.')}</p>
-      <button
-        type="button"
-        className="mixy-empty-create"
+      <Button
+        variant="primary"
         onClick={() => {
           window.dispatchEvent(new CustomEvent(OPEN_AGENTS_VIEW_EVENT));
           requestMixyDialog();
         }}
       >
         {t('Create representative bot')}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -207,7 +193,6 @@ export function AutomationAgentPicker({
   api,
   value,
   disabled,
-  ariaLabel,
   onChange,
 }: {
   /** The panel's host: the agent catalog comes from the same one. */
@@ -215,7 +200,6 @@ export function AutomationAgentPicker({
   /** The bot id. */
   value: string;
   disabled: boolean;
-  ariaLabel: string;
   onChange(agent: string): void;
 }) {
   const agents = useAutomationAgents(api, true);
@@ -228,9 +212,7 @@ export function AutomationAgentPicker({
   const options = members.map((member) => ({ value: member.id, label: member.name, leading: face(member) }));
   const selected = members.find((member) => member.id === value);
   return (
-    <OpenSelect
-      className="automation-agent-picker"
-      ariaLabel={ariaLabel}
+    <Select
       tooltip={t("The bot that runs this. Its result posts in that bot's chat.")}
       value={value}
       disabled={disabled}

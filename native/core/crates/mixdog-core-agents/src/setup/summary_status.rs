@@ -7,7 +7,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_ai::service::admin_route::resolve_route;
 use mixdog_ai::service::admin_route::route_account;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::Config;
 use mixdog_tools::orch::util::PortError;
@@ -16,6 +15,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::domain_settings::DomainCalls;
+use super::domain_settings::refused;
 use super::features_status::FeatureStatus;
 use super::settings::or;
 use super::settings::truthy;
@@ -101,10 +101,6 @@ pub struct SummaryStatus {
     features: Arc<FeatureStatus>,
     route: Arc<dyn LiveRoute>,
     config: Option<Config>,
-}
-
-fn refused(error: CoreError) -> PortError {
-    PortError::Failed { capability: "setup".into(), message: format!("{error:?}") }
 }
 
 /// `value ?? null`.

@@ -10,7 +10,9 @@ import {
   routeIdentity,
 } from '../shared/core-src/runtime/shared/model-route-chain.mjs';
 import { usePointerReorder } from './pointer-reorder';
-import { IconButton } from './ui/primitives';
+import { type ControlSize, Field, FieldNote } from './ui/field';
+import { Row } from './ui/group';
+import { Button, IconButton } from './ui/primitives';
 import './route-chain-editor.css';
 
 // The shared route helpers are untyped (.mjs): a model option or selection is read as the route record they take.
@@ -30,6 +32,7 @@ export function routeWithEditedFallbacks<T extends RecordValue>(route: T, loaded
   return rest as T;
 }
 
+/** A route's models in the order they are tried: a line of a `Group`, or (`sm`) a field of a side panel. */
 export function RouteChainEditor({
   route,
   models,
@@ -40,6 +43,7 @@ export function RouteChainEditor({
   fallbacks: allowFallbacks = true,
   providerNames,
   accountPin = false,
+  size = 'md',
   onChange,
 }: {
   /** The primary row offers the account pin (sessions and agents run on it; Web Search does not). */
@@ -54,6 +58,7 @@ export function RouteChainEditor({
   label: string;
   /** false for single-model routes: no fallback UI, and the saved value is a plain selection. */
   fallbacks?: boolean;
+  size?: ControlSize;
   onChange(route: RecordValue): void;
 }) {
   const rows = allowFallbacks ? routeChain(route) : routeChain(route).slice(0, 1);
@@ -85,23 +90,15 @@ export function RouteChainEditor({
     (model) => model.provider !== 'default' && !occupied.has(routeIdentity(asRoute(model)))
   );
   const canAdd = routeChainComplete(route) && hasAvailableProvider;
-  return (
-    <div className="route-chain-editor">
-      <header className="route-chain-heading">
-        <div className="schedules-field">
-          <span>{t('Model')}</span>
-          {allowFallbacks && <small>{t('The first model is used first. If it fails, the next model is used.')}</small>}
-        </div>
-        {allowFallbacks && (
-          <IconButton
-            icon="plus"
-            label={t('Add fallback model')}
-            className="route-chain-add"
-            disabled={disabled || !canAdd}
-            onClick={() => save([...rows, {}])}
-          />
-        )}
-      </header>
+  const title = t('Model');
+  const about = allowFallbacks ? t('The first model is used first. If it fails, the next model is used.') : undefined;
+  const add = allowFallbacks && (
+    <Button variant="quiet" size={size} icon="plus" disabled={disabled || !canAdd} onClick={() => save([...rows, {}])}>
+      {t('Add fallback model')}
+    </Button>
+  );
+  const chain = (
+    <>
       <ol className="route-chain-list" ref={listRef}>
         {rows.map((entry, index) => (
           <li
@@ -112,23 +109,22 @@ export function RouteChainEditor({
             {...rowMarks(index)}
           >
             {allowFallbacks && (
-              <button
-                type="button"
-                className="route-chain-handle"
+              <IconButton
+                size="xs"
+                icon={<GripVertical size={14} aria-hidden="true" />}
+                label={t('Reorder model {{number}}', { number: index + 1 })}
+                data-tooltip={t('Drag or use Alt + arrow keys to reorder')}
                 disabled={disabled || rows.length < 2}
-                aria-label={t('Reorder model {{number}}', { number: index + 1 })}
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                title={t('Drag or use Alt + arrow keys to reorder')}
                 data-drag-handle={disabled || rows.length < 2 ? undefined : 'grip touch'}
                 data-drag-invalid={refusedId === String(index) ? '' : undefined}
                 onPointerDown={(event) => beginDrag(event, String(index))}
                 onKeyDown={(event) => keyDown(event, String(index))}
-              >
-                <GripVertical size={14} aria-hidden="true" />
-              </button>
+              />
             )}
             <ModelRouteEditor
               ariaLabel={`${label} ${index + 1}`}
+              size={size}
               disabled={disabled}
               composerParity={composerParity}
               ignoreSavedEffort={ignoreSavedEffort}
@@ -137,7 +133,7 @@ export function RouteChainEditor({
               providerLabel
               accountPin={accountPin && index === 0}
               // A chain row sits in a narrow panel or dialog column: the picker
-              // drops down under its chip, and its panes open beside it only where they fit.
+              // drops down under its field, and its panes open beside it only where they fit.
               dropdown
               value={entry as unknown as DesktopModelSelection}
               models={models.filter((model) => {
@@ -151,27 +147,38 @@ export function RouteChainEditor({
               onChange={(selection) => save(rows.map((row, at) => (at === index ? asRoute(selection) : row)))}
             />
             {rows.length > 1 && (
-              <button
-                type="button"
-                className="route-chain-remove"
+              <IconButton
+                size="sm"
+                icon={<X size={14} aria-hidden="true" />}
+                label={t('Remove model {{number}}', { number: index + 1 })}
                 disabled={disabled}
-                aria-label={t('Remove model {{number}}', { number: index + 1 })}
                 onClick={() => save(rows.filter((_, at) => at !== index))}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
+              />
             )}
           </li>
         ))}
       </ol>
       {rows.length > 1 && !routeChainComplete(route) && (
-        <small className="route-chain-hint">{t('Each combination of provider and model can appear only once.')}</small>
+        <FieldNote>{t('Each combination of provider and model can appear only once.')}</FieldNote>
       )}
       {allowFallbacks && !hasAvailableProvider && (
-        <small className="route-chain-unavailable" role="status">
-          {t('No other models are available to add.')}
-        </small>
+        <FieldNote>
+          <span role="status">{t('No other models are available to add.')}</span>
+        </FieldNote>
       )}
-    </div>
+    </>
+  );
+  if (size === 'sm') {
+    return (
+      <Field label={title} help={about}>
+        {chain}
+        {add && <div>{add}</div>}
+      </Field>
+    );
+  }
+  return (
+    <Row title={title} description={about} layout="wide" side={add}>
+      {chain}
+    </Row>
   );
 }

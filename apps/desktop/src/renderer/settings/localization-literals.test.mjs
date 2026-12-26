@@ -15,6 +15,8 @@ const { default: i18next, t } = await import('../i18n.ts');
 const controls = await import('./capability-controls.tsx');
 const { ProvidersPanel } = await import('./provider-panel.tsx');
 const { CategoryPanel } = await import('./capability-panels.tsx');
+const { Group } = await import('../ui/group.tsx');
+const { Button } = await import('../ui/primitives.tsx');
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,7 +46,7 @@ const noop = () => {};
 
 test('shared controls render caller strings literally', async (ctx) => {
   assert.equal(t('Agent'), '에이전트');
-  const { Group, ToggleRow, SelectRow, ResourceRow, ActionButton, AutoSaveRow, Empty, ListEmpty } = controls;
+  const { ToggleRow, SelectRow, ResourceRow, AutoSaveRow, Empty, ListEmpty } = controls;
   await mount(
     ctx,
     React.createElement(
@@ -59,7 +61,7 @@ test('shared controls render caller strings literally', async (ctx) => {
       }),
       React.createElement(ResourceRow, {
         title: 'Agent',
-        actions: React.createElement(ActionButton, { onClick: noop }, 'History'),
+        actions: React.createElement(Button, { onClick: noop }, 'History'),
       }),
       React.createElement(AutoSaveRow, { title: 'Agent', name: 'n', value: '', placeholder: 'History', onSave: noop }),
       React.createElement(Empty, { text: 'Empty' }),
@@ -82,7 +84,7 @@ test('confirmation dialog shows caller-localized strings unchanged', async (ctx)
     })
   );
   const dialog = document.querySelector('[role=alertdialog]');
-  assert.equal(dialog.querySelector('h3').textContent, 'History');
+  assert.equal(dialog.querySelector('h2').textContent, 'History');
   assert.equal(dialog.querySelector('p').textContent, 'Agent');
   assert.ok([...dialog.querySelectorAll('button')].some((b) => b.textContent === 'Settings'));
 });
@@ -188,7 +190,7 @@ test('provider panels preserve status tones and custom names in English and Kore
     [...document.querySelectorAll('.settings-resource-title b')]
       .find((node) => node.textContent === name)
       .closest('.settings-resource')
-      .querySelector('.settings-status');
+      .querySelector('.mx-chip');
   for (const [language, checking, connected] of [
     ['en', 'Checking…', 'Connected'],
     ['ko', '확인 중…', '연결됨'],
@@ -196,9 +198,9 @@ test('provider panels preserve status tones and custom names in English and Kore
     await i18next.changeLanguage(language);
     await render();
     assert.equal(state('Settings').textContent, checking);
-    assert.ok(state('Settings').classList.contains('settings-status--warning'));
+    assert.ok(state('Settings').matches('[data-tone="warn"]'));
     assert.equal(state('Agent').textContent, connected);
-    assert.ok(state('Agent').classList.contains('settings-status--positive'));
+    assert.ok(state('Agent').matches('[data-tone="ok"]'));
   }
   await i18next.changeLanguage('ko');
 });

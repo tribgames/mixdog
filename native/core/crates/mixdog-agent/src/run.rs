@@ -100,6 +100,8 @@ pub struct RunConfig {
     /// provider-excluded tools there (`beginProviderToolExclusions`, `send-phase.mjs`). Whatever
     /// provider the attempt goes to (a route hop included) is covered, because the loop calls it.
     pub request_begin: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Told each tool the run drops, for the session's later turns.
+    pub tool_dropped: Option<std::sync::Arc<dyn Fn(&DroppedTool) + Send + Sync>>,
     /// `opts.cacheBreakIntent` at the turn's start: the session's one-shot `pendingCacheBreakIntent` (a compaction that ran
     /// between turns), which tags the first send's expected cache break.
     pub cache_break_intent: Option<String>,
@@ -113,6 +115,16 @@ pub struct RunConfig {
     /// turn is assembled: a choice made while the turn runs applies from the next turn. They are a projection of the history that
     /// goes on the wire: the transcript itself is never rewritten by them.
     pub image_overlay: Option<ImageOverlayLoad>,
+}
+
+/// A tool a run dropped because the provider rejected its schema, and the route it was rejected on.
+pub struct DroppedTool {
+    pub provider: String,
+    pub model: String,
+    /// The wire it was rejected on; `None` where the provider has only one.
+    pub wire: Option<String>,
+    pub name: String,
+    pub reason: String,
 }
 
 /// Reads the session's image overlay; the text is why it could not be read.
@@ -144,6 +156,7 @@ impl RunConfig {
             signal: None,
             retry_529: true,
             request_begin: None,
+            tool_dropped: None,
             cache_break_intent: None,
             live_cwd: None,
             history: None,

@@ -6,8 +6,10 @@ import { showDesktopToast } from '../desktop-toasts';
 import { errorSummary, ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { ProgressSpinner } from '../ProgressSpinner';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 import { SlotProgress } from './built-in-install-progress';
-import { ActionButton, Group, SettingsPanelPlaceholder } from './capability-controls';
+import { SettingsPanelPlaceholder } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { StorageCleanDialog } from './storage-clean-dialog';
 import { itemName, refusalText, storageKindLabel, storageSize } from './storage-model';
@@ -76,9 +78,9 @@ function StorageStayed({
       <div>
         <strong data-refused={run.failed > 0 ? '' : undefined}>{t('{{count}} items left', { count })}</strong>
         {again.length > 0 && (
-          <ActionButton disabled={busy || asking} onClick={retry}>
+          <Button disabled={busy || asking} onClick={retry}>
             {t('Retry')}
-          </ActionButton>
+          </Button>
         )}
       </div>
       {run.failures.length > 0 && (
@@ -153,14 +155,14 @@ function StorageRow({
           </span>
         )}
         {/* One button through a run: the focus that started it stays on what ends it. */}
-        <ActionButton
-          primary={primary && !active}
-          ariaLabel={active || place === 'all' ? undefined : t('Clean up {{name}}', { name: label })}
+        <Button
+          variant={primary && !active ? 'primary' : 'secondary'}
+          aria-label={active || place === 'all' ? undefined : t('Clean up {{name}}', { name: label })}
           disabled={active ? active.state === 'stopping' : running || !cleanable}
           onClick={active ? () => void cancelStorageClean(active.runId).catch(failed) : onClean}
         >
           {active ? t('Cancel') : children}
-        </ActionButton>
+        </Button>
       </div>
       {ended && stayed > 0 && <StorageStayed run={ended} count={stayed} busy={running} place={place} />}
     </div>

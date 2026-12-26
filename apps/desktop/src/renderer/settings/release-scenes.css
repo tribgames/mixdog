@@ -1,0 +1,403 @@
+/* The drawn pictures of an update's popup (release-scenes.tsx): one window of the app at one scale, in its own tokens. */
+.release-art {
+  --under: rgb(0 0 0 / 44%);
+  position: relative;
+  width: 392px;
+  height: 160px;
+  color: var(--mx-text);
+  font: var(--mx-weight-regular) 12px / 16px var(--mx-font-sans);
+  text-align: start;
+  white-space: nowrap;
+}
+html[data-mixdog-theme="light"] .release-art {
+  --under: rgb(var(--cast) / 18%);
+}
+html[data-mixdog-mobile-tabs] .release-art {
+  width: 346px;
+}
+.release-art svg {
+  flex: none;
+  overflow: visible;
+}
+.release-art b {
+  font-weight: var(--mx-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.art-window {
+  --lip: rgb(255 255 255 / 30%);
+  --rim: rgb(255 255 255 / 13%);
+  --line: rgb(8 10 16 / 62%);
+  --sheen: rgb(255 255 255 / 9%);
+  --face-top: color-mix(in srgb, var(--mx-bg-base) 88%, white);
+  --face-foot: color-mix(in srgb, var(--mx-bg-base) 90%, black);
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background:
+    radial-gradient(46% 120% at 0 0, var(--sheen), transparent),
+    radial-gradient(38% 110% at 100% 100%, var(--sheen), transparent),
+    linear-gradient(180deg, var(--face-top), var(--mx-bg-base) 46%, var(--face-foot));
+  box-shadow:
+    0 0 0 0.5px var(--line),
+    0 1px 2px rgb(var(--cast) / 26%),
+    0 6px 14px -2px rgb(var(--cast) / 24%),
+    0 22px 40px -8px rgb(var(--cast) / 38%),
+    0 48px 72px -20px rgb(var(--cast) / 34%);
+}
+.art-window::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0.5px 0 var(--lip),
+    inset 0 0 0 0.5px var(--rim);
+  pointer-events: none;
+}
+html[data-mixdog-theme="light"] .art-window {
+  --lip: #fff;
+  --rim: rgb(255 255 255 / 90%);
+  --line: rgb(40 54 84 / 15%);
+  --sheen: rgb(255 255 255 / 80%);
+  --face-top: #fff;
+  --face-foot: #f3f5f9;
+  box-shadow:
+    0 0 0 0.5px var(--line),
+    0 1px 2px rgb(var(--cast) / 12%),
+    0 6px 14px -2px rgb(var(--cast) / 10%),
+    0 22px 40px -8px rgb(var(--cast) / 18%),
+    0 48px 72px -20px rgb(var(--cast) / 20%);
+}
+.art-window > header {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 13px;
+  padding: 0 11px;
+  color: var(--mx-text-muted);
+}
+.art-window > header > svg {
+  width: 8px;
+  height: 8px;
+}
+.art-window > nav {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  width: 28px;
+  display: grid;
+  justify-items: center;
+  gap: 11px;
+  color: var(--mx-icon-muted);
+}
+.art-sheet {
+  position: absolute;
+  z-index: 1;
+  inset: 22px 0 0 28px;
+  border-radius: 7px 0 10px;
+  background: var(--mx-workspace-sheet);
+  box-shadow: 0 0 0 0.5px var(--mx-border);
+}
+.art-talk {
+  position: absolute;
+  inset: 14px 16px auto;
+  display: grid;
+  gap: 8px;
+}
+.art-talk > i {
+  width: 62%;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--mx-text) 15%, transparent);
+}
+.art-talk > i:last-child {
+  width: 40%;
+}
+.art-talk > .is-mine {
+  justify-self: end;
+  width: 34%;
+  height: 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mx-text) 9%, transparent);
+}
+.art-line-in {
+  position: absolute;
+  inset: auto 12px 12px;
+  height: 22px;
+  border-radius: 8px;
+  background: var(--mx-composer-surface);
+  box-shadow: 0 0 0 0.5px var(--mx-border);
+}
+
+/* What is held lies on a plate of its own and casts a shadow; in its place the plate is gone. The marks are the app's
+   own: a tint of the place, a line where it is cut. */
+.art-held {
+  transform: translate(var(--dx), var(--dy));
+}
+.art-held:not(.art-window) {
+  isolation: isolate;
+}
+.art-held:not(.art-window)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--mx-bg-layer-2);
+  box-shadow:
+    0 0 0 0.5px var(--mx-border-strong),
+    inset 0 0.5px 0 rgb(255 255 255 / 22%),
+    0 3px 8px var(--under),
+    0 14px 26px -4px var(--under);
+}
+html[data-mixdog-theme="light"] .art-held:not(.art-window)::before {
+  background: #fff;
+}
+.art-mark {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
+}
+.art-pointer {
+  position: absolute;
+  z-index: 3;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 34%));
+}
+/* One act, played once as its page is shown. */
+[data-play] .art-held {
+  transform: none;
+  animation: art-settle 800ms 500ms cubic-bezier(0.3, 0, 0.12, 1) backwards;
+}
+[data-play] .art-mark,
+[data-play] .art-held:not(.art-window)::before {
+  opacity: 0;
+  animation: art-rest 800ms 500ms ease-in-out backwards;
+}
+@keyframes art-settle {
+  from {
+    transform: translate(var(--dx), var(--dy));
+  }
+}
+@keyframes art-rest {
+  0%,
+  55% {
+    opacity: 1;
+  }
+}
+
+.art-composer {
+  position: absolute;
+  inset: auto 12px 12px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border-radius: 13px;
+  background: var(--mx-composer-surface);
+  box-shadow:
+    0 0 0 0.5px var(--mx-border),
+    0 2px 6px rgb(0 0 0 / 14%);
+}
+html[data-mixdog-theme="light"] .art-composer {
+  box-shadow:
+    0 0 0 0.5px var(--mx-border),
+    0 2px 6px rgb(var(--cast) / 8%);
+}
+/* The words that are in the reader's language stay whole: the model's name gives way. */
+.art-composer > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.art-composer > svg {
+  color: var(--mx-icon-muted);
+}
+.art-composer > svg:not(:first-child) {
+  margin-left: -3px;
+}
+.art-effort {
+  margin-left: -2px;
+  color: var(--mx-text-muted);
+}
+html[data-mixdog-mobile-tabs] .art-effort {
+  display: none;
+}
+.art-slot {
+  flex: none;
+  position: relative;
+  height: 26px;
+  margin-left: auto;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--mx-text) 8%, transparent);
+}
+.art-slot > .art-mark {
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1.5px var(--mx-accent);
+}
+.art-chip {
+  --dx: -34px;
+  --dy: -46px;
+  position: relative;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 11px 0 9px;
+  border-radius: 13px;
+}
+.art-chip > .art-pointer {
+  left: calc(100% - 14px);
+  top: 15px;
+}
+.art-send {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--mx-bg-base);
+  background: var(--mx-text);
+}
+
+.is-panels :is(.art-talk, .art-line-in) {
+  right: calc(50% + 12px);
+}
+.art-dock {
+  position: absolute;
+  inset: 0 0 0 50%;
+  display: grid;
+  grid-template-rows: 69px 69px;
+  box-shadow: -0.5px 0 0 var(--mx-border);
+}
+.art-dock header {
+  height: 27px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  font-weight: var(--mx-weight-semibold);
+}
+.art-dock header > svg {
+  color: var(--mx-icon-muted);
+}
+.art-dock p {
+  height: 19px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0 11px;
+  color: var(--mx-text-soft);
+}
+.art-place-to {
+  position: relative;
+  box-shadow: 0 -0.5px 0 var(--mx-border);
+}
+.art-place-to > .art-mark {
+  border-radius: 0 0 10px;
+}
+.art-place-to > .art-mark::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  background: var(--mx-accent);
+}
+.art-terminal {
+  --dx: -64px;
+  --dy: 12px;
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+}
+.art-terminal pre {
+  margin: 0;
+  padding: 1px 11px;
+  color: var(--mx-text-soft);
+  font: var(--mx-weight-regular) 11px / 17px var(--mx-font-mono);
+}
+.art-terminal pre > i {
+  color: var(--mx-success);
+  font-style: normal;
+}
+.art-terminal pre > u {
+  color: var(--mx-accent);
+  text-decoration: none;
+}
+.art-terminal > .art-pointer {
+  left: 88px;
+  top: 13px;
+}
+
+.art-tabs {
+  position: relative;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  box-shadow: 0 0.5px 0 var(--mx-border);
+}
+.art-tabs > * {
+  height: 18px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: 5px;
+  color: var(--mx-text-soft);
+}
+.art-tabs > b {
+  padding-left: 4px;
+  color: var(--mx-text);
+}
+.art-tabs svg {
+  color: var(--mx-icon-muted);
+}
+.art-tabs > .is-gone {
+  box-sizing: border-box;
+  width: 64px;
+  background: color-mix(in srgb, var(--mx-text) 7%, transparent);
+}
+.is-windows .art-talk {
+  top: 37px;
+}
+.is-origin .art-talk > i:last-child {
+  display: none;
+}
+.art-window.is-origin {
+  inset: 0 92px 20px 0;
+}
+.art-window.is-own {
+  --dx: -44px;
+  --dy: -18px;
+  inset: 42px 0 0 auto;
+  width: 238px;
+}
+.is-own > .art-sheet {
+  left: 0;
+  border-radius: 0 0 10px 10px;
+}
+.is-own > .art-pointer {
+  left: 84px;
+  top: 9px;
+}
+
+/* Without motion the picture shows what is held on its way: that says what the act does. */
+@media (prefers-reduced-motion: reduce) {
+  [data-play] .art-held:not(#_) {
+    transform: translate(var(--dx), var(--dy));
+    animation: none;
+  }
+  [data-play] .art-held:not(#_)::before,
+  [data-play] .art-mark:not(#_) {
+    opacity: 1;
+    animation: none;
+  }
+}

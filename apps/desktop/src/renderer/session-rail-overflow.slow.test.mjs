@@ -146,6 +146,7 @@ const HARNESS = `
   }))];
   const shells = Array.from({ length: 8 }, (_, i) => ({
     key: 'shell-' + i, kind: 'shell', label: 'npm run ' + long('script-' + i) + ' -- --watch --reporter=verbose',
+    title: 'npm run ' + long('script-' + i) + ' -- --watch --reporter=verbose',
     startedAt: now - 3_600_000 * 9, finished: i >= 6, status: i >= 6 ? 'completed' : undefined, exitCode: i >= 6 ? 0 : undefined,
     taskId: 'task-' + i, cwd: PROJECT,
   }));
@@ -353,9 +354,9 @@ const HARNESS = `
     const second = worker(1, 5_000);
     const agents = [row(first, agent.state), row(second, 'running')];
     const shells = [
-      { key: 'job-shell-0-' + round, kind: 'shell', label: 'npm run watch-0', startedAt: at - (shell === 'quick' ? 30_000 : WIDEST_CLOCK),
+      { key: 'job-shell-0-' + round, kind: 'shell', label: 'npm run watch-0', title: 'npm run watch-0', startedAt: at - (shell === 'quick' ? 30_000 : WIDEST_CLOCK),
         taskId: 'job-task-0-' + round, cwd: PROJECT, ...SHELL_CASES[shell] },
-      { key: 'job-shell-1', kind: 'shell', label: 'npm run watch-1', startedAt: at - 5_000, taskId: 'job-task-1',
+      { key: 'job-shell-1', kind: 'shell', label: 'npm run watch-1', title: 'npm run watch-1', startedAt: at - 5_000, taskId: 'job-task-1',
         cwd: PROJECT, finished: false },
     ];
     return <aside className="session-rail" style={{ width }}>

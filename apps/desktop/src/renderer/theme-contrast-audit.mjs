@@ -728,7 +728,7 @@ const EXEMPT_FLOOR = { placeholder: 4.5, disabled: 2.5 };
 const SPEED_ROW = '[data-audit-speed] .route-sheet-option';
 const CHIP_BELOW = '[data-audit="composer"] .model-trigger';
 const CHIP_IN = '[data-audit="narrow"] .model-trigger';
-const DANGER_BUTTON = '.settings-confirm-dialog > footer button.danger';
+const DANGER_BUTTON = '.mx-dialog-card .mx-button.is-danger';
 /** The roles and states every look must have measured: a role the page stops drawing, or text the audit skips, fails
     the run instead of leaving it green. */
 const EXPECTED = [
@@ -854,20 +854,20 @@ async function auditLook(page, errors, look, mode) {
   // A destructive confirmation over the page: its button at rest, hovered and pressed.
   await page.mouse.move(1270, 2);
   await page.evaluate(() => window.showDialog(true));
-  const dialog = [...(await auditPass(page, '.settings-confirm-dialog'))];
+  const dialog = [...(await auditPass(page, '.mx-dialog-card'))];
   await page.hover(DANGER_BUTTON);
-  dialog.push(...(await auditPass(page, '.settings-confirm-dialog')));
+  dialog.push(...(await auditPass(page, '.mx-dialog-card')));
   await page.mouse.down();
-  dialog.push(...(await auditPass(page, '.settings-confirm-dialog')));
+  dialog.push(...(await auditPass(page, '.mx-dialog-card')));
   await page.mouse.up();
   // The same confirmation under a picture skin on the look's own tone.
   await page.mouse.move(1270, 2);
   await page.evaluate((plate) => window.showSkin(plate), mode);
-  dialog.push(...(await auditPass(page, '.settings-confirm-dialog')));
+  dialog.push(...(await auditPass(page, '.mx-dialog-card')));
   await page.hover(DANGER_BUTTON);
-  dialog.push(...(await auditPass(page, '.settings-confirm-dialog')));
+  dialog.push(...(await auditPass(page, '.mx-dialog-card')));
   await page.mouse.down();
-  dialog.push(...(await auditPass(page, '.settings-confirm-dialog')));
+  dialog.push(...(await auditPass(page, '.mx-dialog-card')));
   await page.mouse.up();
   await page.mouse.move(1270, 2);
   await page.evaluate(() => window.showSkin(null));

@@ -27,7 +27,7 @@ jobs:
     # A self-hosted machine runs what the repository's own pushes ask for, never a fork's.
     if: github.repository == 'tribgames/mixdog'
     runs-on: [self-hosted, mixdog-a1]
-    timeout-minutes: 120
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -79,7 +79,16 @@ jobs:
           test -f node_modules/pptxgenjs/package.json
           test -f node_modules/jszip/package.json
           test -f node_modules/@napi-rs/canvas/package.json
+      # Another compiler reads nothing the one before has built.
+      - name: Empty the build folder of another toolchain
+        run: |
+          set -euo pipefail
+          stamp=$(rustc -vV)
+          if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
+          mkdir -p "$CARGO_TARGET_DIR"
+          printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
       - name: Build the tests
+        id: build
         working-directory: native/core
         run: |
           mkdir -p "$CARGO_TARGET_DIR/nextest"
@@ -94,3 +103,15 @@ jobs:
           --binaries-metadata "$CARGO_TARGET_DIR/nextest/binaries-metadata.json"
           --cargo-metadata "$CARGO_TARGET_DIR/nextest/cargo-metadata.json"
           --config-file .config/nextest.toml --profile ci --no-fail-fast --no-tests=fail
+      # A changed dependency gives every test binary a new name and leaves the old one behind: 124 GB in four weeks. The list
+      # above names those of this build; a program cargo also put beside deps/ has a second link.
+      - name: Remove the test binaries of earlier builds
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          deps="$CARGO_TARGET_DIR/debug/deps"
+          keep=$(mktemp)
+          trap 'rm -f -- "$keep"' EXIT
+          node -e 'const { basename } = require("node:path"); const list = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); for (const binary of Object.values(list["rust-binaries"])) console.log(basename(binary["binary-path"]));' "$CARGO_TARGET_DIR/nextest/binaries-metadata.json" | LC_ALL=C sort > "$keep"
+          test -s "$keep"
+          find "$deps" -maxdepth 1 -type f ! -name '*.*' -links 1 -printf '%f\n' | LC_ALL=C sort | LC_ALL=C comm -23 - "$keep" | (cd "$deps" && xargs -r -d '\n' rm -f --)

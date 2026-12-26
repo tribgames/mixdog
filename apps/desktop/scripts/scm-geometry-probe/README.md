@@ -29,8 +29,8 @@ line per violation) when any of them breaks, so the probe is a real check.
 The rules the overlays must keep:
 
 - every panel is fully INSIDE the window,
-- the commit row carries exactly ONE control (the split chevron is deleted) and
-  that button spans the row inside the dock panel,
+- the commit form carries exactly ONE button, as wide as the fields over it and
+  inside the dock panel,
 - the toolbar is THREE EQUAL SECTIONS: branch ▾ | Push | Fetch are within 1px
   of each other's width (`EQUAL-THIRDS`) at every dock width,
 - the Push section shows its TEXT label, not an icon-only stub: at 380px and
@@ -68,13 +68,10 @@ The rules the overlays must keep:
   edges and stay symmetric in the panel, at every dock width. They do NOT sit
   on the row edges: the rows below the stack's hairline keep the list's own
   `--dock-scm-gutter` plus scrollbar reserve, which is a smaller inset,
-- and both dock boxes are ONE component: rendered from the shared
-  `.workbench-search-input` rule (the Search pane's `Search files` box is the
-  reference shape), they agree within 1px on height, inner padding, hairline
+- and both dock boxes are ONE component, the shared `SearchField`
+  (`ui/fields.tsx`): they agree within 1px on height, inner padding, hairline
   width, corner radius, the leading glyph's inset and box, and where the text
-  starts — a panel that restyles its own field fails here. The Search pane's
-  own box is out of this probe's reach (it mounts `SourceControlDock` only);
-  it is covered by reading the shared rule instead.
+  starts — a panel that restyles its own field fails here.
 - the left edge is ONE column: the `N changed files` select-all header checkbox
   and every row checkbox share the same x (`--dock-scm-row-inset`) and the same
   checkbox box width, at every dock width.
@@ -99,10 +96,9 @@ The rules the overlays must keep:
 It also measures the History surface, which has the same "no layout engine in
 jsdom" problem:
 
-- `Changes | History` are two EQUAL halves that span the tab bar edge to edge
-  with the segmented control's single 4px gap between them, and the bar shares
-  the search box's inset as the stack's lower member (`EQUAL SPANS-BAR
-  ON-STACK`),
+- `Changes | History` are two EQUAL halves that span the segmented control's
+  plate, and the plate shares the search box's inset as the stack's lower
+  member (`EQUAL SPANS-BAR ON-STACK`),
 - every history row keeps ONE fixed height with no wrapped title or byline
   (`FIXED no-wrap`) and no commit-graph rail (`no-rail`) — long subjects and
   ref badges ellipsize inside the row instead of growing it. The rows carry no

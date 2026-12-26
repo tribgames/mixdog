@@ -330,7 +330,7 @@ export async function dockPage(t, { phone } = {}) {
   // A phone's page is what stands above the keyboard, and its settings a page that scrolls.
   const body = phone
     ? '<div id="root" style="height:100vh"></div><div id="settings" style="box-sizing:border-box;height:100vh;padding:20px 16px 32px;overflow-y:auto"><div id="studio" class="mixdog-settings-v2"></div></div>'
-    : '<div id="root" style="height:600px"></div><div id="studio" style="width:900px"></div>';
+    : '<div id="root" style="height:600px"></div><div id="studio" class="mixdog-settings-v2" style="width:900px"></div>';
   const html = `<!doctype html><html data-mixdog-theme="dark"${phone ? ' data-mixdog-mobile-tabs' : ''}><head><meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1"></head><body style="margin:0">${body}</body></html>`;
   if (phone) {
     // From an address, so that it can store what a phone stores.

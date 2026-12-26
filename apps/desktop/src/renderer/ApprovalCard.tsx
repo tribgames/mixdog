@@ -910,7 +910,7 @@ function unbrokenOptions(command: string): ReactNode {
  *  submit reads them once, for the local IPC only, and clears them. */
 function useSecretEntry(
   model: ApprovalModel,
-  { decide, resolvingRef, setError }: ReturnType<typeof useApprovalDecision>
+  { decide, resolvingRef, setError }: ReturnType<typeof useApprovalDecision<ToolApprovalDecision>>
 ) {
   const secretRef = useRef<HTMLInputElement | null>(null);
   const usernameRef = useRef<HTMLInputElement | null>(null);
@@ -1128,13 +1128,17 @@ function cardButtons(
 
 /** The card's one decision path: a decision in flight blocks the next, an
  *  unconfirmed refusal is retryable, and a failure is worded for the card. */
-function useApprovalDecision(id: string, resolve: ApprovalCardProps['resolve'], settled: ApprovalCardProps['settled']) {
+export function useApprovalDecision<Decision = ToolApprovalDecision>(
+  id: string,
+  resolve: (decision: Decision) => Promise<unknown>,
+  settled: ApprovalCardProps['settled']
+) {
   const [resolving, setResolving] = useState(false);
   const [decided, setDecided] = useState(false);
   useApprovalCardEnd(id, Boolean(settled) || decided);
   const [error, setError] = useState<ScreenNotice>('');
   const resolvingRef = useRef(false);
-  const decide = async (decision: ToolApprovalDecision) => {
+  const decide = async (decision: Decision) => {
     if (resolvingRef.current || settled) return;
     resolvingRef.current = true;
     noteApprovalDecision();

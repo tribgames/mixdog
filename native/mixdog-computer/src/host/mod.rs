@@ -208,7 +208,10 @@ impl Host {
     }
 
     fn reply(&self, line: &str) -> Value {
-        let (id, req) = parse_request(line);
+        let (id, mut req) = parse_request(line);
+        // Taken off the request: what goes on to the elevated worker carries no secret.
+        let secrets = req.as_mut().and_then(|req| req.0.as_object_mut()).and_then(|request| request.remove("secrets"));
+        crate::a11y::hold_secrets(secrets.and_then(|secrets| serde_json::from_value(secrets).ok()).unwrap_or_default());
         let wants_feedback = req.as_ref().is_some_and(|req| req.bool_true("pointer_feedback"));
         {
             let mut feedback = self.feedback.borrow_mut();
@@ -2142,6 +2145,16 @@ mod tests {
         add_ref(&host, &log, 3);
         host.reply(r#"{"id":3,"action":"wait","duration":0,"retain_refs":"false"}"#);
         assert!(host.ref_record("r1").is_err());
+    }
+
+    #[test]
+    fn the_secrets_of_a_request_are_taken_off_it_and_held_for_it_alone() {
+        let (host, _) = setup(3, false);
+        host.reply(r#"{"id":1,"action":"wait","duration":0,"secrets":[["Tr0ub4dor","[redacted]"]]}"#);
+        assert_eq!(host.request.borrow().0.get("secrets"), None);
+        assert_eq!(crate::a11y::hide("typed Tr0ub4dor"), "typed [redacted]");
+        host.reply(r#"{"id":2,"action":"wait","duration":0}"#);
+        assert_eq!(crate::a11y::hide("typed Tr0ub4dor"), "typed Tr0ub4dor");
     }
 
     #[test]

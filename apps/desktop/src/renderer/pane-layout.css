@@ -344,8 +344,7 @@ html[data-resizing="true"] webview {
   align-items: center;
   gap: 4px;
 }
-.problems-panel-actions > button,
-.problems-panel-filter > button {
+.problems-panel-actions > button {
   width: 24px;
   height: 24px;
   display: grid;
@@ -358,8 +357,7 @@ html[data-resizing="true"] webview {
   cursor: pointer;
 }
 .problems-panel-actions > button:hover,
-.problems-panel-actions > button[aria-pressed="true"],
-.problems-panel-filter > button:hover {
+.problems-panel-actions > button[aria-pressed="true"] {
   color: var(--mx-text);
   background: var(--mx-hover);
 }
@@ -369,31 +367,10 @@ html[data-resizing="true"] webview {
   width: auto;
   flex: 0 1 clamp(160px, 26vw, 380px);
   min-width: 90px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 5px;
-  border: 1px solid var(--mx-border-muted);
-  color: var(--mx-text-muted);
-  background: var(--mx-bg-base);
 }
 .bottom-panel-header-actions .problems-panel-filter {
   width: 100%;
   flex: 1 1 auto;
-}
-.problems-panel-filter:focus-within {
-  border-color: var(--mx-focus);
-}
-.problems-panel-filter input {
-  min-width: 0;
-  flex: 1;
-  border: 0;
-  outline: 0;
-  color: var(--mx-text);
-  background: transparent;
-  font: inherit;
-  font-size: var(--mx-font-minor);
 }
 .problems-filter-toggle {
   width: auto !important;

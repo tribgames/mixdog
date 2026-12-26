@@ -2368,6 +2368,55 @@ async fn staging_unstaging_reverting_and_tagging_change_the_repository_as_asked(
     assert_eq!(rows(scm.git_status(&repo, &cancel).await.unwrap()), [row("src/b.mjs", "M", " "), row("new.txt", "?", "?")]);
 }
 
+/// A file whose name reads as a pattern (`a[1].txt` also matches `a1.txt`) is the only one its own request touches or shows.
+#[tokio::test]
+async fn a_name_with_glob_characters_acts_on_that_file_alone() {
+    let (_guard, repo, _) = clean_fixture_repo();
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let (odd, plain) = ("n[1].txt", "n1.txt");
+    let write = |odd_text: &str, plain_text: &str| {
+        std::fs::write(repo.join(odd), odd_text).unwrap();
+        std::fs::write(repo.join(plain), plain_text).unwrap();
+    };
+    let status = || git(&repo, &["status", "--porcelain"]).replace('\r', "");
+    write("odd\n", "plain\n");
+    let open = scm.open(&repo, &cancel).await.unwrap();
+
+    open.stage(&[odd.into()]).await.unwrap();
+    assert_eq!(status(), "A  n[1].txt\n?? n1.txt");
+    git(&repo, &["add", "-A"]);
+    open.unstage(&[odd.into()]).await.unwrap();
+    assert_eq!(status(), "A  n1.txt\n?? n[1].txt");
+    git(&repo, &["reset", "-q"]);
+    open.revert_file(odd, true, "all").await.unwrap();
+    assert!(!repo.join(odd).exists() && repo.join(plain).exists(), "only the named untracked file is removed");
+
+    write("odd\n", "plain\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "names"]);
+    write("odd two\n", "plain two\n");
+    let shows_odd_alone = |what: &str, patch: &str| {
+        assert!(patch.contains("+odd") && !patch.contains("+plain"), "{what}: {patch}");
+    };
+    shows_odd_alone("diff", &scm.git_diff(&repo, &cancel, odd, false, false, false).await.unwrap().to_string());
+    shows_odd_alone("show", &scm.git_show_diff(&repo, &cancel, "HEAD", odd).await.unwrap().to_string());
+    shows_odd_alone("review", &crate::phone_review::git_review_diff(&scm.git, &cancel, &repo, odd, false, "uncommitted").await.unwrap());
+    let context = scm.git_request_context(&repo, &cancel, &[odd.into()], "").await.unwrap();
+    shows_odd_alone("request", context["files"][0]["patch"].as_str().unwrap());
+
+    let patch = git(&repo, &["diff", "--", ":(literal)n[1].txt"]) + "\n";
+    open.apply_patch(odd, &patch, false).await.unwrap();
+    assert_eq!(status(), "M n1.txt\nM  n[1].txt", "a hunk of it is staged");
+    git(&repo, &["reset", "-q"]);
+
+    open.revert_file(odd, false, "worktree").await.unwrap();
+    assert_eq!(status(), "M n1.txt");
+    write("odd two\n", "plain two\n");
+    open.revert_file(odd, false, "all").await.unwrap();
+    assert_eq!(status(), "M n1.txt");
+}
+
 /// A snapshot worktree is a ready, disposable, existing-branch record whose worktree, lock and owner were all created; git lists
 /// it locked with the holder named, and the holder's lease names the holder and its runtime.
 #[tokio::test]

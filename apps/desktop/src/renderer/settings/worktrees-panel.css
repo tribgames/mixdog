@@ -7,17 +7,9 @@
   opacity: 0.45;
 }
 
-/* A field error inside the Advanced card reads as a row of its own. */
-.worktree-advanced .settings-error {
-  margin: 0;
+/* A refused value inside the Advanced card reads as a row of its own. */
+.worktree-refusal {
   padding: 12px 0;
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-  color: var(--mx-warning);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-.worktree-advanced .settings-error:last-child {
-  border-bottom: 0;
 }
 
 .worktree-list .settings-group-head {
@@ -28,57 +20,17 @@
   align-items: center;
   gap: 8px;
 }
-.worktree-list-actions > .extensions-action {
-  width: 28px;
-  padding: 0;
-}
 .worktree-list-notice {
-  margin: 8px 0;
+  margin: 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
-}
-.worktree-table {
-  width: 100%;
-  margin: 6px 0;
-  border-collapse: collapse;
-}
-.worktree-table th,
-.worktree-table td {
-  padding: 6px 12px;
-  text-align: left;
-  border: 0;
-  vertical-align: middle;
-}
-.worktree-table :is(th, td):first-child {
-  padding-left: 0;
-}
-.worktree-table :is(th, td):last-child {
-  padding-right: 0;
-}
-.worktree-table tbody > tr > * {
-  border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.worktree-table thead th {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: 500;
-}
-.worktree-table .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-/* Project label above its rows: small and muted. */
-.worktree-table-project th {
-  padding-top: 14px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: 600;
-}
-.worktree-branch {
-  overflow-wrap: anywhere;
 }
 .worktree-session-link {
+  max-width: 100%;
   padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
   border: 0;
   background: none;
   color: var(--mx-accent);
@@ -92,56 +44,7 @@
 .worktree-session-other {
   color: var(--mx-text-faint);
 }
-.worktree-state {
-  font-size: var(--mx-font-meta);
-}
-.worktree-state.is-dirty,
-.worktree-state.is-unmerged {
-  color: var(--mx-warning);
-}
-.worktree-state.is-busy {
-  color: var(--mx-accent);
-}
-.worktree-state.is-ok {
-  color: var(--mx-success);
-}
 .worktree-actions {
-  display: flex;
-  justify-content: flex-end;
+  display: inline-flex;
   gap: 6px;
-  flex-wrap: wrap;
-}
-
-/* The collapsed "Advanced" group at the bottom of the page: its summary is the
-   group title, the chevron the only fold cue. */
-.worktree-advanced > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  list-style: none;
-  color: var(--mx-text);
-  font-size: var(--mx-font-body);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-ui);
-  letter-spacing: var(--mx-tracking-tight);
-  cursor: pointer;
-}
-.worktree-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-.worktree-advanced > summary > svg {
-  flex: none;
-  color: var(--mx-icon-muted);
-  transition: transform var(--mx-motion-ink);
-}
-.worktree-advanced[open] > summary {
-  margin-bottom: 16px;
-}
-.worktree-advanced[open] > summary > svg {
-  transform: rotate(180deg);
-}
-.worktree-advanced > summary:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 2px;
-  border-radius: var(--mx-radius-sm);
 }

@@ -148,7 +148,7 @@ impl Host {
     }
 
     pub(super) fn clipboard_read(&self) -> Res<Obj> {
-        let mut text = self.desktop.clipboard_read()?;
+        let mut text = crate::a11y::hide(&self.desktop.clipboard_read()?);
         if text.is_empty() {
             return Ok(obj! { "text" => "Clipboard is empty or not text." });
         }

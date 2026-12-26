@@ -4,7 +4,7 @@ import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { publishInheritedOrchestrationMode, useInheritedOrchestrationMode } from '../orchestration-mode-store';
 import { record } from '../record-utils';
-import { Group, ListEmpty } from './capability-controls';
+import { ListEmpty } from './capability-controls';
 import { type PanelContext, rows, sectionError, sectionLoaded } from './capability-data';
 import { HarnessAccordionRow, HarnessMarkdownEditor, HarnessPageShell, type HarnessRowRadio } from './harness-shared';
 import { type HarnessMutationOutcome, useHarnessController } from './harness-state';
@@ -12,6 +12,7 @@ import { HarnessInstructionRow } from './harness-system-panel';
 import type { InstructionFile } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
 import './harness-panels-core.css';
+import { Group } from '../ui/group';
 
 const OUTPUT_STYLE_IDS = ['detailed', 'simple', 'minimal', 'extreme-minimal'] as const;
 type OutputStyleId = (typeof OUTPUT_STYLE_IDS)[number];

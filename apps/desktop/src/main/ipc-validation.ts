@@ -360,6 +360,7 @@ const BOOLEAN_FIRST_CAPABILITIES = new Set<DesktopCapability>([
   'setReactionsEnabled',
   'setWebSearchEnabled',
   'setMemoryToolsEnabled',
+  'setStatsSharing',
   'toggleVoice',
 ]);
 const BOOLEAN_SECOND_CAPABILITIES = new Set<DesktopCapability>([
@@ -637,6 +638,8 @@ export const CAPABILITY_ARITY = {
   getUsageStats: [0, 1],
   getUsageRequests: [0, 1],
   getQuotaHistory: [0, 1],
+  getSharedStats: [0, 1],
+  setStatsSharing: [1, 1],
   getSessionUsage: [0, 1],
   consumeCodexRateLimitResetCredit: [1, 1],
   clearSessionChangeHistory: [0, 0],

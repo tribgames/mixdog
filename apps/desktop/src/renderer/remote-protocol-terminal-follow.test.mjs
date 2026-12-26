@@ -513,7 +513,7 @@ test('a tab an older core answers without a terminal name is judged by no list, 
 });
 
 /** The adapter installed on a client whose core lists what `list` says and answers every ensure and attach with a running terminal. */
-function adapterPage(t) {
+function adapterPage(t, page = { epoch: 'core-1' }) {
   installTestDom(t);
   let tabs;
   const storeListeners = new Set();
@@ -521,7 +521,7 @@ function adapterPage(t) {
   let notify;
   const client = {
     status: { state: 'ready' },
-    server: { platformOs: 'windows' },
+    server: { platformOs: 'windows', capabilities: { remote: page?.remote } },
     on: (listener) => {
       notify = listener;
       return () => undefined;
@@ -533,6 +533,7 @@ function adapterPage(t) {
     },
     store: {
       section: (name) => (name === 'terminalTabs' && tabs !== undefined ? { value: tabs } : undefined),
+      appFeed: () => ({ id: 'app', epoch: page.epoch, seq: 1 }),
       subscribe: (listener) => {
         storeListeners.add(listener);
         return () => storeListeners.delete(listener);
@@ -609,6 +610,27 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   exited(T(7));
   assert.deepEqual(await gap(), []);
   stop();
+});
+
+test('the phone shows the tabs the PC opened in a session, and another PC’s list takes none away', async (t) => {
+  const { getSessionTerminalTabs, openSessionTerminalTab } = await import('./session-terminal-tabs.ts');
+  const page = { epoch: 'core-1', remote: { terminalNumbers: true } };
+  const { list, notify, stop } = adapterPage(t, page);
+  const shown = () => getSessionTerminalTabs('shared').tabs.map((tab) => tab.n);
+  list(listing(['session-terminal:shared', 1], ['session-terminal:shared:2', 2]));
+  assert.deepEqual(shown(), [1, 2]);
+  const made = openSessionTerminalTab('shared').n;
+  assert.ok(made >= 1000, 'this core takes any number');
+  notify({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
+  page.epoch = 'core-2';
+  notify({ type: 'status', status: { state: 'ready' } });
+  list(listing());
+  assert.deepEqual(shown(), [1, 2, made], 'nor does the PC’s next core, which has no terminal yet');
+  stop();
+  const other = adapterPage(t, { epoch: 'other' });
+  other.list(listing(['session-terminal:elsewhere', 1]));
+  assert.deepEqual(shown(), [1, 2, made]);
+  other.stop();
 });
 
 test('after its pane closes, a gap attaches no tab before it is opened again, and one that comes meanwhile is made up for', async (t) => {

@@ -356,7 +356,7 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
   return (
     // Backdrop click-to-dismiss is a pointer convenience; keyboard dismissal is handled by the dialog focus watcher.
     <div
-      className={layer === 'settings' ? 'settings-confirm-layer' : 'browser-import-backdrop'}
+      className={layer === 'settings' ? 'mx-dialog-layer' : 'browser-import-backdrop'}
       {...scrimDismiss(requestClose)}
     >
       <section

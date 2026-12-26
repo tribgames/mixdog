@@ -24,26 +24,21 @@ function eagerSheets(url = new URL('desktop.css', renderer), seen = new Set()) {
   return seen;
 }
 
-// The custom provider dialog in Settings draws its key-source switch and "+ Add key" with these; Settings never
-// loads the lazy Extensions layer (31-extensions.css), so they must be in the eager desktop sheets.
-test('the segmented switch and list editor rules load with desktop.css, not only with the Extensions pane', () => {
+// The usage window's days/hours and used/left switches: none of its own sheets draws them, so they must be in an eager one.
+test('the segmented switch rules load with desktop.css', () => {
   const eager = [...eagerSheets()].flatMap((href) => selectorsOf(new URL(href)));
   for (const selector of [
     '.mx-segmented button',
     '.mx-segmented.mx-segmented-compact button',
     '.mx-segmented button.active,\n.mx-segmented button[aria-pressed="true"]',
-    '.extensions-mcp-list-row',
-    '.extensions-mcp-list-row > button',
-    '.extensions-mcp-list-add',
   ]) {
     assert.ok(eager.includes(selector), `${selector} is in an eager sheet`);
   }
 });
 
-test('each segmented switch and list editor rule has one home', () => {
+test('each segmented switch rule has one home', () => {
   const shared = new Set(selectorsOf(new URL('form-list-controls.css', desktop)));
-  const settings = new URL('./settings/', renderer);
-  const sheets = [desktop, renderer, settings]
+  const sheets = [desktop, renderer, new URL('./settings/', renderer), new URL('./ui/', renderer)]
     .flatMap((dir) => readdirSync(dir).map((name) => new URL(name, dir)))
     .filter((url) => url.pathname.endsWith('.css') && !url.pathname.endsWith('/form-list-controls.css'));
   for (const url of sheets) {

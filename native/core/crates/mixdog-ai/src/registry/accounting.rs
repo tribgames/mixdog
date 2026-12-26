@@ -111,6 +111,31 @@ pub struct UsageRow {
     #[serde(serialize_with = "int_or_float")]
     pub elapsed_ms: f64,
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<ShareTag>,
+}
+
+/// What the shared statistics count a send by, beside its row; only described where they can be joined
+/// ([`mixdog_rt::uses::offered`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareTag {
+    /// The agent the send was for.
+    pub role: String,
+    pub effort: String,
+    /// The effort is the automatic adjustment's, not one a person fixed.
+    pub auto: bool,
+    /// The session the send is of.
+    pub thread: String,
+    /// The task the send belongs to.
+    pub turn: String,
+    /// The change record of the task's turn is kept under it.
+    pub checkpoint: String,
+    /// The row is the request's outcome, not an attempt it gave up or one the user cancelled.
+    pub request: bool,
+    /// How long the task has taken so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_ms: Option<u64>,
 }
 
 /// What a usage object says (`usage.inputTokens` and friends); `input_tokens`
@@ -476,6 +501,7 @@ fn make_usage_record_inner(
         ttft_ms: args.ttft_ms.filter(|ms| ms.is_finite()).map(|ms| ms.max(0.0)),
         elapsed_ms: pos(args.elapsed_ms),
         id: String::new(),
+        share: None,
     };
     row.id = match &args.id {
         Some(id) if !id.is_empty() => id.clone(),
@@ -566,6 +592,7 @@ pub struct SendAccounting {
     abandoned: Vec<Abandoned>,
     /// The dispatched tier of the latest attempt (see [`Self::note_attempt_speed`]).
     speed_tier: String,
+    share: Option<ShareTag>,
 }
 
 /// What recording did: the last write failure, if any (`usageAccountingError`).
@@ -623,7 +650,13 @@ impl SendAccounting {
             pinned_account: None,
             abandoned: Vec::new(),
             speed_tier: String::new(),
+            share: None,
         }
+    }
+
+    pub fn with_share(mut self, share: Option<ShareTag>) -> Self {
+        self.share = share;
+        self
     }
 
     /// The roster each row's account is read from.
@@ -746,7 +779,15 @@ impl SendAccounting {
             facts,
         };
         let outcome = match make_usage_record_inner(&args, speed_tier, deferred, self.pricing.as_ref(), self.new_id.as_ref()) {
-            Ok(built) => sink.record_queued(built).await,
+            Ok(mut built) => {
+                let request = matches!(row.outcome, Some(RowOutcome::Completed { .. } | RowOutcome::Failed { .. }));
+                // A deferred step used nothing yet: the request that settles its prompt has it all.
+                built.share = self.share.clone().filter(|_| !deferred).map(|share| {
+                    let (checkpoint, ms) = mixdog_rt::uses::task(&share.turn).unzip();
+                    ShareTag { request, checkpoint: checkpoint.unwrap_or_default(), task_ms: ms, ..share }
+                });
+                sink.record_queued(built).await
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = outcome {

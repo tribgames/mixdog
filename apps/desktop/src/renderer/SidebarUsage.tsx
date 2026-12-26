@@ -62,7 +62,7 @@ import {
   type UsageAccountPool,
 } from './usage-account-pools';
 import { useCodexResetCredit } from './use-codex-reset-credit';
-import { CompactSwitch } from './settings/capability-controls';
+import { Switch } from './ui/switch';
 
 export { usagePinEntries, type UsageRailBars, type UsageRailSlots } from './usage-pin-entries';
 
@@ -136,7 +136,7 @@ function CreditLine({
         )}
         {inUse && <em className="sidebar-usage-credit-badge">{t('In use')}</em>}
       </span>
-      <CompactSwitch
+      <Switch
         className="sidebar-usage-credit-switch"
         label={t('Use credits')}
         checked={on}

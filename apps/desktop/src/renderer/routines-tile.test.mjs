@@ -203,7 +203,7 @@ test('an agent with no routines shows one quiet line; an empty kind has no secti
   };
   for (const [current, heads] of [
     [{ schedules: [], webhooks: [] }, []],
-    [{ schedules: [], webhooks: WEBHOOKS_ONLY }, ['Webhooks1']],
+    [{ schedules: [], webhooks: WEBHOOKS_ONLY }, ['Webhooks 1']],
   ]) {
     setup = current;
     // The channel setup is a shared cached reference: a change invalidates it.
@@ -215,7 +215,7 @@ test('an agent with no routines shows one quiet line; an empty kind has no secti
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     try {
       assert.deepEqual(
-        [...document.querySelectorAll('.conn-group-head h4')].map((node) => node.textContent),
+        [...document.querySelectorAll('.mx-group h3')].map((node) => node.textContent),
         heads
       );
       const empty = [...document.querySelectorAll('.utility-dock-empty')].map((node) => node.textContent);
@@ -243,9 +243,9 @@ const WEBHOOKS = [
 
 test('the tile renders the owned webhooks below the schedules', async (t) => {
   await mountTile(t, { schedules: SCHEDULES, webhooks: WEBHOOKS });
-  const heads = [...document.querySelectorAll('.conn-group-head h4')].map((node) => node.textContent);
-  assert.deepEqual(heads, ['Schedules2', 'Webhooks2']);
-  const section = document.querySelectorAll('.conn-group')[1];
+  const heads = [...document.querySelectorAll('.mx-group h3')].map((node) => node.textContent);
+  assert.deepEqual(heads, ['Schedules 2', 'Webhooks 2']);
+  const section = document.querySelectorAll('.mx-group')[1];
   const rows = [...section.querySelectorAll('.routines-row')];
   assert.deepEqual(
     rows.map((row) => row.querySelector('.routines-title b').textContent),
@@ -263,7 +263,7 @@ test('the tile renders the owned webhooks below the schedules', async (t) => {
 
 test('a webhook with no payload yet has its run disabled with the reason', async (t) => {
   await mountTile(t, { schedules: SCHEDULES, webhooks: WEBHOOKS });
-  const alerts = document.querySelectorAll('.conn-group')[1].querySelectorAll('.routines-row')[1];
+  const alerts = document.querySelectorAll('.mx-group')[1].querySelectorAll('.routines-row')[1];
   await openMenu(alerts);
   assert.equal(menuItem('run').disabled, true);
   assert.equal(menuItem('run').title, 'No payload received yet.');
@@ -272,7 +272,7 @@ test('a webhook with no payload yet has its run disabled with the reason', async
 
 test('a webhook row menu pauses it and re-runs the last payload', async (t) => {
   const tile = await mountTile(t, { schedules: SCHEDULES, webhooks: WEBHOOKS });
-  const issues = document.querySelectorAll('.conn-group')[1].querySelectorAll('.routines-row')[0];
+  const issues = document.querySelectorAll('.mx-group')[1].querySelectorAll('.routines-row')[0];
   await openMenu(issues);
   assert.equal(menuItem('run').disabled, false);
   assert.equal(menuItem('toggle').textContent, 'Pause routine');
@@ -285,7 +285,7 @@ test('a webhook row menu pauses it and re-runs the last payload', async (t) => {
 
 test('deleting a webhook asks for a second press, then calls the webhook capability', async (t) => {
   const tile = await mountTile(t, { schedules: SCHEDULES, webhooks: WEBHOOKS });
-  const issues = document.querySelectorAll('.conn-group')[1].querySelectorAll('.routines-row')[0];
+  const issues = document.querySelectorAll('.mx-group')[1].querySelectorAll('.routines-row')[0];
   await openMenu(issues);
   await act(async () => menuItem('delete').click());
   assert.equal(tile.callOf('deleteWebhook'), undefined);
@@ -412,9 +412,9 @@ test('the tile renders each owned schedule without a switch, icon tile, guidance
   assert.equal(rows[1].querySelector('.routines-tag').textContent, 'Failed');
   assert.match(rows[1].querySelector('.routines-sub').textContent, / · Paused$/);
   assert.equal(first.querySelector('input[type="checkbox"]'), null, 'no on/off switch');
-  assert.equal(first.querySelector('.conn-tile'), null, 'no icon tile');
-  assert.equal(document.querySelector('.conn-group-head h4').textContent, 'Schedules2');
-  assert.equal(document.querySelector('.conn-note'), null, 'no guidance line');
+  assert.equal(first.dataset.leading, undefined, 'no icon tile');
+  assert.equal(document.querySelector('.mx-group h3').textContent, 'Schedules 2');
+  assert.equal(document.querySelector('.mx-group p'), null, 'no guidance line');
   assert.equal(document.querySelector('form'), null, 'no create form');
 });
 

@@ -17,7 +17,10 @@ import { errorMessageText, errorSummary } from './ErrorNotice';
 import { t } from './i18n';
 import { SidebarPanelAction } from './session-sidebar-sections';
 import { emptyStateHost } from './empty-state-host';
-import './settings/settings.css';
+import { Field, FieldNote } from './ui/field';
+import { TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
+import { Button, IconButton } from './ui/primitives';
 import './server-ports.css';
 
 const EMPTY_VIEW: DesktopServerPortsView = { detected: null, forwards: [], suggested: [] };
@@ -84,47 +87,46 @@ function serverPortError(reason: unknown): PortError {
   return { text: serverPortErrorText(reason), raw: errorMessageText(reason) };
 }
 
+/** The sentence of a failure, its raw cause on hover. */
+function PortErrorNote({ error }: { error: PortError }) {
+  return (
+    <FieldNote error>
+      <span title={error.raw && error.raw !== error.text ? error.raw : undefined}>{error.text}</span>
+    </FieldNote>
+  );
+}
+
 function ForwardRow({ forward, onError }: { forward: DesktopPortForward; onError(error: PortError): void }) {
   const act = (run: () => Promise<unknown> | undefined) => {
     void Promise.resolve(run()).catch((reason: unknown) => onError(serverPortError(reason)));
   };
+  const status = forwardStatusText(forward);
   return (
-    <div className="conn-row server-port-row server-port-row--forward" data-status={forward.status}>
-      <div className="conn-row-text">
-        <div className="conn-row-title">
-          {/* Server port → port on this PC (127.0.0.1, in the tooltip). */}
-          <b title={forward.localPort ? `127.0.0.1:${forward.localPort}` : undefined}>
-            {forward.remotePort} → {forward.localPort || '…'}
-          </b>
-        </div>
-        <div className="conn-row-meta" title={forwardStatusText(forward)}>
-          <span className={forward.status === 'active' ? 'conn-status--on' : undefined}>
-            {forwardStatusText(forward)}
-          </span>
-        </div>
-      </div>
-      <div className="conn-row-actions">
-        <button
-          type="button"
-          className="mx-icon-button"
-          aria-label={t('Open in browser')}
-          data-tooltip={t('Open in browser')}
-          disabled={forward.status !== 'active'}
-          onClick={() => act(() => openServerPortInBrowser(forward.remotePort))}
-        >
-          <ExternalLink size={14} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mx-icon-button"
-          aria-label={t('Stop forwarding')}
-          data-tooltip={t('Stop forwarding')}
-          onClick={() => act(() => stopServerPortForward(forward.remotePort))}
-        >
-          <Square size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+    <Row
+      size="sm"
+      layout="auto"
+      // Server port → port on this PC (127.0.0.1).
+      title={`${forward.remotePort} → ${forward.localPort || '…'}`}
+      description={
+        <span className="server-port-status" data-status={forward.status} title={status}>
+          {status}
+        </span>
+      }
+    >
+      <IconButton
+        size="sm"
+        icon={<ExternalLink size={14} aria-hidden="true" />}
+        label={t('Open in browser')}
+        disabled={forward.status !== 'active'}
+        onClick={() => act(() => openServerPortInBrowser(forward.remotePort))}
+      />
+      <IconButton
+        size="sm"
+        icon={<Square size={12} aria-hidden="true" />}
+        label={t('Stop forwarding')}
+        onClick={() => act(() => stopServerPortForward(forward.remotePort))}
+      />
+    </Row>
   );
 }
 
@@ -137,31 +139,22 @@ function DetectedRow({
   forwarded: boolean;
   onForward(port: number): void;
 }) {
-  const meta = port.addresses.join(', ');
   return (
-    <div className="conn-row server-port-row">
-      <span className="conn-tile server-port-number" aria-hidden="true">
-        {port.port}
-      </span>
-      <div className="conn-row-text">
-        <div className="conn-row-title">
-          <b>{port.process || t('Port {{port}}', { port: port.port })}</b>
-        </div>
-        <div className="conn-row-meta" title={meta}>
-          {meta}
-        </div>
-      </div>
-      <div className="conn-row-actions">
-        <button
-          type="button"
-          className="conn-btn conn-btn--sm"
-          disabled={forwarded}
-          onClick={() => onForward(port.port)}
-        >
-          {forwarded ? t('Forwarded') : t('Forward port')}
-        </button>
-      </div>
-    </div>
+    <Row
+      size="sm"
+      layout="auto"
+      leading={
+        <span className="server-port-number" aria-hidden="true">
+          {port.port}
+        </span>
+      }
+      title={port.process || t('Port {{port}}', { port: port.port })}
+      description={port.addresses.join(', ')}
+    >
+      <Button size="sm" disabled={forwarded} onClick={() => onForward(port.port)}>
+        {forwarded ? t('Forwarded') : t('Forward port')}
+      </Button>
+    </Row>
   );
 }
 
@@ -177,25 +170,24 @@ function SuggestedRow({
   onDismiss(port: number): void;
 }) {
   return (
-    <div className="conn-row server-port-row">
-      <span className="conn-tile server-port-number" aria-hidden="true">
-        {port}
-      </span>
-      <div className="conn-row-text">
-        <div className="conn-row-title">
-          <b>{t('New port on {{name}}', { name: serverName })}</b>
-        </div>
-        <div className="conn-row-meta">{t('Forward it to open it on this PC.')}</div>
-      </div>
-      <div className="conn-row-actions">
-        <button type="button" className="conn-btn conn-btn--sm conn-btn--primary" onClick={() => onForward(port)}>
-          {t('Forward port')}
-        </button>
-        <button type="button" className="conn-btn conn-btn--sm" onClick={() => onDismiss(port)}>
-          {t('Ignore')}
-        </button>
-      </div>
-    </div>
+    <Row
+      size="sm"
+      layout="auto"
+      leading={
+        <span className="server-port-number" aria-hidden="true">
+          {port}
+        </span>
+      }
+      title={t('New port on {{name}}', { name: serverName })}
+      description={t('Forward it to open it on this PC.')}
+    >
+      <Button variant="quiet" size="sm" onClick={() => onDismiss(port)}>
+        {t('Ignore')}
+      </Button>
+      <Button variant="primary" size="sm" onClick={() => onForward(port)}>
+        {t('Forward port')}
+      </Button>
+    </Row>
   );
 }
 
@@ -209,30 +201,22 @@ function DetectedList({
   onForward(port: number): void;
 }) {
   if (view.scanError)
-    return (
-      <p className="conn-field-msg conn-field-msg--error" title={errorMessageText(view.scanError) || undefined}>
-        {errorSummary(view.scanError)}
-      </p>
-    );
+    return <PortErrorNote error={{ text: errorSummary(view.scanError), raw: errorMessageText(view.scanError) }} />;
   if (!view.detected)
     return (
-      <p className="conn-empty mx-empty-state" ref={emptyStateHost}>
+      <p className="server-ports-empty mx-empty-state" ref={emptyStateHost}>
         {t('Checking the server’s ports…')}
       </p>
     );
   if (view.detected.length === 0)
     return (
-      <p className="conn-empty mx-empty-state" ref={emptyStateHost}>
+      <p className="server-ports-empty mx-empty-state" ref={emptyStateHost}>
         {t('Nothing is listening on the server.')}
       </p>
     );
-  return (
-    <div className="conn-list">
-      {view.detected.map((port) => (
-        <DetectedRow key={port.port} port={port} forwarded={forwarded.has(port.port)} onForward={onForward} />
-      ))}
-    </div>
-  );
+  return view.detected.map((port) => (
+    <DetectedRow key={port.port} port={port} forwarded={forwarded.has(port.port)} onForward={onForward} />
+  ));
 }
 
 function ManualForwardForm({ onDone }: { onDone(): void }) {
@@ -251,45 +235,36 @@ function ManualForwardForm({ onDone }: { onDone(): void }) {
       .catch((reason: unknown) => setError(serverPortError(reason)))
       .finally(() => setBusy(false));
   };
+  const digits = (value: string) => value.replace(/\D/g, '').slice(0, 5);
   return (
-    <form className="conn-card server-port-form" onSubmit={submit}>
-      <label className="conn-field">
-        <span>{t('Server port')}</span>
-        <input
-          className="conn-input"
+    <form className="server-port-form" onSubmit={submit}>
+      <Field label={t('Server port')}>
+        <TextField
+          size="sm"
           inputMode="numeric"
           value={remote}
-          onChange={(event) => setRemote(event.target.value.replace(/\D/g, '').slice(0, 5))}
+          onChange={(value) => setRemote(digits(value))}
           placeholder="3000"
-          // biome-ignore lint/a11y/noAutofocus: the form opens on the user's click to type the port
           autoFocus
         />
-      </label>
-      <label className="conn-field">
-        <span>{t('Port on this PC (optional)')}</span>
-        <input
-          className="conn-input"
+      </Field>
+      <Field label={t('Port on this PC (optional)')}>
+        <TextField
+          size="sm"
           inputMode="numeric"
           value={local}
-          onChange={(event) => setLocal(event.target.value.replace(/\D/g, '').slice(0, 5))}
+          onChange={(value) => setLocal(digits(value))}
           placeholder={remote || t('Same as the server')}
         />
-      </label>
-      {error && (
-        <p
-          className="conn-field-msg conn-field-msg--error"
-          title={error.raw && error.raw !== error.text ? error.raw : undefined}
-        >
-          {error.text}
-        </p>
-      )}
-      <div className="conn-toolbar">
-        <button type="button" className="conn-btn conn-btn--sm" onClick={onDone}>
+      </Field>
+      {error && <PortErrorNote error={error} />}
+      <div className="server-port-form-actions">
+        <Button variant="quiet" size="sm" onClick={onDone}>
           {t('Cancel')}
-        </button>
-        <button type="submit" className="conn-btn conn-btn--sm conn-btn--primary" disabled={busy || !remote}>
+        </Button>
+        <Button variant="primary" size="sm" type="submit" disabled={busy || !remote}>
           {t('Forward port')}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -323,52 +298,30 @@ export function ServerPortsPanel({ active }: { active: boolean }) {
         disabled={down}
         onClick={() => void scan()}
       />
-      {down && <p className="conn-note">{t('Ports are checked again once the server is connected.')}</p>}
+      {down && <FieldNote>{t('Ports are checked again once the server is connected.')}</FieldNote>}
       {adding && <ManualForwardForm onDone={() => setAdding(false)} />}
-      {error && (
-        <p
-          className="conn-field-msg conn-field-msg--error"
-          role="alert"
-          title={error.raw && error.raw !== error.text ? error.raw : undefined}
-        >
-          {error.text}
-        </p>
-      )}
+      {error && <PortErrorNote error={error} />}
       {view.suggested.length > 0 && (
-        <div className="conn-list server-port-suggestions" role="status">
-          {view.suggested.map((port) => (
-            <SuggestedRow key={port} port={port} serverName={serverName} onForward={forward} onDismiss={dismiss} />
-          ))}
+        <div className="server-port-suggestions" role="status">
+          <Group>
+            {view.suggested.map((port) => (
+              <SuggestedRow key={port} port={port} serverName={serverName} onForward={forward} onDismiss={dismiss} />
+            ))}
+          </Group>
         </div>
       )}
-      <section className="conn-group">
-        <div className="conn-group-head">
-          <h4>
-            {t('Forwarded to this PC')}
-            <span>{view.forwards.length}</span>
-          </h4>
-        </div>
+      <Group title={`${t('Forwarded to this PC')} ${view.forwards.length}`}>
         {view.forwards.length ? (
-          <div className="conn-list">
-            {view.forwards.map((entry) => (
-              <ForwardRow key={entry.remotePort} forward={entry} onError={setError} />
-            ))}
-          </div>
+          view.forwards.map((entry) => <ForwardRow key={entry.remotePort} forward={entry} onError={setError} />)
         ) : (
-          <p className="conn-empty mx-empty-state" ref={emptyStateHost}>
+          <p className="server-ports-empty mx-empty-state" ref={emptyStateHost}>
             {t('No ports are forwarded. Forward one to open it at 127.0.0.1 on this PC.')}
           </p>
         )}
-      </section>
-      <section className="conn-group">
-        <div className="conn-group-head">
-          <h4>
-            {t('Listening on {{name}}', { name: serverName })}
-            <span>{detected.length}</span>
-          </h4>
-        </div>
+      </Group>
+      <Group title={`${t('Listening on {{name}}', { name: serverName })} ${detected.length}`}>
         <DetectedList view={view} forwarded={forwarded} onForward={forward} />
-      </section>
+      </Group>
     </div>
   );
 }

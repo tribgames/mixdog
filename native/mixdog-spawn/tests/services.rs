@@ -500,6 +500,31 @@ async fn terminal_activity_lists_tabs_in_creation_order() {
     service.tabs().dispose_all();
 }
 
+/// A core that stops ends its terminals but lists none of them as closed: a device would drop the tabs it reopens on the next core.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_core_lists_no_terminal_as_closed() {
+    let manager = manager();
+    let feeds = ProcessFeeds::new(manager.clone(), scoped());
+    let publisher = Arc::new(SectionLog::default());
+    let service = TerminalService::new(manager, feeds, publisher.clone(), TerminalServiceConfig::default());
+    let cwd = temp_dir().as_path().to_string_lossy().into_owned();
+    service.call(request("terminal/ensure", json!({ "tabId": "term_stop", "options": { "cwd": cwd } }), 1)).await.unwrap();
+    let last_list = |log: &Published| -> Vec<Value> {
+        log.iter()
+            .rev()
+            .find_map(|(section, _, change)| match (section, change) {
+                (SectionName::TerminalTabs, SectionChange::Set(bytes)) => serde_json::from_slice(bytes).ok(),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    publisher.wait_for("the tab", |log| last_list(log).len() == 1).await;
+    service.tabs().dispose_all();
+    // Answered once every change before it is published.
+    service.call(request("terminal/dispose", json!({ "tabId": "term_stop" }), 1)).await.unwrap();
+    assert_eq!(last_list(&publisher.published()).len(), 1);
+}
+
 /// Node pushed the output of every running terminal to a phone reading the lane, whether or not it had attached: a tab's `process:<id>`
 /// feed is live from its ensure, so a `feed/subscribe` finds it.
 #[tokio::test(flavor = "multi_thread")]

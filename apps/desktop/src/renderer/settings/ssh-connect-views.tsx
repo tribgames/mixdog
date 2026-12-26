@@ -1,6 +1,8 @@
 import type { DesktopSshConfigSummary, DesktopSshPhase } from '../../shared/contract-ssh';
 import { t } from '../i18n';
-import { ConfirmDialog, ConnDialog } from './connection-dialogs';
+import { Dialog } from '../ui/dialog';
+import { Button } from '../ui/primitives';
+import { SettingsConfirmDialog } from './capability-controls';
 import type { View } from './ssh-connect-view';
 import { guidance } from './ssh-guidance';
 
@@ -79,21 +81,12 @@ export function SummaryRows({ summary }: { summary: DesktopSshConfigSummary | nu
   );
 }
 
-/** Cancels the attempt and closes the dialog. */
-export function CancelButton({ onCancel }: { onCancel(): void }) {
+/** Back to the address field. */
+function EditAddressButton({ onEdit }: { onEdit(): void }) {
   return (
-    <button type="button" className="conn-btn" onClick={onCancel}>
-      {t('Cancel')}
-    </button>
-  );
-}
-
-/** The link back to the address field. */
-function EditAddressLink({ onEdit }: { onEdit(): void }) {
-  return (
-    <button type="button" className="conn-link" onClick={onEdit}>
+    <Button variant="quiet" onClick={onEdit}>
       {t('Edit address')}
-    </button>
+    </Button>
   );
 }
 
@@ -112,22 +105,15 @@ export function SshStepsDialog({
   onCancel(): void;
 }) {
   return (
-    <ConnDialog
-      viewKey="steps"
+    <Dialog
+      size="small"
       title={t('Connecting to {{name}}', { name: shown.name })}
-      description={shown.target}
-      scrimCloses={false}
-      onEscape={onCancel}
-      footer={
-        <>
-          <EditAddressLink onEdit={onEdit} />
-          <span className="conn-grow" />
-          <CancelButton onCancel={onCancel} />
-          <button type="button" className="conn-btn conn-btn--primary" disabled>
-            {t('Connecting…')}
-          </button>
-        </>
-      }
+      text={shown.target}
+      mustAnswer
+      onClose={onCancel}
+      locked={false}
+      left={<EditAddressButton onEdit={onEdit} />}
+      main={{ label: t('Connecting…'), busy: true, onClick() {} }}
     >
       <ProgressSteps view={view} />
       <SummaryRows summary={summary} />
@@ -141,7 +127,7 @@ export function SshStepsDialog({
           '\u00a0'
         )}
       </div>
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -158,25 +144,16 @@ export function SshForwardsDialog({
   onCancel(): void;
 }) {
   return (
-    <ConnDialog
-      viewKey="forwards"
+    <Dialog
+      size="small"
       title={t('Port forwards in your ssh config')}
-      description={t(
+      text={t(
         'Your ssh config forwards ports for {{name}}, and the app could not set them aside for this connection. If you continue, these forwards also run while connected:',
         { name }
       )}
-      role="alertdialog"
-      scrimCloses={false}
-      onEscape={onCancel}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <CancelButton onCancel={onCancel} />
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onContinue}>
-            {t('Continue')}
-          </button>
-        </>
-      }
+      mustAnswer
+      onClose={onCancel}
+      main={{ label: t('Continue'), onClick: onContinue }}
     >
       <ul className="ssh-forwards">
         {forwards.map((line) => (
@@ -185,7 +162,7 @@ export function SshForwardsDialog({
           </li>
         ))}
       </ul>
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -202,10 +179,10 @@ export function SshDaemonDialog({
   onDismiss(): void;
 }) {
   return (
-    <ConfirmDialog
-      title={view.busy ? t('Restart the app on the server?') : t('Stop the app on the server?')}
-      description={
-        view.busy
+    <SettingsConfirmDialog
+      options={{
+        title: view.busy ? t('Restart the app on the server?') : t('Stop the app on the server?'),
+        description: view.busy
           ? t(
               '{{name}} runs another version of the app that is working or has other PCs connected. To connect from this PC it must be restarted, and its running work stops and other PCs are disconnected.',
               { name }
@@ -213,10 +190,11 @@ export function SshDaemonDialog({
           : t(
               'Another copy of the app (process {{pid}}) is running on its own on {{name}}. To connect from this PC it must be stopped, and the work running in it stops too.',
               { pid: view.pid ?? 0, name }
-            )
-      }
-      confirmLabel={view.busy ? t('Restart and connect') : t('Stop and connect')}
-      onConfirm={onConfirm}
+            ),
+        confirmLabel: view.busy ? t('Restart and connect') : t('Stop and connect'),
+        danger: true,
+        onConfirm,
+      }}
       onClose={onDismiss}
     />
   );
@@ -248,40 +226,33 @@ export function SshFailureDialog({
 }) {
   const { title, description, body } = guidance(view.failure, name);
   return (
-    <ConnDialog
-      viewKey="failure"
-      onEscape={onClose}
+    <Dialog
+      size="small"
       title={title}
-      description={description}
-      footer={
+      text={description}
+      onClose={onClose}
+      left={
         <>
-          <EditAddressLink onEdit={onEdit} />
+          <EditAddressButton onEdit={onEdit} />
           {hasLog && (
-            <button type="button" className="conn-link" onClick={onViewLog}>
+            <Button variant="quiet" onClick={onViewLog}>
               {t('View log')}
-            </button>
+            </Button>
           )}
           {onCleanUp && CLEANABLE.has(view.failure.kind) && (
-            <button type="button" className="conn-link" onClick={onCleanUp}>
+            <Button variant="quiet" onClick={onCleanUp}>
               {t('Clean up the server…')}
-            </button>
-          )}
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Close')}
-          </button>
-          {view.failure.kind !== 'already-connected' && (
-            <button type="button" className="conn-btn conn-btn--primary" onClick={onRetry}>
-              {t('Try again')}
-            </button>
+            </Button>
           )}
         </>
       }
+      cancel={t('Close')}
+      main={view.failure.kind === 'already-connected' ? undefined : { label: t('Try again'), onClick: onRetry }}
     >
       {body}
       {view.failure.code && (
         <p className="conn-note ssh-error-code">{t('Error code: {{code}}', { code: view.failure.code })}</p>
       )}
-    </ConnDialog>
+    </Dialog>
   );
 }

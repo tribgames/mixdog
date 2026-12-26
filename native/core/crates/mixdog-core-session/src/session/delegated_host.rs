@@ -1,29 +1,19 @@
-// Transparent names for existing callback/record shapes; no ownership or ordering change.
-type DelegatedHandoff = (CopyFor, Vec<(String, Delegated, u64)>);
-
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
+use mixdog_core_api::CoreError;
+use mixdog_core_api::thread::Decision;
 use mixdog_services::bots::delivery::queue::Handoffs;
 use serde_json::Value;
 
-/// The arguments a copy's answer carries to the owner (`finishToolApproval(id, approved, reason,
-/// device, answers, reply, extra)` without the id); `None` is `undefined`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Answered {
-    pub approved: bool,
-    pub reason: String,
-    pub device: String,
-    pub answers: Option<Value>,
-    pub reply: Option<Value>,
-    pub extra: Option<Value>,
-}
-
-/// `answer(...finishArgs) → boolean` of a delegated request: forwards a copy's answer to its owner;
-/// false when the owner had already settled it.
-pub type Answer = Arc<dyn Fn(&Answered) -> bool + Send + Sync>;
+/// `answer(...finishArgs) → boolean` of a delegated request: takes a copy's answer to its owner, which decides it as an answer of its
+/// own card (the request it names is the owner's, whatever the copy's was); false when the owner had already settled it.
+pub type Answer = Arc<dyn Fn(Decision) -> BoxFuture<'static, Result<bool, CoreError>> + Send + Sync>;
 /// `copyFor(chat, { title })`: the request as that chat shows it.
 pub type CopyFor = Arc<dyn Fn(&str, &str) -> Value + Send + Sync>;
+
+type DelegatedHandoff = (CopyFor, Vec<(String, Delegated, u64)>);
 
 /// `{ id, sessionId, request, answer }`: `session_id` is the conversation that shows it.
 #[derive(Clone)]

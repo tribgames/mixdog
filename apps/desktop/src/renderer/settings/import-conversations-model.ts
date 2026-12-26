@@ -99,6 +99,8 @@ export function importCodeMessage(code: string | undefined): string {
       return t('That file path is not valid.');
     case 'jobNotFound':
       return t('That import is no longer available.');
+    case 'interrupted':
+      return t('Interrupted by app restart');
     case 'unknownCandidate':
       return t('That conversation is no longer in the list.');
     case 'noModelRoute':

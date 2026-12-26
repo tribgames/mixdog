@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { dialogTitled, rowTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -546,12 +547,12 @@ test('project: a new one is added in the app’s own dialog and takes the conver
   );
   await panel.press('New project…');
   assert.equal(panel.closed(), 1);
-  const dialog = () => document.querySelector('.projects-add-dialog');
+  const dialog = () => dialogTitled('Add project');
   await until(dialog, 'the dialog opens');
   const press = (text) =>
     act(async () => [...dialog().querySelectorAll('button')].find((button) => button.textContent === text).click());
   await press('Browse…');
-  assert.equal(dialog().querySelector('code').textContent, 'D:\\work\\shop');
+  assert.equal(rowTitled('Folder', dialog()).querySelector('input').value, 'D:\\work\\shop');
   await press('Add');
   await until(() => !dialog(), 'the dialog closes');
   assert.deepEqual(asked, [

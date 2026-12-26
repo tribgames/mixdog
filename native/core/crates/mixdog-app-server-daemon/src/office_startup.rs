@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use mixdog_core_api::domain::ext::{ExtCall, ExtFrame, ExtPool};
 use mixdog_core_api::ids::ThreadId;
-use mixdog_core_session::session::runtime_hooks::RuntimeHooks;
 use mixdog_rt::{CancellationToken, LaneToken as _, MaintenanceIo};
 
 /// How long one sweep may hold its host call. In Node the listing ran in the core's own process and could not outlive it; here it
@@ -15,7 +14,6 @@ const SWEEP_LIMIT: Duration = Duration::from_secs(600);
 
 /// Node's beginBoot sweeps on each runtime creation, not each worker launch.
 pub(crate) struct OfficeStartup {
-    inner: Arc<dyn RuntimeHooks>,
     pool: Arc<dyn ExtPool>,
     lane: MaintenanceIo,
     data_dir: PathBuf,
@@ -46,8 +44,33 @@ impl Sweeps {
 }
 
 impl OfficeStartup {
-    pub(crate) fn new(inner: Arc<dyn RuntimeHooks>, pool: Arc<dyn ExtPool>, lane: MaintenanceIo, data_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self { inner, pool, lane, data_dir, sweeps: Arc::default() })
+    pub(crate) fn new(pool: Arc<dyn ExtPool>, lane: MaintenanceIo, data_dir: PathBuf) -> Self {
+        Self { pool, lane, data_dir, sweeps: Arc::default() }
+    }
+
+    /// A runtime of `thread` has started.
+    pub(crate) fn started(&self, thread: &ThreadId) {
+        let sweeps = self.sweeps.clone();
+        if sweeps.begin() {
+            let (pool, lane, data_dir) = (self.pool.clone(), self.lane, self.data_dir.clone());
+            let call = ExtCall {
+                thread: thread.clone(),
+                method: "office.sweepJournals".into(),
+                params: serde_json::json!({ "dataDir": self.data_dir.to_string_lossy() }),
+                paths: Vec::new(),
+            };
+            mixdog_rt::spawn("office-journal-sweep", mixdog_rt::TaskClass::Work, async move {
+                #[cfg(test)]
+                let thread = call.thread.clone();
+                let swept = async move { !has_journals(lane, data_dir).await || sweep(pool, call).await };
+                let finished = matches!(mixdog_rt::time::timeout(SWEEP_LIMIT, swept).await, Ok(true));
+                sweeps.end(finished);
+                #[cfg(test)]
+                if finished {
+                    let _ = completions().send(thread);
+                }
+            });
+        }
     }
 }
 
@@ -70,37 +93,6 @@ async fn sweep(pool: Arc<dyn ExtPool>, call: ExtCall) -> bool {
         }
     }
     false
-}
-
-impl RuntimeHooks for OfficeStartup {
-    fn started(&self, thread: &ThreadId, runtime: u64) {
-        let sweeps = self.sweeps.clone();
-        if sweeps.begin() {
-            let (pool, lane, data_dir) = (self.pool.clone(), self.lane, self.data_dir.clone());
-            let call = ExtCall {
-                thread: thread.clone(),
-                method: "office.sweepJournals".into(),
-                params: serde_json::json!({ "dataDir": self.data_dir.to_string_lossy() }),
-                paths: Vec::new(),
-            };
-            mixdog_rt::spawn("office-journal-sweep", mixdog_rt::TaskClass::Work, async move {
-                #[cfg(test)]
-                let thread = call.thread.clone();
-                let swept = async move { !has_journals(lane, data_dir).await || sweep(pool, call).await };
-                let finished = matches!(mixdog_rt::time::timeout(SWEEP_LIMIT, swept).await, Ok(true));
-                sweeps.end(finished);
-                #[cfg(test)]
-                if finished {
-                    let _ = completions().send(thread);
-                }
-            });
-        }
-        self.inner.started(thread, runtime);
-    }
-
-    fn stopped(&self, thread: &ThreadId, runtime: u64) {
-        self.inner.stopped(thread, runtime);
-    }
 }
 
 #[cfg(test)]

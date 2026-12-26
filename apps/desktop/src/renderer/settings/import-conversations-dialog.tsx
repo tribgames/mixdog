@@ -1,21 +1,17 @@
-import { useEffect, useId, useRef } from 'react';
+import { useRef } from 'react';
 import { isConversationImportJobActive } from '../../shared/contract-import';
 import { t } from '../i18n';
-import { scrimDismiss } from '../scrim-dismiss';
 import { SHOW_IMPORTED_CHATS_EVENT } from '../import-conversation-events';
 import { importJobStore } from '../import-job-store';
-import { useMobileBack } from '../mobile-back';
-import { acquireTitleBarDim } from '../titlebar-dim';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Dialog } from '../ui/dialog';
 import { desktopApi, useImportJob, useImportListing } from './import-conversations-hooks';
 import { importSelectionPayload } from './import-conversations-model';
-import { ImportFooterContent, ImportJobView, ImportPicker, importHeading } from './import-conversations-parts';
+import { ImportJobView, ImportPicker, importFrame } from './import-conversations-parts';
 import './import-conversations-dialog.css';
 
 export { adoptImportJob } from './import-conversations-hooks';
 
 export function ImportConversationsDialog({ onClose }: { onClose(): void }) {
-  const titleId = `${useId()}-title`;
   const api = desktopApi();
   const listing = useImportListing(api);
   const { job, jobMode, starting, error, setError, start, stop } = useImportJob(api, onClose);
@@ -28,14 +24,6 @@ export function ImportConversationsDialog({ onClose }: { onClose(): void }) {
     if (shown && !isConversationImportJobActive(shown)) importJobStore.acknowledge(shown.jobId);
     onClose();
   };
-  useMobileBack(true, close);
-  // Fullscreen scrim: the native caption controls dim with it.
-  useEffect(() => acquireTitleBarDim(), []);
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => opener?.focus();
-  }, []);
-
   const chooseFile = async () => {
     setError('');
     setError(await listing.chooseFile());
@@ -57,41 +45,28 @@ export function ImportConversationsDialog({ onClose }: { onClose(): void }) {
   const busy = starting || (job !== null && jobMode === 'single');
 
   return (
-    // A backdrop press closes the dialog; Escape and the close button are the keyboard routes.
-    <div className="settings-confirm-layer" {...scrimDismiss(close)}>
-      <section
-        className="settings-confirm-dialog settings-import-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-settings-nested-dialog
-      >
-        <header>
-          <h3 id={titleId}>{importHeading(batchJob, running)}</h3>
-          <button type="button" aria-label={t('Close import')} data-settings-nested-close onClick={close}>
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        {batchJob ? (
-          <ImportJobView job={batchJob} running={running} />
-        ) : (
-          <ImportPicker listing={listing} busy={busy} error={error} onChooseFile={() => void chooseFile()} />
-        )}
-        <footer>
-          <ImportFooterContent
-            batchJob={batchJob}
-            running={running}
-            showEmpty={listing.showEmpty}
-            selectedCount={listing.selectedCount}
-            canContinue={listing.singleRow !== null}
-            busy={busy}
-            onStop={stop}
-            onViewChats={viewChats}
-            onClose={close}
-            onStart={startImport}
-          />
-        </footer>
-      </section>
-    </div>
+    <Dialog
+      size="middle"
+      closeLabel={t('Close import')}
+      onClose={close}
+      {...importFrame({
+        batchJob,
+        running,
+        showEmpty: listing.showEmpty,
+        selectedCount: listing.selectedCount,
+        canContinue: listing.singleRow !== null,
+        busy,
+        onStop: stop,
+        onViewChats: viewChats,
+        onStart: startImport,
+      })}
+      error={batchJob ? '' : error}
+    >
+      {batchJob ? (
+        <ImportJobView job={batchJob} running={running} />
+      ) : (
+        <ImportPicker listing={listing} busy={busy} onChooseFile={() => void chooseFile()} />
+      )}
+    </Dialog>
   );
 }

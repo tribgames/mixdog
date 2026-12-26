@@ -58,6 +58,8 @@ mod frames;
 pub mod gateway_routes;
 pub mod goal_lane;
 pub mod goal_reminder;
+#[cfg(test)]
+mod handed_question_tests;
 mod handle;
 pub mod heartbeat_catalog;
 pub mod heartbeat_host;
@@ -114,6 +116,7 @@ pub mod secret_input;
 pub mod setup_facts;
 pub mod setup_ui;
 pub mod shell_jobs;
+pub mod shell_prompts;
 pub mod skill_grants;
 mod spinner;
 #[cfg(test)]

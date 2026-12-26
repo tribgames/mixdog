@@ -28,6 +28,7 @@ use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneTokens;
 use mixdog_store::blobs::BlobError;
 use mixdog_store::blobs::BlobStore;
+use mixdog_tools::desktop::computer_backend::SecretsOf;
 use mixdog_tools::desktop::computer_pixels::ComputerBlobs;
 use tokio_util::sync::CancellationToken;
 
@@ -103,6 +104,8 @@ pub struct ComputerInputs<'a> {
     pub manager: Arc<dyn ProcessManager>,
     /// Decorates each session's backend as it is made (the secret redaction, the human-only lock, the saved-login fill).
     pub wrap: WrapBackend,
+    /// What each session's helper hides from what it reads.
+    pub secrets: SecretsOf,
     pub publisher: Arc<dyn StatePublisher>,
     pub data_dir: PathBuf,
     pub config: Config,
@@ -186,9 +189,9 @@ fn follow_computer_control(config: Config, pool: Arc<ComputerSessionPool>, cance
 /// Builds the pool over the resolved helper (or the desktop host), binds the desktop channel to it, tells `presence` whether the helper resolved, and starts the follower of
 /// `desktop.computerControl` that installs and enables Mixy's GNOME shell extension.
 pub async fn compose_computer(inputs: ComputerInputs<'_>) -> Composed {
-    let ComputerInputs { env, paths, manager, wrap, publisher, data_dir, config, presence, blobs, tokens, claimants, cancel } = inputs;
+    let ComputerInputs { env, paths, manager, wrap, secrets, publisher, data_dir, config, presence, blobs, tokens, claimants, cancel } = inputs;
     let host_blobs: Arc<dyn ComputerBlobs> = Arc::new(CoreComputerBlobs::new(blobs.clone(), tokens.interactive_io));
-    let settings = ComputerSettings::from_config(data_dir, config.clone(), Some(host_blobs), tokens.interactive_io);
+    let settings = ComputerSettings { secrets, ..ComputerSettings::from_config(data_dir, config.clone(), Some(host_blobs), tokens.interactive_io) };
     let pool = paths.computer_sessions(manager.clone(), wrap, publisher, settings).await;
     // The desktop's computer host takes the screen captures and reports the displays (`host/computer/*`).
     pool.attach_desktop(presence.host.clone());

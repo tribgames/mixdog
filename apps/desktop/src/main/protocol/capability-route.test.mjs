@@ -208,7 +208,8 @@ test('a reply carries the state of the addressed thread, read from the core at t
 // is the session and the Rust schema declares it. An op that names its target in an argument (`deleteSession`) is not one,
 // nor one that names the session only when the call has one (`session-if-named`).
 const SESSION_CALLS = DESKTOP_CAPABILITIES.filter((capability) => {
-  if (NOT_ROUTED.includes(capability) || DESKTOP_OVERRIDE_THREAD_SOURCE[capability] === 'session-if-named') return false;
+  if (NOT_ROUTED.includes(capability) || DESKTOP_OVERRIDE_THREAD_SOURCE[capability] === 'session-if-named')
+    return false;
   const { method, params } = routeCapability(capability, [], 'pane-1');
   return params.threadId === 'pane-1' && 'threadId' in paramsSchema(method).properties;
 });
@@ -1101,12 +1102,45 @@ test("resolveToolApproval answers the server request the card shows with the cor
       params: { threadId: 'sub-1', approvalId: 'req-8', result: { approved: false, reason: 'no' } },
     },
   ]);
-  // Another session's card, an unknown id and a settled one are not answered.
-  assert.equal(await lane.resolveToolApproval('pane-2', '7', { approved: true }), false);
+  // Another session's card, an unknown id and a settled one: the core asks none of them of the session named, and says so.
+  assert.equal(await lane.resolveToolApproval('pane-2', '8', { approved: true }), false);
   assert.equal(await lane.resolveToolApproval('pane-1', 'nope', { approved: true }), false);
-  emit({ type: 'serverRequestResolved', params: { requestId: 7 } });
-  assert.equal(await lane.resolveToolApproval('pane-1', '7', { approved: true }), false);
-  assert.equal(calls.length, 2);
+  emit({ type: 'serverRequestResolved', params: { requestId: 'req-8' } });
+  assert.equal(await lane.resolveToolApproval('pane-1', 'req-8', { approved: true }), false);
+  assert.deepEqual(
+    calls.slice(2).map(({ params }) => [params.threadId, params.approvalId]),
+    [
+      ['pane-2', '8'],
+      ['pane-1', 'nope'],
+      ['pane-1', 'req-8'],
+    ]
+  );
+});
+
+// A question of a session this chat handed work to is shown in the chat as a copy the core holds; the request itself is another
+// thread's, so the answer names the chat and the copy, whether or not this connection holds that request (a redial, a feed that
+// does not follow the asking thread).
+test("resolveToolApproval answers a handed-off question's copy in the chat that shows it", async () => {
+  const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+  const answers = [{ selected: ['Yes'] }];
+  const answered = async () => {
+    assert.equal(await lane.resolveToolApproval('sess_home_lead', 'itm_copy', { approved: true, answers }), true);
+    assert.deepEqual(calls.at(-1)?.params, {
+      threadId: 'sess_home_lead',
+      approvalId: 'itm_copy',
+      result: { approved: true, answers },
+    });
+  };
+  await answered();
+  emit({
+    type: 'serverRequest',
+    request: {
+      id: 9,
+      method: 'item/tool/requestUserInput',
+      params: { threadId: 'task-1', turnId: 't', itemId: 'i9', order: 1, card: { id: 'itm_copy', kind: 'question' } },
+    },
+  });
+  await answered();
 });
 
 // The core's card shows its own id (`params.card.id`, room_approval.rs `card_id`), not the request's: an answer naming the card's id
@@ -1175,13 +1209,25 @@ test('with two derived-id approvals pending on one surface, answering the second
   ]);
 });
 
-test('an answer from the wrong surface is refused and sends nothing', async () => {
-  const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+// The core asks each thread its own approvals and refuses any other (approval_notification.rs `answer_approval`): `asks` is what
+// it waits on, by thread and id.
+const coreAsking = (asks) =>
+  recordingLane(async (_method, { threadId, approvalId }) => ({ accepted: asks[approvalId] === threadId }));
+
+test('an answer from the wrong surface is refused', async () => {
+  const { emit, lane, calls } = coreAsking({ 1: 'pane-1', 2: 'pane-2' });
   emit(askWithCard(1, 'pane-1', 'itm_a'));
   emit(askWithCard(2, 'pane-2', 'itm_b'));
   assert.equal(await lane.resolveToolApproval('pane-2', 'itm_a', { approved: true }), false);
   assert.equal(await lane.resolveToolApproval('pane-1', 'itm_b', { approved: true }), false);
-  assert.equal(calls.length, 0);
+  assert.deepEqual(
+    calls.map(({ params }) => [params.threadId, params.approvalId]),
+    [
+      ['pane-2', 'itm_a'],
+      ['pane-1', 'itm_b'],
+    ],
+    'each names the session it was given in, never the one that asks'
+  );
 });
 
 test('a request of a child thread is answered from its surface or from the thread that asked, and settles that request alone', async () => {
@@ -1191,11 +1237,11 @@ test('a request of a child thread is answered from its surface or from the threa
       { approved: false },
       { approved: false, reason: 'expired' },
     ]) {
-      const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+      const { emit, lane, calls } = coreAsking({ 3: 'sub-1', 4: 'sub-2' });
       emit(askWithCard(3, 'sub-1', 'itm_c', 'pane-1'));
       emit(askWithCard(4, 'sub-2', 'itm_d', 'pane-1'));
       assert.equal(await lane.resolveToolApproval('sub-2', 'itm_c', decision), false);
-      assert.equal(calls.length, 0);
+      calls.length = 0;
       assert.equal(await lane.resolveToolApproval(from, 'itm_c', decision), true);
       assert.deepEqual(calls, [
         { method: 'thread/approval/answer', params: { threadId: 'sub-1', approvalId: '3', result: decision } },
@@ -1205,14 +1251,15 @@ test('a request of a child thread is answered from its surface or from the threa
 });
 
 test('the raw request id still resolves a request that carries a card id, and is refused once it settled', async () => {
-  const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+  const asks = { 4: 'pane-1' };
+  const { emit, lane, calls } = coreAsking(asks);
   emit(askWithCard(4, 'pane-1', 'itm_d'));
   assert.equal(await lane.resolveToolApproval('pane-1', '4', { approved: true }), true);
   assert.equal(calls[0].params.approvalId, '4');
+  delete asks[4];
   emit({ type: 'serverRequestResolved', params: { requestId: 4 } });
   assert.equal(await lane.resolveToolApproval('pane-1', '4', { approved: true }), false);
   assert.equal(await lane.resolveToolApproval('pane-1', 'itm_d', { approved: true }), false);
-  assert.equal(calls.length, 1);
 });
 
 test('every decision kind is delivered unchanged when the answer names the derived card id', async () => {
@@ -1235,10 +1282,10 @@ test('every decision kind is delivered unchanged when the answer names the deriv
   }
 });
 
-// A request this connection holds is answered by the thread that asked or the chat that shows it. From any other session, or for a
-// request it does not hold, nothing is sent: the answer would otherwise reach whatever the core asks under that thread and id.
-test('an approval of another session, or not held at all, is refused without sending', async () => {
-  const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+// A request this connection holds is answered by the thread that asked or the chat that shows it. Any other answer names the
+// session it was given in, which the core refuses unless it asks that session.
+test('an approval of another session, or not asked at all, is refused', async () => {
+  const { emit, lane, calls } = coreAsking({ 'req-8': 'sub-1' });
   emit({
     type: 'serverRequest',
     request: {
@@ -1257,9 +1304,9 @@ test('an approval of another session, or not held at all, is refused without sen
   assert.equal(await lane.resolveToolApproval('pane-2', 'req-8', { approved: true }), false);
   assert.equal(await lane.resolveToolApproval('sub-2', 'req-8', { approved: true }), false);
   assert.equal(await lane.resolveToolApproval('pane-1', 'req-9', { approved: true }), false);
-  assert.equal(calls.length, 0);
+  assert.ok(calls.every(({ params }) => params.threadId !== 'sub-1'));
   assert.equal(await lane.resolveToolApproval('sub-1', 'req-8', { approved: true }), true);
-  assert.equal(calls[0].params.threadId, 'sub-1');
+  assert.equal(calls.at(-1).params.threadId, 'sub-1');
 });
 
 // The core's control thread is the client's (held, resumed after a redial, never named once lost), so a failed call is

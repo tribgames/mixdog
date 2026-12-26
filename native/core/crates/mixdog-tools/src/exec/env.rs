@@ -186,6 +186,18 @@ pub fn shell_env(vars: &[(String, String)], shell: &ShellEnv<'_>) -> EnvSpec {
     EnvSpec { inherit: true, set, remove }
 }
 
+/// A command that runs interactively: git may ask for a name and password in its terminal, colours and pagers stay off.
+const INTERACTIVE: [(&str, &str); 7] =
+    [("GIT_TERMINAL_PROMPT", "1"), ("NO_COLOR", "1"), ("TERM", "dumb"), ("PAGER", "cat"), ("MANPAGER", "cat"), ("GH_PAGER", "cat"), ("AWS_PAGER", "")];
+
+/// Changes `env`, a shell run's, for one in a pseudo-terminal.
+pub fn make_interactive(env: &mut EnvSpec) {
+    let same = |name: &str, other: &str| if cfg!(windows) { name.eq_ignore_ascii_case(other) } else { name == other };
+    env.set.retain(|(name, _)| !INTERACTIVE.iter().any(|(own, _)| same(name, own)));
+    env.set.extend(INTERACTIVE.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    env.remove.extend(["FORCE_COLOR", "CLICOLOR_FORCE"].map(str::to_owned));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,13 +1,41 @@
 <#
-  What keeps a local deploy from installing what it cannot vouch for, dot-sourced by dev-fast-snapshot.ps1 and
-  dev-update-windows.ps1:
+  What keeps a local deploy from installing what it cannot vouch for, dot-sourced by dev-fast-snapshot.ps1,
+  dev-update-windows.ps1, deploy-core-build.ps1 and deploy-core-prebuild.ps1:
   - claims: one deploy at a time per install, and a snapshot no other deploy sweeps while its deploy runs. A claim
     file names its deploy and the processes holding it (pid and start time, so a later process reusing a pid is no
     holder); it is free once none of them runs, so a killed deploy blocks nothing.
   - the swap journal: what a swap moved aside, written before each move, so the next deploy reverts a swap that power
     loss, a kill or -NoLaunch left unproven, and finishes the retirement of a generation already proven.
   - a snapshot capture that names the instant it stands for and any path that changed while it was read.
+  - the one core build: the gate it goes through, and the lock on its worktree.
 #>
+
+function Resolve-CargoGate {
+    if ($env:MIXDOG_CARGO_GATE) { return $env:MIXDOG_CARGO_GATE }
+    # A build drive apart from the system drive comes first.
+    foreach ($drive in ([IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq 'Fixed' | ForEach-Object Name | Sort-Object -Descending)) {
+        $candidate = Join-Path $drive 'mixdog-build\tools\cargo-gate.ps1'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return ''
+}
+
+# Whether the gate can build ahead of a deploy: one that does not read both would run the build in an agent's slot at normal
+# priority and never hear that a deploy wants the worktree.
+function Test-GateBuildsAhead {
+    param([string]$Gate)
+    if (-not $Gate -or -not (Test-Path -LiteralPath $Gate -PathType Leaf)) { return $false }
+    $text = [IO.File]::ReadAllText($Gate)
+    return $text.Contains('$env:MIXDOG_GATE_PREBUILD') -and $text.Contains('$env:MIXDOG_GATE_STOP_EVENT')
+}
+
+# The mutex on the core build's worktree; with `-stop` behind it, the event that tells a build ahead to give it up. Another
+# build root is another worktree, so it has its own.
+function Get-CoreBuildLockName {
+    $name = 'Local\mixdog-deploy-core-build'
+    if ($env:MIXDOG_DEPLOY_BUILD_ROOT) { $name += '-' + ($env:MIXDOG_DEPLOY_BUILD_ROOT.ToLowerInvariant() -replace '[^a-z0-9]+', '-') }
+    return $name
+}
 
 # Parses field 22 (starttime ticks since boot) of Linux `/proc/<pid>/stat`; null for dead/zombie or malformed entries.
 function Get-LinuxStatStartTicks {

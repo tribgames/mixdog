@@ -11709,6 +11709,93 @@
       ],
       "type": "string"
     },
+    "SharedStatsQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "period": {
+          "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ShellPromptActParams": {
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ShellPromptAction"
+        },
+        "promptId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "promptId"
+      ],
+      "type": "object"
+    },
+    "ShellPromptAction": {
+      "oneOf": [
+        {
+          "description": "Close the card; the command goes on waiting and shows none again.",
+          "enum": [
+            "dismiss"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "End the command.",
+          "enum": [
+            "stop"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "End an ordinary command and run it again where it can ask.",
+          "enum": [
+            "runInteractively"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptAnswerParams": {
+      "description": "`shell/prompt/answer`: one line for a prompt that is no secret.",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ShellPromptProvideSecretParams": {
+      "description": "`shell/prompt/provideSecret`: the private answer. A `password` or `code` prompt takes no other, and every other `interactive` prompt takes it too (a person may know that a question is one the core did not take for a secret). It goes to the command alone.",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "secret"
+      ],
+      "type": "object"
+    },
     "SkillsAddSkillParams": {
       "description": "Params of `skills/addSkill`.",
       "properties": {
@@ -12241,6 +12328,66 @@
       "required": [
         "id",
         "settings"
+      ],
+      "type": "object"
+    },
+    "StatsGetSharedStatsParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getSharedStats`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/SharedStatsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "StatsLookInParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/lookIn`: none; answers `null` at once.",
+      "type": "object"
+    },
+    "StatsPreviewStatsReportParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/previewStatsReport`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StatsSetStatsSharingParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/setStatsSharing`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "opId"
       ],
       "type": "object"
     },
@@ -16540,6 +16687,75 @@
         },
         "params": {
           "$ref": "#/definitions/ApprovalProvideSecretParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The answer to a command's question that is no secret (section `shellPrompts`); the first one for a prompt takes it. Like an approval's answer it is not an op.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "shell/prompt/answer"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ShellPromptAnswerParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The password or code a command asks for, from a local or SSH desktop, never a paired relay. Not an op, whose record would hold it.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "shell/prompt/provideSecret"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ShellPromptProvideSecretParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Closes a command's prompt, stops the command, or runs an ordinary one again where it can ask.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "shell/prompt/act"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ShellPromptActParams"
         }
       },
       "required": [
@@ -24130,6 +24346,98 @@
         },
         "params": {
           "$ref": "#/definitions/StorageCancelStorageCleanParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `getSharedStats`: the statistics people share, and whether this data folder takes part.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/getSharedStats"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsGetSharedStatsParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The desktop looks for an update: the core asks for the published statistics with it, in the background.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/lookIn"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsLookInParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `previewStatsReport`: what the next report to the statistics server holds.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/previewStatsReport"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsPreviewStatsReportParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `setStatsSharing`: takes part in the shared statistics, or no more.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/setStatsSharing"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsSetStatsSharingParams"
         }
       },
       "required": [

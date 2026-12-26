@@ -10,6 +10,7 @@ use crate::error::LedgerError;
 use crate::error::Result;
 use crate::measure::NO_USAGE_COST_SOURCE;
 use crate::measure::is_conversation_source;
+use crate::share::ShareTag;
 use crate::time::day_number;
 
 /// The `metadata` counter of unpriced records ever appended, imported or written, whatever their times: the insertion
@@ -81,6 +82,9 @@ pub struct UsageRecord {
     pub ttft_ms: Option<f64>,
     #[serde(default)]
     pub elapsed_ms: f64,
+    /// What the shared statistics count the record by; none for a record they leave out.
+    #[serde(default)]
+    pub share: Option<ShareTag>,
 }
 
 fn completed() -> String {
@@ -344,6 +348,7 @@ fn append_tx(conn: &mut Connection, rows: &[UsageRecord]) -> Result<Vec<bool>> {
             if row.origin == "live" && metadata(&tx, "liveSince")?.is_none() {
                 tx.prepare_cached("INSERT INTO metadata VALUES ('liveSince', ?1)")?.execute([row.ts.to_string()])?;
             }
+            crate::share::count(&tx, row)?;
         }
         inserted.push(new);
     }

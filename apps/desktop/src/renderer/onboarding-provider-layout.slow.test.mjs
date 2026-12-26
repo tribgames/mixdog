@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { build } from './test-support/cached-build.mjs';
+import { PasswordField } from './ui/fields.tsx';
+import { Button } from './ui/primitives.tsx';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
 // The guided setup's provider rows (OnboardingWizard.tsx) in real renderer
@@ -38,6 +42,11 @@ function languages() {
   return shipped;
 }
 
+const button = (props, label) => renderToStaticMarkup(createElement(Button, props, label));
+const link = (label) => button({ variant: 'quiet' }, label);
+const submit = (label) => button({ type: 'submit' }, label);
+const secret = (placeholder) => renderToStaticMarkup(createElement(PasswordField, { label: placeholder, placeholder }));
+
 // The Providers step as the wizard renders it: an OAuth row to sign in and a
 // signed-in one, an API row still asking for a key (with its get-key link),
 // one holding a stored key (with Forget) and one whose stored key is not
@@ -46,13 +55,13 @@ const step = (s) => `<div class="onboarding-layer"><section class="onboarding-di
 <div class="onboarding-body"><div class="pane-surface-gate" data-ready="true"><div class="pane-surface-gate-content">
 <div class="onboarding-ready-content"><div class="onboarding-step-view">
 <div class="onboarding-model-section"><h3>${s.oauth}</h3><div class="onboarding-provider-list">
-<div class="onboarding-provider-row"><div><b>Claude</b><small class="onboarding-provider-state">${s.required}</small></div><span class="onboarding-provider-action"><button type="button">${s.signIn}</button></span></div>
-<div class="onboarding-provider-row"><div><b>ChatGPT</b><small class="onboarding-provider-state connected">${s.connected}</small></div><button type="button" class="ghost">${s.forget}</button></div>
+<div class="onboarding-provider-row"><div><b>Claude</b><small class="onboarding-provider-state">${s.required}</small></div><span class="onboarding-provider-action">${button({}, s.signIn)}</span></div>
+<div class="onboarding-provider-row"><div><b>ChatGPT</b><small class="onboarding-provider-state connected">${s.connected}</small></div>${link(s.forget)}</div>
 </div></div>
 <div class="onboarding-model-section"><h3>${s.apiKeys}</h3><div class="onboarding-provider-list">
-<form><div><b>Anthropic</b><small class="onboarding-provider-state">${s.required}</small></div><button type="button" class="ghost">${s.getKey}</button><input type="password" placeholder="${s.apiKey}"><button type="submit">${s.connect}</button></form>
-<form><div><b>OpenRouter</b><small class="onboarding-provider-state connected">${s.connected}</small></div><input type="password" class="masked" placeholder="${s.replaceKey}"><button type="submit">${s.replace}</button><button type="button" class="ghost">${s.forget}</button></form>
-<form><div><b>DeepSeek</b><small class="onboarding-provider-state">${s.required}</small></div><button type="button" class="ghost">${s.getKey}</button><input type="password" placeholder="${s.apiKey}"><button type="submit">${s.connect}</button><button type="button" class="ghost">${s.forget}</button></form>
+<form><div><b>Anthropic</b><small class="onboarding-provider-state">${s.required}</small></div>${link(s.getKey)}${secret(s.apiKey)}${submit(s.connect)}</form>
+<form><div><b>OpenRouter</b><small class="onboarding-provider-state connected">${s.connected}</small></div>${secret(s.replaceKey)}${submit(s.replace)}${link(s.forget)}</form>
+<form><div><b>DeepSeek</b><small class="onboarding-provider-state">${s.required}</small></div>${link(s.getKey)}${secret(s.apiKey)}${submit(s.connect)}${link(s.forget)}</form>
 </div></div>
 </div></div></div></div></div></section></div>`;
 
@@ -68,13 +77,16 @@ function rowProblems() {
       const nameBox = name.getBoundingClientRect();
       for (const control of controls) {
         const box = control.getBoundingClientRect();
-        const label = control.placeholder || control.textContent;
+        const label = control.querySelector('input')?.placeholder || control.textContent;
         if (box.top < nameBox.bottom && box.bottom > nameBox.top && nameBox.right > box.left + 0.5)
           problems.push(`${name.firstElementChild.textContent} runs under ${label}`);
         if (box.right > edge + 0.5) problems.push(`${label} is cut off`);
       }
       const link = row.matches('form') && row.querySelector(':scope > div + button');
-      if (link && link.getBoundingClientRect().height > row.querySelector('input').getBoundingClientRect().height + 1)
+      if (
+        link &&
+        link.getBoundingClientRect().height > row.querySelector('.mx-field').getBoundingClientRect().height + 1
+      )
         problems.push(`${link.textContent} wraps`);
     }
   }
@@ -87,7 +99,7 @@ test('the setup provider rows neither overlap nor cut a control off at any PC wi
       resolveDir: fileURLToPath(new URL('.', import.meta.url)),
       loader: 'css',
       contents:
-        '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css"; @import "./pane-layout.css"; @import "./desktop/21-onboarding.css";',
+        '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css"; @import "./pane-layout.css"; @import "./desktop/21-onboarding.css"; @import "./ui/field.css";',
     },
     outfile: 'onboarding-provider-layout.css',
     bundle: true,

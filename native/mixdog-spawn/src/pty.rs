@@ -253,6 +253,8 @@ mod unix {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
+    use mixdog_core_api::domain::process::PtyInput;
+
     use super::*;
 
     /// The master side of a pseudo-terminal.
@@ -267,6 +269,27 @@ mod unix {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+
+        /// The master answers for the terminal's own settings.
+        pub(crate) fn input(&self) -> Option<PtyInput> {
+            let mut set = std::mem::MaybeUninit::<libc::termios>::uninit();
+            // SAFETY: `set` is written in full when the call succeeds, and read only then.
+            let set = unsafe {
+                if libc::tcgetattr(self.master.as_raw_fd(), set.as_mut_ptr()) != 0 {
+                    return None;
+                }
+                set.assume_init()
+            };
+            let lines = set.c_lflag & libc::ICANON != 0;
+            Some(PtyInput { hidden: lines && set.c_lflag & libc::ECHO == 0, single_keys: !lines && set.c_iflag & libc::ICRNL != 0 })
+        }
+
+        /// A program of the terminal's foreground group blocks reading it.
+        #[cfg(target_os = "linux")]
+        pub(crate) fn is_read(&self) -> bool {
+            let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+            u32::try_from(group).is_ok_and(crate::osproc::reads_terminal)
         }
 
         /// The kernel ends the stream when the session leader exits.

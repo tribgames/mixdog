@@ -2293,6 +2293,45 @@ async fn opening_the_store_removes_what_a_crash_left_before_any_thread_opens() {
     assert!(reopened.summary("k0").await.unwrap().is_some());
 }
 
+/// The delete mark names the conversation to the memory service, whoever set it and wherever the process died: at the next
+/// open for every marked session, a fork's base that stays included, and with each purge while serving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_session_is_named_to_the_memory_service_before_its_mark_goes() {
+    let deleted = || rec(json!({"k":"meta","change":{"inline":{"set":{"deleted":true},"unset":[]}}}));
+    let named = |data: &Path| -> Vec<String> {
+        let entries = std::fs::read_dir(data.join(crate::deleted_conversations::DIR)).into_iter().flatten();
+        let mut names: Vec<String> = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    let env = Env::new();
+    let records = env.data.join(crate::deleted_conversations::DIR);
+    for id in ["d0", "e0"] {
+        let session = env.create(id, None).await;
+        drop(env.commit(session, vec![item("i1"), deleted()]).await);
+    }
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("d0.json"), r#"{"transcripts":["d0.jsonl"]}"#).unwrap();
+    assert_eq!(env.store.purge_deleted(tokens().maintenance_io, env.data.clone()).await.unwrap(), ["d0", "e0"]);
+    assert_eq!(named(&env.data), ["d0.json", "e0.json"]);
+    assert_eq!(std::fs::read_to_string(records.join("d0.json")).unwrap(), r#"{"transcripts":["d0.jsonl"]}"#, "the delete's own record stays");
+    std::fs::remove_dir_all(&records).unwrap();
+
+    // The process dies between the mark and the purge.
+    let base = env.create("p0", None).await;
+    let (base, _) = env.commit(base, vec![item("p1"), item("p2")]).await;
+    drop(env.create("c0", Some(("p0", 3))).await);
+    drop(env.commit(base, vec![deleted()]).await);
+    let crashed = env.create("x0", None).await;
+    drop(env.commit(crashed, vec![item("i1"), deleted()]).await);
+    assert_eq!(env.store.deleted("x0").await.unwrap(), Some(true));
+    assert!(named(&env.data).is_empty());
+    let reopened = open_index(&env.data).unwrap();
+    assert_eq!(named(&env.data), ["p0.json", "x0.json"]);
+    assert_eq!(reopened.purge_once_projected(tokens().maintenance_io, env.data.clone()).await.unwrap(), ["x0"]);
+    assert_eq!(named(&env.data), ["p0.json", "x0.json"]);
+}
+
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
 }

@@ -204,6 +204,10 @@ pub(crate) enum Change {
 pub(crate) struct WindowItem {
     /// `None` until the record is acked (projected state only).
     pub ordinal: Option<u64>,
+    /// It settled ahead of its record ([`Change::Settled`]), which takes its place.
+    pub settled: bool,
+    /// Of a row shown with no record: every live call of a lower [`LiveItem::place`] came before it. 0 for a record's row.
+    pub place: u64,
     pub item: Arc<ThreadItem>,
     /// The model-history messages this row stands for, with the model records after it that show no row of their own.
     pub messages: u32,
@@ -216,6 +220,8 @@ pub(crate) struct LiveItem {
     /// The id the run gives a call's card: not the item's own where the call took a card a cut attempt left. None once the attempt
     /// that streamed the call is cut, and for an item that is no call.
     pub name: Option<ItemId>,
+    /// Its place in the one order of the live items and the rows shown with no record.
+    pub place: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -260,6 +266,8 @@ pub(crate) struct SessionState {
     /// The newest acked user row that shows no row (a kickoff): its iid and ordinal, so its turn's own rewind finds it.
     pub hidden_prompt: Option<(String, u64)>,
     pub live: Vec<LiveItem>,
+    /// The newest place given ([`LiveItem::place`]).
+    pub places: u64,
     /// The streamed texts of the running turns that a stored record took and shows no row of ([`texts_unshown`]).
     pub taken_texts: Vec<ItemId>,
     pub sections: ThreadState,
@@ -656,7 +664,7 @@ impl SessionState {
     /// A shown row of no record of its own (a restored compaction divider and its boundaries),
     /// at the end of the window; it lives and goes with `ordinal` (the `compacted` frame's).
     pub fn push_shown(&mut self, ordinal: u64, item: impl Into<Arc<ThreadItem>>) {
-        self.window.push_back(WindowItem { ordinal: Some(ordinal), item: item.into(), messages: 0 });
+        self.window.push_back(WindowItem { ordinal: Some(ordinal), settled: false, place: 0, item: item.into(), messages: 0 });
         self.trim_window();
     }
 
@@ -692,10 +700,17 @@ impl SessionState {
             Change::Section(section) => self.apply_section(section.clone()),
             Change::ItemStarted { turn, item, name } => {
                 // An item told again stays where it stands, as every client keeps it.
-                let told = LiveItem { turn: turn.clone(), item: item.clone(), name: name.clone() };
+                let mut told = LiveItem { turn: turn.clone(), item: item.clone(), name: name.clone(), place: 0 };
                 match self.live.iter_mut().find(|live| live.item.id() == item.id()) {
-                    Some(live) => *live = told,
-                    None => self.live.push(told),
+                    Some(live) => {
+                        told.place = live.place;
+                        *live = told;
+                    }
+                    None => {
+                        self.places += 1;
+                        told.place = self.places;
+                        self.live.push(told);
+                    }
                 }
             }
             Change::Delta { item, text } => match self.live.iter_mut().find(|live| live.item.id() == item).map(|live| &mut live.item) {
@@ -738,13 +753,22 @@ impl SessionState {
             Change::Shown { item, before } => {
                 // A live item shown complete (a finished `Reasoning` item) becomes its row.
                 self.live.retain(|live| live.item.id() != item.id());
-                let at = before.as_ref().and_then(|before| self.window.iter().position(|row| row.item.id() == before)).unwrap_or(self.window.len());
-                self.window.insert(at, WindowItem { ordinal: None, item: Arc::new(item.clone()), messages: 0 });
+                let (at, place) = match before.as_ref().and_then(|before| self.window.iter().position(|row| row.item.id() == before)) {
+                    Some(at) => (at, self.window[at].place),
+                    None => {
+                        self.places += 1;
+                        (self.window.len(), self.places)
+                    }
+                };
+                self.window.insert(at, WindowItem { ordinal: None, settled: false, place, item: Arc::new(item.clone()), messages: 0 });
                 self.trim_window();
             }
             Change::Settled { item, .. } => {
                 if !self.holds_text(item.id()) {
                     self.apply(&Change::Shown { item: item.clone(), before: None }, ordinal);
+                    if let Some(row) = self.window.back_mut().filter(|row| row.item.id() == item.id()) {
+                        row.settled = true;
+                    }
                 }
             }
             Change::Card(card) => {
@@ -1003,7 +1027,7 @@ impl SessionState {
                     if !item.visible {
                         continue;
                     }
-                    let row = WindowItem { ordinal, item: shown.to_arc(), messages: std::mem::take(&mut messages) };
+                    let row = WindowItem { ordinal, settled: false, place: 0, item: shown.to_arc(), messages: std::mem::take(&mut messages) };
                     if let Some(at) = at.as_mut() {
                         self.window.insert(*at, row);
                         *at += 1;
@@ -1106,7 +1130,7 @@ impl SessionState {
             if !matches!(shown, ShownRef::Item(..)) {
                 continue;
             }
-            self.window.insert(last + 1 + at, WindowItem { ordinal: anchor, item: shown.to_arc(), messages: 0 });
+            self.window.insert(last + 1 + at, WindowItem { ordinal: anchor, settled: false, place: 0, item: shown.to_arc(), messages: 0 });
         }
         self.trim_window();
     }
@@ -1119,7 +1143,7 @@ impl SessionState {
         }
         for shown in display.iter_shown() {
             if matches!(shown, ShownRef::Item(..)) {
-                self.window.push_back(WindowItem { ordinal, item: shown.to_arc(), messages: 0 });
+                self.window.push_back(WindowItem { ordinal, settled: false, place: 0, item: shown.to_arc(), messages: 0 });
             }
         }
         self.trim_window();

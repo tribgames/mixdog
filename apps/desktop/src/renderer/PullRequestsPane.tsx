@@ -3,7 +3,7 @@
 // Data and actions are backed by the gh CLI IPC chain.
 
 import { errorMessage } from './editor-pane-session-errors';
-import { Plus, RefreshCw, Search, X } from 'lucide-react';
+import { Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { DesktopPullRequestEntry } from '../shared/contract';
@@ -11,7 +11,6 @@ import { promptAction } from './app-confirm';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { ProgressSpinner } from './ProgressSpinner';
-import { OpenSelect } from './OpenSelect';
 import { PullRequestCreateForm } from './PullRequestCreateForm';
 import { PullRequestRow } from './PullRequestRow';
 import { useSurfaceActive, useSurfaceNavigationReset } from './surface-activity';
@@ -28,6 +27,9 @@ import {
 } from './pull-requests-model';
 import type { PullRequestListView, PullRequestOpenHandler, PullRequestViewMode } from './pull-requests-model';
 import { emptyStateHost } from './empty-state-host';
+import { SearchField } from './ui/fields';
+import { Button, IconButton } from './ui/primitives';
+import { Select } from './ui/select';
 
 const GH_AUTH_HELP_URL = 'https://cli.github.com/manual/gh_auth_login';
 
@@ -156,9 +158,10 @@ export function PullRequestsPane({
     else if (createHint) createButtonTitle = createHint;
     return (
       <>
-        <button
-          type="button"
-          aria-label={t('Create pull request')}
+        <IconButton
+          size="sm"
+          icon={<Plus size={14} aria-hidden="true" />}
+          label={t('Create pull request')}
           disabled={
             create.open ||
             onDefaultBranch ||
@@ -170,18 +173,14 @@ export function PullRequestsPane({
           title={createButtonTitle}
           data-tooltip={createButtonTitle}
           onClick={create.begin}
-        >
-          <Plus size={14} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          aria-label={t('Refresh pull requests')}
+        />
+        <IconButton
+          size="sm"
+          icon={<RefreshCw size={14} className={loading ? 'spin' : undefined} aria-hidden="true" />}
+          label={t('Refresh pull requests')}
           disabled={loading || Boolean(busy)}
-          data-tooltip={t('Refresh pull requests')}
           onClick={refreshAll}
-        >
-          <RefreshCw size={14} className={loading ? 'spin' : undefined} aria-hidden="true" />
-        </button>
+        />
         <RowOverflowMenu
           label={t('More pull request actions')}
           items={[
@@ -238,31 +237,23 @@ export function PullRequestsPane({
         {inlineHeader}
         {!create.open && (
           <>
-            <div className="dock-pr-view-controls workbench-explorer-search">
-              <label className="dock-pr-search workbench-search-input">
-                <Search size={14} aria-hidden="true" />
-                <input
-                  type="search"
-                  value={filter}
-                  aria-label={t('Filter pull requests')}
-                  placeholder={t('Filter pull requests')}
-                  onInput={(event) => setFilter(event.currentTarget.value)}
-                />
-                {filter && (
-                  <button type="button" aria-label={t('Clear pull request filter')} onClick={() => setFilter('')}>
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </label>
+            <div className="workbench-explorer-search">
+              <SearchField
+                size="sm"
+                value={filter}
+                label={t('Filter pull requests')}
+                placeholder={t('Filter pull requests')}
+                onChange={setFilter}
+              />
             </div>
             <div className="dock-pr-list-header">
-              <OpenSelect
-                className="dock-pr-scope-select"
-                ariaLabel={t('Pull request list')}
+              <Select
+                size="sm"
+                label={t('Pull request list')}
                 value={listView}
                 options={scopeOptions}
                 displayValue={`${viewLabels[listView]} ${t('pull requests')} · ${activeViewCount}`}
-                onChange={(value) => setListView(value as PullRequestListView)}
+                onChange={(next) => setListView(next)}
               />
             </div>
           </>
@@ -316,9 +307,9 @@ export function PullRequestsPane({
                   <b>{emptyTitle}</b>
                   <span>{emptyMessage}</span>
                   {!filter && listView === 'open' && !onDefaultBranch && currentBranch && api?.ghPrCreate && (
-                    <button type="button" onClick={create.begin}>
+                    <Button size="sm" onClick={create.begin}>
                       {t('Create pull request')}
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}

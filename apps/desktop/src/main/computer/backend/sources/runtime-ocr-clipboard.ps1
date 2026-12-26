@@ -154,7 +154,7 @@ function Do-OcrStatus($req) {
 # Clipboard passthrough is an explicit global operation. Semantic set_value is
 # preferred because it neither replaces the user's clipboard nor steals focus.
 function Do-ClipboardRead {
-    $text = [System.Windows.Forms.Clipboard]::GetText()
+    $text = Hide-Secrets ([System.Windows.Forms.Clipboard]::GetText())
     if (-not $text) { return @{ text = 'Clipboard is empty or not text.' } }
     if ($text.Length -gt 30000) { $text = $text.Substring(0, 30000) + '... (truncated)' }
     return @{ text = $text }

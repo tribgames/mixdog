@@ -67,8 +67,8 @@ test('branch name popup keeps keyboard focus and never submits the chat composer
   await page.setViewport({ width: 1000, height: 720 });
   await page.setContent('<!doctype html><html><body><div id="root"></div></body></html>');
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
-  const input = '.branch-name-dialog input';
-  const submit = '.branch-name-dialog button[type="submit"]';
+  const input = '.mx-dialog-card input';
+  const submit = '.mx-dialog-card button[type="submit"]';
   const openDialog = async () => {
     await page.waitForSelector('.branch-chip-trigger', { timeout: 5000 }).catch((error) => {
       assert.deepEqual(pageErrors, [], 'the fixture must render without errors');
@@ -82,16 +82,22 @@ test('branch name popup keeps keyboard focus and never submits the chat composer
   };
   await openDialog();
   assert.equal(await page.$('.branch-menu'), null);
-  assert.equal(await page.$eval('.branch-name-dialog', (node) => node.parentElement.className), 'pane-dialog-layer');
+  assert.equal(
+    await page.$eval('.mx-dialog-card', (node) => node.parentElement.classList.contains('pane-dialog-layer')),
+    true
+  );
   await page.keyboard.type('feat/popup');
+  // From the last button on to the first, and back.
+  await page.focus(submit);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.$eval('.mx-dialog-close', (node) => document.activeElement === node), true);
   await page.keyboard.down('Shift');
   await page.keyboard.press('Tab');
   await page.keyboard.up('Shift');
   assert.equal(await page.$eval(submit, (node) => document.activeElement === node), true);
-  await page.keyboard.press('Tab');
-  assert.equal(await page.$eval(input, (node) => document.activeElement === node), true);
+  await page.focus(input);
   await page.keyboard.press('Escape');
-  await page.waitForSelector('.branch-name-dialog', { hidden: true });
+  await page.waitForSelector('.mx-dialog-card', { hidden: true });
   assert.equal(await page.$eval('.branch-chip-trigger', (node) => document.activeElement === node), true);
   assert.deepEqual(await page.evaluate(() => window.branchCalls), []);
 
@@ -101,15 +107,12 @@ test('branch name popup keeps keyboard focus and never submits the chat composer
     window.failNextBranch = true;
   });
   await page.click(submit);
-  await page.waitForSelector('.branch-name-dialog [role="alert"]');
-  assert.match(
-    await page.$eval('.branch-name-dialog [role="alert"]', (node) => node.textContent),
-    /Branch creation failed/
-  );
+  await page.waitForSelector('.mx-dialog-notes');
+  assert.match(await page.$eval('.mx-dialog-notes', (node) => node.textContent), /Branch creation failed/);
   assert.equal(await page.$eval(input, (node) => document.activeElement === node), true);
   assert.equal(await page.$eval(input, (node) => node.value), 'feat/popup');
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.branch-name-dialog', { hidden: true });
+  await page.waitForSelector('.mx-dialog-card', { hidden: true });
   assert.deepEqual(await page.evaluate(() => window.branchCalls), [
     {
       capability: 'selectBranch',
@@ -276,7 +279,7 @@ const LIST_HARNESS = `
     const last = list.lastElementChild;
     return {
       height: panel.getBoundingClientRect().height,
-      searchTop: panel.querySelector('.branch-menu-search').getBoundingClientRect().top,
+      searchTop: panel.querySelector('.branch-menu-search-frame').getBoundingClientRect().top,
       underLastRow: list.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom,
       rows: list.querySelectorAll('[data-kind="branch"]').length,
     };
@@ -296,7 +299,7 @@ const LIST_HARNESS = `
       row: { top: row.top, bottom: row.bottom, left: row.left, width: row.width },
       popup: { top: box.top, bottom: box.bottom, left: box.left, width: box.width, height: box.height },
       content,
-      searchFocused: document.activeElement === host.querySelector('.branch-menu-search'),
+      searchFocused: document.activeElement === host.querySelector('.branch-menu-search-frame input'),
     };
   };
   // A row's name and end mark before and while the pointer is on it.
@@ -453,7 +456,7 @@ test("the island's branch tab is as tall as its rows, and a search keeps its fie
   assert.ok(opened.underLastRow < 1, `no empty band under the last row: ${opened.underLastRow}px`);
 
   // The panel grows up from the composer: a list narrowing under a search must not move the field under the caret.
-  await page.focus('.composer-island-branch-panel .branch-menu-search');
+  await page.focus('.composer-island-branch-panel .branch-menu-search-frame input');
   await page.keyboard.type('login');
   const narrowed = await page.evaluate(() => window.islandState());
   assert.equal(narrowed.rows, 1);
@@ -476,7 +479,7 @@ test("the Branch row's popup stays open on its row while the window and the row 
   // A short window: the popup opens below its row, cut to the room there; the user is in its search field.
   await page.setViewport({ width: 1100, height: 380 });
   await page.evaluate(() => window.openList('rail-draft', 'en', 100));
-  await page.focus('.branch-tab-host .branch-menu-search');
+  await page.focus('.branch-tab-host .branch-menu-search-frame input');
   const cramped = await page.evaluate(() => window.popupState());
   assert.ok(cramped.popup.top >= cramped.row.bottom, 'below its row');
   assert.ok(cramped.popup.height < cramped.content, 'cut to the room below');

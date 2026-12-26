@@ -142,6 +142,12 @@ pub(super) struct JobState {
     pub(super) prompt: prompt::PromptLook,
     /// The lead of the owner cancels it ([`Job::cancelled_by_lead`]).
     by_lead: bool,
+    /// A person's part in the command, as the model reads it ([`super::ask`]).
+    pub(super) input: Option<InputNote>,
+    /// The last native code a PowerShell script in a pseudo-terminal left behind while it ended well itself.
+    pub(super) last_exit_code: Option<i32>,
+    /// A person closed its prompt: it shows none any more.
+    pub(super) closed_to_prompts: bool,
 }
 
 impl JobState {
@@ -181,6 +187,9 @@ impl JobState {
             looked: None,
             prompt: prompt::PromptLook::default(),
             by_lead: false,
+            input: None,
+            last_exit_code: None,
+            closed_to_prompts: false,
         }
     }
 
@@ -209,6 +218,8 @@ impl JobState {
 pub struct Job {
     pub id: String,
     pub command: String,
+    /// What the agent wrote, where the command that runs was made from it.
+    pub(super) written: Option<String>,
     pub cwd: String,
     pub owner: ThreadId,
     pub handle: ProcessHandle,
@@ -241,6 +252,9 @@ pub struct Job {
     pub(super) output_changed: watch::Sender<u64>,
     pub(super) delivered_changed: Option<watch::Sender<u64>>,
     pub(super) mask: Arc<std::sync::OnceLock<CommandMask>>,
+    /// Set for a command that runs interactively.
+    pub(super) pty: ask::PtySlot,
+    pub(super) rerun: ask::RerunSlot,
 }
 
 /// The member of a completion's card that names who ended the command, when that was not its owner or the user.
@@ -257,7 +271,7 @@ fn iso(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap_or(i64::MAX)).map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
 }
 
-fn escape_field(value: &str) -> String {
+pub(super) fn escape_field(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -509,6 +523,7 @@ impl Job {
         Self {
             id: "test-job".into(),
             command: "test".into(),
+            written: None,
             cwd: ".".into(),
             owner: ThreadId::from("t1"),
             handle: ProcessHandle("test-job".into()),
@@ -528,6 +543,8 @@ impl Job {
             output_changed: watch::channel(0).0,
             delivered_changed: None,
             mask: Arc::default(),
+            pty: ask::PtySlot::new(),
+            rerun: ask::RerunSlot::new(),
         }
     }
 
@@ -789,7 +806,11 @@ impl Job {
     }
 
     /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
+    /// None while it waits for a person, who is asked on a card.
     pub(super) fn silent_ms(&self, state: &JobState, now_ms: u64) -> u64 {
+        if state.input == Some(InputNote::Waiting) {
+            return 0;
+        }
         let since = state.last_output_ms.unwrap_or(0).max(self.shown_started(state)).max(state.spawned_ms.unwrap_or(0));
         now_ms.saturating_sub(since)
     }
@@ -801,9 +822,9 @@ impl Job {
 
     /// `render`, with the silence warning of a running task read (`output_silence:`).
     pub fn render_with(&self, owner_tool: bool, body: Option<&str>, silence: Option<&str>) -> String {
-        let (status, facts, finished_ms) = {
+        let (status, facts, finished_ms, last_exit_code, input) = {
             let state = self.state();
-            (self.status_locked(&state), self.end_of(&state), state.finished_ms)
+            (self.status_locked(&state), self.end_of(&state), state.finished_ms, state.last_exit_code, state.input.clone())
         };
         let include_result = body.is_some();
         let mut lines = vec!["background task".to_owned(), format!("task_id: {}", self.id)];
@@ -817,6 +838,9 @@ impl Job {
         if let Some(facts) = &facts {
             if let Some(code) = facts.exit_code {
                 lines.push(format!("exit_code: {code}"));
+            }
+            if let Some(code) = last_exit_code {
+                lines.push(format!("note: final $LASTEXITCODE={code}"));
             }
             if facts.timed_out {
                 lines.push("timed_out: true".into());
@@ -836,6 +860,9 @@ impl Job {
         } else if self.survivors && self.state().cancelled {
             // A survivors task has no exit of its own; Node's `cancelBackgroundTask(taskId, 'cancelled by task control')` is its error.
             lines.push("error: cancelled by task control".into());
+        }
+        if let Some(input) = input {
+            lines.push(format!("input: {}", input.text()));
         }
         if let Some(silence) = silence {
             lines.push(format!("output_silence: {silence}"));
@@ -921,8 +948,17 @@ impl Job {
 
     /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
     /// later masking finds.
-    fn shown_command(&self) -> String {
-        self.mask.get().map_or_else(|| self.command.clone(), |mask| mask(&self.owner, &self.command))
+    pub(super) fn shown_command(&self) -> String {
+        self.masked(&self.command)
+    }
+
+    /// The command as the agent wrote it, for a person who judges by it.
+    pub(super) fn written_command(&self) -> String {
+        self.masked(self.written.as_ref().unwrap_or(&self.command))
+    }
+
+    fn masked(&self, command: &str) -> String {
+        self.mask.get().map_or_else(|| command.to_owned(), |mask| mask(&self.owner, command))
     }
 
     pub fn label(&self) -> String {
@@ -1008,6 +1044,10 @@ impl Job {
         out.join("\n")
     }
 
+    pub(in crate::exec) fn last_exit_code(&self) -> Option<i32> {
+        self.state().last_exit_code
+    }
+
     /// `renderShellCompletionNotice` for the survivors task that ended on its own.
     pub(super) fn survivors_notification(&self) -> String {
         [
@@ -1036,6 +1076,12 @@ impl Job {
             Some(code) => out.push(format!("<exit-code>{code}</exit-code>")),
             None if facts.status == JobStatus::Completed => out.push("<exit-code>n/a</exit-code>".to_owned()),
             None => {}
+        }
+        if let Some(code) = state.last_exit_code {
+            out.push(format!("<note>final $LASTEXITCODE={code}</note>"));
+        }
+        if let Some(input) = &state.input {
+            out.push(format!("<input>{}</input>", input.text()));
         }
         out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))));
         if state.has_logs {

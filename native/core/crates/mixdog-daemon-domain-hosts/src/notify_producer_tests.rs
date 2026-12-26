@@ -801,6 +801,24 @@ async fn a_sub_agents_approval_is_told_as_the_chat_it_shows_in() {
     assert_eq!(shown[0]["title"], "Fix the bug · 승인을 기다리고 있습니다.");
     assert_eq!(shown[0]["threadId"], "code");
 }
+/// A command's question is told once, beside an approval of the same chat, and not at all once it is answered.
+#[tokio::test(start_paused = true)]
+async fn a_commands_question_is_told_once_and_one_that_ended_first_is_not() {
+    let rig = rig_with_chats();
+    rig.phone("phone", DevicePreferences::default());
+    let prompt = |id: &str| CommandPrompt { id: id.into(), thread: "code".into() };
+    rig.input.approval_state("code", Some(shell()), false);
+    rig.input.command_prompts(vec![prompt("task-c1:1")]);
+    advance(0).await;
+    rig.input.command_prompts(vec![prompt("task-c1:1")]);
+    advance(0).await;
+    assert_eq!((rig.toasts().len(), rig.pushes().len()), (2, 2));
+    assert_eq!(rig.toasts()[1]["title"], "Fix the bug · 답변을 기다리고 있습니다.");
+    rig.input.command_prompts(vec![prompt("task-c1:2")]);
+    rig.input.command_prompts(Vec::new());
+    advance(0).await;
+    assert_eq!((rig.toasts().len(), rig.pushes().len()), (2, 2));
+}
 /// The takeover a person's own answer to a secret card opened is no second notification; any other takeover is told.
 #[tokio::test(start_paused = true)]
 async fn a_takeover_the_persons_own_answer_opened_is_not_told_again() {

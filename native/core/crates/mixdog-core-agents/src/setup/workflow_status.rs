@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_tools::orch::util::PortError;
 use serde_json::Map;
@@ -12,6 +11,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::domain_settings::DomainCalls;
+use super::domain_settings::refused;
 use super::settings::truthy;
 use super::status::StatusReader;
 
@@ -35,10 +35,6 @@ impl WorkflowStatus {
     pub fn new(facts: Arc<dyn WorkflowFacts>, domains: Arc<dyn DomainCalls>) -> Self {
         Self { facts, domains }
     }
-}
-
-fn refused(error: CoreError) -> PortError {
-    PortError::Failed { capability: "setup".into(), message: format!("{error:?}") }
 }
 
 #[async_trait]

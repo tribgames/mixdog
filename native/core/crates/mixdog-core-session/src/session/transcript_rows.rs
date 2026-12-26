@@ -549,37 +549,41 @@ fn assistant_rows(message: &Value, own_end: bool, apply_provisional: bool, ids: 
     };
     // The text as the segments it was shown in (the first under the record's id), each after the tool calls that streamed
     // before it (Node's text, card, text); else whole, before the calls: a row with no segments, or whose segments do not cut
-    // its text (a stored copy rewritten since), is one row.
-    let parts: Vec<(Option<String>, &str, usize)> = match text_segments(message, &content) {
-        Some(parts) => parts.into_iter().map(|(id, text, after)| (Some(id), js_trim(text), after)).collect(),
-        None => vec![(None, js_trim(&content), 0)],
+    // its text (stored before a redaction kept them to it), is one row.
+    // The thoughts among them stand where they were shown; after the text, when no segment cuts it.
+    let parts: Vec<Part<'_>> = match text_segments(message, &content) {
+        Some(parts) => parts,
+        None => {
+            let thoughts = message.pointer("/meta/segments").and_then(Value::as_array).into_iter().flatten().filter(|segment| segment.get("thought").is_some());
+            let whole = Part { id: None, text: &content, after: 0, thought: None };
+            std::iter::once(whole).chain(thoughts.filter_map(|segment| Part::of(segment, ""))).collect()
+        }
     };
     // The segments' ids are taken before any row of the record is given one: a call that streamed before the first segment
     // (whose id is the record's own) gets the next free id, never one a segment was shown under.
-    for (named, ..) in &parts {
-        if let Some(id) = named {
-            ids.reserve(id);
-        }
+    for id in parts.iter().filter_map(|part| part.id) {
+        ids.reserve(id);
     }
     let calls = message_calls(message);
     let mut placed = 0;
     let mut meta = fields.clone();
     meta.shift_remove("completion");
     let mut last = None;
-    for (index, (named, text, after)) in parts.into_iter().enumerate() {
-        let after = after.clamp(placed, calls.len());
+    for part in parts {
+        let after = part.after.clamp(placed, calls.len());
         restored_calls(&calls[placed..after], &fields, provisional, ids, out);
         placed = after;
+        if let Some(thought) = part.thought {
+            out.push(Restored::Row { row: thought.clone(), source: None });
+            continue;
+        }
+        let text = js_trim(part.text);
         if text.is_empty() {
             continue;
         }
         // The record's id is its first segment's row, as a whole text's: it takes the record's own id, and a later row (the
         // end) the next one. A later segment's row has the id it was shown under.
-        let id = match named {
-            Some(id) => id,
-            None if index == 0 => ids.next(),
-            None => continue,
-        };
+        let id = part.id.map_or_else(|| ids.next(), str::to_owned);
         let mut row = Row::new();
         row.insert("kind".into(), json!("assistant"));
         row.insert("id".into(), json!(id));
@@ -598,19 +602,34 @@ fn assistant_rows(message: &Value, own_end: bool, apply_provisional: bool, ids: 
     restored_calls(&calls[placed..], &fields, provisional, ids, out);
 }
 
-/// The segments a reply's text was shown as (`meta.segments`, `[{id, len, after}]`, `len` in bytes): each one's id, its part
-/// of `content`, and how many of the message's tool calls streamed before it. `None` when the row names none, or they do
-/// not cut `content` exactly (a part off a character boundary, a length that does not add up).
-fn text_segments<'t>(message: &Value, content: &'t str) -> Option<Vec<(String, &'t str, usize)>> {
+/// A part of a reply as it was shown: its id (none: the record's), its text, how many of the message's tool calls streamed
+/// before it, and, for a thought, its row.
+struct Part<'t> {
+    id: Option<&'t str>,
+    text: &'t str,
+    after: usize,
+    thought: Option<&'t Row>,
+}
+
+impl<'t> Part<'t> {
+    /// The part `segment` of `meta.segments` names, showing `text`.
+    fn of(segment: &'t Value, text: &'t str) -> Option<Self> {
+        let id = segment.get("id")?.as_str().filter(|id| !id.is_empty())?;
+        let after = segment.get("after").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        Some(Self { id: Some(id), text, after, thought: segment.get("thought").and_then(Value::as_object) })
+    }
+}
+
+/// The segments a reply was shown as (`meta.segments`, `[{id, len, after}]`, `len` in bytes of its text; a thought among them
+/// has none and carries its row, `thought`). `None` when the row names none, or they do not cut `content` exactly (a part off
+/// a character boundary, a length that does not add up).
+fn text_segments<'t>(message: &'t Value, content: &'t str) -> Option<Vec<Part<'t>>> {
     let named = message.pointer("/meta/segments")?.as_array()?;
     let mut parts = Vec::with_capacity(named.len());
     let mut at = 0usize;
     for segment in named {
-        let id = segment.get("id")?.as_str().filter(|id| !id.is_empty())?;
         let end = at.checked_add(usize::try_from(segment.get("len")?.as_u64()?).ok()?)?;
-        let text = content.get(at..end)?;
-        let after = segment.get("after").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-        parts.push((id.to_owned(), text, after));
+        parts.push(Part::of(segment, content.get(at..end)?)?);
         at = end;
     }
     (at == content.len() && !parts.is_empty()).then_some(parts)
@@ -618,7 +637,7 @@ fn text_segments<'t>(message: &Value, content: &'t str) -> Option<Vec<(String, &
 
 /// The streamed texts the message `row` took of which `shown`, the rows it shows, has none, by the item ids they streamed
 /// under: its `meta.segments` names them, and a text shown whole streamed under the record's own id. What its stored text
-/// became decides nothing: a redacted message is one row, and took every one of them.
+/// became decides nothing: a redaction may leave a segment no words, and the message took every one of them.
 pub(crate) fn texts_unshown<'i>(row: &ItemRecord, shown: impl Iterator<Item = &'i ThreadItem> + Clone) -> Vec<ItemId> {
     let Slot::Inline(message) = &row.body else { return Vec::new() };
     if row.form != Form::Message || row.role.as_ref().is_none_or(|role| role.as_str() != "assistant") {
@@ -1421,6 +1440,52 @@ mod tests {
         assert_eq!(shown(&rewritten), [row("assistant", "itm_a", "[redacted] after")]);
         let one = json!({ "role": "assistant", "content": "only", "meta": { "segments": [{ "id": "itm_a", "len": 4, "after": 0 }] } });
         assert_eq!(shown(&one), [row("assistant", "itm_a", "only")]);
+    }
+
+    /// A thought among a reply's segments is restored where it stood, also in a reply stored with a value taken out of its
+    /// text (and of the thought's words): the segments cut the text as it is stored.
+    #[test]
+    fn a_thought_among_a_replys_segments_is_restored_where_it_stood() {
+        let thought = crate::session::run::Thought { id: ItemId::from("itm_t"), text: "is it 730215?".into(), started_at: 1, at: 2, redacted: false };
+        let message = |first: &str, second: &str| {
+            json!({
+                "role": "assistant",
+                "content": format!("{first}{second}"),
+                "toolCalls": [call("c1", "shell")],
+                "meta": { "segments": [
+                    { "id": "itm_a", "len": first.len(), "after": 0 },
+                    { "id": "itm_t", "len": 0, "after": 1, "thought": thought.row() },
+                    { "id": "itm_b", "len": second.len(), "after": 1 },
+                ] },
+            })
+        };
+        let store = mixdog_services::memory::sensitive::SensitiveStore::default();
+        store.remember("s", &[json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } })]);
+        let texts =
+            |message: &Value| -> Vec<String> { shown(message).into_iter().map(|(kind, _, text)| if kind == "assistant" { text } else { kind }).collect() };
+        let plain = message("code 730215 ", "it is");
+        assert_eq!(texts(&plain), ["code 730215", "tool", "reasoning", "it is"]);
+        for (label, first, second, want) in [
+            ("in the first part", "code 730215 ", "it is", ["code [redacted]", "tool", "reasoning", "it is"]),
+            ("in the last part", "the code", " is 730215.", ["the code", "tool", "reasoning", "is [redacted]."]),
+            ("across both", "code 730", "215 it is", ["code [redacted]", "tool", "reasoning", "it is"]),
+        ] {
+            let stored = store.redact_message("s", &message(first, second));
+            assert!(!stored.to_string().contains("730215"), "{label}: {stored}");
+            assert_eq!(texts(&stored), want, "{label}");
+            assert_eq!(store.redact_message("s", &stored), stored, "{label}: stored again as it is");
+            // The same shown with a progress update among it: the segments cut the text shown.
+            let mut updated = message(first, second);
+            updated["meta"]["shownText"] = updated["content"].take();
+            updated["content"] = json!("");
+            let stored = store.redact_message("s", &updated);
+            assert!(!stored.to_string().contains("730215"), "{label}, an update: {stored}");
+            assert_eq!(texts(&stored), want, "{label}, an update");
+        }
+        // A row stored before its segments followed the redaction is read as it was: one text, then its thoughts.
+        let mut older = message("code 730215 ", "it is");
+        older["content"] = json!("code [redacted] it is");
+        assert_eq!(texts(&older), ["code [redacted] it is", "tool", "reasoning"]);
     }
 
     /// The ids of the rows the message `body` of the record `itm_a` shows, and of the texts it took and shows no row of.

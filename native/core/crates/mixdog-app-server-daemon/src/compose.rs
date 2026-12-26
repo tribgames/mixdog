@@ -753,7 +753,7 @@ mod telemetry_work_tests {
 }
 
 /// The non-thread op scopes (protocol §9.2); each has a gate over its rows in state/core.sqlite.
-pub(crate) const OP_SCOPES: [&str; 23] = [
+pub(crate) const OP_SCOPES: [&str; 24] = [
     "config",
     "account",
     "agent",
@@ -777,6 +777,7 @@ pub(crate) const OP_SCOPES: [&str; 23] = [
     "feedback",
     "instructions",
     "storage",
+    "stats",
 ];
 pub struct ComposeConfig {
     /// This boot's index rebuild reporter (`DiscoveryPublication::rebuild_progress`): the catalog index open advances it, and the discovery document names it.
@@ -1246,6 +1247,7 @@ async fn compose_inner(
             publisher: real.publisher.clone(),
             lifecycle: real.late_lifecycle.clone(),
             shells: shell_control.clone(),
+            notifier: real.notifier_input.clone(),
         },
         stop.clone(),
     );

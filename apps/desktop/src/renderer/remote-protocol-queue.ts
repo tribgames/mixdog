@@ -188,12 +188,14 @@ const CONVERSATION_CALLS: ReadonlySet<string> = new Set([
   'markSessionRead',
 ]);
 
-// An answer a running turn waits for: it names the request it answers, so its order among other calls says nothing, and a message
-// still uploading its pictures must not hold it.
+// An answer a running turn or command waits for: it names the request it answers, so its order among other calls says nothing, and
+// a message still uploading its pictures must not hold it.
 const TURN_ANSWERS: ReadonlySet<string> = new Set([
   'resolveToolApprovalForSession',
   'answerApprovalNotification',
   'provideSecretInput',
+  'answerShellPrompt',
+  'actOnShellPrompt',
 ]);
 
 // A picked picture's original on its way to the PC (composer-attachments.ts `stageOriginalImage`): megabytes that change nothing

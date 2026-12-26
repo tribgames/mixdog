@@ -36,8 +36,6 @@ export function ConnectorLoginDialogs() {
         .map((login) => (
           <OAuthLoginDialog
             key={login.name}
-            portal
-            id={`connector-${login.name}`}
             closeLabel={t('Close OAuth login')}
             flow={login.flow ?? {}}
             error={caughtNotice(login.error)}
@@ -45,7 +43,6 @@ export function ConnectorLoginDialogs() {
             paste={{
               title: t('Sign-in redirect URL or code'),
               placeholder: t('Paste the final redirect URL or code'),
-              ariaLabel: t('Sign-in redirect URL or code'),
               error: errors[login.name] || '',
               onSubmit: (callbackUrl, form) => {
                 setErrors((current) => ({ ...current, [login.name]: '' }));

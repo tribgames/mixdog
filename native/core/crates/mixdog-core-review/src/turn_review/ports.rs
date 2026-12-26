@@ -316,6 +316,29 @@ pub trait ReviewGit: Send + Sync {
     }
 }
 
+/// The input of `git check-ignore -z --stdin`. It takes no literal pathspecs, so a name whose leading `:` it would read as magic
+/// goes in as `./:name`; [`ignored_paths`] answers it as it was given.
+pub(super) fn check_ignore_input(paths: &[impl AsRef<str>]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for path in paths.iter().map(AsRef::as_ref) {
+        if path.starts_with(':') {
+            input.extend_from_slice(b"./");
+        }
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    input
+}
+
+/// The paths `git check-ignore -z --stdin` answered.
+pub(super) fn ignored_paths(stdout: &[u8]) -> impl Iterator<Item = &str> {
+    stdout
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(|path| path.strip_prefix("./").filter(|name| name.starts_with(':')).unwrap_or(path))
+}
+
 /// What runGitOffThread takes besides the arguments.
 #[derive(Clone, Debug)]
 pub struct GitOptions {

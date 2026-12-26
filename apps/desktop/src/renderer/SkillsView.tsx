@@ -35,7 +35,6 @@ export const SkillsPane = memo(function SkillsPane({ active }: { active: boolean
           active={active}
           createOpen={createOpen}
           onCreateOpenChange={setCreateOpen}
-          portalConfirm
         />
       </div>
     </div>

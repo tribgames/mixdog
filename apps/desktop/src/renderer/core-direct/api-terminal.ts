@@ -7,6 +7,7 @@ import { readTerminalActivityEvent, type TerminalActivityEvent } from '../../sha
 import type { TerminalFeedPosition } from '../../shared/terminal-feed-reader';
 import { terminalActivityChanges, terminalReply, terminalSizeOwnerChanges } from '../../shared/terminal-protocol';
 import type { TerminalSizeOwner, TerminalSizeOwnerEvent } from '../../shared/terminal-size-owner';
+import { endingTerminal, followCoreTerminals } from '../session-terminal-tabs';
 import type { TerminalDataEvent } from './terminal-data-buffer';
 import {
   type CarriedTerminal,
@@ -211,6 +212,12 @@ export function createTerminalApi(ctx: DirectContext, options?: { deferredDetach
       }
     }
     if (snapshot || (change.type === 'section' && change.section === 'terminalTabs')) {
+      const client = connection.protocolClient();
+      followCoreTerminals(
+        sectionValue('terminalTabs'),
+        client?.store.appFeed()?.epoch,
+        client?.server?.capabilities?.remote?.terminalNumbers
+      );
       // A window never claims a size ('' owns nothing): a phone's grid is followed.
       for (const event of terminalSizeOwnerChanges(owners, sectionValue('terminalTabs'), '')) {
         for (const listener of [...sizeOwnerListeners]) listener(event);
@@ -409,6 +416,7 @@ export function createTerminalApi(ctx: DirectContext, options?: { deferredDetach
     },
     async termDispose(id: unknown): Promise<void> {
       const tab = id as string;
+      endingTerminal(tab);
       clearTabState(tab);
       evictInflight(tab);
       // A new tab under this id has a feed of its own, which its ensure attaches; an attach in flight is the old tab's.

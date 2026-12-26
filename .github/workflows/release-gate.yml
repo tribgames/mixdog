@@ -2548,7 +2548,7 @@ jobs:
     name: core-build (linux)
     needs: changes
     if: needs.changes.outputs.core_build == 'true'
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.runner == 'mixdog-pc-linux' && 60 || 90 }}
     runs-on: ${{ matrix.runner }}
     outputs:
       archive_id: ${{ steps.archive.outputs.artifact-id }}
@@ -3353,7 +3353,7 @@ jobs:
     name: core-tests (macos)
     needs: changes
     if: needs.changes.outputs.core == 'true' && needs.changes.outputs.core_macos == 'true'
-    timeout-minutes: 120
+    timeout-minutes: ${{ needs.changes.outputs.macos_build == 'mixdog-m4-build' && 60 || 120 }}
     runs-on: ${{ needs.changes.outputs.macos_build }}
     defaults:
       run:
@@ -3719,8 +3719,9 @@ jobs:
     name: core-tests (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.core == 'true' && needs.changes.outputs.core_windows == 'true'
-    # A hosted runner's four cores: 47 minutes of build (run 46606774374) before every test in one leg.
-    timeout-minutes: 180
+    # A hosted runner's four cores: 47 minutes of build (run 46606774374) before every test in one leg. The PC's longest of 68 runs
+    # took 28 (run 50859925869).
+    timeout-minutes: ${{ needs.changes.outputs.windows_build == 'mixdog-pc' && 60 || 180 }}
     runs-on: ${{ needs.changes.outputs.windows_build }}
     strategy:
       matrix:
@@ -4645,7 +4646,7 @@ jobs:
     name: core-real (${{ matrix.os }})
     needs: changes
     if: (github.event_name != 'pull_request' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.core_scripts == 'true')) || (github.event_name == 'pull_request' && needs.changes.outputs.core_scripts == 'true') || needs.changes.outputs.shipped == 'true'
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.gate != '' && 120 || 60 }}
     # actions: read for the release's call, which waits for the shipped build of the same run (below).
     permissions:
       contents: read

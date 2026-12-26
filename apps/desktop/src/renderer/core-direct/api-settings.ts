@@ -14,6 +14,7 @@ import {
   requiredNotificationVolume,
   requiredSessionRetentionSetting,
 } from '../../shared/settings-input';
+import { shownOncePath } from '../../shared/shown-once';
 import { windowOfReply } from './client.ts';
 import type { DirectContext } from './context.ts';
 import { withDirectErrors } from './errors.ts';
@@ -144,6 +145,9 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     writeMarkdownDefaultView: (view) => op('writeMarkdownDefaultView', ['', view]),
     dismissDiskNotice: (volume) =>
       withDirectErrors(ctx.call('config/value/write', diskNoticeDismissal(volume)).then(() => undefined)),
+    noteShownOnce: async (what, value) => {
+      await withDirectErrors(ctx.call('config/value/write', { path: shownOncePath(what), value }));
+    },
     rotateRemoteAccess: () => access('remoteAccessRotate'),
     revokeRemoteAccessClient: (clientId) => access('remoteAccessRevokeClient', [clientId]),
     setRemoteAccessEnabled: (enabled) => op('remoteAccessSetEnabled', [enabled]),

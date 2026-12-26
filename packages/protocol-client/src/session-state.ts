@@ -14,6 +14,7 @@ import { asObj, isObj } from './obj.ts';
 import type { Obj } from './obj.ts';
 import {
   heldInPlace,
+  keepWholeThought,
   historyPositionOf,
   isTranscriptUndrawnToolRow,
   itemRows,
@@ -24,6 +25,7 @@ import {
   rowsOf,
   setHistoryPositions,
   textPaints,
+  thoughtText,
 } from './rows.ts';
 import {
   adoptHeldText,
@@ -86,6 +88,27 @@ function appendLive(live: Live, delta: string): Live {
 /** Whether the live row shows an unfinished line (`liveFields` sets `streamingPartial`). */
 const showsPartial = (live: Live): boolean => (live.lines ? live.rest !== '' : /\S/.test(live.rest));
 
+/** The thinking the model is at: the reasoning item in progress and its text so far. Its row enters the rows when it ends;
+ *  the core tells it ended before the text that follows it, or that text goes on under it while its words are still to come:
+ *  while it is live it stands after every row held. */
+interface Thought {
+  readonly id: string;
+  readonly turnId?: string;
+  readonly text: string;
+  /** Something of it paints: a provider that tells no thinking opens an item and says nothing in it. */
+  readonly said: boolean;
+  /** The text that was live as it began: it stands after that one, and before any begun since. */
+  readonly behind?: string | undefined;
+}
+const thoughtOf = (id: string, text: string, turnId: unknown, behind: string | undefined): Thought => ({
+  id,
+  text,
+  said: /\S/.test(text),
+  behind,
+  ...(typeof turnId === 'string' && turnId ? { turnId } : {}),
+});
+const isLiveThought = (item: Obj): boolean => item.type === 'reasoning' && asObj(item.meta).status === 'inProgress';
+
 /** The reducer state of one thread feed. */
 export interface SessionFold {
   readonly sessionId: string;
@@ -94,6 +117,8 @@ export interface SessionFold {
   /** Fields owned by section notifications and `thread/snapshot.state`; an absent field is absent here. */
   readonly fields: Readonly<Obj>;
   readonly live: Live | null;
+  /** The thinking in progress (null: none). */
+  readonly thought?: Thought | null;
   /** How many times the rows changed structure (`structureRevision`: an item entered, was replaced, or the log was cut back). */
   readonly structureRevision: number;
   /** A live row has shown an unfinished line (`streamingPartial`) since the fold began: from then on the field is held, `null`
@@ -109,7 +134,7 @@ export interface SessionFold {
    *  (the reducer spreads the fold). test/framed-states.test.ts fails when either stops holding. */
   readonly origin?: object;
   /** The ids of the core items this fold holds, oldest first: the snapshot's, then each item the feed brought, whether or not it
-   *  has a row (a reasoning item has none, a run of tool calls is one card). A `thread/resume` window counts these, and the first
+   *  has a row (thinking with no word has none, a run of tool calls is one card). A `thread/resume` window counts these, and the first
    *  is where the window begins (`transcriptWindowStart`); both are read here, never counted beside the fold. */
   readonly coreItems?: readonly string[];
   /** What the core holds above the window, as its last snapshot or history reset said: 'held', the thread's start is inside
@@ -186,12 +211,14 @@ function boundaryItem(s: SessionFold, held: readonly string[], shown: string): n
 
 const ownRow: RowOwner = (row, item) => void rowItems.set(row, item);
 /** `ownRow` for a record stored after its rows were shown: a row shown for it is held in place of the stored row when the
- *  two are the same row (`heldInPlace`); otherwise the stored row takes its texts (`adoptHeldText`). */
-const ownShown = (shown: readonly Obj[] | undefined): RowOwner => {
-  if (!shown?.length) return ownRow;
+ *  two are the same row (`heldInPlace`); otherwise the stored row takes its texts (`adoptHeldText`). A thought told with its
+ *  record alone takes the text it streamed (`keepWholeThought`). */
+const ownShown = (shown: readonly Obj[] | undefined, thought: Thought | null): RowOwner => {
+  if (!shown?.length && !thought) return ownRow;
   return (row, item) => {
     ownRow(row, item);
-    const prior = shown.find((candidate) => candidate.id === row.id && rowItems.get(candidate) === item);
+    if (thought?.id === item) keepWholeThought(row, thought);
+    const prior = shown?.find((candidate) => candidate.id === row.id && rowItems.get(candidate) === item);
     if (!prior) return undefined;
     if (heldInPlace(row, prior)) {
       provisionalRows.delete(prior);
@@ -381,8 +408,14 @@ function withHeld(
   };
 }
 
-/** The folding of a notification a positioned fold reads its own way; undefined for one it folds as any fold does. */
-function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotification): SessionFold | undefined {
+/** The folding of a notification a positioned fold reads its own way; undefined for one it folds as any fold does.
+ *  `thought`: the thinking in progress as the notification found it. */
+function applyPositioned(
+  s: SessionFold,
+  held: HeldWindow,
+  n: JsonRpcNotification,
+  thought: Thought | null
+): SessionFold | undefined {
   const p = asObj(n.params);
   switch (n.method) {
     case 'turn/started':
@@ -398,7 +431,7 @@ function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotificatio
       // are the rows of the running turn no record shows yet: they stand at the newest end until their record is told.
       const item = asObj(p.item);
       const live = s.live?.id === item.id && n.method === 'item/completed' ? null : s.live;
-      const rows = notifiedRows(n, item);
+      const rows = notifiedRows(n, item, thought);
       const [row] = rows;
       if (n.method === 'item/completed' && (row === undefined || isWithdrawnItem(item))) {
         const targetId = String(item.id);
@@ -423,19 +456,20 @@ function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotificatio
         return p.roomView === undefined ? s : { ...s, fields: withRoomViewField(s.fields, p.roomView) };
       }
       if (p.lineage !== held.lineage) return s;
-      const changed = transcriptChanged(held, p.change, ownShown(s.loose));
+      const changed = transcriptChanged(held, p.change, ownShown(s.loose, thought));
       if (!changed) return s;
       // The rows shown for the record until it was stored give way to its unit: they are the same rows, by identity.
       const gone = new Set<unknown>([...changed.items, ...changed.rows.map((row) => row.id)]);
       const prior = s.loose ?? [];
       const kept = prior.filter((row) => !gone.has(rowItems.get(row)) && !gone.has(row.id));
       const next = withHeld(s, changed.window, kept.length === prior.length ? prior : kept, true, [changed.position]);
-      return s.live && gone.has(s.live.id) ? withLive(next, null) : next;
+      return withoutThought(s.live && gone.has(s.live.id) ? withLive(next, null) : next, (id) => gone.has(id));
     }
     case 'thread/window/changed': {
       const window = windowChanged(held, p, ownRow);
       const next = withHeld(s, window, unshown(window, s.loose ?? []), true, null);
-      return s.live && shownIn(window, s.live.id) ? withLive(next, null) : next;
+      const shown = (id: unknown): boolean => shownIn(window, id);
+      return withoutThought(s.live && shown(s.live.id) ? withLive(next, null) : next, shown);
     }
     case 'thread/historyReset': {
       // A clear leaves nothing. A rewind keeps what the history holds up to its boundary: the records after it in its run go
@@ -850,11 +884,13 @@ function fieldsOfState(state: Obj): Obj {
 }
 
 /** The rows a notification folds `item` to. A reply that completes blank has none, as after a reload: the core stores no row
- *  of whitespace, and completes a live reply that way only to end its live row. */
-function notifiedRows(n: JsonRpcNotification, item: Obj): Obj[] {
+ *  of whitespace, and completes a live reply that way only to end its live row. `thought`: the thinking in progress, whose
+ *  row keeps the text it streamed. */
+function notifiedRows(n: JsonRpcNotification, item: Obj, thought: Thought | null): Obj[] {
   const blank = item.type === 'agentMessage' && typeof item.text === 'string' && !/\S/.test(item.text);
   if (n.method === 'item/completed' && blank) return [];
   const rows = itemRows(item);
+  if (thought && thought.id === item.id) for (const row of rows) keepWholeThought(row, thought);
   if (item.type === 'roomRow') return rows;
   const turnId = typeof asObj(n.params).turnId === 'string' ? String(asObj(n.params).turnId) : '';
   if (!turnId) return rows;
@@ -918,6 +954,48 @@ function beforeText(s: SessionFold, method: string, p: Obj): SessionFold {
   return s.held && shownIn(s.held, item.id) ? s : withLiveHeld(s);
 }
 
+/** `s` with the thinking `method` tells of: begun, or grown by a delta; undefined when it tells of none. The text it began
+ *  behind is held as it says its first word (`withLiveHeld`): the thought stands after it. */
+function withThinking(s: SessionFold, method: string, p: Obj): SessionFold | undefined {
+  const at = (thought: Thought): SessionFold => ({
+    ...(thought.said && s.live?.id === thought.behind ? withLiveHeld(s) : s),
+    thought,
+  });
+  if (method === 'item/reasoning/textDelta') {
+    const id = String(p.itemId);
+    const delta = typeof p.delta === 'string' ? p.delta : '';
+    const { thought } = s;
+    if (thought?.id !== id) return at(thoughtOf(id, delta, p.turnId, s.live?.id));
+    return at({ ...thought, text: thought.text + delta, said: thought.said || /\S/.test(delta) });
+  }
+  const item = asObj(p.item);
+  if (method !== 'item/started' || item.type !== 'reasoning') return undefined;
+  const begun = at(thoughtOf(String(item.id), thoughtText(item), p.turnId, s.live?.id));
+  // The item is held from here on, as one with a row is.
+  return s.held ? begun : { ...begun, coreItems: holding(begun.coreItems ?? [], item) };
+}
+
+/** `s` without the row that holds the text `id` (`withLiveHeld`), and that text: a core up to 1.5.9, which a phone or another
+ *  PC's app may still be connected to, goes on with the text it had begun before a thought. */
+function resumed(s: SessionFold, id: string): { s: SessionFold; text: string } {
+  const row = s.items[placeOfRow(s.items, id)];
+  if (!row || !isHeldText(row)) return { s, text: '' };
+  const loose = (s.loose ?? []).filter((held) => held !== row);
+  const left = s.held
+    ? withHeld(s, s.held, loose, false, NO_POSITIONS)
+    : withoutItems(s, (held) => held === row, s.live);
+  return { s: left, text: String(row.text) };
+}
+
+/** `s` as `method` leaves its thinking: none once its item ends, or its turn, or the history it stood in. */
+function thinkingEnded(s: SessionFold, method: string, p: Obj): SessionFold {
+  if (method === 'turn/started' || method === 'turn/completed' || method === 'thread/historyReset')
+    return withoutThought(s, () => true);
+  return method === 'item/completed' ? withoutThought(s, (id) => id === asObj(p.item).id) : s;
+}
+const withoutThought = (s: SessionFold, ended: (id: string) => boolean): SessionFold =>
+  s.thought && ended(s.thought.id) ? { ...s, thought: null } : s;
+
 /** Removes rows matching `drop` from a non-positioned fold, updating transcript cache and `coreItems`. */
 function withoutItems(s: SessionFold, drop: (row: Obj) => boolean, live: Live | null): SessionFold {
   let first = -1;
@@ -960,30 +1038,51 @@ const withField = (s: SessionFold, key: string, value: Json | undefined): Sessio
 /** Rows of the snapshot's items, yielding every `ITEMS_PER_STEP` so a long transcript folds in budgeted turns. The merged transcript
  * is built in steps too and cached before the state is returned, so the first read does not pay for it. */
 const ITEMS_PER_STEP = 16;
+
+/** The reply a snapshot tells as streaming, and how many of its rows came before it. */
+interface Streaming {
+  readonly item: Obj;
+  readonly row: Obj;
+  readonly after: number;
+}
+/** `streaming` among `items` once something follows it: a text whose record is still to come stands as the row the feed left
+ *  it (`withLiveHeld`). */
+function holdStreamed(items: Obj[], { item, row, after }: Streaming): void {
+  if (!/\S/.test(String(row.text))) return;
+  rowItems.set(row, String(item.id));
+  provisionalRows.add(row);
+  items.splice(after, 0, row);
+}
 function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
   const p = asObj(snapshot);
   const source = Array.isArray(p.items) ? p.items : [];
   const items: Obj[] = [];
   const coreItems: string[] = [];
-  // The reply streaming, and how many of the snapshot's rows came before it.
-  let streaming: { item: Obj; row: Obj; after: number } | null = null;
+  let streaming: Streaming | null = null;
+  let thought: Thought | null = null;
   for (let i = 0; i < source.length; i++) {
     const item = asObj(source[i]);
     const id = typeof item.id === 'string' ? item.id : undefined;
     if (id !== undefined) coreItems.push(id);
+    if (isLiveThought(item)) {
+      const behind = streaming ? String(streaming.item.id) : undefined;
+      thought = thoughtOf(String(id), thoughtText(item), asObj(item.meta).turnId, behind);
+      if (streaming && thought.said) {
+        holdStreamed(items, streaming);
+        streaming = null;
+      }
+      continue;
+    }
     // The reply the turn is streaming (the core's in-progress item, its text so far) is the live row `item/started` and its deltas
     // made, not a settled row: a snapshot taken mid-stream folds to the state the live feed had, and the next delta extends it.
     const row = item.type === 'agentMessage' && asObj(item.meta).status === 'inProgress' ? rowOf(item) : null;
     if (row) {
-      // A text that streamed before it, its record still to come, stands as the row the feed left it (`withLiveHeld`).
-      if (streaming && /\S/.test(String(streaming.row.text))) {
-        rowItems.set(streaming.row, String(streaming.item.id));
-        provisionalRows.add(streaming.row);
-        items.splice(streaming.after, 0, streaming.row);
-      }
+      if (streaming) holdStreamed(items, streaming);
       streaming = { item, row, after: items.length };
     } else {
-      const provisional = isProvisionalToolItem(item, 'snapshot');
+      // A window's records are its units: a text beside them has settled ahead of its own.
+      const provisional =
+        isProvisionalToolItem(item, 'snapshot') || (p.window !== undefined && item.type === 'agentMessage');
       for (const folded of rowsOf(item)) {
         if (id !== undefined) rowItems.set(folded, id);
         if (provisional) provisionalRows.add(folded);
@@ -1015,6 +1114,7 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
     items: shown,
     fields: fieldsOfState(asObj(p.state)),
     live: null,
+    thought,
     structureRevision: shown.length ? 1 : 0,
     frames: 0,
     framedRevision: shown.length ? 1 : 0,
@@ -1040,9 +1140,12 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
     const p = asObj(n.params);
     const section = SECTIONS[n.method];
     if (section) return { ...prior, fields: withSection(prior.fields, section, p.value) };
-    const s = beforeText(prior, n.method, p);
+    const thinking = withThinking(prior, n.method, p);
+    if (thinking) return thinking;
+    const thought = prior.thought ?? null;
+    const s = beforeText(thinkingEnded(prior, n.method, p), n.method, p);
     if (s.held) {
-      const positioned = applyPositioned(s, s.held, n);
+      const positioned = applyPositioned(s, s.held, n, thought);
       if (positioned) return positioned;
     }
     switch (n.method) {
@@ -1078,7 +1181,7 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
           }
           return cleaned;
         }
-        const rows = notifiedRows(n, item);
+        const rows = notifiedRows(n, item, thought);
         const [row] = rows;
         // After a compaction the core sends each row of its window again, archived (`show_archived`). A row this store does not
         // hold lies above its tail window, older than the divider; appended, it showed below the divider, inside the current turn.
@@ -1105,27 +1208,25 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         const id = String(p.itemId);
         const delta = typeof p.delta === 'string' ? p.delta : '';
         const turnId = typeof p.turnId === 'string' && p.turnId ? p.turnId : '';
-        let live: Live;
         if (s.live?.id === id) {
           const base =
             turnId && !s.live.identity.turnId ? { ...s.live, identity: { ...s.live.identity, turnId } } : s.live;
-          live = appendLive(base, delta);
-        } else {
-          live = {
-            id,
-            identity: {
-              id,
-              kind: 'assistant',
-              streaming: true,
-              ...(turnId ? { turnId } : {}),
-              textEpoch: newTextEpoch(),
-              follows: drawnRowBefore(s.items),
-            },
-            ...splitLive(delta),
-            after: rowBefore(s.items),
-          };
+          return withLive(s, appendLive(base, delta));
         }
-        return withLive(s, live);
+        const { s: left, text } = resumed(s, id);
+        return withLive(left, {
+          id,
+          identity: {
+            id,
+            kind: 'assistant',
+            streaming: true,
+            ...(turnId ? { turnId } : {}),
+            textEpoch: newTextEpoch(),
+            follows: drawnRowBefore(left.items),
+          },
+          ...splitLive(text + delta),
+          after: rowBefore(left.items),
+        });
       }
       case 'thread/historyReset': {
         // `hasOlder` speaks of the core's own window (mutation.rs `history_reset`), which may reach further back than this
@@ -1652,6 +1753,10 @@ export function desktopSessionState(
   if (fold.items.length) out.transcriptSpilled = { epoch: 0, rows: 0 };
   if (hostShellJobs !== undefined) out.hostShellJobs = hostShellJobs;
   if (fold.live) Object.assign(out, liveFields(fold.live));
+  if (fold.thought?.said) {
+    const { id, text, turnId } = fold.thought;
+    out.streamingThought = { kind: 'thought', id, text, streaming: true, ...(turnId ? { turnId } : {}) };
+  }
   const approval = nextApproval(requests, fold.sessionId);
   if (approval) {
     out.toolApproval = approval.card;

@@ -322,12 +322,40 @@ pub fn initialize_owned_application(app: &Obj, format: &str, visible: bool) {
     }
 }
 
+/// A property that answers a `Boolean` or an `MsoTriState`; anything else counts as not read.
+fn flag_of(app: &Obj, name: &str) -> Result<bool> {
+    match app.get(name)? {
+        Value::Bool(flag) => Ok(flag),
+        other => other.as_i64().map(|number| number != 0).ok_or_else(|| Error::host(format!("Microsoft Office did not answer {name}."))),
+    }
+}
+
+/// Whether nobody uses a hidden application: it holds no document, is not visible and is not under the user's control
+/// (PowerPoint has no `UserControl`). An application made by automation starts so; one the user started, or took over since,
+/// does not. `own_window` is a PowerPoint window this host itself opened and hid (0 for none): opening one makes `Visible` true
+/// for good, so then the window is looked at instead.
+pub fn application_unused(env: &Env<'_>, app: &Obj, format: &str, own_window: i64) -> Result<bool> {
+    if office_document_count(app, format)? != 0 {
+        return Ok(false);
+    }
+    let visible = if own_window == 0 { flag_of(app, "Visible")? } else { env.platform.window_visible(own_window) };
+    Ok(!visible && (format == "pptx" || !flag_of(app, "UserControl")?))
+}
+
+/// Tells a hidden application this host started to quit, unless somebody uses it by now: then it is left to the user.
+pub fn quit_unused_application(env: &Env<'_>, app: &Obj, format: &str, own_window: i64) -> Result<()> {
+    if application_unused(env, app, format, own_window)? {
+        app.call("Quit", &[])?;
+    }
+    Ok(())
+}
+
 /// `New-HiddenApplication`: a new application that is certainly this host's own process, or none.
 pub fn new_hidden_application(env: &Env<'_>, format: &str, prog_id: &str) -> Result<Obj> {
     let baseline = env.platform.office_process_ids(format);
     let app = env.applications.create(prog_id)?;
     let new_processes = env.platform.office_process_ids(format).into_iter().filter(|id| !baseline.contains(id)).count();
-    if new_processes != 1 {
+    if new_processes != 1 || !application_unused(env, &app, format, 0).unwrap_or(false) {
         drop(app);
         return Err(Error::host("Background Office refused a shared or unidentified application before opening the document."));
     }
@@ -400,6 +428,6 @@ pub fn office_document_count(app: &Obj, format: &str) -> Result<i64> {
     };
     match collection.as_obj() {
         Some(collection) => collection.count(),
-        None => Ok(0),
+        None => Err(Error::host("Microsoft Office did not answer its documents.")),
     }
 }

@@ -3,9 +3,10 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
-import { ExtensionAction, ExtensionItemList, ExtensionItemRow } from './settings/extension-detail';
+import { ExtensionItemList, ExtensionItemRow } from './settings/extension-detail';
 import { HeightSeat } from './transcript-height-motion';
 import { desktopToolComputerReadinessNotice, desktopToolComputerWindowSuccessAt } from './transcript-tool-core';
+import { Button } from './ui/primitives';
 
 /** The window-helper notice is asked once per task: the first refused call of
  *  the turn owns it, later refusals stay quiet, and "OK" closes it for the
@@ -108,7 +109,7 @@ function readinessCard(ready: boolean, taskKey: string) {
             description={t(
               'Sign out and back in to turn it on. Until then only screen viewing and mouse/keyboard are used.'
             )}
-            control={<ExtensionAction onClick={() => dismiss(taskKey)}>{t('OK')}</ExtensionAction>}
+            control={<Button onClick={() => dismiss(taskKey)}>{t('OK')}</Button>}
           />
         )}
       </ExtensionItemList>

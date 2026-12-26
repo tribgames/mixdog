@@ -1,6 +1,6 @@
 // MCP server editor: transport/row helpers, the string and pair list editors
 // and the create/edit dialog.
-import { Plug, Plus, X } from 'lucide-react';
+import { Plug } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { codedErrorCode } from '../../shared/coded-error';
 import { t } from '../i18n';
@@ -8,29 +8,26 @@ import { localizeCodedError } from '../localized-error';
 import {
   caughtNotice,
   describeError,
-  ErrorNotice,
   errorMessageText,
   errorSummary,
   errorWording,
   NoticeDetailDisclosure,
   type ScreenNotice,
-  screenNoticeProps,
   WordedError,
 } from '../ErrorNotice';
 import { errorMessage } from '../editor-pane-session-errors';
 import { record } from '../record-utils';
 import type { SidebarResourceTagTone } from '../sidebar-resource-row';
-import { CompactSwitch } from './capability-controls';
 import type { PanelContext, RecordValue } from './capability-data';
-import {
-  ExtensionAction,
-  ExtensionDetailDialog,
-  ExtensionField,
-  ExtensionItemList,
-  ExtensionItemRow,
-  ExtensionNote,
-} from './extension-detail';
+import { ExtensionBody, ExtensionItemList, ExtensionItemRow, ExtensionNote, ExtensionStatus } from './extension-detail';
 import { PairRows, pairRecord, pairRows, type PairRow } from './pair-list-rows';
+import { Dialog } from '../ui/dialog';
+import { Entries, Entry } from '../ui/entries';
+import { PasswordField, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
+import { Switch } from '../ui/switch';
 
 function mcpTransport(config: RecordValue): string {
   const explicit = String(config.type || config.transport || '').toLowerCase();
@@ -96,45 +93,33 @@ function McpStringListEditor({
 }) {
   const visible = values.length ? values : [''];
   return (
-    <fieldset className="extensions-mcp-list">
-      <legend>{label}</legend>
-      <small>{description}</small>
-      <div className="extensions-mcp-list-rows">
+    <Row title={label} description={description} layout="wide">
+      <Entries
+        addLabel={t('Add')}
+        disabled={busy}
+        onAdd={() => onChange([...visible.filter((value, index) => value || index < values.length), ''])}
+      >
         {visible.map((value, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: rows are plain strings edited by position and never reorder.
-          <div className="extensions-mcp-list-row" key={`${label}-${index}`}>
-            <input
+          <Entry
+            // biome-ignore lint/suspicious/noArrayIndexKey: rows are plain strings edited by position and never reorder.
+            key={index}
+            removeLabel={t('Remove')}
+            disabled={busy || (!value && values.length === 0)}
+            onRemove={() => onChange(visible.filter((_, rowIndex) => rowIndex !== index))}
+          >
+            <TextField
+              label={`${label} ${index + 1}`}
+              mono
               value={value}
               placeholder={placeholder}
               disabled={busy}
               spellCheck={false}
-              onChange={(event) => {
-                const next = [...visible];
-                next[index] = event.currentTarget.value;
-                onChange(next);
-              }}
+              onChange={(text) => onChange(visible.map((entry, at) => (at === index ? text : entry)))}
             />
-            <button
-              type="button"
-              aria-label={t('Remove')}
-              disabled={busy || (!value && values.length === 0)}
-              onClick={() => onChange(visible.filter((_, rowIndex) => rowIndex !== index))}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
+          </Entry>
         ))}
-      </div>
-      <button
-        type="button"
-        className="extensions-mcp-list-add"
-        disabled={busy}
-        onClick={() => onChange([...visible.filter((value, index) => value || index < values.length), ''])}
-      >
-        <Plus aria-hidden="true" size={16} />
-        {t('Add')}
-      </button>
-    </fieldset>
+      </Entries>
+    </Row>
   );
 }
 
@@ -156,9 +141,7 @@ function McpPairListEditor({
   onChange(values: PairRow[]): void;
 }) {
   return (
-    <fieldset className="extensions-mcp-list">
-      <legend>{label}</legend>
-      {description && <small>{description}</small>}
+    <Row title={label} description={description} layout="wide">
       <PairRows
         values={values}
         keyPlaceholder={keyPlaceholder}
@@ -166,7 +149,7 @@ function McpPairListEditor({
         busy={busy}
         onChange={onChange}
       />
-    </fieldset>
+    </Row>
   );
 }
 
@@ -317,7 +300,8 @@ export function McpEditorDialog({
   onClose(): void;
   /** A returned promise keeps the dialog open: its rejection shows in the form. */
   onSave(payload: RecordValue): unknown;
-  onToggle?(): void;
+  /** Gives back the save's promise, for the switch. */
+  onToggle?(): unknown;
   onRemove?(): void;
   /** Starts the explicit OAuth login of a saved server. */
   onConnect?(name: string): void;
@@ -342,6 +326,7 @@ export function McpEditorDialog({
   const [url, setUrl] = useState(String(config.url || ''));
   const [bearer, setBearer] = useState(String(config.bearer_token_env_var || ''));
   const autoDetect = initialTransport === 'autoDetect';
+  const fixed = autoDetect || readOnly;
   const connection = server ? mcpStatus(server) : null;
   const oauth = record(server?.oauth);
   const signedIn = oauth.signedIn === true;
@@ -364,7 +349,7 @@ export function McpEditorDialog({
     !editing && onProbe && transport === 'http' && !authFilled && validHttpUrl(url.trim()) ? url.trim() : '';
   const { probing, probeResult, recheck } = useAuthProbe(probeUrl, onProbe);
   const save = (form: HTMLFormElement, connectAfter: boolean) => {
-    if (autoDetect) return;
+    if (fixed) return;
     const fail = (error: unknown) =>
       setFormError(
         caughtNotice(error, editing ? t("Couldn't save the MCP server.") : t("Couldn't add the MCP server."))
@@ -393,196 +378,184 @@ export function McpEditorDialog({
     }
   };
   return (
-    <ExtensionDetailDialog
-      width="editor"
-      className="extensions-mcp-dialog"
-      titleId="extensions-mcp-dialog-title"
+    <Dialog
+      size="middle"
+      data-extension-dialog="mcp"
       icon={<Plug size={16} aria-hidden="true" />}
       title={editing ? name : t('Add MCP server')}
       onClose={onClose}
-      titleStatus={connection ? { label: connection.label, tone: connection.tone } : undefined}
-      headerControl={
-        editing && onToggle ? (
-          <CompactSwitch
+      badge={<ExtensionStatus status={connection ?? undefined} />}
+      tools={
+        editing &&
+        onToggle && (
+          <Switch
             label={`${name} · ${t('Enabled')}`}
             checked={server?.enabled !== false}
             disabled={busy}
             onChange={() => onToggle()}
           />
-        ) : null
+        )
       }
-      onSubmit={(event) => {
-        event.preventDefault();
-        save(event.currentTarget, false);
-      }}
-      footer={
-        <>
-          {formError && <ErrorNotice {...screenNoticeProps(formError)} />}
-          {editing && onRemove && !readOnly && (
-            <button type="button" className="danger" disabled={busy} onClick={onRemove}>
-              {t('Remove')}
-            </button>
-          )}
-          <button type="button" className="secondary" disabled={busyProp} onClick={onClose}>
-            {t(autoDetect || readOnly ? 'Close' : 'Cancel')}
-          </button>
-          {!autoDetect && !readOnly && (
-            <button type="submit" disabled={busy}>
-              {t('Save')}
-            </button>
-          )}
-        </>
+      onSubmit={(form) => save(form, false)}
+      error={formError}
+      left={
+        editing &&
+        onRemove &&
+        !readOnly && (
+          <Button variant="quiet-danger" disabled={busy} onClick={onRemove}>
+            {t('Remove')}
+          </Button>
+        )
       }
+      cancel={t(fixed ? 'Close' : 'Cancel')}
+      main={fixed ? undefined : { label: t('Save'), busy }}
     >
-      {connection && server && (
-        <>
-          <ExtensionItemList>
-            <ExtensionItemRow
-              icon={<Plug size={16} aria-hidden="true" />}
-              title={t('Connection')}
-              description={server.error ? connectionError : mcpRowDescription(server)}
-              descriptionTitle={hasRawConnectionDetail ? connectionRawError : undefined}
-              tone={connection.tone}
-              control={
-                oauthActions &&
-                (!signedIn ? (
-                  <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
-                    {t('Connect')}
-                  </ExtensionAction>
-                ) : (
-                  <>
-                    <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
-                      {t('Reconnect')}
-                    </ExtensionAction>
-                    <ExtensionAction danger disabled={busy} onClick={() => onDisconnect?.(name)}>
-                      {t('Disconnect')}
-                    </ExtensionAction>
-                  </>
-                ))
-              }
-            />
-          </ExtensionItemList>
-          {hasRawConnectionDetail && <NoticeDetailDisclosure details={[connectionRawError]} />}
-        </>
-      )}
-      {editing ? scopeField : null}
-      <ExtensionField
-        label={t('Name')}
-        note={
-          editing
-            ? t('The server id stays fixed: agent and project switches refer to it.')
-            : t('Shown in the MCP server list.')
-        }
-      >
-        <input
-          name="mcp-name"
-          defaultValue={name}
-          // The id never changes once saved: a rename would orphan the
-          // per-agent and per-project connector switches keyed by it.
-          readOnly={editing}
-          required
-          // biome-ignore lint/a11y/noAutofocus: the dialog's first field takes focus when creating.
-          autoFocus={!editing}
-          disabled={busy || autoDetect}
-          maxLength={80}
-          pattern="[a-z0-9_.-]+"
-        />
-      </ExtensionField>
-      <ExtensionField as="div" className="extensions-mcp-transport-field" label={t('Transport')}>
-        {autoDetect && <ExtensionNote>{t('Auto-detect')}</ExtensionNote>}
-        {!autoDetect && (
-          // biome-ignore lint/a11y/useSemanticElements: a div button group; <fieldset> would change the element tag.
-          <div className="mx-segmented extensions-mcp-transport" role="group" aria-label={t('Transport')}>
-            {(
-              [
-                ['stdio', t('stdio')],
-                ['http', t('Streamable HTTP')],
-              ] as const
-            ).map(([value, text]) => (
-              <button
-                key={value}
-                type="button"
-                className={transport === value ? 'active' : ''}
-                aria-pressed={transport === value}
-                disabled={busy}
-                onClick={() => setTransport(value)}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
+      <ExtensionBody>
+        {connection && server && (
+          <>
+            <ExtensionItemList>
+              <ExtensionItemRow
+                icon={<Plug size={16} aria-hidden="true" />}
+                title={t('Connection')}
+                description={server.error ? connectionError : mcpRowDescription(server)}
+                descriptionTitle={hasRawConnectionDetail ? connectionRawError : undefined}
+                tone={connection.tone}
+                control={
+                  oauthActions &&
+                  (!signedIn ? (
+                    <Button disabled={busy} onClick={() => onConnect?.(name)}>
+                      {t('Connect')}
+                    </Button>
+                  ) : (
+                    <>
+                      <Button disabled={busy} onClick={() => onConnect?.(name)}>
+                        {t('Reconnect')}
+                      </Button>
+                      <Button variant="quiet-danger" disabled={busy} onClick={() => onDisconnect?.(name)}>
+                        {t('Disconnect')}
+                      </Button>
+                    </>
+                  ))
+                }
+              />
+            </ExtensionItemList>
+            {hasRawConnectionDetail && <NoticeDetailDisclosure details={[connectionRawError]} />}
+          </>
         )}
-      </ExtensionField>
-      {transport === 'stdio' ? (
-        // Keyed so a transport switch remounts the fields: the stdio and HTTP inputs sit at the same positions.
-        <Fragment key="stdio">
-          <ExtensionField label={t('Command')}>
-            <input
-              name="mcp-command"
-              defaultValue={String(config.command || '')}
+        <Group>
+          {editing && scopeField}
+          <Row
+            title={t('Name')}
+            description={
+              editing
+                ? t('The server id stays fixed: agent and project switches refer to it.')
+                : t('Shown in the MCP server list.')
+            }
+            layout="wide"
+          >
+            <TextField
+              name="mcp-name"
+              defaultValue={name}
+              // The id never changes once saved: a rename would orphan the
+              // per-agent and per-project connector switches keyed by it.
+              readOnly={editing}
               required
-              disabled={busy}
-              spellCheck={false}
+              disabled={busy || autoDetect}
+              maxLength={80}
+              pattern="[a-z0-9_.-]+"
             />
-          </ExtensionField>
-          <McpStringListEditor
-            label={t('Arguments')}
-            description={t('One command argument per row.')}
-            values={args}
-            placeholder="--argument"
-            busy={busy}
-            onChange={setArgs}
-          />
-          <McpPairListEditor
-            label={t('Environment')}
-            values={env}
-            keyPlaceholder={t('Key')}
-            valuePlaceholder={t('Value')}
-            busy={busy}
-            onChange={setEnv}
-          />
-          <McpStringListEditor
-            label={t('Environment passthrough')}
-            description={t('Environment variable names inherited by the server.')}
-            values={envVars}
-            placeholder="VARIABLE_NAME"
-            busy={busy}
-            onChange={setEnvVars}
-          />
-          <ExtensionField label={t('Working directory')} note={t('Optional')}>
-            <input
-              name="mcp-cwd"
-              defaultValue={String(config.cwd || '')}
-              placeholder="~/code"
-              disabled={busy}
-              spellCheck={false}
-            />
-          </ExtensionField>
-        </Fragment>
-      ) : (
-        !autoDetect && (
-          <Fragment key="http">
-            <ExtensionField label={t('URL')}>
-              <input
-                name="mcp-url"
-                type="url"
-                value={url}
+          </Row>
+          <Row title={t('Transport')} layout="auto">
+            {autoDetect ? (
+              <span className="extensions-note">{t('Auto-detect')}</span>
+            ) : (
+              <Segmented
+                value={transport}
+                disabled={busy}
+                options={[
+                  { value: 'stdio', label: t('stdio') },
+                  { value: 'http', label: t('Streamable HTTP') },
+                ]}
+                onChange={setTransport}
+              />
+            )}
+          </Row>
+        </Group>
+        {transport === 'stdio' && (
+          // Keyed so a transport switch remounts the fields: the stdio and HTTP inputs sit at the same positions.
+          <Group key="stdio">
+            <Row title={t('Command')} layout="wide">
+              <TextField
+                name="mcp-command"
+                mono
+                defaultValue={String(config.command || '')}
                 required
                 disabled={busy}
                 spellCheck={false}
-                onChange={(event) => setUrl(event.currentTarget.value)}
-                onBlur={recheck}
               />
-            </ExtensionField>
-            {probeUrl && probing && <ExtensionNote role="status">{t('Checking…')}</ExtensionNote>}
-            {(probeResult?.auth === 'unreachable' ||
-              (probeResult?.auth === 'none' && Boolean(probeResult.error || probeResult.errorCode))) && (
-              <ExtensionNote tone="danger" role="status">
-                <span title={probeResult.error ? errorMessageText(probeResult.error) || undefined : undefined}>
-                  {probeFailureText(probeResult)}
-                </span>
-              </ExtensionNote>
-            )}
+            </Row>
+            <McpStringListEditor
+              label={t('Arguments')}
+              description={t('One command argument per row.')}
+              values={args}
+              placeholder="--argument"
+              busy={busy}
+              onChange={setArgs}
+            />
+            <McpPairListEditor
+              label={t('Environment')}
+              values={env}
+              keyPlaceholder={t('Key')}
+              valuePlaceholder={t('Value')}
+              busy={busy}
+              onChange={setEnv}
+            />
+            <McpStringListEditor
+              label={t('Environment passthrough')}
+              description={t('Environment variable names inherited by the server.')}
+              values={envVars}
+              placeholder="VARIABLE_NAME"
+              busy={busy}
+              onChange={setEnvVars}
+            />
+            <Row title={t('Working directory')} description={t('Optional')} layout="wide">
+              <TextField
+                name="mcp-cwd"
+                mono
+                defaultValue={String(config.cwd || '')}
+                placeholder="~/code"
+                disabled={busy}
+                spellCheck={false}
+              />
+            </Row>
+          </Group>
+        )}
+        {transport === 'http' && (
+          <Fragment key="http">
+            <Group>
+              <Row title={t('URL')} layout="wide">
+                <TextField
+                  name="mcp-url"
+                  type="url"
+                  mono
+                  value={url}
+                  required
+                  disabled={busy}
+                  spellCheck={false}
+                  onChange={setUrl}
+                  onBlur={recheck}
+                />
+                {probeUrl && probing && <ExtensionNote role="status">{t('Checking…')}</ExtensionNote>}
+                {(probeResult?.auth === 'unreachable' ||
+                  (probeResult?.auth === 'none' && Boolean(probeResult.error || probeResult.errorCode))) && (
+                  <ExtensionNote tone="danger" role="status">
+                    <span title={probeResult.error ? errorMessageText(probeResult.error) || undefined : undefined}>
+                      {probeFailureText(probeResult)}
+                    </span>
+                  </ExtensionNote>
+                )}
+              </Row>
+            </Group>
             {probeResult?.auth === 'oauth' && (
               <ExtensionItemList>
                 <ExtensionItemRow
@@ -593,7 +566,7 @@ export function McpEditorDialog({
                   tone="warn"
                   dataAttributes={{ 'data-mcp-oauth-probe': 'oauth' }}
                   control={
-                    <ExtensionAction
+                    <Button
                       disabled={busy}
                       onClick={(event) => {
                         const form = event.currentTarget.form;
@@ -601,72 +574,75 @@ export function McpEditorDialog({
                       }}
                     >
                       {t('Connect')}
-                    </ExtensionAction>
+                    </Button>
                   }
                 />
               </ExtensionItemList>
             )}
-            <ExtensionField
-              label={t('Bearer token environment variable')}
-              note={t('Environment variable containing the bearer token. The token is not stored.')}
-            >
-              <input
-                name="mcp-bearer-token-env"
-                value={bearer}
-                placeholder="MCP_BEARER_TOKEN"
-                disabled={busy}
-                spellCheck={false}
-                onChange={(event) => setBearer(event.currentTarget.value)}
+            <Group>
+              <Row
+                title={t('Bearer token environment variable')}
+                description={t('Environment variable containing the bearer token. The token is not stored.')}
+                layout="wide"
+              >
+                <TextField
+                  name="mcp-bearer-token-env"
+                  mono
+                  value={bearer}
+                  placeholder="MCP_BEARER_TOKEN"
+                  disabled={busy}
+                  spellCheck={false}
+                  onChange={setBearer}
+                />
+              </Row>
+              <McpPairListEditor
+                label={t('Headers')}
+                values={headers}
+                keyPlaceholder={t('Key')}
+                valuePlaceholder={t('Value')}
+                busy={busy}
+                onChange={setHeaders}
               />
-            </ExtensionField>
-            <McpPairListEditor
-              label={t('Headers')}
-              values={headers}
-              keyPlaceholder={t('Key')}
-              valuePlaceholder={t('Value')}
-              busy={busy}
-              onChange={setHeaders}
-            />
-            <McpPairListEditor
-              label={t('Environment-backed headers')}
-              description={t('Map each HTTP header to an environment variable name.')}
-              values={envHeaders}
-              keyPlaceholder={t('Header')}
-              valuePlaceholder="VARIABLE_NAME"
-              busy={busy}
-              onChange={setEnvHeaders}
-            />
-            <ExtensionField
-              label={t('OAuth client ID')}
-              note={t('Your own app registered with the service. Empty: Mixdog’s, or one registered automatically.')}
-            >
-              <input
-                name="mcp-oauth-client-id"
-                defaultValue={String(config.oauthClientId || '')}
-                autoComplete="off"
-                disabled={busy}
-                spellCheck={false}
+              <McpPairListEditor
+                label={t('Environment-backed headers')}
+                description={t('Map each HTTP header to an environment variable name.')}
+                values={envHeaders}
+                keyPlaceholder={t('Header')}
+                valuePlaceholder="VARIABLE_NAME"
+                busy={busy}
+                onChange={setEnvHeaders}
               />
-            </ExtensionField>
-            <ExtensionField
-              label={t('OAuth client secret')}
-              note={t('Kept in the system keychain. Leave empty to keep the saved one.')}
-            >
-              <input
-                name="mcp-oauth-client-secret"
-                type="password"
-                autoComplete="off"
-                disabled={busy}
-                spellCheck={false}
-              />
-            </ExtensionField>
+              <Row
+                title={t('OAuth client ID')}
+                description={t(
+                  'Your own app registered with the service. Empty: Mixdog’s, or one registered automatically.'
+                )}
+                layout="wide"
+              >
+                <TextField
+                  name="mcp-oauth-client-id"
+                  mono
+                  defaultValue={String(config.oauthClientId || '')}
+                  autoComplete="off"
+                  disabled={busy}
+                  spellCheck={false}
+                />
+              </Row>
+              <Row
+                title={t('OAuth client secret')}
+                description={t('Kept in the system keychain. Leave empty to keep the saved one.')}
+                layout="wide"
+              >
+                <PasswordField name="mcp-oauth-client-secret" disabled={busy} />
+              </Row>
+            </Group>
           </Fragment>
-        )
-      )}
-      {autoDetect && (
-        <ExtensionNote>{t('Built-in auto-detect servers keep their managed connection settings.')}</ExtensionNote>
-      )}
-    </ExtensionDetailDialog>
+        )}
+        {autoDetect && (
+          <ExtensionNote>{t('Built-in auto-detect servers keep their managed connection settings.')}</ExtensionNote>
+        )}
+      </ExtensionBody>
+    </Dialog>
   );
 }
 

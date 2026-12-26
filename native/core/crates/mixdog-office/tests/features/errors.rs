@@ -51,6 +51,13 @@ fn a_document_that_is_not_there_and_an_output_that_is_a_folder_are_named() {
 }
 
 #[test]
+fn a_failure_that_names_a_file_called_cancelled_is_that_failure_and_not_a_cancellation() {
+    let office = Harness::new();
+    let text = refused(&office, json!({ "action": "open", "path": "cancelled.csv" }));
+    assert!(text.starts_with("Error: Office document not found: ") && text.ends_with("cancelled.csv"), "{text}");
+}
+
+#[test]
 fn a_deck_is_not_created_from_a_script() {
     let office = Harness::new();
     let text = refused(&office, json!({ "action": "create", "path": "d.pptx", "script": "x" }));

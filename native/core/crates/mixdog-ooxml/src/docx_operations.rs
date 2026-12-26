@@ -1167,24 +1167,20 @@ fn merged_docx_table(table: &Matched, rows: &[Matched], row: &Matched, cells: &[
         format!("{}{merged}{}", &row_xml[..joined[0].index], &row_xml[end..])
     };
     let row_number = number_of(op.get("row"));
-    let mut next_table = replace_text(
-        &table.xml,
-        &row.xml,
-        &merge_row(&row.xml, cells, &format!("{grid_span}{}", if row_span > 1 { "<w:vMerge w:val=\"restart\"/>" } else { "" })),
-    );
+    let mut merged = vec![(row, merge_row(&row.xml, cells, &format!("{grid_span}{}", if row_span > 1 { "<w:vMerge w:val=\"restart\"/>" } else { "" })))];
     if row_span > 1 {
         let mut row_index = row_number as usize;
         while (row_index as f64) < row_number + row_span as f64 - 1.0 {
             let Some(continuation) = rows.get(row_index) else { break };
             let continuation_cells = row_cell_matches(&continuation.xml);
             if continuation_cells.get(first).is_some() {
-                next_table =
-                    replace_text(&next_table, &continuation.xml, &merge_row(&continuation.xml, &continuation_cells, &format!("{grid_span}<w:vMerge/>")));
+                merged.push((continuation, merge_row(&continuation.xml, &continuation_cells, &format!("{grid_span}<w:vMerge/>"))));
             }
             row_index += 1;
         }
     }
-    next_table
+    // From the last row back, so the positions of the rows before it still hold.
+    merged.iter().rev().fold(table.xml.clone(), |next, (row, xml)| row.replaced_in(&next, xml))
 }
 
 /// `styleOrMergeDocxTableCell(zip, op)`: styles one table cell, or merges it across columns and rows.
@@ -1196,7 +1192,7 @@ pub fn style_or_merge_docx_table_cell(zip: &mut Package, op: &Value) -> Result<V
     let cells = row_cell_matches(&row.xml);
     let Some(cell) = nth(&cells, number_of(op.get("col"))) else { return Err(missing_docx_cell_error(op, &cells)) };
     let next_table = if is_op(op, "set_table_cell_style") {
-        replace_text(&table.xml, &cell.xml, &styled_docx_cell(&cell.xml, op)?)
+        row.replaced_in(&table.xml, &cell.replaced_in(&row.xml, &styled_docx_cell(&cell.xml, op)?))
     } else {
         merged_docx_table(&table, &rows, row, &cells, op)
     };

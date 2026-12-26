@@ -103,6 +103,7 @@ pub mod memory_callers;
 #[cfg(test)]
 mod model_proxy_client_tests;
 mod office_startup;
+mod op_retention;
 pub mod os_probe;
 pub mod pair_code;
 pub mod prewarm_world;
@@ -118,6 +119,7 @@ pub mod session_retention;
 pub mod session_sweep;
 pub mod setup_host;
 pub mod setup_status;
+pub mod shared_stats;
 pub mod shell_name;
 #[cfg(test)]
 mod ssh_origin_tests;

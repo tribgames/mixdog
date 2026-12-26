@@ -110,6 +110,35 @@ crate::client_request_definitions! {
         mutation: op(Approval),
         origins: [Local, Ssh],
     },
+    /// The answer to a command's question that is no secret (section `shellPrompts`); the first one for a prompt takes it. Like an
+    /// approval's answer it is not an op.
+    ShellPromptAnswer => "shell/prompt/answer" {
+        params: v2::shell_prompt::ShellPromptAnswerParams,
+        result: v2::shell_prompt::ShellPromptReplyResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// The password or code a command asks for, from a local or SSH desktop, never a paired relay. Not an op, whose record would
+    /// hold it.
+    ShellPromptProvideSecret => "shell/prompt/provideSecret" {
+        params: v2::shell_prompt::ShellPromptProvideSecretParams,
+        result: v2::shell_prompt::ShellPromptReplyResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh],
+    },
+    /// Closes a command's prompt, stops the command, or runs an ordinary one again where it can ask.
+    ShellPromptAct => "shell/prompt/act" {
+        params: v2::shell_prompt::ShellPromptActParams,
+        result: v2::shell_prompt::ShellPromptReplyResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
     /// Channel-bridge tool call (P §12.1).
     ChannelCall => "channel/call" {
         params: v2::domain::ChannelCallParams,
@@ -3087,6 +3116,42 @@ crate::client_request_definitions! {
         scope: none,
         class: C2,
         mutation: op(Storage),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `getSharedStats`: the statistics people share, and whether this data folder takes part.
+    StatsGetSharedStats => "stats/getSharedStats" {
+        params: v2::stats::StatsGetSharedStatsParams,
+        result: v2::stats::SharedStats,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// The desktop looks for an update: the core asks for the published statistics with it, in the background.
+    StatsLookIn => "stats/lookIn" {
+        params: v2::stats::StatsLookInParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local],
+    },
+    /// Session read action `previewStatsReport`: what the next report to the statistics server holds.
+    StatsPreviewStatsReport => "stats/previewStatsReport" {
+        params: v2::stats::StatsPreviewStatsReportParams,
+        result: v2::stats::StatsReportPreview,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `setStatsSharing`: takes part in the shared statistics, or no more.
+    StatsSetStatsSharing => "stats/setStatsSharing" {
+        params: v2::stats::StatsSetStatsSharingParams,
+        result: v2::stats::StatsSharing,
+        scope: none,
+        class: C2,
+        mutation: op(Stats),
         origins: [Local, Ssh, Relay],
     },
     /// Today's session read action `skillsStatus`.

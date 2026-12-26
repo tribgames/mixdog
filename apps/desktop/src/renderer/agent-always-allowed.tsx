@@ -6,6 +6,8 @@ import { ErrorNotice, errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { createKeyedReadCache } from './keyed-read-cache';
 import { subscribeSetupChanges } from './setup-change-refresh';
+import { Row } from './ui/group';
+import { Button } from './ui/primitives';
 
 const NO_ITEMS: AlwaysAllowedItem[] = [];
 
@@ -127,21 +129,20 @@ function AlwaysAllowed({ api, agentId, active = true }: { api?: AlwaysAllowedApi
   return (
     <section className="agent-create-section agent-profile-always-allowed">
       <h3>{t('Always allowed')}</h3>
-      <div className="connector-switches" data-always-allowed={agentId}>
+      <div data-always-allowed={agentId}>
         {error && <ErrorNotice error={error} />}
         {items.map((item) => (
-          <div key={item.key} className="connector-switch-row" data-always-allowed-item={item.key}>
-            <span className="connector-switch-name">{item.label}</span>
-            <button
-              type="button"
-              className="connector-switches-link"
+          <Row key={item.key} size="sm" layout="auto" title={item.label}>
+            <Button
+              variant="quiet"
+              size="sm"
               disabled={busy}
               aria-label={t('Ask again: {{item}}', { item: item.label })}
               onClick={() => void askAgain(item)}
             >
               {t('Always allowed: Ask again')}
-            </button>
-          </div>
+            </Button>
+          </Row>
         ))}
       </div>
     </section>

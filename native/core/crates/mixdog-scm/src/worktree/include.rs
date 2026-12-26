@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ScmFailure;
 use crate::git::RunOptions;
 use crate::git::nul_records;
+use crate::mutate::LITERAL;
 use crate::repo::hex;
 use crate::repo::on_lane;
 use crate::worktree::errors::WORKTREE_UNSUPPORTED_REPO;
@@ -956,7 +957,7 @@ impl Worktrees {
     ) -> Result<Option<Vec<String>>, ScmFailure> {
         let excludes: Vec<String> = patterns.iter().map(|p| format!("--exclude={p}")).collect();
         let mut selected: Vec<String> = Vec::new();
-        let Some(candidates) = self.list_ignored(root, &["--directory", "--no-empty-directory"], &excludes, &[], cancel).await? else { return Ok(None) };
+        let Some(candidates) = self.list_ignored(root, &["--directory", "--no-empty-directory"], &excludes, None, cancel).await? else { return Ok(None) };
         let Some(ignored) = self.check_ignored(root, &candidates, cancel).await? else { return Ok(None) };
         for path in candidates {
             if ignored.contains(&path) {
@@ -966,7 +967,7 @@ impl Worktrees {
             if !path.ends_with('/') {
                 continue;
             }
-            let Some(files) = self.list_ignored(root, &[], &excludes, &["--", path.as_str()], cancel).await? else { return Ok(None) };
+            let Some(files) = self.list_ignored(root, &[], &excludes, Some(&path), cancel).await? else { return Ok(None) };
             let Some(inside) = self.check_ignored(root, &files, cancel).await? else { return Ok(None) };
             selected.extend(files.into_iter().filter(|f| inside.contains(f)));
             if selected.len() > MAX_PATTERN_MATCHES {
@@ -987,13 +988,15 @@ impl Worktrees {
         root: &Path,
         flags: &[&str],
         excludes: &[String],
-        pathspec: &[&str],
+        inside: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, ScmFailure> {
-        let mut args: Vec<&str> = vec!["ls-files", "-z", "--others", "--ignored"];
+        let mut args: Vec<&str> = vec![LITERAL, "ls-files", "-z", "--others", "--ignored"];
         args.extend(flags);
         args.extend(excludes.iter().map(String::as_str));
-        args.extend(pathspec);
+        if let Some(inside) = inside {
+            args.extend(["--", inside]);
+        }
         let out = self.scm().git.outcome(cancel, root, &args, &RunOptions::read()).await?;
         if !out.success() {
             return Ok(None);

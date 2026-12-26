@@ -222,7 +222,7 @@ fn assistant_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
     ThreadItem::AgentMessage { id: item_id(&id), text: MaybeBlob::Inline(text), imported_tool_runs, meta: finish(meta, row) }
 }
 
-/// A finished thinking row, stored as a display record of its turn: `{kind: 'reasoning', id, content}`.
+/// A finished thinking row, stored as a display record of its turn: `{kind: 'reasoning', id, content, startedAt, at}`.
 fn reasoning_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
     let id = id_of(&mut row);
     let content = take_as::<Vec<String>>(&mut row, "content").unwrap_or_default();

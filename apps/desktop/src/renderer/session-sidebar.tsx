@@ -1379,7 +1379,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       </div>
       <ScmContextMenu state={contextMenu} onClose={closeContextMenu} />
       {busyPrompt && (
-        <SettingsConfirmDialog portal options={busyPromptOptions(busyPrompt)} onClose={() => setBusyPrompt(null)} />
+        <SettingsConfirmDialog options={busyPromptOptions(busyPrompt)} onClose={() => setBusyPrompt(null)} />
       )}
       {sidebarResizeHandle({
         width: displayedSidebarWidth,

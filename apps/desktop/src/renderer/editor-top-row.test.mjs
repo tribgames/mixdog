@@ -169,7 +169,10 @@ test('main tab header: Preview | Rich | Source switch, outline toggle and side p
     onRevealSymbol() {},
   };
   const radios = (html) =>
-    [...html.matchAll(/<button[^>]*aria-checked="(true|false)"[^>]*>([^<]*)<\/button>/g)].map((m) => [m[2], m[1]]);
+    [...html.matchAll(/<button[^>]*aria-checked="(true|false)"[^>]*><span>([^<]*)<\/span><\/button>/g)].map((m) => [
+      m[2],
+      m[1],
+    ]);
   const markdown = renderToStaticMarkup(
     React.createElement(EditorBreadcrumbs, {
       ...base,

@@ -19,7 +19,8 @@ import {
   syncNativePush,
 } from '../native-push-bridge';
 import { readSavedPcs } from '../remote-saved-pcs';
-import { ActionButton, ToggleRow } from './capability-controls';
+import { ToggleRow } from './capability-controls';
+import { Button } from '../ui/primitives';
 
 type PushApi = Partial<DesktopApi>;
 
@@ -144,7 +145,7 @@ function NativePushStatus() {
           : t("Notifications are turned off for this app in your phone's settings.")}
       </p>
       {permission === 'denied' && (
-        <ActionButton onClick={() => void openNativeNotificationSettings()}>{t('Open settings')}</ActionButton>
+        <Button onClick={() => void openNativeNotificationSettings()}>{t('Open settings')}</Button>
       )}
     </>
   );

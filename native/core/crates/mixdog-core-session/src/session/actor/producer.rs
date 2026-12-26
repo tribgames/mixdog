@@ -344,9 +344,17 @@ impl SessionActor {
                 }
                 self.accept_view(Change::Section(section), Vec::new());
             }
-            ProducerMsg::ItemStarted { turn, item } => {
+            ProducerMsg::ItemStarted { turn, mut item } => {
                 if !self.active(&turn) {
                     return;
+                }
+                if let ThreadItem::Reasoning { meta, .. } = &mut item {
+                    meta.at.get_or_insert(self.deps.clock.now_ms());
+                    if super::super::run::Thought::redacted_in(meta)
+                        && let Some(run) = self.run.as_mut()
+                    {
+                        run.live.thought_line();
+                    }
                 }
                 if let ThreadItem::ToolCall { run, .. } = &item {
                     self.visible_progress();
@@ -368,11 +376,15 @@ impl SessionActor {
                 self.stream_heartbeat();
                 let now = self.deps.clock.now_ms();
                 // Whitespace is not output (`onTextDelta` marks the prompt committed only for text that trims to something).
-                if method == "item/agentMessage/delta" && !mixdog_js::js_trim(&text).is_empty() {
-                    self.prompt_shown();
-                    // The retry says something first: its calls come below that text, and none takes a card above it. The text
-                    // begins again where those cards stood, which clients place it after.
+                if matches!(method, "item/agentMessage/delta" | "item/reasoning/textDelta") && !mixdog_js::js_trim(&text).is_empty() {
+                    let said = method == "item/agentMessage/delta";
+                    if said {
+                        self.prompt_shown();
+                    }
+                    // The retry says or thinks something first: its calls come below that, and none takes a card above it. A
+                    // text begins again where those cards stood, which clients place it after.
                     if self.pass_cards()
+                        && said
                         && let Some(live) = self.projected.live.iter().find(|live| *live.item.id() == item).cloned()
                     {
                         let begun = ItemNotificationParams {

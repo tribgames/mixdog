@@ -7,7 +7,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import i18n, { t } from './i18n';
 import { shortTaskId } from '../shared/tool-output-facts.ts';
-import { TOOL_DETAIL_LABELS, shortMachineId, toolActivityFieldValue } from './transcript-tool-format.ts';
+import {
+  TOOL_DETAIL_LABELS,
+  shortMachineId,
+  toolActivityFieldLabel,
+  toolActivityFieldValue,
+} from './transcript-tool-format.ts';
 import { toolActivityStripInstructions, toolStatusLabel } from './transcript-tool-result.ts';
 import { desktopToolActivityItemPresentation, rememberStartedTasks, startedTask } from './transcript-tool-model.ts';
 import { toolActivityMetaLine, toolActivityOutcomeText, ToolRowOutcome } from './transcript-tool-ui.tsx';
@@ -30,6 +35,15 @@ test('tool detail labels resolve in the language active when they are read', asy
     assert.equal(TOOL_DETAIL_LABELS.plan, t('Plan'));
     assert.notEqual(TOOL_DETAIL_LABELS.plan, 'Plan');
     assert.equal(TOOL_DETAIL_LABELS.arguments, t('Arguments'));
+  } finally {
+    await i18n.changeLanguage('en');
+  }
+});
+
+test('a command that may ask the person says so on its card', async () => {
+  try {
+    await i18n.changeLanguage('ko');
+    assert.equal(toolActivityFieldLabel('interactive', 'shell'), '직접 입력');
   } finally {
     await i18n.changeLanguage('en');
   }

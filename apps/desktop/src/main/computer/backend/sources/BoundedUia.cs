@@ -131,16 +131,46 @@ public static class MixBoundedUia
         });
     }
 
-    /// The text of each visible range, or null when the provider refuses it.
-    public static string[] VisibleText(MixUiaDeadline deadline, System.Windows.Automation.AutomationElement element)
+    /// The most units of one visible range that are shown.
+    const int VisibleUnits = 20000;
+
+    /// The first `shown` units of `text` with each of `secrets` (value, marker) replaced by its marker: every place one stands is
+    /// found in the whole text, places that overlap become one marker, and one that begins before `shown` is hidden whole.
+    public static string Hide(string text, int shown, string[][] secrets)
     {
+        var places = new System.Collections.Generic.List<System.Tuple<int, int, string>>();
+        foreach (var secret in secrets ?? new string[0][])
+        {
+            for (int at = text.IndexOf(secret[0], System.StringComparison.Ordinal); at >= 0 && at < shown;
+                at = text.IndexOf(secret[0], at + 1, System.StringComparison.Ordinal))
+                places.Add(System.Tuple.Create(at, at + secret[0].Length, secret[1]));
+        }
+        places.Sort((a, b) => a.Item1 != b.Item1 ? a.Item1.CompareTo(b.Item1) : b.Item2.CompareTo(a.Item2));
+        var hidden = new System.Text.StringBuilder();
+        int read = 0;
+        foreach (var place in places)
+        {
+            if (place.Item1 >= read) hidden.Append(text, read, place.Item1 - read).Append(place.Item3);
+            read = System.Math.Max(read, place.Item2);
+        }
+        shown = System.Math.Min(shown, text.Length);
+        if (read < shown) hidden.Append(text, read, shown - read);
+        return hidden.ToString();
+    }
+
+    /// The text of each visible range with `secrets` hidden, or null when the provider refuses it. It is read far enough past what
+    /// is shown for a secret that begins there to be whole.
+    public static string[] VisibleText(MixUiaDeadline deadline, System.Windows.Automation.AutomationElement element, string[][] secrets)
+    {
+        int longest = 0;
+        foreach (var secret in secrets ?? new string[0][]) longest = System.Math.Max(longest, secret[0].Length);
         return Run(deadline, "the visible text read", () =>
         {
             try
             {
                 var pattern = (System.Windows.Automation.TextPattern)element.GetCurrentPattern(System.Windows.Automation.TextPattern.Pattern);
                 var texts = new System.Collections.Generic.List<string>();
-                foreach (var range in pattern.GetVisibleRanges()) texts.Add(range.GetText(20000));
+                foreach (var range in pattern.GetVisibleRanges()) texts.Add(Hide(range.GetText(VisibleUnits + longest), VisibleUnits, secrets));
                 return texts.ToArray();
             }
             catch { return (string[])null; }

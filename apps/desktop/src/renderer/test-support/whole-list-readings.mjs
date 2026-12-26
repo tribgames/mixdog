@@ -71,8 +71,7 @@ function nextLeaving(previous, rows, leaving) {
   const followed = rows.length > 0 && !previous.some((row) => row.key === rows.at(-1).key);
   const next = new Map(
     [...leaving].filter(
-      ([key, { row }]) =>
-        !keys.has(key) && !(followed && (row._tag === 'BandRest' || row._tag === 'Thinking'))
+      ([key, { row }]) => !keys.has(key) && !(followed && (row._tag === 'BandRest' || row._tag === 'Thinking'))
     )
   );
   for (const [at, row] of previous.entries()) {

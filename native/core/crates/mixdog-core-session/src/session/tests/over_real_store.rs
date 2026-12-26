@@ -1596,6 +1596,24 @@ async fn a_runs_reasoning_grows_one_item_and_completes_it_in_place() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_finished_thought_states_when_it_began_and_ended() {
+    let live = run_live_events().await;
+    let started: Vec<Value> = live
+        .frames()
+        .iter()
+        .filter(|(_, method, params)| method == "item/started" && params["item"]["type"] == "reasoning")
+        .map(|(_, _, params)| params["item"]["meta"]["at"].clone())
+        .collect();
+    let [ThreadItem::Reasoning { meta, .. }] = &live.items().into_iter().filter(|item| matches!(item, ThreadItem::Reasoning { .. })).collect::<Vec<_>>()[..]
+    else {
+        panic!("one reasoning item")
+    };
+    assert!(started.len() == 1 && started[0].is_i64(), "{started:?}");
+    assert_eq!(meta.ext.get("startedAt"), started.first(), "its row keeps the time its live one began");
+    assert!(meta.at >= started[0].as_i64(), "{meta:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_runs_notices_show_with_their_tone() {
     let notices = run_live_events().await.notices();
     let info = notices.iter().find(|notice| notice["ext"]["text"] == "Couldn’t switch model.").expect("the notice");

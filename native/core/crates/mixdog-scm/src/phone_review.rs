@@ -30,6 +30,7 @@ use crate::inspect::status::cache_key;
 use crate::inspect::status::cached_git_root;
 use crate::inspect::status::untracked_lines;
 use crate::inspect::status::worktree_revision;
+use crate::mutate::LITERAL;
 use crate::repo::on_lane;
 
 /// Untracked files a review lists; the rest are only counted.
@@ -481,7 +482,7 @@ pub async fn git_review_diff(git: &Git, cancel: &CancellationToken, cwd: &Path, 
         return Ok(untracked_patch(root_path, path));
     }
     let (_, reference) = resolve_review_ref(git, cancel, root_path, source).await?;
-    let mut args = vec!["--no-optional-locks", "diff"];
+    let mut args = vec!["--no-optional-locks", LITERAL, "diff"];
     args.extend(DISPLAY_DIFF_ARGS);
     args.extend(["--src-prefix=a/", "--dst-prefix=b/", &reference, "--", path]);
     git.text(cancel, root_path, &args, &RunOptions::read()).await

@@ -380,14 +380,15 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-minor);
 }
-/* Context pane: value header with inline default/reset, 10%-snap slider. */
+/* Context pane: the size with its default or reset, over a slider of 10% steps. */
 .route-context-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  min-height: 28px;
   padding: 2px 10px 0;
 }
-.route-context-head strong {
+.route-context-tokens {
   font-size: var(--mx-font-category);
   font-weight: var(--mx-weight-semibold);
 }
@@ -450,45 +451,9 @@
 .route-context-tokens.is-custom {
   color: var(--mx-text-accent);
 }
-.route-context-num {
-  display: inline-flex;
-  align-items: baseline;
-  height: 20px;
-  padding: 0 4px;
-  margin: -1px 0;
-  border: 1px solid var(--mx-text-accent);
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-bg-deep);
-}
-.route-context-num input {
-  width: 36px;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--mx-text);
-  font: inherit;
-  line-height: 18px;
-  text-align: right;
-}
-.route-context-num em {
-  font-style: normal;
-  color: var(--mx-text-muted);
-}
 .route-context-slider {
   display: flex;
   padding: 6px 10px 4px;
-}
-.route-context-slider input {
-  flex: 1;
-  min-width: 0;
-  height: 4px;
-  accent-color: var(--mx-text);
-  cursor: pointer;
-}
-.route-context-slider input:disabled {
-  cursor: default;
-  opacity: var(--mx-op-disabled);
 }
 .route-sheet,
 .route-sheet-flyout {
@@ -584,11 +549,6 @@
 }
 .model-catalog-panel .model-row-copy > small {
   display: none;
-}
-.model-catalog-panel .model-provider-add {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
 }
 .effort-control {
   width: auto;

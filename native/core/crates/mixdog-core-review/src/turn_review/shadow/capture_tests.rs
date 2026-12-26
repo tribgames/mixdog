@@ -347,3 +347,52 @@ async fn a_scratch_index_left_midway_does_not_outlive_the_next_start() {
     next.ensure_state().await.unwrap();
     assert_eq!(left.map(|path| path.exists()), [false, false]);
 }
+
+/// A committed worktree of `[id]/page.tsx` and `i/page.tsx`, a name the first matches as a pattern, and a turn that begins there
+/// and in which both change.
+async fn turn_beside_a_look_alike(dir: &Path) -> (ShadowRepos, Arc<ShadowSnapshot>, Arc<mixdog_spawn::LocalProcessManager>) {
+    let ws = dir.join("ws");
+    copy_tree(&empty_git_repo_template().join("repo"), &ws);
+    let files = ["[id]/page.tsx", "i/page.tsx"].map(|path| ws.join(path));
+    for file in &files {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"a\n").unwrap();
+    }
+    commit_all(&ws);
+    let (_git, repos, processes) = seen_repos(dir, None);
+    let turn = ShadowSnapshot::create(&repos, &ws.to_string_lossy()).await.unwrap();
+    for file in &files {
+        std::fs::write(file, b"b\n").unwrap();
+    }
+    turn.refresh(true).await;
+    (repos, turn, processes)
+}
+
+/// The review of a session that owns `[id]/page.tsx` shows no file its name matches as a pattern.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_shows_no_file_an_owned_path_matches_as_a_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repos, turn, _processes) = turn_beside_a_look_alike(dir.path()).await;
+    let owned = ["[id]/page.tsx".to_owned()];
+    let review = ShadowSnapshot::resume(&repos, &turn.root(), &turn.baseline_tree(), &owned, &[]).await.expect("the review").review();
+    let files: Vec<&str> = review.files.iter().map(|file| file["path"].as_str().unwrap()).collect();
+    assert_eq!(files, ["[id]/page.tsx"]);
+    assert_eq!(review.patch.matches("diff --git").count(), 1, "{}", review.patch);
+}
+
+/// A leading `:` is part of the name, in a session's scope and in the first states a turn records.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_path_with_a_leading_colon_fails_no_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repos, turn, _processes) = turn_beside_a_look_alike(dir.path()).await;
+    let root = repos.state_for_root(&turn.root());
+    let owned = ["i/page.tsx", ":(odd)/page.tsx"].map(str::to_owned);
+    let scoped = root.diff_trees(&turn.baseline_tree(), &turn.current_tree(), Some(&owned)).await.map(|review| review.files.len());
+
+    let file = |path: &str| Path::new(&turn.root()).join(path).to_string_lossy().into_owned();
+    turn.record_file_change(&file(&owned[1]), &ReviewContent::Absent);
+    turn.record_file_change(&file(":(odd)/found.tsx"), &ReviewContent::bytes(b"a\n".to_vec()));
+    turn.refresh(false).await;
+    let recorded: Vec<String> = turn.baseline_files().iter().map(|file| file["path"].as_str().unwrap().to_owned()).collect();
+    assert_eq!((scoped, recorded), (Ok(1), vec![owned[1].clone()]));
+}

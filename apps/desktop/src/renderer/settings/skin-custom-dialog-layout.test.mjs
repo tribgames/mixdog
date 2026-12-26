@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import puppeteer from 'puppeteer-core';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import React, { act } from 'react';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { appStyles } from '../test-support/app-styles.mjs';
 
@@ -13,21 +12,24 @@ const TALL = `data:image/svg+xml,${encodeURIComponent(
 )}`;
 
 test('a tall picture scrolls inside the custom-skin dialog and the apply button stays visible', async (t) => {
-  installTestDom(t, { actEnvironment: false });
+  const { document, root } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'Element', 'Node'] });
   const { SkinCustomDialog } = await import('./skin-custom-dialog');
-  const markup = renderToStaticMarkup(
-    React.createElement(SkinCustomDialog, {
-      prepared: {
-        dataUrl: TALL,
-        accent: '#336699',
-        cast: { hue: 210, sat: 50 },
-        picture: '#808080',
-        swatches: ['#336699', '#6c8b5a'],
-      },
-      onClose() {},
-      onApplied() {},
-    })
+  await act(async () =>
+    root.render(
+      React.createElement(SkinCustomDialog, {
+        prepared: {
+          dataUrl: TALL,
+          accent: '#336699',
+          cast: { hue: 210, sat: 50 },
+          picture: '#808080',
+          swatches: ['#336699', '#6c8b5a'],
+        },
+        onClose() {},
+        onApplied() {},
+      })
+    )
   );
+  const markup = document.querySelector('.mx-dialog-room').outerHTML;
   const skinSheet = await readFile(new URL('./skin-panel.css', import.meta.url), 'utf8');
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
@@ -45,8 +47,8 @@ test('a tall picture scrolls inside the custom-skin dialog and the apply button 
       const r = el.getBoundingClientRect();
       return { top: r.top, bottom: r.bottom, width: r.width, height: r.height };
     });
-  const dialog = await box('.skin-custom-dialog');
-  const apply = await box('.skin-custom-dialog > footer button.primary');
+  const dialog = await box('.mx-dialog-card');
+  const apply = await box('.mx-dialog-foot .is-primary');
   assert.ok(dialog.bottom <= 600 + 0.5, `the dialog fits the window (bottom ${dialog.bottom})`);
   assert.ok(apply.height > 0, 'the apply button has a box');
   assert.ok(
@@ -55,10 +57,10 @@ test('a tall picture scrolls inside the custom-skin dialog and the apply button 
   );
   const image = await box('.skin-focal > img');
   assert.ok(Math.abs(image.height / image.width - 4) < 0.01, 'the picture keeps its proportions');
-  const scroll = await page.$eval('.skin-custom-body', (el) => ({ client: el.clientHeight, height: el.scrollHeight }));
+  const scroll = await page.$eval('.mx-dialog-main', (el) => ({ client: el.clientHeight, height: el.scrollHeight }));
   assert.ok(scroll.height > scroll.client, 'the body scrolls');
   // Scrolling the body brings the accent swatches into view inside it.
-  const swatchInView = await page.$eval('.skin-custom-body', (body) => {
+  const swatchInView = await page.$eval('.mx-dialog-main', (body) => {
     body.scrollTop = body.scrollHeight;
     const b = body.getBoundingClientRect();
     const s = body.querySelector('.skin-swatch').getBoundingClientRect();

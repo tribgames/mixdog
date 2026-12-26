@@ -1,0 +1,21 @@
+.stats-promises {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--mx-text);
+  overflow-wrap: anywhere;
+}
+.stats-promises:lang(ko) {
+  word-break: keep-all;
+}
+.stats-promises > li {
+  display: flex;
+  gap: 8px;
+}
+.stats-promises > li > svg {
+  flex: none;
+  margin-top: calc((var(--mx-line-ui) - 16px) / 2);
+  color: var(--mx-accent);
+}

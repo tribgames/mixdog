@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled, rowTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 async function mountPanel(t) {
@@ -79,10 +80,10 @@ test('the detail rows explain themselves, and plate / accent / toggles apply liv
   const { document, card, html, skin, root } = await mountPanel(t);
   assert.equal(document.querySelector('[aria-label="Panel color"]'), null, 'no detail rows without a skin');
   await act(async () => card('glass-flow').click());
-  const plate = document.querySelector('.skin-seg[aria-label="Panel color"]');
+  const plate = document.querySelector('.mx-segments[aria-label="Panel color"]');
   assert.ok(plate, 'plate is a segmented control');
   assert.match(document.body.textContent, /Color of sidebar and message panels/);
-  assert.equal(plate.querySelector('[aria-pressed="true"]').dataset.value, 'light');
+  assert.equal(plate.querySelector('[aria-checked="true"]').dataset.value, 'light');
   await act(async () => plate.querySelector('[data-value="dark"]').click());
   assert.equal(html.dataset.mixdogSkinPlate, 'dark');
 
@@ -90,7 +91,7 @@ test('the detail rows explain themselves, and plate / accent / toggles apply liv
   await act(async () => swatch.click());
   assert.equal(skin.getSkinAccent(), '#5bb0ff');
   assert.equal(swatch.getAttribute('aria-pressed'), 'true');
-  await act(async () => document.querySelector('.skin-swatch-auto').click());
+  await act(async () => document.querySelector('.skin-swatches .mx-chip-button').click());
   assert.equal(skin.getSkinAccent(), null);
 
   await act(async () => document.querySelector('input[aria-label="Background photo"]').click());
@@ -125,7 +126,7 @@ test('Outer and main panel transparency are two accessible 0-100 sliders that re
     assert.equal(slider.getAttribute('aria-valuetext'), `${value}%`);
   }
   assert.deepEqual(
-    [outer, main].map((slider) => slider.parentElement.querySelector('.skin-slider-value')?.textContent),
+    [outer, main].map((slider) => slider.parentElement.querySelector('output')?.textContent),
     ['50%', '50%']
   );
   assert.doesNotMatch(document.body.textContent, /Skin strength/);
@@ -225,7 +226,7 @@ test('a hover preview is cancelled when the custom-picture dialog opens', async 
     input.dispatchEvent(new window.Event('change', { bubbles: true }));
   });
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  assert.ok(document.querySelector('.skin-custom-dialog'), 'the dialog opened');
+  assert.ok(dialogTitled('Make a skin from my picture'), 'the dialog opened');
   assert.ok(!document.querySelector('.skin-preview-tag'));
   assert.equal(preview().dataset.skinPreview, 'glass-flow');
   await act(async () => root.render(null));
@@ -245,7 +246,7 @@ test('"Add my picture" takes videos and GIFs and refuses a file over 20 MB with 
     document.querySelector('[role="alert"]')?.textContent,
     'This file is larger than 20 MB. Choose a smaller picture or video.'
   );
-  assert.ok(!document.querySelector('.skin-custom-dialog'));
+  assert.ok(!dialogTitled('Make a skin from my picture'));
   const mov = new window.File(['x'], 'clip.mov', { type: 'video/quicktime' });
   Object.defineProperty(input, 'files', { value: [mov], configurable: true });
   await act(async () => {
@@ -273,8 +274,8 @@ test('the custom-picture dialog scrim closes on a tap (pointerdown + click), not
     dom.root.render(React.createElement(SkinCustomDialog, { prepared, onClose: () => closed++, onApplied() {} }))
   );
   const { document, window } = dom;
-  const scrim = document.querySelector('.settings-confirm-layer');
-  const card = document.querySelector('.skin-custom-dialog');
+  const scrim = document.querySelector('.mx-dialog-room');
+  const card = dialogTitled('Make a skin from my picture');
   const Pointer = window.PointerEvent ?? window.MouseEvent;
   const press = (target) =>
     act(async () => {
@@ -315,11 +316,9 @@ test('the custom-picture subject position has one labelled slider per axis; the 
   assert.equal(focal.getAttribute('aria-hidden'), 'true', 'the picture is not announced');
   assert.equal(focal.getAttribute('role'), null);
   assert.equal(focal.hasAttribute('tabindex'), false, 'and is not a tab stop');
-  assert.equal(document.querySelector('fieldset.skin-focal-axes').getAttribute('aria-label'), 'Subject position');
-  const sliders = [...document.querySelectorAll('.skin-focal-axes input[type="range"]')];
-  const nameOf = (input) => document.getElementById(input.getAttribute('aria-labelledby')).textContent;
-  assert.deepEqual(sliders.map(nameOf), ['Horizontal position', 'Vertical position']);
-  const [across, down] = sliders;
+  const [across, down] = ['Horizontal position', 'Vertical position'].map((name) =>
+    rowTitled(name).querySelector('input[type="range"]')
+  );
   const read = () => [
     across.value,
     across.getAttribute('aria-valuetext'),
@@ -392,13 +391,13 @@ test('System / Dark / Light tiles turn the skin off and set the theme; one tile 
   const checked = () => [...document.querySelectorAll('.skin-radios [aria-checked="true"]')].map((r) => r.dataset.skin);
   await act(async () => card('night-city').click());
   assert.deepEqual(checked(), ['night-city']);
-  assert.ok(document.querySelector('.skin-seg[aria-label="Panel color"]'), 'fine tuning shows with a skin');
+  assert.ok(document.querySelector('.mx-segments[aria-label="Panel color"]'), 'fine tuning shows with a skin');
   await act(async () => card('white').click());
   assert.equal(skin.getSkinId(), 'none');
   assert.equal(theme.getDesktopThemePreference(), 'white');
   assert.equal(html.dataset.mixdogTheme, 'light');
   assert.deepEqual(checked(), ['white']);
-  assert.equal(document.querySelector('.skin-seg[aria-label="Panel color"]'), null, 'no fine tuning without a skin');
+  assert.equal(document.querySelector('.mx-segments[aria-label="Panel color"]'), null, 'no fine tuning without a skin');
   await act(async () => card('system').click());
   assert.equal(theme.getDesktopThemePreference(), 'system');
   assert.deepEqual(checked(), ['system']);

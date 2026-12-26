@@ -1,6 +1,9 @@
-import { useId, useRef, useState } from 'react';
-import { ErrorNotice } from './ErrorNotice';
+import { useRef, useState } from 'react';
 import { t } from './i18n';
+import { type ControlSize, Field } from './ui/field';
+import { TextArea } from './ui/fields';
+import { Row } from './ui/group';
+import { Button } from './ui/primitives';
 import { takingInput } from './unsent-input';
 
 const INSTRUCTION_FILE_MAX_BYTES = 256 * 1024;
@@ -16,82 +19,93 @@ async function readInstructionFile(file: File): Promise<{ text: string } | { err
 
 function InstructionEditor({
   label,
-  hint,
+  file,
   value,
   placeholder,
-  persona = false,
+  rows,
+  size,
   disabled,
-  ariaLabel,
   onChange,
   onReset,
 }: {
   label: string;
-  hint: string;
+  /** The file it is kept in. */
+  file: string;
   value: string;
   placeholder?: string;
-  persona?: boolean;
+  rows: number;
+  size: ControlSize;
   disabled: boolean;
-  ariaLabel: string;
   onChange(next: string): void;
   onReset?(): void;
 }) {
-  const id = useId();
   const picker = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
-  return (
-    <div className="agent-instruction-editor" data-kind={persona ? 'persona' : 'agent'}>
-      <div className="agent-instruction-head">
-        <label htmlFor={id}>{label}</label>
-        <code>{hint}</code>
-        {onReset && (
-          <button type="button" disabled={disabled} onClick={onReset}>
-            {t('Reset to default')}
-          </button>
-        )}
-        <button type="button" disabled={disabled} onClick={() => picker.current?.click()}>
-          {t('Load file')}
-        </button>
-        <input
-          ref={picker}
-          type="file"
-          hidden
-          accept={INSTRUCTION_FILE_ACCEPT}
-          aria-label={`${label} · ${t('Load file')}`}
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
-            if (!file) return;
-            void takingInput(readInstructionFile(file)).then((result) => {
-              if ('error' in result) setError(result.error);
-              else {
-                setError('');
-                onChange(result.text);
-              }
-            });
-          }}
-        />
-      </div>
-      <textarea
-        id={id}
-        className={persona ? 'agent-persona-input' : 'agent-create-instructions'}
-        value={value}
-        placeholder={placeholder}
-        spellCheck={false}
-        disabled={disabled}
-        aria-label={ariaLabel}
-        onChange={(event) => onChange(event.currentTarget.value)}
+  const actions = (
+    <>
+      {onReset && (
+        <Button variant="quiet" size={size} disabled={disabled} onClick={onReset}>
+          {t('Reset to default')}
+        </Button>
+      )}
+      <Button variant="quiet" size={size} disabled={disabled} onClick={() => picker.current?.click()}>
+        {t('Load file')}
+      </Button>
+      <input
+        ref={picker}
+        type="file"
+        hidden
+        accept={INSTRUCTION_FILE_ACCEPT}
+        aria-label={`${label} · ${t('Load file')}`}
+        onChange={(event) => {
+          const picked = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (!picked) return;
+          void takingInput(readInstructionFile(picked)).then((result) => {
+            if ('error' in result) setError(result.error);
+            else {
+              setError('');
+              onChange(result.text);
+            }
+          });
+        }}
       />
-      {error && <ErrorNotice summary={error} />}
-    </div>
+    </>
+  );
+  const text = (
+    <TextArea
+      size={size}
+      rows={rows}
+      value={value}
+      placeholder={placeholder}
+      spellCheck={false}
+      disabled={disabled}
+      onChange={onChange}
+    />
+  );
+  if (size === 'sm') {
+    return (
+      <Field label={label} note={file} error={error}>
+        {text}
+        <div className="agent-instruction-actions">{actions}</div>
+      </Field>
+    );
+  }
+  return (
+    <Row title={label} description={file} layout="wide" side={actions} error={error}>
+      {text}
+    </Row>
   );
 }
 
+/** PERSONA.md and AGENT.md: two lines of a `Group`, or (`sm`) two fields of a side panel. */
 export function AgentInstructionEditors({
   persona,
   body,
   disabled,
   bodyDisabled = false,
   mixy = false,
+  size = 'md',
   bodyPlaceholder,
   onPersona,
   onBody,
@@ -103,6 +117,7 @@ export function AgentInstructionEditors({
   bodyDisabled?: boolean;
   /** Mixy: its AGENT.md starts prefilled with the shipped default rules. */
   mixy?: boolean;
+  size?: ControlSize;
   /** Overrides the AGENT.md placeholder (a built-in agent's own wording). */
   bodyPlaceholder?: string;
   onPersona(next: string): void;
@@ -111,12 +126,12 @@ export function AgentInstructionEditors({
   onResetBody?(): void;
 }) {
   return (
-    <div className="agent-instruction-editors">
+    <>
       <InstructionEditor
-        persona
         label={t('Personality')}
-        hint="PERSONA.md"
-        ariaLabel="PERSONA.md"
+        file="PERSONA.md"
+        rows={4}
+        size={size}
         value={persona}
         placeholder={t('Describe its tone, how it addresses you, and its personality')}
         disabled={disabled}
@@ -124,8 +139,9 @@ export function AgentInstructionEditors({
       />
       <InstructionEditor
         label={t('How it works')}
-        hint="AGENT.md"
-        ariaLabel="AGENT.md"
+        file="AGENT.md"
+        rows={size === 'sm' ? 8 : 11}
+        size={size}
         value={body}
         placeholder={
           bodyPlaceholder ??
@@ -139,6 +155,6 @@ export function AgentInstructionEditors({
         onChange={onBody}
         onReset={onResetBody}
       />
-    </div>
+    </>
   );
 }

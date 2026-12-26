@@ -1,14 +1,21 @@
-# Release notes and the update banner
+# Release notes and the update popup
 
 A release's notes are the `## Unreleased` section of `CHANGELOG.md`, with the
 same section in every `changelog/<language>.md`. Deploy stamps it with the
-version and date. After the update the app shows a banner at the foot of the
-left panel, on the PC and on the phone, which leads to these notes. What the
-banner shows stands in the notes too.
+version and date. After the update the app announces the version once, on the PC
+and on the phone (closed on one of them it is closed on the other), and leads
+to these notes:
 
-## The banner
+- A release with new features opens a popup in the middle of the window. It
+  shows the items of the release's banner comment.
+- A release that only mends has no such comment. It leaves a small card at the
+  foot of the left panel.
 
-The banner shows one to four items, one at a time. Write them in a comment at
+What the popup shows stands in the notes too: they open in words alone.
+
+## The popup
+
+The popup shows one to four items, one at a time. Write them in a comment at
 the top of the section, before the first line of the notes:
 
 ```markdown
@@ -17,7 +24,7 @@ the top of the section, before the first line of the notes:
 <!-- release banner
 title: Your own composer
 text: Show only the buttons and info you reach for most.
-picture: composer-editor.png
+picture: drawn:composer
 alt: The model button being dragged into the composer
 open: settings:composer
 
@@ -30,33 +37,42 @@ This release lets you …
 
 GitHub leaves the comment out, in the file and in the release: the notes below
 it already say the same in words. The app takes the comment out of the notes it
-shows and puts each item, with its picture, above them.
+shows.
 
-| Line      | Needed         | What it is                                                                                                         |
-| --------- | -------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `title`   | yes            | What is new, at most 40 characters. Starts the next item.                                                          |
-| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 100 characters.                          |
-| `picture` | no             | A file of `changelog/pictures/`. An item without one shows the common picture, `release-default.png`.              |
-| `alt`     | with a picture | What the picture shows, for who cannot see it.                                                                     |
-| `open`    | no             | `settings:<page>`, the settings page its shortcut opens. A device whose Settings lack that page shows no shortcut. |
+| Line      | Needed         | What it is                                                                                            |
+| --------- | -------------- | ----------------------------------------------------------------------------------------------------- |
+| `title`   | yes            | What is new, at most 40 characters. Starts the next item.                                             |
+| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 100 characters.             |
+| `picture` | no             | A drawing of the app or a file; see below. An item without one shows the file `release-default.png`.  |
+| `alt`     | with a picture | What the picture shows, for who cannot see it.                                                        |
+| `open`    | no             | The place its “Go there” opens; see below. On a device that lacks the place the item shows no button. |
 
 A Hangul, Han or kana character counts as two. Each entry stays on one line, is
 left out rather than left empty, and never holds `-->`, which would end the
 comment there.
 
-A release without the comment is announced as “New version v1.2.3” with the
-common picture, so a release of fixes needs none.
+### Places
+
+- `settings:<page>`: a page of Settings.
+- `panel:files`: the files of the project in use.
+- `window:conversation`: a conversation in a window of its own. A phone has none.
 
 ### Pictures
 
-Pictures are 4:3, 1024 × 768, as `.png`, `.jpg` or `.webp` with a lower-case
-name. They are captures of the running app with its interface in English, as every
-language shows the same picture; never of another language and never drawn. They
-show what the feature does, not how to operate it. The left panel shows them
-about 250 points wide, so show one thing, whole and in the middle. The way to
-these notes and the X lie over the top quarter, on a dark shade: leave nothing
-there that has to be seen. Compress them: only the running version's pictures
-ship, but with every installer and every phone page.
+`drawn:<name>` is a small scene the app draws itself, in the reader's language
+and theme; it plays once as its page comes. There are `drawn:composer`,
+`drawn:panels` and `drawn:windows`
+(`apps/desktop/src/renderer/settings/release-scenes.tsx`).
+
+A file name is a file of `changelog/pictures/`. Files are 4:3, 1024 × 768, as
+`.png`, `.jpg` or `.webp` with a lower-case name. They are captures of the
+running app with its interface in English, as every language shows the same
+file. They show what the feature does, not how to operate it. The popup shows
+them 520 × 240 points large on the PC and 412 × 262 on a phone, cut at the top
+and bottom, so show one thing in the middle. The way to the notes and the X lie
+over the top corners: leave nothing there that has to be seen. Compress them:
+only the running version's files ship, but with every installer and every phone
+page.
 
 ### Other languages
 
@@ -71,5 +87,5 @@ node scripts/check-changelog-locales.mjs --unreleased
 ```
 
 It names every missing picture, alt text or translation, a picture of another
-size, an unknown page, a fifth item and a text that is too long. Deploy runs the same check before it
-releases.
+size, an unknown drawing or place, a fifth item and a text that is too long.
+Deploy runs the same check before it releases.

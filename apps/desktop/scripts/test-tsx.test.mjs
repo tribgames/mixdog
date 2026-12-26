@@ -19,19 +19,22 @@ const cacheRoot = process.env.MIXDOG_TEST_TSX_CACHE_DIR
 
 // Records the temp variables at the moment the loader asks for tsx.
 const observer = `
+  import { existsSync } from 'node:fs';
   import { registerHooks } from 'node:module';
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === 'tsx' && context.parentURL === ${JSON.stringify(loaderUrl)}) {
         globalThis.whileTsxLoads = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+        globalThis.folderWhileTsxLoads = existsSync(process.env.TEMP);
       }
       return nextResolve(specifier, context);
     },
   });
 `;
 
-// Imports a TypeScript module with never-seen source, then waits for tsx's
-// cache entry of it to appear, so the cache location is observed, not assumed.
+// Imports a TypeScript module with never-seen source, then looks for tsx's
+// cache entry of it, so the cache location is observed, not assumed. tsx writes
+// it without telling: at `beforeExit` every write begun has ended.
 const probe = (token, selectedCache = cacheRoot) => `
   import { readdirSync, readFileSync } from 'node:fs';
   import { tmpdir } from 'node:os';
@@ -44,20 +47,20 @@ const probe = (token, selectedCache = cacheRoot) => `
   let before = new Set();
   try { before = new Set(entries()); } catch {}
   const { value } = await import('./typed.ts');
-  let cached = false;
-  for (const deadline = Date.now() + 10_000; !cached && Date.now() < deadline; ) {
+  process.once('beforeExit', () => {
+    let cached = false;
     try {
       cached = entries().some((path) => !before.has(path) && readFileSync(path, 'utf8').includes(${JSON.stringify(token)}));
     } catch {}
-    if (!cached) await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  console.log(JSON.stringify({
+    console.log(JSON.stringify({
     whileTsxLoads: globalThis.whileTsxLoads,
+    folderWhileTsxLoads: globalThis.folderWhileTsxLoads,
     after: { TEMP: process.env.TEMP, TMP: process.env.TMP, hasTMPDIR: 'TMPDIR' in process.env, TMPDIR: process.env.TMPDIR },
     tmpdir: tmpdir(),
     value,
     cached,
-  }));
+    }));
+  });
 `;
 
 async function runProbe(t, { withTmpdir, cacheOverride }) {
@@ -110,6 +113,7 @@ test('an explicit external cache keeps dependency junctions read-only while pres
   const { scratch, report } = await runProbe(t, { withTmpdir: true, cacheOverride: external });
   const expected = join(external, `tsx-${tsxVersion}`);
   assert.deepEqual(report.whileTsxLoads, { TEMP: expected, TMP: expected, TMPDIR: expected });
+  assert.equal(report.folderWhileTsxLoads, true, 'the new cache folder exists before tsx looks at it');
   assert.equal(report.after.TEMP, scratch);
   assert.equal(report.cached, true);
   assert.ok((await readdir(external)).includes(`tsx-${tsxVersion}`));

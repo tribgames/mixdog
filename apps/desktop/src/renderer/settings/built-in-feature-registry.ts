@@ -17,6 +17,14 @@ export interface BuiltInFeatureDefinition {
   description: string;
 }
 
+/** Whether this host has a build of a feature at all, as the feature's own status says. Local Provider runs where the
+ *  runtime pins a llama.cpp build (Windows CUDA, Apple Silicon Metal); Auto effort's own judge needs onnxruntime-node,
+ *  which has no Intel Mac binding. */
+export function builtInFeatureSupported(id: BuiltInFeatureId, status: Record<string, unknown>): boolean {
+  if (id === 'localProvider') return status.platformSupported !== false;
+  return id !== 'autoEffort' || status.supported !== false;
+}
+
 export const BUILT_IN_FEATURES: ReadonlyArray<BuiltInFeatureDefinition> = [
   {
     id: 'git',

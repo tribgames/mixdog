@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import React, { act, useState } from 'react';
 
 import { VISUALIZE_FEEDBACK_TAG } from '../shared/visualize-feedback.ts';
@@ -35,7 +35,15 @@ const tab = {
   panes: [{ kind: 'html', label: 'index.html', target: 'site/index.html', url: '', file: 'site/index.html' }],
 };
 const tagged = (message) => ({ ...message, [VISUALIZE_FEEDBACK_TAG]: 1 });
-const settle = (ms = 0) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+// The panel's delays, deadline and per-second cap run on the test's own clock, so a busy machine passes none of them early.
+let clock = performance.now();
+performance.now = () => clock;
+mock.timers.enable({ apis: ['setTimeout'] });
+const settle = (ms = 0) =>
+  act(async () => {
+    clock += ms;
+    mock.timers.tick(ms);
+  });
 const inspection = {
   viewport: { width: 375, height: 812 },
   page: { width: 500, height: 900 },

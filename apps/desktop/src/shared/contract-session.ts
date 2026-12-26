@@ -302,6 +302,8 @@ export interface DesktopShellJobsState {
 export interface DesktopShellJobRow extends Readonly<Record<string, unknown>> {
   taskId: string;
   command: string;
+  /** What the core names the command by on its row (`row_label`). */
+  label?: string;
   cwd: string;
   startedAt: number | string | null;
   /** The command's result is reported, but its processes are not confirmed
@@ -531,7 +533,7 @@ export interface DesktopTranscriptHistoryPage {
   /** Both ends of a grouped row, independent of the direction that fetched it. */
   positionEdges?: ({ before?: string; after?: string } | null)[];
   /** The core's own continuation past the page's oldest and newest item, when more lies there: a page whose items fold to
-   *  no row (reasoning) still says where the next one begins. */
+   *  no row (thinking with no word) still says where the next one begins. */
   olderCursor?: string;
   newerCursor?: string;
   reset?: boolean;

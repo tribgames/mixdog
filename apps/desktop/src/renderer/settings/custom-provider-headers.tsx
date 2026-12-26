@@ -1,6 +1,5 @@
-import { ChevronDown } from 'lucide-react';
-
 import { t } from '../i18n';
+import { Fold, Row } from '../ui/group';
 import { PairRows, type PairRow } from './pair-list-rows';
 
 // The credential headers the runtime refuses (custom-provider-config.mjs
@@ -36,34 +35,29 @@ export function CustomProviderHeaders({
   const count = rows.filter((row) => row.key.trim() || row.value.trim()).length;
   const blocked = blockedAuthHeader(rows);
   return (
-    <details
-      className="settings-custom-models settings-custom-headers"
+    <Fold
+      title={t('HTTP headers')}
+      note={count > 0 && `· ${count}`}
+      description={t('Optional. Sent with chat, discovery, and test calls.')}
       open={open}
-      onToggle={(event) => onToggle(event.currentTarget.open)}
+      onToggle={onToggle}
     >
-      <summary>
-        <span>
-          {t('HTTP headers')}
-          {count > 0 && <span className="settings-custom-headers-count"> · {count}</span>}
-        </span>
-        <ChevronDown size={14} aria-hidden="true" />
-      </summary>
-      <p>{t('Optional. Sent with chat, discovery, and test calls.')}</p>
-      <PairRows
-        values={rows}
-        keyPlaceholder={t('Header')}
-        valuePlaceholder={t('Value')}
-        busy={disabled}
-        invalid={(row) => isAuthHeader(row.key)}
-        removeLabel={(row) => (row.key.trim() ? t('Remove {{name}}', { name: row.key.trim() }) : t('Remove'))}
-        onChange={onChange}
+      <Row
+        title={t('HTTP headers')}
+        titleHidden
+        layout="wide"
+        error={blocked ? blockedHeaderMessage(blocked) : undefined}
       >
-        {blocked && (
-          <p className="settings-custom-headers-error" role="alert">
-            {blockedHeaderMessage(blocked)}
-          </p>
-        )}
-      </PairRows>
-    </details>
+        <PairRows
+          values={rows}
+          keyPlaceholder={t('Header')}
+          valuePlaceholder={t('Value')}
+          busy={disabled}
+          invalid={(row) => isAuthHeader(row.key)}
+          removeLabel={(row) => (row.key.trim() ? t('Remove {{name}}', { name: row.key.trim() }) : t('Remove'))}
+          onChange={onChange}
+        />
+      </Row>
+    </Fold>
   );
 }

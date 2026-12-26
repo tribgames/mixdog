@@ -67,6 +67,7 @@ import { agentHomeSessionId } from '../shared/core-src/runtime/agent/orchestrato
 import { catchUpClocks } from './use-clock';
 import { agentPoolStore } from './agent-activity-model';
 import type { AgentActivityNode } from './agent-activity-model';
+import { SearchField } from './ui/fields';
 
 import {
   AgentActivityGroup,
@@ -728,22 +729,22 @@ export function AgentActivityPane({
         <div className="agent-group-toolbar session-panel-header-actions">{headerActions}</div>
       )}
       {searching && (
-        <input
-          className="agent-pane-search"
-          type="search"
-          // biome-ignore lint/a11y/noAutofocus: the search button opens this field to type into
-          autoFocus
-          value={query}
-          placeholder={t('Search')}
-          aria-label={t('Search')}
-          onChange={(event) => setQuery(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
-            // The field goes with its focus: the button that opened it takes it back.
-            setSearching(false);
-            searchButton.current?.focus();
-          }}
-        />
+        <div className="agent-search">
+          <SearchField
+            size="sm"
+            autoFocus
+            value={query}
+            placeholder={t('Search')}
+            label={t('Search')}
+            onChange={setQuery}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return;
+              // The field goes with its focus: the button that opened it takes it back.
+              setSearching(false);
+              searchButton.current?.focus();
+            }}
+          />
+        </div>
       )}
       {creating && (
         <Suspense fallback={null}>

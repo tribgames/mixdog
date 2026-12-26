@@ -181,7 +181,7 @@ test('the zoom menu marks the current scale at the end', async (t) => {
 
 test('the account switching menu marks the policy after its title and description', async (t) => {
   const document = await mount(t, h(AccountPolicyMenu, { policy: 'manual', disabled: false, onPolicy: none }));
-  await click(document.querySelector('.provider-accounts-policy'));
+  await click(document.querySelector('[aria-haspopup="menu"]'));
   const drawn = rows(document.querySelector('[role="menu"]'));
   assert.equal(drawn[0][0], 'ManualUses only the selected account.');
   assert.deepEqual(

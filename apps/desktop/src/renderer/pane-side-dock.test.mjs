@@ -2378,6 +2378,46 @@ test("a New Task's pane draws the session panel as a session's does, and its fir
   }
 });
 
+test('attached files open in the panel of a New Task without a project, on the folder they were asked for', async () => {
+  const { restore } = installTestDom(null, {
+    html: '<!doctype html><html><body><main id="root"></main></body></html>',
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node'],
+  });
+  const { renderPaneSideDockView } = await import('./app-shell-side-dock.tsx');
+  const Icon = () => React.createElement('span');
+  let folder = null;
+  const context = {
+    paneWorkspace: { focusLeaf() {} },
+    paneSideDocks: { entryFor: () => closed() },
+    sessionSurfaces: {
+      sessionSideSurfaces: new Map(),
+      sessionDiffs: new Map(),
+      sessionPanelViews: new Map(),
+      sessionSurfaceSources: new Map(),
+      panelViewFronts: new Set(),
+      terminalSurfaces: { prewarm() {} },
+    },
+    sideViewPlaces: { revealedFolder: () => folder },
+    workbenchSideLayout: { layout: { left: [], right: [['source-control']], panel: ['files'] } },
+    sideViewDescriptors: new Map([['source-control', { id: 'source-control', label: 'Source Control', icon: Icon }]]),
+    paneProjectPathFor: () => '',
+    renderRightView: () => null,
+  };
+  const parts = () => {
+    const selection = { kind: 'new', draftId: 'd1' };
+    const leaf = { id: 'pane-draft', activeKey: navigationKey(selection), tabs: [selection] };
+    const dock = renderPaneSideDockView(leaf, true, context).props.children(context.sideViewDescriptors);
+    return dock.props.panelParts.map(({ id }) => id);
+  };
+  try {
+    assert.deepEqual(parts(), [], 'nothing to show yet');
+    folder = { project: 'C:/p', rel: '', nonce: 1 };
+    assert.deepEqual(parts(), ['files']);
+  } finally {
+    restore();
+  }
+});
+
 /** A pane as the app draws it: its tab strip's trailing buttons and its dock with the session panel; with
  *  `composer`, its conversation's composer, whose island goes where the composer dock sends it
  *  (sessionRailPlace: the panel takes it while it draws in this conversation's pane). */

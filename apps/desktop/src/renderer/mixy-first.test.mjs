@@ -142,16 +142,14 @@ function mount(t, { created, name = '', failedStatusReads = 0, failBodyRead = fa
   };
   const submit = async () => {
     await act(async () =>
-      document
-        .querySelector('.agent-create-dialog form')
-        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+      dialog(document).dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
     );
     await settle();
   };
   return { document, calls, opened, render, type, submit };
 }
 
-const dialog = (document) => document.querySelector('.agent-create-dialog');
+const dialog = (document) => document.querySelector('.mx-dialog-card');
 const plus = (document) =>
   document.querySelector(
     '.agent-group-toolbar button[aria-label="Create representative bot"], .agent-group-toolbar button[aria-label="New bot or group room"]'
@@ -178,16 +176,16 @@ test('no Mixy: the pane is empty, the dialog does not auto-open, and on request 
   const shown = await openFromEmptyState(document);
   assert.ok(shown, 'the dialog opened on request');
   assert.equal(shown.querySelector('h2').textContent, 'Create representative bot');
-  const name = shown.querySelector('.agent-create-name');
+  const name = shown.querySelector('input[name="agent-name"]');
   assert.equal(name.value, 'Mixy');
   assert.equal(name.disabled, false, 'the name is editable');
-  assert.ok(shown.querySelector('.agent-create-segments'), 'the face is editable');
+  assert.ok(shown.querySelector('[role="radiogroup"][aria-label="Avatar"]'), 'the face is editable');
   assert.equal(shown.querySelector('.agent-create-preview').dataset.look, 'mixy-none-calm', "Mixy's own look");
   assert.ok(shown.querySelector('.mixy-create-face .agent-contact-badge'), 'the face carries the star');
   assert.doesNotMatch(shown.textContent, /fixed/);
   assert.equal(shown.querySelector('input[name="agent-description"]').value, 'Primary assistant');
   await settle();
-  const body = shown.querySelector('textarea[aria-label="AGENT.md"]');
+  const body = shown.querySelector('textarea[aria-label="How it works"]');
   assert.equal(body.value, DEFAULT_MIXY_BODY, 'prefilled with effective MIXY.md rules');
   assert.equal(body.placeholder, 'Write how the representative bot works.');
   assert.equal(
@@ -203,10 +201,10 @@ test('Mixy made by another client while the dialog is open: what was typed stays
   await settle();
   const shown = await openFromEmptyState(document);
   assert.equal(shown.querySelector('.changed-elsewhere'), null);
-  await type(shown.querySelector('.agent-create-name'), 'Typed');
+  await type(shown.querySelector('input[name="agent-name"]'), 'Typed');
   await act(async () => publishMixyStatus({ created: true, name: 'Theirs' }));
   await settle();
-  assert.equal(dialog(document)?.querySelector('.agent-create-name').value, 'Typed');
+  assert.equal(dialog(document)?.querySelector('input[name="agent-name"]').value, 'Typed');
   assert.equal(dialog(document).querySelector('.changed-elsewhere')?.textContent, 'Changed elsewhere');
 });
 
@@ -375,10 +373,10 @@ async function createRenamedRepresentative(t) {
   const { document, render, type, submit } = mounted;
   await render();
   assert.ok(await openFromEmptyState(document));
-  await type(dialog(document).querySelector('.agent-create-name'), 'Navi');
+  await type(dialog(document).querySelector('input[name="agent-name"]'), 'Navi');
   await act(async () => dialog(document).querySelector('[data-color="#5b9bff"]').click());
-  await type(dialog(document).querySelector('textarea[aria-label="PERSONA.md"]'), '존댓말로 짧게');
-  await type(dialog(document).querySelector('textarea[aria-label="AGENT.md"]'), '# Navi\n\nHelp first.');
+  await type(dialog(document).querySelector('textarea[aria-label="Personality"]'), '존댓말로 짧게');
+  await type(dialog(document).querySelector('textarea[aria-label="How it works"]'), '# Navi\n\nHelp first.');
   await submit();
   return mounted;
 }
@@ -435,7 +433,7 @@ test('creating the representative without editing AGENT.md skips saveLeadAgentBo
   await cleared.render();
   assert.ok(await openFromEmptyState(cleared.document));
   await settle();
-  await cleared.type(dialog(cleared.document).querySelector('textarea[aria-label="AGENT.md"]'), '   ');
+  await cleared.type(dialog(cleared.document).querySelector('textarea[aria-label="How it works"]'), '   ');
   await cleared.submit();
   assert.deepEqual(
     cleared.calls.filter(([call]) => call === 'saveLeadAgentBody'),
@@ -448,7 +446,7 @@ test('if loading Mixy rules fails, AGENT.md is locked so creating does not overw
   await render();
   const shown = await openFromEmptyState(document);
   await settle();
-  const body = shown.querySelector('textarea[aria-label="AGENT.md"]');
+  const body = shown.querySelector('textarea[aria-label="How it works"]');
   assert.equal(body.disabled, true);
   assert.equal(body.value, '');
   assert.match(shown.textContent, /Something went wrong\./);

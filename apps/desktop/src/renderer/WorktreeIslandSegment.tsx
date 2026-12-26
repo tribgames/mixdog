@@ -214,7 +214,7 @@ function useWorktreeSessionActions({
     dialogShown: Boolean(dialog),
     askMerge,
     askRemove,
-    dialog: dialog && <SettingsConfirmDialog options={dialog} portal onClose={() => setDialog(null)} />,
+    dialog: dialog && <SettingsConfirmDialog options={dialog} onClose={() => setDialog(null)} />,
   };
 }
 

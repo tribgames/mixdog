@@ -15,7 +15,7 @@ import {
 } from './MarkdownLink';
 import { PromptNav } from './prompt-nav';
 import { ReplySelectionMenu } from './ReplySelectionMenu';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import { useScrollProgress } from './scroll-progress';
 import { TranscriptList } from './TranscriptList';
 import { createDrawnTurnChanges } from './turn-changes-model';
@@ -138,7 +138,7 @@ function TranscriptRowContexts({
 type RenderRow = (row: TranscriptRowModel, index: number, rows: readonly TranscriptRowModel[]) => ReactNode;
 
 function rowHoldsItem(row: TranscriptRowModel, itemId: string): boolean {
-  if (row._tag === 'ToolActivity') return row.items.some((item) => item.id === itemId);
+  if (row._tag === 'ToolActivity') return groupSteps(row).some((item) => item.id === itemId);
   if (row._tag === 'AssistantPart') return row.item.id === itemId || row.completion?.id === itemId;
   if (row._tag === 'UserMessage' || row._tag === 'Error') return row.item?.id === itemId;
   return false;
@@ -371,7 +371,7 @@ export function ConversationTranscript({
       {source.transcriptHistoryFailed && (
         <div className="mx-toast transcript-history-failed" role="alert" data-tone="error">
           <span className="mx-toast-copy">{t('Part of this conversation could not be loaded.')}</span>
-          <Button className="mx-toast-action" onClick={source.retryTranscriptHistory}>
+          <Button size="sm" className="mx-toast-action" onClick={source.retryTranscriptHistory}>
             {t('Retry')}
           </Button>
         </div>

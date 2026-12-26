@@ -6,6 +6,7 @@ use mixdog_agent::env::RunEvent;
 use mixdog_agent::env::RunObserver;
 use mixdog_agent::env::Stage;
 use mixdog_agent::env::Tone;
+use mixdog_agent::run::DroppedTool;
 use mixdog_core_api::domain::provider::ToolExclusionSink;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::ExcludedTool;
@@ -44,6 +45,16 @@ pub fn sink(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, observer: 
 pub fn request_begin(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, directory: Weak<SessionDirectory>) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || {
         exclusions.begin_request(&thread);
+        refresh_surface(&directory, &thread);
+    })
+}
+
+/// `RunConfig.tool_dropped`: `dropSessionTool`, so the session's later turns on the route that rejected the tool leave it out
+/// from their first request.
+pub fn dropped(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, directory: Weak<SessionDirectory>) -> Arc<dyn Fn(&DroppedTool) + Send + Sync> {
+    Arc::new(move |dropped| {
+        // The run told the user of the drop itself.
+        let _ = exclusions.drop_tool(&thread, dropped);
         refresh_surface(&directory, &thread);
     })
 }

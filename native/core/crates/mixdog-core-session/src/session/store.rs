@@ -3289,6 +3289,10 @@ impl StoreThreads {
                             draft.message_committed();
                         }
                         Some("tool") => tool_rows.push(item.body.clone()),
+                        // A display row: a thought's may still be in the draft.
+                        None => {
+                            landed.insert(item.iid.as_str().to_owned());
+                        }
                         _ => {}
                     },
                     _ => {}
@@ -5153,8 +5157,8 @@ impl super::seams::SensitiveMarks for SensitiveMarksOf {
         }
     }
 
-    fn redact_settled(&self, thread: &ThreadId, text: &str) -> String {
-        self.store.redact_settled_text(thread.as_str(), text)
+    fn redact_settled(&self, thread: &ThreadId, text: &str, places: &mut [usize]) -> String {
+        self.store.redact_settled_text(thread.as_str(), text, places)
     }
 }
 /// [`super::seams::CloseIngest`] over the memory module's `ingest_session` action; `None` when

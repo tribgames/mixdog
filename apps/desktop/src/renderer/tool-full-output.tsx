@@ -565,13 +565,13 @@ export function FullToolOutputButton({ output }: { output: FullToolOutput }) {
       onPointerDown={(event) => event.stopPropagation()}
       onClick={output.load}
     >
-      {fullOutputButtonLabel(output)}
+      {fullOutputButtonLabel(output, t('Show full output'))}
     </button>
   );
 }
 
-function fullOutputButtonLabel(output: FullToolOutput): string {
+export function fullOutputButtonLabel(output: FullToolOutput, ask: string): string {
   if (output.loading) return t('Loading…');
   if (output.failed) return t('Retry');
-  return t('Show full output');
+  return ask;
 }

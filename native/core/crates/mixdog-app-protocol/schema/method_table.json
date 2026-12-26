@@ -227,6 +227,65 @@
     },
     {
       "class": "C2",
+      "method": "shell/prompt/answer",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::shell_prompt::ShellPromptAnswerParams",
+      "result": "v2::shell_prompt::ShellPromptReplyResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "shell/prompt/provideSecret",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh"
+      ],
+      "params": "v2::shell_prompt::ShellPromptProvideSecretParams",
+      "result": "v2::shell_prompt::ShellPromptReplyResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "shell/prompt/act",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::shell_prompt::ShellPromptActParams",
+      "result": "v2::shell_prompt::ShellPromptReplyResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
       "method": "channel/call",
       "mutation": {
         "domain": "channel",
@@ -7684,6 +7743,86 @@
     },
     {
       "class": "C1",
+      "method": "stats/getSharedStats",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsGetSharedStatsParams",
+      "result": "v2::stats::SharedStats",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "stats/lookIn",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local"
+      ],
+      "params": "v2::stats::StatsLookInParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "stats/previewStatsReport",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsPreviewStatsReportParams",
+      "result": "v2::stats::StatsReportPreview",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "stats/setStatsSharing",
+      "mutation": {
+        "domain": "stats",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "stats",
+        "kind": "domain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsSetStatsSharingParams",
+      "result": "v2::stats::StatsSharing",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
       "method": "skills/skillsStatus",
       "mutation": {
         "kind": "none"
@@ -13866,6 +14005,11 @@
     {
       "delivery": "app",
       "method": "shellJobs/host/updated",
+      "params": "SectionUpdate"
+    },
+    {
+      "delivery": "app",
+      "method": "shell/prompts/updated",
       "params": "SectionUpdate"
     },
     {

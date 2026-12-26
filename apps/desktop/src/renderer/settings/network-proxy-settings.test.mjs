@@ -70,16 +70,16 @@ async function answerCapability({ capability, args }) {
   return { value: structuredClone(host) };
 }
 const { createRoot } = await import('react-dom/client');
+const { rowTitled } = await import('../test-support/parts.mjs');
 const { NetworkProxyGroup, preloadNetworkProxy, routeDescription } = await import('./network-proxy-settings.tsx');
 
 // The act commits what the answered reads and saves set.
 const settle = () => act(async () => void (await Promise.allSettled(answers.splice(0))));
-const select = () => document.querySelector('.network-proxy-select');
-const row = (title) =>
-  [...document.querySelectorAll('.network-proxy-row')].find(
-    (el) => el.querySelector('.mixdog-settings__row-title')?.textContent === title
-  );
-const desc = (title) => row(title)?.querySelector('.mixdog-settings__row-desc')?.textContent ?? '';
+const select = () => document.querySelector('[role=combobox][aria-label="How the proxy is used"]');
+const LABELS = { system: 'Use system settings', manual: 'Manual', off: 'Off' };
+const options = () => [...document.querySelectorAll('[role=option]')];
+const row = (title) => rowTitled(title) ?? undefined;
+const desc = (title) => row(title)?.querySelector('.mixdog-settings__row-desc, .mx-field-note')?.textContent ?? '';
 const input = (title) => row(title)?.querySelector('input');
 const type = (el, text) =>
   act(async () => {
@@ -91,11 +91,14 @@ const blur = (el) =>
     el.focus();
     el.blur();
   });
-const choose = (value) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(select(), value);
-    select().dispatchEvent(new window.Event('change', { bubbles: true }));
-  });
+const choose = async (value) => {
+  await act(async () => select().click());
+  await act(async () =>
+    options()
+      .find((option) => option.textContent === LABELS[value])
+      .click()
+  );
+};
 
 async function mounted(fn) {
   const root = createRoot(document.getElementById('root'));
@@ -122,7 +125,7 @@ test('the page opens on the settings read before it, so the groups below stay wh
     await settle();
     await act(async () => root.render(null));
     act(() => root.render(React.createElement(NetworkProxyGroup, { active: true })));
-    assert.equal(select().value, 'off', 'a later visit opens on what was saved');
+    assert.equal(select().textContent, LABELS.off, 'a later visit opens on what was saved');
     await settle();
   } finally {
     await act(async () => root.unmount());
@@ -133,11 +136,13 @@ test('the page opens on the settings read before it, so the groups below stay wh
 test('system mode shows one proxy row naming the route in effect, with the three choices', async () => {
   reset({ route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }) });
   await mounted(async () => {
-    assert.equal(select().value, 'system');
+    assert.equal(select().textContent, LABELS.system);
+    await act(async () => select().click());
     assert.deepEqual(
-      [...select().options].map((option) => option.value),
-      ['system', 'manual', 'off']
+      options().map((option) => option.textContent),
+      Object.values(LABELS)
     );
+    await act(async () => select().click());
     assert.match(desc('Proxy'), /Windows proxy proxy\.corp\.local:8080/);
     assert.equal(row('Proxy address'), undefined, 'the manual rows stay hidden');
     assert.equal(row('Exceptions'), undefined);
@@ -183,7 +188,7 @@ test('exceptions saved before any address keep the chosen Manual rows open', asy
     await settle();
     assert.deepEqual(calls.at(-1), ['setNetworkProxy', [{ exceptions: 'localhost, *.corp.local' }]]);
     assert.equal(host.mode, 'system', 'the saved mode is unchanged until an address is saved');
-    assert.equal(select().value, 'manual');
+    assert.equal(select().textContent, LABELS.manual);
     assert.ok(input('Proxy address'), 'the address row is still there to fill in');
     assert.equal(input('Exceptions').value, 'localhost, *.corp.local');
   });

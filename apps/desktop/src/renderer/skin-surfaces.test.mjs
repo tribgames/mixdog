@@ -38,7 +38,7 @@ const PAGE = `
   <div class="app-shell" id="shell">
     <div class="desktop-body">
       <aside class="workbench-side-panel" data-side="left">
-        <button type="button" class="mixy-empty-create" id="mixy-create">Create representative bot</button>
+        <button type="button" class="mx-button is-set is-primary is-md" id="mixy-create">Create representative bot</button>
         <div class="starter-guide">
           <div class="starter-guide-pill">
             <button type="button" class="starter-guide-toggle"><span class="starter-guide-title" id="starter-title">Getting started</span></button>

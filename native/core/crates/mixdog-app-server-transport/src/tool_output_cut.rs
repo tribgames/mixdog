@@ -1,7 +1,7 @@
-//! The tool output a peer shows, cut where the frame leaves for it. A peer that announced `toolOutput` at initialize (a phone) is
-//! written each notification frame with the outputs of its tool rows cut to the size it shows them at; the frame the feed encoded is
-//! shared by every peer, so the cut belongs to the writer of the one connection. An answer (`thread/items/read`) is not cut: it is how
-//! the peer reads an output whole.
+//! The tool output and the thinking a peer shows, cut where the frame leaves for it. A peer that announced `toolOutput` at
+//! initialize (a phone) is written each notification frame with the outputs of its tool rows cut to the size it shows them at, and
+//! its thoughts to their head; the frame the feed encoded is shared by every peer, so the cut belongs to the writer of the one
+//! connection. An answer (`thread/items/read`) is not cut: it is how the peer reads an output or a thought whole.
 
 use bytes::Bytes;
 use serde_json::Map;
@@ -29,11 +29,16 @@ const LIST_TOOLS: [&str; 4] = ["glob", "find", "list", "ls"];
 /// Said on a cut row beside its length: how many lines the whole output had (its trailing blank space, which the card does not count,
 /// left out), and how many of them were not blank.
 const STATS: &str = "remoteOutputStats";
+/// Said on a cut thought: the [`digest`] of its whole text, by which a peer that holds the text knows it is still the row's.
+const DIGEST: &str = "remoteOutputDigest";
+/// The characters of a thought's head: more than the lines a phone opens it at, for a thought may run to tens of thousands and a
+/// conversation holds many.
+const THOUGHT_CHARS: usize = 2_000;
 
-/// `frame` with the outputs of the tool rows it carries cut to `display`; `frame` itself when it is no notification, carries no tool
-/// row or has nothing over the size.
+/// `frame` with the outputs of the tool rows it carries cut to `display` and its thoughts to their head; `frame` itself when it is
+/// no notification, carries neither or has nothing over the size.
 pub(crate) fn cut_frame(frame: Bytes, display: &Display) -> Bytes {
-    if frame.len() <= display.chars || !contains(&frame, b"\"toolCall\"") {
+    if frame.len() <= display.chars || !(contains(&frame, b"\"toolCall\"") || contains(&frame, b"\"reasoning\"")) {
         return frame;
     }
     let Ok(mut value) = serde_json::from_slice::<Value>(&frame) else { return frame };
@@ -58,9 +63,53 @@ fn walk(value: &mut Value, display: &Display, cut: &mut bool) {
         Value::Object(object) if object.get("type").and_then(Value::as_str) == Some("toolCall") => {
             *cut |= cut_item(object, display);
         }
+        Value::Object(object) if object.get("type").and_then(Value::as_str) == Some("reasoning") => {
+            *cut |= cut_thought(object);
+        }
         Value::Object(object) => object.values_mut().for_each(|item| walk(item, display, cut)),
         _ => {}
     }
+}
+
+/// A thought's text (its whole content, else its summary) cut to its head. One still growing stays whole: its deltas go on from it.
+fn cut_thought(item: &mut Map<String, Value>) -> bool {
+    if status(item) == Some("inProgress") {
+        return false;
+    }
+    let said = |field: &str| {
+        let parts = item.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        parts.filter(|part| !part.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+    };
+    let content = said("content");
+    let whole = if content.is_empty() { said("summary") } else { content };
+    let length = whole.chars().count();
+    if length <= THOUGHT_CHARS {
+        return false;
+    }
+    let kept: String = whole.chars().take(THOUGHT_CHARS).collect();
+    item.insert("content".to_owned(), json!([kept]));
+    item.insert("summary".to_owned(), json!([]));
+    if let Some(ext) = ext_of(item) {
+        ext.insert(TRUNCATED.to_owned(), json!(length));
+        ext.insert(DIGEST.to_owned(), json!(digest(&whole)));
+        ext.insert(ON_REQUEST.to_owned(), Value::Bool(true));
+    }
+    true
+}
+
+/// Two 32-bit FNV-1a lanes over the UTF-16 units (`textDigest` of the protocol client's `cut-output.ts`).
+fn digest(text: &str) -> String {
+    let lane = |seed: u32, prime: u32| text.encode_utf16().fold(seed, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(prime));
+    format!("{:08x}{:08x}", lane(0x811c_9dc5, 0x0100_0193), lane(0x9e37_79b1, 0x85eb_ca6b))
+}
+
+fn status(item: &Map<String, Value>) -> Option<&str> {
+    item.get("meta").and_then(|meta| meta.get("status")).and_then(Value::as_str)
+}
+
+/// The item's `meta.ext`, made when it has none.
+fn ext_of(item: &mut Map<String, Value>) -> Option<&mut Map<String, Value>> {
+    item.entry("meta").or_insert_with(|| json!({})).as_object_mut()?.entry("ext").or_insert_with(|| json!({})).as_object_mut()
 }
 
 /// One tool row's outputs: the text its card is drawn from (`output`, else `run.result`) and the raw result, of a tool the card facts
@@ -102,9 +151,7 @@ fn cut_item(item: &mut Map<String, Value>, display: &Display) -> bool {
     if notes.is_empty() {
         return entries_cut;
     }
-    if let Some(ext) = item.get_mut("meta").and_then(Value::as_object_mut).map(|meta| meta.entry("ext").or_insert_with(|| json!({})))
-        && let Some(ext) = ext.as_object_mut()
-    {
+    if let Some(ext) = ext_of(item) {
         ext.insert(TRUNCATED.to_owned(), json!(longest));
         if notes.contains_key("result")
             && let Some(stats) = stats
@@ -119,9 +166,8 @@ fn cut_item(item: &mut Map<String, Value>, display: &Display) -> bool {
 
 /// A row that failed, was stopped, or says it is an error: the card reads its cause from the output.
 fn failed(item: &Map<String, Value>) -> bool {
-    let status = item.get("meta").and_then(|meta| meta.get("status")).and_then(Value::as_str);
     let flagged = |flag: Option<&Value>| flag == Some(&Value::Bool(true));
-    matches!(status, Some("failed" | "interrupted"))
+    matches!(status(item), Some("failed" | "interrupted"))
         || flagged(item.get("run").and_then(|run| run.get("isError")))
         || flagged(item.get("meta").and_then(|meta| meta.get("ext")).and_then(|ext| ext.get("isError")))
 }
@@ -286,6 +332,31 @@ mod tests {
         assert_eq!(cut_frame(small.clone(), &SHOWN), small);
         let structured = frame(Some("thread/snapshot"), tool(&format!("{{\"k\": \"{text}\"}}")));
         assert_eq!(cut_frame(structured.clone(), &SHOWN), structured);
+    }
+
+    #[test]
+    fn a_thought_is_cut_to_its_head_and_one_still_growing_or_that_fits_is_sent_whole() {
+        let thought = |content: Value, meta: Value| json!({ "type": "reasoning", "id": "r1", "summary": [], "content": content, "meta": meta });
+        let long = "생각 ".repeat(4_000);
+        let cut = first_item(&cut_frame(frame(Some("thread/window/changed"), thought(json!([long, "more"]), json!({ "at": 5 }))), &SHOWN));
+        assert_eq!(cut["content"], json!([long.chars().take(THOUGHT_CHARS).collect::<String>()]));
+        assert_eq!(cut["meta"]["at"], 5, "what the row carried stays");
+        let whole = format!("{long}\n\nmore");
+        assert_eq!(
+            cut["meta"]["ext"],
+            json!({ "remoteOutputTruncated": whole.chars().count(), "remoteOutputDigest": digest(&whole), "remoteOutputOnRequest": true })
+        );
+        assert_eq!(digest("So: 생각 🙂"), "47dc664246629386", "the protocol client's own reading");
+        let mut summed = thought(json!([]), json!({}));
+        summed["summary"] = json!([long]);
+        let cut = first_item(&cut_frame(frame(Some("thread/snapshot"), summed), &SHOWN));
+        assert_eq!(cut["content"][0].as_str().unwrap().chars().count(), THOUGHT_CHARS, "a summary is cut as the whole text is");
+        for whole in [thought(json!([long]), json!({ "status": "inProgress" })), thought(json![["x".repeat(THOUGHT_CHARS)]], json!({}))] {
+            let sent = frame(Some("thread/snapshot"), whole);
+            assert_eq!(cut_frame(sent.clone(), &SHOWN), sent);
+        }
+        let answer = frame(None, thought(json!([long]), json!({})));
+        assert_eq!(cut_frame(answer.clone(), &SHOWN), answer, "an answer is how the whole thought is read");
     }
 
     #[test]

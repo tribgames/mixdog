@@ -1,5 +1,5 @@
 /**
- * The app version, the changelogs the renderer shows and the pictures of their banner live in each built page
+ * The app version, the changelogs the renderer shows and the picture files of their popup live in each built page
  * (#mixdog-app-meta) and in assets/changelog/, never in a chunk: a release
  * bump leaves the bundle byte-identical, so the release reuses the gate's
  * cached build and restamps only these files.
@@ -11,7 +11,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DEFAULT_PICTURE, parseChangelog, selectWhatsNew } from '../src/renderer/settings/changelog.ts';
+import { DEFAULT_PICTURE, drawnName, parseChangelog, selectWhatsNew } from '../src/renderer/settings/changelog.ts';
 
 export const APP_META_ID = 'mixdog-app-meta';
 export const CHANGELOG_ASSET_DIR = 'assets/changelog';
@@ -22,8 +22,8 @@ const SHELL_BUILD = /<meta name="mixdog-shell-build" content="([a-f0-9]{64})">/;
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
-/** The desktop version, every changelog (`en` is CHANGELOG.md, the rest changelog/<language>.md) and the pictures this
- *  version's banner can show, by their file name. */
+/** The desktop version, every changelog (`en` is CHANGELOG.md, the rest changelog/<language>.md) and the picture files
+ *  this version's popup can show, by their file name. */
 export function appMetaSources(repoRoot = DEFAULT_REPO_ROOT) {
   const { version } = JSON.parse(readFileSync(join(repoRoot, 'apps', 'desktop', 'package.json'), 'utf8'));
   const dir = join(repoRoot, 'changelog');
@@ -34,7 +34,8 @@ export function appMetaSources(repoRoot = DEFAULT_REPO_ROOT) {
     }
   }
   const items = selectWhatsNew(parseChangelog(readFileSync(changelogs.en, 'utf8')), version)?.items ?? [];
-  const shown = [DEFAULT_PICTURE, ...items.flatMap(({ picture }) => picture ?? [])];
+  const files = items.flatMap(({ picture }) => (picture && drawnName(picture) === null ? picture : []));
+  const shown = [DEFAULT_PICTURE, ...files];
   const pictures = Object.fromEntries(shown.map((file) => [file, join(dir, 'pictures', file)]));
   return { version, changelogs, pictures };
 }
@@ -64,7 +65,9 @@ function restampShellVersion(html, meta) {
     SHELL_VERSION,
     () => `<meta name="mixdog-shell-version" content="${sha256(JSON.stringify([base, meta]))}">`
   );
-  return build ? stamped : stamped.replace('</head>', () => `<meta name="mixdog-shell-build" content="${base}"></head>`);
+  return build
+    ? stamped
+    : stamped.replace('</head>', () => `<meta name="mixdog-shell-build" content="${base}"></head>`);
 }
 
 /** Writes the current version and changelogs into a built renderer; running it again on the same sources changes nothing. */
@@ -91,7 +94,13 @@ export function stampAppMeta(rendererDir, repoRoot = DEFAULT_REPO_ROOT) {
     meta.pictures[file] = name;
   }
   for (const page of pages) {
-    writeFileSync(page.path, restampShellVersion(page.html.replace(ELEMENT, () => appMetaElement(meta)), meta));
+    writeFileSync(
+      page.path,
+      restampShellVersion(
+        page.html.replace(ELEMENT, () => appMetaElement(meta)),
+        meta
+      )
+    );
   }
   return meta;
 }
@@ -108,7 +117,9 @@ export function verifyAppMeta(rendererDir, repoRoot = DEFAULT_REPO_ROOT) {
     }
     const languages = Object.keys(meta.changelog ?? {}).sort();
     if (languages.join() !== Object.keys(changelogs).sort().join()) {
-      throw new Error(`${page.name} lists changelogs [${languages}], the repository has [${Object.keys(changelogs).sort()}].`);
+      throw new Error(
+        `${page.name} lists changelogs [${languages}], the repository has [${Object.keys(changelogs).sort()}].`
+      );
     }
     for (const [language, file] of Object.entries(changelogs)) {
       let shipped = '';

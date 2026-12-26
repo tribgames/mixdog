@@ -192,8 +192,9 @@ pub trait SensitiveMarks: Send + Sync + 'static {
     /// Calls `listener` whenever `thread` gains a sensitive value, until the returned guard
     /// drops.
     fn on_marked(&self, thread: &ThreadId, listener: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send>;
-    /// `redactSettledText`: what of streaming `text` can be journaled now, the thread's values redacted.
-    fn redact_settled(&self, thread: &ThreadId, text: &str) -> String;
+    /// `redactSettledText`: what of streaming `text` can be journaled now, the thread's values redacted; the byte offsets
+    /// `places` in the text become those in what is journaled.
+    fn redact_settled(&self, thread: &ThreadId, text: &str, places: &mut [usize]) -> String;
 
     /// `rememberSensitiveValues(sessionId, executionCalls)` (`loop/tool-phase.mjs:49`): the values the sensitive fills of
     /// `calls` (`{name, arguments}` objects, the execution view) carry are marked for `thread`, before any of the calls is

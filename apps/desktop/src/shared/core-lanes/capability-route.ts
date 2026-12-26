@@ -198,9 +198,9 @@ export interface CapabilityLane {
    *  `config/value/write`; on unless it is `false`. */
   getQuotaAutoResume(): Promise<boolean>;
   setQuotaAutoResume(enabled: boolean): Promise<boolean>;
-  /** `resolveToolApprovalForSession`: `thread/approval/answer` on the `item/*` server request the card of `sessionId` shows (the
-   *  card's `id` is the request id). The core stamps the device itself, so the decision's `device` is not sent. `false` when the
-   *  core is no longer asking for that id or another decision resolved it first, as Node answered a settled approval. */
+  /** `resolveToolApprovalForSession`: `thread/approval/answer` on the `item/*` server request the card of `sessionId` shows, else
+   *  on `id` in `sessionId`. The core stamps the device itself, so the decision's `device` is not sent. `false` when the
+   *  core is not asking `sessionId` for that id or another decision resolved it first, as Node answered a settled approval. */
   resolveToolApproval(sessionId: string, id: string, decision: Record<string, unknown>): Promise<boolean>;
 }
 
@@ -221,6 +221,7 @@ export const VALUE_ONLY_CAPABILITIES: ReadonlySet<string> = new Set([
   'runDoctor',
   'getProjectUndoSnapshots',
   'clearProjectUndoSnapshots',
+  'setStatsSharing',
 ]);
 
 const hasRpcReason = (error: unknown, ...reasons: string[]): boolean => {
@@ -558,12 +559,13 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
             approvalSurface(candidate as Parameters<typeof approvalSurface>[0]) === sessionId)
         );
       }) as { id: string | number; params: { threadId: string } } | undefined;
-      if (!asked) return false;
       const { device: _device, ...answer } = decision;
+      // One this connection holds no request of is named as it was answered: a question of a session this chat handed work to is
+      // the chat's copy, which the core takes to the session that asked, and the core refuses any other.
       // Answered once the core's thread took the decision or another one had: `accepted` is false for the card that lost.
       const answered = await request('thread/approval/answer', {
-        threadId: asked.params.threadId,
-        approvalId: String(asked.id),
+        threadId: asked ? asked.params.threadId : sessionId,
+        approvalId: asked ? String(asked.id) : id,
         result: answer,
       });
       return (answered as { accepted?: unknown } | null)?.accepted === true;

@@ -2748,11 +2748,11 @@ test('the terminal tab menu renames (also by double-click), restarts, clears and
       root.render(React.createElement(SessionTerminalTabs, { sessionId: sid, cwd: 'C:/proj', active: true }));
     });
     await flush();
+    let second = '';
     await act(async () => {
-      openSessionTerminalTab(sid, '', 'C:/proj');
+      second = openSessionTerminalTab(sid, '', 'C:/proj').id;
     });
     await flush();
-    const second = `${first}:2`;
 
     await openMenu(second);
     assert.deepEqual(

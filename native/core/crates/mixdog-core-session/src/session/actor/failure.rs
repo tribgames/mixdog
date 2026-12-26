@@ -55,11 +55,7 @@ impl SessionActor {
                 Effect::ItemAck(tx) | Effect::MarkAck(tx) => {
                     let _ = tx.send(Err(RunError::NotApplied));
                 }
-                Effect::PublishApproval(request) => {
-                    if let Some(aid) = mixdog_core_base::approvals::parse_id(&request.id) {
-                        self.book.forget(aid);
-                    }
-                }
+                Effect::PublishApproval { aid, .. } => self.book.forget(aid),
                 Effect::Resolved(aid, _) => self.book.unresolve(aid),
                 Effect::RecomputePrompts { .. } => {}
                 // The failed turn's completion could not be recorded, so its end was not shown and its quota stops

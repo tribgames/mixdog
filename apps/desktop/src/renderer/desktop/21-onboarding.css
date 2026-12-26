@@ -210,25 +210,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   margin: 0 0 4px;
   text-align: center;
 }
-/* Button ladder: the row's main action is the filled contrast plate, every
-   secondary action is an outlined ghost, so what to press is obvious. */
-/* Direct children only: the OAuth sign-in popup renders inside the row's
-   action slot and keeps the dialog system's own button ladder. */
-.onboarding-card-actions > button:not(.ghost),
-.onboarding-provider-list > form > button:not(.ghost),
-.onboarding-provider-action > button:not(.ghost) {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  font-weight: var(--mx-weight-semibold);
-}
-.onboarding-card-actions > button:not(.ghost):hover:not(:disabled),
-.onboarding-provider-list > form > button:not(.ghost):hover:not(:disabled),
-.onboarding-provider-action > button:not(.ghost):hover:not(:disabled) {
-  color: var(--mx-grey-100);
-  background: var(--mx-flat-hover-contrast);
-  box-shadow: var(--mx-button-contrast);
-}
 @keyframes onboarding-step-in {
   from {
     opacity: 0;
@@ -244,50 +225,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   .onboarding-progress-bar {
     transition: none;
   }
-}
-/* Row actions: the footer ladder is the dialog system's; rows keep one notch
-   denser and wear the popup's quiet action plate (the usage card's Compact
-   button) so a button reads as a button on the same base plate. */
-.onboarding-provider-list button,
-.onboarding-card-actions button {
-  /* 32px: the same height as the wizard's fields, so a row's input and its
-     buttons share one line. */
-  min-height: 32px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-popup-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-.onboarding-card-actions button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-.onboarding-provider-list button:hover:not(:disabled),
-.onboarding-card-actions button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  box-shadow: var(--mx-popup-action-ring-hover);
-}
-/* Secondary actions (Forget/Disable/Cancel/Download) go ghost so each row
-   keeps ONE plated action. A hairline still reads as a BUTTON — the quiet twin differs by ink, not by losing its frame. */
-.onboarding-provider-list button.ghost,
-.onboarding-card-actions button.ghost {
-  color: var(--mx-text-muted);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-}
-.onboarding-provider-list button.ghost:hover:not(:disabled),
-.onboarding-card-actions button.ghost:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-  box-shadow: none;
 }
 /* Separated row cards instead of one tall sheet: the stack keeps an even
    rhythm and no half-cut hairline at the fold. The rows are FLAT — a hairline ring on the card's own
@@ -359,24 +296,17 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
 .onboarding-provider-list > form > div + button {
   grid-column: 2;
 }
-.onboarding-provider-list form > input {
+.onboarding-provider-list > form > .mx-field {
   grid-column: 3;
-  width: 100%;
-  min-width: 0;
 }
-.onboarding-provider-list > form > button.ghost:last-child,
-.onboarding-provider-row > button.ghost:last-child {
+.onboarding-provider-list > form > .mx-field + button + button,
+.onboarding-provider-row > button:last-child {
   grid-column: 4;
 }
-.onboarding-provider-list > form > input + button,
+.onboarding-provider-list > form > .mx-field + button,
 .onboarding-provider-row > .onboarding-provider-action,
-.onboarding-provider-row:not(:has(> .onboarding-provider-action)) > button.ghost:last-child {
+.onboarding-provider-row:not(:has(> .onboarding-provider-action)) > button:last-child {
   grid-column: 5;
-}
-/* Saved secrets show a masked value instead of an empty password box. */
-.onboarding-provider-list input.masked {
-  color: var(--mx-text-faint);
-  letter-spacing: 2px;
 }
 .onboarding-model-section {
   display: grid;
@@ -423,43 +353,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
   line-height: var(--mx-line-meta);
-}
-/* ONE control skin for every wizard field, identical to the dialog system's: 32px, 8px radius, hairline at rest, the
-   keyboard ring tucked one pixel off the field. */
-.onboarding-provider-list input,
-.onboarding-profile-fields input,
-.onboarding-dialog .mx-select-root .mx-select-trigger {
-  box-sizing: border-box;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  outline-offset: 0;
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-}
-.onboarding-provider-list input:hover:not(:disabled),
-.onboarding-profile-fields input:hover:not(:disabled),
-.onboarding-dialog .mx-select-root .mx-select-trigger:hover:not(:disabled) {
-  box-shadow: var(--mx-button-contrast);
-}
-.onboarding-provider-list input:focus,
-.onboarding-profile-fields input:focus,
-.onboarding-dialog .mx-select-root .mx-select-trigger:focus-visible {
-  outline-color: var(--mx-focus);
-  box-shadow: var(--mx-button);
-}
-.onboarding-provider-list input::placeholder,
-.onboarding-profile-fields input::placeholder {
-  color: var(--mx-text-faint);
-}
-.onboarding-provider-list input {
-  min-width: 150px;
 }
 .onboarding-provider-list .connected {
   color: var(--mx-success);
@@ -635,71 +528,8 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
 .onboarding-profile-card > .onboarding-profile-fields {
   padding: 0 24px 4px;
 }
-/* Live initial avatar: adopts the primary-button identity, so the letter you
-   type paints the same chrome the app uses for its main action. */
-.onboarding-profile-avatar.has-initial {
-  color: var(--mx-grey-100);
-  background: linear-gradient(
-    135deg,
-    var(--mx-bg-contrast),
-    color-mix(in srgb, var(--mx-bg-contrast) 55%, var(--mx-success))
-  );
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--mx-bg-contrast) 16%, transparent);
-  font-size: 19px;
-  font-weight: var(--mx-weight-semibold);
-}
-.onboarding-profile-fields {
-  display: grid;
-}
-.onboarding-profile-fields label {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  padding: 15px 0;
+.onboarding-profile-card > .onboarding-profile-fields > .mx-row {
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.onboarding-profile-fields label > span {
-  min-width: 0;
-  flex: 1;
-  display: grid;
-  gap: 3px;
-}
-.onboarding-profile-fields b {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-}
-.onboarding-profile-fields small {
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-/* Profile inputs wear the shared wizard field skin declared above. */
-.onboarding-profile-fields input,
-.onboarding-profile-fields .mx-select-root {
-  flex: none;
-  width: 220px;
-}
-.onboarding-pill {
-  padding: 2.5px 9px;
-  border-radius: var(--mx-radius-pill);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-semibold);
-}
-.onboarding-pill.ok {
-  color: var(--mx-success);
-  background: var(--mx-success-bg);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-success-border);
-}
-.onboarding-pill.warn {
-  color: var(--mx-warning);
-  background: var(--mx-warning-bg);
-  box-shadow: none;
-}
-.onboarding-pill.neutral {
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  box-shadow: none;
 }
 .onboarding-dialog > footer {
   flex: none;
@@ -726,31 +556,10 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-.onboarding-dialog > footer.onboarding-footer-final .onboarding-footer-back {
-  margin-right: auto;
+.onboarding-footer-gap {
+  flex: 1;
 }
-.onboarding-dialog > footer.onboarding-footer-final button {
-  min-width: 0;
-  max-width: 100%;
-  white-space: nowrap;
-}
-.onboarding-dialog > footer button.primary.onboarding-star-start {
-  color: var(--mx-grey-1100);
-  background: var(--mx-grey-50);
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-strong);
-  font-weight: var(--mx-weight-semibold);
-}
-.onboarding-dialog > footer button.primary.onboarding-star-start:hover:not(:disabled) {
-  color: var(--mx-grey-1100);
-  background: var(--mx-grey-300);
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-strong);
-}
-.onboarding-dialog > footer button.primary.onboarding-star-start:active:not(:disabled) {
-  color: var(--mx-grey-1100);
-  background: var(--mx-grey-400);
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-strong);
-}
-.onboarding-dialog button:disabled {
+.onboarding-progress-bar:disabled {
   opacity: var(--mx-op-disabled);
   cursor: wait;
 }
@@ -772,9 +581,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   .onboarding-dialog > footer {
     margin-top: 10px;
     padding-top: 8px;
-  }
-  .onboarding-profile-fields label {
-    padding-block: 9px;
   }
   .onboarding-complete-mark {
     width: 176px;
@@ -808,10 +614,10 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   .onboarding-provider-list > form > div {
     flex: 1 0 100%;
   }
-  .onboarding-provider-list form > input {
+  .onboarding-provider-list > form > .mx-field {
     flex: 1 1 150px;
   }
-  .onboarding-provider-list > form > input + button,
+  .onboarding-provider-list > form > .mx-field + button,
   .onboarding-provider-row > .onboarding-provider-action {
     order: 1;
   }
@@ -839,6 +645,13 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
     margin-top: 0;
     justify-content: space-between;
   }
+  .onboarding-top-actions > nav {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .onboarding-progress-count {
+    flex: none;
+  }
   .onboarding-card:not(.onboarding-profile-card),
   .onboarding-provider-list {
     grid-template-columns: minmax(0, 1fr);
@@ -850,22 +663,10 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
     justify-content: flex-end;
   }
   .onboarding-provider-list > form,
-  .onboarding-provider-row,
-  .onboarding-profile-fields label {
+  .onboarding-provider-row {
     display: flex;
     align-items: stretch;
     flex-direction: column;
-  }
-  .onboarding-profile-fields label {
-    gap: 8px;
-  }
-  .onboarding-profile-fields input,
-  .onboarding-profile-fields .mx-select-root {
-    width: 100%;
-  }
-  .onboarding-provider-list form > input,
-  .onboarding-provider-list input {
-    width: 100%;
   }
   .onboarding-complete-mark {
     width: 176px;
@@ -875,10 +676,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   }
   .onboarding-dialog > footer.onboarding-footer-final > div {
     gap: 6px;
-  }
-  .onboarding-dialog > footer.onboarding-footer-final button,
-  html[data-mixdog-mobile-tabs] .onboarding-dialog > footer.onboarding-footer-final button {
-    padding-inline: 10px;
   }
 }
 
@@ -893,13 +690,5 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   .onboarding-complete-note {
     margin-top: 12px;
     padding-top: 10px;
-  }
-  .onboarding-dialog > footer.onboarding-footer-final button,
-  html[data-mixdog-mobile-tabs] .onboarding-dialog > footer.onboarding-footer-final button {
-    padding-inline: 8px;
-    gap: 4px;
-  }
-  .onboarding-dialog > footer.onboarding-footer-final .onboarding-footer-back svg {
-    display: none;
   }
 }

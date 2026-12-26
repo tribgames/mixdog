@@ -8,8 +8,8 @@
 .dock-scm-view-controls {
   flex: 0 0 auto;
   display: grid;
-  gap: 3px;
-  padding: 6px 12px 0;
+  gap: 6px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--mx-border-muted);
 }
 /* The mode tabs share their row with the file tree's own actions (New File,
@@ -24,7 +24,7 @@
   align-items: center;
   gap: 4px;
 }
-.workbench-search-mode-row > .workbench-search-mode {
+.workbench-search-mode-row > .mx-segments:not(#_) {
   flex: 1 1 0;
 }
 .workbench-explorer-actions {
@@ -43,46 +43,6 @@
   margin-left: auto;
   gap: 4px;
   padding-bottom: 0;
-}
-/* Title-row actions are the panel header's 28px buttons (.session-panel-action). */
-.utility-dock-header-actions.workbench-explorer-actions > button {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-icon-muted);
-}
-.workbench-explorer-actions > button {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.workbench-explorer-actions > button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.workbench-explorer-actions > button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.dock-scm-tab-content {
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.dock-scm-tab-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* Empty state: no override — Search and Files wear the shared .mx-empty-state
    (18-surface-states.css). */
@@ -372,18 +332,6 @@ html[data-mixdog-mobile-tabs] .turn-review-files-panel .composer-island-phead .r
   gap: 6px;
   padding-right: 6px;
 }
-.turn-review-style {
-  flex: 0 0 auto;
-  gap: 0;
-  padding: 2px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-chip-bg);
-}
-.turn-review-style button {
-  min-height: 20px;
-  padding: 0 7px;
-  border-radius: var(--mx-radius-sm);
-}
 /* Numeric delta columns share one tabular grid so the header total and every
    file row line up vertically (+N / -M read as two aligned columns). */
 .turn-review-bar .diff-stats {
@@ -593,11 +541,6 @@ html[data-mixdog-mobile-tabs] .turn-review-files-panel .composer-island-phead .r
 @container (max-width: 540px) {
   .turn-review-attribution {
     display: none;
-  }
-}
-@container (max-width: 440px) {
-  .turn-review-style button {
-    padding: 0 5px;
   }
 }
 /* Inline X/✓ confirm replaces the native window.confirm. Same grammar as session-row delete. */
@@ -1171,29 +1114,6 @@ div.diff-tailwindcss-wrapper .diff-line {
   align-items: center;
   gap: 6px;
 }
-.review-style-toggle {
-  display: flex;
-  gap: 2px;
-}
-.review-style-toggle button {
-  min-height: 22px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-.review-style-toggle button:hover {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.review-style-toggle button[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-}
 .review-empty {
   margin: 0;
   color: var(--mx-text-muted);
@@ -1226,24 +1146,6 @@ div.diff-tailwindcss-wrapper .diff-line {
 .review-file[data-open] .review-file-header {
   border-radius: var(--mx-radius-md) var(--mx-radius-md) 0 0;
   box-shadow: 0 var(--mx-hairline) 0 var(--mx-border-muted);
-}
-/* Phone-only ⋯ (ReviewPane): the header's context menu without a long-press. */
-.review-file-more {
-  flex: none;
-  width: var(--mx-touch-row, 36px);
-  height: var(--mx-touch-row, 36px);
-  margin-right: 4px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-icon-muted);
-  background: transparent;
-}
-.review-file-more[aria-expanded="true"] {
-  color: var(--mx-text);
-  background: var(--mx-hover);
 }
 .review-file-trigger {
   flex: 1;
@@ -1333,17 +1235,6 @@ div.diff-tailwindcss-wrapper .diff-line {
 .review-large-diff span {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-minor);
-}
-.review-large-diff button {
-  min-height: 26px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
 }
 /* Review file context menu: open / reveal / copy / discard. */
 .review-context-menu {

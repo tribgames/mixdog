@@ -27,7 +27,7 @@ import { useZoneFit, type ZoneHidden } from '../composer-zone-fit';
 import { ZonePlaces } from '../composer-zones';
 import { t } from '../i18n';
 import { elementControl, elementName, gripOf, isDrawn, type StudioData } from './composer-studio-elements';
-import { Segmented } from './skin-panel';
+import { Segmented } from '../ui/segments';
 
 /** The composer's width in a wide pane. */
 const WIDEST = 768;
@@ -153,6 +153,7 @@ export function StudioPreview(props: PreviewProps) {
     <div ref={stage} className="composer-studio-stage" data-scene={scene} data-look={view.look ?? undefined}>
       <Segmented<LayoutScene>
         label={t('Preview')}
+        size="sm"
         value={scene}
         options={[
           { value: 'conversation', label: t('In a conversation') },

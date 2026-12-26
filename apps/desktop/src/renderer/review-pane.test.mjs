@@ -87,9 +87,8 @@ test('on a phone each changed file has a visible ⋯ that opens its menu without
 
   await act(async () => root.render(React.createElement(ReviewPane, { cwd: '/repo' })));
   await settle();
-  const more = host.querySelector('.review-file-header .review-file-more');
+  const more = host.querySelector('.review-file-header [aria-label="More actions"]');
   assert.ok(more, 'the ⋯ is drawn on the phone');
-  assert.equal(more.getAttribute('aria-label'), 'More actions');
   await act(async () => more.click());
   const items = [...document.querySelectorAll('.review-context-menu [role="menuitem"]')].map(
     (item) => item.textContent
@@ -134,7 +133,11 @@ test('a failed file diff read renders as an error, never as patch text', async (
   await settle();
   const trigger = host.querySelector('.review-file-trigger');
   assert.ok(trigger, 'the changed file is listed');
-  assert.equal(host.querySelector('.review-file-more') === null, true, 'no ⋯ off the phone: right-click owns the menu');
+  assert.equal(
+    host.querySelector('.review-file-header [aria-label="More actions"]') === null,
+    true,
+    'no ⋯ off the phone: right-click owns the menu'
+  );
   await act(async () => trigger.click());
   await settle();
 

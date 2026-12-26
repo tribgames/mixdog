@@ -94,6 +94,8 @@ export function createUpdaterController(input: {
   persistence: UpdaterPersistence;
   stop: () => Promise<void>;
   automaticAllowed?: () => Promise<AutoUpdatePreference>;
+  /** The feed is being asked. */
+  onCheck?: () => void;
   /** The local core (LR §5.4). `running` is the work running now; `hold`
    *  defers new work and reports what runs in one step (0 = idle, the hold
    *  stays; a count = busy, the hold is released); `release` undoes a hold or
@@ -135,10 +137,21 @@ export function createUpdaterController(input: {
     return state;
   };
 
+  /** What every window and paired phone already shows is not told again. */
+  const settle = (next: { status: 'up-to-date' } | { status: 'error'; message: string }): UpdaterState => {
+    const same =
+      state.status === next.status &&
+      (state.status !== 'error' || next.status !== 'error' || state.message === next.message);
+    return same ? state : transition(next);
+  };
+
   const check = (automatic = false): Promise<UpdaterState> => {
     if (!input.enabled || installing) return Promise.resolve(state);
     if (!automatic) manualRequested = true;
-    if (pending) return pending;
+    if (pending) {
+      if (!automatic && (state.status === 'up-to-date' || state.status === 'error')) transition({ status: 'checking' });
+      return pending;
+    }
     const before = state;
     const readyAtStart = before.status === 'ready' ? before : undefined;
     let replacing = false;
@@ -164,7 +177,11 @@ export function createUpdaterController(input: {
         // A downloaded target can become stale while the app stays open across
         // rapid releases. Keep it installable during the recheck, then replace
         // it only when the feed points at a different version.
-        if (!readyAtStart) transition({ status: 'checking' });
+        // An automatic recheck is shown only by what it finds.
+        if (!readyAtStart && state.status !== 'checking' && (manualRequested || state.status === 'idle')) {
+          transition({ status: 'checking' });
+        }
+        input.onCheck?.();
         const result = await input.service.checkForUpdates();
         if (installing) return state;
         const version = result?.isUpdateAvailable ? result.updateInfo?.version : undefined;
@@ -181,7 +198,7 @@ export function createUpdaterController(input: {
         }
         if (!version || version === input.currentVersion) {
           await input.persistence.clear();
-          return transition({ status: 'up-to-date' });
+          return settle({ status: 'up-to-date' });
         }
 
         replacing = true;
@@ -197,7 +214,7 @@ export function createUpdaterController(input: {
           });
           return readyAtStart;
         }
-        return transition({ status: 'error', message: error instanceof Error ? error.message : String(error) });
+        return settle({ status: 'error', message: error instanceof Error ? error.message : String(error) });
       })
       .finally(() => {
         pending = undefined;

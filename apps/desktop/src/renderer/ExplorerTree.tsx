@@ -44,6 +44,7 @@ import { explorerContextMenu, useExplorerMenu } from './explorer-context-menu';
 import { explorerTreeKeyDown } from './explorer-tree-keys';
 import { liftNativeDrag } from './drag-lift';
 import { onWindowDragExit } from './file-drag';
+import { IconButton } from './ui/primitives';
 
 const DRAG_EXPAND_DELAY_MS = 500;
 const NO_RELS: ReadonlySet<string> = new Set();
@@ -115,24 +116,35 @@ function ExplorerHeaderActions({
 }) {
   return (
     <>
-      <button type="button" aria-label={t('New file')} data-tooltip={t('New File…')} onClick={onNewFile}>
-        <FilePlus size={16} aria-hidden="true" />
-      </button>
-      <button type="button" aria-label={t('New folder')} data-tooltip={t('New Folder…')} onClick={onNewFolder}>
-        <FolderPlus size={16} aria-hidden="true" />
-      </button>
-      <button type="button" aria-label={t('Refresh files')} data-tooltip={t('Refresh Explorer')} onClick={onRefresh}>
-        <RefreshCw size={16} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        aria-label={t('Collapse all folders')}
+      <IconButton
+        size="sm"
+        icon={<FilePlus size={16} aria-hidden="true" />}
+        label={t('New file')}
+        data-tooltip={t('New File…')}
+        onClick={onNewFile}
+      />
+      <IconButton
+        size="sm"
+        icon={<FolderPlus size={16} aria-hidden="true" />}
+        label={t('New folder')}
+        data-tooltip={t('New Folder…')}
+        onClick={onNewFolder}
+      />
+      <IconButton
+        size="sm"
+        icon={<RefreshCw size={16} className={refreshing ? 'spin' : undefined} aria-hidden="true" />}
+        label={t('Refresh files')}
+        data-tooltip={t('Refresh Explorer')}
+        onClick={onRefresh}
+      />
+      <IconButton
+        size="sm"
+        icon={<ListCollapse size={16} aria-hidden="true" />}
+        label={t('Collapse all folders')}
         data-tooltip={t('Collapse All')}
         disabled={!canCollapseAll}
         onClick={onCollapseAll}
-      >
-        <ListCollapse size={16} aria-hidden="true" />
-      </button>
+      />
     </>
   );
 }

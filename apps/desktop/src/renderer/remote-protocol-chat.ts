@@ -27,6 +27,7 @@ import type {
 } from '../shared/contract';
 import { SECTION_NAMES, type DesktopSectionsSnapshot } from '../shared/contract-sections';
 import { undoParams } from '../shared/contract-session';
+import type { ShellPromptAction, ShellPromptReplyResponse } from '../../../../packages/protocol/src/index.ts';
 import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
 import {
   mergeToolRows,
@@ -187,10 +188,9 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     cardId: string,
     decision: Record<string, unknown>
   ): Promise<boolean> => {
-    // The phone names the approval by its card's id (room_approval.rs `card_id`); the core answers the request that carries it.
-    const id = shared.approvalRequestId(cardId);
-    const settled = shared.whenSettled(id);
-    const answered = await lane.resolveToolApproval(sessionId, id, decision);
+    // Its card names the approval (room_approval.rs `card_id`); the core resolves the request that carries it.
+    const settled = shared.whenSettled(shared.approvalRequestId(cardId));
+    const answered = await lane.resolveToolApproval(sessionId, cardId, decision);
     if (answered) await settled;
     return answered;
   };
@@ -261,6 +261,10 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     releaseShellJob: (sessionId: string, taskId: string) => lane.releaseShellJob(sessionId, taskId),
     readShellJobOutput: (sessionId: string, taskId: string, offset?: number, waitMs?: number) =>
       lane.readShellJobOutput(sessionId, taskId, offset, waitMs),
+    answerShellPrompt: async (promptId: string, text: string): Promise<ShellPromptReplyResponse> =>
+      (await send({ method: 'shell/prompt/answer', params: { promptId, text } })) as ShellPromptReplyResponse,
+    actOnShellPrompt: async (promptId: string, action: ShellPromptAction): Promise<ShellPromptReplyResponse> =>
+      (await send({ method: 'shell/prompt/act', params: { promptId, action } })) as ShellPromptReplyResponse,
     getQuotaAutoResume: (): Promise<boolean> => lane.getQuotaAutoResume(),
     setQuotaAutoResume: (enabled: boolean): Promise<boolean> => lane.setQuotaAutoResume(enabled),
     getTaskWorkspace: async (): Promise<string> => String(record(await service('getTaskWorkspace', [])).path),
@@ -472,6 +476,8 @@ const CHAT_CALLS = [
   'provideSecretInput',
   'readCapabilities',
   'readShellJobOutput',
+  'answerShellPrompt',
+  'actOnShellPrompt',
   'readTranscriptHistory',
   'readTranscriptItem',
   'releaseShellJob',

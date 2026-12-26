@@ -1753,6 +1753,34 @@ async fn edit_refuses_the_write_targets_node_refuses() {
     let names: Vec<_> = std::fs::read_dir(root.as_path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, ["keep.txt"]);
 }
+/// `edit` writes the file its spelling names once read as the write guard reads it: `~`, a drive in POSIX form, and a name in
+/// the other Unicode form. A file whose own name is in that form is still the one it names.
+#[tokio::test]
+async fn edit_resolves_the_spelling_its_guard_judged() {
+    let (_dir, root) = small_dir();
+    let ctx = context_seeded(&root, local_ctx_files(), Vec::new()).await;
+    let (composed, decomposed) = ("\u{AC00}.txt", "\u{1100}\u{1161}.txt");
+    let full = root.as_path().join(composed).to_string_lossy().replace('\\', "/");
+    let below_drive = full.split_once(":/").map_or(full.trim_start_matches('/'), |(_, rest)| rest);
+    let mut spellings = vec![composed.to_owned(), decomposed.to_owned(), format!("~/{}{below_drive}", "../".repeat(12))];
+    if cfg!(windows) {
+        spellings.push(format!("/{}/{below_drive}", &full[..1]));
+    }
+    for spelling in spellings {
+        std::fs::write(root.as_path().join(composed), "one\n").unwrap();
+        let args = serde_json::json!({ "file_path": spelling, "old_string": "one", "new_string": "two" });
+        let (is_error, text) = text_of(EditTool::new().call(&ctx, args).await);
+        assert!(!is_error, "{spelling}: {text}");
+        assert_eq!(std::fs::read_to_string(root.as_path().join(composed)).unwrap(), "two\n", "{spelling}");
+    }
+    if cfg!(not(target_os = "macos")) {
+        std::fs::write(root.as_path().join(decomposed), "one\n").unwrap();
+        let args = serde_json::json!({ "file_path": decomposed, "old_string": "one", "new_string": "three" });
+        assert!(!text_of(EditTool::new().call(&ctx, args).await).0);
+        let read = |name: &str| std::fs::read_to_string(root.as_path().join(name)).unwrap();
+        assert_eq!((read(decomposed), read(composed)), ("three\n".to_owned(), "two\n".to_owned()));
+    }
+}
 /// B-1: the public guard's default limit is not a range, so a notebook named without a window reads; one named with a
 /// window is still refused.
 #[tokio::test]

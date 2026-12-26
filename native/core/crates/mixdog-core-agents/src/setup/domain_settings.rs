@@ -47,12 +47,9 @@ fn failed(message: impl Into<String>) -> PortError {
     PortError::Failed { capability: "setup".into(), message: message.into() }
 }
 
-/// What a domain method refused with: the sentence Node's runtime threw.
+/// What a domain method refused with: the sentence Node's runtime threw, or the error's own.
 pub(super) fn refused(error: CoreError) -> PortError {
-    match error {
-        CoreError::DomainError { message: Some(message), .. } => failed(message.to_string()),
-        other => failed(format!("{other:?}")),
-    }
+    failed(error.to_string())
 }
 
 fn require_text(args: &Value, field: &str) -> Result<String, PortError> {

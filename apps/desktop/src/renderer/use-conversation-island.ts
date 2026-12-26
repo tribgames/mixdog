@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import type { ComposerIslandFlash } from './ComposerIsland';
 import type { useConversationComposerActions } from './conversation-support';
 import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
@@ -5,6 +7,15 @@ import { conversationIslandFlash, type useConversationApprovals } from './use-co
 import { useConversationQuotaCard } from './use-conversation-quota-card';
 
 export type ConversationIsland = ReturnType<typeof useConversationIsland>;
+
+/** The notice that came last. Once it ends none takes its place: the other was shown before it. */
+function useNewestFlash(...flashes: readonly (ComposerIslandFlash | null)[]): ComposerIslandFlash | null {
+  const told = useRef<{ keys: readonly string[]; newest: number }>({ keys: [], newest: 0 });
+  const keys = flashes.map((flash) => flash?.key ?? '');
+  const arrived = keys.findIndex((key, index) => key !== '' && key !== told.current.keys[index]);
+  told.current = { keys, newest: arrived < 0 ? told.current.newest : arrived };
+  return flashes[told.current.newest];
+}
 
 /** Everything the composer dock shows around the island besides the goal:
  *  the one-shot flash, the waiting quota resume and the quota card above the
@@ -44,14 +55,18 @@ export function useConversationIsland({
   });
   // The pending approval docks in the island above the composer; its record
   // after another device answered stays in the transcript.
-  const { answerQuestion, answerHint, retiredApproval, answeredElsewhere, viewerDevice } = approvals;
+  const { answerQuestion, answerHint, retiredApproval, answeredElsewhere, shellPromptFlash, viewerDevice } = approvals;
+  const islandFlash = useNewestFlash(
+    conversationIslandFlash(retiredApproval, answeredElsewhere, viewerDevice),
+    shellPromptFlash
+  );
   return {
     approval: approvals.approvalDock,
     question: approvals.questionId,
     answerQuestion,
     answerHint,
     wrapSubmit: approvals.wrapSubmit,
-    islandFlash: conversationIslandFlash(retiredApproval, answeredElsewhere, viewerDevice),
+    islandFlash,
     quotaCard,
     quotaResume,
   };

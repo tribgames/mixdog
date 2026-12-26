@@ -9,6 +9,7 @@ import {
   AgentProfilePane,
   WATCHER,
   button,
+  chainFields,
   commitProfileContext,
   contextModel,
   contextRoute,
@@ -100,7 +101,7 @@ test('the profile edit saves the face, persona and model through saveAgentDefini
   await act(async () => document.querySelector('[data-color="#f2c94c"]').click());
   await act(async () => document.querySelector('[data-species="corgi"]').click());
   assert.equal(document.querySelector('.agent-profile-avatar').dataset.look, 'corgi-collar-calm');
-  await type(document.querySelector('textarea[aria-label="PERSONA.md"]'), '반말로 친근하게');
+  await type(document.querySelector('textarea[aria-label="Personality"]'), '반말로 친근하게');
   await pickModel('Second model');
   await act(async () =>
     document
@@ -299,7 +300,7 @@ test('a save over an agent changed elsewhere is refused; the edits stay until "�
     React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api, models })
   );
   await settle();
-  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  const persona = () => document.querySelector('textarea[aria-label="Personality"]');
   await type(persona(), '내 편집');
   await act(async () =>
     document
@@ -336,7 +337,7 @@ test('a bot another client changed shows at once, and an edit being typed here i
     await act(async () => announceSetupChange('settings_changed'));
     await settle();
   };
-  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  const persona = () => document.querySelector('textarea[aria-label="Personality"]');
   const name = () => document.querySelector('input[name="agent-name"]').value;
   await changedElsewhere({ name: 'Renamed', revision: 'rev-2' });
   assert.equal(name(), 'Renamed');
@@ -366,7 +367,7 @@ test('edits taken back by hand: the next change loads the bot and ends the notic
     await act(async () => announceSetupChange('settings_changed'));
     await settle();
   };
-  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  const persona = () => document.querySelector('textarea[aria-label="Personality"]');
   await type(persona(), 'My edit');
   await changedElsewhere({ name: 'Theirs', revision: 'rev-2' });
   assert.ok(document.querySelector('.changed-elsewhere'));
@@ -390,7 +391,7 @@ test('a change by another client while a save runs here is read once that save h
       : invoke(request);
   await render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_busy-bot', active: true, api, models }));
   await settle();
-  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  const persona = () => document.querySelector('textarea[aria-label="Personality"]');
   await type(persona(), 'My edit');
   await act(async () =>
     document
@@ -414,7 +415,7 @@ test('a bot deleted elsewhere while it is being edited keeps the edits, with not
     React.createElement(AgentProfilePane, { sessionId: 'sess_home_deleted-elsewhere', active: true, api, models })
   );
   await settle();
-  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  const persona = () => document.querySelector('textarea[aria-label="Personality"]');
   await type(persona(), 'My edit');
   t.after(() => publishAgentModeSessions([]));
   await act(async () => publishAgentModeSessions([{ id: 'sess_home_deleted-elsewhere', agentDeleted: true }]));
@@ -437,7 +438,7 @@ test('the bot profile model picker names a custom provider by its setup name, li
   await render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api }));
   await settle();
   await settle();
-  await act(async () => document.querySelector('.agent-profile .model-trigger').click());
+  await act(async () => chainFields()[0].click());
   await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
   await act(async () => document.querySelector('.route-sheet .route-sheet-row').click());
   const catalog = openCatalog().textContent;
@@ -486,7 +487,7 @@ test('the bot profile model picker gains an ACP agent’s models once the core r
   await render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_github-watcher', active: true, api }));
   await settle();
   await settle();
-  const trigger = () => document.querySelector('.agent-profile .model-trigger');
+  const trigger = () => chainFields()[0];
   const listed = async () => {
     await act(async () => trigger().click());
     await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
@@ -546,7 +547,7 @@ test('the profile model row opens the shared picker as a dropdown under its chip
     )
   );
   await settle();
-  const chip = document.querySelector('.agent-profile .route-chain-row .model-trigger');
+  const [chip] = chainFields();
   const rect = { left: 600, right: 860, top: 300, bottom: 332, width: 260, height: 32, x: 600, y: 300 };
   chip.getBoundingClientRect = () => rect;
   // A side panel just wider than the chip: no pane has the room beside the sheet.
@@ -607,7 +608,7 @@ test('a bot profile shows and saves its fallback models; a route without any sta
   );
   await settle();
   assert.equal(document.querySelectorAll('.agent-profile .route-chain-row').length, 2);
-  assert.ok(document.querySelector('.agent-profile [aria-label="Add fallback model"]'));
+  assert.ok(button('Add fallback model'));
   assert.equal(document.querySelector('.agent-profile-footer'), null, 'loading the chain is not a change');
   await act(async () => document.querySelector('.agent-profile [aria-label="Remove model 2"]').click());
   await act(async () =>

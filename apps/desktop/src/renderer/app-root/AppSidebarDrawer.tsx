@@ -24,6 +24,7 @@ import type { useAppSideDocks } from '../use-app-side-docks';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import type { useAppSettingsRouter } from './use-app-settings-router';
 import { closeSettingsWindow, settingsHaveWindow } from '../separate/settings-window';
+import type { ReleaseWays } from './release-places';
 import { useReleaseNews } from './use-release-news';
 import { useSettingsOpenRequest } from './use-settings-open-request';
 
@@ -45,6 +46,8 @@ interface AppSidebarDrawerProps {
   focusComposer: () => void;
   /** Names what the workspace shows. */
   shownKey: string;
+  /** Where the popup of an update can lead to in the workspace. */
+  releaseWays?: Partial<ReleaseWays>;
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
 
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
@@ -65,6 +68,7 @@ interface AppSidebarDrawerProps {
 }
 
 const inputIds = new WeakMap<object, number>();
+const NO_WAYS: Partial<ReleaseWays> = {};
 let lastInputId = 0;
 /** A stable id per inputs identity; '' when there are none. */
 function inputsKey(inputs: object | undefined): string {
@@ -105,6 +109,7 @@ export function AppSidebarDrawer({
   openDesktopUpdate,
   focusComposer,
   shownKey,
+  releaseWays = NO_WAYS,
   setCommandSurface,
   workbenchSideLayout,
   showInSidePanel,
@@ -199,8 +204,10 @@ export function AppSidebarDrawer({
     openPanel: openSidebar,
     place: `${shownView} ${shownKey}`,
     settingsOpen,
+    onboardingActive,
     openSettings: openSettingsFromRail,
     cancelSettingsOpen,
+    ways: releaseWays,
     focusComposer,
   });
   return (
@@ -245,7 +252,7 @@ export function AppSidebarDrawer({
         hiddenKey={panelsKey}
         footer={
           <>
-            {news.banner}
+            {news.card}
             {starterGuideShown && (
               <StarterGuide
                 descriptors={sideViewDescriptors}
@@ -264,7 +271,7 @@ export function AppSidebarDrawer({
         onClose={closeSidebarDiff}
         openFileTab={openFileTab}
       />
-      {news.dialogs}
+      {news.popups}
     </div>
   );
 }

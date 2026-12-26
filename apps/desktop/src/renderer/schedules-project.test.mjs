@@ -64,7 +64,7 @@ async function mountPane(t) {
   return {
     saves,
     resolveWorkspace: () => act(async () => resolveWorkspace()),
-    shown: () => document.querySelector('[aria-label="Schedule project"] .mx-select-value').textContent,
+    shown: () => document.querySelector('[aria-label="Project"] .mx-select-value').textContent,
     save: () =>
       act(async () =>
         document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
@@ -84,7 +84,7 @@ test('an editor opened before the workspace answers shows No project once it arr
 
 test('a project picked before the workspace answers survives it', async (t) => {
   const pane = await mountPane(t);
-  await act(async () => document.querySelector('[aria-label="Schedule project"]').click());
+  await act(async () => document.querySelector('[aria-label="Project"]').click());
   const alpha = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'alpha');
   await act(async () => alpha.click());
   await pane.resolveWorkspace();
@@ -96,7 +96,7 @@ test('a project picked before the workspace answers survives it', async (t) => {
 test('choosing No project saves without a cwd', async (t) => {
   const pane = await mountPane(t);
   await pane.resolveWorkspace();
-  await act(async () => document.querySelector('[aria-label="Schedule project"]').click());
+  await act(async () => document.querySelector('[aria-label="Project"]').click());
   const none = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'No project');
   await act(async () => none.click());
   await pane.save();

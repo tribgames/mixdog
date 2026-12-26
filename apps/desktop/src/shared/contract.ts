@@ -1,7 +1,9 @@
+import type { ShellPromptAction, ShellPromptReplyResponse } from '../../../../packages/protocol/src/index.ts';
 import type { GithubRequest, GithubResult } from './core-src/runtime/github/contract.mjs';
 import type { FileDownloadApi } from './file-downloads';
 import type { SeparateWindowsApi } from './separate-window';
 import type { DesktopNotice } from './desktop-notice';
+import type { ShownOnce } from './shown-once';
 import type { DesktopSectionsApi } from './contract-sections';
 import type { DesktopRendererProbeApi } from './renderer-probe';
 import type { RendererCacheName } from './renderer-cache';
@@ -299,6 +301,8 @@ export interface DesktopApi {
   writeMarkdownDefaultView?(
     view: DesktopEditorSettings['markdownDefaultView']
   ): Promise<DesktopEditorSettings['markdownDefaultView']>;
+  /** The news of a version were closed here, or a question asked once was answered: it leaves every client of this core. */
+  noteShownOnce?<What extends keyof ShownOnce>(what: What, value: ShownOnce[What]): Promise<void>;
   startProject(projectPath: string): Promise<SessionSnapshot>;
   startProjectTask(projectPath: string): Promise<SessionSnapshot>;
   startTask(): Promise<SessionSnapshot>;
@@ -577,6 +581,11 @@ export interface DesktopApi {
     offset?: number,
     waitMs?: number
   ): Promise<DesktopShellJobOutput>;
+  /** One line typed for the command that asks (`shellPrompts` section). */
+  answerShellPrompt?(promptId: string, text: string): Promise<ShellPromptReplyResponse>;
+  /** The same, for an answer nobody else may read. This PC or over SSH only: a paired device has no such call. */
+  provideShellPromptSecret?(promptId: string, secret: string): Promise<ShellPromptReplyResponse>;
+  actOnShellPrompt?(promptId: string, action: ShellPromptAction): Promise<ShellPromptReplyResponse>;
   /** Whether quota-stopped sessions resume by themselves at reset (default true). */
   getQuotaAutoResume(): Promise<boolean>;
   /** The device name this window's own actions are stamped with (the host's

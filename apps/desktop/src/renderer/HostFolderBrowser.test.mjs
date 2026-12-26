@@ -92,7 +92,6 @@ test('HostFolderBrowser lists through listHostDirectories with no project and se
 test('HostFolderBrowser Cancel and Select read as live buttons with a touch-sized target on the phone', async (t) => {
   const { installTestDom } = await import('./test-support/test-dom.mjs');
   installTestDom(t, { actEnvironment: false });
-  const { fileURLToPath } = await import('node:url');
   const puppeteer = (await import('puppeteer-core')).default;
   const React = (await import('react')).default;
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -108,16 +107,13 @@ test('HostFolderBrowser Cancel and Select read as live buttons with a touch-size
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setViewport({ width: 412, height: 915 });
-  // The add-project dialog's body around the browser (ProjectAddDialogHost.tsx, extension-detail.tsx).
+  // The add-project dialog around the browser (ProjectAddDialogHost.tsx, ui/dialog.tsx).
   await page.setContent(
     `<!doctype html><html><head><style>${await appStyles()}</style></head><body>
-      <section class="schedules-dialog extensions-dialog projects-add-dialog" data-dialog-width="compact" role="dialog">
-        <form class="extensions-dialog-form"><div class="extensions-dialog-body">
-          <div class="schedules-field"><span>Folder</span>${browserMarkup}</div>
-        </div></form>
-      </section></body></html>`
+      <div class="mx-dialog-layer mx-dialog-room" data-fill><section class="mx-dialog-card is-small" role="dialog">
+        <div class="mx-dialog-main"><div class="mx-dialog-content">${browserMarkup}</div></div>
+      </section></div></body></html>`
   );
-  await page.addStyleTag({ path: fileURLToPath(new URL('./desktop/extension-dialog.css', import.meta.url)) });
   // The dialog's entry scale is not the resting size.
   await page.addStyleTag({ content: '* { animation: none !important; transition: none !important; }' });
   await page.evaluate(() => {

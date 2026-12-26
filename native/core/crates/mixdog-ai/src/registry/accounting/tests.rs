@@ -902,6 +902,7 @@ async fn deferred_outcome_preserves_substitution_status_and_sets_none_cost_sourc
     id.route_hop = true;
     let accounting = SendAccounting::new(id, Arc::new(Unpriced), Some(sink.clone()))
         .with_sources(Arc::new(|| STARTED + 1800), Arc::new(|| "<random>".into()))
+        .with_share(Some(ShareTag { turn: "turn".into(), ..ShareTag::default() }))
         .with_account(Arc::new(DefaultRoster));
     let recorded = accounting.finish(Outcome::Deferred(Completed { stream_ended_at: STARTED + 1800, ..Completed::default() })).await;
     assert_eq!(recorded, Recorded { error: None, request_ms: Some(1800) });
@@ -909,4 +910,5 @@ async fn deferred_outcome_preserves_substitution_status_and_sets_none_cost_sourc
     assert_eq!(row.status, "substituted");
     assert_eq!((row.requested_provider.as_str(), row.requested_model.as_str()), ("anthropic", "claude-opus-4-6"));
     assert_eq!((row.cost_source.as_str(), row.cost_usd, row.duration_ms, row.elapsed_ms), (NO_USAGE_COST_SOURCE, None, 0.0, 1800.0));
+    assert_eq!(row.share, None, "the shared statistics count the request that settles it");
 }

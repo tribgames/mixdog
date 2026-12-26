@@ -1,6 +1,7 @@
 import { uiFormatLocale } from './i18n';
 
 const currencies = new Map<string, Intl.NumberFormat>();
+const numbers = new Map<string, Intl.NumberFormat>();
 const timeUnits = new Map<string, Intl.NumberFormat>();
 
 /** Display-only formatting: never use these helpers for protocol fields/input values. */
@@ -21,8 +22,19 @@ export function uiCurrency(value: number, fractionDigits: number): string {
   return formatter.format(value);
 }
 
-export function uiNumber(value: number): string {
-  return new Intl.NumberFormat(uiFormatLocale()).format(value);
+/** `fractionDigits`: exactly so many, for figures that stand below one another. */
+export function uiNumber(value: number, fractionDigits?: number): string {
+  const locale = uiFormatLocale();
+  const key = `${locale}:${fractionDigits}`;
+  let formatter = numbers.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+    });
+    numbers.set(key, formatter);
+  }
+  return formatter.format(value);
 }
 
 /** `pad`: two-digit value (`05s`) for the trailing units of a running timer. */

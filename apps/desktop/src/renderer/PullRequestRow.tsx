@@ -7,6 +7,7 @@ import { ProgressSpinner } from './ProgressSpinner';
 import { RowOverflowMenu, rowOverflowHostProps } from './RowOverflowMenu';
 import { StateIcon, checksState, relativeAge } from './pull-requests-model';
 import type { PullRequestViewMode } from './pull-requests-model';
+import { IconButton } from './ui/primitives';
 
 export function PullRequestRow({
   pr,
@@ -50,28 +51,28 @@ export function PullRequestRow({
         </span>
       </button>
       <span className="dock-pr-row-actions">
-        <button
-          type="button"
-          aria-label={t('Open changes for pull request {{number}}', { number: pr.number })}
+        <IconButton
+          size="sm"
+          icon={<FileDiff size={14} aria-hidden="true" />}
+          label={t('Open changes for pull request {{number}}', { number: pr.number })}
           data-tooltip={t('Open Changes')}
           onClick={() => onOpen(pr, 'changes')}
-        >
-          <FileDiff size={14} aria-hidden="true" />
-        </button>
+        />
         {!checkedOut && (
-          <button
-            type="button"
-            aria-label={t('Checkout pull request {{number}}', { number: pr.number })}
+          <IconButton
+            size="sm"
+            icon={
+              busy === checkoutKey ? (
+                <ProgressSpinner size={14} aria-hidden="true" />
+              ) : (
+                <ArrowRight size={14} aria-hidden="true" />
+              )
+            }
+            label={t('Checkout pull request {{number}}', { number: pr.number })}
             data-tooltip={t('Checkout Pull Request')}
             disabled={Boolean(busy) || !canCheckout}
             onClick={() => onCheckout(pr)}
-          >
-            {busy === checkoutKey ? (
-              <ProgressSpinner size={14} aria-hidden="true" />
-            ) : (
-              <ArrowRight size={14} aria-hidden="true" />
-            )}
-          </button>
+          />
         )}
         <RowOverflowMenu
           label={t('Actions for pull request {{number}}', { number: pr.number })}

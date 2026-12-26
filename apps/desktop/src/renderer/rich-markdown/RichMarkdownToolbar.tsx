@@ -23,6 +23,8 @@ import {
   Undo2,
 } from 'lucide-react';
 import { t } from '../i18n';
+import { Button, IconButton } from '../ui/primitives';
+import { Select } from '../ui/select';
 import type { RichMarkdownPromptKind } from './rich-markdown-commands';
 
 const LIST_ITEMS = ['listItem', 'taskItem'] as const;
@@ -47,19 +49,17 @@ function ToolButton({
   children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      className="rich-markdown-tool"
-      aria-label={label}
-      title={shortcut ? `${label} (${shortcut})` : label}
-      aria-pressed={active}
+    <IconButton
+      size="sm"
+      icon={children}
+      label={label}
+      data-tooltip={shortcut ? `${label} (${shortcut})` : label}
+      pressed={active}
       disabled={disabled}
       // Keeps the editor's selection: the button never takes focus on press.
       onMouseDown={(event) => event.preventDefault()}
       onClick={onRun}
-    >
-      {children}
-    </button>
+    />
   );
 }
 
@@ -127,27 +127,25 @@ export function RichMarkdownToolbar({
         </ToolButton>
       </div>
       <div className="rich-markdown-toolbar-group">
-        <select
-          className="rich-markdown-block-type"
-          aria-label={t('Text style')}
+        <Select
+          size="sm"
+          width={120}
+          label={t('Text style')}
           disabled={off}
           value={String(state.heading)}
-          onChange={(event) => {
-            const level = Number(event.target.value);
+          options={[
+            { value: '0', label: t('Text') },
+            ...[1, 2, 3, 4, 5, 6].map((level) => ({ value: String(level), label: t('Heading {{level}}', { level }) })),
+          ]}
+          onChange={(value) => {
+            const level = Number(value);
             if (level)
               chain()
                 .setHeading({ level: level as 1 | 2 | 3 | 4 | 5 | 6 })
                 .run();
             else chain().setParagraph().run();
           }}
-        >
-          <option value="0">{t('Text')}</option>
-          {[1, 2, 3, 4, 5, 6].map((level) => (
-            <option key={level} value={level}>
-              {t('Heading {{level}}', { level })}
-            </option>
-          ))}
-        </select>
+        />
       </div>
       <div className="rich-markdown-toolbar-group">
         <ToolButton
@@ -279,15 +277,15 @@ export function RichMarkdownToolbar({
         // biome-ignore lint/a11y/useSemanticElements: a fieldset would change the toolbar's layout and styling
         <div className="rich-markdown-toolbar-group rich-markdown-table-tools" role="group" aria-label={t('Table')}>
           {TABLE_ACTIONS.map(([label, run]) => (
-            <button
+            <Button
               key={label}
-              type="button"
-              className={`rich-markdown-tool-text${run === 'deleteTable' ? ' is-danger' : ''}`}
+              variant={run === 'deleteTable' ? 'quiet-danger' : 'quiet'}
+              size="sm"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => chain()[run]().run()}
             >
               {t(label)}
-            </button>
+            </Button>
           ))}
         </div>
       ) : null}

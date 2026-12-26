@@ -135,6 +135,10 @@ async fn assertion_validation<P: WriteProof, H: ComHost>(
 pub async fn validate<P: WriteProof, H: ComHost>(cx: &InspectContext<'_, P, H>, handle: &SessionHandle, args: &Value) -> Result<Value, String> {
     let facts = Facts::of(handle);
     let native = native_validation(cx, &facts, args).await?;
+    // Microsoft Office saves the document before it reads it back.
+    if native.is_some() && (is_true(args.get("__postSave")) || facts.mode == Mode::Background) {
+        crate::session::registry::lock(handle).wrote_document = true;
+    }
     let package = package_validation(cx, &facts, args)?;
     let schema = schema_validation(cx, &facts, args);
     let assertions = assertion_validation(cx, handle, &facts, args).await?;

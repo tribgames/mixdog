@@ -1424,6 +1424,16 @@ impl Writer {
     }
 
     pub(super) fn boot_purge(&mut self, lane: &InLane<MaintenanceIo>, data: &Path, incomplete: &[String]) -> Result<(), DbError> {
+        // A crash may have come between the delete mark and the handoff to the memory service: every marked session is handed
+        // over again, a fork's base that stays included.
+        let mut skipped = HashSet::new();
+        let marked: Vec<String> =
+            self.conn.prepare_cached("SELECT id FROM sessions WHERE deleted = 1")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        for session in marked {
+            if crate::deleted_conversations::hand_off(lane, data, &session).is_err() {
+                skipped.insert(session);
+            }
+        }
         // Never emit a checkpoint-purge marker here: a real mid-purge crash already published its
         // marker before unlinking `log.000000`, and a missing first log must not grant permission
         // (especially before owed fork projections are checked below).
@@ -1437,7 +1447,6 @@ impl Writer {
         if !owed_repairs(&self.conn)?.is_empty() {
             return Ok(());
         }
-        let mut skipped = HashSet::new();
         loop {
             let Some((session, authorized, log_id)) = next_purgeable(&self.conn, PURGEABLE_SQL, &skipped)? else {
                 return Ok(());

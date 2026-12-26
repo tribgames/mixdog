@@ -191,6 +191,8 @@ pub(crate) struct LiveCounts {
     unbilled_tokens: u64,
     reply_units: u64,
     reasoning_units: u64,
+    /// Words of a thought were shown, or the line of one whose words are redacted.
+    thought_shown: bool,
     tool_cards: u64,
     /// `stream.thinkingStartedAt` is set: the turn thought at all.
     thought: bool,
@@ -323,6 +325,12 @@ impl LiveCounts {
     pub(crate) fn reasoning(&mut self, text: &str, now: i64) {
         self.thinking(now);
         self.reasoning_units += units(text);
+        self.thought_shown |= !text.trim().is_empty();
+    }
+
+    /// The line of a thought whose words are redacted shows.
+    pub(crate) fn thought_line(&mut self) {
+        self.thought_shown = true;
     }
 
     /// The model thinks with no reasoning text shown (an encrypted, redacted or omitted thinking block): a segment opens,
@@ -377,9 +385,9 @@ impl LiveCounts {
     }
 
     /// `isNoOpTurn` of a turn that finished normally (`publishTurnClose`, `turn.mjs:615-624`): no tool card, no
-    /// result content and no assistant output, so the turn is not marked with an end.
+    /// result content, no assistant output and no thought shown, so the turn is not marked with an end.
     pub(crate) fn is_no_op(&self, result: &str) -> bool {
-        self.tool_cards == 0 && self.reply_units == 0 && js_trim(result).is_empty()
+        self.tool_cards == 0 && self.reply_units == 0 && !self.thought_shown && js_trim(result).is_empty()
     }
 
     fn end_thinking(&mut self, now: i64) {
@@ -420,6 +428,10 @@ pub(crate) fn live_end_row(
     row.insert("outputTokens".into(), json!(counts.final_output_tokens()));
     row.insert("thinkingElapsedMs".into(), json!(if counts.thought { counts.thinking_ms } else { 0 }));
     row.insert("toolCount".into(), json!(counts.tool_cards));
+    // Not read from the thinking time, which a model that shows no words of its thinking has too.
+    if counts.thought_shown {
+        row.insert("thoughtShown".into(), json!(true));
+    }
     row.insert("verb".into(), json!(facts.verb()));
     row.insert("at".into(), json!(facts.now));
     for key in ["detail", "errorDetails"] {
@@ -653,6 +665,24 @@ mod tests {
         };
         let row = live_end_row(&counts, &facts, &Map::new(), "done", None, &Map::new(), None, "end");
         assert_eq!(row.get("thinkingElapsedMs"), Some(&json!(9_500 + THINKING_SEGMENT_MAX_MS)));
+        assert_eq!(row.get("thoughtShown"), None, "no word of it was shown");
+        counts.reasoning(" \n", 1_000_000);
+        let row = live_end_row(&counts, &facts, &Map::new(), "done", None, &Map::new(), None, "end");
+        assert_eq!(row.get("thoughtShown"), None, "white space shows no thought");
+        counts.reasoning("why", 1_000_000);
+        let row = live_end_row(&counts, &facts, &Map::new(), "done", None, &Map::new(), None, "end");
+        assert_eq!(row.get("thoughtShown"), Some(&json!(true)));
+    }
+
+    /// A turn that showed a thought did something, whatever else it left; one that thought without a word shown did not.
+    #[test]
+    fn a_turn_with_a_thought_alone_is_no_no_op() {
+        let mut counts = LiveCounts::requested(1_000);
+        counts.thinking(2_000);
+        counts.reasoning("\n", 2_000);
+        assert!(counts.is_no_op(" "));
+        counts.reasoning("why", 3_000);
+        assert!(!counts.is_no_op(" "));
     }
 
     /// Thinking shown as progress updates is one segment however many updates stream: their text ends none, and the figures

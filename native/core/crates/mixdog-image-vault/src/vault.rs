@@ -17,6 +17,7 @@ use std::time::SystemTime;
 
 use mixdog_image_egress::Choice;
 use mixdog_image_egress::ImageFacts;
+use mixdog_image_egress::ImageKind;
 use mixdog_image_egress::Manifest;
 use mixdog_image_egress::Outcome;
 use mixdog_image_egress::Rendition;
@@ -46,6 +47,8 @@ use mixdog_store::fsio::publish_file_with;
 const DIR: &str = "image-vault";
 const IMAGE_BYTE_CACHE_MAX_ENTRIES: usize = 64;
 const IMAGE_BYTE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// The start of a JPEG file read for its orientation: room for its metadata segments of 64 KiB before the picture.
+const JPEG_HEAD_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum CachedVariant {
@@ -313,10 +316,34 @@ impl ImageVault {
     fn older<L: IoLane>(&self, lane: &InLane<L>, original: &str) -> Lookup {
         for version in (1..VALIDATOR_VERSION).rev() {
             if mixdog_statefile::metadata(lane, &self.manifest_path(original, version)).is_ok() {
-                return Lookup::Stale { version };
+                return self.carried_over(lane, original, version).map_or(Lookup::Stale { version }, Lookup::Found);
             }
         }
         Lookup::Absent
+    }
+
+    /// The verdict of `version` recorded as the current one, when the current validator could not answer otherwise. Version 5 turned
+    /// renditions upright, so a verdict of version 4 stands unless it has a rendition of a picture whose EXIF turns it.
+    fn carried_over<L: IoLane>(&self, lane: &InLane<L>, original: &str, version: u32) -> Option<Manifest> {
+        if (version, VALIDATOR_VERSION) != (4, 5) {
+            return None;
+        }
+        let text = mixdog_fsio::read_to_string(lane, self.manifest_path(original, version)).ok()?;
+        let mut manifest = Manifest::decode(&text).filter(|manifest| manifest.original == original && manifest.validator_version == version)?;
+        if let Outcome::Accepted { kind, rendition: Some(_), .. } = &manifest.outcome
+            && matches!(kind, ImageKind::Jpeg | ImageKind::Png | ImageKind::Webp | ImageKind::Tiff)
+        {
+            // A JPEG's headers are at its start; the other formats may keep the orientation anywhere.
+            let head = if *kind == ImageKind::Jpeg { manifest.encoded_len.min(JPEG_HEAD_BYTES) } else { manifest.encoded_len };
+            let bytes = self.blobs.read_range(lane, &digest_of_reference(original)?, 0, usize::try_from(head).ok()?).ok()?;
+            if mixdog_imaging::decode::stored_orientation(&bytes) != Some(1) {
+                return None;
+            }
+        }
+        manifest.validator_version = VALIDATOR_VERSION;
+        // Not written, it is only carried over again next time.
+        let _ = publish_file_with(&self.manifest_path(original, VALIDATOR_VERSION), manifest.encode().as_bytes(), Access::Inherit);
+        Some(manifest)
     }
 
     /// Both blobs a manifest names are present (length only: the send path verifies content when it reads them).
@@ -498,7 +525,6 @@ impl ImageVault {
 #[cfg(test)]
 mod tests {
     use mixdog_core_base::support::on_lane_wait as on_lane;
-    use mixdog_image_egress::ImageKind;
     use mixdog_image_egress::admission::global;
     use mixdog_imaging::Format;
     use mixdog_imaging::decode::Raster;
@@ -590,6 +616,39 @@ mod tests {
             .unwrap()
             .unwrap();
             assert_eq!((again.validator_version, &again.outcome), (VALIDATOR_VERSION, &accepted.outcome), "{format:?}");
+        }
+    }
+
+    /// `jpeg` with an EXIF segment that gives `orientation`.
+    fn oriented(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+        let mut segment = b"\xFF\xE1\0\x22Exif\0\0MM\0*\0\0\0\x08".to_vec();
+        segment.extend_from_slice(&[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]);
+        [&jpeg[..2], &segment, &jpeg[2..]].concat()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_picture_whose_rendition_lies_on_its_side_is_validated_again_from_version_4() {
+        let world = World::new();
+        let photo = picture(Format::Jpeg, 2100, 20);
+        let cases = [
+            ("upright, with a rendition", photo.clone(), true),
+            ("png with a rendition", picture(Format::Png, 2100, 20), true),
+            ("tiff", picture(Format::Tiff, 40, 30), true),
+            ("on its side, sent as it is", oriented(&picture(Format::Jpeg, 40, 30), 6), true),
+            ("on its side, with a rendition", oriented(&photo, 6), false),
+        ];
+        for (name, bytes, stands) in cases {
+            let accepted = world.import(bytes.clone(), "picture").await.unwrap();
+            let current = world.vault().manifest_path(&accepted.original, VALIDATOR_VERSION);
+            let older = Manifest { validator_version: 4, ..accepted.clone() };
+            std::fs::write(world.vault().manifest_path(&accepted.original, 4), older.encode()).unwrap();
+            std::fs::remove_file(&current).unwrap();
+            let decodes = global().stats().decodes;
+            let expected = if stands { Lookup::Found(accepted.clone()) } else { Lookup::Stale { version: 4 } };
+            assert_eq!(world.lookup(&accepted.original).await, expected, "{name}");
+            assert_eq!(current.exists(), stands, "{name}: carried over once");
+            assert_eq!(world.import(bytes, "picture").await.unwrap(), accepted, "{name}");
+            assert_eq!(global().stats().decodes - decodes, u64::from(!stands), "{name}");
         }
     }
 

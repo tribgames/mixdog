@@ -1,14 +1,10 @@
 import type { DesktopTidyEngine } from '../../shared/contract';
 import { CapabilityIcon } from '../CapabilityIcon';
 import { t } from '../i18n';
-import {
-  ExtensionAction,
-  ExtensionItemBadge,
-  ExtensionItemList,
-  ExtensionItemRow,
-  ExtensionNote,
-  ExtensionSection,
-} from './extension-detail';
+import { Chip } from '../ui/chip';
+import { Fold } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { CHIP_TONES, ExtensionItemList, ExtensionItemRow, ExtensionNote, ExtensionSection } from './extension-detail';
 import { engineRowState, type TidyEngineSnapshot, type TidyInstallProgress } from './tidy-status';
 
 type EngineRow = { engine: DesktopTidyEngine } & ReturnType<typeof engineRowState>;
@@ -24,34 +20,30 @@ function EngineRows({
   busy: boolean;
   onInstallEngine(id: string): void;
 }) {
-  return (
-    <ExtensionItemList>
-      {rows.map(({ engine, tag, description, tone, state }) => (
-        <ExtensionItemRow
-          key={engine.id}
-          icon={<CapabilityIcon name="code-tidy" size={16} />}
-          title={engine.title}
-          description={description}
-          tone={tone}
-          control={
-            <>
-              <ExtensionItemBadge tag={tag} />
-              {retryable && engine.installable && (state === 'pending' || state === 'failed') ? (
-                <ExtensionAction
-                  disabled={busy}
-                  ariaLabel={t('Install {{name}}', { name: engine.title })}
-                  onClick={() => onInstallEngine(engine.id)}
-                >
-                  {t(state === 'failed' ? 'Retry' : 'Install')}
-                </ExtensionAction>
-              ) : null}
-            </>
-          }
-          dataAttributes={{ 'data-tidy-engine': engine.id }}
-        />
-      ))}
-    </ExtensionItemList>
-  );
+  return rows.map(({ engine, tag, description, tone, state }) => (
+    <ExtensionItemRow
+      key={engine.id}
+      icon={<CapabilityIcon name="code-tidy" size={16} />}
+      title={engine.title}
+      description={description}
+      tone={tone}
+      control={
+        <>
+          {tag?.label && <Chip tone={CHIP_TONES[tag.tone ?? 'muted']}>{tag.label}</Chip>}
+          {retryable && engine.installable && (state === 'pending' || state === 'failed') ? (
+            <Button
+              disabled={busy}
+              aria-label={t('Install {{name}}', { name: engine.title })}
+              onClick={() => onInstallEngine(engine.id)}
+            >
+              {t(state === 'failed' ? 'Retry' : 'Install')}
+            </Button>
+          ) : null}
+        </>
+      }
+      dataAttributes={{ 'data-tidy-engine': engine.id }}
+    />
+  ));
 }
 
 export function TidyEngines({
@@ -85,12 +77,14 @@ export function TidyEngines({
   return (
     <>
       <ExtensionSection title={t('Engines')} count={installedCount}>
-        <EngineRows
-          rows={active}
-          retryable={installed && !isInstallingActive}
-          busy={busy}
-          onInstallEngine={onInstallEngine}
-        />
+        <ExtensionItemList>
+          <EngineRows
+            rows={active}
+            retryable={installed && !isInstallingActive}
+            busy={busy}
+            onInstallEngine={onInstallEngine}
+          />
+        </ExtensionItemList>
         <ExtensionNote>
           {t('Structural rules are built in; engines download to {{toolsDir}}.', {
             toolsDir: status.toolsDir,
@@ -98,9 +92,9 @@ export function TidyEngines({
         </ExtensionNote>
       </ExtensionSection>
       {optional.length > 0 ? (
-        <ExtensionSection title={t('Not installed')} count={optional.length} collapsible>
+        <Fold title={t('Not installed')} note={optional.length}>
           <EngineRows rows={optional} retryable={false} busy={busy} onInstallEngine={onInstallEngine} />
-        </ExtensionSection>
+        </Fold>
       ) : null}
     </>
   );

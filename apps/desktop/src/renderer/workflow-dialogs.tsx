@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { DesktopApi, DesktopCapability, DesktopModelOption } from '../shared/contract';
 import { AgentInstructionEditors } from './agent-instruction-editors';
@@ -6,10 +6,13 @@ import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { RouteChainEditor, routeChainComplete } from './RouteChainEditor';
 import { record } from './record-utils';
-import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
-import { CompactSwitch } from './settings/capability-controls';
-import { DialogCloseGlyphs } from './ui/primitives';
 import type { RecordValue } from './desktop-types';
+import { Checkbox } from './ui/checkbox';
+import { Dialog } from './ui/dialog';
+import { TextArea, TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
+import { Button } from './ui/primitives';
+import { Switch } from './ui/switch';
 
 // Popup editors for the Projects panel's Workflow tab (WorkflowsView): the
 // workflow pack, agent definition, and built-in route dialogs. They portal
@@ -116,47 +119,6 @@ export function agentBodyFromBrief(name: string, description: string): string {
     .join('\n\n');
 }
 
-function RouteControls({
-  label,
-  route,
-  models,
-  disabled,
-  composerParity = false,
-  ignoreSavedEffort = false,
-  fallbacks,
-  providerNames,
-  accountPin = false,
-  onChange,
-}: {
-  composerParity?: boolean;
-  ignoreSavedEffort?: boolean;
-  fallbacks?: boolean;
-  accountPin?: boolean;
-  label: string;
-  route: RecordValue;
-  models: DesktopModelOption[];
-  providerNames?: Record<string, string>;
-  disabled: boolean;
-  onChange(selection: RecordValue): void;
-}) {
-  return (
-    <div className="workflows-route-controls">
-      <RouteChainEditor
-        label={label}
-        models={models}
-        providerNames={providerNames}
-        disabled={disabled}
-        composerParity={composerParity}
-        ignoreSavedEffort={ignoreSavedEffort}
-        fallbacks={fallbacks}
-        accountPin={accountPin}
-        route={route}
-        onChange={onChange}
-      />
-    </div>
-  );
-}
-
 // Workflow instructions are independent of orchestration and global agents.
 export function WorkflowEditorDialog({
   pack,
@@ -178,86 +140,83 @@ export function WorkflowEditorDialog({
   armDelete?: boolean;
 }) {
   const editing = Boolean(pack);
+  const name = String(pack?.name || '');
+  // A saved copy of a shipped pack: deleting it brings the shipped version back.
+  const overridesBuiltIn = pack?.overridesBuiltIn === true;
   const [formError, setFormError] = useState('');
   return (
-    <SidebarDialogLayer onClose={onCancel}>
-      <section
-        className="schedules-dialog workflows-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="workflows-dialog-title"
-      >
-        <header>
-          <h2 id="workflows-dialog-title">{editing ? t('Edit workflow') : t('Create workflow')}</h2>
-          <div className="schedules-dialog-header-actions">
-            <button type="button" aria-label={t('Close workflow editor')} onClick={onCancel}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form
-          onSubmit={(event: FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const text = (name: string) => String(data.get(name) || '').trim();
-            const body = String(data.get('workflow-body') || '').trim();
-            if (!body) {
-              setFormError(t('WORKFLOW.md must not be empty.'));
-              return;
+    <Dialog
+      size="middle"
+      title={editing ? t('Edit workflow') : t('Create workflow')}
+      closeLabel={t('Close workflow editor')}
+      onClose={onCancel}
+      onSubmit={(form) => {
+        const data = new FormData(form);
+        const text = (field: string) => String(data.get(field) || '').trim();
+        const body = text('workflow-body');
+        if (!body) {
+          setFormError(t('WORKFLOW.md must not be empty.'));
+          return;
+        }
+        setFormError('');
+        onSave({
+          ...(editing ? { id: String(pack?.id || '') } : {}),
+          name: text('workflow-name'),
+          description: text('workflow-description'),
+          body,
+        });
+      }}
+      main={{ label: t('Save'), busy }}
+      del={
+        deletable
+          ? {
+              title: overridesBuiltIn ? t('Reset to default?') : t('Delete this workflow?'),
+              text: overridesBuiltIn
+                ? t('This text returns to the built-in default. Your edits are removed.')
+                : t('"{{name}}" is deleted from this PC. This cannot be undone.', { name }),
+              onDelete,
+              disabled: busy,
+              asking: armDelete,
             }
-            setFormError('');
-            onSave({
-              ...(editing ? { id: String(pack?.id || '') } : {}),
-              name: text('workflow-name'),
-              description: text('workflow-description'),
-              body,
-            });
-          }}
-        >
-          <label className="schedules-field">
-            <span>{t('Name')}</span>
-            <input
-              name="workflow-name"
-              defaultValue={String(pack?.name || '')}
-              placeholder={t('Workflow name')}
-              required
-              // biome-ignore lint/a11y/noAutofocus: focuses the first field of the dialog when creating
-              autoFocus={!editing}
-              disabled={busy}
-              maxLength={64}
-            />
-          </label>
-          <label className="schedules-field">
-            <span>{t('Description')}</span>
-            <input
-              name="workflow-description"
-              defaultValue={String(pack?.description || '')}
-              placeholder={t('What this workflow does')}
-              disabled={busy}
-              maxLength={160}
-            />
-          </label>
-          <label className="schedules-field workflows-md-field">
-            <span>WORKFLOW.md</span>
-            <textarea
-              name="workflow-body"
-              defaultValue={String(pack?.body || (editing ? '' : NEW_WORKFLOW_BODY))}
-              required
-              spellCheck={false}
-              disabled={busy}
-              aria-label="WORKFLOW.md body"
-            />
-          </label>
-          <EditorDialogFooter
-            error={formError || error}
-            busy={busy}
-            onCancel={onCancel}
-            onDelete={deletable ? onDelete : undefined}
-            armDelete={armDelete}
+          : undefined
+      }
+      error={formError || error}
+    >
+      <Group>
+        <Row title={t('Name')}>
+          <TextField
+            name="workflow-name"
+            defaultValue={name}
+            placeholder={t('Workflow name')}
+            required
+            disabled={busy}
+            maxLength={64}
           />
-        </form>
-      </section>
-    </SidebarDialogLayer>
+        </Row>
+        <Row title={t('Description')} layout="wide">
+          <TextField
+            name="workflow-description"
+            defaultValue={String(pack?.description || '')}
+            placeholder={t('What this workflow does')}
+            disabled={busy}
+            maxLength={160}
+          />
+        </Row>
+      </Group>
+      <Group title="WORKFLOW.md">
+        <Row title="WORKFLOW.md" titleHidden layout="wide">
+          <TextArea
+            name="workflow-body"
+            defaultValue={String(pack?.body || (editing ? '' : NEW_WORKFLOW_BODY))}
+            mono
+            rows={12}
+            required
+            spellCheck={false}
+            disabled={busy}
+          />
+        </Row>
+      </Group>
+    </Dialog>
   );
 }
 
@@ -289,9 +248,9 @@ export function AgentEditorDialog({
   armDelete?: boolean;
 }) {
   const editing = Boolean(agent);
+  const name = String(agent?.name || '');
   const [route, setRoute] = useState<RecordValue>(() => record(agent?.route));
   const [enabled, setEnabled] = useState(() => record(agent).disabled !== true);
-  const [formError, setFormError] = useState('');
   const [body, setBody] = useState(() => String(agent?.body || ''));
   const [persona, setPersona] = useState(() => String(agent?.persona || ''));
   const [noFileEdits, setNoFileEdits] = useState(() => record(agent).noFileEdits === true);
@@ -299,118 +258,95 @@ export function AgentEditorDialog({
   // one, and an on agent with an empty model cannot be saved.
   const needsModel = enabled && !routeChainComplete(route);
   return (
-    <SidebarDialogLayer onClose={onCancel}>
-      <section
-        className="schedules-dialog workflows-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="agent-dialog-title"
-      >
-        <header>
-          <h2 id="agent-dialog-title">{editing ? t('Edit agent') : t('Create agent')}</h2>
-          <div className="schedules-dialog-header-actions">
-            <CompactSwitch
-              label={t('Agent status')}
-              checked={enabled}
-              disabled={busy}
-              onChange={(next) => {
-                setEnabled(next);
-                if (editing && (!next || (route.provider && route.model))) onToggle?.(next, route);
-              }}
-            />
-            <button type="button" aria-label={t('Close agent editor')} onClick={onCancel}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form
-          onSubmit={(event: FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const text = (name: string) => String(data.get(name) || '').trim();
-            setFormError('');
-            const picked = route.provider && route.model ? route : null;
-            let routeField: { route?: object } = {};
-            if (!enabled) routeField = { route: { ...(picked || {}), disabled: true } };
-            else if (picked) routeField = { route: picked };
-            onSave({
-              ...(editing ? { id: String(agent?.id || '') } : {}),
-              name: text('agent-name'),
-              description: text('agent-description'),
-              ...routeField,
-              noFileEdits,
-              persona: persona.trim(),
-              body: body.trim() || agentBodyFromBrief(text('agent-name'), text('agent-description')),
-            });
-          }}
-        >
-          <label className="schedules-field">
-            <span>{t('Name')}</span>
-            <input
-              name="agent-name"
-              defaultValue={String(agent?.name || '')}
-              placeholder={t('Agent name')}
-              required
-              // biome-ignore lint/a11y/noAutofocus: focuses the first field of the dialog when creating
-              autoFocus={!editing}
-              disabled={busy}
-              maxLength={64}
-            />
-          </label>
-          <label className="schedules-field">
-            <span>{t('When to use')}</span>
-            <input
-              name="agent-description"
-              defaultValue={String(agent?.description || '')}
-              placeholder={t('When to use this')}
-              disabled={busy}
-            />
-          </label>
-          <div className="schedules-field">
-            <div className="workflows-dialog-route">
-              <RouteControls
-                label={t('Agent model')}
-                route={route}
-                models={models}
-                providerNames={providerNames}
-                disabled={busy}
-                composerParity
-                accountPin
-                onChange={setRoute}
-              />
-            </div>
-          </div>
-          <label className="workflows-dialog-check">
-            <input
-              type="checkbox"
-              name="agent-no-file-edits"
-              checked={noFileEdits}
-              disabled={busy}
-              onChange={(event) => setNoFileEdits(event.currentTarget.checked)}
-            />
-            <span>{t('Read-only')}</span>
-          </label>
-          <div className="schedules-field workflows-md-field">
-            <span>{t('Personality and how it works')}</span>
-            <AgentInstructionEditors
-              persona={persona}
-              body={body}
-              disabled={busy}
-              onPersona={setPersona}
-              onBody={setBody}
-            />
-          </div>
-          <EditorDialogFooter
-            error={formError || error}
-            busy={busy}
-            onCancel={onCancel}
-            onDelete={deletable ? onDelete : undefined}
-            saveDisabled={needsModel}
-            armDelete={armDelete}
+    <Dialog
+      size="middle"
+      title={editing ? t('Edit agent') : t('Create agent')}
+      closeLabel={t('Close agent editor')}
+      onClose={onCancel}
+      onSubmit={(form) => {
+        const data = new FormData(form);
+        const text = (field: string) => String(data.get(field) || '').trim();
+        const picked = route.provider && route.model ? route : null;
+        let routeField: { route?: object } = {};
+        if (!enabled) routeField = { route: { ...(picked || {}), disabled: true } };
+        else if (picked) routeField = { route: picked };
+        onSave({
+          ...(editing ? { id: String(agent?.id || '') } : {}),
+          name: text('agent-name'),
+          description: text('agent-description'),
+          ...routeField,
+          noFileEdits,
+          persona: persona.trim(),
+          body: body.trim() || agentBodyFromBrief(text('agent-name'), text('agent-description')),
+        });
+      }}
+      main={{ label: t('Save'), busy, disabled: needsModel }}
+      del={
+        deletable
+          ? {
+              title: t('Delete agent?'),
+              text: t('"{{name}}" is deleted from this PC. This cannot be undone.', { name }),
+              onDelete,
+              disabled: busy,
+              asking: armDelete,
+            }
+          : undefined
+      }
+      error={error}
+    >
+      <Group>
+        <Row title={t('Name')}>
+          <TextField
+            name="agent-name"
+            defaultValue={name}
+            placeholder={t('Agent name')}
+            required
+            disabled={busy}
+            maxLength={64}
           />
-        </form>
-      </section>
-    </SidebarDialogLayer>
+        </Row>
+        <Row title={t('Use')} layout="auto">
+          <Switch
+            checked={enabled}
+            disabled={busy}
+            onChange={(next) => {
+              setEnabled(next);
+              if (editing && (!next || (route.provider && route.model))) onToggle?.(next, route);
+            }}
+          />
+        </Row>
+        <Row title={t('Read-only')} layout="auto">
+          <Checkbox name="agent-no-file-edits" checked={noFileEdits} disabled={busy} onChange={setNoFileEdits} />
+        </Row>
+        <Row title={t('When to use')} layout="wide">
+          <TextField
+            name="agent-description"
+            defaultValue={String(agent?.description || '')}
+            placeholder={t('When to use this')}
+            disabled={busy}
+          />
+        </Row>
+        <RouteChainEditor
+          label={t('Agent model')}
+          route={route}
+          models={models}
+          providerNames={providerNames}
+          disabled={busy}
+          composerParity
+          accountPin
+          onChange={setRoute}
+        />
+      </Group>
+      <Group title={t('Personality and how it works')}>
+        <AgentInstructionEditors
+          persona={persona}
+          body={body}
+          disabled={busy}
+          onPersona={setPersona}
+          onBody={setBody}
+        />
+      </Group>
+    </Dialog>
   );
 }
 
@@ -446,94 +382,73 @@ export function RouteEditorDialog({
   // both the switch-on write and Save.
   const needsModel = (!usageEditable || enabled) && !routeSet;
   return (
-    <SidebarDialogLayer onClose={onCancel}>
-      <section
-        className="schedules-dialog workflows-dialog workflows-route-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="route-dialog-title"
-      >
-        <header>
-          <h2 id="route-dialog-title">{t('Edit {{name}}', { name: target.label })}</h2>
-          <div className="schedules-dialog-header-actions">
-            {usageEditable && (
-              <CompactSwitch
-                label={`${target.label} · ${t('Enabled')}`}
-                checked={enabled}
-                disabled={busy}
-                onChange={(next) => {
-                  setEnabled(next);
-                  if (!next || routeSet) onToggle?.(next, route);
-                }}
-              />
-            )}
-            <button type="button" aria-label={t('Close route editor')} onClick={onCancel}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSave(usageEditable && !enabled ? { disabled: true } : route, instructions.edits());
+    <Dialog
+      size={target.instructions ? 'middle' : 'small'}
+      title={t('Edit {{name}}', { name: target.label })}
+      closeLabel={t('Close route editor')}
+      onClose={onCancel}
+      onSubmit={() => onSave(usageEditable && !enabled ? { disabled: true } : route, instructions.edits())}
+      main={{ label: t('Save'), busy, disabled: needsModel || instructionsPending }}
+      left={
+        instructions.files && (
+          <Button variant="quiet" disabled={busy} onClick={instructions.restoreDefaults}>
+            {t('Reset to default')}
+          </Button>
+        )
+      }
+      error={error || instructions.error}
+    >
+      <Group>
+        {usageEditable && (
+          <Row title={t('Use')} layout="auto">
+            <Switch
+              checked={enabled}
+              disabled={busy}
+              onChange={(next) => {
+                setEnabled(next);
+                if (!next || routeSet) onToggle?.(next, route);
+              }}
+            />
+          </Row>
+        )}
+        {/* A built-in definition is read, not edited. Lead runs every conversation, so it has no "when"; it says what it
+            does. */}
+        {target.readOnlyDefinition && target.description && (
+          <Row
+            title={target.modelKind === 'main' ? t('What it does') : t('When to use')}
+            description={target.description}
+            layout="wide"
+          />
+        )}
+        <RouteChainEditor
+          label={t('{{name}} model', { name: target.label })}
+          route={route}
+          models={models}
+          providerNames={providerNames}
+          disabled={busy}
+          composerParity={target.modelKind !== 'webSearch'}
+          ignoreSavedEffort={target.modelKind === 'webSearch'}
+          accountPin={target.modelKind !== 'webSearch'}
+          onChange={(picked) => {
+            setRoute(picked);
+            // An agent left off for want of a model is switched on by picking one.
+            if (usageEditable && !enabled && !routeChainComplete(target.route) && routeChainComplete(picked))
+              setEnabled(true);
           }}
-        >
-          {/* A built-in definition is read, not edited: its name is the title and
-            its usage one sentence of prose — no disabled inputs to scan past */}
-          {target.readOnlyDefinition && target.description && (
-            <div className="schedules-field">
-              {/* Lead runs every conversation, so it has no "when"; it says what it does. */}
-              <span>{target.modelKind === 'main' ? t('What it does') : t('When to use')}</span>
-              <small>{target.description}</small>
-            </div>
-          )}
-          <div className="schedules-field">
-            <div className="workflows-dialog-route">
-              <RouteControls
-                label={t('{{name}} model', { name: target.label })}
-                route={route}
-                models={models}
-                providerNames={providerNames}
-                disabled={busy}
-                composerParity={target.modelKind !== 'webSearch'}
-                ignoreSavedEffort={target.modelKind === 'webSearch'}
-                accountPin={target.modelKind !== 'webSearch'}
-                onChange={(picked) => {
-                  setRoute(picked);
-                  // An agent left off for want of a model is switched on by picking one.
-                  if (usageEditable && !enabled && !routeChainComplete(target.route) && routeChainComplete(picked))
-                    setEnabled(true);
-                }}
-              />
-            </div>
-          </div>
-          {instructions.files && (
-            <div className="schedules-field workflows-md-field">
-              <span>{t('Personality and how it works')}</span>
-              <AgentInstructionEditors
-                persona={instructions.persona}
-                body={instructions.body}
-                disabled={busy}
-                bodyPlaceholder={t('Write how it works. Left empty, it works the default way.')}
-                onPersona={instructions.setPersona}
-                onBody={instructions.setBody}
-              />
-            </div>
-          )}
-          <EditorDialogFooter
-            error={error || instructions.error}
-            busy={busy}
-            onCancel={onCancel}
-            saveDisabled={needsModel || instructionsPending}
-          >
-            {instructions.files && (
-              <button type="button" className="secondary" disabled={busy} onClick={instructions.restoreDefaults}>
-                {t('Reset to default')}
-              </button>
-            )}
-          </EditorDialogFooter>
-        </form>
-      </section>
-    </SidebarDialogLayer>
+        />
+      </Group>
+      {instructions.files && (
+        <Group title={t('Personality and how it works')}>
+          <AgentInstructionEditors
+            persona={instructions.persona}
+            body={instructions.body}
+            disabled={busy}
+            bodyPlaceholder={t('Write how it works. Left empty, it works the default way.')}
+            onPersona={instructions.setPersona}
+            onBody={instructions.setBody}
+          />
+        </Group>
+      )}
+    </Dialog>
   );
 }

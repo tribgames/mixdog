@@ -1,4 +1,5 @@
-import { BrowserWindow, type NativeImage } from 'electron';
+import type { NativeImage } from 'electron';
+import { BrowserWindow } from '../../browser-window';
 import { encodeBitmapOffThread, isRealNativeImage } from '../../capture-image-worker';
 import { tagRendererSurface } from '../../process-memory-diagnostics';
 

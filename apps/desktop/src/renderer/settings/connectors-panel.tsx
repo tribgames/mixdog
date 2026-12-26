@@ -30,9 +30,8 @@ import { showDesktopToast, showLocalizedErrorToast } from '../notifications';
 import { record } from '../record-utils';
 import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { SidebarLoadingDialog } from '../sidebar-dialog';
-import { Group, ListEmpty } from './capability-controls';
+import { ListEmpty } from './capability-controls';
 import { label, rows, sectionLoaded, type PanelContext } from './capability-data';
-import { ExtensionAction } from './extension-detail';
 import { McpEditorDialog, probeMcpAuth, withLiveMcpStatus } from './mcp-editor-dialog';
 import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability-guard';
 import type { RecordValue as Row } from './capability-data';
@@ -47,6 +46,8 @@ import {
   GoogleOwnKeyDialog,
   PluginRemovalDialog,
 } from './connector-dialogs';
+import { Group } from '../ui/group';
+import { IconButton } from '../ui/primitives';
 
 type DetailTarget =
   | { kind: 'catalog'; id: string }
@@ -83,9 +84,13 @@ function ConnectorPackageRow({
         tag={plugin.enabled === false ? { label: t('Disabled'), tone: 'muted' } : null}
         line={servers.length ? t('Connections: {{count}}', { count: servers.length }) : t('No MCP servers yet')}
         action={
-          <ExtensionAction ariaLabel={open ? t('Collapse') : t('Expand')} onClick={onToggle}>
-            {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-          </ExtensionAction>
+          <IconButton
+            size="sm"
+            icon={open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+            label={open ? t('Collapse') : t('Expand')}
+            aria-expanded={open}
+            onClick={onToggle}
+          />
         }
         onOpen={onOpen}
       />
@@ -461,7 +466,7 @@ export function ConnectorsPanel(context: PanelContext) {
             setEditor(null);
             announceConnectorsChanged();
           }}
-          onToggle={() => void run('setMcpServerEnabled', [editorName, editorServer.enabled === false])}
+          onToggle={() => run('setMcpServerEnabled', [editorName, editorServer.enabled === false])}
           onRemove={() =>
             confirm({
               title: t('Remove MCP server?'),

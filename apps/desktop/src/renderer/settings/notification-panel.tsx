@@ -1,6 +1,4 @@
-import { Globe, Monitor, Smartphone } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   type DesktopApi,
@@ -15,49 +13,21 @@ import {
 } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
-import { MenuCheck } from '../menu-check';
-import { useMobileBack } from '../mobile-back';
 import { isSshConnectionWindow } from '../desktop-connection';
-import { OpenSelect } from '../OpenSelect';
-import { PhoneSheetHead, usePhoneSheet } from '../phone-sheet';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { subscribeSetupChanges } from '../setup-change-refresh';
-import { ActionButton, Group, SelectRow, ToggleRow } from './capability-controls';
+import { SelectRow, ToggleRow } from './capability-controls';
+import { KindIcon } from './connection-ui';
 import { getCachedDesktopStatus, readDesktopStatus, writeDesktopStatus } from './desktop-status-cache';
 import { quietTimeLabel, scopeLabel, useNotificationPreferences } from './notification-state';
 import { DevicePushRegistration } from './push-notification-toggle';
 import type { SettingsCategory } from './settings-items';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
+import { Slider } from '../ui/slider';
 
 type NotificationsApi = Partial<DesktopApi>;
-
-function Row({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return (
-    <div className="mixdog-settings__row">
-      <div className="mixdog-settings__copy">
-        <span className="mixdog-settings__row-title">{title}</span>
-        {description && <span className="mixdog-settings__row-desc">{description}</span>}
-      </div>
-      <div className="settings-row-control">{children}</div>
-    </div>
-  );
-}
-
-function SelectControl({
-  title,
-  value,
-  options,
-  onChange,
-}: {
-  title: string;
-  value: string;
-  options: ReadonlyArray<{ value: string; label: string }>;
-  onChange(value: string): void;
-}) {
-  const normalized = options.some((entry) => entry.value === value) ? options : [{ value, label: value }, ...options];
-  return (
-    <OpenSelect className="settings-select" ariaLabel={title} value={value} options={normalized} onChange={onChange} />
-  );
-}
 
 /** A slider drag saves once it rests: the 300 ms settle the Settings page already uses
  *  for a typed field (custom-provider-key-fields.tsx ENV_CHECK_DEBOUNCE_MS). */
@@ -68,17 +38,19 @@ const TIME_OPTIONS = Array.from(
   (_, index) => `${String(Math.floor(index / 2)).padStart(2, '0')}:${index % 2 ? '30' : '00'}`
 );
 
+/** A saved time off the half hours stays in the list. */
+const timeOptions = (saved: string) => [
+  ...(TIME_OPTIONS.includes(saved) ? [] : [{ value: saved, label: saved }]),
+  ...TIME_OPTIONS.map((value) => ({ value, label: quietTimeLabel(value) })),
+];
+
 function deviceMeta(device: NotificationDeviceSummary): string {
   if (device.kind === 'pc') return t('This computer');
   const kind = device.kind === 'phone-app' ? t('Phone app') : t('Web browser');
   return `${kind} · ${device.online ? t('Online') : t('Offline')}`;
 }
 
-function DeviceIcon({ kind }: { kind: NotificationDeviceSummary['kind'] }) {
-  if (kind === 'pc') return <Monitor size={16} aria-hidden="true" />;
-  if (kind === 'phone-app') return <Smartphone size={16} aria-hidden="true" />;
-  return <Globe size={16} aria-hidden="true" />;
-}
+const ICON_KIND = { pc: 'pc', 'phone-app': 'app', browser: 'browser' } as const;
 
 function DevicePicker({
   devices,
@@ -94,100 +66,44 @@ function DevicePicker({
   onSelect(id: string): void;
   onOpenConnection?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  useMobileBack(open, () => setOpen(false));
-  const sheet = usePhoneSheet(open, () => setOpen(false));
-  useEffect(() => {
-    if (!open) return undefined;
-    const close = (event: Event) => {
-      const target = event.target as Node;
-      if (!root.current?.contains(target) && !list.current?.contains(target)) setOpen(false);
-    };
-    const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('pointerdown', close, true);
-    document.addEventListener('keydown', key);
-    return () => {
-      document.removeEventListener('pointerdown', close, true);
-      document.removeEventListener('keydown', key);
-    };
-  }, [open]);
-  const option = (device: NotificationDeviceSummary) => {
-    const muted = !device.canNotify && device.id !== currentDeviceId;
-    return (
-      <div
-        key={device.id}
-        role="option"
-        tabIndex={muted ? undefined : 0}
-        aria-selected={device.id === selected.id}
-        aria-disabled={muted ? 'true' : undefined}
-        className="notif-device-option"
-        data-device={device.id}
-        onClick={() => {
-          if (muted) return;
-          onSelect(device.id);
-          setOpen(false);
-        }}
-        onKeyDown={(event) => {
-          if (!muted && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            onSelect(device.id);
-            setOpen(false);
-          }
-        }}
-      >
-        <DeviceIcon kind={device.kind} />
-        <span>{device.name}</span>
-        <small>{muted ? t('Notifications off — allow them on that device') : deviceMeta(device)}</small>
-        <MenuCheck checked={device.id === selected.id} />
-      </div>
-    );
-  };
-  const pc = devices.filter((device) => device.kind === 'pc');
-  const paired = devices.filter((device) => device.kind !== 'pc');
-  const listbox = (
-    <div
-      ref={list}
-      className="notif-device-list"
-      role="listbox"
-      aria-label={t('Device to set up')}
-      data-phone-sheet={sheet ? '' : undefined}
-    >
-      {sheet && <PhoneSheetHead title={t('Device to set up')} />}
-      {pc.map(option)}
-      {paired.length > 0 && <div className="notif-device-head">{t('Connected devices')}</div>}
-      {paired.map(option)}
-      <div className="notif-device-foot">
-        {t('To add, rename, or disconnect devices, go to')}{' '}
-        <button type="button" className="conn-link" onClick={onOpenConnection}>
-          {t('Settings → Connection')}
-        </button>
-      </div>
-    </div>
-  );
+  const listed = [
+    ...devices.filter((device) => device.kind === 'pc'),
+    ...devices.filter((device) => device.kind !== 'pc'),
+  ];
+  const firstPaired = listed.find((device) => device.kind !== 'pc');
   return (
-    <div className="notif-device-pick">
-      <span className="notif-device-label">{t('Device to set up')}</span>
-      <div className="notif-device-root" ref={root}>
-        <button
-          type="button"
-          className="notif-device-button"
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          aria-label={t('Choose the device to set up')}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <DeviceIcon kind={selected.kind} />
-          <b>{selected.name}</b>
-          <span>{deviceMeta(selected)}</span>
-        </button>
-        {/* The settings page is a layer of its own: a sheet goes to the body to rise over the scrim. */}
-        {open && (sheet ? createPortal(listbox, document.body) : listbox)}
-      </div>
-    </div>
+    <Group>
+      <Row
+        layout="auto"
+        title={t('Device to set up')}
+        description={
+          <>
+            {t('To add, rename, or disconnect devices, go to')}{' '}
+            <button type="button" className="conn-link" onClick={onOpenConnection}>
+              {t('Settings → Connection')}
+            </button>
+          </>
+        }
+      >
+        <Select
+          width={300}
+          value={selected.id}
+          leading={<KindIcon kind={ICON_KIND[selected.kind]} />}
+          options={listed.map((device) => {
+            const muted = !device.canNotify && device.id !== currentDeviceId;
+            const note = muted ? t('Notifications off — allow them on that device') : deviceMeta(device);
+            return {
+              value: device.id,
+              label: `${device.name} · ${note}`,
+              disabled: muted,
+              leading: <KindIcon kind={ICON_KIND[device.kind]} />,
+              groupLabel: device === firstPaired ? t('Connected devices') : undefined,
+            };
+          })}
+          onChange={onSelect}
+        />
+      </Row>
+    </Group>
   );
 }
 
@@ -252,20 +168,14 @@ function SoundVolumeRow({ api }: { api: NotificationsApi }) {
   };
   if (volume === null) return null;
   return (
-    <div className="mixdog-settings__row">
-      <div className="mixdog-settings__copy">
-        <span className="mixdog-settings__row-title">{t('Notification volume')}</span>
-      </div>
-      <div className="settings-row-control notification-volume-control">
-        <input
-          type="range"
-          min={0}
+    <Row title={t('Notification volume')} layout="auto">
+      <span className="notification-volume">
+        <Slider
           max={NOTIFICATION_VOLUME_MAX}
           step={10}
           value={volume}
-          aria-label={t('Notification volume')}
-          onChange={(event) => {
-            const next = Number(event.currentTarget.value);
+          format={(value) => `${value}%`}
+          onChange={(next) => {
             setVolume(next);
             editGeneration.current += 1;
             if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -273,18 +183,17 @@ function SoundVolumeRow({ api }: { api: NotificationsApi }) {
             saveTimer.current = setTimeout(pendingSave.current, VOLUME_SAVE_DEBOUNCE_MS);
           }}
         />
-        <output>{`${volume}%`}</output>
-        <ActionButton
-          onClick={() =>
-            void saveVolume(volume)
-              .then(() => api.previewNotificationSound?.())
-              .catch(() => {})
-          }
-        >
-          {t('Play test sound')}
-        </ActionButton>
-      </div>
-    </div>
+      </span>
+      <Button
+        onClick={() =>
+          void saveVolume(volume)
+            .then(() => api.previewNotificationSound?.())
+            .catch(() => {})
+        }
+      >
+        {t('Play test sound')}
+      </Button>
+    </Row>
   );
 }
 
@@ -310,10 +219,10 @@ function TestNotificationRow({ api, deviceId }: { api: NotificationsApi; deviceI
   };
   return (
     <>
-      <Row title={t('Send test notification')}>
-        <ActionButton disabled={busy || !api.sendTestNotification} onClick={send}>
+      <Row title={t('Send test notification')} layout="auto">
+        <Button disabled={busy || !api.sendTestNotification} onClick={send}>
           {t('Send')}
-        </ActionButton>
+        </Button>
       </Row>
       {message && (
         <p className="settings-connection-note" role="status">
@@ -352,7 +261,6 @@ function DeviceSettings({
     Boolean(api.setNotificationVolume) &&
     navigator.userAgent.includes('Windows') &&
     !isSshConnectionWindow();
-  const timeOptions = TIME_OPTIONS.map((value) => ({ value, label: quietTimeLabel(value) }));
   return (
     <>
       <Group
@@ -389,22 +297,22 @@ function DeviceSettings({
           checked={quiet.enabled}
           onChange={(enabled) => save({ quietHours: { enabled } })}
         />
-        <Row title={t('Time')}>
-          <span className="notif-times">
-            <SelectControl
-              title={t('Quiet hours start')}
-              value={quiet.start}
-              options={timeOptions}
-              onChange={(start) => save({ quietHours: { start } })}
-            />
-            <span aria-hidden="true">–</span>
-            <SelectControl
-              title={t('Quiet hours end')}
-              value={quiet.end}
-              options={timeOptions}
-              onChange={(end) => save({ quietHours: { end } })}
-            />
-          </span>
+        <Row title={t('Time')} layout="auto">
+          <Select
+            label={t('Quiet hours start')}
+            width={132}
+            value={quiet.start}
+            options={timeOptions(quiet.start)}
+            onChange={(start) => save({ quietHours: { start } })}
+          />
+          <span aria-hidden="true">–</span>
+          <Select
+            label={t('Quiet hours end')}
+            width={132}
+            value={quiet.end}
+            options={timeOptions(quiet.end)}
+            onChange={(end) => save({ quietHours: { end } })}
+          />
         </Row>
         <SelectRow
           title={t('Days')}

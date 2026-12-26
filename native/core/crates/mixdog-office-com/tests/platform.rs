@@ -193,8 +193,9 @@ fn the_fake_lists_office_processes_and_ends_one() {
     assert_eq!(platform.process_start_ticks(100), 5);
     assert_eq!(platform.process_start_ticks(4242), 0);
     assert!(platform.process_exists(100));
-    assert!(platform.kill_process(100));
-    assert!(!platform.kill_process(100));
+    assert!(!platform.kill_process(100, 6), "another process has the id by now");
+    assert!(platform.kill_process(100, 5));
+    assert!(!platform.kill_process(100, 5));
     assert!(!platform.process_exists(100));
     assert_eq!(platform.process_start_ticks(100), 0);
     assert_eq!(platform.excel_process_ids(), vec![101]);
@@ -211,7 +212,7 @@ fn the_fake_clock_advances_by_what_is_slept_and_a_wait_for_a_live_process_times_
     assert_eq!(platform.slept_ms(), 1000);
     assert!(!platform.wait_for_exit(100, 8000));
     assert_eq!(platform.now() - start, Duration::from_millis(9000));
-    assert!(platform.kill_process(100));
+    assert!(platform.kill_process(100, 5));
     assert!(platform.wait_for_exit(100, 8000));
     assert_eq!(platform.slept_ms(), 9000);
     assert!(platform.wait_for_exit(31337, 8000));

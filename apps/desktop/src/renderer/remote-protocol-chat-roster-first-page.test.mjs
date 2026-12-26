@@ -4,6 +4,8 @@ import test from 'node:test';
 import { createChatAdapter } from './remote-protocol-chat.ts';
 import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
 import { isPartialCatalog, withPartialCatalogRows } from '../shared/session-catalog.ts';
+// The scripted client answers in promises alone: every one of them has settled by the event loop's next turn.
+const turn = () => new Promise((resolve) => setImmediate(resolve));
 // ── the phone paints its list from the first page ────────────────────────────────────────────────────────────────────────────────────
 test('the phone is answered with the first page of the list at once; the rest is read behind it and published whole, each session once, in order', async () => {
   const rows = Array.from({ length: 5 }, (_, at) => ({
@@ -43,11 +45,8 @@ test('the phone is answered with the first page of the list at once; the rest is
     client: () => client,
     declareLane() {},
   };
-  const first = await Promise.race([
-    adapter.calls.listSessions([], host),
-    new Promise((resolve) => setTimeout(() => resolve('waited'), 100)),
-  ]);
-  assert.notEqual(first, 'waited', 'the answer does not wait for the later pages');
+  // The later pages are held back: an answer now did not wait for them.
+  const first = await adapter.calls.listSessions([], host);
   assert.deepEqual(
     first.map((s) => s.id),
     ['t0', 't1']
@@ -55,15 +54,11 @@ test('the phone is answered with the first page of the list at once; the rest is
   assert.equal(isPartialCatalog(first), true, 'the page is told it is a first page');
   // A read during the walk is not answered with page one.
   const during = adapter.calls.listSessions([], host);
-  assert.equal(
-    await Promise.race([during, new Promise((resolve) => setTimeout(() => resolve('waiting'), 50))]),
-    'waiting'
-  );
+  assert.equal(await Promise.race([during, turn().then(() => 'waiting')]), 'waiting');
   assert.deepEqual(published, [], 'nothing partial is published to the catalog');
   release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(published, [['t0', 't1', 't2', 't3', 't4']]);
   const whole = await during;
+  assert.deepEqual(published, [['t0', 't1', 't2', 't3', 't4']]);
   assert.equal(isPartialCatalog(whole), false);
   assert.deepEqual(
     whole.map((s) => s.id),
@@ -111,7 +106,7 @@ test('a walk that fails after the first page ends in an error for the next read,
   };
   const first = await adapter.calls.listSessions([], host);
   assert.equal(isPartialCatalog(first), true);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await turn();
   await assert.rejects(adapter.calls.listSessions([], host), /connection lost/);
   assert.deepEqual(published, [], 'a failed walk publishes nothing');
   failLater = false;

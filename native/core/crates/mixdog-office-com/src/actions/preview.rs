@@ -18,8 +18,8 @@ use crate::com::Value as Com;
 use crate::host::Emitter;
 use crate::office::close_office_document;
 use crate::office::new_hidden_application;
-use crate::office::office_document_count;
 use crate::office::prog_id_for_format;
+use crate::office::quit_unused_application;
 use crate::ps::ObjectKind;
 use crate::ps::Value;
 use crate::ps::convert;
@@ -163,7 +163,7 @@ pub fn validate_native_document<P: WriteProof>(actions: &Actions<'_, P>, out: &m
         drop(document);
     }
     if let Some(app) = held.app.take() {
-        let quit = office_document_count(&app, format).and_then(|count| if count == 0 { app.call("Quit", &[]).map(|_| ()) } else { Ok(()) });
+        let quit = quit_unused_application(&actions.env, &app, format, 0);
         if let Err(error) = quit {
             out.cleanup_failure(&failed_cleanup(&format!("Validation application cleanup failed: {}", error.message())));
         }

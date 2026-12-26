@@ -106,9 +106,8 @@ test('the app-password dialog verifies on the host, explains a refusal, then con
   );
   // Gmail's 연결 goes straight to the app-password dialog: no detail, no chooser, no Google sign-in.
   await click(host.querySelector('[data-connector-row="gmail"] .extensions-row-open'));
-  assert.equal(document.body.querySelector('.connectors-detail-dialog'), null, 'no detail dialog first');
-  const dialog =
-    document.body.querySelector('[aria-labelledby="connectors-gmail-app-password-title"]') ?? document.body;
+  assert.equal(document.body.querySelector('[data-extension-dialog="connector"]'), null, 'no detail dialog first');
+  const dialog = document.body.querySelector('[data-extension-dialog="connector-key"]');
   const address = dialog.querySelector('input[name="gmail-address"]');
   const password = dialog.querySelector('input[name="gmail-app-password"]');
   assert.ok(address && password, 'address and app password fields');
@@ -142,16 +141,15 @@ test('the app-password dialog verifies on the host, explains a refusal, then con
   assert.ok(calls.filter(([capability]) => capability === 'mcpStatus').length >= 2, 'the host confirmed it');
   assert.ok(!calls.some(([capability]) => capability === 'beginMcpOAuthLogin'), 'no Google sign-in');
 
-  // The row then names the account (its 연결됨 tag's tooltip); its detail offers a password change, not the Google key.
+  // The row then says 사용 중 and names the account in its tooltip; its detail offers a password change, not the Google key.
   await act(async () =>
     root.render(React.createElement(CategoryPanel, { category: 'connectors', context: panelContext(live) }))
   );
   const row = host.querySelector('[data-connector-row="gmail"]');
-  const tag = row.querySelector('.sidebar-resource-title > .sidebar-resource-tag');
-  assert.equal(tag?.textContent, 'Connected');
-  assert.match(tag.title, /me@gmail\.com/);
+  assert.equal(row.querySelector('.connectors-row-action').textContent, 'In use');
+  assert.match(row.querySelector('.extensions-row-open').title, /me@gmail\.com/);
   await click(row.querySelector('.extensions-row-open'));
-  const detail = document.body.querySelector('.connectors-detail-dialog');
+  const detail = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.match(detail.textContent, /Connected with an app password/);
   assert.doesNotMatch(detail.textContent, /search, read/i);
   assert.match(detail.textContent, /Searches, reads and organizes your mail\./);

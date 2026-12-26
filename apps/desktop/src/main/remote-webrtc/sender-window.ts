@@ -1,4 +1,5 @@
-import { BrowserWindow, type IpcMainEvent, session } from 'electron';
+import { type IpcMainEvent, session } from 'electron';
+import { BrowserWindow } from '../browser-window';
 import { tagRendererSurface } from '../process-memory-diagnostics';
 
 import {

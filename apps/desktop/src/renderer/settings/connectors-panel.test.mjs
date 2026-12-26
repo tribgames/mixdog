@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { dialogTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { dom } = installTestDom(null, {
@@ -200,12 +201,14 @@ test('the two tabs list connectors and packages, never skills', async () => {
   const text = connectors.host.textContent;
   assert.ok(text.includes('Custom connectors'));
   assert.ok(text.includes('Add custom connector'));
-  const notion = connectors.host.querySelector('[data-connector-row="notion"] .sidebar-resource-tag');
-  assert.equal(notion?.textContent, 'Connected');
-  assert.equal(notion?.dataset.tone, 'ok');
-  assert.ok(
-    connectors.host.querySelector('[data-connector-row="airtable"] .extensions-action'),
-    'unconnected rows offer 연결'
+  const ends = ['notion', 'airtable'].map((id) => rowOf(connectors.host, id).querySelector('.mx-button'));
+  assert.deepEqual(
+    ends.map((end) => [end.textContent, end.classList.contains('is-quiet'), end.firstElementChild.dataset.other]),
+    [
+      ['In use', true, 'Add'],
+      ['Add', false, 'In use'],
+    ],
+    'what is in use stands quiet, what is not is a button, each keeping room for the other word'
   );
   assert.ok(connectors.host.querySelector('[data-connector-package="docs-pack"]'));
   // A custom connector's failure: the tag beside the name, its reason only as the tooltip.
@@ -263,7 +266,7 @@ test('the catalog OAuth row goes 연결 → browser sign-in → 연결됨, and a
   );
   const row = pane.host.querySelector('[data-connector-row="notion"]');
   assert.match(row.textContent, /Sign in in your browser…/);
-  assert.equal(row.querySelector('.extensions-action').textContent, 'Cancel');
+  assert.equal(row.querySelector('.mx-button').textContent, 'Cancel');
 
   // A failed sign-in says so, with its reason, and offers 다시 시도.
   flowState = 'failed';
@@ -275,7 +278,7 @@ test('the catalog OAuth row goes 연결 → browser sign-in → 연결됨, and a
   assert.equal(failedTag.textContent, 'Failed');
   assert.match(failedTag.title, /Couldn't connect/);
   assert.doesNotMatch(failed.textContent, /Couldn't connect/, 'the reason is the tooltip, not inline text');
-  assert.equal(failed.querySelector('.extensions-action').textContent, 'Try again');
+  assert.equal(failed.querySelector('.mx-button').textContent, 'Try again');
 
   // Retry: same id, no second add; connected only once the host says so.
   calls.length = 0;
@@ -348,10 +351,9 @@ test('a server the host reports connected ends a pending sign-in (never 연결�
   );
   await settle();
   const row = rowOf(pane.host, 'gmail');
-  assert.equal(row.querySelector('.sidebar-resource-tag').textContent, 'Connected');
+  assert.equal(row.querySelector('.mx-button').textContent, 'In use');
   assert.doesNotMatch(row.textContent, /Sign in in your browser|Opening the browser|Connecting…|Loading tools/);
   assert.equal(row.querySelector('.connectors-row-step'), null, 'no spinner');
-  assert.notEqual(row.querySelector('.extensions-action')?.textContent, 'Cancel');
   assert.equal(connectorLoginState('gmail'), null, 'the pending sign-in is finished, not left running');
   cancelConnectorLogin('gmail');
   await pane.unmount();
@@ -400,12 +402,12 @@ test('the row follows the host flow step by step and turns 연결됨 in the same
       }),
     })
   );
-  await act(async () => rowOf(pane.host, 'linear').querySelector('.extensions-action').click());
+  await act(async () => rowOf(pane.host, 'linear').querySelector('.mx-button').click());
   const seen = [];
   const look = () => {
     const row = rowOf(pane.host, 'linear');
     seen.push(
-      `${row.querySelector('.sidebar-resource-title .connectors-row-step')?.textContent ?? ''}|${row.querySelector('.extensions-action')?.textContent ?? ''}|${row.querySelector('.connectors-row-step') ? 'spin' : ''}`
+      `${row.querySelector('.sidebar-resource-title .connectors-row-step')?.textContent ?? ''}|${row.querySelector('.mx-button')?.textContent ?? ''}|${row.querySelector('.connectors-row-step') ? 'spin' : ''}`
     );
   };
   look();
@@ -423,9 +425,8 @@ test('the row follows the host flow step by step and turns 연결됨 in the same
     'Loading tools…|Cancel|spin',
   ]);
   const done = rowOf(pane.host, 'linear');
-  assert.equal(done.querySelector('.sidebar-resource-tag').textContent, 'Connected', 'before the list refresh');
+  assert.equal(done.querySelector('.mx-button').textContent, 'In use', 'before the list refresh');
   assert.equal(done.dataset.justConnected, 'true', 'the transition is marked');
-  assert.equal(done.querySelector('.extensions-action').textContent, 'Manage');
   assert.equal(done.querySelector('.connectors-row-step'), null);
   assert.ok(refreshed >= 1, 'the panel re-reads its list on the connectors-changed event');
   cancelConnectorLogin('linear');
@@ -463,8 +464,7 @@ test('once the list shows the connection, the row follows the host alone (a sign
   assert.equal(rowOf(host, 'notion').dataset.justConnected, 'true', 'the highlight outlives the session');
   // Signed out right after: the list says so and the row follows.
   await act(async () => root.render(listed(notion)));
-  assert.equal(rowOf(host, 'notion').querySelector('.extensions-action').textContent, 'Connect');
-  assert.notEqual(rowOf(host, 'notion').querySelector('.sidebar-resource-tag')?.textContent, 'Connected');
+  assert.equal(rowOf(host, 'notion').querySelector('.mx-button').textContent, 'Add');
   await act(async () => root.unmount());
   host.remove();
 });
@@ -485,14 +485,14 @@ test('a catalog 연결 changes the row on the click itself, before the host made
       context: panelContext({ data: { mcp: { servers: [] }, plugins: { plugins: [] }, __loadedSections: ['mcp'] } }),
     })
   );
-  await act(async () => rowOf(pane.host, 'sentry').querySelector('.extensions-action').click());
+  await act(async () => rowOf(pane.host, 'sentry').querySelector('.mx-button').click());
   await settle();
   const row = rowOf(pane.host, 'sentry');
   assert.match(row.textContent, /Opening the browser…/);
   assert.ok(row.querySelector('.connectors-row-step'));
-  assert.equal(row.querySelector('.extensions-action').textContent, 'Cancel');
+  assert.equal(row.querySelector('.mx-button').textContent, 'Cancel');
   // 취소 before the server exists: nothing more happens.
-  await act(async () => row.querySelector('.extensions-action').click());
+  await act(async () => row.querySelector('.mx-button').click());
   addServer({ name: 'sentry', account: 'sentry' });
   await settle();
   assert.equal(connectorLoginState('', 'sentry'), null);
@@ -516,7 +516,7 @@ test('연결 해제 switches a plugin server off; 플러그인 삭제… shows i
   calls.length = 0;
   await click(pane.host.querySelector('[data-connector-row="docs-search"] button'));
   await click(button(document.body, 'Remove plugin…'));
-  const impact = document.body.querySelector('.connectors-plugin-removal');
+  const impact = dialogTitled('Remove Docs pack?');
   assert.match(impact.textContent, /docs-search/);
   assert.match(impact.textContent, /Its hooks stop running\./);
   assert.match(impact.textContent, /C:\/data\/plugins\/docs-pack/);
@@ -629,7 +629,7 @@ test('the Gmail detail lists both accounts by address; 연결 해제 on one remo
     })
   );
   await click(rowOf(pane.host, 'gmail').querySelector('button'));
-  const dialog = document.body.querySelector('.connectors-detail-dialog');
+  const dialog = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.match(dialog.textContent, /work@example\.com/);
   assert.match(dialog.textContent, /me@gmail\.com/);
   assert.ok(button(dialog, '+ Add account'));
@@ -739,7 +739,7 @@ test('the multi-account Gmail detail has one ⋯ menu per account; disconnect re
     })
   );
   await click(rowOf(pane.host, 'gmail').querySelector('button'));
-  const dialog = document.body.querySelector('.connectors-detail-dialog');
+  const dialog = document.body.querySelector('[data-extension-dialog="connector"]');
   for (const address of ['me@gmail.com', 'work@gmail.com', 'team@gmail.com'])
     assert.match(dialog.textContent, new RegExp(address));
   const menus = dialog.querySelectorAll('.extensions-item .row-overflow-trigger');
@@ -775,12 +775,12 @@ test('a sign-in connector: clicking its unconnected row starts the sign-in at on
   );
   await click(rowOf(pane.host, 'linear').querySelector('.extensions-row-open'));
   await settle();
-  assert.equal(document.body.querySelector('.connectors-detail-dialog'), null, 'no detail dialog first');
+  assert.equal(document.body.querySelector('[data-extension-dialog="connector"]'), null, 'no detail dialog first');
   assert.ok(
     calls.some(([capability]) => capability === 'beginMcpOAuthLogin'),
     'the browser sign-in starts'
   );
-  assert.equal(rowOf(pane.host, 'linear').querySelector('.extensions-action').textContent, 'Cancel');
+  assert.equal(rowOf(pane.host, 'linear').querySelector('.mx-button').textContent, 'Cancel');
   cancelConnectorLogin('linear');
   await pane.unmount();
 });
@@ -807,7 +807,7 @@ test('a connected sign-in connector shares the Gmail frame: account row with a �
     })
   );
   await click(rowOf(pane.host, 'google-calendar').querySelector('.extensions-row-open'));
-  const dialog = document.body.querySelector('.connectors-detail-dialog');
+  const dialog = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.ok(button(dialog, '+ Add account'), 'multi-account connectors add from the section header');
   assert.equal(button(dialog, 'Add another account'), undefined);
   assert.equal(button(dialog, 'Disconnect'), undefined, 'no footer disconnect');
@@ -834,7 +834,7 @@ test('Google Calendar and Drive are catalog rows, and "Use my Google key" stays 
   await click(rowOf(pane.host, 'add-custom-connector').querySelector('button'));
   await click(button(document.body, 'Use my Google key'));
   await settle();
-  assert.ok(document.body.querySelector('#connectors-google-key-title'), 'the own-key dialog opens');
+  assert.ok(dialogTitled('Use my Google key'), 'the own-key dialog opens');
   assert.match(document.body.textContent, /enable the Calendar and Drive APIs/);
   await pane.unmount();
 });
@@ -1006,11 +1006,11 @@ test('without the built-in Google client a second account asks for a key first a
     })
   );
   await click(rowOf(pane.host, 'google-calendar').querySelector('.extensions-row-open'));
-  const detail = document.body.querySelector('.connectors-detail-dialog');
+  const detail = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.doesNotMatch(detail.textContent, /no built-in Google sign-in/, 'the connected account needs no note');
   await click(button(detail, '+ Add account'));
   await settle();
-  const keyDialog = document.body.querySelector('.connectors-key-dialog');
+  const keyDialog = document.body.querySelector('[data-extension-dialog="connector-key"]');
   assert.ok(keyDialog, 'the own-key dialog opens instead of a doomed sign-in');
   assert.ok(!calls.some(([capability]) => ['addConnectorAccount', 'beginMcpOAuthLogin'].includes(capability)));
 
@@ -1088,7 +1088,7 @@ test('a Calendar connector with an account needing sign-in opens its detail; onl
   const pane = await renderNeedsSignInPane();
   await click(rowOf(pane.host, 'google-calendar').querySelector('.extensions-row-open'));
   await settle();
-  const detail = document.body.querySelector('.connectors-detail-dialog');
+  const detail = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.ok(detail, 'the detail opens');
   assert.ok(!calls.some(([capability]) => capability === 'beginMcpOAuthLogin'), 'no sign-in on opening');
   assert.equal(detail.querySelectorAll('.extensions-item').length, 2, 'both accounts are listed');
@@ -1109,9 +1109,9 @@ test('a Gmail account needing sign-in connects with its app password from the de
   const pane = await renderNeedsSignInPane();
   await click(rowOf(pane.host, 'gmail').querySelector('.extensions-row-open'));
   await settle();
-  const gmailDetail = document.body.querySelector('.connectors-detail-dialog');
+  const gmailDetail = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.ok(gmailDetail, 'the detail opens');
-  assert.equal(document.body.querySelector('[aria-labelledby="connectors-gmail-app-password-title"]'), null);
+  assert.equal(dialogTitled('Connect Gmail with an app password'), null);
   await click(
     [...gmailDetail.querySelectorAll('.extensions-item button')].find((node) => node.textContent.trim() === 'Connect')
   );
@@ -1188,11 +1188,11 @@ async function renderInUsePane() {
 test('"In use" marks only the inUse account; no single-account hint', async () => {
   const pane = await renderInUsePane();
   await click(rowOf(pane.host, 'notion').querySelector('.extensions-row-open'));
-  const dialog = document.body.querySelector('.connectors-detail-dialog');
+  const dialog = document.body.querySelector('[data-extension-dialog="connector"]');
   const items = [...dialog.querySelectorAll('.extensions-item')];
   assert.equal(items.length, 2);
-  assert.equal(items[0].querySelector('.connectors-in-use'), null);
-  assert.equal(items[1].querySelector('.connectors-in-use').textContent, 'In use');
+  assert.equal(items[0].querySelector('.mx-chip'), null);
+  assert.equal(items[1].querySelector('.mx-chip').textContent, 'In use');
   assert.doesNotMatch(dialog.textContent, /no documented way to ask for another account/);
   await pane.unmount();
 });
@@ -1200,7 +1200,7 @@ test('"In use" marks only the inUse account; no single-account hint', async () =
 test('a connector with one account shows + Add account, which starts a second account sign-in', async () => {
   const pane = await renderInUsePane();
   await click(rowOf(pane.host, 'linear').querySelector('.extensions-row-open'));
-  const single = document.body.querySelector('.connectors-detail-dialog');
+  const single = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.doesNotMatch(single.textContent, /no documented way to ask for another account/);
   await click(button(single, '+ Add account'));
   await settle();
@@ -1237,10 +1237,10 @@ test('an API-key or connection-string connector adds an account through its cred
   ]) {
     calls.length = 0;
     await click(rowOf(pane.host, id).querySelector('.extensions-row-open'));
-    await click(button(document.body.querySelector('.connectors-detail-dialog'), '+ Add account'));
+    await click(button(document.body.querySelector('[data-extension-dialog="connector"]'), '+ Add account'));
     await settle();
     assert.ok(!calls.some(([capability]) => capability === 'addConnectorAccount'), 'nothing is sent before the key');
-    const sheet = document.body.querySelector('.connectors-key-dialog');
+    const sheet = document.body.querySelector('[data-extension-dialog="connector-key"]');
     assert.ok(sheet, `${id} opens its credential dialog`);
     const input = sheet.querySelector('[name="connector-key"]');
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -1250,13 +1250,13 @@ test('an API-key or connection-string connector adds an account through its cred
     });
     globalThis.FormData = window.FormData;
     await act(async () => {
-      sheet.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      sheet.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     await settle(30);
     assert.deepEqual(calls.find(([capability]) => capability === 'addConnectorAccount')[1], [
       { connector: id, key: secret },
     ]);
-    assert.equal(document.body.querySelector('.connectors-key-dialog'), null, 'the dialog closes');
+    assert.equal(document.body.querySelector('[data-extension-dialog="connector-key"]'), null, 'the dialog closes');
   }
   await pane.unmount();
 });
@@ -1285,16 +1285,16 @@ test('a rejected MCP server edit keeps the editor open with what was typed and s
       })
     );
     await open[category](pane.host);
-    const command = () => document.body.querySelector('.extensions-mcp-dialog [name="mcp-command"]');
+    const command = () => document.body.querySelector('[data-extension-dialog="mcp"] [name="mcp-command"]');
     command().value = 'unity --edited';
     await act(async () => {
       document.body
-        .querySelector('.extensions-mcp-dialog form')
+        .querySelector('form[data-extension-dialog="mcp"]')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     assert.equal(command()?.value, 'unity --edited', `${category}: the editor stays open with the edit`);
     // The host's uncoded refusal: the save that failed heads it in the editor, its text behind Show details.
-    const notice = document.body.querySelector('.extensions-mcp-dialog .error-notice');
+    const notice = document.body.querySelector('[data-extension-dialog="mcp"] .error-notice');
     assert.match(
       notice.textContent,
       /Couldn't save the MCP server\./,
@@ -1351,7 +1351,7 @@ test('a custom connector address that cannot sign in or be reached is told in th
     });
     await act(async () => {
       document.body
-        .querySelector('.connectors-add-dialog form')
+        .querySelector('form[data-extension-dialog="connector-add"]')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     if (!sentence) {
@@ -1360,7 +1360,7 @@ test('a custom connector address that cannot sign in or be reached is told in th
       await view.unmount();
       continue;
     }
-    const notice = document.body.querySelector('.connectors-add-dialog .error-notice');
+    const notice = document.body.querySelector('[data-extension-dialog="connector-add"] .error-notice');
     assert.match(notice.textContent, new RegExp(sentence.replace(/[.]/g, '\\.')));
     assert.doesNotMatch(notice.textContent, /worktree-details/);
     assert.deepEqual(

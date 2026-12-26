@@ -12,6 +12,18 @@ test.after(() => restore());
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 window.mixdogDesktop = { invokeCapability: async () => ({ value: null }) };
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+/** The places the clocks' one observer watches, and its callback: it reports only what a test says. */
+const watched = new Set();
+let report;
+globalThis.IntersectionObserver = class {
+  constructor(callback) {
+    report = callback;
+  }
+  observe = (place) => watched.add(place);
+  unobserve = (place) => watched.delete(place);
+  disconnect() {}
+};
+test.after(() => delete globalThis.IntersectionObserver);
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
@@ -172,6 +184,7 @@ const shell = (key, extra = {}) => ({
   key: `shell:${key}`,
   kind: 'shell',
   label: `npm run ${key}`,
+  title: `npm run ${key}`,
   startedAt: NOW - 59 * SECOND,
   taskId: key,
   cwd: '',
@@ -352,6 +365,35 @@ test('agents at work scrolled or folded out of sight wait, and are right as they
   scrolled = 0;
   await act(async () => host.querySelector('.composer-island-agent-fold').click());
   assert.equal(agentTime(host, 'review').textContent, '2:00', 'the fold above it closed: before the next tick');
+});
+
+test('a second measures no clock the browser reports on; one it reports in sight again is right at once', async (t) => {
+  const clock = installClock(t);
+  const measured = window.Element.prototype.getBoundingClientRect;
+  let measures = 0;
+  window.Element.prototype.getBoundingClientRect = function () {
+    measures += 1;
+    return measured.call(this);
+  };
+  t.after(() => {
+    window.Element.prototype.getBoundingClientRect = measured;
+  });
+  const agents = [working('near', 59 * SECOND), working('far', 59 * SECOND)];
+  const { host, render } = await mount(t, AGENT_LISTS["the island's panel"](agents));
+  await openKinds(host);
+  const entry = (id, isIntersecting) => ({
+    target: [...watched].find((place) => agentRow(host, id).contains(place)),
+    isIntersecting,
+  });
+  report([entry('near', true), entry('far', false)]);
+  measures = 0;
+  assert.deepEqual(await rendersOf(() => clock.pass(SECOND)), { AgentRowElapsed: 1 });
+  assert.deepEqual([agentTime(host, 'near').textContent, agentTime(host, 'far').textContent], ['1:00', '0:59']);
+  assert.equal(measures, 0);
+  await act(async () => report([entry('far', true)]));
+  assert.equal(agentTime(host, 'far').textContent, '1:00');
+  await render(null);
+  assert.equal(watched.size, 0);
 });
 
 test('an output reads its age with no ticking: one wait for the next text, none once it is a day', async (t) => {

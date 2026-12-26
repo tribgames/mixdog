@@ -389,6 +389,10 @@ pub enum RunEvent {
     Stage(Stage),
     TextDelta(String),
     ReasoningDelta(String),
+    /// [`StreamEvent::ReasoningHeld`].
+    ReasoningHeld(bool),
+    /// [`StreamEvent::ReasoningRedacted`].
+    ReasoningRedacted,
     /// A progress update of the turn (`StreamEvent::ProgressDelta`): shown where its text is, no part of the reply's content.
     ProgressDelta(String),
     /// A cut attempt that kept no text (it showed progress, reasoning or blank text) settled for display only, as soon as

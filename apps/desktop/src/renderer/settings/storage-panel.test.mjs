@@ -76,7 +76,7 @@ async function open(t, core) {
   };
 }
 
-const button = (row) => row.querySelector('button.settings-action');
+const button = (row) => row.querySelector('button.mx-button');
 const checked = (item) => item.querySelector('input').checked;
 /** A long list mounts the rows in view by their height, which the test's DOM has not. */
 const sizeRows = (window) =>

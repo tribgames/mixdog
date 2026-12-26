@@ -74,6 +74,7 @@ use mixdog_tools::desktop::computer_backend::ComputerShared;
 use mixdog_tools::desktop::computer_backend::ExecutionObserver;
 use mixdog_tools::desktop::computer_backend::ObserveOnly;
 use mixdog_tools::desktop::computer_backend::ProcessComputerBackend;
+use mixdog_tools::desktop::computer_backend::SecretsOf;
 use mixdog_tools::desktop::computer_backend::revoke_launched;
 use mixdog_tools::desktop::computer_budget::MAX_LIVE_HELPERS;
 use mixdog_tools::desktop::computer_desktop_host::ComputerBlobs as HostBlobs;
@@ -453,6 +454,7 @@ pub struct ComputerSettings {
     pub data_dir: PathBuf,
     pub io: InteractiveIo,
     pub observe_only: ObserveOnly,
+    pub secrets: SecretsOf,
     /// `desktop.computerBackend`, read when a session's first request makes its state: a change reaches the sessions made after it.
     pub backend: Arc<dyn Fn() -> ComputerBackendChoice + Send + Sync>,
     /// The stored images the desktop's computer host names in its replies. Without them the desktop host backend is not offered and
@@ -473,6 +475,7 @@ impl ComputerSettings {
             data_dir,
             io,
             observe_only,
+            secrets: Arc::new(|_: &str| Vec::new()),
             backend: Arc::new(|| ComputerBackendChoice::Helper),
             host_blobs: None,
             enabled: Arc::new(|| true),
@@ -490,6 +493,7 @@ impl ComputerSettings {
             data_dir,
             io,
             observe_only: Arc::new(move || observing.desktop_settings().computer_observe_only),
+            secrets: Arc::new(|_: &str| Vec::new()),
             backend: Arc::new(move || chosen_backend(&config)),
             host_blobs,
             enabled: Arc::new(move || control.desktop_settings().computer_control),
@@ -997,7 +1001,7 @@ impl ComputerSessionPool {
         publisher: Arc<dyn StatePublisher>,
         settings: ComputerSettings,
     ) -> Self {
-        let shared = ComputerShared { observe_only: settings.observe_only, ..ComputerShared::default() };
+        let shared = ComputerShared { observe_only: settings.observe_only, secrets: settings.secrets, ..ComputerShared::default() };
         let section_backend = if settings.host_blobs.is_some() && (settings.backend)() == ComputerBackendChoice::DesktopHost {
             ComputerBackendSection::DesktopHost
         } else {
@@ -1302,7 +1306,10 @@ impl ComputerSessionPool {
         let (process, backend, host) = match (&binary, wants_host) {
             (_, true) | (None, _) => {
                 let (Some(desktop), Some(blobs)) = (scoped, &self.host_blobs) else { return Err(no_host()) };
-                let host = Arc::new(DesktopHostBackend::new(desktop, blobs.clone(), key, self.shared.observe_only.clone()).with_authority(authority.clone()));
+                let host = DesktopHostBackend::new(desktop, blobs.clone(), key, self.shared.observe_only.clone())
+                    .with_secrets(self.shared.secrets.clone())
+                    .with_authority(authority.clone());
+                let host = Arc::new(host);
                 let session = HostSession { backend: host.clone(), presence: observer };
                 (Process::Host(session.clone()), (self.wrap)(key, host), Some(session.presence))
             }

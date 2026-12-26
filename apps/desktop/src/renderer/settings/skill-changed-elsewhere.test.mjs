@@ -64,7 +64,7 @@ async function openSkill(t, over) {
     host,
     saves,
     text,
-    notice: () => document.querySelector('.extensions-skill-dialog .changed-elsewhere'),
+    notice: () => document.querySelector('[data-extension-dialog="skill"] .changed-elsewhere'),
     async changeElsewhere(next) {
       Object.assign(host, next);
       await act(async () => announceSetupChange('settings_changed'));

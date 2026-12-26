@@ -838,6 +838,16 @@ test('a setup change of a session the window does not hold is declined once, and
   assert.equal(notes.length, 2);
 });
 
+test("a command's question takes the typed line as it is, and the three things done to it by name", async () => {
+  const { client, api } = await opened();
+  await api.answerShellPrompt('task_1:2', ' y ');
+  await api.actOnShellPrompt('task_1:2', 'runInteractively');
+  assert.deepEqual(sent(client), [
+    ['shell/prompt/answer', { promptId: 'task_1:2', text: ' y ' }],
+    ['shell/prompt/act', { promptId: 'task_1:2', action: 'runInteractively' }],
+  ]);
+});
+
 test('a favorite is sent for the trimmed session id with the boolean as given', async () => {
   const { client, api } = await opened();
   await api.setSessionFavorite(` ${S1} `, false);

@@ -265,12 +265,12 @@ impl SessionActor {
                 let _ = tx.send(Ok(()));
             }
             // A stop that came while the request was being saved closes it: its card is never shown.
-            Effect::PublishApproval(request)
-                if mixdog_core_base::approvals::parse_id(&request.id)
-                    .and_then(|aid| self.book.open_request(aid))
-                    .is_some_and(|(turn, ask)| !self.asks_for(turn, ask)) => {}
-            Effect::PublishApproval(request) => {
+            Effect::PublishApproval { aid, .. } if self.book.open_request(aid).is_some_and(|(turn, ask)| !self.asks_for(turn, ask)) => {}
+            Effect::PublishApproval { aid, request, question } => {
                 self.deps.server_requests.publish(request);
+                if let Some(card) = question.filter(|_| self.book.open_request(aid).is_some()) {
+                    self.hand_question(aid, card);
+                }
                 // `approveToolRequest` sets the spinner's `tool-approval` before `requestToolApproval` (turn.mjs:295-296): the
                 // request's frame shows that mode, however the run's mark and this effect reached the actor.
                 if self.run.is_some() && self.spinner().is_some_and(|spinner| spinner.get("mode").and_then(Value::as_str) != Some("tool-approval")) {
@@ -283,6 +283,7 @@ impl SessionActor {
             }
             Effect::Resolved(aid, resolution) => {
                 self.hold_handover(aid, &resolution);
+                self.settle_question(aid, &resolution);
                 self.book.resolved(aid, &resolution);
                 self.deps.server_requests.resolved(&aid.request_id(), resolved_frame(&self.id, aid, &resolution));
             }

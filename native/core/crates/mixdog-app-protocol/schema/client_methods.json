@@ -16371,6 +16371,11 @@
           "description": "Terminal resizes follow the size-owner claim.",
           "type": "boolean"
         },
+        "terminalNumbers": {
+          "default": false,
+          "description": "A session terminal's tab may have any 32-bit number (`session-terminal:<id>:<n>`). A core without it takes one of three digits and gives a terminal asked for under another id one of its own.",
+          "type": "boolean"
+        },
         "usageRequests": {
           "description": "The usage ledger's request list.",
           "type": "boolean"
@@ -17233,6 +17238,7 @@
             "routeEffortAuto": false,
             "secretInput": false,
             "termSizeOwner": false,
+            "terminalNumbers": false,
             "usageRequests": false,
             "visualize": false
           },
@@ -17406,6 +17412,217 @@
       "required": [
         "at",
         "id"
+      ],
+      "type": "object"
+    },
+    "SharedStats": {
+      "description": "Result of `stats/getSharedStats`.",
+      "properties": {
+        "checkedAt": {
+          "description": "When the server last said that `figures` are the newest.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "figures": {
+          "description": "The published figures as the server signed them (`kind: \"mixdog-stats\"`; the shape is that of the server's `sample/`). Absent while there are none."
+        },
+        "sharing": {
+          "$ref": "#/definitions/StatsSharing"
+        },
+        "unreachable": {
+          "description": "The server could not be asked now; `figures`, if any, are the ones kept.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sharing",
+        "unreachable"
+      ],
+      "type": "object"
+    },
+    "SharedStatsQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "period": {
+          "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ShellPromptActParams": {
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ShellPromptAction"
+        },
+        "promptId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "promptId"
+      ],
+      "type": "object"
+    },
+    "ShellPromptAction": {
+      "oneOf": [
+        {
+          "description": "Close the card; the command goes on waiting and shows none again.",
+          "enum": [
+            "dismiss"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "End the command.",
+          "enum": [
+            "stop"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "End an ordinary command and run it again where it can ask.",
+          "enum": [
+            "runInteractively"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptAnswerParams": {
+      "description": "`shell/prompt/answer`: one line for a prompt that is no secret.",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ShellPromptEndReason": {
+      "oneOf": [
+        {
+          "enum": [
+            "answered",
+            "stopped",
+            "runInteractively",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Closed by a person: this command shows no further card.",
+          "enum": [
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The command went on or ended by itself.",
+          "enum": [
+            "withdrawn"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptEnded": {
+      "properties": {
+        "device": {
+          "description": "The device whose reply ended it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/definitions/ShellPromptEndReason"
+        }
+      },
+      "required": [
+        "promptId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ShellPromptOutcome": {
+      "oneOf": [
+        {
+          "description": "This reply took the prompt.",
+          "enum": [
+            "accepted"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "It had ended (`ended` says how, and on which device).",
+          "enum": [
+            "ended"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "No such prompt any more.",
+          "enum": [
+            "gone"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptProvideSecretParams": {
+      "description": "`shell/prompt/provideSecret`: the private answer. A `password` or `code` prompt takes no other, and every other `interactive` prompt takes it too (a person may know that a question is one the core did not take for a secret). It goes to the command alone.",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "secret"
+      ],
+      "type": "object"
+    },
+    "ShellPromptReplyResponse": {
+      "description": "What became of a reply to a prompt.",
+      "properties": {
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ShellPromptEnded"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/definitions/ShellPromptOutcome"
+        }
+      },
+      "required": [
+        "outcome"
       ],
       "type": "object"
     },
@@ -19406,6 +19623,136 @@
       "required": [
         "id",
         "settings"
+      ],
+      "type": "object"
+    },
+    "StatsGetSharedStatsParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getSharedStats`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/SharedStatsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "StatsLookInParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/lookIn`: none; answers `null` at once.",
+      "type": "object"
+    },
+    "StatsNextReport": {
+      "description": "The next report to the statistics server.",
+      "properties": {
+        "body": {
+          "description": "Its body, JSON, letter for letter.",
+          "type": "string"
+        },
+        "closed": {
+          "description": "The day is over, and `body` is sent as it is. Otherwise it is what the day comes to so far.",
+          "type": "boolean"
+        },
+        "day": {
+          "description": "The UTC day it is about, `YYYY-MM-DD`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "closed",
+        "day"
+      ],
+      "type": "object"
+    },
+    "StatsPreviewStatsReportParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/previewStatsReport`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StatsReportPreview": {
+      "description": "Result of `stats/previewStatsReport`.",
+      "properties": {
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatsNextReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while this data folder does not take part: nothing is counted then."
+        }
+      },
+      "type": "object"
+    },
+    "StatsSetStatsSharingParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/setStatsSharing`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "StatsSharing": {
+      "description": "Whether the statistics can be joined, and whether this data folder takes part.",
+      "properties": {
+        "asked": {
+          "description": "The person answered whether to take part, or put it off, on any client: the `desktop.statsAsked` of the `config` section, written with `config/value/write` or by an answer (`stats/setStatsSharing`).",
+          "type": "boolean"
+        },
+        "joined": {
+          "type": "boolean"
+        },
+        "offered": {
+          "description": "`false`: this version has no statistics; nothing of them is shown.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Since when it takes part; absent when it does not.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "asked",
+        "joined",
+        "offered"
       ],
       "type": "object"
     },
@@ -30849,6 +31196,30 @@
         "$ref": "#/definitions/EmptyResult"
       }
     },
+    "shell/prompt/act": {
+      "params": {
+        "$ref": "#/definitions/ShellPromptActParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ShellPromptReplyResponse"
+      }
+    },
+    "shell/prompt/answer": {
+      "params": {
+        "$ref": "#/definitions/ShellPromptAnswerParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ShellPromptReplyResponse"
+      }
+    },
+    "shell/prompt/provideSecret": {
+      "params": {
+        "$ref": "#/definitions/ShellPromptProvideSecretParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ShellPromptReplyResponse"
+      }
+    },
     "skills/addSkill": {
       "params": {
         "$ref": "#/definitions/SkillsAddSkillParams"
@@ -30902,6 +31273,36 @@
         "$ref": "#/definitions/SkillsSkillsStatusParams"
       },
       "result": true
+    },
+    "stats/getSharedStats": {
+      "params": {
+        "$ref": "#/definitions/StatsGetSharedStatsParams"
+      },
+      "result": {
+        "$ref": "#/definitions/SharedStats"
+      }
+    },
+    "stats/lookIn": {
+      "params": {
+        "$ref": "#/definitions/StatsLookInParams"
+      },
+      "result": true
+    },
+    "stats/previewStatsReport": {
+      "params": {
+        "$ref": "#/definitions/StatsPreviewStatsReportParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StatsReportPreview"
+      }
+    },
+    "stats/setStatsSharing": {
+      "params": {
+        "$ref": "#/definitions/StatsSetStatsSharingParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StatsSharing"
+      }
     },
     "statusline/read": {
       "params": {

@@ -63,23 +63,19 @@ const PORTALED = `
       </div>
     </section>
   </div>
-  <div class="schedules-dialog-layer">
-    <section class="schedules-dialog schedules-editor-dialog" role="dialog">
-      <header><h2 id="schedule-title">Edit scheduled task</h2></header>
-      <form>
-        <label class="schedules-field"><span id="schedule-name">Name</span><small id="schedule-help">Shown in schedule lists and notifications.</small><input id="schedule-input" value="daily-briefing"></label>
-        <div class="schedules-composer"><textarea id="schedule-prompt">Summarize the inbox</textarea></div>
-        <footer><button type="button" class="danger" id="schedule-delete">Delete</button><button type="button" id="schedule-run">Run now</button><button type="button" class="secondary" id="schedule-cancel">Cancel</button><button type="submit" id="schedule-save">Save</button></footer>
-      </form>
+  <div class="mx-dialog-layer mx-dialog-room">
+    <section class="mx-dialog-card is-middle" role="dialog">
+      <header class="mx-dialog-head"><div class="mx-dialog-name"><h2 id="schedule-title">Edit scheduled task</h2></div></header>
+      <div class="mx-dialog-main"><div class="mx-dialog-content"><section class="settings-group mx-group"><div class="settings-group-body">
+        <div class="mixdog-settings__row mx-row is-value"><div class="mixdog-settings__copy"><label class="mixdog-settings__row-title" id="schedule-name">Name</label><span class="mixdog-settings__row-desc" id="schedule-help">Shown in schedule lists and notifications.</span></div><div class="settings-row-control mx-row-control"><span class="mx-field"><input id="schedule-input" value="daily-briefing"></span></div></div>
+        <div class="mixdog-settings__row mx-row is-wide"><div class="settings-row-control mx-row-control"><span class="mx-field is-area"><textarea id="schedule-prompt">Summarize the inbox</textarea></span></div></div>
+      </div></section></div></div>
+      <footer class="mx-dialog-foot"><button type="button" class="mx-button is-set is-quiet-danger is-md" id="schedule-delete">Delete</button><button type="button" class="mx-button is-set is-quiet is-md" id="schedule-run">Run now</button><button type="button" class="mx-button is-set is-quiet is-md" id="schedule-cancel">Cancel</button><button type="submit" class="mx-button is-set is-primary is-md" id="schedule-save">Save</button></footer>
     </section>
   </div>
-  <div class="schedules-dialog-layer"><section class="schedules-dialog agent-create-dialog" role="dialog"><header><h2 id="agent-title">Lead appearance</h2></header><form><label class="schedules-field"><span id="agent-label">Name</span><small id="agent-help">Shown on the bot's messages.</small></label></form></section></div>
-  <div class="schedules-dialog-layer"><section class="schedules-dialog workflows-dialog" role="dialog"><header><h2 id="workflow-title">Edit workflow</h2></header><form><label class="schedules-field"><span id="workflow-label">Steps</span><small id="workflow-help">Runs top to bottom.</small></label></form></section></div>
   <div class="mx-dialog-layer"><section class="mx-dialog" role="dialog"><header class="mx-dialog-header"><h2 id="mx-dialog-title">Open file?</h2></header><div class="mx-dialog-body"><p id="mx-dialog-body">It opens in the default app.</p></div></section></div>
   <div class="starter-guide-toast" style="position: fixed; top: 400px; left: 300px"><span id="starter-toast">Step done</span></div>
-  <div class="settings-confirm-layer"><section class="settings-confirm-dialog" role="alertdialog"><h2 id="confirm-title">Discard changes?</h2><p id="confirm-body">Unsaved edits are lost.</p></section></div>
-  <div class="settings-confirm-layer"><section class="settings-confirm-dialog skin-custom-dialog" role="dialog"><h2 id="custom-title">Custom picture</h2><p id="custom-body">Pick a picture.</p></section></div>
-  <div class="settings-confirm-layer"><section class="conn-dialog" role="dialog"><h2 id="conn-title">Connect</h2><p id="conn-body">Sign in to continue.</p></section></div>
+  <div class="mx-dialog-layer mx-dialog-room"><section class="mx-dialog-card is-question" role="alertdialog"><header class="mx-dialog-head"><div class="mx-dialog-name"><h2 id="confirm-title">Discard changes?</h2></div></header><div class="mx-dialog-main"><div class="mx-dialog-content"><p class="mx-dialog-text" id="confirm-body">Unsaved edits are lost.</p></div></div></section></div>
   <div class="onboarding-layer"><section class="onboarding-dialog" role="dialog"><h2 id="onboarding-title">Welcome</h2><p id="onboarding-body">Set up your first provider.</p></section></div>
   <div class="workbench-quick-access-layer"><section class="workbench-quick-access session-search" role="dialog"><div class="workbench-quick-input"><input id="search-input" value="query"></div><div class="workbench-quick-results" role="listbox"><div class="session-search-heading" id="search-heading">Sessions</div></div></section></div>
   <i id="window-tone" style="position: fixed; width: 1px; height: 1px; background: var(--mx-skin-tint)"></i>
@@ -131,13 +127,9 @@ const SURFACES = {
     'schedule-cancel',
     'schedule-save',
   ],
-  'agent-editor': ['agent-title', 'agent-label', 'agent-help'],
-  'workflow-editor': ['workflow-title', 'workflow-label', 'workflow-help'],
   'mx-dialog': ['mx-dialog-title', 'mx-dialog-body'],
   'starter-toast': ['starter-toast'],
   'confirm-dialog': ['confirm-title', 'confirm-body'],
-  'skin-custom-dialog': ['custom-title', 'custom-body'],
-  'connection-dialog': ['conn-title', 'conn-body'],
   onboarding: ['onboarding-title', 'onboarding-body'],
   'quick-access': ['search-input', 'search-heading'],
   'select-menu': ['menu-selected', 'menu-item'],
@@ -152,14 +144,10 @@ const PLATES = {
   'composer-pill': '.composer-island',
   'pane-dialog': '.pane-dialog-layer .schedules-dialog',
   settings: '.mixdog-settings',
-  'schedule-editor': '.schedules-editor-dialog',
-  'agent-editor': '.agent-create-dialog',
-  'workflow-editor': '.workflows-dialog',
+  'schedule-editor': '.mx-dialog-card',
   'mx-dialog': '.mx-dialog',
   'starter-toast': '.starter-guide-toast',
-  'confirm-dialog': '.settings-confirm-dialog:not(.skin-custom-dialog)',
-  'skin-custom-dialog': '.skin-custom-dialog',
-  'connection-dialog': '.conn-dialog',
+  'confirm-dialog': '.mx-dialog-card.is-question',
   onboarding: '.onboarding-dialog',
   'quick-access': '.workbench-quick-access',
   'select-menu': '.mx-menu',
@@ -191,8 +179,8 @@ async function openFloatingProbe(t) {
   await page.addStyleTag({
     content: `body::before { background-image: none !important; }
       * { transition: none !important; animation: none !important; }
-      :is(.mixdog-settings-layer, .schedules-dialog-layer, .settings-confirm-layer, .onboarding-layer, .workbench-quick-access-layer, .pane-dialog-layer, .mx-dialog-layer) { position: static !important; background: none !important; backdrop-filter: none !important; display: block !important; width: auto !important; height: auto !important; padding: 0 !important; }
-      :is(.mixdog-settings, .schedules-dialog, .settings-confirm-dialog, .conn-dialog, .onboarding-dialog, .workbench-quick-access, .mx-dialog) { position: relative !important; height: auto !important; max-height: none !important; }`,
+      :is(.mixdog-settings-layer, .schedules-dialog-layer, .onboarding-layer, .workbench-quick-access-layer, .pane-dialog-layer, .mx-dialog-layer) { position: static !important; background: none !important; backdrop-filter: none !important; display: block !important; width: auto !important; height: auto !important; padding: 0 !important; }
+      :is(.mixdog-settings, .schedules-dialog, .onboarding-dialog, .workbench-quick-access, .mx-dialog, .mx-dialog-card) { position: relative !important; height: auto !important; max-height: none !important; }`,
   });
   await page.evaluate((plates) => {
     for (const [name, selector] of Object.entries(plates)) document.querySelector(selector).id ||= `plate-${name}`;

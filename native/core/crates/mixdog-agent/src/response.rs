@@ -133,6 +133,8 @@ impl ResponseBuilder {
             | StreamEvent::OutputStarted
             | StreamEvent::Progress(_)
             | StreamEvent::ThinkingTokens(_)
+            | StreamEvent::ReasoningHeld(_)
+            | StreamEvent::ReasoningRedacted
             | StreamEvent::ChunkProgress(_) => {}
         }
     }

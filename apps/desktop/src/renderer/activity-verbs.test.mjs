@@ -2,13 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import i18n, { SUPPORTED_UI_LANGUAGES } from './i18n';
-import {
-  LOCALIZED_ACTIVITY_VERBS,
-  activityVerb,
-  activityVerbPool,
-  reconnectActivityVerb,
-  thinkingLabel,
-} from './activity-verbs';
+import { activityVerb, reconnectActivityVerb, thinkingLabel } from './activity-verbs';
 import { SPINNER_VERBS } from '../../../../src/tui/spinner-verbs.mjs';
 
 const MODES = [
@@ -44,7 +38,6 @@ async function switchLanguage(language) {
 
 test('every localized spinner key exists in all 11 locales', () => {
   const keys = [
-    ...LOCALIZED_ACTIVITY_VERBS,
     'Working',
     'Reconnecting…',
     'Reconnecting… {{attempt}} · retry in {{time}}',
@@ -63,8 +56,6 @@ test('every localized spinner key exists in all 11 locales', () => {
     'Waiting for tasks',
     'Waiting for response',
     'Still thinking',
-    'Model thinking',
-    'model thinking',
     'Thinking (spinner)',
     'Stopping…',
   ];
@@ -78,10 +69,7 @@ test('every localized spinner key exists in all 11 locales', () => {
 test('a stopping turn names the stop, whatever the turn was doing', async () => {
   await switchLanguage('en');
   for (const now of [0, 31_000, 400_000]) {
-    assert.equal(
-      activityVerb({ mode: 'stopping', runtimeVerb: 'Working', anchor: 1_000, now: 1_000 + now }),
-      'Stopping…'
-    );
+    assert.equal(activityVerb({ mode: 'stopping', runtimeVerb: 'Working', now: 1_000 + now }), 'Stopping…');
   }
 });
 
@@ -93,7 +81,9 @@ test('non-English UI never yields an English verb in any mode', async () => {
       for (const mode of MODES) {
         for (const runtimeVerb of RUNTIME_VERBS) {
           for (const now of [0, 31_000, 95_000, 400_000]) {
-            const verb = activityVerb({ mode, runtimeVerb, anchor: 1_000, now: 1_000 + now });
+            const verb = activityVerb({ mode, runtimeVerb, now: 1_000 + now });
+            // The working line's own words stand there (working-line.ts).
+            if (verb === null) continue;
             assert.ok(verb.trim(), `${language}/${mode}`);
             if (NON_LATIN.has(language))
               assert.doesNotMatch(verb, /[A-Za-z]/, `${language}/${mode}/${runtimeVerb}: ${verb}`);
@@ -109,13 +99,15 @@ test('non-English UI never yields an English verb in any mode', async () => {
   }
 });
 
-test('the verb pool follows the active language and updates on a switch', async () => {
+test('a turn that thinks, calls or writes has no state to name, and its label follows the active language', async () => {
   try {
     await i18n.changeLanguage('en');
-    assert.equal(activityVerbPool(), SPINNER_VERBS);
     assert.equal(thinkingLabel(), 'Thinking');
+    for (const mode of ['requesting', 'thinking', 'model-thinking', 'tool-use', 'tool-input', 'responding']) {
+      assert.equal(activityVerb({ mode, runtimeVerb: 'Working', now: 400_000 }), null, mode);
+    }
     await switchLanguage('ko');
-    assert.equal(activityVerbPool(), LOCALIZED_ACTIVITY_VERBS);
+    assert.equal(thinkingLabel(), '생각 중');
   } finally {
     await i18n.changeLanguage('en');
   }
@@ -196,7 +188,6 @@ test('a reconnect countdown anchors to the local clock whatever the runtime cloc
           runtimeVerb: published,
           retryKey,
           retryInMs: 210_000,
-          anchor: 1,
           now,
           language,
         });
@@ -216,7 +207,7 @@ test('a later publication of the same retry keeps its anchor', async () => {
     await switchLanguage('ko');
     const published = 'Connection interrupted · retry 1/5 in 210s';
     const late = (now, retryInMs) =>
-      activityVerb({ mode: 'reconnecting', runtimeVerb: published, retryKey: 'late', retryInMs, anchor: 1, now });
+      activityVerb({ mode: 'reconnecting', runtimeVerb: published, retryKey: 'late', retryInMs, now });
     assert.equal(late(100_000, 60_000), '다시 연결 중… 1/5 · 1분 후 재시도');
     assert.equal(late(101_000, 59_000), '다시 연결 중… 1/5 · 59초 후 재시도');
   } finally {
@@ -234,7 +225,6 @@ test('English reconnect text recounts the wait locally', async () => {
         runtimeVerb: published,
         retryKey: 'en',
         retryInMs: 210_000,
-        anchor: 1,
         now,
       });
     assert.equal(english(1_000), 'Rate limited by the provider · retry 1/5 in 3m 30s');
@@ -246,24 +236,18 @@ test('English reconnect text recounts the wait locally', async () => {
   }
 });
 
-test('state-mode verbs follow the active language and never come from the pool', async () => {
+test('state-mode verbs follow the active language', async () => {
   try {
     await switchLanguage('ja');
-    assert.equal(activityVerb({ mode: 'resuming', anchor: 1, now: 1 }), catalog('ja')['Resuming conversation']);
-    assert.equal(activityVerb({ mode: 'model-thinking', anchor: 1, now: 1 }), catalog('ja')['Model thinking']);
-    i18n.addResourceBundle('de', 'translation', catalog('de'));
-    await i18n.changeLanguage('de');
-    assert.equal(activityVerb({ mode: 'model-thinking', anchor: 1, now: 400_000 }), 'Modell denkt nach');
+    assert.equal(activityVerb({ mode: 'resuming', now: 1 }), catalog('ja')['Resuming conversation']);
     await i18n.changeLanguage('en');
-    assert.equal(activityVerbPool(), SPINNER_VERBS);
-    assert.equal(activityVerb({ mode: 'compacting', anchor: 1, now: 1 }), 'Compacting conversation');
-    assert.equal(activityVerb({ mode: 'model-thinking', anchor: 1, now: 1 }), 'Model thinking');
+    assert.equal(activityVerb({ mode: 'compacting', now: 1 }), 'Compacting conversation');
   } finally {
     await i18n.changeLanguage('en');
   }
 });
 
-test('a structured first retry shows nothing: the band keeps its working verb', async () => {
+test('a structured first retry shows nothing: the line keeps its own words', async () => {
   try {
     for (const language of ['en', 'ko']) {
       await switchLanguage(language);
@@ -273,10 +257,9 @@ test('a structured first retry shows nothing: the band keeps its working verb', 
         retry: { reasonClass: 'overloaded', attempt: 1, max: 5 },
         retryKey: 'first',
         retryInMs: 15_000,
-        anchor: 1_000,
         now: 1_000,
       });
-      assert.equal(verb, activityVerb({ mode: 'requesting', anchor: 1_000, now: 1_000 }), language);
+      assert.equal(verb, null, language);
     }
   } finally {
     await i18n.changeLanguage('en');
@@ -293,7 +276,6 @@ test('from the second retry the status is worded from its fields, never from the
         retry,
         retryKey: `k:${retry.reasonClass}`,
         retryInMs,
-        anchor: 1,
         now: 5_000,
       });
     assert.equal(
@@ -329,7 +311,7 @@ test('every retry still waiting keeps its countdown anchor, however many are tra
 });
 
 test('stalled response verbs localize approved states, keep non-stalled phases ordinary, and yield to priority modes', async () => {
-  const verb = (mode, response, extra = {}) => activityVerb({ mode, response, anchor: 1, now: 1, ...extra });
+  const verb = (mode, response, extra = {}) => activityVerb({ mode, response, now: 1, ...extra });
   const waiting = { phase: 'waiting' };
   const quiet = { phase: 'quiet', elapsedMs: 45_000 };
   try {
@@ -338,10 +320,10 @@ test('stalled response verbs localize approved states, keep non-stalled phases o
     assert.equal(verb('requesting', waiting), '응답 대기 중');
     assert.equal(verb('responding', quiet), '계속 생각 중');
     assert.equal(verb('responding', { phase: 'quiet', elapsedMs: 46_000 }), '계속 생각 중');
-    assert.equal(verb('requesting', { phase: 'thinking', elapsedMs: 134_000 }), verb('requesting'));
-    assert.equal(verb('requesting', { phase: 'streaming', elapsedMs: 5_000 }), verb('requesting'));
-    assert.equal(verb('model-thinking', { phase: 'thinking', elapsedMs: 134_000 }), catalog('ko')['Model thinking']);
-    assert.equal(verb('model-thinking', { phase: 'streaming', elapsedMs: 5_000 }), catalog('ko')['Model thinking']);
+    for (const mode of ['requesting', 'model-thinking']) {
+      assert.equal(verb(mode, { phase: 'thinking', elapsedMs: 134_000 }), null);
+      assert.equal(verb(mode, { phase: 'streaming', elapsedMs: 5_000 }), null);
+    }
     for (const { value: language } of SUPPORTED_UI_LANGUAGES) {
       if (!NON_LATIN.has(language)) continue;
       await switchLanguage(language);
@@ -355,10 +337,10 @@ test('stalled response verbs localize approved states, keep non-stalled phases o
     assert.equal(verb('stopping', waiting), 'Stopping…');
     assert.equal(verb('compacting', waiting), 'Compacting conversation');
     assert.equal(verb('task-wait', waiting), 'Waiting for tasks');
-    assert.equal(verb('tool-use', waiting), verb('tool-use'));
+    assert.equal(verb('tool-use', waiting), null);
     assert.equal(
       verb('reconnecting', waiting, { retry: { reasonClass: 'overloaded', attempt: 1, max: 5 }, retryKey: 'r1' }),
-      verb('requesting')
+      null
     );
   } finally {
     await i18n.changeLanguage('en');

@@ -55,6 +55,8 @@ const UNGATED_CALLS = new Set([
   'resolveToolApprovalForSession',
   'answerApprovalNotification',
   'provideSecretInput',
+  'answerShellPrompt',
+  'actOnShellPrompt',
 ]);
 /** Calls that need only the app feed attached: the conversation list does not wait for the open threads' transcripts. */
 const APP_GATED_CALLS = new Set(['listSessions']);

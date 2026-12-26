@@ -15,7 +15,9 @@ import { t } from '../i18n';
 import { useMixyCreated } from '../mixy-first';
 import { BotHandoffLimitRow } from './bot-handoff-limit-setting';
 import { BotIdleCompactRow } from './bot-idle-compact-setting';
-import { ActionButton, Group, SelectRow, ToggleRow } from './capability-controls';
+import { SelectRow, ToggleRow } from './capability-controls';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 
 const SCALE_OPTIONS = DESKTOP_PET_SCALES.map((scale) => ({ value: String(scale), label: `${scale}%` }));
 
@@ -45,7 +47,7 @@ function DesktopPetToggle() {
   // change; the stored setting is left as it is.
   const missing = created === false;
   const off = !config.enabled || missing || saving;
-  const option = (name: DesktopPetOption) => (on: boolean) => void save(() => setDesktopPetOption(name, on));
+  const option = (name: DesktopPetOption) => (on: boolean) => save(() => setDesktopPetOption(name, on));
   let position = 'free';
   if (config.pinned) position = 'pinned';
   else if (config.pinnedHere) position = 'pinnedHere';
@@ -59,9 +61,9 @@ function DesktopPetToggle() {
           : t('Always overlay the representative bot on your screen.')
       }
       actions={
-        <ActionButton disabled={off} onClick={() => void save(resetDesktopPetPosition)}>
+        <Button disabled={off} onClick={() => void save(resetDesktopPetPosition)}>
           {t('Reset position')}
-        </ActionButton>
+        </Button>
       }
     >
       {failed && <p role="alert">{t('Could not save overlay settings. Try again.')}</p>}
@@ -69,7 +71,7 @@ function DesktopPetToggle() {
         title={t('Show on screen')}
         checked={config.enabled}
         disabled={missing || saving}
-        onChange={(enabled) => void save(() => setDesktopPetEnabled(enabled))}
+        onChange={(enabled) => save(() => setDesktopPetEnabled(enabled))}
       />
       <SelectRow
         title={t('Position')}
@@ -84,7 +86,7 @@ function DesktopPetToggle() {
         onChange={(value) => {
           if (value === position) return;
           const name = (value === 'free' ? position : value) as DesktopPetOption;
-          option(name)(value !== 'free');
+          void option(name)(value !== 'free');
         }}
       />
       <ToggleRow
@@ -124,7 +126,7 @@ function DesktopPetToggle() {
 
 /** The Bots page: bot behavior on every surface, the overlay options only in
  *  this PC's own desktop window (the overlay is a window on this PC). */
-export function BotsPanel({ data, pending, run }: PanelContext) {
+export function BotsPanel({ data, pending, save }: PanelContext) {
   const busy = Boolean(pending);
   return (
     <>
@@ -134,7 +136,7 @@ export function BotsPanel({ data, pending, run }: PanelContext) {
           description={t('Bots can react to your messages with an emoji when it fits.')}
           checked={record(data.reactions).reactions !== false}
           disabled={busy}
-          onChange={(enabled) => void run('setReactionsEnabled', [enabled])}
+          onChange={(enabled) => save('setReactionsEnabled', [enabled])}
         />
         <BotHandoffLimitRow disabled={busy} />
         <BotIdleCompactRow disabled={busy} />

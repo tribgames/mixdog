@@ -4,6 +4,10 @@ import { errorMessage } from './editor-pane-session-errors';
 import { t } from './i18n';
 import { memoryResultError, type CoreMemoryEntry, type ProjectMemoryCatalog } from './project-editor-data';
 import { displayProjectFolder } from './project-folder-label';
+import { TextArea } from './ui/fields';
+import { Row } from './ui/group';
+import { Button } from './ui/primitives';
+import { Select } from './ui/select';
 
 export type MemoryControl = (input: Record<string, unknown>) => Promise<unknown>;
 
@@ -53,27 +57,30 @@ function memoryScopeSelect({
   onChange(value: string): void;
 }) {
   return (
-    <label>
-      {t('Scope')}
-      <select
-        aria-label={t('Memory scope')}
+    <>
+      <span className="projects-memory-scope">{t('Scope')}</span>
+      <Select
+        size="sm"
+        width={160}
+        label={t('Memory scope')}
         disabled={disabled}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">{t('Common')}</option>
-        {projects.map((project) => (
-          <option key={project.path} value={project.path} disabled={!memoryCatalog.has(project.path)}>
-            {project.alias || project.name || displayProjectFolder(project.path)}
-          </option>
-        ))}
-      </select>
-    </label>
+        options={[
+          { value: '', label: t('Common') },
+          ...projects.map((project) => ({
+            value: project.path,
+            label: project.alias || project.name || displayProjectFolder(project.path),
+            disabled: !memoryCatalog.has(project.path),
+          })),
+        ]}
+        onChange={onChange}
+      />
+    </>
   );
 }
 
-/** Add row of the memory editor. It shares the saved rows' vertical shape:
- *  text on top, then scope + actions on one line. */
+/** Add row of the memory editor, in the saved rows' shape: its scope at the
+ *  title's end, the text, then the actions. */
 export function memoryAddRow({
   addMemoryDraft,
   addMemoryScope,
@@ -103,63 +110,63 @@ export function memoryAddRow({
 }) {
   const target = memoryCatalog.get(addMemoryScope || null);
   return (
-    <div className="projects-memory-add-row">
-      <textarea
-        aria-label={t('Memory text')}
+    <Row
+      title={t('Add memory')}
+      layout="wide"
+      side={memoryScopeSelect({
+        value: addMemoryScope,
+        disabled: memoryBusy,
+        projects,
+        memoryCatalog,
+        onChange: setAddMemoryScope,
+      })}
+    >
+      <TextArea
+        label={t('Memory text')}
         value={addMemoryDraft}
-        // biome-ignore lint/a11y/noAutofocus: the row is revealed by an explicit "add memory" action and should take typing at once.
         autoFocus
-        rows={3}
         disabled={memoryBusy}
         placeholder={t('What should be remembered?')}
-        onChange={(event) => setAddMemoryDraft(event.currentTarget.value)}
+        onChange={setAddMemoryDraft}
       />
-      <div className="projects-memory-row-foot">
-        {memoryScopeSelect({
-          value: addMemoryScope,
-          disabled: memoryBusy,
-          projects,
-          memoryCatalog,
-          onChange: setAddMemoryScope,
-        })}
-        <div className="core-memory-actions">
-          <button
-            type="button"
-            disabled={memoryBusy || !target || !addMemoryDraft.trim()}
-            onClick={() => {
-              if (!target) return;
-              submitMemoryWrite(
-                { onMemoryControl, refreshMemories, setEditError, setMemoryBusy },
-                {
-                  action: 'core',
-                  op: 'add',
-                  summary: addMemoryDraft.trim(),
-                  verbatim: true,
-                  project_id: target.projectId ?? 'common',
-                  ...(addMemoryScope ? { destination_cwd: addMemoryScope } : {}),
-                },
-                () => {
-                  setAddingMemory(false);
-                  setAddMemoryDraft('');
-                }
-              );
-            }}
-          >
-            {t('Add')}
-          </button>
-          <button
-            type="button"
-            disabled={memoryBusy}
-            onClick={() => {
-              setAddingMemory(false);
-              setAddMemoryDraft('');
-            }}
-          >
-            {t('Cancel')}
-          </button>
-        </div>
+      <div className="projects-memory-actions">
+        <Button
+          variant="quiet"
+          size="sm"
+          disabled={memoryBusy}
+          onClick={() => {
+            setAddingMemory(false);
+            setAddMemoryDraft('');
+          }}
+        >
+          {t('Cancel')}
+        </Button>
+        <Button
+          size="sm"
+          disabled={memoryBusy || !target || !addMemoryDraft.trim()}
+          onClick={() => {
+            if (!target) return;
+            submitMemoryWrite(
+              { onMemoryControl, refreshMemories, setEditError, setMemoryBusy },
+              {
+                action: 'core',
+                op: 'add',
+                summary: addMemoryDraft.trim(),
+                verbatim: true,
+                project_id: target.projectId ?? 'common',
+                ...(addMemoryScope ? { destination_cwd: addMemoryScope } : {}),
+              },
+              () => {
+                setAddingMemory(false);
+                setAddMemoryDraft('');
+              }
+            );
+          }}
+        >
+          {t('Add')}
+        </Button>
       </div>
-    </div>
+    </Row>
   );
 }
 
@@ -204,33 +211,51 @@ export function memoryEditRow({
   const target = memoryCatalog.get(moveTarget || null);
   const source = sourceProjectId ?? 'common';
   return (
-    <div className="core-memory-edit" key={entry.id}>
-      <div className="projects-memory-row-head">
-        <span className="projects-memory-index">#{entry.id}</span>
-        {memoryScopeSelect({
-          value: moveTarget,
-          disabled: memoryBusy || memoriesLoading,
-          projects,
-          memoryCatalog,
-          onChange: (value) => setMoveTargets((current) => ({ ...current, [entry.id]: value })),
-        })}
-      </div>
-      <textarea
-        aria-label={t('Memory text')}
+    <Row
+      key={entry.id}
+      title={`#${entry.id}`}
+      layout="wide"
+      side={memoryScopeSelect({
+        value: moveTarget,
+        disabled: memoryBusy || memoriesLoading,
+        projects,
+        memoryCatalog,
+        onChange: (value) => setMoveTargets((current) => ({ ...current, [entry.id]: value })),
+      })}
+    >
+      <TextArea
+        label={t('Memory text')}
         value={draft}
-        rows={3}
         disabled={memoryBusy || memoriesLoading}
-        onChange={(event) => {
-          const value = event.currentTarget.value;
-          setMemoryDrafts((current) => ({
-            ...current,
-            [entry.id]: value,
-          }));
-        }}
+        onChange={(value) => setMemoryDrafts((current) => ({ ...current, [entry.id]: value }))}
       />
-      <div className="core-memory-actions">
-        <button
-          type="button"
+      <div className="projects-memory-actions">
+        <Button
+          variant="quiet-danger"
+          size="sm"
+          disabled={memoryBusy}
+          onClick={() => {
+            if (confirmDeleteMemory !== entry.id) {
+              setConfirmDeleteMemory(entry.id);
+              return;
+            }
+            submitMemoryWrite(
+              { onMemoryControl, refreshMemories, setEditError, setMemoryBusy },
+              {
+                action: 'core',
+                op: 'delete',
+                id: entry.id,
+                index_revision: entry.indexRevision,
+                project_id: source,
+              },
+              () => setConfirmDeleteMemory(null)
+            );
+          }}
+        >
+          {confirmDeleteMemory === entry.id ? t('Confirm delete') : t('Delete')}
+        </Button>
+        <Button
+          size="sm"
           disabled={
             memoryBusy ||
             !target ||
@@ -258,32 +283,8 @@ export function memoryEditRow({
           }}
         >
           {t('Save')}
-        </button>
-        <button
-          type="button"
-          className="danger"
-          disabled={memoryBusy}
-          onClick={() => {
-            if (confirmDeleteMemory !== entry.id) {
-              setConfirmDeleteMemory(entry.id);
-              return;
-            }
-            submitMemoryWrite(
-              { onMemoryControl, refreshMemories, setEditError, setMemoryBusy },
-              {
-                action: 'core',
-                op: 'delete',
-                id: entry.id,
-                index_revision: entry.indexRevision,
-                project_id: source,
-              },
-              () => setConfirmDeleteMemory(null)
-            );
-          }}
-        >
-          {confirmDeleteMemory === entry.id ? t('Confirm delete') : t('Delete')}
-        </button>
+        </Button>
       </div>
-    </div>
+    </Row>
   );
 }

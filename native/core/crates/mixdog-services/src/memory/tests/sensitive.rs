@@ -45,7 +45,7 @@ fn a_value_split_across_three_streamed_deltas_is_held_back_until_whole() {
         .iter()
         .map(|delta| {
             text.push_str(delta);
-            store.redact_settled_text("sess_sensitive_deltas", &text)
+            store.redact_settled_text("sess_sensitive_deltas", &text, &mut [])
         })
         .collect();
     assert_eq!(settled, ["say ", "say ", "say [redacted] ok"]);
@@ -63,11 +63,11 @@ fn a_streamed_checkpoint_holds_back_text_a_later_marker_would_join_into_a_wider_
         assert!(store.remember(session, &[json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": value } } })]));
     }
     let mut text = "\u{5bc6}".repeat(6);
-    let first = store.redact_settled_text(session, &text);
+    let first = store.redact_settled_text(session, &text, &mut []);
     text.push_str("QYyY");
-    let second = store.redact_settled_text(session, &text);
+    let second = store.redact_settled_text(session, &text, &mut []);
     text.push_str("yYyZ");
-    let last = store.redact_settled_text(session, &text);
+    let last = store.redact_settled_text(session, &text, &mut []);
     assert!(!first.contains('\u{5bc6}') && !second.contains('\u{5bc6}'), "{first:?} {second:?}");
     assert_eq!(last, "[redacted]");
 }

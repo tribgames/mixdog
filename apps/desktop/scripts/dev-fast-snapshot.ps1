@@ -89,16 +89,6 @@ function Save-Timing {
     $timings[$Name] = [math]::Round($Stopwatch.Elapsed.TotalMilliseconds)
 }
 
-function Resolve-CargoGate {
-    if ($env:MIXDOG_CARGO_GATE) { return $env:MIXDOG_CARGO_GATE }
-    # A build drive apart from the system drive comes first.
-    foreach ($drive in ([IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq 'Fixed' | ForEach-Object Name | Sort-Object -Descending)) {
-        $candidate = Join-Path $drive 'mixdog-build\tools\cargo-gate.ps1'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-    }
-    return ''
-}
-
 # The core of the frozen commit: nothing when a stored artifact was built from the same inputs, else its build
 # (deploy-core-build.ps1, in the deploy's own worktree at that commit), started now to run beside the snapshot's
 # checkout and typecheck and the Electron build. dev-update-windows.ps1 joins it and checks it against its own commit.
