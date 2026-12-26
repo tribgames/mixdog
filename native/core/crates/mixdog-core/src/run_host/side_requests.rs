@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use mixdog_agent::compact::estimate::MessageMeter;
-use mixdog_agent::compact::summary::forked_compaction_prompt;
 use mixdog_agent::compact::sizes::CompactSizes;
+use mixdog_agent::compact::summary::forked_compaction_prompt;
 use mixdog_agent::compact::summary_run::{SHORTER_SUMMARY_REQUEST, SummaryFailure, SummaryResponse, SummaryRoute};
 use mixdog_agent::env::{Clock, SendTap, SendTicket};
-use mixdog_agent::fork::{forked_prompt_tokens, forked_request, send_forked};
+use mixdog_agent::fork::{at_medium_effort, forked_prompt_tokens, forked_request, send_forked};
 use mixdog_agent::kept_messages;
 use mixdog_agent::one_shot::on_own_task;
 use mixdog_agent::response::ModelResponse;
@@ -173,6 +173,7 @@ impl RequestFork {
             prompt.push_str(SHORTER_SUMMARY_REQUEST);
         }
         let mut fork = forked_request(&self.request, Some(&reply), &prompt);
+        at_medium_effort(&mut fork, &self.provider_name);
         // The ledger source, and a transport scope of its own: no pooled socket or response chain of the
         // main session is touched (`forkTransportScope(sessionId, 'compact')`).
         fork.options.request_kind = Some("compaction".to_owned());
