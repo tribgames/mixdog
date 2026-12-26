@@ -698,6 +698,7 @@ async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_neste
                 build_dir: format!("/iso/build-{idx}"),
                 worker_session_id: None,
                 cleanup_on_failure: true,
+                setup_failures: Vec::new(),
             })
         }
         async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
@@ -719,6 +720,7 @@ async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_neste
                 build_dir: "/iso/build-existing".into(),
                 worker_session_id: None,
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -730,6 +732,7 @@ async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_neste
                 build_dir: "/iso/build-saved".into(),
                 worker_session_id: Some(session_id.to_owned()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn remove_worker(&self, _: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
@@ -840,6 +843,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-new".into(),
                 worker_session_id: None,
                 cleanup_on_failure: true,
+                setup_failures: Vec::new(),
             })
         }
         async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
@@ -875,6 +879,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-w1".into(),
                 worker_session_id: Some("s_iso".into()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -886,6 +891,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-w1".into(),
                 worker_session_id: Some("s_iso".into()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn worker_for_tag(&self, _: &str, tag: &str, lead_cwd: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
@@ -897,6 +903,7 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
                 build_dir: "/iso/build-w1".into(),
                 worker_session_id: Some("s_iso".into()),
                 cleanup_on_failure: false,
+                setup_failures: Vec::new(),
             })
         }
         async fn remove_build_for_session(&self, session_id: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {

@@ -70,7 +70,6 @@ pub enum IsolationReason {
     PatchMismatch,
     UnsupportedModeChange,
     UnsupportedSubmoduleChange,
-    DependencySetupFailed,
     ApplyFailed,
     Cancelled,
     Internal,
@@ -99,7 +98,6 @@ impl IsolationReason {
             Self::PatchMismatch => "patch-mismatch",
             Self::UnsupportedModeChange => "unsupported-mode-change",
             Self::UnsupportedSubmoduleChange => "unsupported-submodule-change",
-            Self::DependencySetupFailed => "dependency-setup-failed",
             Self::ApplyFailed => "apply-failed",
             Self::Cancelled => "cancelled",
             Self::Internal => "internal",
@@ -180,6 +178,9 @@ pub struct IsolatedWorkerRecord {
     pub include_copy_roots: Vec<String>,
     #[serde(default)]
     pub include_copies: Vec<CopiedFileFingerprint>,
+    /// One line per dependency setup that failed when the copy was made.
+    #[serde(default)]
+    pub setup_failures: Vec<String>,
 }
 
 /// Request to create an isolated worker checkout from Lead's active checkout.

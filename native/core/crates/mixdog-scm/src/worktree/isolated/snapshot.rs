@@ -18,7 +18,6 @@ use mixdog_core_api::domain::process::CommandSpec;
 use mixdog_core_api::domain::process::EnvSpec;
 use mixdog_core_api::domain::process::ExitStatus;
 use mixdog_core_api::domain::process::OutputMode;
-use mixdog_core_api::domain::process::ProcessError;
 use mixdog_core_api::domain::process::ProcessEvent;
 use mixdog_core_api::domain::process::ProcessOwner;
 use mixdog_core_api::domain::process::SpawnRequest;
@@ -32,6 +31,7 @@ use crate::locks::path_key;
 use crate::repo::hex;
 use crate::worktree::carry::COMMIT_ENV;
 use crate::worktree::carry::KnownHead;
+use crate::worktree::carry::Snap;
 use crate::worktree::carry::SnapshotStatus;
 use crate::worktree::dependencies::PlanInput;
 use crate::worktree::dependencies::SetupCommand;
@@ -57,6 +57,7 @@ static ID_SEQ: AtomicU64 = AtomicU64::new(0);
 static SETUP_HANDLE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_SETUP_OUTPUT_BYTES: usize = 8 * 1024;
+const SETUP_FAILURE_TAIL_CHARS: usize = 300;
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiffOp {
@@ -78,6 +79,7 @@ pub(crate) struct PreparedEnvironment {
     pub(crate) include_links: Vec<IncludeItem>,
     pub(crate) include_copy_roots: Vec<String>,
     pub(crate) include_copies: Vec<CopiedFileFingerprint>,
+    pub(crate) setup_failures: Vec<String>,
 }
 
 pub(crate) struct WorkerStatus {
@@ -201,7 +203,7 @@ impl IsolatedWorkers {
 
             // Apply `.worktreeinclude` / local `.env*` files and prepare declared dependencies,
             // matching managed worktrees without touching Lead's checkout.
-            let prepared_env = self.prepare_checkout_environment(&top_level, &worktree_root, &build_dir, cancel).await?;
+            let prepared_env = self.prepare_checkout_environment(&top_level, &worktree_root, &baseline, &build_dir, cancel).await?;
 
             let record = IsolatedWorkerRecord {
                 id: id.clone(),
@@ -223,6 +225,7 @@ impl IsolatedWorkers {
                 include_links: prepared_env.include_links,
                 include_copy_roots: prepared_env.include_copy_roots,
                 include_copies: prepared_env.include_copies,
+                setup_failures: prepared_env.setup_failures,
             };
             self.store.write_worker(&record, &uncancelled).await?;
             Ok(record)
@@ -494,11 +497,13 @@ impl IsolatedWorkers {
     }
 
     /// Applies `.worktreeinclude` entries + untracked local `.env*` files and runs any planned
-    /// frozen dependency installs for an isolated worker copy.
+    /// frozen dependency installs for an isolated worker copy. An install that fails is named in `setup_failures` and what
+    /// it left is undone, so `integrate` never takes it for the worker's changes.
     pub(crate) async fn prepare_checkout_environment(
         &self,
         lead_top_level: &Path,
         worktree_root: &Path,
+        baseline: &Snap,
         build_dir: &Path,
         cancel: &CancellationToken,
     ) -> Result<PreparedEnvironment, IsolationError> {
@@ -506,7 +511,8 @@ impl IsolatedWorkers {
         let env_files = self.worktrees.untracked_env_files(lead_top_level, cancel).await.map_err(map_scm_error)?;
         let plan = self.worktrees.plan_includes(lead_top_level, &entries, env_files, cancel).await.map_err(map_scm_error)?;
 
-        let mut prepared = PreparedEnvironment { include_links: Vec::new(), include_copy_roots: Vec::new(), include_copies: Vec::new() };
+        let mut prepared =
+            PreparedEnvironment { include_links: Vec::new(), include_copy_roots: Vec::new(), include_copies: Vec::new(), setup_failures: Vec::new() };
         if !plan.items.is_empty() {
             let wt = worktree_root.to_path_buf();
             let plan_owned = plan.clone();
@@ -535,7 +541,7 @@ impl IsolatedWorkers {
                 include_copy_roots.sort();
                 include_copy_roots.dedup();
                 let include_copies = fingerprint_copy_roots(&wt, &include_copy_roots)?;
-                Ok(PreparedEnvironment { include_links, include_copy_roots, include_copies })
+                Ok(PreparedEnvironment { include_links, include_copy_roots, include_copies, setup_failures: Vec::new() })
             })
             .await?;
         }
@@ -547,7 +553,7 @@ impl IsolatedWorkers {
             PlanInput {
                 worktree_dir: worktree_root.to_path_buf(),
                 main_dir: Some(lead_top_level.to_path_buf()),
-                shared,
+                shared: shared.clone(),
                 reinstall: Vec::new(),
                 path_var: None,
             },
@@ -555,30 +561,60 @@ impl IsolatedWorkers {
         .await;
         match dep_plan {
             Ok(plan) => {
-                for cmd in &plan.commands {
+                let links: Vec<&str> = shared.iter().map(String::as_str).collect();
+                // The files the installs that completed so far leave: what a failed one is undone to.
+                let mut completed = Ok(baseline.tree.clone());
+                for (at, cmd) in plan.commands.iter().enumerate() {
                     if cancel.is_cancelled() {
                         return Err(IsolationError::new(IsolationReason::Cancelled, "cancelled while preparing dependencies"));
                     }
-                    self.run_setup_command(cmd, build_dir, cancel).await?;
+                    if let Some(failure) = self.run_setup_command(cmd, build_dir, cancel).await? {
+                        let want = Snap { tree: completed.clone()?, ..baseline.clone() };
+                        self.undo_failed_setup(worktree_root, &want, &links, cancel).await?;
+                        prepared.setup_failures.push(failure);
+                    } else if at + 1 < plan.commands.len() {
+                        completed = self
+                            .worktrees
+                            .checkout_snapshot_with_hints(worktree_root, None, &links, None, None, cancel)
+                            .await
+                            .map(|snap| snap.tree)
+                            .map_err(map_scm_error);
+                    }
                 }
             }
-            Err(crate::error::ScmFailure::Cancelled) => {
+            Err(_) if cancel.is_cancelled() => {
                 return Err(IsolationError::new(IsolationReason::Cancelled, "cancelled while planning dependency setup"));
             }
-            Err(err) => {
-                return Err(IsolationError::new(IsolationReason::DependencySetupFailed, format!("dependency setup planning failed: {err}")));
-            }
+            Err(err) => prepared.setup_failures.push(format!("dependency setup could not be planned: {}", one_line_tail(&err.to_string()))),
         }
 
         Ok(prepared)
     }
 
-    async fn run_setup_command(&self, cmd: &SetupCommand, build_dir: &Path, cancel: &CancellationToken) -> Result<(), IsolationError> {
-        let Some(cwd) = AbsPath::new(&cmd.cwd) else {
+    /// Puts the checkout's files and index back to `want` after a failed setup command. Ignored files and `links` stay.
+    async fn undo_failed_setup(&self, worktree_root: &Path, want: &Snap, links: &[&str], cancel: &CancellationToken) -> Result<(), IsolationError> {
+        let restored = |snap: &Snap| snap.index == want.index && snap.tree == want.tree;
+        let left = self.worktrees.checkout_snapshot_with_hints(worktree_root, None, links, None, None, cancel).await.map_err(map_scm_error)?;
+        if restored(&left) {
+            return Ok(());
+        }
+        // The index takes the leftovers in first, so the restore removes the files the command added.
+        self.worktrees.scm().git.run(cancel, worktree_root, &["read-tree", "--reset", &left.tree]).await.map_err(map_scm_error)?;
+        self.worktrees.write_snapshot(worktree_root, want, None, true, cancel).await.map_err(map_scm_error)?;
+        let now = self.worktrees.checkout_snapshot_with_hints(worktree_root, None, links, None, None, cancel).await.map_err(map_scm_error)?;
+        if !restored(&now) {
             return Err(IsolationError::new(
-                IsolationReason::DependencySetupFailed,
-                format!("dependency setup \"{}\" has non-absolute working directory: {}", cmd.label, cmd.cwd.display()),
+                IsolationReason::Internal,
+                format!("what a failed dependency setup left in {} could not be undone", worktree_root.display()),
             ));
+        }
+        Ok(())
+    }
+
+    /// Runs one setup command to its end; the line saying what failed, `None` when it completed.
+    async fn run_setup_command(&self, cmd: &SetupCommand, build_dir: &Path, cancel: &CancellationToken) -> Result<Option<String>, IsolationError> {
+        let Some(cwd) = AbsPath::new(&cmd.cwd) else {
+            return Ok(Some(format!("dependency setup \"{}\" has non-absolute working directory: {}", cmd.label, cmd.cwd.display())));
         };
         let command = if cmd.file.is_empty() {
             CommandSpec::Shell { script: cmd.command.clone(), shell: None }
@@ -602,14 +638,11 @@ impl IsolatedWorkers {
         };
         let (_spawned, mut events) = match self.processes.spawn_subscribed_cancellable(request, cancel.clone()).await {
             Ok(res) => res,
-            Err(ProcessError::Revoked) if cancel.is_cancelled() => {
+            Err(_) if cancel.is_cancelled() => {
                 return Err(IsolationError::new(IsolationReason::Cancelled, "cancelled while starting dependency setup"));
             }
             Err(err) => {
-                return Err(IsolationError::new(
-                    IsolationReason::DependencySetupFailed,
-                    format!("dependency setup \"{}\" (`{}`) failed to start: {err}", cmd.label, cmd.command),
-                ));
+                return Ok(Some(format!("dependency setup \"{}\" (`{}`) failed to start: {}", cmd.label, cmd.command, one_line_tail(&err.to_string()))));
             }
         };
         let mut exit_status: Option<ExitStatus> = None;
@@ -623,10 +656,9 @@ impl IsolatedWorkers {
                 }
                 ev = events.next() => match ev {
                     Some(ProcessEvent::Output { bytes, .. }) => {
-                        if output_buf.len() < MAX_SETUP_OUTPUT_BYTES {
-                            let take = (MAX_SETUP_OUTPUT_BYTES - output_buf.len()).min(bytes.len());
-                            output_buf.extend_from_slice(&bytes[..take]);
-                        }
+                        output_buf.extend_from_slice(&bytes);
+                        let excess = output_buf.len().saturating_sub(MAX_SETUP_OUTPUT_BYTES);
+                        output_buf.drain(..excess);
                     }
                     Some(ProcessEvent::Exited { exit, .. }) => {
                         exit_status = Some(exit.status);
@@ -637,19 +669,16 @@ impl IsolatedWorkers {
             }
         }
         match exit_status {
-            Some(ExitStatus::Code(0)) => Ok(()),
+            Some(ExitStatus::Code(0)) => Ok(None),
             other => {
                 let status_desc = match other {
                     Some(ExitStatus::Code(c)) => format!("exit code {c}"),
                     Some(ExitStatus::Signal(s)) => format!("signal {s}"),
                     None => "ended without an exit status".to_owned(),
                 };
-                let snippet = String::from_utf8_lossy(&output_buf).trim().to_owned();
+                let snippet = one_line_tail(&String::from_utf8_lossy(&output_buf));
                 let detail = if snippet.is_empty() { String::new() } else { format!(": {snippet}") };
-                Err(IsolationError::new(
-                    IsolationReason::DependencySetupFailed,
-                    format!("dependency setup \"{}\" (`{}`) failed ({status_desc}){detail}", cmd.label, cmd.command),
-                ))
+                Ok(Some(format!("dependency setup \"{}\" (`{}`) failed ({status_desc}){detail}", cmd.label, cmd.command)))
             }
         }
     }
@@ -1016,6 +1045,13 @@ fn parse_diff_tree_summary_z(raw: &[u8]) -> Result<DiffSummary, IsolationError> 
         exec_mode_changes: exec_changes.into_iter().collect(),
         submodule_changes: submodule_changes.into_iter().collect(),
     })
+}
+
+/// The end of `text` on one line, at most [`SETUP_FAILURE_TAIL_CHARS`] characters.
+fn one_line_tail(text: &str) -> String {
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect();
+    let excess = line.chars().count().saturating_sub(SETUP_FAILURE_TAIL_CHARS);
+    if excess == 0 { line } else { format!("…{}", line.chars().skip(excess).collect::<String>()) }
 }
 
 /// The common dirs the `.repo-common-dir` markers under `checkouts_base` name.

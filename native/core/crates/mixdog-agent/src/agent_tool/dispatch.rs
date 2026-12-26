@@ -1072,6 +1072,7 @@ impl AgentRuntime {
             (None, guard)
         };
         let cleanup_worker = isolated.as_ref().filter(|i| i.cleanup_on_failure).map(|i| i.worker_id.clone());
+        let setup_note = isolated.as_ref().map(|i| i.setup_note()).unwrap_or_default();
         let mut job = match self
             .deps
             .spawn_flow
@@ -1090,6 +1091,7 @@ impl AgentRuntime {
             self.deps.registry.consume_tag_tombstone(tombstone);
         }
         add_note(&mut job.view, route_note);
+        add_note(&mut job.view, setup_note);
         Ok(Self::spawn_result(job))
     }
 
