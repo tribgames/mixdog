@@ -523,6 +523,62 @@ async fn a_held_front_is_converted_for_the_route_a_turn_falls_back_to() {
     }
 }
 
+/// A bridge session an earlier build left without its guidance gets it back with the next route change.
+#[tokio::test]
+async fn a_bridge_prompt_that_lost_its_guidance_is_repaired_by_a_route_change() {
+    use crate::run_host::tool_exposure::TOOL_BRIDGE_GUIDANCE;
+    for owner in [json!({}), json!({ "owner": "agent", "agent": "worker" })] {
+        let core = sent_by_v1(ROUTES[2], owner.clone()).await;
+        core.set("promptStable", json!("stable"));
+        core.hop(("gemini", "gemini-3-pro")).await;
+        assert_eq!(core.header()["promptStable"].as_str().expect("text").matches(TOOL_BRIDGE_GUIDANCE).count(), 1, "{owner}");
+    }
+}
+
+/// Whatever writes the prompt anew while a bridge session stands on a native route, each request on the bridge carries the
+/// roster and the guidance once, and none on the native route carries the guidance.
+#[tokio::test]
+async fn a_return_to_the_bridge_brings_its_guidance_back_whatever_happened_in_between() {
+    use crate::run_host::tool_exposure::TOOL_BRIDGE_GUIDANCE;
+    type Between = fn(&Core);
+    let folds: [(&str, Between); 4] = [
+        ("nothing", |_| {}),
+        ("compaction", |core| core.set("compactionFoldPending", json!(true))),
+        ("expiry", |core| core.cache.lapsed.store(true, Ordering::SeqCst)),
+        ("emptied memory", |core| *core.memory.0.lock().expect("memory") = ""),
+    ];
+    let [anthropic, openai, bridge] = ROUTES;
+    let thread = ThreadId::from(THREAD);
+    for owner in [json!({}), json!({ "owner": "agent", "agent": "worker" })] {
+        for native in [anthropic, openai] {
+            for (case, fold) in folds {
+                let core = updated(&sent_by_v1(bridge, owner.clone()).await);
+                for (step, route) in [native, bridge, native, bridge].into_iter().enumerate() {
+                    let at = 10 * (step as i64 + 1);
+                    core.cache.now.store(at, Ordering::SeqCst);
+                    core.hop(route).await;
+                    for turn in ["hop", "next", "after"] {
+                        let context = format!("{owner} {native:?} {case}: step {step}, {turn}");
+                        core.host.migrate_exposure_with_pending(&thread, false).await.expect("the request boundary");
+                        core.host.refresh_mcp(&thread).await.expect("the request boundary");
+                        let blocks = SystemBlocks::from_header(&core.header()).node_messages();
+                        let prompt: String = blocks.iter().filter_map(|block| block["content"].as_str()).collect();
+                        let on_bridge = usize::from(route == bridge);
+                        assert_eq!(prompt.matches(TOOL_BRIDGE_GUIDANCE).count(), on_bridge, "{context}: {prompt}");
+                        assert_eq!(prompt.matches("<tool-bridge>").count(), on_bridge, "{context}: {prompt}");
+                        let rosters = prompt.matches("<available-deferred-tools>").count();
+                        assert!(rosters == 1 || (rosters == 0 && route != bridge), "{context}: {prompt}");
+                        core.set("lastProviderSendAt", json!(at + 1));
+                        fold(&core);
+                        core.host.reconcile(&thread, true).await.expect("the turn start");
+                        core.cache.lapsed.store(false, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `readonly` narrows what runs at once and the list later; a restart in between changes nothing of that.
 #[tokio::test]
 async fn read_only_mode_refuses_at_once_and_keeps_the_sent_list() {

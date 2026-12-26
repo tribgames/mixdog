@@ -10,7 +10,7 @@ use mixdog_core_api::domain::tool::StoredTool;
 use mixdog_js::{JsRegex, js_trim, locale_compare};
 use serde_json::{Map, Value, json};
 
-use super::deferred_manifest::{apply_initial_manifest, listed_deferred_tool_names};
+use super::deferred_manifest::{apply_initial_manifest, guidance_misplaced, listed_deferred_tool_names};
 use super::tool_exposure::{
     LoadToolDef, TOOL_EXPOSURE_BRIDGE, TOOL_EXPOSURE_NATIVE, bridge_surface_outdated, deferred_provider_mode, is_bridge_tool_definition,
     is_tool_bridge_enabled, native_provider_family, session_tool_exposure, tool_exposure_mode_for_provider,
@@ -880,7 +880,8 @@ impl ToolSurface<'_> {
         let has_system =
             |s: &Value| s.get("messages").and_then(Value::as_array).is_some_and(|m| m.iter().any(|m| m.get("role").and_then(Value::as_str) == Some("system")));
         let scope = session.get("mcpScopeId").and_then(Value::as_str).map(str::to_owned);
-        if exposure_changed && has_system(session) {
+        let applied = |s: &Value| s.get("deferredToolBp2Applied").and_then(Value::as_bool) == Some(true);
+        if has_system(session) && (exposure_changed || (applied(session) && guidance_misplaced(session))) {
             // Replace the previous exposure's fixed block once: the native deferred manifest, or
             // the bridge roster and guidance. History stays as is.
             session["mcpServerInstructions"] = self.host.mcp_server_instructions(scope.as_deref());
@@ -891,13 +892,13 @@ impl ToolSurface<'_> {
             let announced = listed_deferred_tool_names(session, &pool, &rendered);
             session["deferredAnnouncedTools"] = names_value(&announced);
         }
-        let applied = |s: &Value| s.get("deferredToolBp2Applied").and_then(Value::as_bool) == Some(true);
         if !applied(session) && has_system(session) {
             if !session.get("mcpServerInstructions").is_some_and(Value::is_object) {
                 session["mcpServerInstructions"] = self.host.mcp_server_instructions(scope.as_deref());
             }
             let pool = self.pool_tool_names(session);
-            apply_initial_manifest(session, &pool, false, self.clock);
+            let rebuild = guidance_misplaced(session);
+            apply_initial_manifest(session, &pool, rebuild, self.clock);
         }
         if !session.get("deferredAnnouncedTools").is_some_and(Value::is_array) && applied(session) {
             // Seed the announced set with everything the manifest already advertises, so the

@@ -295,13 +295,26 @@ pub fn listed_deferred_tool_names(session: &Value, pool: &[String], rendered: &s
         .collect()
 }
 
+fn lists_call_tool(session: &Value) -> bool {
+    session.get("tools").and_then(Value::as_array).is_some_and(|tools| tools.iter().any(|t| t.get("name").and_then(Value::as_str) == Some("call_tool")))
+}
+
+/// Whether the system prompt does not hold the bridge guidance as the session's tools need it: once where they are a bridge's,
+/// else nowhere. Read from the prompt itself: one composed or put back on another route is marked as handled all the same.
+pub(super) fn guidance_misplaced(session: &Value) -> bool {
+    let wanted = usize::from(is_tool_bridge_enabled(session) && lists_call_tool(session));
+    let held = |text: &str| -> usize {
+        let system = messages(session).iter().filter(|m| is_system(m));
+        system.filter_map(|m| m.get("content").and_then(Value::as_str)).map(|content| content.matches(text).count()).sum()
+    };
+    held(TOOL_BRIDGE_GUIDANCE) != wanted || held("<tool-bridge>") != wanted
+}
+
 /// The manifest text for `pool`: the roster, then (a bridge session) the static bridge guidance. A
 /// tool-free bridge session gets nothing.
 fn compose_manifest(session: &Value, pool: &[String]) -> String {
     let bridge = is_tool_bridge_enabled(session);
-    let has_call_tool =
-        session.get("tools").and_then(Value::as_array).is_some_and(|tools| tools.iter().any(|t| t.get("name").and_then(Value::as_str) == Some("call_tool")));
-    if bridge && !has_call_tool {
+    if bridge && !lists_call_tool(session) {
         return String::new();
     }
     let mut parts = Vec::new();

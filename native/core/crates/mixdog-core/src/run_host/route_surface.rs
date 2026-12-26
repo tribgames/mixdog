@@ -96,22 +96,19 @@ fn apply_agent_tool_exposure(surface: &ToolSurface, session: &mut Value, hidden_
     }
     let bridged = before.as_deref() == Some(TOOL_EXPOSURE_BRIDGE);
     if bridge {
-        // A surface that enters the bridge, from another exposure or from none, is written with its prompt: the surface rewrites the
-        // roster and the bridge guidance in the session's system messages, which a header holds as its blocks.
-        let entering = !bridged;
-        if entering || owed {
-            session["messages"] = Value::Array(blocks.node_messages());
-        }
+        // Written with its prompt: the surface keeps the roster and the bridge guidance in the session's system messages, which
+        // a header holds as its blocks.
+        session["messages"] = Value::Array(blocks.node_messages());
         let opts = options(session);
         surface.apply(session, resume_mode.unwrap_or("full"), &[], &opts);
         if owed && bridged {
             // The catalog that held the retired tool is gone before the surface could see it leave: the roster is rewritten here.
             surface.refresh_manifest(session, true);
         }
-        if entering {
-            land_bridge_prompt(session, blocks);
-        } else if owed {
+        if bridged {
             land_prompt_blocks(session, blocks);
+        } else {
+            land_bridge_prompt(session, blocks);
         }
     } else {
         for field in AGENT_BRIDGE_FIELDS {
