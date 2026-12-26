@@ -31,7 +31,7 @@ export function Spark({ course, wide, high }: { course?: ReadonlyArray<number | 
   const y = (value: number) => cut(high - 5 - ((value - (top + low - span) / 2) / span) * (high - 9));
   const line = days.map(({ value, at }) => `${x(at)} ${y(value)}`).join('L');
   return (
-    <svg className="pubstats-spark" width={wide} height={high} viewBox={`0 0 ${wide} ${high}`} aria-hidden="true">
+    <svg width={wide} height={high} viewBox={`0 0 ${wide} ${high}`} aria-hidden="true">
       <path
         fill="url(#pubstats-ground)"
         d={`M${line}L${x(days.at(-1)?.at ?? 0)} ${high}L${x(days[0]?.at ?? 0)} ${high}Z`}

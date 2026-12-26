@@ -349,24 +349,16 @@ async fn a_tool_the_provider_refused_stays_out_of_the_sessions_next_turn() {
     *lock(&provider.refusal) = Some(refused);
     let world = turn_world_full(provider, Arc::new(NoMcp), Vec::new(), false, None, None, Arc::new(MockFileService::default()), true).await;
     let (id, handle) = started_thread(&world, json!({ "provider": "scripted", "model": "m", "tools": [{ "name": "list" }] })).await;
-    let run_turn = |op: &'static str, count: usize| {
-        let (handle, id, world) = (handle.clone(), id.clone(), &world);
-        async move {
-            handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": op } }), op)).await.expect("turn/start");
-            let ended = || (ended_runs(&world.rig, &id) >= count && !handle.turn_busy()).then_some(());
-            eventually_on_awaiting(|| format!("the end of turn {count}"), &[&world.rig.store.committed, handle.stepped()], ended).await;
-        }
-    };
     let offered = |at: usize| lock(&inner.requests)[at].tools.iter().any(|tool| tool.name == "list");
-    run_turn("op-1", 1).await;
+    settled_turn(&world, &id, &handle, "op-1", 1).await;
     assert!(!offered(0), "the refused turn went on without the tool");
-    run_turn("op-2", 2).await;
+    settled_turn(&world, &id, &handle, "op-2", 2).await;
     assert!(!offered(1), "the next turn does not offer it again");
 
     // Another wire family has a schema rule of its own.
     let route = json!({ "threadId": id, "set": { "provider": "scripted", "model": "gemini-3" } });
     handle.request(CoreRequest { method: Method("thread/header/patch"), params: route, op: None, ctx: CallContext::internal("test") }).await.expect("route");
-    run_turn("op-3", 3).await;
+    settled_turn(&world, &id, &handle, "op-3", 3).await;
     assert!(offered(2), "a route on another wire family is offered it");
 }
 
@@ -487,14 +479,6 @@ async fn a_tool_refused_after_a_fallback_stays_out_on_the_route_that_refused_it(
         )
         .await;
         let (id, handle) = started_thread(&world, json!({ "provider": left, "model": "m1", "agent": "lead", "tools": [{ "name": "list" }] })).await;
-        let run_turn = |op: &'static str, count: usize| {
-            let (handle, id, world) = (handle.clone(), id.clone(), &world);
-            async move {
-                handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": op } }), op)).await.expect("turn/start");
-                let ended = || (ended_runs(&world.rig, &id) >= count && !handle.turn_busy()).then_some(());
-                eventually_on_awaiting(|| format!("the end of turn {count}"), &[&world.rig.store.committed, handle.stepped()], ended).await;
-            }
-        };
         // The session without its fallback order, on `model`.
         let stand_on = |provider: &'static str, model: &'static str, wire: &'static str| {
             let pin = json!({ "provider": provider, "model": model, "wire": wire });
@@ -502,11 +486,11 @@ async fn a_tool_refused_after_a_fallback_stays_out_on_the_route_that_refused_it(
             let params = json!({ "threadId": id, "set": set });
             handle.request(CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") })
         };
-        run_turn("op-1", 1).await;
+        settled_turn(&world, &id, &handle, "op-1", 1).await;
         stand_on("openai-oauth", landed.0, landed.2).await.expect("route");
-        run_turn("op-2", 2).await;
+        settled_turn(&world, &id, &handle, "op-2", 2).await;
         stand_on(left, "m1", "chat").await.expect("route");
-        run_turn("op-3", 3).await;
+        settled_turn(&world, &id, &handle, "op-3", 3).await;
         let asked = lock(&asked).clone();
         assert_eq!(
             asked.iter().map(|request| request.model.as_str()).collect::<Vec<_>>(),

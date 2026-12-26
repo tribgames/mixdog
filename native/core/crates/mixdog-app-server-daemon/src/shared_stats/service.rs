@@ -29,6 +29,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::DOMAIN;
+use super::house::Figures;
 use super::house::House;
 use super::house::Standing;
 
@@ -59,11 +60,11 @@ impl StatsService {
     async fn shared(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: StatsGetSharedStatsParams = decode(req)?;
         let sharing = self.standing().await?;
-        let Some(period) = params.input.period else { return told(SharedStats { sharing, figures: None, checked_at: None, unreachable: false }) };
-        if ![1, 7, 30].contains(&period) {
-            return Err(CoreError::InvalidParams { path: "input.period".into(), expected: "1, 7 or 30".into() });
-        }
-        let figures = self.house.figures(period).await.map_err(|error| failed(DOMAIN, error))?;
+        let figures = match params.input.period {
+            None => Figures::default(),
+            Some(period @ (1 | 7 | 30)) => self.house.figures(period).await.map_err(|error| failed(DOMAIN, error))?,
+            Some(_) => return Err(CoreError::InvalidParams { path: "input.period".into(), expected: "1, 7 or 30".into() }),
+        };
         told(SharedStats { sharing, figures: figures.figures, checked_at: figures.checked_at, unreachable: figures.unreachable })
     }
 

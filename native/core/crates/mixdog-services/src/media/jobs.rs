@@ -68,11 +68,22 @@ pub struct MediaFailure {
     pub wait: Option<ProviderWait>,
     /// The provider's last word on a charged run whose result is not saved: asking about it on brings nothing.
     pub definite: bool,
+    /// `MEDIA_DISK_CRITICAL`: what the disk still has.
+    pub free_bytes: Option<u64>,
 }
 
 impl MediaFailure {
     pub fn new(message: impl Into<String>, code: &str) -> Self {
-        Self { message: message.into(), code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None, wait: None, definite: false }
+        Self {
+            message: message.into(),
+            code: Some(code.to_owned()),
+            usage: None,
+            resets_at: None,
+            refusal: None,
+            wait: None,
+            definite: false,
+            free_bytes: None,
+        }
     }
 
     pub(super) fn definite(self) -> Self {
@@ -794,7 +805,7 @@ impl MediaJobs {
                 .await
                 .map_err(|e| MediaFailure::new(e.to_string(), "MEDIA_STORAGE_ERROR"))?
         {
-            return Err(MediaFailure::new(mixdog_fsio::space::critical_text(free), "MEDIA_DISK_CRITICAL"));
+            return Err(MediaFailure { free_bytes: Some(free), ..MediaFailure::new(mixdog_fsio::space::critical_text(free), "MEDIA_DISK_CRITICAL") });
         }
         let account = mixdog_js::js_trim(text("account")).to_owned();
         let (session_id, source_type) = (text("sessionId").to_owned(), text("sourceType").to_owned());

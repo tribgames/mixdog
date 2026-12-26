@@ -47,7 +47,7 @@ interface AppSidebarDrawerProps {
   /** Names what the workspace shows. */
   shownKey: string;
   /** Where the popup of an update can lead to in the workspace. */
-  releaseWays?: Partial<ReleaseWays>;
+  releaseWays: ReleaseWays;
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
 
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
@@ -68,7 +68,6 @@ interface AppSidebarDrawerProps {
 }
 
 const inputIds = new WeakMap<object, number>();
-const NO_WAYS: Partial<ReleaseWays> = {};
 let lastInputId = 0;
 /** A stable id per inputs identity; '' when there are none. */
 function inputsKey(inputs: object | undefined): string {
@@ -109,7 +108,7 @@ export function AppSidebarDrawer({
   openDesktopUpdate,
   focusComposer,
   shownKey,
-  releaseWays = NO_WAYS,
+  releaseWays,
   setCommandSurface,
   workbenchSideLayout,
   showInSidePanel,

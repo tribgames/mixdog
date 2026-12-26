@@ -7,6 +7,7 @@ import { cut } from './stats-charts';
 import {
   makerMark,
   picksOf,
+  planLines,
   plansOf,
   sharesOf,
   type SpeedFact,
@@ -19,7 +20,7 @@ import {
 import { percent, points, times, whole } from './stats-format';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
 import { Big, hinted, inked, LoadingContext, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
-import { planLines, worthRow } from './stats-value';
+import { worthRow } from './stats-value';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
 

@@ -98,10 +98,13 @@ test('engine codes map to messages and an unknown code falls back', () => {
     'needsNewerNode',
   ];
   for (const code of codes) {
-    assert.equal(model.importCodeFromError(new Error(`x ${code} y`)), code);
+    assert.equal(model.importCodeFromError(Object.assign(new Error('refused'), { code })), code);
     assert.notEqual(model.importCodeMessage(code), model.importCodeMessage('mystery'));
   }
-  assert.equal(model.importCodeFromError(new Error('import failed: malformed')), 'malformed');
+  assert.equal(
+    model.importCodeFromError(Object.assign(new Error('import failed'), { code: 'malformed' })),
+    'malformed'
+  );
 });
 
 test('progress snapshots never move a tracked job backwards', () => {
@@ -155,10 +158,10 @@ async function mount(t, { rows, calls, api = {}, invoke, complete = true }) {
     host.remove();
     window.mixdogDesktop = previous;
   });
-  return host;
 }
 
 const click = (element) => act(async () => element.click());
+const rowBoxes = () => [...document.querySelectorAll('.settings-import-item > input')];
 const primary = () => document.querySelector('.mx-dialog-foot .is-primary');
 
 test('a single import joins early app progress to its start response and ignores acknowledged replay', async (t) => {
@@ -202,7 +205,7 @@ test('a single import joins early app progress to its start response and ignores
       return job();
     },
   });
-  await click(document.querySelector('.settings-import-item > input'));
+  await click(rowBoxes()[0]);
   await click(primary());
   await act(async () => publish(completed));
   assert.deepEqual(opened, ['chosen']);
@@ -230,7 +233,7 @@ test('a terminal start reply stays available when the dialog closes before the s
       },
       invoke: (capability) => (capability === 'startConversationImport' ? completed : undefined),
     });
-    await click(document.querySelector('.settings-import-item > input'));
+    await click(rowBoxes()[0]);
     await click(primary());
     await click(document.querySelector('.mx-dialog-close'));
   });
@@ -242,7 +245,7 @@ test('a terminal start reply stays available when the dialog closes before the s
 test('dialog: labels follow the selection, select-all is mixed', async (t) => {
   const calls = [];
   await mount(t, { rows: [row('a'), row('b'), row('c')], calls });
-  const boxes = [...document.querySelectorAll('.settings-import-item > input')];
+  const boxes = rowBoxes();
   assert.equal(boxes.length, 3);
   assert.doesNotMatch(document.body.textContent, /already imported/);
   assert.equal(primary().disabled, true);
@@ -556,7 +559,7 @@ test('dialog: a selection made before a query refresh is dropped and cannot be s
       },
     },
   });
-  await click(document.querySelector('.settings-import-item > input'));
+  await click(rowBoxes()[0]);
   assert.equal(primary().textContent, 'Import and continue');
 
   const search = document.querySelector('input[type="search"]');
@@ -570,7 +573,7 @@ test('dialog: a selection made before a query refresh is dropped and cannot be s
   // The refresh is in flight: nothing is selected and nothing can be picked or submitted.
   assert.equal(primary().disabled, true);
   assert.equal(
-    [...document.querySelectorAll('.settings-import-item > input')].every((box) => box.disabled),
+    rowBoxes().every((box) => box.disabled),
     true
   );
   await click(primary());
@@ -579,15 +582,15 @@ test('dialog: a selection made before a query refresh is dropped and cannot be s
     false
   );
   await act(async () => release());
-  assert.equal(document.querySelector('.settings-import-item > input').checked, false);
-  assert.equal(document.querySelector('.settings-import-item > input').disabled, false);
+  assert.equal(rowBoxes()[0].checked, false);
+  assert.equal(rowBoxes()[0].disabled, false);
 });
 
 test('dialog: "Import and continue" is only for exactly one conversation, never a partial select-all', async (t) => {
   await mount(t, { rows: [row('a'), row('b')], calls: [], complete: false });
   const selectAll = document.querySelector('.settings-import-select-all input');
   assert.equal(selectAll.disabled, true);
-  const boxes = [...document.querySelectorAll('.settings-import-item > input')];
+  const boxes = rowBoxes();
   await click(boxes[0]);
   assert.equal(primary().textContent, 'Import and continue');
   await click(boxes[1]);
@@ -612,7 +615,7 @@ for (const picked of ['one', 'several']) {
     const { importJobStore } = await import('../import-job-store.ts');
     t.after(() => importJobStore.dispose());
     await mount(t, { rows: [row('a'), row('b')], calls: [] });
-    const boxes = [...document.querySelectorAll('.settings-import-item > input')];
+    const boxes = rowBoxes();
     await click(boxes[0]);
     if (picked === 'several') await click(boxes[1]);
     await click(primary());
@@ -635,7 +638,7 @@ test('dialog: a read that fails or gives no list leaves a running import running
       return answer;
     },
   });
-  for (const box of [...document.querySelectorAll('.settings-import-item > input')]) await click(box);
+  for (const box of rowBoxes()) await click(box);
   await click(primary());
   const read = () => act(async () => window.dispatchEvent(new window.Event('focus')));
   await read();
@@ -655,7 +658,7 @@ test('dialog: the core connection coming back asks after a running import, with 
     },
   };
   await mount(t, { rows: [row('a'), row('b')], calls: [], api: { sections } });
-  for (const box of [...document.querySelectorAll('.settings-import-item > input')]) await click(box);
+  for (const box of rowBoxes()) await click(box);
   await click(primary());
   assert.match(document.body.textContent, /Importing conversations/);
   await act(async () => tell?.({ kind: 'status', status: 'connecting' }));

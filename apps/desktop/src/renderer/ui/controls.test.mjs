@@ -30,6 +30,9 @@ async function show(t, element) {
   return host;
 }
 
+const pressKey = (from, key) =>
+  act(async () => from.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+
 test('a title names the control beside it and its error marks and describes that control alone', async (t) => {
   const host = await show(
     t,
@@ -134,10 +137,8 @@ test('segments and tabs are one stop of the Tab key, and the arrows choose along
       }),
     ])
   );
-  const arrow = (from, key) =>
-    act(async () => from.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
-  await arrow(host.querySelector('[data-value="a"]'), 'ArrowRight');
-  await arrow(host.querySelector('[role="tab"][aria-selected="true"]'), 'ArrowRight');
+  await pressKey(host.querySelector('[data-value="a"]'), 'ArrowRight');
+  await pressKey(host.querySelector('[role="tab"][aria-selected="true"]'), 'ArrowRight');
   assert.deepEqual(picked, ['c', 'one']);
   for (const row of host.querySelectorAll('[role="radiogroup"], [role="tablist"]')) {
     assert.equal(row.querySelectorAll('[tabindex="0"]').length, 1);
@@ -173,20 +174,16 @@ test('Home and End go to the ends of a row, a count belongs to its name, and a t
       h('div', { key: 'p', ...tabPanel('bot', 'one') }),
     ])
   );
-  const key = (from, name) =>
-    act(async () =>
-      from.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
-    );
   const segments = [...host.querySelectorAll('[role="radio"]')];
   assert.deepEqual(
     segments.map((segment) => segment.textContent),
     ['Changes 2', 'Stashes 0', 'History']
   );
-  await key(segments[1], 'End');
+  await pressKey(segments[1], 'End');
   assert.equal(document.activeElement, segments[2]);
-  await key(segments[1], 'Home');
+  await pressKey(segments[1], 'Home');
   const [one, two] = host.querySelectorAll('[role="tab"]');
-  await key(one, 'End');
+  await pressKey(one, 'End');
   assert.equal(document.activeElement, two);
   assert.deepEqual(picked, ['c', 'a', 'two']);
   const page = host.querySelector('[role="tabpanel"]');

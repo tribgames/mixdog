@@ -2284,28 +2284,26 @@ fn offer_rerun(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &Job, mut arg
     }
     let call_id = ToolCallId::from(format!("{}-again", ctx.call_id).as_str());
     let task_id = format!("task-{call_id}");
+    let ctx = Arc::new(ToolContext {
+        call_id,
+        thread_id: ctx.thread_id.clone(),
+        turn_id: ctx.turn_id.clone(),
+        tool: ctx.tool.clone(),
+        cwd: ctx.cwd.clone(),
+        surface: ctx.surface,
+        cancel: CancellationToken::new(),
+        deadline: None,
+        progress: Arc::new(Unwatched),
+        io: ctx.io,
+        approvals: Arc::new(Unasked),
+        files: ctx.files.clone(),
+        processes: ctx.processes.clone(),
+        options: mixdog_core_api::domain::tool::CallOptions { answer_by: None, background: None, ..ctx.options.clone() },
+        review: ctx.review.clone(),
+    });
     let weak = Arc::downgrade(runtime);
-    let (thread_id, turn_id, tool, cwd, surface) = (ctx.thread_id.clone(), ctx.turn_id.clone(), ctx.tool.clone(), ctx.cwd.clone(), ctx.surface);
-    let (io, files, processes, options, review) = (ctx.io, ctx.files.clone(), ctx.processes.clone(), ctx.options.clone(), ctx.review.clone());
     let start = Box::new(move || {
-        let ctx = ToolContext {
-            call_id: call_id.clone(),
-            thread_id: thread_id.clone(),
-            turn_id: turn_id.clone(),
-            tool: tool.clone(),
-            cwd: cwd.clone(),
-            surface,
-            cancel: CancellationToken::new(),
-            deadline: None,
-            progress: Arc::new(Unwatched),
-            io,
-            approvals: Arc::new(Unasked),
-            files: files.clone(),
-            processes: processes.clone(),
-            options: mixdog_core_api::domain::tool::CallOptions { answer_by: None, background: None, ..options.clone() },
-            review: review.clone(),
-        };
-        let (weak, args) = (weak.clone(), args.clone());
+        let (weak, ctx, args) = (weak.clone(), ctx.clone(), args.clone());
         let run: futures::future::BoxFuture<'static, Result<(), String>> = Box::pin(async move {
             let runtime = weak.upgrade().ok_or("the core is ending")?;
             let shell = ShellTool::with_background(runtime, true);

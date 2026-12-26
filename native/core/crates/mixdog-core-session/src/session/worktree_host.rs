@@ -120,9 +120,7 @@ pub trait WorkspaceHost: Send + Sync + 'static {
     async fn running_jobs(&self) -> Vec<JobCwd>;
 
     /// The folders the running terminals were started in.
-    async fn terminal_folders(&self) -> Vec<String> {
-        Vec::new()
-    }
+    async fn terminal_folders(&self) -> Vec<String>;
 
     /// Running background shell jobs owned by any of `session_ids`.
     async fn shell_job_count(&self, session_ids: &[String]) -> u64;

@@ -122,6 +122,14 @@ pub type ObserveOnly = Arc<dyn Fn() -> bool + Send + Sync>;
 /// a text, where a part of one could no longer be known.
 pub type SecretsOf = Arc<dyn Fn(&str) -> Vec<(String, &'static str)> + Send + Sync>;
 
+/// Names the `secrets` of `session` in `command`, for whoever serves it to hide.
+pub(super) fn name_secrets(command: &mut Map<String, Value>, secrets: &SecretsOf, session: &str) {
+    let secrets = secrets(session);
+    if !secrets.is_empty() {
+        command.insert("secrets".into(), json!(secrets));
+    }
+}
+
 /// What the backends of one pool share: the desktop's one keyboard and pointer, the person's control of it, the live
 /// observation-only setting and the pending-command budget.
 #[derive(Clone)]

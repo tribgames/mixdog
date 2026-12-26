@@ -75,8 +75,9 @@ fn suffixed(path: &str, suffix: &str) -> String {
 }
 
 /// The working copy a session on `source` takes: the first of its names that no session holds and where no file is, or a
-/// copy of Mixdog's that holds what `source` does. With `join_session`, a name an open session on the same source holds is the answer, for that session to be joined.
-fn free_copy<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, data_dir: &Path, source: &str, join_session: bool) -> Result<String, String> {
+/// copy of Mixdog's that holds what `source` does. With `join_session`, a name an open session on the same source holds is the
+/// answer, for that session to be joined.
+fn free_copy<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, data_dir: &Path, source: &str, join_session: bool) -> String {
     let copies = copies_of(proof, env, data_dir, source);
     let document = LazyCell::new(|| hash_of(proof, source));
     let same = |target: &str| copies.iter().any(|copy| copy.is_at(env, target) && document.as_ref() == Some(&copy.hash) && copy.is_held(proof));
@@ -92,7 +93,7 @@ fn free_copy<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, da
         }
         target = suffixed(source, &format!("{EDIT_SUFFIX}-{number}"));
     }
-    Ok(target)
+    target
 }
 
 /// The folder of the data directory with a list for each document of the copies made of it, the one edited last at the end.
@@ -301,7 +302,7 @@ pub fn materialize_working_copy<P: WriteProof>(
     if !reads_source {
         return Ok(current);
     }
-    let target = free_copy(proof, env, registry, &data_dir, &source, false)?;
+    let target = free_copy(proof, env, registry, &data_dir, &source, false);
     let existed = exists(proof, &target);
     mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
     note.note_write(Path::new(&target));
@@ -337,7 +338,7 @@ pub fn editable_target<P: ReadProof>(
     let output = args.get("output").filter(|output| mixdog_office_base::values::truthy(output));
     let target = match output {
         Some(output) => assert_document_output(proof, full_path(&mixdog_js::value_to_string(output), cwd)?, source)?,
-        None => free_copy(proof, env, registry, data_dir, source, true)?,
+        None => free_copy(proof, env, registry, data_dir, source, true),
     };
     if js_to_lowercase(&target) == js_to_lowercase(source) {
         return Err("background/portable editing requires an output path different from the source".to_owned());

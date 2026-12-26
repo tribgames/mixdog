@@ -632,9 +632,7 @@ impl SessionWorkspaces {
         let record = self.inner.ops.wt.restore_worktree(entry_id, cancel).await?;
         let subdir = record.extra.get("projectSubdir").and_then(JsonValue::as_str).unwrap_or_default();
         let folder = subdir.split('/').filter(|part| !part.is_empty()).fold(PathBuf::from(&record.path), |path, part| path.join(part));
-        if let Err(error) = self.inner.host.copy_project_identity(&record.project_path, &folder.to_string_lossy()).await {
-            tracing::warn!(id = %record.id, "the restored worktree has no project identity: {error}");
-        }
+        self.inner.identify_restored(&record, &folder.to_string_lossy()).await;
         Ok(record)
     }
 }

@@ -88,6 +88,7 @@
   }
   .settings-resource-actions {
     min-width: 0;
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -99,9 +100,6 @@
   .settings-resource p {
     margin: 0;
     overflow-wrap: anywhere;
-  }
-  .settings-resource-actions {
-    flex: 0 0 auto;
   }
   .settings-resource-control {
     min-width: 0;
@@ -134,10 +132,6 @@
   .onboarding-card-actions {
     display: flex;
     align-items: center;
-  }
-  .onboarding-top-actions > button {
-    display: grid;
-    place-items: center;
   }
   .onboarding-dialog h1,
   .onboarding-dialog h2,
@@ -765,7 +759,7 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
 }
 
 /* Settings → Connection (design/remote-connection-settings-v8.html): one
-   8px-grid system — 56px rows, 32px controls, 480px dialogs with 24px padding. */
+   8px-grid system — 56px rows, 32px controls. */
 .settings-group-head {
   min-width: 0;
   display: flex;
@@ -1168,7 +1162,6 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
-/* Fields: rename input, the other-PC code boxes */
 .conn-field {
   display: grid;
   gap: 8px;
@@ -1524,7 +1517,6 @@ html[data-mixdog-mobile-tabs] .mx-row-control > .notification-volume {
   font-size: var(--mx-font-micro);
 }
 
-/* Settings › Notifications: device picker and row descriptions. */
 .mixdog-settings__row-desc {
   display: block;
   margin-top: 2px;
@@ -1621,12 +1613,6 @@ html[data-mixdog-mobile-tabs] .mx-row-control > .notification-volume {
   margin: 0 0 12px;
   color: var(--mx-warning);
   font-size: var(--mx-font-meta);
-}
-.instruction-editor textarea {
-  width: 100%;
-  min-height: 360px;
-  font-family: var(--mx-font-mono, monospace);
-  white-space: pre-wrap;
 }
 .instruction-foot {
   display: flex;

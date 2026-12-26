@@ -66,31 +66,28 @@ impl Asking {
         self.run(call, serde_json::json!({ "command": command, "interactive": true }))
     }
 
-    /// The prompt open next that is not `last`.
-    pub(super) async fn prompt(&self, last: &str) -> ShellPrompt {
+    /// What `find` picks of the open prompts and the one that ended last, once it is there.
+    async fn seen<T>(&self, missing: &str, find: impl Fn(Vec<ShellPrompt>, Option<EndedPrompt>) -> Option<T>) -> T {
         let mut updates = self.runtime.prompt_updates();
         let found = async {
             loop {
-                if let Some(prompt) = self.runtime.prompts().0.into_iter().find(|prompt| prompt.id != last) {
-                    return prompt;
+                let (open, ended) = self.runtime.prompts();
+                if let Some(found) = find(open, ended) {
+                    return found;
                 }
                 updates.changed().await.unwrap();
             }
         };
-        tokio::time::timeout(LIMIT, found).await.expect("the command asked nothing")
+        tokio::time::timeout(LIMIT, found).await.expect(missing)
+    }
+
+    /// The prompt open next that is not `last`.
+    pub(super) async fn prompt(&self, last: &str) -> ShellPrompt {
+        self.seen("the command asked nothing", |open, _| open.into_iter().find(|prompt| prompt.id != last)).await
     }
 
     async fn ended(&self, id: &str) -> EndedPrompt {
-        let mut updates = self.runtime.prompt_updates();
-        let found = async {
-            loop {
-                if let Some(ended) = self.runtime.prompts().1.filter(|ended| ended.id == id) {
-                    return ended;
-                }
-                updates.changed().await.unwrap();
-            }
-        };
-        tokio::time::timeout(LIMIT, found).await.expect("the prompt did not end")
+        self.seen("the prompt did not end", |_, ended| ended.filter(|ended| ended.id == id)).await
     }
 
     pub(super) async fn reply(&self, id: &str, reply: PromptReply) -> Result<PromptOutcome, PromptRefusal> {
@@ -113,6 +110,11 @@ impl Asking {
         let path = self.rig.dir.path().join(name);
         std::fs::write(&path, text).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    /// The text of every file under the rig's folder.
+    pub(super) fn on_disk(&self) -> String {
+        walk(self.rig.dir.path()).into_iter().map(|file| String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned()).collect()
     }
 }
 
@@ -183,10 +185,7 @@ async fn a_private_answer_to_an_ordinary_question_reaches_no_store() {
     on.reply(&next.id, text("")).await.unwrap();
     let shown = result(call).await;
     assert!(shown.contains("length 7") && shown.contains(&format!("{}[hidden]", "x".repeat(196))), "{shown}");
-    let mut kept = format!("{shown}{next:?}");
-    for entry in walk(on.rig.dir.path()) {
-        kept.push_str(&String::from_utf8_lossy(&std::fs::read(entry).unwrap()));
-    }
+    let kept = format!("{shown}{next:?}{}", on.on_disk());
     assert!(!kept.contains("hunt") && !kept.contains("er2"), "{kept}");
 }
 
@@ -240,14 +239,11 @@ async fn a_typed_password_reaches_no_store() {
     while let Some(ProcessEvent::Output { bytes, .. }) = tokio::time::timeout(LIMIT, replay.next()).await.unwrap() {
         kept.push_str(&String::from_utf8_lossy(&bytes));
     }
-    for entry in walk(on.rig.dir.path()) {
-        kept.push_str(&String::from_utf8_lossy(&std::fs::read(entry).unwrap()));
-    }
-    kept.push_str(&format!("{:?}", on.runtime.prompts()));
+    kept.push_str(&format!("{}{:?}", on.on_disk(), on.runtime.prompts()));
     assert!(!kept.contains("hunter2") && !kept.contains("****"), "{kept}");
 }
 
-pub(super) fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         if entry.path().is_dir() { files.extend(walk(&entry.path())) } else { files.push(entry.path()) }

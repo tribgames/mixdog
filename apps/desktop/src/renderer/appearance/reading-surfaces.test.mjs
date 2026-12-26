@@ -101,12 +101,7 @@ test('the default light look paints the changed-line counts with the inks and wa
 
 test('the default look paints the destructive button and the drop label with the danger ink and wash the guard fits', () => {
   const buttons = (mode) => `:root[data-mixdog-theme="${mode}"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
-  :is(
-    .schedules-dialog footer button.danger,
-    .onboarding-dialog > footer button.danger,
-    .mx-dialog > footer button.danger,
-    .mx-button:is(.is-danger, .is-quiet-danger)
-  )`;
+  :is(.mx-dialog > footer button.danger, .mx-button:is(.is-danger, .is-quiet-danger))`;
   // A theme touching neither the danger ink nor its wash: the guard's fit for the stylesheet's own.
   for (const [mode, root, theme] of [
     ['dark', 'basic', imported({ 'reply-bold': '#ff9e3d' })],

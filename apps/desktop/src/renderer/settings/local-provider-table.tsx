@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { localizeDiskCriticalError } from '../error-notice-copy';
 import { t } from '../i18n';
+import { localizeCodedError } from '../localized-error';
 import { record } from '../record-utils';
 import type { RecordValue } from './capability-data';
 import { SettingsConfirmDialog } from './capability-controls';
@@ -82,9 +83,9 @@ function rowMeta(row: LocalProviderTableRow): string {
   return [localProviderFileSize(model.sizeBytes), vram ? `VRAM ~${vram}` : ''].filter(Boolean).join(' · ');
 }
 
-const failureText = (error: unknown) => {
-  const text = String(error || t('Failed')).replace(/^\[local-provider\]\s*/, '');
-  return localizeDiskCriticalError(text) ?? text;
+const failureText = (job: RecordValue) => {
+  const text = String(job.error || t('Failed')).replace(/^\[local-provider\]\s*/, '');
+  return localizeCodedError({ code: job.errorCode, details: job }) || (localizeDiskCriticalError(text) ?? text);
 };
 
 /** The model's name, or what an installation without one is for. */
@@ -244,7 +245,7 @@ export function LocalProviderTable({
       label: t('Status'),
       value: (row) => stateOf(row).label,
       tone: (row) => stateOf(row).tone,
-      title: ({ job }) => (job?.state === 'failed' ? failureText(job.error) : undefined),
+      title: ({ job }) => (job?.state === 'failed' ? failureText(job) : undefined),
     },
     {
       id: 'context',

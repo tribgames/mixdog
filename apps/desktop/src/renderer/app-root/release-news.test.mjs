@@ -460,6 +460,7 @@ test('after “Go there” to a window it comes as the main one is used again, n
   await act(async () => window.dispatchEvent(new window.Event('focus')));
   await asked();
 });
+
 test('closing the popup brings the question about the statistics in its place, at once', async (t) => {
   const { calls, reads } = await launch(t, '7.6.0', OFFERED);
   await until(() => reads.length, 'the core was asked');

@@ -8596,6 +8596,18 @@
         }
       ]
     },
+    "LocalInstallErrorCode": {
+      "description": "Why an installation failed, where a surface words it itself.",
+      "oneOf": [
+        {
+          "description": "The disk has too little room to start; `freeBytes` is what it has.",
+          "enum": [
+            "LOCAL_PROVIDER_DISK_CRITICAL"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "LocalInstallKind": {
       "enum": [
         "pinned_install",
@@ -8626,6 +8638,24 @@
         "error": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LocalInstallErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freeBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
             "null"
           ]
         },

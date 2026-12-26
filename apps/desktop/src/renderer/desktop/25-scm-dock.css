@@ -1253,9 +1253,6 @@ html:not([data-mixdog-mobile-tabs])
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Instructions editor (Projects): borrows the WORKFLOW.md editor grammar
-   wholesale, INCLUDING the 800px card width and the shared
-   .workflows-md-field textarea skin. */
 /* Empty DRAFT pane: the same watermark as the empty workspace
    — faded brand mark + keycap rows, centered over the (empty) thread as a
    non-interactive overlay. */

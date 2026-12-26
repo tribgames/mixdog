@@ -28,6 +28,13 @@ const button = (label, from = card()) =>
   );
 const press = (key, target = document.activeElement) =>
   act(async () => target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+const pressBeside = () => {
+  const layer = card().parentElement;
+  return act(async () => {
+    layer.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+    layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  });
+};
 
 async function open(t, props, { phone = false } = {}) {
   document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', phone);
@@ -76,37 +83,26 @@ test('a hint on the title is told by it, and the dialog keeps the plain name', a
 test('Escape, a press beside the card and Cancel close it, unless it is locked', async (t) => {
   const main = { label: 'Save' };
   const { calls, render } = await open(t, { children: field, main });
-  const beside = () => {
-    const layer = card().parentElement;
-    return act(async () => {
-      layer.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
-      layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    });
-  };
   await press('Escape');
   document.activeElement.blur();
   await press('Escape', document.body);
-  await beside();
+  await pressBeside();
   await act(async () => button('Cancel').click());
   await act(async () => button('Close').click());
   assert.equal(calls.length, 5);
   await render({ locked: true });
   await press('Escape', card().querySelector('input'));
-  await beside();
+  await pressBeside();
   assert.equal(calls.length, 5);
   assert.ok(button('Cancel').disabled && button('Close').disabled);
 });
 
 test('one that closing answers starts on Cancel and takes no stray press', async (t) => {
   const { calls } = await open(t, { mustAnswer: true, main: { label: 'Allow', onClick() {} }, cancel: 'Deny' });
-  const layer = card().parentElement;
   assert.equal(card().getAttribute('role'), 'alertdialog');
   assert.equal(document.activeElement, button('Deny'));
   assert.equal(button('Close'), undefined);
-  await act(async () => {
-    layer.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
-    layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  });
+  await pressBeside();
   assert.deepEqual(calls, []);
   await press('Escape');
   assert.deepEqual(calls, ['close']);

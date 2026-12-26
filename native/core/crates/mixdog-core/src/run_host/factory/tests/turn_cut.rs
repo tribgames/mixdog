@@ -646,6 +646,7 @@ async fn a_thought_a_crash_cut_is_kept_and_never_sent() {
         turn.directory.shutdown().await;
     }
 }
+
 /// A Stop in the middle of a thought, after the turn worked or said something: what the thought said by then stays behind it,
 /// on the screen and when the thread is opened anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

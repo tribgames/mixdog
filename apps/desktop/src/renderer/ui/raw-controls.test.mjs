@@ -18,6 +18,7 @@ const SPECIAL = {
   'studio-composer.tsx': { textarea: 1 },
   // An approval card's own fields, one-time codes.
   'ApprovalCard.tsx': { input: 3, textarea: 1 },
+  'ShellPromptCard.tsx': { input: 1 },
   'settings/remote-hosts-panel.tsx': { input: 1 },
   // A table's cells in the code editor.
   'editor-delimited-grid.tsx': { textarea: 2 },

@@ -225,9 +225,14 @@ impl Screen {
         self.secrets.iter().fold(text, |text, secret| if text.contains(secret.as_str()) { text.replace(secret.as_str(), HIDDEN) } else { text })
     }
 
+    /// What scrolled out of the line row `at` belongs to.
+    fn head_text(&self, at: usize) -> String {
+        self.head.as_ref().filter(|_| at == 0).map_or_else(String::new, |head| head.text.clone())
+    }
+
     /// The line that starts at row `from` as it may be handed on, typed secrets not looked for yet, and the row after it.
     fn line(&self, from: usize) -> (String, usize) {
-        let mut text = self.head.as_ref().filter(|_| from == 0).map_or_else(String::new, |head| head.text.clone());
+        let mut text = self.head_text(from);
         self.rows[from].add_to(&mut text);
         let mut end = from + 1;
         while end < self.rows.len() && self.rows[end].wrapped {
@@ -328,7 +333,7 @@ impl Screen {
     /// What is asked on the line row `at` belongs to: all of it, or what the program wrote on it behind a secret. A person has to
     /// see it even where it is not handed on, without a short secret it repeats.
     fn question(&self, at: usize) -> String {
-        let mut text = self.head.as_ref().filter(|_| at == 0).map_or_else(String::new, |head| head.text.clone());
+        let mut text = self.head_text(at);
         let mut held = false;
         for (n, row) in self.rows.range(at..).enumerate().take_while(|(n, row)| *n == 0 || row.wrapped) {
             let from = if n == 0 { row.fresh.unwrap_or(0).min(row.cells.len()) } else { 0 };

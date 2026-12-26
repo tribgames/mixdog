@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -10,7 +11,7 @@ import {
   visualizeFeedbackScriptFor,
   withVisualizeFeedbackScript,
 } from './visualize-feedback.ts';
-import { earlySoundScript, visualizeSoundScriptFor } from './visualize-sound.ts';
+import { visualizeSoundScriptFor } from './visualize-sound.ts';
 
 const LONG_TOKEN = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0';
 const OPENAI_KEY = 'sk-proj1234567890abcdefXYZ';
@@ -1376,11 +1377,15 @@ test('a video the user starts before it has loaded plays on from its place', asy
 });
 
 test('what a page played before the script came is silenced through the note its server put in', (t) => {
+  const earlySound = readFileSync(
+    new URL('../../../../native/core/crates/mixdog-workspace/src/pageserver/early-sound.js', import.meta.url),
+    'utf8'
+  );
   let context;
   let music;
   const { say } = soundPage(t, '', false, (window) => {
     // A page is noted only in a frame, which this window stands in for.
-    window.eval(earlySoundScript().replace('window.parent === window', 'false'));
+    window.eval(earlySound.replace('window.parent === window', 'false'));
     context = new window.AudioContext();
     new window.AudioNode(context).connect();
     music = new window.Audio();

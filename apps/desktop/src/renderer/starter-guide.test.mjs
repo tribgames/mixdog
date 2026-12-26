@@ -413,13 +413,7 @@ test('the last step fills the meter, and the pill stays until its notice ends, t
   const { render } = await mount(t, { connected: true, projects: [{ path: 'C:/work' }], clearStorage: false });
   assert.match(pill().textContent, /5\/6/);
   const advance = fakeWindowTimers(t);
-  const { subscribeStarterGuideGone } = await import('./starter-guide-gate.ts');
-  let gone = 0;
-  t.after(
-    subscribeStarterGuideGone(() => {
-      gone += 1;
-    })
-  );
+  const told = await guideGone(t);
   await act(async () => setCachedConnectionInfo(window.mixdogDesktop, { clients: [{ id: 'c1' }] }));
   await render();
   await settle();
@@ -437,11 +431,11 @@ test('the last step fills the meter, and the pill stays until its notice ends, t
   assert.equal(document.querySelector('.starter-guide')?.dataset.folding, 'true', 'folds as the notice fades');
   await advance(259);
   assert.ok(document.querySelector('.starter-guide'), 'still folding');
-  assert.equal(gone, 0);
+  assert.equal(told(), 0);
   await advance(1);
   assert.equal(toast(), null);
   assert.equal(document.querySelector('.starter-guide'), null);
-  assert.equal(gone, 1);
+  assert.equal(told(), 1);
 });
 
 test('the notice follows the pill’s live box while it shows', async (t) => {

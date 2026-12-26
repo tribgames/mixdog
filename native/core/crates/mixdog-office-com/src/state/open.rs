@@ -280,14 +280,10 @@ impl<P: WriteProof> Opening<'_, P> {
         }
         let foreground_activated = mode == Mode::Visible && format == "pptx" && set_office_foreground(env, hwnd);
         let expected_process = std::mem::replace(&mut work.process_id, window_process_id(env.platform, hwnd));
-        if work.process_id > 0 {
-            work.process_identified = true;
-            if work.process_id != expected_process {
-                work.owns_application = work.owns_application && !self.baseline.contains(&work.process_id);
-                work.app_start_ticks = env.platform.process_start_ticks(work.process_id);
-            }
-        } else {
-            work.process_identified = false;
+        work.process_identified = work.process_id > 0;
+        if work.process_identified && work.process_id != expected_process {
+            work.owns_application = work.owns_application && !self.baseline.contains(&work.process_id);
+            work.app_start_ticks = env.platform.process_start_ticks(work.process_id);
         }
         if mode == Mode::Background && work.process_id == 0 {
             work.process_id = wait_new_office_process_id(env, format, self.baseline);

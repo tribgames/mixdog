@@ -1,11 +1,9 @@
-//! The three store reads the task-report host needs (`TaskReportHost` over `SessionStore` and
+//! The two store reads the task-report host needs (`TaskReportHost` over `SessionStore` and
 //! `AgentRegistry`), answered from the session actor's own queue instead of Node's spool, claim
 //! ledgers and lifecycle epochs (those exist because several Node processes shared files; here
 //! one owner holds the queue and the log is its durable copy):
 //!
-//! - [`PendingQueue::pending_messages`]: `_getPendingMessagesForSession`, each queued entry once,
-//!   in queue order, in the form Node's in-memory queue holds it.
-//! - [`PendingQueue::owed_results`]: `owedAgentResults`, the undelivered completions of it.
+//! - [`PendingQueue::owed_results`]: `owedAgentResults`, the undelivered completions of a session's queue.
 //! - [`PendingQueue::queued_submission_ids`]: `readTuiSteeringPersist`'s submission ids.
 //!
 //! Where Node's answer depends on its multi-process mechanism the difference is in `decisions.md`
@@ -147,12 +145,6 @@ impl PendingQueue {
             },
         };
         handle.cell.queue.load().as_ref().clone()
-    }
-
-    /// `_getPendingMessagesForSession`: what is queued for the session, oldest first.
-    pub async fn pending_messages(&self, session_id: &str) -> Vec<Value> {
-        let now = self.now();
-        self.queue_of(session_id).await.iter().filter_map(|q| pending_entry(&q.qid, &q.entry, now)).collect()
     }
 
     /// `completionIsDelivered`: the entry is a completion whose body already reached the model.

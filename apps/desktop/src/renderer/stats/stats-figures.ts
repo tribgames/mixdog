@@ -22,7 +22,7 @@ interface RankedRow extends ModelRow {
   move?: Move;
 }
 export type PickRow = RankedRow;
-export interface ShareRow extends RankedRow {
+interface ShareRow extends RankedRow {
   /** The change of `share` in points. */
   gain?: number;
   course?: Array<number | null>;
@@ -38,12 +38,12 @@ export interface SpeedRow extends ModelRow {
   ttftMs?: number;
 }
 /** A language, and how much of the code written in it is kept, best model first. */
-export interface LanguageRows {
+interface LanguageRows {
   lang: string;
   rows: Array<{ model: string; maker: string; kept: number }>;
 }
 /** The medians of a model's tasks as Lead, day by day; `kept` is about the code written `KEPT_LATER` days before. */
-export interface TrendRow extends ModelRow {
+interface TrendRow extends ModelRow {
   kept?: Array<number | null>;
   taskMs?: Array<number | null>;
   tokS?: Array<number | null>;
@@ -61,7 +61,7 @@ export interface SweetRow extends ModelRow {
   sweet?: string | null;
   efforts: EffortRow[];
 }
-export interface AddonRow {
+interface AddonRow {
   id: string;
   on: number;
   used: number;
@@ -293,7 +293,7 @@ export const NO_FIGURES = read({}, '', 1);
 const sum = (values: readonly number[]) => values.reduce((all, value) => all + value, 0);
 
 /** `values` in proportion as whole units that add up to `total`: the rest goes to the largest remainders. */
-export function wholeUnits(values: readonly number[], total: number): number[] {
+function wholeUnits(values: readonly number[], total: number): number[] {
   const all = sum(values);
   if (all <= 0) return values.map(() => 0);
   const exact = values.map((value) => (value / all) * total);
@@ -408,7 +408,7 @@ export function sweetsOf(figures: StatsFigures, filter?: ModelFilter): SweetRow[
 }
 
 /** Whether a figure of the models' days is known at all: kept code comes a week after the first reports. */
-export const TREND_FACTS = ['kept', 'taskMs', 'tokS'] as const;
+const TREND_FACTS = ['kept', 'taskMs', 'tokS'] as const;
 export type TrendFact = (typeof TREND_FACTS)[number];
 export const hasDays = (course?: ReadonlyArray<number | null>) => course?.some((value) => value !== null) ?? false;
 export const trendFacts = ({ trend }: StatsFigures) =>
@@ -462,7 +462,7 @@ export interface PlanValue {
   changes: Array<{ ago: number; factor: number }>;
   days: CurveDay[];
 }
-export interface ProviderValue {
+interface ProviderValue {
   provider: string;
   /** Best first. */
   plans: PlanValue[];
@@ -663,10 +663,13 @@ const PLAN_BRANDS = new Map([
   ['antigravity', ''],
   ['opencode', ''],
 ]);
-export function planFullName(provider: string, tier: string): string {
-  if (provider === 'opencode' && tier === 'go') return 'OpenCode Go';
-  const brand = PLAN_BRANDS.get(provider) ?? subscriptionLabel(providerOf(provider) ?? '');
-  return [brand, titled(tier)].filter(Boolean).join(' ');
+/** A plan's full name on two lines, "Claude / Pro", "ChatGPT / Pro 200"; on one where it is sold under no brand. */
+export function planLines(provider: string, tier: string): string[] {
+  const brand =
+    provider === 'opencode' && tier === 'go'
+      ? 'OpenCode'
+      : (PLAN_BRANDS.get(provider) ?? subscriptionLabel(providerOf(provider) ?? ''));
+  return [brand, titled(tier)].filter((line): line is string => Boolean(line));
 }
 
 /** The makers of models: the name in the list of choices, and the id its mark is drawn from. */

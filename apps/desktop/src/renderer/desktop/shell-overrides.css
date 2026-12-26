@@ -485,7 +485,7 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .mixdog-settings__row-title {
 }
 
 /* Dialog text fields take the same touch minimum as the settings fields. */
-html[data-mixdog-mobile-tabs] .mx-dialog :is(.mx-input, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+html[data-mixdog-mobile-tabs] .mx-dialog input:not([type="checkbox"], [type="radio"], [type="range"]) {
   min-height: var(--mx-touch-min);
 }
 

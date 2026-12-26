@@ -250,13 +250,15 @@ fn post_save_validate<P: WriteProof>(
 }
 
 /// `render`: PowerPoint honours only the first PDF export of an open presentation, so a repeat render saves the deck and
-/// reopens it to get a fresh export slot; the other formats leave the document looking as saved as it was.
+/// reopens it to get a fresh export slot; the other formats leave the document looking as saved as it was. `wroteDocument`
+/// tells whether the deck was saved for it.
 fn render<P: WriteProof>(actions: &Actions<'_, P>, out: &mut Emitter, state: &mut SessionState, request: &Value) -> std::result::Result<Value, String> {
     let format = state.format.clone();
     let mut document = document_of(state)?;
     let output = output_path(request)?;
+    let wrote_document = format == "pptx" && !saved(&document).map_err(text)?;
     if format == "pptx" {
-        if !saved(&document).map_err(text)? {
+        if wrote_document {
             save_document(Some(&document), &format).map_err(text)?;
         }
         if state.pptx_exports > 0 && owned_background(state) {
@@ -272,7 +274,7 @@ fn render<P: WriteProof>(actions: &Actions<'_, P>, out: &mut Emitter, state: &mu
         render_document(actions, &document, &format, &output)?;
         restore_saved(&document, was_saved).map_err(text)?;
     }
-    session_response(state, &actions.env, &fields(vec![("output", Value::String(output))]))
+    session_response(state, &actions.env, &fields(vec![("output", Value::String(output)), ("wroteDocument", Value::Bool(wrote_document))]))
 }
 
 /// `Invoke-SessionAction`: an action of the open session, answered through `Session-Response`.

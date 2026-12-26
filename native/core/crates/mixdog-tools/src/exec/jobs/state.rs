@@ -948,7 +948,7 @@ impl Job {
 
     /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
     /// later masking finds.
-    pub(super) fn shown_command(&self) -> String {
+    fn shown_command(&self) -> String {
         self.masked(&self.command)
     }
 

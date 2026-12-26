@@ -487,7 +487,7 @@ export default function StatsWindow({
           value={trend}
           fill={phone}
           options={facts.map((key) => ({ value: key, label: speedFacts()[key].name }))}
-          onChange={(key) => setFact(key as TrendFact)}
+          onChange={(key) => setFact(key)}
         />
       )}
       {choices.includes('period') && (

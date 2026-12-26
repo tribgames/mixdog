@@ -132,8 +132,7 @@
 .extensions-select.mx-select-root {
   min-width: 150px;
 }
-/* The Auto reasoning judge: its model picker wears the plate of the selects
-   above it. */
+/* The Auto reasoning judge. */
 .auto-effort-judge-field {
   width: 280px;
   max-width: 100%;
@@ -145,20 +144,6 @@
   min-width: 0;
   max-width: 280px;
   display: flex;
-}
-.auto-effort-judge-route > .route-editor > .model-trigger {
-  min-width: 150px;
-  padding: 0 6px 0 8px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-}
-.auto-effort-judge-route > .route-editor > .model-trigger > svg:last-child {
-  margin-left: auto;
-}
-.auto-effort-judge-route > .route-editor > .model-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
 }
 
 /* ── Facts ────────────────────────────────────────────────────────────── */

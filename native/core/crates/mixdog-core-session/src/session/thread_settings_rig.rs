@@ -252,6 +252,9 @@ impl HostRuntime for Runtime {
     async fn running_jobs(&self) -> Vec<JobCwd> {
         Vec::new()
     }
+    async fn terminal_folders(&self) -> Vec<String> {
+        Vec::new()
+    }
     async fn shell_job_count(&self, _: &[String]) -> u64 {
         0
     }

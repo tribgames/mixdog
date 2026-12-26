@@ -70,7 +70,7 @@ impl HostFacts {
     fn extensions(&self, agent: &Map<String, Value>, browser: bool, computer: bool) -> BTreeSet<Id> {
         let env = |name: &str| (self.env)(name);
         // Where the built-in judge cannot run, the switch is not offered.
-        let onnx = !(cfg!(target_os = "macos") && cfg!(target_arch = "x86_64"));
+        let onnx = mixdog_services::tool_state::onnx_runtime_supported();
         let mut on: BTreeSet<Id> = ["git", "memory", "office", "media", "tidy", "localProvider", "autoEffort"]
             .into_iter()
             .filter(|id| builtin_feature_active(agent, id, &env, onnx))

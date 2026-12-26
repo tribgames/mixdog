@@ -41,6 +41,7 @@ fn detail_tag(code: &str) -> Option<&'static str> {
         "SCHEDULE_RENAME_RUNNING" => "scheduleRenameRunning",
         "SCHEDULE_RENAME_RELOAD_FAILED" => "scheduleRenameReloadFailed",
         "SCHEDULE_CRON_INVALID" => "scheduleCronInvalid",
+        "MEDIA_DISK_CRITICAL" => "diskCritical",
         "WORKTREE_DIRTY" => "worktreeDirty",
         _ => return None,
     })
@@ -255,6 +256,10 @@ async fn a_phone_is_told_the_public_params_of_a_refusal_code_and_no_others() {
             Some(json!({ "type": "scheduleCronInvalid", "expression": "[redacted] * * * *" })),
         )
     );
+
+    let full = json!({ "message": "The disk is almost full.", "code": "MEDIA_DISK_CRITICAL", "details": { "freeBytes": 5 } });
+    let answer = world.refused(&phone, 7, &full, "room/send", json!({ "opId": "op-g", "input": {} })).await;
+    assert_eq!(answer, told(7, "The disk is almost full.", Some("MEDIA_DISK_CRITICAL"), Some(json!({ "type": "diskCritical", "freeBytes": 5 }))));
 }
 
 /// The relay keeps no outcome: the same failed call, asked again from another connection, fails afresh and is told as the first

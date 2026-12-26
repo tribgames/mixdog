@@ -34,7 +34,6 @@ export function DesktopUpdateDialog({
         interrupts: true,
         onClick: () => onConfirm(held),
       }}
-      data-desktop-update-dialog=""
     />
   );
 }

@@ -194,8 +194,16 @@ impl House {
         self.ledger.ledger().await.map_err(failed)
     }
 
+    async fn read<T: Send + 'static>(
+        &self,
+        waited_for: bool,
+        step: impl FnOnce(&Connection) -> mixdog_ledger::error::Result<T> + Send + 'static,
+    ) -> Result<T, Failed> {
+        self.ledger().await?.reader.share(waited_for, step).await.map_err(failed)
+    }
+
     async fn control(&self, waited_for: bool) -> Result<Control, Failed> {
-        self.ledger().await?.reader.share(waited_for, share::control).await.map_err(failed)
+        self.read(waited_for, share::control).await
     }
 
     async fn write<T: Send + 'static>(&self, step: impl FnOnce(&mut Connection) -> mixdog_ledger::error::Result<T> + Send + 'static) -> Result<T, Failed> {
@@ -304,10 +312,6 @@ impl House {
         due.into_iter().filter(|at| *at > now).min().unwrap_or(now)
     }
 
-    async fn read<T: Send + 'static>(&self, step: impl FnOnce(&Connection) -> mixdog_ledger::error::Result<T> + Send + 'static) -> Result<T, Failed> {
-        self.ledger().await?.reader.share(false, step).await.map_err(failed)
-    }
-
     /// Notes what agents wrote since the last time.
     async fn note_code(&self, state: &State, now: i64) -> Result<(), Failed> {
         // The record of a turn is stored in the moments after its end.
@@ -316,9 +320,9 @@ impl House {
             return Ok(());
         }
         let open = state.end_of(state.sealed);
-        let sent = self.read(move |conn| share::sent(conn, open, to)).await?;
+        let sent = self.read(false, move |conn| share::sent(conn, open, to)).await?;
         let changes = self.code.changes(&sent, (from, to)).await;
-        let known = if changes.is_empty() { Vec::new() } else { self.read(|conn| share::code(conn, None)).await? };
+        let known = if changes.is_empty() { Vec::new() } else { self.read(false, |conn| share::code(conn, None)).await? };
         let files = self.code.written(changes, known, |ts| state.day_of(ts)).await;
         let epoch = state.epoch.clone();
         self.write(move |conn| share::note_code(conn, &epoch, from, to, &files)).await
@@ -326,7 +330,7 @@ impl House {
 
     /// What stands of the code of `day`. It is looked at for the report of one day alone: later it would be another figure.
     async fn kept_code(&self, day: i64) -> Result<Vec<CodeRow>, Failed> {
-        let (files, tasks) = self.read(move |conn| Ok((share::code(conn, Some(day))?, share::spent(conn, day)?))).await?;
+        let (files, tasks) = self.read(false, move |conn| Ok((share::code(conn, Some(day))?, share::spent(conn, day)?))).await?;
         let files = files.into_iter().map(|(_, file)| file).filter(|file| tasks.contains_key(&file.turn)).collect();
         Ok(code_rows(&self.code.standing(files).await, &tasks))
     }
@@ -349,7 +353,8 @@ impl House {
                 // How far a weekly limit is used up is known for now alone.
                 let used: Vec<Id> = tally.providers().iter().copied().filter(|_| day == last).collect();
                 let plans = self.app.plans(&used).await;
-                let wrote: BTreeSet<String> = self.read(move |conn| share::code(conn, Some(day))).await?.into_iter().map(|(_, file)| file.turn).collect();
+                let wrote: BTreeSet<String> =
+                    self.read(false, move |conn| share::code(conn, Some(day))).await?.into_iter().map(|(_, file)| file.turn).collect();
                 let tasks = tally.spent(&wrote);
                 let code = if day == last { std::mem::take(&mut code) } else { Vec::new() };
                 closed.push((day, Closed { report: Some(Sealed { body: tally.report(Some(&setup), plans, code).body(), due: now + some_of(SPREAD) }), tasks }));
@@ -362,13 +367,13 @@ impl House {
         let figures = self.kept(DEFAULT, waited_for).await?.0.and_then(|file| published::open(&file, &self.keys, DEFAULT));
         catalogue::learn(figures.iter().flat_map(published::new_models));
         let state = state.clone();
-        let read = move |conn: &Connection| {
+        let sum = move |conn: &Connection| {
             let mut days: BTreeMap<i64, Tally> = BTreeMap::new();
             share::counted(conn, &state, last, |day, row| days.entry(day).or_default().add(row))?;
             days.retain(|_, tally| !tally.is_empty());
             Ok(days)
         };
-        self.ledger().await?.reader.share(waited_for, read).await.map_err(failed)
+        self.read(waited_for, sum).await
     }
 
     /// What the next report holds: the oldest that waits, else the open day so far, without the code of the week before, which is
@@ -528,7 +533,7 @@ impl House {
     }
 
     async fn kept(&self, period: u32, waited_for: bool) -> Result<(Option<String>, Option<Asked>), Failed> {
-        self.ledger().await?.reader.share(waited_for, move |conn| share::kept(conn, period)).await.map_err(failed)
+        self.read(waited_for, move |conn| share::kept(conn, period)).await
     }
 
     /// When the server last answered for the file of `period`, as far as it is known.
