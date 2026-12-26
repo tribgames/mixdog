@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import {
   assertCoreInputsCommitted,
   CORE_BINARIES,
+  DEPLOY_BUILD_ENV,
   exeName,
   externalInputs,
   lookupArtifact,
@@ -254,7 +255,11 @@ test('a change to a vendored crate, a crate beside the workspace or an include_s
   ]) {
     const commit = commitWith(f.repo, { [rel]: text });
     assert.equal(await lookup(f, commit), null, rel);
-    assert.equal(await lookup(f, commit, { toolchain: null, env: noCompiler }), null, `${rel} rules out reuse before probing rustc`);
+    assert.equal(
+      await lookup(f, commit, { toolchain: null, env: noCompiler }),
+      null,
+      `${rel} rules out reuse before probing rustc`
+    );
   }
 });
 
@@ -317,6 +322,81 @@ test('a deploy run outside a snapshot refuses uncommitted edits the core reads a
     /uncommitted changes the core reads/
   );
 });
+
+test("a deploy takes no core built without the statistics' address, and finds the one it built again", async (t) => {
+  const f = await fixture(t);
+  const commit = git(f.repo, 'rev-parse', 'HEAD');
+  const deploys = { env: { ...env, ...DEPLOY_BUILD_ENV } };
+  const plain = await buildAndStore(f, commit);
+  assert.equal(await lookup(f, commit, deploys), null);
+  const deployed = await buildAndStore(f, commit, deploys.env);
+  assert.notEqual(deployed.dir, plain.dir);
+  assert.equal((await lookup(f, commit, deploys))?.dir, deployed.dir);
+  assert.equal((await lookup(f, commit))?.dir, plain.dir);
+});
+
+/** A cargo gate that writes down what a build was given, and fails it. */
+async function fakeGate(f) {
+  const gate = join(f.base, 'tools', 'cargo-gate.ps1');
+  const seen = join(f.base, 'seen.txt');
+  await mkdir(dirname(gate));
+  await writeFile(
+    gate,
+    `if ($args -contains '--placement') { @{ Target = '${f.target}' } | ConvertTo-Json -Compress; exit 0 }\n` +
+      `[IO.File]::AppendAllText('${seen}', "$($args[0])=$env:MIXDOG_STATS_RELEASE;")\nexit 7\n`
+  );
+  return { gate, seen };
+}
+
+const windowsOnly = { skip: process.platform !== 'win32' && 'the deploy scripts are Windows PowerShell' };
+const { MIXDOG_STATS_RELEASE: _own, ...parentEnv } = process.env;
+
+test("deploy-core-build.ps1 builds with the statistics' address", windowsOnly, async (t) => {
+  const f = await fixture(t);
+  const { gate, seen } = await fakeGate(f);
+  const resultPath = join(f.base, 'result.json');
+  const script = join(import.meta.dirname, 'deploy-core-build.ps1');
+  const args = ['-Repo', f.repo, '-Commit', git(f.repo, 'rev-parse', 'HEAD'), '-ResultPath', resultPath];
+  await assert.rejects(
+    promisify(execFile)('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, ...args, '-CargoGate', gate], {
+      env: parentEnv,
+      windowsHide: true,
+    })
+  );
+  assert.equal(JSON.parse(await readFile(resultPath, 'utf8')).detail, 'cargo build exited with 7');
+  assert.equal(await readFile(seen, 'utf8'), 'build=1;');
+});
+
+test(
+  "dev-update-windows.ps1 builds with the statistics' address and keeps it for that build",
+  windowsOnly,
+  async (t) => {
+    const f = await fixture(t);
+    const { gate, seen } = await fakeGate(f);
+    const script = join(import.meta.dirname, 'dev-update-windows.ps1');
+    const { stdout } = await promisify(execFile)(
+      'pwsh',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$ErrorActionPreference = 'Stop'
+       $ast = [Management.Automation.Language.Parser]::ParseFile('${script}', [ref]$null, [ref]$null)
+       foreach ($name in 'Invoke-ArtifactHelper', 'Start-LocalCoreBuild') {
+         Invoke-Expression $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true).Extent.Text
+       }
+       function Write-Step {}
+       $deployArtifactHelper = '${join(import.meta.dirname, 'deploy-core-artifact.mjs')}'
+       $cargoGate = '${gate}'; $coreBuildRoot = '${f.repo}'; $coreProfile = 'release'; $CoreBinary = ''; $FastDirect = $false
+       (Start-LocalCoreBuild).Process.WaitForExit()
+       "after=$env:MIXDOG_STATS_RELEASE;"`,
+      ],
+      { env: parentEnv, windowsHide: true }
+    );
+    assert.equal(await readFile(seen, 'utf8'), 'build=1;');
+    assert.equal(stdout.trim(), 'after=;');
+  }
+);
 
 test('dep-info paths keep escaped spaces, resolve `..`, and only repository files outside the workspace are inputs', () => {
   const root = join(tmpdir(), 'with space');

@@ -118,6 +118,7 @@ try {
     }
     Invoke-Helper @('--action=prepare', "--repo=$Repo", "--worktree=$($where.worktree)", "--commit=$Commit", "--private-root=$privateRoot") | Out-Null
     $workspace = Join-Path $where.worktree 'native\core'
+    $buildEnv = (Invoke-Helper @('--action=build-env')).PSObject.Properties
     $cargoArgs = @(Invoke-Helper @('--action=build-args', "--profile=$CoreProfile") | ForEach-Object { [string]$_ })
     Push-Location -LiteralPath $workspace
     try {
@@ -140,6 +141,7 @@ try {
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
+            foreach ($variable in $buildEnv) { Set-Item "Env:$($variable.Name)" $variable.Value }
             if ($gate) { & $gate @cargoArgs *>&1 | ForEach-Object { & $route "$_" } }
             else { & cargo @cargoArgs *>&1 | ForEach-Object { & $route "$_" } }
             $cargoExit = $LASTEXITCODE
@@ -147,6 +149,7 @@ try {
         finally {
             $ErrorActionPreference = $previous
             Remove-Item Env:MIXDOG_GATE_DEPLOY_BUILD, Env:MIXDOG_GATE_PREBUILD, Env:MIXDOG_GATE_STOP_EVENT -ErrorAction SilentlyContinue
+            foreach ($variable in $buildEnv) { Remove-Item "Env:$($variable.Name)" -ErrorAction SilentlyContinue }
             $messages.Dispose()
         }
         $build.Stop()

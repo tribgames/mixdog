@@ -6565,8 +6565,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             usage: agent_usage.clone(),
         }))
         .map_err(|_| ComposeError::AlreadyBound("usage dashboard source"))?;
+    let package_files = mixdog_core::run_host::native_tools::FileServiceExists { files: b.files.clone(), lane: b.tokens.interactive_io };
     let shared_stats = crate::shared_stats::house::House::new(crate::shared_stats::house::Parts {
-        address: crate::shared_stats::SERVER.to_owned(),
+        address: crate::shared_stats::server_at(crate::shared_stats::SERVER, &b.package_root, &package_files).await.to_owned(),
         keys: crate::shared_stats::PUBLIC_KEYS.iter().map(ToString::to_string).collect(),
         http: http_send.clone(),
         ledger: ledger_source.clone(),

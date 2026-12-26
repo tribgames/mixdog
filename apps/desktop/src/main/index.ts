@@ -176,7 +176,7 @@ import { installDefaultContextMenu } from './context-menu';
 import { nativeT, nativeUiLanguage, refreshNativeUiLanguage } from './native-i18n';
 import { readHostWindowDisplayPreferences } from './host-display-preferences';
 import { DesktopSettingsStore, desktopSettingsPort } from './settings-store';
-import { desktopUpdater, startAutoUpdater } from './updater';
+import { desktopUpdater, PACKAGED_USER_DATA_DIRECTORY, startAutoUpdater } from './updater';
 import {
   DESKTOP_WINDOW_OPTIONS,
   configureTitleBarThemePersistence,
@@ -269,7 +269,6 @@ const profileFileFailure =
     });
 
 // Unpackaged Electron derives userData from the package name (@mixdog/desktop); pin it to the packaged app's profile.
-const PACKAGED_USER_DATA_DIRECTORY = 'mixdog-desktop';
 if (process.env.MIXDOG_DESKTOP_USER_DATA) {
   app.setPath('userData', resolve(process.env.MIXDOG_DESKTOP_USER_DATA));
   if (!process.env.MIXDOG_DATA_DIR && !process.env.MIXDOG_BRIDGE_DISCOVERY_DIR) {

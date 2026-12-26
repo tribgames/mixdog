@@ -32,7 +32,11 @@ const KEYED_ENV = [
   'RUSTUP_TOOLCHAIN',
   'MIXDOG_GOOGLE_OAUTH_CLIENT_ID',
   'MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET',
+  'MIXDOG_STATS_RELEASE',
 ];
+/** What a deploy's core is built with beside the caller's environment: the address of the statistics' server, which
+ *  only a release's programs have otherwise (mixdog-app-server-daemon `shared_stats`). */
+export const DEPLOY_BUILD_ENV = { MIXDOG_STATS_RELEASE: '1' };
 const KEYED_ENV_PREFIXES = ['CARGO_BUILD_', 'CARGO_PROFILE_', 'CARGO_TARGET_'];
 const UNKEYED_ENV = new Set(['CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'CARGO_BUILD_JOBS']);
 const TOOLCHAIN_FILES = ['rust-toolchain.toml', 'rust-toolchain'].flatMap((name) => [
@@ -599,11 +603,14 @@ async function main() {
   };
   const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
   const profile = args.profile || CORE_PROFILE;
+  const env = { ...process.env, ...DEPLOY_BUILD_ENV };
   switch (args.action) {
     case 'locations':
       return print(deployLocations({ gate: args.gate || '' }));
     case 'build-args':
       return print(coreBuildArgs(profile));
+    case 'build-env':
+      return print(DEPLOY_BUILD_ENV);
     case 'lookup':
       return print(
         await lookupArtifact({
@@ -611,6 +618,7 @@ async function main() {
           commit: need('commit'),
           store: need('store'),
           privateRoot: args['private-root'] || args.repo,
+          env,
           profile,
         })
       );
@@ -636,6 +644,7 @@ async function main() {
           targetDir: need('target-dir'),
           messages: await readFile(need('messages'), 'utf8'),
           store: need('store'),
+          env,
           profile,
           buildMs: args['build-ms'] ? Number(args['build-ms']) : null,
           keepCore: installedCore ? await sha256File(installedCore) : '',

@@ -301,6 +301,22 @@ async fn without_an_address_there_is_nothing_of_it() {
     assert!(!mixdog_rt::uses::offered());
 }
 
+struct Files(Option<&'static str>);
+
+#[async_trait]
+impl mixdog_core::run_host::native_tools::PathExists for Files {
+    async fn exists(&self, path: &Path) -> bool {
+        self.0.is_some_and(|only| Path::new(only) == path)
+    }
+}
+
+#[tokio::test]
+async fn a_core_built_with_the_address_has_none_where_it_serves_a_checkout() {
+    let root = Path::new("/mixdog");
+    assert_eq!(super::server_at(super::OPEN_SERVER, root, &Files(Some("/mixdog/.git"))).await, "");
+    assert_eq!(super::server_at(super::OPEN_SERVER, root, &Files(None)).await, super::OPEN_SERVER);
+}
+
 #[tokio::test]
 async fn without_a_consent_only_the_published_file_is_looked_at_when_the_app_looks_for_updates() {
     let rig = Rig::new("http://stats");
