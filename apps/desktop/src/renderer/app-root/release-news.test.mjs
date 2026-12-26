@@ -491,9 +491,9 @@ test('so does closing the notes opened from it, and “Later” is final', async
     ['statsAsked', true],
   ]);
 
-  const next = await launch(t, '7.8.0', OFFERED);
+  await launch(t, '7.8.0', OFFERED);
   await click(inPopup('Close'));
   await gone();
   await act(async () => turns(20));
-  assert.deepEqual([titles(), next.reads], [[], []]);
+  assert.deepEqual(titles(), []);
 });

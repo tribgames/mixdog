@@ -1,8 +1,10 @@
-import { MoreHorizontal } from 'lucide-react';
+import { ChartColumn, MoreHorizontal } from 'lucide-react';
 import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { ScmContextMenu } from './ScmContextMenu';
 import { t } from './i18n';
+import { openSharedStats } from './shared-stats-window';
 import { holdSideView } from './side-view-drag';
+import { useStatsEntry } from './stats/use-stats-entry';
 import { useActivityRailPins } from './use-activity-rail-pins';
 import {
   pinnedRailViews,
@@ -117,6 +119,7 @@ export function ActivityRailNavigation({
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const { drop, railDropProps, pinDragProps } = usePinReorder(pins, savePins);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const statsOffered = useStatsEntry();
   const close = useCallback(() => setPoint(null), []);
   const togglePin = (id: WorkbenchSideViewId) => {
     savePins(pins.includes(id) ? pins.filter((pin) => pin !== id) : [...pins, id]);
@@ -156,6 +159,18 @@ export function ActivityRailNavigation({
           </button>
         );
       })}
+      {statsOffered && (
+        <button
+          type="button"
+          data-open-stats
+          aria-label={t('Statistics')}
+          aria-haspopup="dialog"
+          data-tooltip={t('Statistics')}
+          onClick={openSharedStats}
+        >
+          <ChartColumn size={24} aria-hidden="true" />
+        </button>
+      )}
       <button
         type="button"
         ref={moreRef}

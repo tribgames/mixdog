@@ -22,7 +22,12 @@ import {
   ExtensionRow,
   ExtensionSection,
 } from './extension-detail';
-import { BUILT_IN_FEATURES, type BuiltInFeatureDefinition, type BuiltInFeatureId } from './built-in-feature-registry';
+import {
+  BUILT_IN_FEATURES,
+  type BuiltInFeatureDefinition,
+  type BuiltInFeatureId,
+  builtInFeatureSupported,
+} from './built-in-feature-registry';
 import { subscribeBuiltInFeatureRequest, takeRequestedBuiltInFeature } from './built-in-feature-request';
 import { SlotProgress } from './built-in-install-progress';
 import { LocalProviderModels } from './local-provider-models';
@@ -848,12 +853,7 @@ export function BuiltInFeaturesPanel({
     );
   };
   const stateOf = (feature: BuiltInFeatureDefinition): FeatureState => {
-    // Local Provider runs where the runtime pins a llama.cpp build (Windows
-    // CUDA, Apple Silicon Metal); its catalog says so for this host.
-    // Auto effort's own judge needs onnxruntime-node, which has no Intel Mac binding.
-    const supported =
-      (feature.id !== 'localProvider' || localProvider.platformSupported !== false) &&
-      (feature.id !== 'autoEffort' || autoEffort.supported !== false);
+    const supported = builtInFeatureSupported(feature.id, feature.id === 'localProvider' ? localProvider : autoEffort);
     const available =
       feature.id === 'localProvider'
         ? enabled.localProvider || (supported && localProvider.available !== false)
