@@ -188,3 +188,59 @@ test('the strip under a work shows an icon for a picture it does not have or can
   await draw('https://mixdog.test/media/work');
   assert.ok(thumb().querySelector('img'), 'the address handed back is tried again');
 });
+
+test('a phone tile drawn well over its thumbnail takes the larger picture once it is in sight', async (t) => {
+  const { StudioThumbnail } = await import('./studio-thumbnail.tsx');
+  const sights = [];
+  const RealObserver = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    constructor(seen) {
+      this.seen = seen;
+      sights.push(this);
+    }
+    observe() {}
+    disconnect() {}
+  };
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2.6 });
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    globalThis.IntersectionObserver = RealObserver;
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+  });
+  let reads = 0;
+  const draw = async (width) => {
+    await act(async () =>
+      root.render(
+        React.createElement(StudioThumbnail, {
+          kind: 'image',
+          src: THUMB,
+          width,
+          readSharp: async () => {
+            reads += 1;
+            return 'https://mixdog.test/media/work/display';
+          },
+          onLoad() {},
+          onError() {},
+          onStall() {},
+        })
+      )
+    );
+    const image = host.querySelector('img');
+    Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 512 });
+    await act(async () => image.dispatchEvent(new window.Event('load')));
+  };
+  await draw(180);
+  assert.equal(sights.length, 0, 'a tile its thumbnail covers asks for nothing more');
+  await draw(366);
+  assert.equal(reads, 0, 'nothing is read out of sight');
+  await act(async () => sights.at(-1).seen([{ isIntersecting: true }]));
+  assert.equal(reads, 1);
+  assert.equal(
+    host.querySelector('.studio-thumbnail-sharp').getAttribute('src'),
+    'https://mixdog.test/media/work/display'
+  );
+});

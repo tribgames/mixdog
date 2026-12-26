@@ -103,8 +103,7 @@ button {
   white-space: nowrap;
 }
 .workspace-tab-close,
-.icon-button,
-.toolbar-sidebar {
+.icon-button {
   display: grid;
   place-items: center;
   padding: 0;

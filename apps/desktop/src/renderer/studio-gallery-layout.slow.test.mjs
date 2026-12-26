@@ -26,11 +26,12 @@ const HARNESS = `
     bytes: 1024,
     createdAt: Date.UTC(2026, 8, 28, 6, 27),
   };
+  const { gridWidth = 640, width = 320, height = 180, kindCounts = { video: 1 } } = window.gallery ?? {};
   const layoutSections = [
     {
       id: "today",
       label: "Today",
-      rows: [[{ asset: videoAsset, width: 320, height: 180 }]],
+      rows: [[{ asset: videoAsset, width, height }]],
     },
   ];
 
@@ -58,11 +59,11 @@ const HARNESS = `
               failedThumbs={{}}
               gridMotionReady
               gridRef={createRef()}
-              gridWidth={640}
+              gridWidth={gridWidth}
               hasAvailableLane
               hoverId=""
               kind="video"
-              kindCounts={{ video: 1 }}
+              kindCounts={kindCounts}
               kindsOffered={["image", "video"]}
               layoutSections={layoutSections}
               loading={false}
@@ -86,6 +87,7 @@ const HARNESS = `
               modelLabel={() => "Seedance 2.0"}
               onKindChange={noop}
               onOpen={noop}
+              onReadDisplay={async () => ""}
               onRegenerate={noop}
               onResultsScroll={noop}
               onRetry={noop}
@@ -156,7 +158,8 @@ async function moveAndAwaitHoverTransition(page, x, y) {
   });
 }
 
-test('Studio video tile hides its duration badge under the hover label and leads the label with length', async (t) => {
+/** The gallery in a page of this size; `gallery` sets its tile and counts, `phone` the phone's marker. */
+async function openGallery(t, { viewport, phone = false, gallery }) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
   const [bundle, styles] = await Promise.all([
     build({
@@ -188,8 +191,16 @@ test('Studio video tile hides its duration badge under the hover label and leads
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.setViewport({ width: 960, height: 640 });
+  await page.setViewport(viewport);
   await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');
+  await page.evaluate(
+    (phone, gallery) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', phone);
+      window.gallery = gallery;
+    },
+    phone,
+    gallery
+  );
   await page.addStyleTag({ content: styles.outputFiles[0].text });
   for (const file of bundle.outputFiles.filter((file) => file.path.endsWith('.css'))) {
     await page.addStyleTag({ content: file.text });
@@ -206,7 +217,11 @@ test('Studio video tile hides its duration badge under the hover label and leads
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
+  return { page, errors };
+}
 
+test('Studio video tile hides its duration badge under the hover label and leads the label with length', async (t) => {
+  const { page, errors } = await openGallery(t, { viewport: { width: 960, height: 640 } });
   const before = await page.evaluate(measureVideoTile);
   assert.equal(before.badge.fullyVisible, true, 'duration badge shows without hover');
   assert.equal(before.badge.text, '8s', 'duration badge shows the video length');
@@ -227,4 +242,42 @@ test('Studio video tile hides its duration badge under the hover label and leads
   assert.equal(after.badge.fullyVisible, true, 'duration badge shows again after hover leaves');
   assert.equal(after.label.visible, false, 'tile label hides again after hover leaves');
   assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+test('a tap on a phone tile opens its picture, not its menu, and the tools stay clear of the kinds', async (t) => {
+  for (const tile of [
+    { width: 50, height: 50 },
+    { width: 80, height: 80 },
+    { width: 180, height: 110 },
+  ]) {
+    const { page, errors } = await openGallery(t, {
+      viewport: { width: 390, height: 844, hasTouch: true },
+      phone: true,
+      gallery: { ...tile, gridWidth: 366, kindCounts: { image: 1779, video: 723 } },
+    });
+    const frame = await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const tile = box('.studio-tile');
+      const kinds = box('.studio-topbar .studio-kind');
+      const tools = box('.studio-topbar-tools');
+      const density = box('.studio-density');
+      return {
+        centre: document
+          .elementFromPoint(tile.left + tile.width / 2, tile.top + tile.height / 2)
+          .closest('button')
+          .className.split(' ')[0],
+        more: document.querySelector('.studio-tile-more')?.getBoundingClientRect().width ?? null,
+        toolsClear: tools.left >= kinds.right || tools.top >= kinds.bottom,
+        densityClear: density.left >= kinds.right || density.top >= kinds.bottom,
+        right: Math.max(tools.right, kinds.right),
+      };
+    });
+    const label = `${tile.width}px tile`;
+    assert.equal(frame.centre, 'studio-tile-open', `its middle opens it: ${label}`);
+    assert.equal(frame.more, tile.width < 76 ? null : 36, `its menu button: ${label}`);
+    assert.ok(frame.toolsClear && frame.densityClear, `the tools clear the kinds: ${label}`);
+    assert.ok(frame.right <= 390, `the topbar stays on the page: ${label}`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
 });

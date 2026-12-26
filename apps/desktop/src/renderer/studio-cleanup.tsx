@@ -1,9 +1,11 @@
 import { CalendarClock, Download, ImageOff, LayoutGrid, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { OpenSelect } from './OpenSelect';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import type { StudioBoard } from './studio-boards';
 
 /** A bulk-delete request; the Studio adds the current kind. */
@@ -111,11 +113,11 @@ export function StudioSelectionBar({
       </button>
       <span className="studio-selection-count">{t('{{total}} selected', { total: selectedCount })}</span>
       {allSelected && onDeselectAll ? (
-        <button type="button" onClick={onDeselectAll}>
+        <button type="button" className="studio-selection-all" onClick={onDeselectAll}>
           {t('Deselect all')}
         </button>
       ) : (
-        <button type="button" disabled={!visibleCount} onClick={onSelectAll}>
+        <button type="button" className="studio-selection-all" disabled={!visibleCount} onClick={onSelectAll}>
           {t('Select all')}
         </button>
       )}
@@ -136,14 +138,20 @@ export function StudioSelectionBar({
           onChange={(value) => (value === NEW_BOARD ? onNewBoard?.() : onMoveToBoard(value))}
         />
       ) : null}
-      <button type="button" disabled={none} onClick={onDownload}>
+      <button type="button" aria-label={t('Download')} disabled={none} onClick={onDownload}>
         <Download size={14} aria-hidden="true" />
-        {t('Download')}
+        <span className="studio-selection-word">{t('Download')}</span>
       </button>
       <span className="studio-selection-rule" aria-hidden="true" />
-      <button type="button" className="studio-cleanup-danger" disabled={none} onClick={onDelete}>
+      <button
+        type="button"
+        className="studio-cleanup-danger"
+        aria-label={t('Delete')}
+        disabled={none}
+        onClick={onDelete}
+      >
         <Trash2 size={14} aria-hidden="true" />
-        {t('Delete')}
+        <span className="studio-selection-word">{t('Delete')}</span>
       </button>
     </div>
   );
@@ -161,12 +169,15 @@ export function StudioCleanupBar({
 }) {
   const [open, setOpen] = useState(false);
   const menuNode = useRef<HTMLDivElement>(null);
+  const sheetNode = useRef<HTMLDivElement>(null);
   useMobileBack(open, () => setOpen(false));
+  const sheet = usePhoneSheet(open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return undefined;
     const dismiss = (event: PointerEvent) => {
-      if (!menuNode.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!menuNode.current?.contains(target) && !sheetNode.current?.contains(target)) setOpen(false);
     };
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
@@ -187,6 +198,58 @@ export function StudioCleanupBar({
     setOpen(false);
     action();
   };
+  const menu = (
+    <div ref={sheetNode} className="studio-cleanup-menu" role="menu" data-phone-sheet={sheet ? '' : undefined}>
+      {sheet && <PhoneSheetHead title={t('Clean up')} />}
+      {AGE_PRESETS.map((days) => (
+        <button
+          key={days}
+          type="button"
+          role="menuitem"
+          className="studio-cleanup-danger"
+          onClick={() =>
+            run(() =>
+              onCleanUp({ before: Date.now() - days * DAY_MS }, (total) =>
+                t("Delete {{total}} items older than {{days}} days? This can't be undone.", {
+                  total,
+                  days,
+                })
+              )
+            )
+          }
+        >
+          <CalendarClock size={14} aria-hidden="true" />
+          {t('Delete items older than {{days}} days', { days })}
+        </button>
+      ))}
+      <button
+        type="button"
+        role="menuitem"
+        className="studio-cleanup-danger"
+        onClick={() =>
+          run(() => onCleanUp({ missing: true }, (total) => t('Remove {{total}} missing items?', { total })))
+        }
+      >
+        <ImageOff size={14} aria-hidden="true" />
+        {t('Remove missing items')}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="studio-cleanup-danger"
+        onClick={() =>
+          run(() =>
+            onCleanUp({ all: true }, (total) =>
+              t("Delete all {{total}} items in this tab? This can't be undone.", { total })
+            )
+          )
+        }
+      >
+        <Trash2 size={14} aria-hidden="true" />
+        {t('Delete all in tab')}
+      </button>
+    </div>
+  );
   return (
     <div className="studio-cleanup" ref={menuNode}>
       {/* Icon-only trash trigger; the name rides the tooltip and the accessible label. */}
@@ -202,57 +265,7 @@ export function StudioCleanupBar({
       >
         <Trash2 size={16} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className="studio-cleanup-menu" role="menu">
-          {AGE_PRESETS.map((days) => (
-            <button
-              key={days}
-              type="button"
-              role="menuitem"
-              className="studio-cleanup-danger"
-              onClick={() =>
-                run(() =>
-                  onCleanUp({ before: Date.now() - days * DAY_MS }, (total) =>
-                    t("Delete {{total}} items older than {{days}} days? This can't be undone.", {
-                      total,
-                      days,
-                    })
-                  )
-                )
-              }
-            >
-              <CalendarClock size={14} aria-hidden="true" />
-              {t('Delete items older than {{days}} days', { days })}
-            </button>
-          ))}
-          <button
-            type="button"
-            role="menuitem"
-            className="studio-cleanup-danger"
-            onClick={() =>
-              run(() => onCleanUp({ missing: true }, (total) => t('Remove {{total}} missing items?', { total })))
-            }
-          >
-            <ImageOff size={14} aria-hidden="true" />
-            {t('Remove missing items')}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="studio-cleanup-danger"
-            onClick={() =>
-              run(() =>
-                onCleanUp({ all: true }, (total) =>
-                  t("Delete all {{total}} items in this tab? This can't be undone.", { total })
-                )
-              )
-            }
-          >
-            <Trash2 size={14} aria-hidden="true" />
-            {t('Delete all in tab')}
-          </button>
-        </div>
-      ) : null}
+      {open && (sheet ? createPortal(menu, document.body) : menu)}
     </div>
   );
 }

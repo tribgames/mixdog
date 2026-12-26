@@ -59,11 +59,6 @@
   align-items: center;
   padding: 16px var(--pane-inset) 0;
 }
-/* The workspace tab already labels Studio on desktop. Phones restore this
-   row only for the drawer reopen control because their tab strip is hidden. */
-.studio-header {
-  display: none;
-}
 .studio-topbar > .studio-kind {
   grid-column: 1;
   justify-self: start;
@@ -430,6 +425,11 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
 }
 .studio-thumbnail-image[data-ready="true"] {
   opacity: 1;
+}
+/* A phone's wide tile lays the larger picture over its thumbnail (studio-thumbnail.tsx). */
+.studio-thumbnail-sharp {
+  position: absolute;
+  inset: 0;
 }
 .studio-thumbnail-loading {
   position: absolute;
@@ -1872,6 +1872,10 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: stretch;
+}
+/* In a column the attachments' full-width basis would be a height: the card cut off everything under them. */
+.studio-composer[data-layout="stacked"] > :is(.studio-refs, .studio-slots, .studio-drop-note) {
+  flex: none;
 }
 html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
   flex: none;
@@ -3586,6 +3590,7 @@ span.studio-detail-edit-engine {
      opened and found on this computer, the file's own actions and Delete show their glyphs alone (named
      by tooltip and label), so the run's actions keep room for whole words. */
   .studio-detail-credits,
+  html[data-mixdog-mobile-tabs] .studio-detail-actions > button > .studio-detail-credits,
   .studio-detail-actions:has(> .studio-detail-folder)
     > :is(.studio-detail-download, .studio-detail-open-app, .studio-detail-folder, .studio-detail-danger)
     > span {

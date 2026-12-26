@@ -14,9 +14,13 @@ installTestDom(null, {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
-const { StudioSelectionBar } = await import('./studio-cleanup.tsx');
+const { StudioBoardPicker } = await import('./studio-board-components.tsx');
+const { StudioCleanupBar, StudioSelectionBar } = await import('./studio-cleanup.tsx');
 const { StudioDetailStage } = await import('./studio-detail-stage.tsx');
 const { useStudioMediaUrls } = await import('./studio-media-urls.ts');
+const { justifiedRows, STUDIO_GRID_GAP, studioGridColumns, studioTargetRowHeight } = await import(
+  './studio-gallery-layout.ts'
+);
 const { groupStudioGalleryAssets } = await import('./studio-pane-layout.ts');
 const { createStudioMediaActions } = await import('./studio-pane-media-actions.ts');
 const { StudioPaneOverlays } = await import('./studio-pane-overlays.tsx');
@@ -843,5 +847,75 @@ test('StudioDetailStage renders no empty src attribute on video or audio when th
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+test('a phone gallery packs its rows for its own width: two a row at rest, one to four by the slider', () => {
+  const width = 366;
+  const works = Array.from({ length: 12 }, (_, index) => ({ id: String(index) }));
+  const rowsOf = (step, ratios) => {
+    const height = studioTargetRowHeight(studioGridColumns(step, true), width);
+    return justifiedRows(works, ratios, width, height, STUDIO_GRID_GAP, width, true);
+  };
+  const square = Object.fromEntries(works.map(({ id }) => [id, 1]));
+  assert.deepEqual(
+    [3, 4, 5, 6].map((step) => rowsOf(step, square)[0].length),
+    [1, 2, 3, 4]
+  );
+  const shapes = [1, 9 / 16, 16 / 9, 3 / 4, 1, 3 / 2, 21 / 9, 4 / 5, 9 / 16, 16 / 9, 2 / 3, 1];
+  const mixed = rowsOf(4, Object.fromEntries(works.map(({ id }, index) => [id, shapes[index]])));
+  for (const tile of mixed.flat()) {
+    assert.ok(tile.width >= 90 && tile.height >= 110, `${tile.width} x ${tile.height}`);
+  }
+  assert.equal(studioGridColumns(4, false), 4, 'a PC keeps a column a step');
+});
+
+test('on a phone the boards and the clean-up open as sheets', async () => {
+  document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const chosen = [];
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(StudioBoardPicker, {
+            boards: [{ id: 'winter', name: 'Winter' }],
+            openId: '',
+            onSelect: (id) => chosen.push(id),
+          }),
+          React.createElement(StudioCleanupBar, {
+            selecting: false,
+            visibleCount: 2,
+            onCleanUp: (filter) => chosen.push(filter),
+          })
+        )
+      )
+    );
+    for (const [trigger, menu] of [
+      ['.studio-board-trigger', '.studio-board-menu'],
+      ['.studio-cleanup-trigger', '.studio-cleanup-menu'],
+    ]) {
+      await act(async () => host.querySelector(trigger).click());
+      const sheet = document.querySelector(menu);
+      assert.ok(sheet.hasAttribute('data-phone-sheet'), menu);
+      assert.equal(sheet.parentElement, document.body, `${menu} is out of the Studio's own box`);
+      assert.equal(sheet.style.bottom, '');
+      assert.ok(sheet.querySelector('.mx-sheet-head'));
+      const last = [...sheet.querySelectorAll('button')].at(-1);
+      await act(async () => {
+        last.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+      });
+      await act(async () => last.click());
+      assert.equal(document.querySelector(menu), null);
+    }
+    assert.deepEqual(chosen, ['winter', { all: true }]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
   }
 });

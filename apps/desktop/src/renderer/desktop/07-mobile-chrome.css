@@ -1936,6 +1936,140 @@ html[data-mixdog-mobile-tabs] .studio-detail-actions > button {
 html[data-mixdog-mobile-tabs] .studio-detail-block-head button {
   min-height: var(--mx-touch-row-main);
 }
+/* The kinds with their counts, then the tools, on a line of their own where
+   both do not fit one. */
+html[data-mixdog-mobile-tabs] .studio-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+html[data-mixdog-mobile-tabs] .studio-topbar > .studio-kind {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+html[data-mixdog-mobile-tabs] .studio-kind button {
+  flex: none;
+  height: var(--mx-touch-row-main);
+  padding: 0 12px;
+}
+html[data-mixdog-mobile-tabs] .studio-kind button > svg {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .studio-topbar-tools {
+  margin-left: auto;
+}
+html[data-mixdog-mobile-tabs] .studio-density {
+  width: 72px;
+  height: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] .studio-density input {
+  height: 100%;
+}
+/* A 36px target painting the PC's 28px plate, so a tile shows its picture. */
+html[data-mixdog-mobile-tabs] .studio-tile-actions {
+  top: 2px;
+  right: 2px;
+}
+html[data-mixdog-mobile-tabs] .studio-tile-actions .studio-tile-more {
+  padding: 4px;
+  border-radius: calc(var(--mx-radius-md) + 4px);
+  background-clip: content-box;
+}
+html[data-mixdog-mobile-tabs] .studio-tile-actions .studio-tile-more > svg {
+  width: 16px;
+  height: 16px;
+}
+/* A tap leaves its hover on the tile: the length stays, the hover label does not show. */
+html[data-mixdog-mobile-tabs] .studio-tile-label {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .studio-tile:hover:has(.studio-tile-label) .studio-tile-badge {
+  opacity: 1;
+}
+html[data-mixdog-mobile-tabs] :is(.studio-board-trigger, .studio-composer-foot .studio-model-trigger) {
+  height: var(--mx-touch-min);
+}
+html[data-mixdog-mobile-tabs] .studio-ways button {
+  height: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] :is(.studio-kept, .studio-notice-close, .studio-slot-swap, .studio-pending-cancel) {
+  position: relative;
+}
+html[data-mixdog-mobile-tabs]
+  :is(.studio-ref-remove, .studio-kept, .studio-notice-close, .studio-slot-swap, .studio-pending-cancel)::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+/* Selecting: every action in reach at once, the file actions by their glyphs. */
+html[data-mixdog-mobile-tabs] .studio-selection-bar {
+  gap: 0;
+  min-height: 56px;
+  padding: 0 6px;
+}
+html[data-mixdog-mobile-tabs] .studio-selection-bar > button,
+html[data-mixdog-mobile-tabs] .studio-selection-board .mx-select-trigger {
+  height: var(--mx-touch-main);
+}
+html[data-mixdog-mobile-tabs] .studio-selection-bar > button:not(.studio-selection-all),
+html[data-mixdog-mobile-tabs] .studio-selection-board .mx-select-trigger {
+  width: var(--mx-touch-main);
+  justify-content: center;
+  padding: 0;
+}
+html[data-mixdog-mobile-tabs] .studio-selection-bar > .studio-selection-all {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-mixdog-mobile-tabs]
+  .studio-selection-bar
+  :is(.studio-selection-word, .studio-selection-rule, .mx-select-value, .mx-select-leading + * ~ svg) {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .studio-selection-bar svg {
+  width: var(--mx-touch-row-glyph-main);
+  height: var(--mx-touch-row-glyph-main);
+}
+html[data-mixdog-mobile-tabs] .studio-paint-tool {
+  width: var(--mx-touch-main);
+  height: var(--mx-touch-main);
+}
+html[data-mixdog-mobile-tabs] .studio-paint-tool > svg {
+  width: var(--mx-touch-row-glyph-main);
+  height: var(--mx-touch-row-glyph-main);
+}
+html[data-mixdog-mobile-tabs] .studio-paint-size > input[type="range"] {
+  height: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] .studio-detail-block-head button {
+  min-width: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] .studio-detail-edit-tools > .studio-detail-edit,
+html[data-mixdog-mobile-tabs] .studio-detail-edit-menu .mx-select-trigger {
+  min-height: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] .studio-zoom-bar button {
+  min-width: var(--mx-touch-row-main);
+  height: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] .studio-paint-presets > button {
+  height: var(--mx-touch-row-main);
+}
+html[data-mixdog-mobile-tabs] .studio-paint-actions > button {
+  min-height: var(--mx-touch-main);
+}
+/* While the change is typed the picture keeps the room the keyboard leaves. */
+html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"]
+  :is(.studio-paint-size, .studio-paint-hint, .studio-paint-presets, .studio-paint-note) {
+  display: none;
+}
+html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .studio-paint-prompt {
+  min-height: 56px;
+}
 
 /* ── 8. Dialogs and overlays ───────────────────────────────────────────────
    Dialog HEADERS were already on the touch tier; their bodies were not. */

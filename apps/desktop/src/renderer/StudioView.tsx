@@ -11,12 +11,17 @@ import {
 import { StudioSlotsProvider } from './studio-attach-drag';
 import { t } from './i18n';
 import { useForegroundMedia } from './media-lifecycle';
-import { isMobileDeviceSurface, isMobileRemoteSurface, isPhoneSurfaceMarked } from './mobile-surface';
+import {
+  isMobileDeviceSurface,
+  isMobileRemoteSurface,
+  isPhoneSurfaceMarked,
+  usePhoneSurfaceMarked,
+} from './mobile-surface';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { StudioCleanupBar } from './studio-cleanup';
 import { ensureStudioLoad, reportStudioLoadStage } from './renderer-load-metrics';
 import { holdStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
-import { studioTargetRowHeight } from './studio-gallery-layout';
+import { studioGridColumns, studioTargetRowHeight } from './studio-gallery-layout';
 import { posterFromVideo } from './studio-media-decode';
 import { requestOptions } from './studio-request-options';
 import { type MediaAsset, modelControls, type StudioApi } from './studio-support';
@@ -49,7 +54,7 @@ import { useStudioLaneCatalog, useStudioLaneChoice, useStudioLoad } from './stud
 import { useStudioDetailPaging } from './studio-pane-detail';
 import { useStudioJobClock, useStudioReadyReport } from './studio-pane-status';
 import { useStudioThumbnailHydration, useStudioThumbnailState } from './studio-pane-thumbnails';
-import { StudioHeader, studioDropHandlers } from './studio-pane-chrome';
+import { studioDropHandlers } from './studio-pane-chrome';
 import { studioModelEntries } from './studio-pane-models';
 import { useStudioTileSize } from './studio-pane-persisted';
 import {
@@ -102,8 +107,6 @@ function StudioPaneSurface({
   tabKey,
   paneLeafId = '',
   focused = true,
-  sidebarOpen = false,
-  onToggleSidebar,
   onReady,
   captureVideoPoster = posterFromVideo,
   referenceStore,
@@ -119,8 +122,6 @@ function StudioPaneSurface({
   paneLeafId?: string;
   /** The pane's leaf is the focused one. */
   focused?: boolean;
-  sidebarOpen?: boolean;
-  onToggleSidebar?: () => void;
   onReady?: () => void;
   captureVideoPoster?: typeof posterFromVideo;
   referenceStore?: StudioReferenceStore;
@@ -444,7 +445,7 @@ function StudioPaneSurface({
     setSelected,
   });
 
-  const { copyPrompt, hoverPreview, openAsset, openAssetFolder, readOriginalMedia, saveAsset } =
+  const { copyPrompt, hoverPreview, openAsset, openAssetFolder, readDisplayPicture, readOriginalMedia, saveAsset } =
     createStudioMediaActions({
       api,
       assetUrl,
@@ -641,8 +642,9 @@ function StudioPaneSurface({
   // Generate queues the next one.
   const disabled = !lane;
   // Justified rows: the density step is a COLUMN count, mapped to Task's
-  // composer-aligned inner width (gaps included).
-  const rowHeight = studioTargetRowHeight(tileSize);
+  // composer-aligned inner width (gaps included), or to a phone's own grid width.
+  const phone = usePhoneSurfaceMarked();
+  const rowHeight = studioTargetRowHeight(studioGridColumns(tileSize, phone), phone ? gridWidth : undefined);
   const modelEntries = useMemo(() => studioModelEntries(available, kind, lanes), [available, kind, lanes]);
   const handleResultsScroll = useCallback(
     (event: UIEvent<HTMLDivElement>) => {
@@ -658,6 +660,7 @@ function StudioPaneSurface({
     gridWidth,
     jobs: boardJobs,
     kind,
+    phone,
     rowHeight,
     visibleAssets,
   });
@@ -798,7 +801,6 @@ function StudioPaneSurface({
         {dragGhost}
         <div className="studio-pane">
           <div className="studio-shell">
-            <StudioHeader sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} />
             <div className="studio-stage-host">
               <StudioGallery
                 assetUrl={assetUrl}
@@ -863,6 +865,7 @@ function StudioPaneSurface({
                   setKind(next);
                 }}
                 onOpen={openDetail}
+                onReadDisplay={readDisplayPicture}
                 onResultsScroll={handleResultsScroll}
                 onRetry={retryJob}
                 onThumbnailError={(assetId) => markUrlBroken(assetId, 'thumb')}

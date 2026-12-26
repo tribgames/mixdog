@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import type { StudioBoard } from './studio-boards';
 
 /** Every board's mark: one glyph in the Sessions row slot (16px, muted ink). */
@@ -89,6 +90,7 @@ export function StudioBoardPicker({
   const current = boards.find((board) => board.id === openId) ?? null;
   useMenuDismiss({ open, close: () => setBox(null), trigger, panels: () => [menu.current] });
   useMobileBack(open, () => setBox(null));
+  const sheet = usePhoneSheet(open, () => setBox(null));
   // Focus enters the open menu on its checked item, as in the row menus.
   useEffect(() => {
     if (open) menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
@@ -135,9 +137,11 @@ export function StudioBoardPicker({
             className="studio-board-menu"
             role="menu"
             aria-label={t('Boards')}
-            style={{ left: box.left, bottom: box.bottom }}
+            data-phone-sheet={sheet ? '' : undefined}
+            style={sheet ? undefined : { left: box.left, bottom: box.bottom }}
             onKeyDown={moveFocus}
           >
+            {sheet && <PhoneSheetHead title={t('Target board')} />}
             <button
               type="button"
               role="menuitemradio"

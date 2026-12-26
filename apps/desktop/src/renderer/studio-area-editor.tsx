@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { isPhoneSurfaceMarked } from './mobile-surface';
 import { ProgressSpinner } from './ProgressSpinner';
 import type { StudioEdit, StudioEditEngine } from './studio-support';
 
@@ -204,8 +205,10 @@ export function StudioAreaEditor({
   }, [draft, tool, size, marks, undone, instruction]);
 
   useMobileBack(true, onCancel, 'modal');
+  // On a phone the keyboard would take the room of the picture to paint before anything is painted.
   useEffect(() => {
-    promptRef.current?.focus({ preventScroll: true });
+    if (isPhoneSurfaceMarked()) editorRef.current?.focus({ preventScroll: true });
+    else promptRef.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     setPicture(null);

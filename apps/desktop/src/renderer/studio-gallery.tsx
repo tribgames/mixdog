@@ -237,6 +237,10 @@ function bundlePlace(row: readonly JustifiedTile[], index: number): 'start' | 'm
   return before ? 'end' : undefined;
 }
 
+/** A phone's tile narrower than twice its ⋯ leaves the ⋯ out: the button would cover the picture and take the tap that
+ *  opens it. The opened picture has the same actions. */
+const PHONE_MORE_MIN_WIDTH = 76;
+
 const KIND_ICONS = { image: ImageIcon, video: Video, audio: AudioLines } as const;
 
 /** An open board that holds results of other kinds only. */
@@ -368,6 +372,7 @@ function StudioAssetTile({
   onHoverStart,
   onOpen,
   onOpenMenu,
+  onReadDisplay,
   onRegenerate,
   onSave,
   onThumbnailError,
@@ -375,6 +380,7 @@ function StudioAssetTile({
   onThumbnailStall,
   onToggleChecked,
   onUseAsReference,
+  phone,
   dragging,
   onDragStart,
 }: {
@@ -406,6 +412,7 @@ function StudioAssetTile({
   onHoverStart: (asset: MediaAsset) => void;
   onOpen: (asset: MediaAsset) => void;
   onOpenMenu: (asset: MediaAsset, point: { x: number; y: number }, alignEnd?: boolean) => void;
+  onReadDisplay: (asset: MediaAsset) => Promise<string>;
   onRegenerate: (asset: MediaAsset) => void;
   onSave: (asset: MediaAsset) => void;
   onThumbnailError: (assetId: string) => void;
@@ -414,6 +421,7 @@ function StudioAssetTile({
   /** `extend`: Shift was held, checking every work from the last one clicked. */
   onToggleChecked: (asset: MediaAsset, extend: boolean) => void;
   onUseAsReference: (asset: MediaAsset) => void;
+  phone: boolean;
   dragging: boolean;
   onDragStart?: (event: DragEvent<HTMLElement>, asset: MediaAsset) => void;
 }) {
@@ -477,6 +485,8 @@ function StudioAssetTile({
           kind={asset.kind}
           eager={assetIndex < eagerThumbnailCount}
           pending={eagerLocalImage && !thumb && !thumbFailed}
+          width={tile.width}
+          readSharp={phone && asset.kind === 'image' ? () => onReadDisplay(asset) : undefined}
           // A missing media route falls back tile-by-tile through RPC.
           onError={thumb ? undefined : () => onThumbnailError(asset.id)}
           // A cold custom-protocol rendition may still be live; start
@@ -509,7 +519,7 @@ function StudioAssetTile({
         <span className="studio-tile-check" aria-hidden="true">
           {checked ? <Check size={14} /> : null}
         </span>
-      ) : (
+      ) : phone && tile.width < PHONE_MORE_MIN_WIDTH ? null : (
         <div className="studio-tile-actions">
           <button
             type="button"
@@ -678,6 +688,7 @@ export function StudioGallery({
   modelLabel,
   onKindChange,
   onOpen,
+  onReadDisplay,
   onRegenerate,
   onResultsScroll,
   onRetry,
@@ -746,6 +757,8 @@ export function StudioGallery({
   modelLabel: (asset: MediaAsset) => string;
   onKindChange: (kind: MediaKind) => void;
   onOpen: (asset: MediaAsset) => void;
+  /** The address of a picture in the size the detail view shows, for a phone's tile drawn over its thumbnail's. */
+  onReadDisplay: (asset: MediaAsset) => Promise<string>;
   onRegenerate: (asset: MediaAsset) => void;
   onResultsScroll: (event: UIEvent<HTMLDivElement>) => void;
   onRetry: (entry: StudioMediaJob) => void;
@@ -990,6 +1003,8 @@ export function StudioGallery({
                         onHoverStart={onHoverStart}
                         onOpen={onOpen}
                         onOpenMenu={openAssetMenu}
+                        onReadDisplay={onReadDisplay}
+                        phone={phone}
                         onThumbnailError={onThumbnailError}
                         onThumbnailLoad={onThumbnailLoad}
                         onThumbnailStall={onThumbnailStall}

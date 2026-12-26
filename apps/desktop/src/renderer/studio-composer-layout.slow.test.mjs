@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
-test('Studio reserves the session dock frame and fade as the draft grows at any pane width', async () => {
-  const result = await build({
+const buildStyles = () =>
+  build({
     stdin: {
       resolveDir: fileURLToPath(new URL('.', import.meta.url)),
       loader: 'css',
@@ -26,6 +26,9 @@ test('Studio reserves the session dock frame and fade as the draft grows at any 
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
     external: ['*.jpg', '*.png', '*.webp'],
   });
+
+test('Studio reserves the session dock frame and fade as the draft grows at any pane width', async () => {
+  const result = await buildStyles();
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -201,6 +204,69 @@ test('Studio reserves the session dock frame and fade as the draft grows at any 
     assert.ok(overflow.scrollHeight > overflow.clientHeight, '10-line prompt overflows the 5-line cap');
     assert.match(overflow.bottomMask, /linear-gradient/, 'bottom overflow renders a touch-visible fade mask');
     assert.match(overflow.bothMask, /linear-gradient/, 'mid-scroll overflow renders top and bottom fade masks');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a phone keeps the attachments, the prompt and every selection action in reach, and its models on sheet rows', async () => {
+  const result = await buildStyles();
+  const browser = await puppeteer.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 390, height: 844, hasTouch: true });
+    await page.setContent('<!doctype html><html data-mixdog-mobile-tabs><head></head><body></body></html>');
+    await page.addStyleTag({ content: result.outputFiles[0].text });
+    await page.addStyleTag({
+      content: '#studio { position:absolute; inset:0; display:flex; flex-direction:column; }',
+    });
+    const seen = await page.evaluate(
+      (attachments) => {
+        document.documentElement.dataset.mixdogTheme = 'dark';
+        const shown = (node, frame) => {
+          const rect = node.getBoundingClientRect();
+          const card = frame.getBoundingClientRect();
+          return rect.height >= 20 && rect.top >= card.top && rect.bottom <= card.bottom && rect.right <= card.right;
+        };
+        const dock = (content) => {
+          document.body.innerHTML = `<div class="studio-root" id="studio"><div class="studio-pane"><div class="studio-shell">
+          <div class="studio-stage-host"></div><div class="studio-dock">${content}</div></div></div></div>`;
+        };
+        const composers = attachments.map((attached) => {
+          dock(`<div class="studio-composer" data-layout="stacked">${attached}<textarea rows="1"></textarea>
+          <div class="studio-composer-foot"><button class="composer-tool studio-attach"></button>
+          <button class="send-button"></button></div></div>`);
+          const card = document.querySelector('.studio-composer');
+          return [
+            ...card.querySelectorAll('.studio-ref, .studio-slot-box, textarea, .studio-attach, .send-button'),
+          ].map((node) => shown(node, card));
+        });
+        const action = (name, word) =>
+          `<button class="${name}"><svg width="14" height="14"></svg><span class="studio-selection-word">${word}</span></button>`;
+        dock(`<div class="studio-selection-bar"><button class="studio-selection-exit"></button>
+        <span class="studio-selection-count">128 ausgewählt</span>
+        <button class="studio-selection-all">Alle Elemente auswählen</button><span class="studio-selection-gap"></span>
+        <div class="mx-select-root studio-selection-board"><button class="mx-select-trigger">
+        <span class="mx-select-leading"></span><span class="mx-select-value">Auf Board verschieben</span></button></div>
+        ${action('', 'Herunterladen')}<span class="studio-selection-rule"></span>
+        ${action('studio-cleanup-danger', 'Löschen')}</div>`);
+        const bar = document.querySelector('.studio-selection-bar');
+        const selection = [...bar.querySelectorAll('button')].map((node) => shown(node, bar));
+        document.body.innerHTML = `<div class="route-sheet-flyout route-sheet-flyout--model model-catalog-panel"
+        data-phone-sheet="tall"><button class="model-option-row">Model</button></div>`;
+        return { composers, selection, modelRow: document.querySelector('.model-option-row').offsetHeight };
+      },
+      [
+        '<div class="studio-refs"><span class="studio-ref"></span><span class="studio-ref"></span></div>',
+        '<div class="studio-slots"><span class="studio-slot"><span class="studio-slot-box"></span></span></div>',
+      ]
+    );
+    assert.deepEqual(seen.composers, [Array(5).fill(true), Array(4).fill(true)]);
+    assert.deepEqual(seen.selection, Array(5).fill(true));
+    assert.equal(seen.modelRow, 48);
   } finally {
     await browser.close();
   }
