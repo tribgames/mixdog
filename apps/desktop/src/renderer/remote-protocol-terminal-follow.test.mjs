@@ -611,6 +611,19 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   stop();
 });
 
+test('the phone shows the tabs the PC opened in a session, and another PC’s list takes none away', async (t) => {
+  const { getSessionTerminalTabs } = await import('./session-terminal-tabs.ts');
+  const { list, stop } = adapterPage(t);
+  const shown = () => getSessionTerminalTabs('shared').tabs.map((tab) => tab.n);
+  list(listing(['session-terminal:shared', 1], ['session-terminal:shared:2', 2]));
+  assert.deepEqual(shown(), [1, 2]);
+  stop();
+  const other = adapterPage(t);
+  other.list(listing(['session-terminal:elsewhere', 1]));
+  assert.deepEqual(shown(), [1, 2]);
+  other.stop();
+});
+
 test('after its pane closes, a gap attaches no tab before it is opened again, and one that comes meanwhile is made up for', async (t) => {
   const { host, gap, attached, stop } = adapterPage(t);
   const { createRemoteApi } = await import('./remote-shim-api.ts');

@@ -524,7 +524,7 @@ impl TerminalTabs {
             .collect()
     }
 
-    fn is_disposed(&self) -> bool {
+    pub(crate) fn is_disposed(&self) -> bool {
         self.disposed.load(Ordering::Acquire)
     }
 

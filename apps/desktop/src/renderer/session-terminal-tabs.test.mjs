@@ -162,6 +162,64 @@ test('terminal cwd follows the workspace root; a root change opens a new tab, ne
   releaseSessionTerminalTabs(sid);
 });
 
+test('the PC and a phone show the terminals the core has, and neither numbers a new one as one of them', async () => {
+  const [pc, phone] = await Promise.all(
+    ['pc', 'phone'].map((name) => import(`./session-terminal-tabs.ts?device=${name}`))
+  );
+  const sid = 'tabs-shared';
+  const first = sessionTerminalId(sid);
+  const row = (n, core = 'run-1') => ({ id: n === 1 ? first : `${first}:${n}`, terminal: { core, incarnation: n } });
+  const lists = (...rows) => {
+    for (const device of [pc, phone]) device.followCoreTerminals(rows);
+  };
+  const shown = (device) => device.getSessionTerminalTabs(sid).tabs.map((tab) => tab.name ?? tab.n);
+  pc.openSessionTerminalTab(sid);
+  pc.renameSessionTerminalTab(sid, `${first}:2`, 'build');
+  lists(row(1), row(2), { id: `${first}:9`, tab: false });
+  assert.deepEqual(shown(phone), [1, 2]);
+
+  const made = phone.openSessionTerminalTab(sid);
+  assert.equal(made.id, `${first}:3`);
+  lists(row(1), row(2), row(3));
+  assert.deepEqual(shown(pc), [1, 'build', 3]);
+  assert.equal(pc.activeSessionTerminalId(sid), `${first}:2`);
+  assert.equal(pc.openSessionTerminalTab(sid).id, `${first}:4`);
+  lists(row(1), row(2), row(3), row(4));
+
+  // The phone restarts its tab, then closes one: what the PC named keeps its name once it is there again.
+  phone.endingTerminal(`${first}:2`);
+  lists(row(1), row(3), row(4));
+  assert.deepEqual(
+    [shown(phone), shown(pc)],
+    [
+      [1, 2, 3, 4],
+      [1, 3, 4],
+    ]
+  );
+  lists(row(1), row(2), row(3), row(4));
+  assert.deepEqual(shown(pc), [1, 'build', 3, 4]);
+  phone.closeSessionTerminalTab(sid, `${first}:4`);
+  lists(row(1), row(2), row(3), row(4));
+  assert.deepEqual(shown(phone), [1, 2, 3], 'the list from before the close brings nothing back');
+  lists(row(1), row(2), row(3));
+  assert.deepEqual(shown(pc), [1, 'build', 3]);
+
+  // A core that started again takes no tab away, and a session keeps its last one.
+  for (const device of [pc, phone]) device.followCoreTerminals(undefined);
+  lists(row(1, 'run-2'));
+  lists(row(2, 'run-3'));
+  assert.deepEqual(
+    [shown(pc), shown(phone)],
+    [
+      [1, 'build', 3],
+      [1, 2, 3],
+    ]
+  );
+  lists(row(2, 'run-3'), { ...row(1, 'run-3'), id: 'session-terminal:alone' });
+  lists(row(2, 'run-3'));
+  assert.equal(pc.getSessionTerminalTabs('alone').tabs.length, 1);
+});
+
 test("adopting main's terminals adds the missing tabs in order with their shells, keeps an existing tab's shell, and keeps the active tab", () => {
   const sid = 'tabs-adopt';
   const first = sessionTerminalId(sid);

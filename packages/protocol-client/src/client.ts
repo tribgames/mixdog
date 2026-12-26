@@ -336,7 +336,7 @@ interface Unanswered {
   readonly reject: (e: ClientFailure) => void;
 }
 /** The refusals of a restore that mean the feed itself is gone (a retry cannot change them). */
-const FEED_GONE: ReadonlySet<string> = new Set([
+export const FEED_GONE: ReadonlySet<string> = new Set([
   'threadNotFound',
   'storeDamaged',
   'permissionDenied',

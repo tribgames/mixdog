@@ -555,6 +555,16 @@ test('activity and size owner follow the sections, termActivity reads the held r
   ]);
 });
 
+test('the tabs of a session follow the terminals the core lists', async () => {
+  const { getSessionTerminalTabs } = await import('../session-terminal-tabs.ts');
+  const rig = setup({ sections: { terminalTabs: [{ id: 'session-terminal:listed:2' }] } });
+  rig.store({ type: 'appSnapshot' });
+  assert.deepEqual(
+    getSessionTerminalTabs('listed').tabs.map((tab) => tab.n),
+    [2]
+  );
+});
+
 test('termActivity without the section fails as the operation lane did', async () => {
   await assert.rejects(setup().api.termActivity(), { code: 'sectionUnavailable' });
 });

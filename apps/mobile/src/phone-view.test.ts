@@ -608,6 +608,31 @@ test('a remembered thread deleted on the PC is dropped and the first sync still 
   assert.equal(calls.filter((call) => call === 'resume:gone').length, 1, 'the deleted id is not asked for again');
 });
 
+for (const [reason, asks] of [
+  // The core says that asking again changes nothing.
+  ['storeDamaged', 1],
+  // It does not say so: three refusals in a row do.
+  ['internal', 3],
+] as const) {
+  test(`a first start whose restored conversation is refused (${reason}) shows the others and keeps the connection`, async (t) => {
+    const { client, calls, manager, events } = rig(false, ['broken', 'kept']);
+    t.after(() => manager.stop());
+    client.resumeThread = async (id: string) => {
+      calls.push(`resume:${id}`);
+      if (id === 'broken') throw { kind: 'rpc', code: -32603, message: 'refused', reason };
+      return undefined as never;
+    };
+    const asked = () => calls.filter((call) => call === 'resume:broken').length;
+    await manager.synced();
+    assert.deepEqual([events.synced, events.recycled, events.errors, asked()], [1, 0, asks - 1, asks]);
+    assert.deepEqual(events.gone, [], 'it was not deleted');
+    await manager.set(['t1', 'kept']);
+    assert.equal(asked(), asks, 'this connection asks for it no more');
+    await manager.set(['t1', 'broken']);
+    assert.equal(asked(), asks + 1, 'named anew, it is asked for');
+  });
+}
+
 const THREAD_GONE = { kind: 'rpc', code: -32000, message: 'no thread', reason: 'threadNotFound', data: undefined };
 
 test('a thread the page names that the PC does not have is no failed sync, and is asked for again only when named anew', async (t) => {

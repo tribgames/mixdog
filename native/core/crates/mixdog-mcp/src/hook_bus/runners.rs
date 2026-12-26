@@ -413,6 +413,20 @@ mod tests {
         assert!(run.stderr.contains("keep going"), "{}", run.stderr);
     }
 
+    /// A legacy program writes in the system's OEM code page ("한글" in CP949 on a Korean Windows): its output reads as its
+    /// errors do.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hook_writing_in_the_oem_code_page_is_decoded_on_both_streams() {
+        let write = |stream: &str| format!("$s = [Console]::OpenStandard{stream}(); $s.Write([byte[]](0xC7,0xD1,0xB1,0xDB), 0, 4); $s.Flush(); ");
+        let script = write("Output") + &write("Error");
+        let run = run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &Value::Null).await;
+        assert_eq!(run.exit_code, 0, "{}", run.stderr);
+        assert_eq!(run.stdout, run.stderr);
+        if host_oem() == Some("euc-kr") {
+            assert_eq!(run.stdout, "한글");
+        }
+    }
     /// An async hook that never reads a payload larger than its pipe does not hold the caller: the write is started and the
     /// run returns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -532,7 +546,7 @@ impl CommandRunner {
             return HandlerRun::failed(format!("could not write the hook input: {error:?}"), false);
         }
         guard.armed = false;
-        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        let stdout = decode_shell_bytes(&stdout, host_oem());
         let stderr_text = decode_shell_bytes(&stderr, host_oem());
         let Some(exit) = exit else { return HandlerRun::failed("hook process events ended without an exit", false) };
         if exit.killed == Some(KillReason::TimeLimit) {
