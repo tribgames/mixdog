@@ -272,8 +272,7 @@ fn eval_averageif(args: &[Value]) -> Result<Value, Failure> {
             Some(Value::Error(error)) => return Ok(Value::Error(*error)),
             // Blank cells, text and logical values are left out of the average.
             Some(_) => {}
-            // Excel reads on past a shorter average range, into cells this function was not given.
-            None => return Ok(Value::Error(ErrorValue::Num)),
+            None => return Err(Failure::unsupported("AVERAGEIF with an average range this engine cannot extend to the size of its range")),
         }
     }
     Ok(if count == 0.0 { Value::Error(ErrorValue::Div0) } else { Value::Number(sum / count) })

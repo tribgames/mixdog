@@ -366,9 +366,6 @@ impl<P: WriteProof> Opening<'_, P> {
         }
         if owns {
             work.app_start_ticks = env.platform.process_start_ticks(process_id);
-            if request.mode == Mode::Background {
-                env.applications.started(format, process_id, work.app_start_ticks);
-            }
             initialize_owned_application(&app, format, visible);
         }
         // Ownership is published before a document open can block: a cancellation still lets this host finish its

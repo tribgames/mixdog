@@ -34,12 +34,18 @@ fn meets(value: &V, criterion: &V) -> Result<bool, Failure> {
     let condition = case_utf16(&condition, true);
     let starts = |text: &str| condition.starts_with(&text.encode_utf16().collect::<Vec<_>>());
     let compares = starts(">") || (starts("<") && !starts("<>"));
-    if !compares && !starts("=") && !starts("<>") && utf16_number(&condition).is_nan() {
+    // `Number` reads spaces as 0; here they are text.
+    let spaces = |units: &[u16]| !units.is_empty() && units.iter().all(|unit| char::from_u32(u32::from(*unit)).is_some_and(mixdog_js::is_js_space));
+    if !compares && !starts("=") && !starts("<>") && (spaces(&condition) || utf16_number(&condition).is_nan()) {
         // Text without an operator finds what begins with it.
         return Ok(value.text_units().is_some_and(|text| case_utf16(&text, true).starts_with(&condition)));
     }
     if value.is_blank() {
         return Ok(!compares && meets_criteria(&V::Null, &V::from_utf16(condition)));
+    }
+    let operand = condition.iter().take_while(|unit| matches!(**unit, 60..=62)).count();
+    if !value.is_text() && spaces(&condition[operand..]) {
+        return Ok(starts("<>"));
     }
     Ok(meets_criteria(&upper(value), &V::from_utf16(condition)))
 }

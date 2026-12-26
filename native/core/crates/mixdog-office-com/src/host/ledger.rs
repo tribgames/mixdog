@@ -9,7 +9,6 @@
 //! `--data-dir` argument, see [`data_dir_from_args`]): the host's own identity is its name, so a reused pid is told from the
 //! host. The file is rewritten whenever the identity it holds changes and deleted after a cleanup that succeeded.
 
-use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
@@ -19,12 +18,8 @@ use mixdog_fsio::WriteProof;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::com::Obj;
-use crate::com::Result as ComResult;
 use crate::identity::Ownership;
-use crate::office::Applications;
 use crate::platform::Platform;
-use crate::platform::RunningObject;
 
 /// The argument that carries the data directory to a host: `--data-dir <path>`.
 pub const DATA_DIR_FLAG: &str = "--data-dir";
@@ -59,8 +54,8 @@ pub fn parse_file_name(name: &str) -> Option<(u32, i64)> {
     Some((pid.parse().ok()?, ticks.parse().ok()?))
 }
 
-/// A process the host tracks besides its application (the Excel a PowerPoint chart starts, the application a validation
-/// opens the file in), with the start time that tells it from a process that took its pid later.
+/// A process the host tracks besides its application (the Excel a PowerPoint chart starts), with the start time that
+/// tells it from a process that took its pid later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tracked {
     pub pid: i32,
@@ -80,7 +75,7 @@ pub struct Entry {
     /// The application's process id; 0 when there is none (never started, or already gone).
     pub app_pid: i32,
     pub app_start_ticks: i64,
-    /// The processes the host started besides the application: the Excels of chart data, a validation's application.
+    /// The Excel processes PowerPoint started for chart data and the host tracks.
     pub chart_excel: Vec<Tracked>,
 }
 
@@ -202,76 +197,6 @@ impl Ledger {
         match mixdog_fsio::remove_file(proof, &self.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
-        }
-    }
-}
-
-/// The applications of a host that keeps a [`Ledger`]: what the host starts is on disk before a document is opened in it.
-pub struct Recorded<'a, P: WriteProof> {
-    applications: Box<dyn Applications + 'a>,
-    proof: &'a P,
-    kept: RefCell<(Ledger, Entry)>,
-}
-
-impl<'a, P: WriteProof> Recorded<'a, P> {
-    pub fn new(proof: &'a P, ledger: Ledger, applications: Box<dyn Applications + 'a>) -> Self {
-        Self { applications, proof, kept: RefCell::new((ledger, Entry::default())) }
-    }
-
-    fn update(&self, change: impl FnOnce(&mut Entry)) {
-        let mut kept = self.kept.borrow_mut();
-        let (ledger, entry) = &mut *kept;
-        change(entry);
-        // A record that cannot be written does not stop the document: the host's own cleanup still runs.
-        let _ = ledger.record(self.proof, entry);
-    }
-}
-
-impl<P: WriteProof> Applications for Recorded<'_, P> {
-    fn create(&self, prog_id: &str) -> ComResult<Obj> {
-        self.applications.create(prog_id)
-    }
-
-    fn active(&self, prog_id: &str) -> Option<Obj> {
-        self.applications.active(prog_id)
-    }
-
-    fn running(&self, object: RunningObject) -> Option<Obj> {
-        self.applications.running(object)
-    }
-
-    fn started(&self, format: &str, process_id: i32, start_ticks: i64) {
-        self.update(|entry| {
-            if entry.app_pid > 0 {
-                // The second application a background validation opens the file in.
-                entry.chart_excel.push(Tracked { pid: process_id, start_ticks });
-                return;
-            }
-            *entry = Entry {
-                format: format.to_owned(),
-                mode: BACKGROUND.to_owned(),
-                ownership: Some(Ownership::Owned),
-                owns_application: true,
-                app_pid: process_id,
-                app_start_ticks: start_ticks,
-                chart_excel: Vec::new(),
-            };
-        });
-    }
-
-    fn chart_excel_started(&self, process_id: i32, start_ticks: i64) {
-        self.update(|entry| {
-            let tracked = Tracked { pid: process_id, start_ticks };
-            // Without a hidden application of the host's own, the charts are in the user's PowerPoint.
-            if entry.app_pid > 0 && !entry.chart_excel.contains(&tracked) {
-                entry.chart_excel.push(tracked);
-            }
-        });
-    }
-
-    fn cleaned_up(&self, clean: bool) {
-        if clean {
-            self.update(|entry| *entry = Entry::default());
         }
     }
 }

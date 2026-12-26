@@ -1463,6 +1463,32 @@ fn averageif_skips_blank_and_text_cells_without_moving_the_others() {
 }
 
 #[test]
+fn averageif_takes_the_size_of_its_average_range_from_the_range() {
+    // The AVERAGEIF page: from the top left cell of average_range, the cells that correspond in size and shape to range.
+    let rows = [vec![t("x"), Value::Null, n(100.0)], vec![t("y"), n(10.0), n(200.0)], vec![t("x"), n(20.0), n(300.0)], vec![t("x"), n(40.0), n(400.0)]];
+    for average in ["B1:B4", "B1", "B1:B2", "$B$1:$B$2", "Sheet1!B1:B2", "B1:C4", "B1:C1"] {
+        let formula = format!("=AVERAGEIF(A1:A4,\"x\",{average})");
+        assert_eq!(in_grid(&rows, &formula), Ok(n(30.0)), "{formula}");
+    }
+    assert_eq!(in_grid(&rows, "=AVERAGEIF(B2:B4,\">15\")"), Ok(n(30.0)));
+}
+
+#[test]
+fn a_database_criterion_of_spaces_is_text_and_finds_no_zero_or_false() {
+    let cases = [(" ", 1.0), ("= ", 1.0), ("<> ", 3.0), ("<= ", 1.0)];
+    for (criterion, expected) in cases {
+        let rows = [
+            vec![t("Id"), t("Score"), Value::Null, t("Score")],
+            vec![t("a"), n(0.0), Value::Null, t(criterion)],
+            vec![t("b"), Value::Bool(false)],
+            vec![t("c"), t(" ")],
+            vec![t("d"), Value::Null],
+        ];
+        assert_eq!(in_grid(&rows, "=DCOUNTA(A1:B5,\"Id\",D1:D2)"), Ok(n(expected)), "{criterion:?}");
+    }
+}
+
+#[test]
 fn mod_takes_the_sign_of_the_divisor() {
     // The MOD page: MOD(n, d) = n - d*INT(n/d).
     for (formula, expected) in
