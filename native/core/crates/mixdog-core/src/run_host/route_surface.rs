@@ -96,9 +96,9 @@ fn apply_agent_tool_exposure(surface: &ToolSurface, session: &mut Value, hidden_
     }
     let bridged = before.as_deref() == Some(TOOL_EXPOSURE_BRIDGE);
     if bridge {
-        // A surface that leaves another exposure for the bridge is written with its prompt: the surface rewrites the
+        // A surface that enters the bridge, from another exposure or from none, is written with its prompt: the surface rewrites the
         // roster and the bridge guidance in the session's system messages, which a header holds as its blocks.
-        let entering = before.is_some() && !bridged;
+        let entering = !bridged;
         if entering || owed {
             session["messages"] = Value::Array(blocks.node_messages());
         }

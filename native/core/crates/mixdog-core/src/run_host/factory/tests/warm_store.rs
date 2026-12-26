@@ -509,6 +509,38 @@ async fn a_warm_whose_account_moved_is_not_sent_and_ends_the_chain() {
     assert!(p.warmer.chain_state(id.as_str()).is_none(), "the chain ended");
 }
 
+/// A conversation whose turns A, then B, then A served: its next turn takes the front for lost only while its sends would go
+/// to an account that did not serve the newest answer, and each turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_changed_accounts_stays_with_the_one_that_served_it_last() {
+    use super::super::super::sent_list::{SentPrefix as _, WrittenPrefix};
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let served = [ACCOUNT, OTHER_ACCOUNT, ACCOUNT].map(|account| answered(Some(account), true));
+    let (provider, mut heard) = claude("anthropic-oauth", served.to_vec());
+    let p = process(&provider, &store, data.path()).await;
+    let (id, handle) = started_thread(&p.world, json!({ "provider": "anthropic-oauth", "model": "claude-opus-5-5" })).await;
+    p.accounts.register("anthropic-oauth", ACCOUNT, "A", false).await.unwrap();
+    p.accounts.register("anthropic-oauth", OTHER_ACCOUNT, "B", false).await.unwrap();
+    let gate = Arc::new(AccountGate { store: p.accounts.clone(), ..account_gate(data.path()) });
+    let prefix = WrittenPrefix {
+        clock: Arc::new(Fixed),
+        warmer: p.warmer.clone(),
+        messages: Arc::new(mixdog_core_session::session::thread_state::SessionThreads::new(p.world.directory.clone())),
+        accounts: gate,
+        uncached: Arc::new(|_, _| false),
+    };
+    for (turn, serves) in [ACCOUNT, OTHER_ACCOUNT, ACCOUNT].into_iter().enumerate() {
+        let select = mixdog_ai::accounts::AccountChange { selected_id: Some(serves.into()), ..Default::default() };
+        p.accounts.change("anthropic-oauth", select).await.unwrap();
+        let header = handle.live_header().header();
+        assert_eq!(prefix.account_moved(&id, &header).await, turn > 0, "turn {turn}: about to go to another account");
+        p.turn(&mut heard, &id, &handle, &format!("op-{turn}")).await;
+        let header = handle.live_header().header();
+        assert!(!prefix.account_moved(&id, &header).await, "turn {turn}: the account that served it");
+    }
+}
+
 /// A route pinned to an account other than the provider's selected one: its sends stay on the pin, so its warm does too and
 /// the chain goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

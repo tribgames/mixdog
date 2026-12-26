@@ -184,11 +184,9 @@ impl Core {
         Self { host: Arc::new(LeadSurfaceHost::new(sources).expect("host")), store, pool, gates, servers, cache, memory }
     }
 
-    /// The conversation resumed by this core, as a session's open does it.
-    async fn resume(&self) {
-        let dir = tempfile::tempdir().expect("dir");
+    async fn facts(&self, dir: &tempfile::TempDir) -> AiRouteFacts {
         let skills = Arc::new(NoSkills);
-        let facts = AiRouteFacts {
+        AiRouteFacts {
             catalog: crate::run_host::compaction_world::tests::cold_catalog(dir.path()).await,
             agent_window: Arc::new(|_, _| None),
             surface_host: Arc::new(Registry(self.pool.clone())),
@@ -203,7 +201,27 @@ impl Core {
             scopes: Arc::new(Scopes),
             resumed_surface: self.host.clone(),
             sent_prefix: self.cache.clone(),
-        };
+        }
+    }
+
+    /// The conversation moved to another route by this core, as a fallback inside a turn writes it.
+    async fn hop(&self, (provider, model): (&str, &str)) {
+        use mixdog_core_session::session::route_session::RouteChange as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let change = crate::run_host::route_change::RunHostRouteChange::new(Arc::new(self.facts(&dir).await), self.cache.clone());
+        let previous = self.header();
+        let route = json!({ "provider": provider, "model": model }).as_object().cloned().expect("a route");
+        let lookups = change.lookups(&previous, &route).await;
+        let mut header = previous.clone();
+        header.extend(route.clone());
+        let written = change.route_change(&header, &route, &previous, true, &lookups);
+        *self.store.0.lock().expect("store") = with_change(header, written);
+    }
+
+    /// The conversation resumed by this core, as a session's open does it.
+    async fn resume(&self) {
+        let dir = tempfile::tempdir().expect("dir");
+        let facts = self.facts(&dir).await;
         let header = self.header();
         if let Some(change) = facts.refreshed(&ThreadId::from(THREAD), &header).await {
             *self.store.0.lock().expect("store") = with_change(header, change);
@@ -458,6 +476,49 @@ async fn time_that_runs_out_inside_a_turn_waits_for_the_next() {
             *new.servers.0.lock().expect("servers") = vec![def("mcp__srv__echo", "v3", true)];
             assert_eq!(boundary().await, (false, sent), "{route:?} {case}");
             assert!(new.turn().await.0.contains("mcp__srv__echo of v3"), "{route:?} {case}: the next turn");
+        }
+    }
+}
+
+/// A front held over an update is left with its route in the middle of a turn: the destination is sent tools and prompt in
+/// its own form, every one of them can be called, and so is the route it returns to. The next turn sends what was sent.
+#[tokio::test]
+async fn a_held_front_is_converted_for_the_route_a_turn_falls_back_to() {
+    use crate::run_host::tool_exposure::TOOL_BRIDGE_GUIDANCE;
+    let [anthropic, openai, bridge] = ROUTES;
+    let thread = ThreadId::from(THREAD);
+    for (from, to) in [(anthropic, bridge), (openai, bridge), (bridge, anthropic), (anthropic, openai), (openai, anthropic)] {
+        for owner in [json!({}), json!({ "owner": "agent", "agent": "worker" })] {
+            let core = updated(&sent_by_v1(from, owner.clone()).await);
+            core.resume().await;
+            let (held, _) = core.turn().await;
+            assert!(held.contains("grep of v1"), "{held}");
+            core.host.reconcile(&thread, true).await.expect("the turn start");
+            for (at, route) in [(10, to), (20, from)] {
+                let context = format!("{from:?} -> {to:?} {owner}, now on {route:?}");
+                core.cache.now.store(at, Ordering::SeqCst);
+                core.hop(route).await;
+                core.host.migrate_exposure_with_pending(&thread, false).await.expect("the request boundary");
+                core.host.refresh_mcp(&thread).await.expect("the request boundary");
+
+                let (sent, tools) = (core.request().await, core.sent_tools().await);
+                let listed: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+                assert_eq!(listed.iter().collect::<HashSet<_>>().len(), listed.len(), "{context}: {listed:?}");
+                assert_eq!(listed.contains(&"call_tool"), route == bridge, "{context}: {listed:?}");
+                assert!(listed.contains(&"load_tool"), "{context}: {listed:?}");
+                assert!(route != bridge || tools.iter().all(|tool| !tool.defer_loading), "{context}: a native deferred tool on the bridge");
+                let blocks = SystemBlocks::from_header(&core.header()).node_messages();
+                let prompt: String = blocks.iter().filter_map(|block| block["content"].as_str()).collect();
+                assert_eq!(prompt.matches(TOOL_BRIDGE_GUIDANCE).count(), usize::from(route == bridge), "{context}: {prompt}");
+                let surface = SessionSurface::from_header(&core.header(), Vec::new());
+                for name in listed.iter().filter(|name| **name != "call_tool" && core.pool.iter().any(|tool| tool.spec().name == **name)) {
+                    assert!(surface.refusal(name, None).is_none(), "{context}: {name}");
+                }
+
+                core.set("lastProviderSendAt", json!(at + 1));
+                core.host.reconcile(&thread, true).await.expect("the next turn");
+                assert_eq!(core.request().await, sent, "{context}: the next turn");
+            }
         }
     }
 }
