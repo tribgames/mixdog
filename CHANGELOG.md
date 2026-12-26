@@ -6,6 +6,86 @@ How to write it, the update banner included: `docs/release-notes.md`.
 
 ## Unreleased
 
+<!-- release banner
+title: Your own composer
+text: Show only the buttons and info you reach for most.
+picture: drawn:composer
+alt: The Usage chip being dragged into the composer
+open: settings:composer
+
+title: Flexible panels
+text: See panels like Files and Usage together at a glance.
+picture: drawn:panels
+alt: The Terminal panel being dragged underneath the Files panel
+open: panel:files
+
+title: Separate window mode
+text: Give a chat or terminal its own window, even on another monitor.
+picture: drawn:windows
+alt: A conversation tab being dragged out of the main window into its own window
+open: window:conversation
+-->
+
+This release lets you tailor the composer on PC and phone, open conversations and tools in separate window mode, and collapse each turn’s work into a single line above the reply.
+
+### New features
+
+- **Reply style** — Added collapsing each turn’s work into a single line above the reply with elapsed time and tool count. Choose “Concise” (default), “Full” or “Answer only” under Settings → General → Reply style.
+- **Reasoning display** — Added keeping a model’s reasoning collapsed above the reply so you can expand it when needed.
+- **Storage** — Added Settings → Storage to see what uses space, preview what will be removed, and clear items one by one or with “Clean up all”. New downloads and image or video generation also pause when free disk space runs low.
+- **Statistics** — Added the Statistics window to compare popular models, subscriptions and performance. It includes only users who opt in to the one-time “Join statistics” prompt (off until you agree), never collects personal details, chats, code or files, and opens each page once enough users join.
+- **Composer layout** — Added separate composer layouts for PC and phone, and for New task and chats. In Settings → Composer, pick from Usage, Context, Time, Project, Other conversations, PR, Outputs, Schedules and Studio; each opens right above the composer.
+- **Separate window mode** — Added separate windows for conversations, terminal, browser, Visualize, Studio and Settings, even on another monitor. Drag a tab or panel title out to open one and back in to return it; closing a detached terminal's window ends the terminal (#420).
+- **Flexible panels** — Added stacking, reordering and detaching panels like Files and Usage across side panels and split panes by dragging their icons or titles.
+- **Hangul documents** — Added reading, filling fields and table cells, editing text and saving `.hwp` and `.hwpx` files. Distribution copies are read-only; password and DRM files are not supported (#463, #391).
+- **Opening file links** — Added choosing whether file links open in Mixdog or in your default app. Pick once and later links open there right away; files that could run something still ask first.
+- **Large files and media** — Added reading PDFs over 10 pages, large text files and ZIPs in parts as the model needs them. Compatible models also take audio and video under 20 MB, and phones can now send every file type a PC can (#538, #354).
+- **Fork from a message** — Added branching any message into a new session with “Fork from here”, excluding bot chats and rooms (#685, #698, thanks @aerosmissive-design).
+- **Quote and copy** — Added quoting an entire reply and copying plain text via “Quote” and “Copy without formatting” in the message menu.
+- **Auto reasoning** — Added judging request difficulty with a connected model or your own API address as the judge model (#489).
+- **Idle bot chats** — Added summarizing idle bot chats before your next reply via “Compact ahead while resting” in Settings → Bots, on by default.
+- **Remove saved PCs** — Added removing saved PCs from the phone’s PC list with “Forget”. Android hides notifications from forgotten PCs; iPhone keeps them silent and blank in Notification Center (#687).
+
+### Changes
+
+- Changed terminal commands waiting for input (such as `sudo`, passwords or `y/n`) to prompt in the same card style as approval cards so you can answer right away.
+- Changed updates that include new features to open a small popup once showing the highlights.
+- Changed popups, inputs, checkboxes and buttons to share one consistent look across PC and phone.
+- Changed approval cards to ask in plain words and show the command or contents first. PC and phone both keep Deny, Always allow and Allow just once side by side and never highlight an action that cannot be undone.
+- Changed PC sessions to open in Single tab by default to save memory; switch back to Multiple tabs under Settings → Display → Session tabs.
+- Changed reopened conversations to load visible messages first, and the phone app to show your encrypted local last conversation and chat list right away while connecting to your PC.
+- Changed long-running commands so the agent checks in on them now and then and stays silent when there is nothing to report. The background list shows commands only after 5 seconds.
+- Adjusted long command output, large search results and older images to use less of your allowance while keeping failures and final totals.
+- Changed Context so per-section token figures stay closer to actual usage where supported and no longer show an approximation mark before numbers.
+- Changed the Usage list and Settings → Providers to share one custom provider order; drag provider names to reorder.
+- Changed automatic skill selection to read up to 250 characters of each skill’s description instead of 100 (#570).
+
+### Bug fixes
+
+- Fixed the agent completion indicator disappearing and reappearing.
+- Fixed Visualize failing to open after the app had been running for a long time.
+- Fixed memories from deleted conversations remaining, sensitive values appearing in output, and inconsistent behavior when repeatedly editing documents or using shared terminal tabs (#702).
+- Fixed a 0.0% entry briefly appearing and vanishing in the Context list, leaving a blank space behind.
+- Fixed items created, edited or deleted in Bots, Projects, Schedules, Webhooks or Skills on the phone not showing on the PC (and vice versa) until the view was reopened; changes now appear right away.
+- Fixed drop-down lists in the in-app browser failing to open or select items, and the phone screen lagging on a slow connection or keeping the previous page on screen after switching tabs.
+- Fixed conversations stopping with an error after switching provider, account or model mid-chat.
+- Fixed OpenAI API keys from unverified organizations failing on reasoning models.
+- Fixed terminal keys being unreadable in the phone light theme and the dark theme not applying to the phone composer.
+- Fixed the reading position jumping when resizing the window, while a long reply is being written, or when a tool or reply finishes, and text continuing to move after scrolling up slightly during a reply.
+- Fixed the right side of the session list being cut off in a narrow window.
+- Fixed Google Antigravity blocking Gemini models for up to several days after the usage limit refilled (#700).
+- Fixed New task rejecting the first message as having no model selected even though one was shown when no Main model was saved.
+- Fixed Claude Opus 5.6 offering unsupported fast mode; requests rejected for fast mode now retry at standard speed (#696).
+- Fixed blank gaps where the branch or files belong above the phone composer on return; reads interrupted by a lost connection now retry instead of showing failures.
+- Fixed Visualize on phones failing to open while the PC calculates changes, covering another open side panel when a reply finishes, or showing no image or version on the Visualize card in phone conversations.
+- Fixed being unable to change “Markdown default view” in Settings → General on the phone.
+- Fixed typed text overlapping the folder path at the start of the line on Windows after moving a terminal to a narrower spot or resizing its width.
+- Fixed Windows crashes after prolonged image processing (#699) and the background process exiting when Windows refuses memory for a new thread.
+- Fixed a macOS 15 startup crash in the background process and replies ignoring the preferred macOS language, including when launched from the Dock (#695).
+- Fixed Schedules not showing the next run time for a schedule that was just saved, and commit times in Source Control’s history always appearing in English.
+- Fixed read-only `gh api` commands piped to another program asking for delete approval (#697).
+- Fixed Word documents created from HTML leaving a verification PDF in the same folder (#338).
+
 ## v1.5.9 - 2026-12-24
 
 This release lets you sign in to websites inside the app while an agent works, keeps chats and panels steady as content arrives, and opens large pages on phones in about a second.

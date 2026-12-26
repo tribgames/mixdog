@@ -4,6 +4,86 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+<!-- release banner
+title: Seu próprio campo de mensagem
+text: Exiba apenas os botões e informações que você mais usa.
+picture: drawn:composer
+alt: O item Uso sendo arrastado para o campo de mensagem
+open: settings:composer
+
+title: Painéis flexíveis
+text: Veja painéis como Arquivos e Uso juntos de relance.
+picture: drawn:panels
+alt: O painel Terminal sendo arrastado para baixo do painel Arquivos
+open: panel:files
+
+title: Modo de janela separada
+text: Abra um chat ou terminal em sua própria janela, até em outro monitor.
+picture: drawn:windows
+alt: Uma aba de conversa sendo arrastada da janela principal para sua própria janela
+open: window:conversation
+-->
+
+Esta versão permite personalizar o campo de mensagem no PC e no celular, abrir conversas e ferramentas no modo de janela separada e recolher o trabalho de cada turno em uma única linha acima da resposta.
+
+### Novos recursos
+
+- **Exibição da resposta** — Adicionada a opção de recolher o trabalho de cada turno em uma única linha acima da resposta, com o tempo decorrido e o número de ferramentas. Escolha “Concisa” (padrão), “Completa” ou “Só a resposta” em Configurações → Geral → Exibição da resposta.
+- **Exibição do raciocínio** — Adicionada a opção de manter o raciocínio do modelo recolhido acima da resposta para expandir quando precisar.
+- **Armazenamento** — Adicionada a seção Configurações → Armazenamento para ver o que ocupa espaço, conferir uma prévia do que será removido e limpar itens um a um ou com “Limpar tudo”. Novos downloads e a geração de imagens ou vídeos também pausam quando o espaço livre em disco fica baixo.
+- **Estatísticas** — Adicionada a janela Estatísticas para comparar modelos populares, assinaturas e desempenho. Ela inclui apenas usuários que aceitam o aviso único “Participar das estatísticas” (desativado até você concordar), nunca coleta dados pessoais, chats, código ou arquivos e abre cada página assim que houver participantes suficientes.
+- **Layout do campo de mensagem** — Adicionados layouts separados para o campo de mensagem no PC e no celular, bem como para Nova tarefa e chats. Em Configurações → Campo de mensagem, escolha entre Uso, Contexto, Horário, Projeto, Outras conversas, PR, Resultados, Agendamentos e Studio; cada item abre logo acima do campo de mensagem.
+- **Modo de janela separada** — Adicionadas janelas separadas para conversas, terminal, navegador, Visualizar, Studio e Configurações, até em outro monitor. Arraste uma aba ou o título de um painel para fora para abrir e de volta para retornar; fechar a janela de um terminal destacado encerra o terminal (#420).
+- **Painéis flexíveis** — Adicionada a opção de empilhar, reordenar e destacar painéis como Arquivos e Uso entre painéis laterais e divisões arrastando seus ícones ou títulos.
+- **Documentos Hangul** — Adicionados leitura, preenchimento de campos e células de tabela, edição de texto e salvamento de arquivos `.hwp` e `.hwpx`. Cópias de distribuição são somente leitura; arquivos com senha e DRM não são suportados (#463, #391).
+- **Abertura de links de arquivos** — Adicionada a escolha entre abrir links de arquivos no Mixdog ou no seu aplicativo padrão. Escolha uma vez e os próximos links abrem lá diretamente; arquivos executáveis continuam pedindo confirmação.
+- **Arquivos grandes e mídia** — Adicionada a leitura por partes de PDFs com mais de 10 páginas, arquivos de texto grandes e ZIPs conforme o modelo precisa. Modelos compatíveis também aceitam áudio e vídeo abaixo de 20 MB, e celulares agora podem enviar todos os tipos de arquivo que um PC envia (#538, #354).
+- **Ramificar a partir de uma mensagem** — Adicionada a criação de uma nova sessão a partir de qualquer mensagem com “Ramificar a partir daqui”, exceto em chats de bots e salas (#685, #698, thanks @aerosmissive-design).
+- **Citar e copiar** — Adicionadas as opções “Citar” e “Copiar sem formatação” no menu da mensagem para citar uma resposta inteira ou copiar texto puro.
+- **Raciocínio automático** — Adicionada a avaliação da dificuldade da solicitação usando um modelo conectado ou seu próprio endereço de API como Modelo avaliador (#489).
+- **Chats de bots inativos** — Adicionado o resumo antecipado de chats de bots inativos antes da sua próxima resposta por meio de “Compactar antecipadamente em repouso” em Configurações → Bots, ativado por padrão.
+- **Remover PCs salvos** — Adicionada a opção “Esquecer” para remover PCs salvos da lista de PCs no celular. O Android oculta notificações de PCs esquecidos; o iPhone as mantém silenciosas e em branco na Central de Notificações (#687).
+
+### Alterações
+
+- Comandos de terminal aguardando entrada (como `sudo`, senhas ou `y/n`) agora perguntam no mesmo estilo de cartão dos cartões de aprovação para que você possa responder na hora.
+- Atualizações que incluem novos recursos agora abrem uma vez um pequeno pop-up mostrando os destaques.
+- Pop-ups, campos de texto, caixas de seleção e botões agora compartilham um visual consistente no PC e no celular.
+- Os cartões de aprovação agora perguntam em linguagem simples e mostram o comando ou o conteúdo primeiro. PC e celular mantêm “Negar”, “Permitir sempre” e “Permitir uma vez” lado a lado e nunca destacam uma ação irreversível.
+- As sessões no PC agora abrem em “Aba única” por padrão para economizar memória; volte para “Várias abas” em Configurações → Exibição → Abas de sessão.
+- Conversas reabertas agora carregam primeiro as mensagens visíveis, e o aplicativo móvel exibe na hora sua última conversa local criptografada e a lista de chats enquanto se conecta ao PC.
+- Em comandos longos, o agente verifica o andamento de vez em quando e fica em silêncio quando não há nada a informar. A lista em segundo plano mostra comandos apenas após 5 segundos.
+- Saídas longas de comandos, resultados extensos de busca e imagens antigas foram ajustados para consumir menos da sua cota, preservando falhas e totais finais.
+- Em Contexto, os valores de tokens por seção ficam mais próximos do uso real quando suportado e não mostram mais o sinal de aproximação antes dos números.
+- A lista Uso e Configurações → Provedores agora compartilham uma mesma ordem personalizada de provedores; arraste os nomes dos provedores para reordenar.
+- A seleção automática de skills agora lê até 250 caracteres da descrição de cada skill em vez de 100 (#570).
+
+### Correções de bugs
+
+- Corrigido o indicador de conclusão do agente que sumia e reaparecia.
+- Corrigida a falha ao abrir o Visualizar depois de o aplicativo ficar aberto por muito tempo.
+- Corrigidas memórias de conversas excluídas que permaneciam, valores sensíveis aparecendo na saída e comportamento inconsistente ao editar documentos repetidamente ou usar abas de terminal compartilhadas (#702).
+- Corrigida uma entrada de 0.0% que aparecia rapidamente e sumia na lista Contexto, deixando um espaço em branco.
+- Corrigido o problema em que itens criados, editados ou excluídos em Bots, Projetos, Agendamentos, Webhooks ou Skills no celular não apareciam no PC (e vice-versa) até reabrir a tela; agora as alterações aparecem na hora.
+- Corrigidas listas suspensas no navegador integrado que não abriam ou não selecionavam itens, além de travamentos na tela do celular em conexões lentas ou permanência da página anterior após trocar de aba.
+- Corrigidas conversas que paravam com erro após trocar de provedor, conta ou modelo no meio do chat.
+- Corrigida a falha de chaves da OpenAI API de organizações não verificadas em modelos de raciocínio.
+- Corrigidas as teclas do terminal ilegíveis no tema claro do celular e o tema escuro que não era aplicado ao campo de mensagem móvel.
+- Corrigidos os saltos na posição de leitura ao redimensionar a janela, enquanto uma resposta longa é escrita ou quando uma ferramenta ou resposta termina, além do texto que continuava se movendo após rolar um pouco para cima durante uma resposta.
+- Corrigido o corte do lado direito da lista de sessões em uma janela estreita.
+- Corrigido o Google Antigravity bloqueando modelos Gemini por até vários dias após o limite de uso ser reabastecido (#700).
+- Corrigida a rejeição da primeira mensagem em Nova tarefa por falta de modelo selecionado mesmo quando um modelo era exibido sem nenhum Modelo principal salvo.
+- Corrigido o Claude Opus 5.6 oferecendo modo rápido sem suporte; solicitações rejeitadas no modo rápido agora tentam novamente em velocidade padrão (#696).
+- Corrigidos espaços vazios no lugar da branch ou dos arquivos acima do campo de mensagem móvel ao voltar ao aplicativo; leituras interrompidas por queda de conexão agora tentam novamente em vez de exibir falhas.
+- Corrigido o Visualizar no celular que falhava ao abrir enquanto o PC calculava alterações, cobria outro painel lateral aberto ao terminar uma resposta ou não mostrava imagem nem versão no cartão Visualizar em conversas no celular.
+- Corrigida a impossibilidade de alterar “Visualização padrão de Markdown” em Configurações → Geral no celular.
+- Corrigido o texto digitado que se sobrepunha ao caminho da pasta no início da linha no Windows após mover um terminal para um espaço mais estreito ou redimensionar sua largura.
+- Corrigidos travamentos no Windows após processamento prolongado de imagens (#699) e o encerramento do processo em segundo plano quando o Windows recusa memória para uma nova thread.
+- Corrigido um travamento na inicialização no macOS 15 no processo em segundo plano e respostas ignorando o idioma preferido do macOS, inclusive ao abrir pelo Dock (#695).
+- Corrigido o Agendamentos que não exibia o próximo horário de execução de um agendamento recém-salvo e os horários de commit no histórico de Controle de código-fonte que apareciam sempre em inglês.
+- Corrigidos comandos `gh api` somente leitura direcionados via pipe para outro programa que pediam aprovação de exclusão (#697).
+- Corrigidos documentos do Word criados a partir de HTML que deixavam um PDF de verificação na mesma pasta (#338).
+
 ## v1.5.9 - 2026-12-24
 
 Esta versão permite fazer login em sites dentro do aplicativo enquanto um agente trabalha, mantém os chats e painéis estáveis enquanto o conteúdo chega e abre páginas grandes no celular em cerca de um segundo.
