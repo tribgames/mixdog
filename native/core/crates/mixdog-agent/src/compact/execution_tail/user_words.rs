@@ -202,7 +202,7 @@ fn only_questions(rows: &[AgentMessage]) -> Vec<AgentMessage> {
                 return m.clone();
             }
             let mut out = without_replay(m);
-            out.message.tool_calls.retain(|call| asks_user(call));
+            out.message.tool_calls.retain(asks_user);
             out.message.clear_recorded_form();
             out
         })

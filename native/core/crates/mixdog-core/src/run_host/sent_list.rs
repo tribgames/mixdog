@@ -86,6 +86,9 @@ impl SentPrefix for ByLastSend {
     }
 }
 
+/// Whether the catalog states that a provider's model caches no prompt.
+pub type Uncached = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
 /// [`SentPrefix`] of the running host: the warm chain's reads count as the session's sends do, and the accounts are the
 /// rotation's.
 pub struct WrittenPrefix {
@@ -93,8 +96,7 @@ pub struct WrittenPrefix {
     pub warmer: Arc<Warmer>,
     pub messages: Arc<dyn ThreadMessages>,
     pub accounts: Arc<AccountGate>,
-    /// Whether the catalog states that a provider's model caches no prompt.
-    pub uncached: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
+    pub uncached: Uncached,
 }
 
 /// The account a stored answer of `provider` was served by.
