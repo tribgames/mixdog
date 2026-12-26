@@ -1,17 +1,17 @@
 // The session terminal in two windows of one browser: pages of one origin, each with its own connection to a scripted core,
 // and the app's own panel, surface, xterm, storage, locks and channels between them.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { appStyles } from '../test-support/app-styles.mjs';
 import { build } from '../test-support/cached-build.mjs';
 import { fakeTerminalCore } from '../test-support/fake-terminal-core.mjs';
-import { freshContext } from '../test-support/shared-chrome.mjs';
+import { pageAssets } from '../test-support/page-assets.mjs';
+import { sharedBrowser } from '../test-support/shared-chrome.mjs';
 import { waitFor } from '../test-support/wait-for.mjs';
+import { clearOrigin, openBeside, openKeeper } from '../test-support/warm-pages.mjs';
 
 const xtermCss = createRequire(import.meta.url).resolve('@xterm/xterm/css/xterm.css');
 const FIRST = 'session-terminal:s';
@@ -76,24 +76,43 @@ const bundled = () =>
     write: false,
   });
 
+let assets;
+const loadAssets = () =>
+  (assets ??= Promise.all([bundled(), readFile(xtermCss, 'utf8'), appStyles()]).then(([bundle, xterm, app]) =>
+    pageAssets(bundle.outputFiles[0].text, `${xterm}\n${app}`)
+  ));
+
+// A secure context, as the app's own page is: the tabs hold their windows by navigator.locks.
+const ORIGIN = 'http://localhost';
+const BODY =
+  '<!doctype html><html data-mixdog-theme="dark"><head><meta charset="utf-8"></head><body><div id="root" style="display:flex;width:100vw;height:100vh"></div></body></html>';
+
+/** By browser: the context whose storage the windows share, and by a window's name the page that keeps its process. */
+const contexts = new WeakMap();
+async function keptWindows() {
+  const browser = await sharedBrowser();
+  if (!contexts.has(browser))
+    contexts.set(browser, { context: await browser.createBrowserContext(), keepers: new Map() });
+  return contexts.get(browser);
+}
+
 async function desktop(t) {
-  const folder = await mkdtemp(join(tmpdir(), 'terminal-windows-'));
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  const file = join(folder, 'index.html');
-  await writeFile(
-    file,
-    `<!doctype html><html data-mixdog-theme="dark"><head><meta charset="utf-8"><style>${await readFile(xtermCss, 'utf8')}\n${await appStyles()}</style></head>
-     <body><div id="root" style="display:flex;width:100vw;height:100vh"></div></body></html>`
-  );
-  const script = (await bundled()).outputFiles[0].text;
-  const context = await freshContext(t);
+  const load = await loadAssets();
+  const { context, keepers } = await keptWindows();
+  for (const keeper of keepers.values()) await clearOrigin(keeper, ORIGIN);
+  const pages = [];
+  t.after(async () => {
+    for (const page of pages) if (!page.isClosed()) await page.close();
+  });
   const core = fakeTerminalCore({ id: FIRST, replayChars: 500 });
   const errors = [];
   return {
     core,
     errors,
     async open(name, viewport) {
-      const page = await context.newPage();
+      if (!keepers.has(name)) keepers.set(name, await openKeeper(context, ORIGIN));
+      const page = await openBeside(keepers.get(name));
+      pages.push(page);
       page.on('pageerror', (error) => {
         errors.push(`${name}: ${error.stack}`);
         t.diagnostic(errors.at(-1));
@@ -106,7 +125,9 @@ async function desktop(t) {
           return kind === 'webgl2' ? null : getContext.call(this, kind, ...rest);
         };
       });
-      await page.goto(pathToFileURL(file).href);
+      await page.setRequestInterception(true);
+      page.on('request', (request) => request.respond({ contentType: 'text/html', body: BODY }));
+      await page.goto(ORIGIN);
       const wire = core.connect(
         name,
         (event) => void page.evaluate((sent) => window.emitEvent(sent), event).catch(() => {})
@@ -127,7 +148,7 @@ async function desktop(t) {
       await page.exposeFunction('coreNotify', (method, params) => {
         if (params.tabId === FIRST) wire.notify(method, params);
       });
-      await page.addScriptTag({ content: script });
+      await load(page);
       return { page, disposed: others, started };
     },
   };

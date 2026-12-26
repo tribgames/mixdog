@@ -3,8 +3,8 @@
 // the stored data of its origin emptied, for a tenth of what a page in a browser context of its own costs.
 const pools = new WeakMap();
 
-async function openHost(browser, origin) {
-  const context = await browser.createBrowserContext();
+/** The page of `context` whose popups (openBeside) are the warm ones, on `origin` ('': blank). */
+export async function openKeeper(context, origin) {
   const keeper = await context.newPage();
   // A page reads its opener only from the same origin.
   if (origin) {
@@ -12,6 +12,27 @@ async function openHost(browser, origin) {
     keeper.on('request', (request) => request.respond({ contentType: 'text/html', body: '' }));
     await keeper.goto(origin);
   }
+  return keeper;
+}
+
+/** A new blank page in the renderer process of `keeper`. */
+export async function openBeside(keeper) {
+  const [page] = await Promise.all([
+    new Promise((resolve) => keeper.once('popup', resolve)),
+    keeper.evaluate(() => void window.open('about:blank')),
+  ]);
+  return page;
+}
+
+export async function clearOrigin(page, origin) {
+  const cdp = await page.createCDPSession();
+  await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+  await cdp.detach();
+}
+
+async function openHost(browser, origin) {
+  const context = await browser.createBrowserContext();
+  const keeper = await openKeeper(context, origin);
   const host = { context, keeper, origin, busy: true, gone: false };
   const lost = () => {
     host.gone = true;
@@ -33,15 +54,8 @@ export async function openWarmPage(browser, { origin = '' } = {}) {
     host = await openHost(browser, origin);
     pool.push(host);
   }
-  const [page] = await Promise.all([
-    new Promise((resolve) => host.keeper.once('popup', resolve)),
-    host.keeper.evaluate(() => void window.open('about:blank')),
-  ]);
-  if (origin) {
-    const cdp = await page.createCDPSession();
-    await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
-    await cdp.detach();
-  }
+  const page = await openBeside(host.keeper);
+  if (origin) await clearOrigin(page, origin);
   page.once('close', () => {
     host.busy = false;
   });

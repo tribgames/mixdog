@@ -50,7 +50,9 @@ export const USAGE = `Usage: node scripts/test.mjs [--lane ${LANES.join('|')}] [
                   ms otherwise); MIXDOG_TEST_TIMEOUT_MS overrides, 0 disables.
   --import        forwarded to node (desktop passes its test-env and tsx loaders).
   --expose-gc     forwarded to node (the retention suites skip without it).
-  --test-*        forwarded to node --test (e.g. --test-name-pattern, --test-only).
+  --test-*        forwarded to node --test (e.g. --test-only).
+  --test-name-pattern <regex>
+                  only the tests whose name matches; the run fails when none does.
   --coverage      collect V8 coverage (NODE_V8_COVERAGE, no dependency) and fold
                   it into .runtime/coverage/coverage.json, which answers "did the
                   suite execute this function?" — see scripts/coverage-query.mjs.
@@ -216,7 +218,7 @@ export function parseArgs(argv) {
       const spec = argv[++index];
       if (spec === undefined) throw new Error('--import requires a value');
       options.nodeArgs.push(arg, spec);
-    } else if (arg === '--test-timeout' || arg === '--test-concurrency') {
+    } else if (['--test-timeout', '--test-concurrency', '--test-name-pattern', '--test-skip-pattern'].includes(arg)) {
       const value = argv[++index];
       if (value === undefined) throw new Error(`${arg} requires a value`);
       options.nodeArgs.push(`${arg}=${value}`);
