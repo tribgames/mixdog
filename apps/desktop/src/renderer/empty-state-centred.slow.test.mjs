@@ -494,6 +494,16 @@ const GALLERY = `
       row: getComputedStyle(state).flexDirection === 'row',
     };
   };
+  /** The height the pane has beyond what shows the notice whole: its padding, and its lines at their line height, which
+   *  the glyph boxes of \`measure\` fall short of by as much as the system's font does. */
+  window.spare = () => {
+    const { height } = box(state);
+    const { cssText } = state.style;
+    state.style.cssText += '; flex: none; height: max-content';
+    const own = box(state).height;
+    state.style.cssText = cssText;
+    return height - own;
+  };
   window.scrollToEnd = () => {
     for (let node = state; node; node = node.parentElement) node.scrollTop = node.scrollHeight;
   };
@@ -535,8 +545,9 @@ for (const phone of [false, true]) {
         continue;
       }
       const tall = await at(800);
-      // The panel of the report, 379px tall; a pane whose own bars need more keeps 40px clear around its notice.
-      const low = await at(Math.max(379, Math.ceil(800 - tall.areaHeight + tall.groupHeight + 40)));
+      const spare = await page.evaluate(() => window.spare());
+      // The panel of the report, 379px tall; a pane whose own bars need more has just the room of its notice.
+      const low = await at(Math.max(379, Math.ceil(800 - spare)));
       for (const [height, { dx, dy }] of [
         ['tall', tall],
         ['low', low],

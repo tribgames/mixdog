@@ -2,6 +2,7 @@
 // hidden alike at every width, each as wide and as far along as there.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { dockPage, show } from '../test-support/composer-dock-page.mjs';
 
 const OWN = {
@@ -17,26 +18,31 @@ async function showBoth(page, scene) {
   if (scene.draft) await page.click('.composer-studio-stage .mx-segments button:nth-child(2)');
 }
 
-/** Narrows the preview as its handle does, and gives the conversation the same width. */
-async function bothAt(page, steps) {
+/** Narrows the preview as its handle does; its width. */
+async function narrow(page, steps) {
   const handle = '.composer-studio-handle';
   await page.focus(handle);
   await page.keyboard.press('End');
   for (let step = 0; step < steps; step += 1) await page.keyboard.press('ArrowLeft');
-  const width = await page.$eval(handle, (node) => Number(node.getAttribute('aria-valuenow')));
-  return page.evaluate(async (target) => {
-    const beside = () =>
-      document.getElementById('root').offsetWidth - document.querySelector('#root form.composer').offsetWidth;
-    // Never narrower on the way: what folds unfolds only with room to spare.
-    await window.resize(target + beside());
-    await window.settled();
-    const sides = {};
-    for (const side of ['root', 'studio']) {
+  return page.$eval(handle, (node) => Number(node.getAttribute('aria-valuenow')));
+}
+
+/** What the conversation's composer shows at a width, or the preview at its own. */
+function shownBy(page, side, width) {
+  return page.evaluate(
+    async (side, target) => {
       const root = document.getElementById(side);
       const composer = root.querySelector('form.composer');
+      if (target) {
+        const beside = root.offsetWidth - composer.offsetWidth;
+        // Down from a wider one, as the preview comes to its own: what folds unfolds only with room to spare.
+        for (const next of [900, target + beside]) await window.resize(next);
+        await window.settled();
+      }
       const zoom = composer.currentCSSZoom;
       const { left, bottom, width: whole } = composer.getBoundingClientRect();
       const zones = {};
+      const taken = {};
       const boxes = {};
       const rows = {};
       for (const [zone, places] of Object.entries(window.read(root))) {
@@ -45,18 +51,25 @@ async function bothAt(page, steps) {
         const node = root.querySelector(`[data-zone="${zone}"]`);
         const hidden = [...node.querySelectorAll('.composer-item[data-folded]')].map((item) => item.dataset.item);
         zones[zone] = { places, step: window.stepOf(zone, root), hidden };
+        taken[zone] = 0;
         for (const item of node.querySelectorAll('.composer-item > *, .composer-separator')) {
           if (!item.getClientRects().length || !item.checkVisibility({ visibilityProperty: true })) continue;
           const box = item.getBoundingClientRect();
           boxes[item.closest('[data-item]').dataset.item] = [(box.left - left) / zoom, box.width / zoom];
+          taken[zone] += box.width / zoom;
           if (zone === 'below') rows[item.closest('[data-item]').dataset.item] = (box.top - bottom) / zoom;
         }
       }
-      sides[side] = { width: Math.round(whole / zoom), zones, boxes, rows };
-    }
-    return sides;
-  }, width);
+      return { width: Math.round(whole / zoom), zones, taken, boxes, rows };
+    },
+    side,
+    width
+  );
 }
+
+const sameRow = (root, studio, id) => Math.abs(root.rows[id] - studio.rows[id]) < 2;
+const sameRows = (root, studio) =>
+  isDeepStrictEqual(studio.zones, root.zones) && Object.keys(root.rows).every((id) => sameRow(root, studio, id));
 
 for (const [name, scene] of [
   ['the default', {}],
@@ -93,15 +106,25 @@ for (const [name, scene] of [
     await showBoth(page, scene);
     const seen = new Set();
     for (const steps of [0, 3, 6, 9, 12, 15, 18, 19]) {
-      const { root, studio } = await bothAt(page, steps);
+      const width = await narrow(page, steps);
+      let root = await shownBy(page, 'root', width);
+      const studio = await shownBy(page, 'studio');
       assert.equal(root.width, studio.width);
-      assert.deepEqual(studio.zones, root.zones, `${root.width}px`);
-      assert.deepEqual(Object.keys(studio.boxes), Object.keys(root.boxes), `${root.width}px`);
-      for (const [id, [left, width]] of Object.entries(root.boxes)) {
-        const [previewLeft, previewWidth] = studio.boxes[id];
-        const off = Math.max(Math.abs(left - previewLeft), Math.abs(width - previewWidth));
-        assert.ok(off < 2, `${root.width}px, ${id}: ${studio.boxes[id]} for ${root.boxes[id]}`);
-        if (id in root.rows) assert.ok(Math.abs(root.rows[id] - studio.rows[id]) < 2, `${root.width}px, row of ${id}`);
+      if (!sameRows(root, studio)) {
+        // Chrome cuts every length to 1/64 px, under the preview's zoom of 0.82 as well: up to 0.02 px off each, half a
+        // pixel in all off a zone. One that is over the composer's room by less than that still has room in the preview,
+        // as in a composer of the next whole width.
+        root = await shownBy(page, 'root', width + 1);
+        for (const [zone, taken] of Object.entries(root.taken))
+          assert.ok(taken - studio.taken[zone] < 1, `${width}px, ${zone}: ${studio.taken[zone]} for ${taken}`);
+      }
+      assert.deepEqual(studio.zones, root.zones, `${width}px`);
+      assert.deepEqual(Object.keys(studio.boxes), Object.keys(root.boxes), `${width}px`);
+      for (const [id, [left, across]] of Object.entries(root.boxes)) {
+        const [previewLeft, previewAcross] = studio.boxes[id];
+        const off = Math.max(Math.abs(left - previewLeft), Math.abs(across - previewAcross));
+        assert.ok(off < 2, `${width}px, ${id}: ${studio.boxes[id]} for ${root.boxes[id]}`);
+        if (id in root.rows) assert.ok(sameRow(root, studio, id), `${width}px, row of ${id}`);
       }
       for (const { step, hidden } of Object.values(root.zones)) seen.add(step).add(hidden.length > 0);
     }
