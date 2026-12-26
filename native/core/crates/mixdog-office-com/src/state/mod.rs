@@ -65,6 +65,7 @@ pub(crate) struct Leftovers {
     pub owns_application: bool,
     pub app_pid: i32,
     pub app_start_ticks: i64,
+    pub app_identified: bool,
     pub app: Option<Obj>,
     pub document: Option<Obj>,
 }
@@ -80,6 +81,9 @@ pub struct SessionState {
     pub owns_application: bool,
     /// .NET ticks of the application process's start: the identity a forced cleanup is held to.
     pub app_start_ticks: i64,
+    /// The process was read from a window of the application or its document. One told only by which process appeared may be
+    /// the user's: it is never killed.
+    pub app_identified: bool,
     pub app: Option<Obj>,
     pub document: Option<Obj>,
     pub visible: bool,
@@ -109,6 +113,7 @@ impl SessionState {
             ownership: leftovers.ownership,
             owns_application: leftovers.owns_application,
             app_start_ticks: leftovers.app_start_ticks,
+            app_identified: leftovers.app_identified,
             app: leftovers.app,
             document: leftovers.document,
             visible: leftovers.mode != Mode::Background,

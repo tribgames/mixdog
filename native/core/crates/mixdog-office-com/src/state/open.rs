@@ -185,6 +185,8 @@ struct Work {
     shared_background_process: bool,
     owns_application: bool,
     process_id: i32,
+    /// `process_id` was read from a window of the application or its document, not told from which process appeared.
+    process_identified: bool,
     app_start_ticks: i64,
 }
 
@@ -276,7 +278,16 @@ impl<P: WriteProof> Opening<'_, P> {
             hwnd = wait_for_deck_window(env, work, hwnd);
         }
         let foreground_activated = mode == Mode::Visible && format == "pptx" && set_office_foreground(env, hwnd);
-        work.process_id = window_process_id(env.platform, hwnd);
+        let expected_process = std::mem::replace(&mut work.process_id, window_process_id(env.platform, hwnd));
+        if work.process_id > 0 {
+            work.process_identified = true;
+            if work.process_id != expected_process {
+                work.owns_application = work.owns_application && !self.baseline.contains(&work.process_id);
+                work.app_start_ticks = env.platform.process_start_ticks(work.process_id);
+            }
+        } else {
+            work.process_identified = false;
+        }
         if mode == Mode::Background && work.process_id == 0 {
             work.process_id = wait_new_office_process_id(env, format, self.baseline);
         }
@@ -296,6 +307,7 @@ impl<P: WriteProof> Opening<'_, P> {
             ownership: work.ownership,
             owns_application: work.owns_application,
             app_start_ticks: work.app_start_ticks,
+            app_identified: work.process_identified,
             app: work.app.take(),
             document: work.document.take(),
             visible: mode != Mode::Background,
@@ -351,6 +363,7 @@ impl<P: WriteProof> Opening<'_, P> {
         let app = env.applications.create(prog_id).map_err(text)?;
         let application_hwnd = application_hwnd(env, Some(&app), None, format);
         work.process_id = window_process_id(env.platform, application_hwnd);
+        work.process_identified = work.process_id > 0;
         if work.process_id == 0 {
             work.process_id = wait_new_office_process_id(env, format, self.baseline);
         }
@@ -390,6 +403,7 @@ pub fn open_session_state<P: WriteProof>(proof: &P, env: &Env<'_>, out: &mut Emi
         shared_background_process: false,
         owns_application: false,
         process_id: 0,
+        process_identified: false,
         app_start_ticks: 0,
     };
     let opened = Opening { proof, env: *env, out: &mut *out, request: &request, foreground_before, baseline: &baseline }.run(&mut work);
@@ -404,6 +418,7 @@ pub fn open_session_state<P: WriteProof>(proof: &P, env: &Env<'_>, out: &mut Emi
         owns_application: work.owns_application && !work.shared_background_process,
         app_pid: work.process_id,
         app_start_ticks: work.app_start_ticks,
+        app_identified: work.process_identified,
         app: work.app.take(),
         document: work.document.take(),
     });

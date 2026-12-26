@@ -104,6 +104,7 @@ pub fn reopen_background_powerpoint_session<P: WriteProof>(
     state.app_pid = opened.app_pid;
     state.owns_application = opened.owns_application;
     state.app_start_ticks = opened.app_start_ticks;
+    state.app_identified = opened.app_identified;
     state.isolated_process = opened.isolated_process;
     state.document.clone().ok_or_else(|| text(null_call()))
 }

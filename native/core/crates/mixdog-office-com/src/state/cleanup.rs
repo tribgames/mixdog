@@ -126,19 +126,22 @@ pub(crate) fn close_state(state: &mut SessionState, env: &Env<'_>) -> Cleanup {
 }
 
 /// The part of the cleanup that looks at the application's process: gone, or the same process (never another one that
-/// reused the id), waited for, and killed only when it is an isolated background application that accepted `Quit`.
+/// reused the id), waited for, and killed only when it is an isolated background application that accepted `Quit` and shows no
+/// window: a file the user opened in it since then has one. A process that was not identified is only waited for.
 fn confirm_process_exit(state: &mut SessionState, env: &Env<'_>, result: &mut Cleanup, errors: &mut Vec<String>) {
     let platform = env.platform;
     let pid = state.app_pid;
     if !platform.process_exists(pid) {
         result.process_exited = Some(true);
+    } else if !state.app_identified {
+        result.process_exited = platform.wait_for_exit(pid, EXIT_WAIT_MS).then_some(true);
     } else if state.app_start_ticks <= 0 || platform.process_start_ticks(pid) != state.app_start_ticks {
         errors.push("Application process identity changed; forced cleanup refused.".to_owned());
     } else {
         let mut exited = platform.wait_for_exit(pid, EXIT_WAIT_MS);
         result.process_exited = Some(exited);
         let mut confirmed = true;
-        if !exited && result.application_quit && state.mode == super::Mode::Background {
+        if !exited && result.application_quit && state.mode == super::Mode::Background && platform.visible_window_count_for_process(pid) == 0 {
             if platform.kill_process(pid) {
                 result.forced_process_cleanup = true;
                 exited = platform.wait_for_exit(pid, KILL_WAIT_MS);

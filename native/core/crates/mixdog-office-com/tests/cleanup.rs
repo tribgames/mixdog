@@ -21,6 +21,7 @@ use mixdog_office_com::office::Env;
 use mixdog_office_com::office::ScriptedApplications;
 use mixdog_office_com::platform::ExclusiveStream;
 use mixdog_office_com::platform::FakePlatform;
+use mixdog_office_com::platform::FakeWindow;
 use mixdog_office_com::platform::FontSet;
 use mixdog_office_com::platform::Platform;
 use mixdog_office_com::platform::RunningObject;
@@ -243,6 +244,7 @@ fn make(format: &str, ownership: Ownership, owns_application: bool, others: i64)
         ownership,
         owns_application,
         app_start_ticks: 0,
+        app_identified: true,
         app: Some(probe(&shared, Part::Application, 1)),
         document: Some(probe(&shared, part, 3)),
         visible: false,
@@ -407,6 +409,18 @@ fn a_background_application_that_accepted_quit_but_stays_is_killed_and_a_visible
 }
 
 #[test]
+fn an_application_that_shows_a_window_after_quit_holds_a_file_of_the_user_and_is_not_killed() {
+    let platform = FakePlatform::new();
+    platform.add_process(PID, "POWERPNT", START_TICKS);
+    platform.add_window(FakeWindow::new(9, PID, "PPTFrameClass", "his deck - PowerPoint"));
+    let mut fixture = owned_with_process("pptx", Mode::Background);
+    let result = close(&mut fixture.state, &platform);
+    assert!(platform.process_exists(PID), "not killed");
+    assert!(!result.forced_process_cleanup);
+    assert_eq!(result.errors, ["Owned Office application is still running after cleanup."]);
+}
+
+#[test]
 fn a_background_application_that_refused_quit_is_not_killed() {
     let platform = FakePlatform::new();
     platform.add_process(PID, "EXCEL", START_TICKS);
@@ -448,25 +462,39 @@ fn chart_excel(platform: &FakePlatform) -> (ChartExcel, Rc<Counters>) {
     platform.add_process(PID, "EXCEL", START_TICKS);
     let shared = Rc::new(Counters::default());
     let mut registry = ChartExcel::default();
-    registry.insert_application("hwnd:77", probe(&shared, Part::Application, 9));
-    registry.insert_application("hwnd:77", probe(&shared, Part::Application, 10));
-    registry.add_process(PID);
-    registry.add_process(PID);
+    registry.insert_application("hwnd:77", probe(&shared, Part::Application, 9), PID, START_TICKS);
+    registry.insert_application("hwnd:77", probe(&shared, Part::Application, 10), PID, START_TICKS);
     (registry, shared)
 }
 
 #[test]
-fn the_chart_excel_applications_are_quit_released_and_a_survivor_is_killed() {
+fn the_empty_chart_excel_applications_are_quit_and_released_and_never_killed() {
     let platform = FakePlatform::new();
     let (mut registry, shared) = chart_excel(&platform);
-    assert_eq!(registry.process_ids(), [PID], "a process id is tracked once");
+    assert_eq!(registry.process_ids(), [PID], "a key already tracked is not tracked twice");
     let applications = ScriptedApplications::new();
     let env = Env { platform: &platform, applications: &applications };
-    assert_eq!(registry.close(true, &env), 1, "a key already tracked is not tracked twice");
+    assert_eq!(registry.close(true, &env), 1);
     assert!(shared.alerts_off.get());
     assert_eq!(shared.quits.get(), 1);
-    assert!(!platform.process_exists(PID), "an Excel that outlived 500 ms is killed");
+    assert!(platform.process_exists(PID), "an Excel that takes its time is left to end by itself");
     assert!(registry.is_empty());
+}
+
+#[test]
+fn a_chart_excel_whose_process_is_not_the_one_registered_is_left_alone() {
+    let platform = FakePlatform::new();
+    platform.add_process(PID, "EXCEL", START_TICKS + 1);
+    let applications = ScriptedApplications::new();
+    let env = Env { platform: &platform, applications: &applications };
+    for start_ticks in [START_TICKS, 0] {
+        let shared = Rc::new(Counters::default());
+        let mut registry = ChartExcel::default();
+        registry.insert_application("hwnd:77", probe(&shared, Part::Application, 9), PID, start_ticks);
+        registry.close(true, &env);
+        assert_eq!(shared.quits.get(), 0);
+    }
+    assert!(platform.process_exists(PID));
 }
 
 #[test]

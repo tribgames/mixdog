@@ -370,7 +370,7 @@ fn saveas2_failing_falls_back_to_saveas_and_a_failing_save_closes_the_new_docume
         .expect("failed");
     fake.finish();
     assert_eq!(error, "disk full", "the cleanup was complete: nothing is appended");
-    assert!(!world.platform.process_exists(500), "an isolated empty application that accepted Quit is ended");
+    assert!(world.platform.process_exists(500), "told to quit, but known only by its appearance: it may be a Word the user started");
     assert_eq!(world.stderr.text(), "");
 }
 
@@ -513,7 +513,7 @@ fn a_failed_open_is_cleaned_up_and_the_error_is_the_opens() {
     fake.finish();
     assert_eq!(error, "Word cannot open it");
     assert_eq!(world.stdout.text(), identity_line(500));
-    assert!(!world.platform.process_exists(500), "the application the host started is gone with the failed open");
+    assert!(world.platform.process_exists(500), "told to quit, but known only by its appearance: it may be a Word the user started");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
