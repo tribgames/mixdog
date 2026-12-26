@@ -61,6 +61,12 @@ impl From<ProviderError> for InstallFailure {
     }
 }
 
+impl From<InstallFailure> for ProviderError {
+    fn from(failure: InstallFailure) -> Self {
+        failure.free_bytes.map_or(Self::Failed(failure.message), Self::DiskCritical)
+    }
+}
+
 impl From<QueueError> for ProviderError {
     fn from(e: QueueError) -> Self {
         Self::Failed(e.to_string())
@@ -1606,7 +1612,7 @@ impl LocalProvider {
             return failed(format!("[local-provider] unknown model: {model_id}"));
         }
         let (_, done) = self.start_installation("model", Some(model_id)).await?;
-        wait(done).await.map_err(ProviderError::Failed)
+        Ok(wait(done).await?)
     }
 
     pub async fn discard_installation(&self, phase: &str, model_id: Option<&str>) -> Result<(), ProviderError> {

@@ -29,6 +29,100 @@ fn a_setter_refusal_with_a_code_answers_that_code() {
     }
 }
 
+struct NoFeatureEffects;
+
+#[async_trait]
+impl crate::tool_modules::FeatureEffects for NoFeatureEffects {
+    async fn prepare_office_fonts(&self) {}
+    async fn sync_local_provider_registry(&self, _: bool) {}
+    fn invalidate_context_status_cache(&self) {}
+    fn invalidate_pre_session_tool_surface(&self) {}
+}
+
+/// What `method` answers over the real host when the runtime install it waits on is refused by a disk with 5 bytes free.
+async fn answer_to_a_full_disk(method: &str, params: Value) -> CoreError {
+    use mixdog_services::effort_judge::JudgeLanes;
+    use mixdog_services::effort_judge::install::Manifest;
+    use mixdog_services::effort_judge::judge::EffortJudgeModel;
+    use mixdog_services::effort_judge::model::{ModelConfig, OrtRuntime};
+    use mixdog_services::local_provider::assets::{AssetError, ReqwestFetcher};
+    use mixdog_services::local_provider::hugging_face::ReqwestHf;
+    use mixdog_services::local_provider::installations::InstallFailure;
+    use mixdog_services::local_provider::provider::{LocalProvider, Parts};
+    use mixdog_services::local_provider::server_process::{LoopbackHealth, SystemLauncher, Timing};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let tokens = mixdog_rt::testing::tokens();
+    let publisher = Arc::new(MockStatePublisher::default());
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let (config, _) = Config::open(root.join("mixdog-config.json"), publisher.clone(), lanes).await.unwrap();
+    let manager = Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default());
+    let processes = mixdog_services::tidy::process::Processes::new(manager, tokens.durability_io);
+    let provider = LocalProvider::new(Parts {
+        data_dir: root.to_owned(),
+        fetcher: Arc::new(ReqwestFetcher::default()),
+        processes: processes.clone(),
+        hf_http: Box::new(ReqwestHf::default()),
+        launcher: Arc::new(SystemLauncher::new(&processes)),
+        health: Arc::new(LoopbackHealth::default()),
+        timing: Timing::default(),
+        idle_ttl_seconds: Some(0),
+        platform_key: Some("win32-x64-nvidia".into()),
+        enabled: false,
+    });
+    let judge = ModelConfig { dir: root.join("judge"), explicit: true, ort_library: OrtRuntime::NoBinding };
+    let cancel = mixdog_rt::CancellationToken::new();
+    let host = crate::tool_modules::ServicesToolModulesHost::new(
+        crate::tool_modules::HostParts {
+            local_provider: provider.clone(),
+            installation_command_error: Arc::new(|| None),
+            embedder: None,
+            judge: EffortJudgeModel::new(judge, JudgeLanes::of(&tokens)).unwrap(),
+            judge_manifest: Manifest::bundled().unwrap(),
+            secrets: Arc::new(mixdog_secrets::MemoryStore::default()),
+            tick: Default::default(),
+            plugin_data: root.to_owned(),
+            tidy_job: Arc::default(),
+            processes,
+            fetcher: Arc::new(ReqwestFetcher::default()),
+            effects: Arc::new(NoFeatureEffects),
+            read_lane: tokens.interactive_io,
+        },
+        cancel.clone(),
+    );
+    let modules = ToolModules::with_env(config.clone(), host, publisher, cancel.clone(), Arc::new(|_| None));
+    let settings = Settings::new(config.clone(), Arc::new(NoEffects), Arc::new(|_| None));
+    let styles = OutputStyles::new(config.clone(), root.join("output-styles"), root.join("data"));
+    let service = ConfigService::new(config, modules, settings, styles);
+
+    let (release, refused) = tokio::sync::oneshot::channel::<()>();
+    let (_, _running) = provider.installs.track("runtime", None, |_, _| async move {
+        let _ = refused.await;
+        Err(InstallFailure::from(AssetError::DiskCritical(5)))
+    });
+    // The call joins the running install at its first poll; only then is the install refused.
+    let (answer, _) = tokio::join!(biased; service.dispatch(method, &params, false), async { release.send(()) });
+    cancel.cancel();
+    answer.unwrap_err()
+}
+
+fn assert_full_disk(error: CoreError) {
+    let CoreError::DomainError { code, detail, message, .. } = error else { panic!("{error:?}") };
+    assert_eq!(code.as_deref(), Some("LOCAL_PROVIDER_DISK_CRITICAL"), "{message:?}");
+    assert_eq!(detail.as_deref(), Some(&mixdog_protocol::DomainErrorDetail::DiskCritical { free_bytes: 5 }));
+}
+
+#[tokio::test]
+async fn installing_the_local_provider_on_a_full_disk_answers_its_code_and_free_bytes() {
+    assert_full_disk(answer_to_a_full_disk("config/installBuiltinFeature", json!({ "name": "localProvider" })).await);
+}
+
+#[tokio::test]
+async fn turning_the_local_provider_on_with_a_full_disk_answers_its_code_and_free_bytes() {
+    assert_full_disk(answer_to_a_full_disk("config/setBuiltinToolEnabled", json!({ "name": "localProvider", "enabled": true })).await);
+}
+
 /// `setProfile(input)`: the wire carries the object as the `input` param next to `opId`, and the
 /// answer and a later `getProfile` show what it set.
 #[tokio::test]

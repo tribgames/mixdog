@@ -18,7 +18,7 @@ use crate::media::store::now_ms;
 
 pub type Progress = Arc<dyn Fn(Map<String, Value>) + Send + Sync>;
 /// `None` while running, then the operation's result.
-pub type Completion = watch::Receiver<Option<Result<Value, String>>>;
+pub type Completion = watch::Receiver<Option<Result<Value, InstallFailure>>>;
 /// Claims the commit point after the operation succeeds, unless Stop won.
 pub(super) type BeginCommit = Box<dyn FnOnce() -> bool + Send>;
 
@@ -108,7 +108,7 @@ struct Entry {
     /// This installation's one result channel. A waiter subscribes (and the operation settles it)
     /// under the `entries` lock, so a waiter is bound to exactly the installation it joined and
     /// can neither miss its result nor receive another installation's.
-    done: watch::Sender<Option<Result<Value, String>>>,
+    done: watch::Sender<Option<Result<Value, InstallFailure>>>,
 }
 
 #[derive(Default)]
@@ -257,7 +257,7 @@ impl Installations {
             if let Some(entry) = this.entries.lock().unwrap().get_mut(&key) {
                 let (result, update) = if entry.cancel.is_cancelled() {
                     (
-                        Err("aborted".to_owned()),
+                        Err("aborted".into()),
                         Map::from_iter([("state".into(), json!("paused")), ("stage".into(), json!("paused")), ("error".into(), Value::Null)]),
                     )
                 } else {
@@ -272,7 +272,7 @@ impl Installations {
                             update
                         }
                     };
-                    (result.map_err(|failure| failure.message), update)
+                    (result, update)
                 };
                 entry.status.extend(update);
                 entry.status.insert("updatedAt".into(), json!(now_ms()));
@@ -324,7 +324,7 @@ impl Installations {
 }
 
 /// Waits for the installation's outcome.
-pub async fn wait(mut completion: Completion) -> Result<Value, String> {
+pub async fn wait(mut completion: Completion) -> Result<Value, InstallFailure> {
     loop {
         if let Some(result) = completion.borrow_and_update().clone() {
             return result;
@@ -460,9 +460,9 @@ mod tests {
         let asset = AssetError::DiskCritical(5);
         let update = RuntimeUpdateError { free_bytes: Some(5), ..RuntimeUpdateError::download_failed(asset.to_string()) };
         for failure in [InstallFailure::from(asset), InstallFailure::from(update)] {
-            let sentence = failure.message.clone();
+            let (sentence, whole) = (failure.message.clone(), failure.clone());
             let (_, done) = installs.track("model", Some("m"), move |_, _| async move { Err(failure) });
-            assert_eq!(wait(done).await, Err(sentence.clone()));
+            assert_eq!(wait(done).await, Err(whole));
             let job = installs.status()[0].clone();
             assert_eq!((&job["errorCode"], &job["freeBytes"]), (&json!("LOCAL_PROVIDER_DISK_CRITICAL"), &json!(5)));
             assert!(sentence.ends_with("The disk is almost full (5 B free). Free up space, then try again.") && job["error"] == sentence, "{job}");
@@ -473,7 +473,7 @@ mod tests {
     async fn a_failure_is_reported_and_a_new_attempt_starts_a_new_job() {
         let installs = Arc::new(Installations::default());
         let (first, rx) = installs.track("model", Some("m"), |_, _| async { Err("disk full".into()) });
-        assert_eq!(wait(rx).await, Err("disk full".to_owned()));
+        assert_eq!(wait(rx).await, Err("disk full".into()));
         let failed = installs.status()[0].clone();
         assert_eq!((&failed["state"], failed.get("errorCode")), (&json!("failed"), None));
         let (second, rx) = installs.track("model", Some("m"), |_, _| async { Ok(json!(1)) });
