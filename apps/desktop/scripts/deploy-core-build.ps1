@@ -4,6 +4,9 @@
 
   One build at a time for this user: the worktree belongs to the deploy alone, and a checkout under a running cargo
   would mix two commits. The mutex is released by the OS when this process dies, so a killed build blocks nothing.
+  -Ahead (deploy-core-prebuild.ps1) builds a core no deploy has asked for yet: it never waits for the worktree, takes only
+  what other builds leave (cargo-gate.ps1, MIXDOG_GATE_PREBUILD), and ends as soon as a deploy's build wants the worktree.
+  What it compiled stays in the target, so that deploy goes on from there.
   Writes -ResultPath (exitCode, artifactDir, reused, buildMs) whatever happens.
 #>
 [CmdletBinding()]
@@ -18,10 +21,12 @@ param(
     [string]$CargoGate = '',
     [string]$CoreProfile = 'release-local',
     # The installed mixdogd: its artifact is kept when the store is pruned.
-    [string]$InstalledCore = ''
+    [string]$InstalledCore = '',
+    [switch]$Ahead
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'deploy-guard.ps1')
 $helper = Join-Path $PSScriptRoot 'deploy-core-artifact.mjs'
 $startedAt = [DateTime]::UtcNow.ToString('o')
 $total = [Diagnostics.Stopwatch]::StartNew()
@@ -48,12 +53,28 @@ function Invoke-Helper {
     return ($text | ConvertFrom-Json)
 }
 
-$mutex = [Threading.Mutex]::new($false, 'Local\mixdog-deploy-core-build')
+$lockName = Get-CoreBuildLockName
+$mutex = [Threading.Mutex]::new($false, $lockName)
+$stop = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$lockName-stop")
 $owned = $false
 try {
-    try { $owned = $mutex.WaitOne() }
-    catch [Threading.AbandonedMutexException] { $owned = $true }
     $gate = if ($CargoGate -and (Test-Path -LiteralPath $CargoGate -PathType Leaf)) { $CargoGate } else { '' }
+    if ($Ahead) {
+        if (-not $gate) { throw 'a core is built ahead only through the build gate' }
+        # The task that starts it runs low; what this process does itself holds the worktree a deploy may want, and is little.
+        # The compilers run at Idle priority whatever this is (MIXDOG_GATE_PREBUILD).
+        (Get-Process -Id $PID).PriorityClass = 'Normal'
+        try { $owned = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (-not $owned) { throw 'another core build runs' }
+        [void]$stop.Reset()
+    }
+    while (-not $owned) {
+        try { $owned = $mutex.WaitOne(1000) }
+        catch [Threading.AbandonedMutexException] { $owned = $true }
+        # Set again every second: a build ahead that has just started clears the event first.
+        if (-not $owned) { [void]$stop.Set() }
+    }
     $where = Invoke-Helper @('--action=locations', "--gate=$gate")
     # Another deploy may have stored these inputs while this one waited for the worktree.
     $privateRoot = if ($PrivateRoot) { $PrivateRoot } else { $Repo }
@@ -83,7 +104,8 @@ try {
         $messages = [IO.StreamWriter]::new($messagesPath, $false, [Text.UTF8Encoding]::new($false))
         $route = { param($line) if ($line.StartsWith('{"reason":')) { $messages.WriteLine($line) } else { Write-Log $line } }
         # The gate's slot for deploy builds: an agent's test builds holding its four shared slots never queue this one.
-        $env:MIXDOG_GATE_DEPLOY_BUILD = '1'
+        if ($Ahead) { $env:MIXDOG_GATE_PREBUILD = '1'; $env:MIXDOG_GATE_STOP_EVENT = "$lockName-stop" }
+        else { $env:MIXDOG_GATE_DEPLOY_BUILD = '1' }
         $build = [Diagnostics.Stopwatch]::StartNew()
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
@@ -94,11 +116,12 @@ try {
         }
         finally {
             $ErrorActionPreference = $previous
-            Remove-Item Env:MIXDOG_GATE_DEPLOY_BUILD -ErrorAction SilentlyContinue
+            Remove-Item Env:MIXDOG_GATE_DEPLOY_BUILD, Env:MIXDOG_GATE_PREBUILD, Env:MIXDOG_GATE_STOP_EVENT -ErrorAction SilentlyContinue
             $messages.Dispose()
         }
         $build.Stop()
         $result.buildMs = [math]::Round($build.Elapsed.TotalMilliseconds)
+        if ($Ahead -and $cargoExit -ne 0 -and $stop.WaitOne(0)) { throw 'told to stop' }
         if ($cargoExit -ne 0) { throw "cargo build exited with $cargoExit" }
     }
     finally { Pop-Location }
@@ -117,6 +140,7 @@ catch {
 finally {
     if ($owned) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
+    $stop.Dispose()
     Remove-Item -LiteralPath $messagesPath -Force -ErrorAction SilentlyContinue
     $total.Stop()
     $result.startedAt = $startedAt

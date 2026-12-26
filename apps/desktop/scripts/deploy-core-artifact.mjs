@@ -437,6 +437,18 @@ export async function lookupArtifact({
   return null;
 }
 
+/** Whether a core built from commit `left` and one built from `right` read the same files: the workspace, the toolchain
+ *  pin, and every file outside the workspace a stored build read. */
+export async function sameCoreInputs({ repo, left, right, store }) {
+  const paths = [
+    ...CORE_ROOT_INPUTS,
+    ...TOOLCHAIN_FILES,
+    ...(await readManifests(store)).flatMap((manifest) => manifest.external ?? []),
+  ];
+  const [ours, theirs] = await Promise.all([left, right].map((commit) => objectIds(repo, commit, paths)));
+  return stableJson(ours) === stableJson(theirs);
+}
+
 /** The worktree holds exactly `commit`: its HEAD, and no file that differs from it, untracked ones included. */
 async function assertWorktreeAt(worktree, commit) {
   const wanted = await commitOf(worktree, commit);
@@ -601,6 +613,10 @@ async function main() {
           privateRoot: args['private-root'] || args.repo,
           profile,
         })
+      );
+    case 'same-core':
+      return print(
+        await sameCoreInputs({ repo: need('repo'), left: need('left'), right: need('right'), store: need('store') })
       );
     case 'prepare':
       return print({
