@@ -374,7 +374,7 @@ async fn a_tool_the_provider_refused_stays_out_of_the_sessions_next_turn() {
 struct RefusesByModel {
     inner: Arc<ArmedRefusal>,
     refusals: Arc<Mutex<Vec<(&'static str, ProviderError)>>>,
-    /// A model, the wire a session is pinned to for it, and the wire its requests go out on.
+    /// A model, the wire a session is pinned to for it (empty: none), and the wire its requests go out on.
     wires: Vec<(&'static str, &'static str, &'static str)>,
     asked: Arc<Mutex<Vec<Arc<ModelRequest>>>>,
 }
@@ -427,11 +427,11 @@ impl mixdog_core_api::domain::provider::WireRouting for RefusesByModel {
         _: &mixdog_core_api::domain::provider::WireRouteContext,
     ) -> Result<Option<mixdog_core_api::domain::provider::WireRoute>, ProviderError> {
         let wire = self.wires_of(model).0.to_owned();
-        Ok(Some(mixdog_core_api::domain::provider::WireRoute { wire, source: "catalog".into(), profile_id: String::new() }))
+        Ok((!wire.is_empty()).then(|| mixdog_core_api::domain::provider::WireRoute { wire, source: "catalog".into(), profile_id: String::new() }))
     }
 }
 
-/// A tool refused after a fallback in the middle of a turn is left out on the wire family that refused it, whichever of the
+/// A tool refused after a fallback in the middle of a turn is left out on the route that refused it, whichever of the
 /// provider, the model and the wire the fallback moved, and the route it left keeps the tools it was sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_refused_after_a_fallback_stays_out_on_the_route_that_refused_it() {
@@ -448,6 +448,7 @@ async fn a_tool_refused_after_a_fallback_stays_out_on_the_route_that_refused_it(
         ("openai-oauth", ("m2", "messages", "messages")),
         ("openai-oauth", ("m2", "chat", "messages")),
         ("primary", ("m2", "messages", "messages")),
+        ("primary", ("m2", "", "messages")),
     ];
     for (left, landed) in rows {
         let (primary, fallback, _) = switched_off_pair(3);
@@ -516,7 +517,7 @@ async fn a_tool_refused_after_a_fallback_stays_out_on_the_route_that_refused_it(
         assert_eq!([offered(0), offered(1), offered(2)], [true, true, false]);
         kept.push((offered(3), asked[4].tools == asked[0].tools));
     }
-    assert_eq!(kept, [(false, true); 4], "offered again where it was refused, and the tools of the route that refused nothing");
+    assert_eq!(kept, [(false, true); 5], "offered again where it was refused, and the tools of the route that refused nothing");
 }
 
 /// A → B → C with A not available at preflight and B a removed custom provider (no family serves it): B is absent, not

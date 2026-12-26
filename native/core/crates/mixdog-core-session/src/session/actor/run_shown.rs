@@ -24,6 +24,13 @@ impl SessionActor {
                     }
                 }
             }
+            RunShown::ThoughtDone(thought) if thought.shows() => {
+                self.show_stored(Some(&turn), thought.id.as_str(), thought.row());
+            }
+            RunShown::ThoughtDone(thought) => {
+                let item = ThreadItem::Reasoning { id: thought.id.clone(), summary: Vec::new(), content: Vec::new(), meta: Default::default() };
+                self.end_unshown(&turn, thought.id, Some(item));
+            }
             RunShown::TextSettled(item) => {
                 self.settled_texts.push(item.clone());
                 // The streamed text as it stands: the live item the deltas built (none when nothing streamed into it). Whether
@@ -73,7 +80,7 @@ impl SessionActor {
                 for part in parts {
                     let (id, said, row) = match part {
                         ShownPart::Text(id, text) => (id.clone(), !text.trim().is_empty(), json!({ "kind": "assistant", "id": id.as_str(), "text": text })),
-                        ShownPart::Thought(thought) => (thought.id.clone(), !thought.text.trim().is_empty(), thought.row()),
+                        ShownPart::Thought(thought) => (thought.id.clone(), thought.shows(), thought.row()),
                     };
                     // Blank text is no row, as at a settle before a tool call: its item ends with nothing stored, and a client's
                     // live row of it ends on its completion, which folds to no row.

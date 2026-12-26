@@ -1226,18 +1226,44 @@ pub(crate) enum ProducerMsg {
     },
 }
 /// A thought of the model: its row's id, what it said, and when it began and ended.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Thought {
     pub id: ItemId,
     pub text: String,
     pub started_at: i64,
     pub at: i64,
+    /// Its provider keeps its words to itself: the row says only that the model thought, and how long.
+    pub redacted: bool,
 }
 
 impl Thought {
     /// Its transcript row.
     pub fn row(&self) -> Value {
-        serde_json::json!({ "kind": "reasoning", "id": self.id.as_str(), "content": [self.text], "at": self.at, "startedAt": self.started_at })
+        let content = if self.redacted { Vec::new() } else { vec![self.text.as_str()] };
+        let mut row = serde_json::json!({ "kind": "reasoning", "id": self.id.as_str(), "content": content, "at": self.at, "startedAt": self.started_at });
+        if self.redacted {
+            row["redacted"] = Value::Bool(true);
+        }
+        row
+    }
+
+    /// Its item as it begins.
+    pub fn begun(&self) -> ThreadItem {
+        let mut meta = mixdog_protocol::ItemMeta { at: Some(self.started_at), ..Default::default() };
+        if self.redacted {
+            meta.ext.insert("redacted".into(), Value::Bool(true));
+        }
+        ThreadItem::Reasoning { id: self.id.clone(), summary: Vec::new(), content: Vec::new(), meta }
+    }
+
+    /// Whether `meta` is that of a redacted thought's item.
+    pub fn redacted_in(meta: &mixdog_protocol::ItemMeta) -> bool {
+        meta.ext.get("redacted") == Some(&Value::Bool(true))
+    }
+
+    /// Whether there is a row of it to show: one that says nothing after all has none.
+    pub fn shows(&self) -> bool {
+        self.redacted || !self.text.trim().is_empty()
     }
 }
 
@@ -1256,6 +1282,8 @@ pub(crate) enum RunShown {
     Usage(UsageReport),
     /// The finished `Reasoning` item (`item/completed`).
     Reasoning(Box<ThreadItem>),
+    /// A finished thought ahead of everything its response showed: a row of its own.
+    ThoughtDone(Thought),
     /// The assistant text streamed before a tool call, final as the call starts (`settleSegmentBeforeToolCall`): its row
     /// until the assistant row that carries it is committed under the same id.
     TextSettled(ItemId),
@@ -1609,6 +1637,12 @@ impl RunPort {
     /// assistant row committed under the same id takes its place.
     pub async fn text_settled(&self, item: ItemId) -> Result<(), RunError> {
         self.shown(RunShown::TextSettled(item)).await
+    }
+
+    /// A thought the run started (`item_started`) before its response showed anything is over: `item/completed`, and a row of
+    /// its own unless it said nothing ([`Thought::shows`]).
+    pub async fn thought_done(&self, thought: Thought) -> Result<(), RunError> {
+        self.shown(RunShown::ThoughtDone(thought)).await
     }
 
     /// A thought the run started (`item_started`) after its response had shown text or a call is over: `item/completed` with

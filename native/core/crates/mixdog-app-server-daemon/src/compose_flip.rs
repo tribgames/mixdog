@@ -1820,15 +1820,17 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
 }
 
 /// The sessions' runtime hooks with the saved-login turn count started first and stopped last: a runtime's fills are admitted from
-/// its start, which the actor reports before it takes any work.
+/// its start, which the actor reports before it takes any work. A start also sweeps the office journals left behind.
 struct SavedLoginRuntimeHooks {
     inner: Arc<dyn mixdog_core_session::session::runtime_hooks::RuntimeHooks>,
     clock: Arc<mixdog_core_session::session::secret_input::SavedLoginTurnClock>,
+    office: crate::office_startup::OfficeStartup,
 }
 
 impl mixdog_core_session::session::runtime_hooks::RuntimeHooks for SavedLoginRuntimeHooks {
     fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
         self.clock.runtime_started(thread, runtime);
+        self.office.started(thread);
         self.inner.started(thread, runtime);
     }
 
@@ -4545,8 +4547,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let late_live_workspace = late_live_workspace.clone();
             let late_draft_settings = late_draft_settings.clone();
             let (reuses, side_store, late_live_rooms, session_ext_host) = (reuses.clone(), side_store.clone(), late_live_rooms.clone(), b.ext_host.clone());
-            let office_startup =
-                crate::office_startup::OfficeStartup::new(handoff_hub.clone(), b.ext_host.clone(), b.tokens.maintenance_io, b.data_dir.clone());
+            let office_startup = crate::office_startup::OfficeStartup::new(b.ext_host.clone(), b.tokens.maintenance_io, b.data_dir.clone());
             let mcp_glue = mcp.glue.clone();
             // The sessions' lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `StopFailure`, `SessionEnd`, `CwdChanged`) over the one bus; a moved folder reconciles the session's MCP scope.
             let lifecycle: Arc<dyn mixdog_core_session::session::lifecycle_hooks::LifecycleHooks> =
@@ -4752,7 +4753,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 live_workspace: live_workspace.clone(),
                 context_status: context_status.clone(), // the load's status pass fills the display fields from the one context world
                 turn_admission: late_turn_admission.clone(),
-                runtime_hooks: Arc::new(SavedLoginRuntimeHooks { inner: office_startup, clock: saved_login_turns.clone() }),
+                runtime_hooks: Arc::new(SavedLoginRuntimeHooks { inner: handoff_hub.clone(), clock: saved_login_turns.clone(), office: office_startup }),
                 resumed_tools: route_facts_ai.clone(), // `AiRouteFacts` is the `ResumedTools` too
                 room_members: late_room_members.clone(),
                 rooms: late_list_rooms.clone(),

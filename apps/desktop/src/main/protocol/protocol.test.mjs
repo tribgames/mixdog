@@ -920,15 +920,17 @@ test('an approval is answered only on the client that asked it: a reopened conne
   };
   first.emit({ type: 'serverRequest', request: ask });
   await connection.reopen();
-  // The new core asks again under the same id for another thread; the old card must not answer it.
+  // The new core asks again under the same id for another thread; the old card must not answer it: its answer names its own
+  // thread, which the core is not asking.
   second.emit({ type: 'serverRequest', request: { ...ask, params: { ...ask.params, threadId: 'pane-2' } } });
+  const answer = (threadId) => ({
+    method: 'thread/approval/answer',
+    params: { threadId, approvalId: '7', result: { approved: true } },
+  });
   assert.equal(await lane.resolveToolApproval('pane-1', '7', { approved: true }), false);
-  const answered = (client) => client.calls.filter((call) => call.method === 'thread/approval/answer');
-  assert.deepEqual([answered(first), answered(second)], [[], []]);
   await lane.resolveToolApproval('pane-2', '7', { approved: true });
-  assert.deepEqual(answered(second), [
-    { method: 'thread/approval/answer', params: { threadId: 'pane-2', approvalId: '7', result: { approved: true } } },
-  ]);
+  const answered = (client) => client.calls.filter((call) => call.method === 'thread/approval/answer');
+  assert.deepEqual(answered(second), [answer('pane-1'), answer('pane-2')]);
   assert.deepEqual(answered(first), []);
 });
 test('a first connection that failed is opened again by the next call; what attaches to the link is told it is ready, and the replacement is announced', async () => {

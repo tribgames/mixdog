@@ -1,6 +1,3 @@
-// Transparent names for existing callback/record shapes; no ownership or ordering change.
-type DelegatedHandoff = (CopyFor, Vec<(String, Delegated, u64)>);
-
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -15,6 +12,8 @@ use serde_json::Value;
 pub type Answer = Arc<dyn Fn(Decision) -> BoxFuture<'static, Result<bool, CoreError>> + Send + Sync>;
 /// `copyFor(chat, { title })`: the request as that chat shows it.
 pub type CopyFor = Arc<dyn Fn(&str, &str) -> Value + Send + Sync>;
+
+type DelegatedHandoff = (CopyFor, Vec<(String, Delegated, u64)>);
 
 /// `{ id, sessionId, request, answer }`: `session_id` is the conversation that shows it.
 #[derive(Clone)]

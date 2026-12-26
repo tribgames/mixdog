@@ -206,6 +206,7 @@ fn spec(id: &str, owner: &str, started: u64) -> TaskSpec {
         command: format!("cmd {id}"),
         cwd: "C:\\work".into(),
         owner: Some(owner.to_owned()),
+        powershell: false,
         foreground: false,
         process: None,
         started_at_ms: started,

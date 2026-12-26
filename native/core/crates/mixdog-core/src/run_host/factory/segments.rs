@@ -27,7 +27,7 @@ struct Segment {
     len: usize,
     /// How many of the response's tool calls streamed before it.
     after: usize,
-    /// It is a thought that came after something else the response showed.
+    /// It is a thought that came after something else the response showed, or whose words were still to come as its text began.
     thought: Option<Thought>,
 }
 
@@ -91,10 +91,19 @@ impl Segments {
         self.calls > 0 || self.open.is_some() || !self.closed.is_empty()
     }
 
-    /// A thought that came after what the response has shown so far.
+    /// A thought that came after what the response has shown so far; one that has its place already is told anew there.
     pub(super) fn thought(&mut self, thought: Thought) {
+        if let Some(segment) = self.closed.iter_mut().find(|segment| segment.id == thought.id) {
+            segment.thought = Some(thought);
+            return;
+        }
         self.close();
         self.closed.push(Segment { id: thought.id.clone(), len: 0, after: self.calls, thought: Some(thought) });
+    }
+
+    /// The thought `id` shows no row: its place goes.
+    pub(super) fn withdraw(&mut self, id: &ItemId) {
+        self.closed.retain(|segment| segment.id != *id);
     }
 
     /// The segments taken whole as a dead attempt's shown output settles for display only, the next attempt starting
@@ -122,7 +131,7 @@ impl Segments {
 
     /// The response's segments, taken whole as its message commits: the row's id (its first text's; none when it showed no
     /// text) and what the row's `meta` names of the showing, which the transcript reads back to show the same rows. `segments`
-    /// when the text was not shown whole before the calls, as more than one or after a call (`[{id, len, after}]`, `len` in
+    /// when the text was not shown whole before the calls, as more than one or after a call, or a thought is among it (`[{id, len, after}]`, `len` in
     /// bytes of the shown text, `after` the tool calls before it; `thought` the row of a thought among them), and `shownText`
     /// when progress updates were shown among it: the text shown, which the message's own text then is not. `answerId`, when
     /// that row is not just the response's own text: the segment its answer is (none: only updates were shown).
@@ -133,7 +142,7 @@ impl Segments {
         let (shown, updates, answer) = (std::mem::take(&mut self.shown), std::mem::take(&mut self.updates), self.answer.take());
         let first = all.iter().find(|segment| segment.thought.is_none()).map(|segment| segment.id.clone());
         let mut named = serde_json::Map::new();
-        if all.len() > 1 || all.first().is_some_and(|segment| segment.after > 0) {
+        if all.len() > 1 || all.first().is_some_and(|segment| segment.after > 0 || segment.thought.is_some()) {
             let segments = all.iter().map(|Segment { id, len, after, thought }| {
                 let mut segment = json!({ "id": id.as_str(), "len": len, "after": after });
                 if let Some(thought) = thought {
@@ -151,6 +160,25 @@ impl Segments {
         }
         (first, named)
     }
+}
+
+/// The segments a crashed run's draft was shown as: its `text`, cut where its `thoughts` stood.
+pub(super) fn drafted_segments(text: &str, thoughts: Vec<mixdog_core_session::session::turn_draft::DraftThought>) -> Segments {
+    let mut segments = Segments::default();
+    let mut at = 0;
+    for held in thoughts.into_iter().filter(|held| held.thought.shows()) {
+        // The place is that of the text as redacted when the draft was written, and what the file has of the text may end before it.
+        let to = (at..=held.behind.min(text.len())).rev().find(|to| text.is_char_boundary(*to)).unwrap_or(at);
+        if to > at {
+            segments.extend(&text[at..to], false);
+        }
+        segments.thought(held.thought);
+        at = to;
+    }
+    if at < text.len() {
+        segments.extend(&text[at..], false);
+    }
+    segments
 }
 
 /// `row`'s `meta` with what it names of how its reply was shown ([`Segments::take`]).

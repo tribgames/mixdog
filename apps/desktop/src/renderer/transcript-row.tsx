@@ -251,6 +251,8 @@ function readsVisible(item: TranscriptItem): boolean {
     return !isTranscriptUndrawnToolRow(item) && !hiddenAggregate;
   }
   if (item.kind === 'statusdone' || item.kind === 'turndone' || item.kind === 'notice') return true;
+  // A thought whose words its provider keeps to itself still says how long it took.
+  if (item.kind === 'thought' && item.redacted === true) return true;
   // A reply of only whitespace has no row after a reload either.
   if (item.kind === 'assistant' || item.kind === 'thought') return Boolean(String(item.text ?? '').trim());
   if (item.kind !== 'user') return false;

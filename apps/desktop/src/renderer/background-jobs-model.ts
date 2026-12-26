@@ -8,6 +8,8 @@ export type JobRow = {
   kind: 'shell';
   /** The shell command. */
   label: string;
+  /** The command that does its work, as the core names it (`row_label`); the whole command where it names none. */
+  title: string;
   startedAt: number;
   /** A shell job that already exited and stays listed until dismissed. */
   finished?: boolean;
@@ -75,33 +77,6 @@ export function concludedShellRows(rows: readonly JobRow[]): JobRow[] {
   return rows.filter((row) => row.finished === true && (row.delivered === true || row.undeliverable === true));
 }
 
-/** A statement that only waits or prepares the ones after it: a sleep, a change of folder, shell options, or a
- *  variable set to a literal (a substitution, or a PowerShell value that is a bare word, runs a command). */
-const SETUP_STATEMENT =
-  /^(?:(?:start-sleep|sleep|cd|chdir|pushd|set-location|push-location|set-strictmode|set|export)(?:\s(?:'[^']*'|"[^"`(]*"|[^'"`(])*)?|\$(?:env:\w+|\w+preference)\s*=\s*(?:'[^']*'|"[^"`(]*"|-?\d[\w.]*|\$(?:true|false|null|env:\w+)))$/i;
-
-/** A shell command's title for its row: the first command that does its work (set-up before it is passed over),
- *  without what it is piped, chained or redirected into. Quoted text is never cut. */
-export function shellCommandTitle(command: string): string {
-  let quote = '';
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index];
-    if (quote) {
-      if (char === quote) quote = '';
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '|' || char === ';' || char === '>' || char === '\n' || command.startsWith('&&', index)) {
-      // A redirect names its stream just before the mark (2>&1).
-      const end = char === '>' && /\s\d$/.test(command.slice(0, index)) ? index - 1 : index;
-      const statement = command.slice(0, end).trim();
-      const next = char === ';' || char === '\n' || char === '&' ? command.slice(index).replace(/^[;&\s]+/, '') : '';
-      if (next && SETUP_STATEMENT.test(statement)) return shellCommandTitle(next);
-      return statement || command;
-    }
-  }
-  return command;
-}
-
 /** The shell row keys a dismissal may prune against: only a real lane's shell
  *  status is authoritative, never a stored transcript preview or no lane. */
 export function listedShellKeys(
@@ -111,6 +86,8 @@ export function listedShellKeys(
   return lane && lane.transcriptPreview !== true ? new Set(rows.map((row) => row.key)) : null;
 }
 
+const titleOf = (job: { label?: unknown; command?: unknown }): string => String(job.label || job.command || '').trim();
+
 /** Running shell jobs newest first, then finished shells (not in `dismissed`,
  *  newest finish first). Agents are listed from the agent pool instead. */
 export function backgroundJobRows(snapshot: Snapshot, dismissed: ReadonlySet<string> = new Set()): JobRow[] {
@@ -119,6 +96,7 @@ export function backgroundJobRows(snapshot: Snapshot, dismissed: ReadonlySet<str
       key: `shell:${String(job.taskId || job.task_id || index)}`,
       kind: 'shell' as const,
       label: String(job.command || '').trim(),
+      title: titleOf(job),
       startedAt: timeMs(job.startedAt),
       finished: true,
       exitCode: Number.isInteger(job.exitCode) ? (job.exitCode as number) : null,
@@ -136,6 +114,7 @@ export function backgroundJobRows(snapshot: Snapshot, dismissed: ReadonlySet<str
       key: `shell:${String(job.taskId || job.task_id || index)}`,
       kind: 'shell' as const,
       label: String(job.command || '').trim(),
+      title: titleOf(job),
       startedAt: timeMs(job.startedAt),
       taskId: String(job.taskId || job.task_id || ''),
       cwd: String(job.cwd || ''),

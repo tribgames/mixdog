@@ -29,6 +29,8 @@ const LIST_TOOLS: [&str; 4] = ["glob", "find", "list", "ls"];
 /// Said on a cut row beside its length: how many lines the whole output had (its trailing blank space, which the card does not count,
 /// left out), and how many of them were not blank.
 const STATS: &str = "remoteOutputStats";
+/// Said on a cut thought: the [`digest`] of its whole text, by which a peer that holds the text knows it is still the row's.
+const DIGEST: &str = "remoteOutputDigest";
 /// The characters of a thought's head: more than the lines a phone opens it at, for a thought may run to tens of thousands and a
 /// conversation holds many.
 const THOUGHT_CHARS: usize = 2_000;
@@ -89,9 +91,16 @@ fn cut_thought(item: &mut Map<String, Value>) -> bool {
     item.insert("summary".to_owned(), json!([]));
     if let Some(ext) = ext_of(item) {
         ext.insert(TRUNCATED.to_owned(), json!(length));
+        ext.insert(DIGEST.to_owned(), json!(digest(&whole)));
         ext.insert(ON_REQUEST.to_owned(), Value::Bool(true));
     }
     true
+}
+
+/// Two 32-bit FNV-1a lanes over the UTF-16 units (`textDigest` of the protocol client's `cut-output.ts`).
+fn digest(text: &str) -> String {
+    let lane = |seed: u32, prime: u32| text.encode_utf16().fold(seed, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(prime));
+    format!("{:08x}{:08x}", lane(0x811c_9dc5, 0x0100_0193), lane(0x9e37_79b1, 0x85eb_ca6b))
 }
 
 fn status(item: &Map<String, Value>) -> Option<&str> {
@@ -332,7 +341,12 @@ mod tests {
         let cut = first_item(&cut_frame(frame(Some("thread/window/changed"), thought(json!([long, "more"]), json!({ "at": 5 }))), &SHOWN));
         assert_eq!(cut["content"], json!([long.chars().take(THOUGHT_CHARS).collect::<String>()]));
         assert_eq!(cut["meta"]["at"], 5, "what the row carried stays");
-        assert_eq!(cut["meta"]["ext"], json!({ "remoteOutputTruncated": long.chars().count() + 6, "remoteOutputOnRequest": true }));
+        let whole = format!("{long}\n\nmore");
+        assert_eq!(
+            cut["meta"]["ext"],
+            json!({ "remoteOutputTruncated": whole.chars().count(), "remoteOutputDigest": digest(&whole), "remoteOutputOnRequest": true })
+        );
+        assert_eq!(digest("So: 생각 🙂"), "47dc664246629386", "the protocol client's own reading");
         let mut summed = thought(json!([]), json!({}));
         summed["summary"] = json!([long]);
         let cut = first_item(&cut_frame(frame(Some("thread/snapshot"), summed), &SHOWN));

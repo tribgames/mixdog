@@ -843,11 +843,11 @@ async fn each_part_of_a_two_part_response_reads_once_in_a_failed_turn() {
     each_part_of_a_response_reads_once(2, "fail").await;
 }
 
-/// A response of two parts, the second holding a value marked sensitive, is stored redacted: one row under the first part's
-/// id. Its unit names both parts, one as its row and the other beside it, to the window that saw them stream, to one
-/// attached later and after a reload.
+/// A response of two parts, the second holding a value marked sensitive, is stored redacted and reads as the parts it streamed:
+/// each a row under its own id where it stood among the calls, to the window that saw them stream, to one attached later and
+/// after a reload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_redacted_message_names_every_part_it_streamed() {
+async fn a_redacted_message_keeps_the_parts_it_streamed() {
     let mut world = Fenced::recorded().await;
     let (handle, id) = (world.handle.clone(), world.handle.id.clone());
     let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": MARKED_CODE } } });
@@ -856,10 +856,10 @@ async fn a_redacted_message_names_every_part_it_streamed() {
     world.ran("seg coded reply").await;
     let log = at_fence(&handle, &a, &mut held, "a redacted message").await;
     let message = log.iter().find(|unit| unit_kinds(unit).contains(&"agentMessage".to_owned())).expect("the message's unit");
-    assert_eq!(unit_kinds(message), ["agentMessage", "toolCall", "toolCall"], "{message}");
-    let row = &message["items"][0];
+    assert_eq!(unit_kinds(message), ["agentMessage", "toolCall", "agentMessage", "toolCall"], "{message}");
+    let row = &message["items"][2];
     assert!(row["text"].as_str().is_some_and(|text| text.contains("[redacted]")), "{row}");
-    assert_eq!((&row["id"], &message["texts"]), (&json!("seg0"), &json!(["seg1"])), "{message}");
+    assert_eq!((&row["id"], &message["texts"]), (&json!("seg1"), &Value::Null), "{message}");
     let (b, mut later) = positioned_window(&world.directory, &id, 2, "b").await;
     assert_eq!(at_fence(&handle, &b, &mut later, "attached later").await, log);
     world.directory.release(&id).await;

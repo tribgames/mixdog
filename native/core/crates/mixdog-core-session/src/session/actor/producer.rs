@@ -350,6 +350,11 @@ impl SessionActor {
                 }
                 if let ThreadItem::Reasoning { meta, .. } = &mut item {
                     meta.at.get_or_insert(self.deps.clock.now_ms());
+                    if super::super::run::Thought::redacted_in(meta)
+                        && let Some(run) = self.run.as_mut()
+                    {
+                        run.live.thought_line();
+                    }
                 }
                 if let ThreadItem::ToolCall { run, .. } = &item {
                     self.visible_progress();

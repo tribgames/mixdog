@@ -198,10 +198,12 @@ fn next_boundary(text: &str, at: usize) -> usize {
 
 /// `text` with each occurrence of `spelling` replaced by the marker, except
 /// one lying entirely inside markers. An occurrence that partly overlaps a
-/// marker replaces that marker whole, so no marker is left broken.
-fn redact_spelling(text: &str, spelling: &str) -> String {
+/// marker replaces that marker whole, so no marker is left broken. The byte
+/// offsets `marks` follow the text; one inside a replaced part moves to its end.
+fn redact_spelling(text: &str, spelling: &str, marks: &mut [usize]) -> String {
     let spans = marker_spans(text);
     let mut next = String::new();
+    let mut replaced = Vec::new();
     let mut copied = 0;
     let mut at = text.find(spelling);
     while let Some(start) = at {
@@ -223,19 +225,25 @@ fn redact_spelling(text: &str, spelling: &str) -> String {
         let to = end.max(touched.last().map_or(end, |s| s.1));
         next.push_str(text.get(copied..from).unwrap_or(""));
         next.push_str(MARKER);
+        replaced.push((from, to, next.len()));
         copied = to;
         at = text[to..].find(spelling).map(|found| to + found);
     }
     next.push_str(&text[copied.min(text.len())..]);
+    for mark in marks {
+        if let Some((_, to, end)) = replaced.iter().rev().find(|(from, ..)| from < mark) {
+            *mark = end + mark.saturating_sub(*to);
+        }
+    }
     next
 }
 
-fn redact_text(text: &str, spellings: &[String]) -> String {
+fn redact_text(text: &str, spellings: &[String], marks: &mut [usize]) -> String {
     let mut out = text.to_owned();
     loop {
         let before = out.clone();
         for spelling in spellings {
-            out = redact_spelling(&out, spelling);
+            out = redact_spelling(&out, spelling, marks);
         }
         if out == before {
             return out;
@@ -320,7 +328,7 @@ fn settled_end(out: &str, spellings: &[String]) -> usize {
 
 fn redact_json_value(store: &SensitiveStore, session: &str, value: &Value) -> Value {
     match value {
-        Value::String(text) => Value::String(redact_text_or_json(store, session, text)),
+        Value::String(text) => Value::String(redact_text_or_json(store, session, text, &mut [])),
         Value::Number(number) => {
             let spelled = number.as_f64().map_or_else(|| number.to_string(), number_to_string);
             if store.holds(session, &spelled) { Value::String(MARKER.into()) } else { value.clone() }
@@ -337,14 +345,33 @@ fn redact_json_value(store: &SensitiveStore, session: &str, value: &Value) -> Va
     }
 }
 
-fn redact_text_or_json(store: &SensitiveStore, session: &str, text: &str) -> String {
+/// The byte offsets `marks` follow the text ([`redact_spelling`]); of a JSON text written anew, all but its start move to its end.
+fn redact_text_or_json(store: &SensitiveStore, session: &str, text: &str, marks: &mut [usize]) -> String {
     if matches!(js_trim_start(text).chars().next(), Some('{' | '[' | '"'))
         && let Ok(parsed @ (Value::Object(_) | Value::Array(_) | Value::String(_))) = serde_json::from_str::<Value>(text)
     {
         let redacted = redact_json_value(store, session, &parsed);
-        return if redacted == parsed { text.to_owned() } else { json_stringify(&redacted) };
+        if redacted == parsed {
+            return text.to_owned();
+        }
+        let written = json_stringify(&redacted);
+        for mark in marks.iter_mut().filter(|mark| **mark > 0) {
+            *mark = written.len();
+        }
+        return written;
     }
-    store.redact_text(session, text)
+    redact_text(text, &store.spellings(session), marks)
+}
+
+/// Where each of a reply's segments (`meta.segments`) ends in `text`, in bytes; `None` unless they cut it exactly.
+fn segment_ends(meta: &Value, text: &str) -> Option<Vec<usize>> {
+    let mut end = 0usize;
+    let mut ends = Vec::new();
+    for segment in meta.get("segments")?.as_array()? {
+        end = end.checked_add(usize::try_from(segment.get("len")?.as_u64()?).ok()?)?;
+        ends.push(end);
+    }
+    (end == text.len()).then_some(ends)
 }
 
 /// `isAttachmentReference`: `/^[a-f0-9]{64}$/` over `String(value.attachmentRef || '')` (a falsy
@@ -363,14 +390,14 @@ use mixdog_js::truthy_opt as is_truthy;
 
 fn map_part_text(store: &SensitiveStore, session: &str, part: &Value) -> Value {
     match part {
-        Value::String(text) => Value::String(redact_text_or_json(store, session, text)),
+        Value::String(text) => Value::String(redact_text_or_json(store, session, text, &mut [])),
         Value::Object(map) => {
             if map.get("type").and_then(Value::as_str).is_some_and(|t| MEDIA_TYPES.contains(&t)) || is_attachment_reference(map) {
                 return part.clone();
             }
             for key in ["text", "content"] {
                 if let Some(Value::String(text)) = map.get(key) {
-                    let next = redact_text_or_json(store, session, text);
+                    let next = redact_text_or_json(store, session, text, &mut []);
                     let mut out = map.clone();
                     out.insert(key.to_owned(), Value::String(next));
                     return Value::Object(out);
@@ -641,7 +668,7 @@ impl SensitiveStore {
     /// `text` with the session's sensitive values replaced.
     pub fn redact_text(&self, session: &str, text: &str) -> String {
         let spellings = self.spellings(session);
-        if spellings.is_empty() { text.to_owned() } else { redact_text(text, &spellings) }
+        if spellings.is_empty() { text.to_owned() } else { redact_text(text, &spellings, &mut []) }
     }
 
     /// Whether `text` holds one of the session's sensitive values.
@@ -657,16 +684,20 @@ impl SensitiveStore {
     /// Text that is still streaming, redacted, without the part later text can
     /// still change: what of `text` can be journaled now. As the text grows
     /// each result starts the next, and none shows what the finished text's
-    /// redaction hides.
-    pub fn redact_settled_text(&self, session: &str, text: &str) -> String {
+    /// redaction hides. The byte offsets `marks` follow the text
+    /// ([`redact_spelling`]); one in the part held back stands at its start.
+    pub fn redact_settled_text(&self, session: &str, text: &str, marks: &mut [usize]) -> String {
         let spellings = self.spellings(session);
         if spellings.is_empty() {
             return text.to_owned();
         }
         let pending: Vec<&str> = spellings.iter().map(String::as_str).chain(MARKERS).collect();
         let cut = cover_start(text, pending_start(text, &pending), &pending);
-        let out = redact_text(&text[..cut], &spellings);
-        out[..settled_end(&out, &spellings)].to_owned()
+        marks.iter_mut().for_each(|mark| *mark = (*mark).min(cut));
+        let out = redact_text(&text[..cut], &spellings, marks);
+        let end = settled_end(&out, &spellings);
+        marks.iter_mut().for_each(|mark| *mark = (*mark).min(end));
+        out[..end].to_owned()
     }
 
     /// A message's content with the session's values redacted in its text.
@@ -676,7 +707,7 @@ impl SensitiveStore {
         }
         let named = |parts: &[Value]| -> Vec<Value> { parts.iter().map(|p| self.redact_part_names(session, map_part_text(self, session, p))).collect() };
         match content {
-            Value::String(text) => Value::String(redact_text_or_json(self, session, text)),
+            Value::String(text) => Value::String(redact_text_or_json(self, session, text, &mut [])),
             Value::Array(parts) => Value::Array(named(parts)),
             Value::Object(map) if map.get("content").is_some_and(Value::is_array) => {
                 let mut out = map.clone();
@@ -740,10 +771,25 @@ impl SensitiveStore {
     }
 
     /// A message's meta with the values redacted in what it shows beyond the text: a completion's card and its facts, a
-    /// reply's thoughts.
+    /// reply's shown text and thoughts. A reply's segments (`segments[].len`) keep cutting the text they cut.
     fn redact_shown_meta(&self, session: &str, message: &Value) -> Option<Value> {
         let meta = message.get("meta").filter(|meta| meta.is_object())?;
         let mut next = meta.clone();
+        let shown = meta.get("shownText").and_then(Value::as_str);
+        if let Some(text) = shown.or_else(|| message.get("content").and_then(Value::as_str)) {
+            let mut ends = segment_ends(meta, text).unwrap_or_default();
+            let redacted = redact_text_or_json(self, session, text, &mut ends);
+            if redacted != text {
+                let mut start = 0;
+                for (at, end) in ends.into_iter().enumerate() {
+                    next["segments"][at]["len"] = (end - start).into();
+                    start = end;
+                }
+                if shown.is_some() {
+                    next["shownText"] = redacted.into();
+                }
+            }
+        }
         let batch = meta.pointer("/transcript/completions").and_then(Value::as_array).map_or(0, Vec::len);
         let cards = ["/taskCard".to_owned(), "/execution/card".to_owned()].into_iter().chain((0..batch).map(|at| format!("/transcript/completions/{at}/card")));
         let segments = meta.pointer("/segments").and_then(Value::as_array).map_or(0, Vec::len);

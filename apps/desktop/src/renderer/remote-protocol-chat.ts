@@ -188,10 +188,9 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     cardId: string,
     decision: Record<string, unknown>
   ): Promise<boolean> => {
-    // The phone names the approval by its card's id (room_approval.rs `card_id`); the core answers the request that carries it.
-    const id = shared.approvalRequestId(cardId);
-    const settled = shared.whenSettled(id);
-    const answered = await lane.resolveToolApproval(sessionId, id, decision);
+    // Its card names the approval (room_approval.rs `card_id`); the core resolves the request that carries it.
+    const settled = shared.whenSettled(shared.approvalRequestId(cardId));
+    const answered = await lane.resolveToolApproval(sessionId, cardId, decision);
     if (answered) await settled;
     return answered;
   };

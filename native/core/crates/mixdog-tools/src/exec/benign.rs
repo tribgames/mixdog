@@ -77,6 +77,24 @@ pub(super) fn split_segments_as(command: &str, powershell: bool) -> Vec<String> 
     })
 }
 
+/// The statements `command` runs one after another: split on newlines, `;` and `&&`.
+pub(super) fn split_statements_as(command: &str, powershell: bool) -> Vec<String> {
+    split_unquoted(command, powershell, |chars, i| match chars[i] {
+        '\n' | ';' => Some(1),
+        '&' if chars.get(i + 1) == Some(&'&') => Some(2),
+        _ => None,
+    })
+}
+
+/// `statement` split on what it is piped or redirected into; a redirect takes the stream it names (`2>`) with it.
+pub(super) fn split_outputs_as(statement: &str, powershell: bool) -> Vec<String> {
+    split_unquoted(statement, powershell, |chars, i| match chars[i] {
+        '|' | '>' => Some(1),
+        ch if ch.is_ascii_digit() && chars.get(i + 1) == Some(&'>') && i > 0 && chars[i - 1].is_whitespace() => Some(2),
+        _ => None,
+    })
+}
+
 /// `shellSplitPipelineSegments`: on `|` and `|&`.
 pub fn split_pipeline_segments(segment: &str) -> Vec<String> {
     split_pipeline_segments_as(segment, false)

@@ -3,17 +3,62 @@
 //! the session's log (`mixdog_store::draft_file`; a log written before held `draft` records, which are still read); recovery
 //! at open commits it, finalized as Node's restart recovery finalizes a checkpoint (`replayCheckpoint`).
 
+use super::run::Thought;
+use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::ThreadId;
 use serde_json::Value;
+
+/// A thought no row holds yet, and how many bytes of the message's text were shown before it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftThought {
+    pub thought: Thought,
+    pub behind: usize,
+}
+
+impl DraftThought {
+    /// It as a draft body's `thoughts` tells it: `text` what it gained since the body before.
+    pub fn told(&self) -> Value {
+        let Thought { id, text, started_at, at, redacted } = &self.thought;
+        serde_json::json!({ "id": id.as_str(), "behind": self.behind, "text": text, "startedAt": started_at, "at": at, "redacted": redacted })
+    }
+
+    /// It as the file tells it: `text` of its words, and its place in the text the file holds.
+    fn stored(&self, text: &str, behind: usize) -> Value {
+        Self { thought: Thought { text: text.to_owned(), ..self.thought.clone() }, behind }.told()
+    }
+
+    fn read(told: &Value) -> Option<Self> {
+        let thought = Thought {
+            id: ItemId::from(told.get("id")?.as_str()?),
+            text: told.get("text")?.as_str()?.to_owned(),
+            started_at: told.get("startedAt")?.as_i64()?,
+            at: told.get("at")?.as_i64()?,
+            redacted: told.get("redacted")?.as_bool()?,
+        };
+        Some(Self { thought, behind: usize::try_from(told.get("behind")?.as_u64()?).ok()? })
+    }
+
+    /// The thoughts the draft body `body` tells.
+    fn all(body: &Value) -> impl Iterator<Item = Self> {
+        body.get("thoughts").and_then(Value::as_array).into_iter().flatten().filter_map(Self::read)
+    }
+
+    /// `more` is what this thought said since.
+    pub fn grow(&mut self, more: &Thought) {
+        self.thought.text.push_str(&more.text);
+        self.thought.at = more.at;
+        self.thought.redacted = more.redacted;
+    }
+}
 
 /// The folded draft of one open run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunDraft {
     /// `responseStarted`: the run produced output (text, reasoning, a tool call, a tool result, the tool phase).
     pub started: bool,
-    /// The message in progress: streamed text and reasoning, and the tool calls it announced.
+    /// The message in progress: streamed text and thoughts, and the tool calls it announced.
     pub text: String,
-    pub reasoning: String,
+    pub thoughts: Vec<DraftThought>,
     pub calls: Vec<Value>,
     /// Tool results that settled before their call-order commit (`__earlyNotify`).
     pub results: Vec<Value>,
@@ -72,9 +117,17 @@ impl RunDraft {
             self.started = true;
             self.text.push_str(text);
         }
-        if let Some(reasoning) = text("reasoning") {
+        // A draft of a build up to 1.5.9 tells its thinking without a time or place.
+        self.started |= text("reasoning").is_some();
+        for told in DraftThought::all(body) {
             self.started = true;
-            self.reasoning.push_str(reasoning);
+            match self.thoughts.iter_mut().find(|held| held.thought.id == told.thought.id) {
+                Some(held) => {
+                    held.grow(&told.thought);
+                    held.behind = told.behind;
+                }
+                None => self.thoughts.push(told),
+            }
         }
         for (key, list) in [("calls", &mut self.calls), ("results", &mut self.results)] {
             if let Some(added) = body.get(key).and_then(Value::as_array).filter(|added| !added.is_empty()) {
@@ -95,17 +148,17 @@ impl RunDraft {
     /// The run's assistant message is a row now (`markAssistantMessageCommitted`): it holds the draft's message.
     pub fn message_committed(&mut self) {
         self.text.clear();
-        self.reasoning.clear();
+        self.thoughts.clear();
         self.calls.clear();
         self.sealed = None;
     }
 
     /// The bodies of the run's draft file, in order. A `committed` body names the assistant row that took the message so
     /// far: it ends the draft's message only when `landed` finds that row in the log (a row whose save never landed leaves
-    /// its text to the draft). A result whose call `answered` finds a row of in the log is the log's and leaves the draft:
-    /// a call's id is its alone in its session (`mixdog_agent::repair::ToolCallIds`), so the row in the log is the one
-    /// fact that says so, nothing else has to reach the disk for it, and a kill at any point leaves each result in the
-    /// log or in the draft.
+    /// its text to the draft), and a thought `landed` finds is a row of its own. A result whose call `answered` finds a row of
+    /// in the log is the log's and leaves the draft: a call's id is its alone in its session
+    /// (`mixdog_agent::repair::ToolCallIds`), so the row in the log is the one fact that says so, nothing else has to reach the
+    /// disk for it, and a kill at any point leaves each result in the log or in the draft.
     pub fn apply_file(&mut self, bodies: &[Value], landed: impl Fn(&str) -> bool, answered: impl Fn(&str) -> bool) {
         for body in bodies {
             match body.get("committed").and_then(Value::as_str) {
@@ -114,6 +167,7 @@ impl RunDraft {
                 None => self.apply(body),
             }
         }
+        self.thoughts.retain(|held| !landed(held.thought.id.as_str()));
         self.results.retain(|result| !result_call(result).is_some_and(&answered));
     }
 }
@@ -148,12 +202,12 @@ pub enum DraftWrite {
 #[derive(Default)]
 pub struct DraftJournal {
     text: String,
-    reasoning: String,
+    /// Each with what the file holds of it, its words and its place (none: the file does not know it yet).
+    thoughts: Vec<(DraftThought, Option<(String, usize)>)>,
     calls: Vec<Value>,
     results: Vec<Value>,
     tools: Option<bool>,
     written_text: String,
-    written_reasoning: String,
     /// Kept after appending so a full rewrite of the file still carries the reading (including a clear).
     context: Option<Option<u64>>,
     context_pending: bool,
@@ -203,10 +257,9 @@ impl DraftJournal {
     /// The run's assistant message is a row now: the draft's message is done.
     pub fn message_committed(&mut self) {
         self.text.clear();
-        self.reasoning.clear();
+        self.thoughts.clear();
         self.calls.clear();
         self.written_text.clear();
-        self.written_reasoning.clear();
     }
 
     /// Whether the draft holds a result of the call `call`.
@@ -227,7 +280,12 @@ impl DraftJournal {
     pub fn chunk(&mut self, body: &Value, marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId) -> Option<(Value, bool)> {
         let part = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
         self.text.push_str(part("text"));
-        self.reasoning.push_str(part("reasoning"));
+        for told in DraftThought::all(body) {
+            match self.thoughts.iter_mut().find(|(held, _)| held.thought.id == told.thought.id) {
+                Some((held, _)) => held.grow(&told.thought),
+                None => self.thoughts.push((told, None)),
+            }
+        }
         let calls = body.get("calls").and_then(Value::as_array).cloned().unwrap_or_default();
         let results = body.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
         self.calls.extend(calls.iter().cloned());
@@ -238,9 +296,9 @@ impl DraftJournal {
         if let Some(tools) = body.get("tools").and_then(Value::as_bool) {
             self.tools = Some(tools);
         }
-        let text = marks.redact_settled(thread, &self.text);
-        let reasoning = marks.redact_settled(thread, &self.reasoning);
-        if self.lost || !text.starts_with(self.written_text.as_str()) || !reasoning.starts_with(self.written_reasoning.as_str()) {
+        let (text, settled) = self.settled(marks, thread);
+        let kept = self.thoughts.iter().zip(&settled).all(|((_, written), (now, _))| written.as_ref().is_none_or(|(was, _)| now.starts_with(was.as_str())));
+        if self.lost || !text.starts_with(self.written_text.as_str()) || !kept {
             // What the file holds is no longer a prefix of the text as it is redacted now, or the file is gone: the whole
             // draft again, with the chunk's seal.
             let mut whole = self.reset(marks, thread);
@@ -250,11 +308,20 @@ impl DraftJournal {
             return Some((whole, true));
         }
         let mut out = serde_json::Map::new();
-        for (key, settled, written) in [("text", text, &mut self.written_text), ("reasoning", reasoning, &mut self.written_reasoning)] {
-            if settled.len() > written.len() {
-                out.insert(key.into(), Value::String(settled[written.len()..].to_owned()));
+        if text.len() > self.written_text.len() {
+            out.insert("text".into(), Value::String(text[self.written_text.len()..].to_owned()));
+        }
+        self.written_text = text;
+        let mut thoughts = Vec::new();
+        for ((held, written), settled) in self.thoughts.iter_mut().zip(settled) {
+            if written.as_ref() != Some(&settled) {
+                let from = written.as_ref().map_or(0, |(was, _)| was.len());
+                thoughts.push(held.stored(&settled.0[from..], settled.1));
+                *written = Some(settled);
             }
-            *written = settled;
+        }
+        if !thoughts.is_empty() {
+            out.insert("thoughts".into(), Value::Array(thoughts));
         }
         if !calls.is_empty() {
             out.insert("calls".into(), redact_calls(marks, thread, &calls));
@@ -279,16 +346,30 @@ impl DraftJournal {
         Some((Value::Object(out), false))
     }
 
+    /// The message's text and each thought's words as the file may hold them now, with the thought's place in that text.
+    fn settled(&self, marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId) -> (String, Vec<(String, usize)>) {
+        let mut places: Vec<usize> = self.thoughts.iter().map(|(held, _)| held.behind).collect();
+        let text = marks.redact_settled(thread, &self.text, &mut places);
+        let words = self.thoughts.iter().map(|(held, _)| marks.redact_settled(thread, &held.thought.text, &mut []));
+        let thoughts = words.zip(places).collect();
+        (text, thoughts)
+    }
+
     /// The whole draft, redacted with the thread's values as they are now; `None` for an empty draft.
     pub fn reset(&mut self, marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId) -> Value {
         self.lost = false;
         self.written = true;
-        self.written_text = marks.redact_settled(thread, &self.text);
-        self.written_reasoning = marks.redact_settled(thread, &self.reasoning);
+        let (text, settled) = self.settled(marks, thread);
+        self.written_text = text;
+        let mut thoughts = Vec::with_capacity(self.thoughts.len());
+        for ((held, written), settled) in self.thoughts.iter_mut().zip(settled) {
+            thoughts.push(held.stored(&settled.0, settled.1));
+            *written = Some(settled);
+        }
         let mut out = serde_json::Map::new();
         out.insert("reset".into(), Value::Bool(true));
         out.insert("text".into(), Value::String(self.written_text.clone()));
-        out.insert("reasoning".into(), Value::String(self.written_reasoning.clone()));
+        out.insert("thoughts".into(), Value::Array(thoughts));
         out.insert("calls".into(), redact_calls(marks, thread, &self.calls));
         out.insert("results".into(), Value::Array(marks.redacted(thread, &self.results)));
         if let Some(tools) = self.tools {
@@ -303,7 +384,7 @@ impl DraftJournal {
 
     /// Nothing drafted yet.
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.reasoning.is_empty() && self.calls.is_empty() && self.results.is_empty() && self.tools.is_none()
+        self.text.is_empty() && self.thoughts.is_empty() && self.calls.is_empty() && self.results.is_empty() && self.tools.is_none()
     }
 }
 
@@ -359,6 +440,61 @@ mod tests {
         assert_eq!(journal.reset(&marks, &thread)["results"], json!([result("c2")]), "the whole draft holds the results no row holds yet");
         journal.result_landed("c2");
         assert_eq!(journal.reset(&marks, &thread)["results"], json!([]));
+    }
+
+    /// A thought's place is told in the text as the file holds it, a value before it redacted; one with a row in the log is the
+    /// log's.
+    #[test]
+    fn a_drafted_thought_stands_where_it_stood_in_the_text_as_stored() {
+        let marks = super::super::store::SensitiveMarksOf::new(std::sync::Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default()));
+        let thread = ThreadId::from("draft-thoughts-test");
+        let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });
+        assert!(super::super::seams::SensitiveMarks::remember(&marks, &thread, &[fill]));
+        let mut journal = DraftJournal::default();
+        let said = "The code is 730215. ";
+        let thinks = |text: &str, at: i64| json!([{ "id": "t", "behind": said.len(), "text": text, "startedAt": 1, "at": at, "redacted": false }]);
+        let mut file: Vec<Value> =
+            [json!({ "text": said, "thoughts": thinks("Is it right", 2) }), json!({ "text": "It is.", "thoughts": thinks(" at all?", 3) })]
+                .iter()
+                .filter_map(|body| journal.chunk(body, &marks, &thread).map(|(written, _)| written))
+                .collect();
+        file.push(journal.reset(&marks, &thread));
+        for bodies in [&file[..2], &file[2..]] {
+            let mut draft = RunDraft::default();
+            draft.apply_file(bodies, |_| false, |_| false);
+            let [DraftThought { thought, behind }] = &draft.thoughts[..] else { panic!("one thought: {draft:?}") };
+            assert_eq!((*behind, thought.started_at, thought.at), ("The code is [redacted]. ".len(), 1, 3));
+            assert!("Is it right at all?".starts_with(&thought.text) && thought.text.len() > "Is it right".len(), "{thought:?}");
+            draft.apply_file(&[], |iid| iid == "t", |_| false);
+            assert_eq!(draft.thoughts, []);
+        }
+    }
+
+    /// A value whose first part came before a thought and whose rest came after it is one marker, which the thought stands behind
+    /// as it does in a stored row, however the file was written.
+    #[test]
+    fn a_drafted_thought_never_stands_inside_a_redacted_value() {
+        let marks = super::super::store::SensitiveMarksOf::new(std::sync::Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default()));
+        let thread = ThreadId::from("draft-border-test");
+        let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });
+        assert!(super::super::seams::SensitiveMarks::remember(&marks, &thread, &[fill]));
+        let mut journal = DraftJournal::default();
+        let said = "The code is 730";
+        let thought = json!([{ "id": "t", "behind": said.len(), "text": "why", "startedAt": 1, "at": 2, "redacted": false }]);
+        let mut file: Vec<Value> = [json!({ "text": said, "thoughts": thought }), json!({ "text": "215. It is right." })]
+            .iter()
+            .filter_map(|body| journal.chunk(body, &marks, &thread).map(|(written, _)| written))
+            .collect();
+        file.push(journal.reset(&marks, &thread));
+        for bodies in [&file[..2], &file[2..]] {
+            let mut draft = RunDraft::default();
+            draft.apply_file(bodies, |_| false, |_| false);
+            assert!(draft.text.starts_with("The code is [redacted]. It is"), "{draft:?}");
+            assert_eq!(
+                draft.thoughts.iter().map(|held| (held.behind, held.thought.text.as_str())).collect::<Vec<_>>(),
+                [("The code is [redacted]".len(), "why")]
+            );
+        }
     }
 
     /// What a kill leaves is read by each result's call. A result whose call has a row in the log is the log's, at

@@ -415,6 +415,31 @@ async fn a_rejected_tool_schema_drops_the_tool_and_refuses_later_calls() {
     ));
 }
 
+/// Where a send does not say which wire it went out on, a refused tool is told with the wire pinned for the run's route, and with
+/// none where the pin is another route's.
+#[tokio::test]
+async fn a_refused_tool_is_told_with_the_wire_its_own_route_is_pinned_to() {
+    let mut told = Vec::new();
+    for (provider, model) in [(None, None), (Some("left"), None), (None, Some("left"))] {
+        let Attempt::Reject(mut schema) = rejection(ErrorKind::ToolSchemaRejected, None) else { unreachable!() };
+        schema.rejected_tool = Some("echo".into());
+        let h = Harness::new(vec![Attempt::Reject(schema), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let wires = Arc::new(Mutex::new(Vec::new()));
+        let heard = wires.clone();
+        let mut cfg = config();
+        cfg.options.wire_pin = Some(mixdog_core_api::domain::provider::WirePin {
+            provider: provider.unwrap_or("scripted").into(),
+            model: model.unwrap_or(&cfg.model).into(),
+            wire: "chat".into(),
+            reroute: None,
+        });
+        cfg.tool_dropped = Some(Arc::new(move |dropped| heard.lock().unwrap().push(dropped.wire.clone())));
+        finish(h.run(cfg, vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
+        told.extend(wires.lock().unwrap().drain(..));
+    }
+    assert_eq!(told, [Some("chat".to_owned()), None, None]);
+}
+
 #[tokio::test]
 async fn each_request_carries_the_effort_projection_of_its_transcript() {
     use mixdog_agent::effort::EffortMode;
