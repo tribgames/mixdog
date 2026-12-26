@@ -133,7 +133,9 @@ fn discard(data: &Path, entry: &Retired, attempt: &str) -> Option<String> {
     let folder = building(&entry.record, attempt);
     let stored = names::managed_root(data, common).join(folder.file_name().unwrap_or_default());
     // Named by the attempt's own token and held by the caller's locks: nobody else was ever given it.
-    if let Some(blocker) = trash::remove_tree(data, &stored, Last { unused: true, unchanged: true, allowed: true }).blocker() {
+    if let Some(blocker) =
+        trash::remove_tree(&data.join(crate::worktree::registry::STORE_DIR), &stored, Last { unused: true, unchanged: true, allowed: true }).blocker()
+    {
         return Some(blocker);
     }
     housekeeping::prune_registration(common, &folder, true);

@@ -453,10 +453,10 @@ fn prune_dir(lane: &InLane<DurabilityIo>, dir: &Path, candidates: Vec<PathBuf>, 
         // Reused since it was listed: a turn holds it now.
         let still_old = old(&path, now_ms);
         // `<data>/tool-results/<session>`. The guard answers for who uses the session.
-        let (data, last) = (dir.ancestors().nth(2).unwrap_or(dir), Last { unused: true, unchanged: still_old, allowed: true });
+        let (root, last) = (dir.parent().unwrap_or(dir), Last { unused: true, unchanged: still_old, allowed: true });
         // Best-effort, as Node's `unlink(...).catch(() => {})`: a sidecar that cannot be deleted stays.
         let mut delete = || {
-            if mixdog_statefile::last_check(lane, data, &path, last).is_ok() {
+            if mixdog_statefile::last_check(lane, root, &path, last).is_ok() {
                 let _ = std::fs::remove_file(&path);
             }
         };

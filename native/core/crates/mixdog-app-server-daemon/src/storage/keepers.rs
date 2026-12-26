@@ -189,6 +189,10 @@ pub trait Keeper: Send + Sync {
     async fn busy(&self, _subject: &str, listed: Option<StorageRefusal>) -> Option<StorageRefusal> {
         listed
     }
+    /// The work that would be lost with the item, looked at now, and what the item is like now ([`Found::stamp`]).
+    async fn loss(&self, _subject: &str, _around: &Around, _cancel: &CancellationToken) -> Option<(String, Loss)> {
+        None
+    }
     /// Deletes the item, if it is the one that was listed and nothing uses it. One that is gone already is deleted.
     async fn remove(&self, removal: &Removal<'_>) -> Result<(), Refused>;
 }
@@ -203,7 +207,8 @@ pub fn millis(at: SystemTime) -> i64 {
 #[async_trait]
 pub trait Checkouts: Send + Sync {
     async fn inspected(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure>;
-    async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure>;
+    /// With `chosen` the `work` in it is told as well, by its content.
+    async fn inspected_one(&self, id: &str, chosen: bool, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure>;
     /// Deletes it with no work in it but the one whose stamp is `agreed`; answers what is left when not all of it went.
     async fn delete(&self, id: &str, agreed: Option<String>, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
 }
@@ -211,10 +216,10 @@ pub trait Checkouts: Send + Sync {
 #[async_trait]
 impl Checkouts for mixdog_core_session::project::service::ProjectService {
     async fn inspected(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
-        self.inspected_worktrees(None, cancel).await
+        self.inspected_worktrees(None, false, cancel).await
     }
-    async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
-        Ok(self.inspected_worktrees(Some(id), cancel).await?.pop())
+    async fn inspected_one(&self, id: &str, chosen: bool, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
+        Ok(self.inspected_worktrees(Some(id), chosen, cancel).await?.pop())
     }
     async fn delete(&self, id: &str, agreed: Option<String>, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let removed = self.delete_chosen_worktree(id, agreed, ours, cancel).await?;
@@ -300,8 +305,17 @@ impl Keeper for Worktrees {
         Ok(rows.iter().filter_map(|row| Self::found(row, around)).collect())
     }
 
+    async fn loss(&self, subject: &str, around: &Around, cancel: &CancellationToken) -> Option<(String, Loss)> {
+        let row = self.0.inspected_one(subject, true, cancel).await.ok()??;
+        let found = Self::found(&row, around).filter(|found| found.in_use.is_none())?;
+        let count = |count: Option<u32>| count.map(u64::from);
+        let loss =
+            Loss { uncommitted: count(found.detail.uncommitted)?, unmerged: count(found.detail.unmerged)?, stamp: row["work"].as_str().map(str::to_owned) };
+        (loss.uncommitted > 0 || loss.unmerged > 0).then_some((found.stamp, loss))
+    }
+
     async fn remove(&self, removal: &Removal<'_>) -> Result<(), Refused> {
-        let row = self.0.inspected_one(removal.subject, removal.cancel).await.map_err(Self::refused)?;
+        let row = self.0.inspected_one(removal.subject, false, removal.cancel).await.map_err(Self::refused)?;
         let Some(found) = row.as_ref().and_then(|row| Self::found(row, removal.around)) else { return Ok(()) };
         if let Some(reason) = found.in_use {
             return Err(reason.into());
@@ -309,16 +323,16 @@ impl Keeper for Worktrees {
         if !(removal.same)(&found.stamp) {
             return Err(StorageRefusal::Changed.into());
         }
-        let more = |found: Option<u32>, agreed: u64| found.is_none_or(|found| u64::from(found) > agreed);
+        // Without its stamp, which work was agreed to is not known.
+        let known = removal.loss.stamp.is_some();
+        let more = |found: Option<u32>, agreed: u64| found.is_none_or(|found| u64::from(found) > if known { agreed } else { 0 });
         if !found.safe && more(found.detail.uncommitted, removal.loss.uncommitted) {
             return Err(StorageRefusal::Uncommitted.into());
         }
         if !found.safe && more(found.detail.unmerged, removal.loss.unmerged) {
             return Err(StorageRefusal::Unmerged.into());
         }
-        // The stamp the item was listed with stands for it, so what was agreed to is this very work.
-        let agreed = row.as_ref().and_then(|row| row["stamp"].as_str()).filter(|_| removal.loss != Loss::default()).map(str::to_owned);
-        match self.0.delete(removal.subject, agreed, removal.ours, removal.cancel).await {
+        match self.0.delete(removal.subject, removal.loss.stamp.clone(), removal.ours, removal.cancel).await {
             Ok(None) => Ok(()),
             Ok(Some(left)) => Err(Refused(StorageRefusal::Locked, Some(left))),
             Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => Ok(()),

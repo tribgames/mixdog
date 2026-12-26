@@ -595,14 +595,17 @@ mod tests {
         mixdog_statefile::own(data, Arc::new(move || owner.revalidate().is_ok()));
         let reaper = |data: &std::path::Path| ScratchReaper::new(data, mixdog_rt::testing::tokens().maintenance_io);
         let (ids, live) = (["sess_stored".to_owned()], CancellationToken::new());
-        // The whole data folder may be one the person moved; the folder in it may not.
+        // The whole data folder may be one the person moved.
         let (moved, linked) = (tmp.path().join("moved"), tmp.path().join("linked"));
         link_dir(data, &moved);
         std::fs::create_dir(&linked).unwrap();
         link_dir(&data.join("scratch"), &linked.join("scratch"));
         assert!(reaper(&linked).folders(&live).await.is_empty(), "what a link leads to is not listed");
         let gone_name = gone.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(reaper(&linked).reap(vec![gone_name.clone()], &ids, &live).await.is_empty());
+        let within = tmp.path().join("within");
+        std::fs::create_dir_all(within.join("scratch")).unwrap();
+        link_dir(&gone, &within.join("scratch").join(&gone_name));
+        reaper(&within).reap(vec![gone_name.clone()], &ids, &live).await;
         assert!(gone.join("note.txt").exists());
         let folders = reaper(&moved).folders(&live).await;
         assert_eq!(reaper(&moved).reap(folders.clone(), &ids, &live).await, [gone_name.clone()]);

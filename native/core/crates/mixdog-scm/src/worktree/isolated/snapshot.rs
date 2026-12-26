@@ -1055,7 +1055,8 @@ fn remove_orphan_builds(data: &Path, builds_base: &Path, keep: &HashSet<String>)
     for entry in entries.flatten() {
         // No worker is recorded for it, so none works there, and a build is made again.
         let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
-        if !keep.contains(&*entry.file_name().to_string_lossy()) && mixdog_statefile::last_check(&mixdog_fsio::Unlaned, data, &entry.path(), last).is_ok() {
+        let root = mixdog_statefile::kind_root(data, builds_base);
+        if !keep.contains(&*entry.file_name().to_string_lossy()) && mixdog_statefile::last_check(&mixdog_fsio::Unlaned, &root, &entry.path(), last).is_ok() {
             let _ = std::fs::remove_dir_all(entry.path());
             count += 1;
         }

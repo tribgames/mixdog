@@ -475,33 +475,59 @@ pub(crate) fn names_a_volume(target: &Path) -> bool {
     [r"\\?\volume{", r"\??\volume{"].iter().any(|start| target.starts_with(start))
 }
 
-/// Whether something is mounted at `path`, whose folder really is `holder`; what cannot be told counts.
-fn is_mounted<P: ReadProof>(lane: &P, path: &Path, holder: &Path) -> bool {
-    let meta = match mixdog_fsio::symlink_metadata(lane, path) {
-        Ok(meta) => meta,
-        Err(error) => return !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+/// Whether something is mounted on the way from `root` down to `path`, `path` included; what cannot be told counts. `root` itself
+/// may be a mount.
+#[cfg(unix)]
+fn is_mounted<P: ReadProof>(lane: &P, root: &Path, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(rel), Ok(mut real), Ok(volume)) = (path.strip_prefix(root), mixdog_fsio::canonicalize(lane, root), mixdog_fsio::metadata(lane, root)) else {
+        return true;
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let real = || holder.join(path.file_name().unwrap_or_default());
-        mixdog_fsio::metadata(lane, holder).map_or(true, |holder| holder.dev() != meta.dev())
-            || (meta.is_dir() && mount_points().is_none_or(|mounts| mounts.contains(&real())))
+    let (mut at, mut mounts) = (root.to_path_buf(), None);
+    for part in rel.components() {
+        at.push(part);
+        real.push(part);
+        let meta = match mixdog_fsio::symlink_metadata(lane, &at) {
+            Ok(meta) => meta,
+            Err(error) => return !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+        };
+        // A bind mount of the same volume has its device.
+        if meta.dev() != volume.dev() || (meta.is_dir() && mounts.get_or_insert_with(mount_points).as_ref().is_none_or(|mounts| mounts.contains(&real))) {
+            return true;
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = holder;
-        meta.file_type().is_symlink() && mixdog_fsio::read_link(lane, path).map_or(true, |target| names_a_volume(&target))
+    false
+}
+
+/// Whether a volume is mounted at `path`; what cannot be told counts. One further up is a link, which the caller has ruled out.
+#[cfg(not(unix))]
+fn is_mounted<P: ReadProof>(lane: &P, _: &Path, path: &Path) -> bool {
+    match mixdog_fsio::symlink_metadata(lane, path) {
+        Ok(meta) => meta.file_type().is_symlink() && mixdog_fsio::read_link(lane, path).map_or(true, |target| names_a_volume(&target)),
+        Err(error) => !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
     }
 }
 
-/// `path` as it is spelled from the data folder `data`, whichever way it was: in another case, by short names, as `\\?\`,
-/// through a link. `None`: it lies elsewhere. An error where that cannot be told.
-pub fn place_in<P: ReadProof>(lane: &P, data: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
-    if path.starts_with(data) {
+/// The folder right in the data folder `data` that `path` is below, the root of its kind (`worktrees-v1`, `scratch`, `media`);
+/// `data` where `path` is right in it.
+pub fn kind_root(data: &Path, path: &Path) -> PathBuf {
+    let mut parts = path.strip_prefix(data).unwrap_or(Path::new("")).components();
+    match (parts.next(), parts.next()) {
+        (Some(first), Some(_)) => data.join(first),
+        _ => data.to_path_buf(),
+    }
+}
+
+/// `path` as it is spelled from `root`, the data folder or one in it, whichever way it was: in another case, by short names, as
+/// `\\?\`, through a link. `None`: it lies elsewhere. An error where that cannot be told.
+pub fn place_in<P: ReadProof>(lane: &P, root: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    if path.starts_with(root) {
         return Ok(Some(path.to_path_buf()));
     }
-    let root = mixdog_fsio::canonicalize(lane, data)?;
+    let really = match mixdog_fsio::canonicalize(lane, root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        really => really?,
+    };
     let mut led = None;
     for at in path.ancestors().skip(1) {
         let real = match mixdog_fsio::canonicalize(lane, at) {
@@ -510,24 +536,24 @@ pub fn place_in<P: ReadProof>(lane: &P, data: &Path, path: &Path) -> io::Result<
             Err(error) => return Err(error),
         };
         let below = path.strip_prefix(at).unwrap_or(path);
-        if real == root {
-            return Ok(Some(data.join(below)));
+        if real == really {
+            return Ok(Some(root.join(below)));
         }
         if led.is_none()
-            && let Ok(rel) = real.strip_prefix(&root)
+            && let Ok(rel) = real.strip_prefix(&really)
         {
-            led = Some(data.join(rel).join(below));
+            led = Some(root.join(rel).join(below));
         }
     }
     Ok(led)
 }
 
-/// The one question before anything stored in `data`, the data folder or one right in it, is deleted or taken away, asked right
-/// before it goes: why `path` stays. Whose the data folder is, it finds out itself. The folder that holds `path` must really lie
-/// in `data`, with no link on the way, and nothing may be mounted at `path`. `data` itself may be reached through a link: the
-/// person may have moved it. A link at `path` is the caller's to unlink, never to follow.
-pub fn last_check<P: ReadProof>(lane: &P, data: &Path, path: &Path, last: Last) -> Result<(), &'static str> {
-    if !is_ours(lane, data) {
+/// The one question before anything stored below `root`, the root of its kind ([`kind_root`]), is deleted or taken away, asked
+/// right before it goes: why `path` stays. Whose the data folder is, it finds out itself. The folder that holds `path` must really
+/// lie in `root`, with no link and nothing mounted on the way, at `path` neither. `root` itself may be a link or a mount: the
+/// person may keep all of a kind elsewhere. A link at `path` is the caller's to unlink, never to follow.
+pub fn last_check<P: ReadProof>(lane: &P, root: &Path, path: &Path, last: Last) -> Result<(), &'static str> {
+    if !is_ours(lane, root) {
         return Err("another core owns the data folder");
     }
     if !last.unused {
@@ -540,16 +566,16 @@ pub fn last_check<P: ReadProof>(lane: &P, data: &Path, path: &Path, last: Last) 
         return Err("nobody agreed to lose it");
     }
     let plain = |rel: &Path| rel.components().next().is_some() && rel.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-    let Some(holder) = path.parent().filter(|_| path.strip_prefix(data).is_ok_and(plain)) else {
+    let Some(holder) = path.parent().filter(|_| path.strip_prefix(root).is_ok_and(plain)) else {
         return Err("it is outside the data folder");
     };
-    if link_below(lane, data, holder).is_some() {
+    if link_below(lane, root, holder).is_some() {
         return Err("a link is on the way to it");
     }
     let real = |path: &Path| mixdog_fsio::canonicalize(lane, path);
-    match (real(data), real(holder)) {
-        (Ok(data), Ok(holder)) if holder.starts_with(&data) => {
-            if is_mounted(lane, path, &holder) {
+    match (real(root), real(holder)) {
+        (Ok(really), Ok(holder)) if holder.starts_with(&really) => {
+            if is_mounted(lane, root, path) {
                 Err("something is mounted there")
             } else {
                 Ok(())

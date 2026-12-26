@@ -28,8 +28,8 @@ use crate::worktree::removal::below;
 pub const DIRTY_CHOICE_PREVIEW: usize = 50;
 const IDENTITY_FILE: &str = ".mixdog/project.id";
 
-/// The size up to which a file's stamp holds its contents: what people write is below it, and every listed worktree waits for the
-/// reading.
+/// The size up to which a file's stamp holds its contents: what people write is below it, and the question before a deletion waits
+/// for the reading.
 const READ_WHOLE: u64 = 1024 * 1024;
 
 /// What each file or folder is like, by its path in the checkout. `None`: that cannot be told, so it is never the same.
@@ -38,11 +38,12 @@ pub(crate) type Files = BTreeMap<String, Option<String>>;
 /// The stamp of a file that is not there.
 pub(crate) const GONE: &str = "gone";
 
-/// Of a file its size, time and contents; of a folder the names, sizes and times of all below it. Links are not followed.
-fn stamp_of(path: &Path) -> Option<String> {
+/// Of a file its size, time and contents; of a folder the names, sizes and times of all below it. Links are not followed. For a
+/// list (`listed`) neither is a file read nor a folder walked.
+fn stamp_of(path: &Path, listed: bool) -> Option<String> {
     let alone = match std::fs::symlink_metadata(path) {
         Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Some(GONE.to_owned()),
-        found => found.ok()?.is_file(),
+        found => found.ok()?.is_file() && !listed,
     };
     let (mut hash, mut due) = (Sha256::new(), vec![path.to_path_buf()]);
     while let Some(at) = due.pop() {
@@ -54,6 +55,10 @@ fn stamp_of(path: &Path) -> Option<String> {
         } else if meta.is_dir() {
             if include::is_junction(&meta) {
                 return None;
+            }
+            if listed {
+                hash.update(format!("d\0{name}\0{:?}\n", meta.modified().ok()?));
+                break;
             }
             hash.update(format!("d\0{name}\n"));
             let mut held = std::fs::read_dir(&at).ok()?.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>().ok()?;
@@ -141,13 +146,13 @@ impl Worktrees {
         Ok(commits)
     }
 
-    /// What `paths` of the checkout are like now.
-    pub(crate) async fn files_now(&self, record: &WorktreeRecord, paths: Vec<String>, cancel: &CancellationToken) -> Result<Files, ScmFailure> {
+    /// What `paths` of the checkout are like now, `listed` as far as a list tells it.
+    pub(crate) async fn files_now(&self, record: &WorktreeRecord, paths: Vec<String>, listed: bool, cancel: &CancellationToken) -> Result<Files, ScmFailure> {
         let base = PathBuf::from(&record.path);
         on_lane(self.scm().lane, cancel, move || {
             // The verbatim form reaches the names the plain one cannot.
             let base = std::fs::canonicalize(&base).unwrap_or(base);
-            let now = |rel: &str| if rel.contains('\u{fffd}') { None } else { stamp_of(&below(&base, rel)) };
+            let now = |rel: &str| if rel.contains('\u{fffd}') { None } else { stamp_of(&below(&base, rel), listed) };
             paths.into_iter().map(|rel| (now(&rel), rel)).map(|(now, rel)| (rel, now)).collect()
         })
         .await

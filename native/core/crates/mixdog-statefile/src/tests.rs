@@ -617,6 +617,23 @@ fn a_path_of_the_data_folder_is_known_by_every_spelling() {
     assert_eq!(place(&data, outside.join("one")), None);
 }
 
+/// The root of a kind may be a link, as when the person keeps the pictures elsewhere; one further down leads to somebody's.
+#[test]
+fn only_the_root_of_a_kind_may_lie_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, away) = (dir.path().join("data"), dir.path().join("away"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(away.join("assets")).unwrap();
+    link_dir(&away, &data.join("media"));
+    let picture = data.join("media").join("assets").join("one.png");
+    let root = kind_root(&data, &picture);
+    assert_eq!((root.clone(), kind_root(&data, &data.join("one"))), (data.join("media"), data.clone()));
+    assert_eq!(last_check(&mixdog_fsio::Unlaned, &root, &picture, LAST), Ok(()));
+    assert!(last_check(&mixdog_fsio::Unlaned, &data, &picture, LAST).is_err());
+    link_dir(&away.join("assets"), &away.join("linked"));
+    assert!(last_check(&mixdog_fsio::Unlaned, &root, &data.join("media").join("linked").join("one.png"), LAST).is_err());
+}
+
 /// What is mounted is not taken for a folder of ours: on Windows a volume is told from a link by what it names.
 #[test]
 fn a_mounted_folder_is_told_from_a_link() {
@@ -624,5 +641,9 @@ fn a_mounted_folder_is_told_from_a_link() {
     assert!(names_a_volume(r"\\?\Volume{3f8a0c1e-0000-0000-0000-100000000000}\".as_ref()));
     assert!(!names_a_volume(r"D:\volume{pictures}".as_ref()) && !names_a_volume(r"\\?\D:\data".as_ref()));
     #[cfg(target_os = "linux")]
-    assert_eq!(last_check(&mixdog_fsio::Unlaned, "/".as_ref(), "/proc".as_ref(), LAST), Err("something is mounted there"));
+    {
+        let check = |root: &str, path: &str| last_check(&mixdog_fsio::Unlaned, root.as_ref(), path.as_ref(), LAST);
+        assert_eq!([check("/", "/proc"), check("/", "/proc/version")], [Err("something is mounted there"); 2], "at it and on the way to it");
+        assert_eq!(check("/proc", "/proc/version"), Ok(()), "the root of a kind may be a mount");
+    }
 }

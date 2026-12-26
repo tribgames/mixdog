@@ -5698,6 +5698,7 @@
         "confirmed": [
           {
             "id": "id-1",
+            "stamp": "stamp-1",
             "uncommitted": 1,
             "unmerged": 1
           }
@@ -5785,6 +5786,7 @@
         "confirmed": [
           {
             "id": "id-1",
+            "stamp": "stamp-1",
             "uncommitted": 1,
             "unmerged": 1
           }
@@ -11232,6 +11234,7 @@
         "confirmed": [
           {
             "id": "id-1",
+            "stamp": "stamp-1",
             "uncommitted": 1,
             "unmerged": 1
           }
@@ -11254,6 +11257,7 @@
         "confirmed": [
           {
             "id": "id-1",
+            "stamp": "stamp-1",
             "uncommitted": 1,
             "unmerged": 1
           }

@@ -19538,7 +19538,7 @@
       "description": "What `storage/cleanStorage` deletes.",
       "properties": {
         "confirmed": {
-          "description": "Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.",
+          "description": "Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work: of the preview's `losses`. Every other one that does stays. The preview itself does not read it.",
           "items": {
             "$ref": "#/definitions/StorageLoss"
           },
@@ -19594,6 +19594,13 @@
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "losses": {
+          "description": "The worktrees among the ids that hold work, with what of it is lost, looked at now: what the question names, and what `confirmed` of `storage/cleanStorage` takes back. One that is not here any more changed since it was listed.",
+          "items": {
+            "$ref": "#/definitions/StorageLoss"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -20110,13 +20117,20 @@
     },
     "StorageLoss": {
       "additionalProperties": false,
-      "description": "A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they were shown. One that holds more by the time it is its turn stays.",
+      "description": "A worktree with work in it and what is lost with it, as `storage/previewStorageClean` tells it for the question; sent back as it is in `confirmed` once the person agreed. One that holds other work by the time it is its turn stays.",
       "properties": {
         "id": {
           "type": "string"
         },
+        "stamp": {
+          "description": "Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "uncommitted": {
-          "description": "Absent: he was told of none.",
+          "description": "Files with uncommitted changes and those nothing else has; absent: none.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -20125,7 +20139,7 @@
           ]
         },
         "unmerged": {
-          "description": "Absent: he was told of none.",
+          "description": "Commits the branch it came from lacks; absent: none.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [

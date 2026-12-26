@@ -49,6 +49,7 @@ use crate::worktree::ownership::pid_alive_or_unknown;
 use crate::worktree::path_lock::PathLock;
 use crate::worktree::registry::Retired;
 use crate::worktree::registry::RetiredLink;
+use crate::worktree::registry::STORE_DIR;
 use crate::worktree::registry::WorktreeRecord;
 
 /// How long the cleanup's last dirty check under the folder hold may take: a full status of a large
@@ -402,9 +403,9 @@ impl Worktrees {
             self.stop_file_watcher(&path, cancel).await?;
         }
         let unused = self.process_in(record, cancel).await?.is_none();
-        let (data, folder) = (self.data_dir().to_path_buf(), self.stored_path(record));
+        let (store, folder) = (self.data_dir().join(STORE_DIR), self.stored_path(record));
         let last = Last { unused, unchanged, allowed: true };
-        let cleared = on_lane(self.scm().lane, cancel, move || crate::worktree::trash::remove_tree(&data, &folder, last)).await?;
+        let cleared = on_lane(self.scm().lane, cancel, move || crate::worktree::trash::remove_tree(&store, &folder, last)).await?;
         self.freed().fetch_add(cleared.bytes, std::sync::atomic::Ordering::Relaxed);
         if let Some(blocker) = cleared.blocker() {
             return Ok(vec![remnant("directory", Some(&record.path), Some(&blocker))]);
@@ -425,11 +426,11 @@ impl Worktrees {
         self.stop_file_watcher(&path, cancel).await?;
         let (folder, id) = (self.stored_path(record), record.id.clone());
         let root = crate::worktree::names::managed_root(self.data_dir(), Path::new(&record.repo_common_dir));
-        let data = self.data_dir().to_path_buf();
+        let store = self.data_dir().join(STORE_DIR);
         let moved = on_lane(self.scm().lane, cancel, move || {
             // The caller has looked at it under its hold: free, as it was judged, and with no work but what was agreed to.
             let last = Last { unused: true, unchanged: true, allowed: true };
-            crate::worktree::trash::into_trash(&data, &folder, &root, &id, last)
+            crate::worktree::trash::into_trash(&store, &folder, &root, &id, last)
         })
         .await?;
         match moved {
@@ -912,7 +913,7 @@ impl Worktrees {
         artefacts: Vec<String>,
         cancel: &CancellationToken,
     ) -> Result<(Vec<String>, Vec<String>), ScmFailure> {
-        let roots = self.include_roots(record);
+        let roots = self.intact_include_roots(record, cancel).await?;
         let identity = Self::identity_path(record);
         let base = PathBuf::from(&record.path);
         on_lane(self.scm().lane, cancel, move || {
@@ -947,8 +948,9 @@ impl Worktrees {
         .await
     }
 
-    /// What keeps `record` from an automatic removal: dirty paths and unreproducible ignored ones.
-    pub(crate) async fn automatic_keep_paths(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Local, ScmFailure> {
+    /// What keeps `record` from an automatic removal: dirty paths, unreproducible ignored ones and copies the project no longer has
+    /// as they are here; for a list (`listed`) these are read only where their times do not tell.
+    pub(crate) async fn automatic_keep_paths(&self, record: &WorktreeRecord, listed: bool, cancel: &CancellationToken) -> Result<Local, ScmFailure> {
         let path = PathBuf::from(&record.path);
         if !path.exists() {
             return Ok(Local { dirty: Vec::new(), ignored: Vec::new(), made_again: Vec::new(), artefacts: Vec::new() });
@@ -962,11 +964,12 @@ impl Worktrees {
         )?;
         let artefacts: Vec<String> = artefacts.into_iter().map(|found| found.artefact).collect();
         let (changed, ignored) = split_status(&status);
-        let roots = self.include_roots(record);
+        let roots = self.intact_include_roots(record, cancel).await?;
         let mut dirty = Self::user_status_paths(record, changed, &roots);
         dirty.extend(hidden);
         dirty.extend(self.modified_include_copies(record, cancel).await?);
-        let (ignored, made_again) = self.unreproducible_ignored(record, ignored, artefacts.clone(), cancel).await?;
+        let (mut ignored, made_again) = self.unreproducible_ignored(record, ignored, artefacts.clone(), cancel).await?;
+        ignored.extend(self.copies_the_project_lost(record, listed, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
         Ok(Local { dirty, ignored, made_again, artefacts })
     }
 
@@ -990,7 +993,7 @@ impl Worktrees {
             return Ok(Some(kept("busy")));
         };
         let (changed, ignored) = split_status(&status);
-        let roots = self.include_roots(record);
+        let roots = self.intact_include_roots(record, cancel).await?;
         let mut dirty = Self::user_status_paths(record, changed, &roots);
         if !dirty.is_empty() && agreed.is_empty() {
             return Ok(Some(kept("dirty")));
@@ -998,9 +1001,11 @@ impl Worktrees {
         let left = timeout.saturating_sub(started.elapsed());
         let checks = async {
             dirty.extend(self.modified_include_copies(record, cancel).await?);
-            let (ignored, _) = self.unreproducible_ignored(record, ignored, artefacts, cancel).await?;
+            let (mut ignored, _) = self.unreproducible_ignored(record, ignored, artefacts, cancel).await?;
             dirty.extend(self.hidden_edits(&path, cancel).await?);
-            let now = if agreed.is_empty() { Files::new() } else { self.files_now(record, dirty.iter().chain(&ignored).cloned().collect(), cancel).await? };
+            ignored.extend(self.copies_the_project_lost(record, false, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
+            let now =
+                if agreed.is_empty() { Files::new() } else { self.files_now(record, dirty.iter().chain(&ignored).cloned().collect(), false, cancel).await? };
             Ok::<_, ScmFailure>((dirty, ignored, now))
         };
         Ok(match mixdog_rt::time::timeout(left, checks).await {
@@ -1034,13 +1039,13 @@ impl Worktrees {
 
     /// Why the work in the checkout keeps it: any does, but for the very work whose stamp is `agreed`.
     pub(crate) async fn checkout_keep(&self, record: &WorktreeRecord, agreed: Option<&str>, cancel: &CancellationToken) -> Result<Judged, ScmFailure> {
-        let local = self.automatic_keep_paths(record, cancel).await?;
+        let local = self.automatic_keep_paths(record, false, cancel).await?;
         let (tip, unmerged) = self.checkout_unmerged(record, cancel).await?;
         let work = local.work();
         let judged = |keep: Option<Value>, agreed: Files| Ok(Judged { keep, artefacts: local.artefacts.clone(), agreed });
         let mut files = Files::new();
         if let Some(agreed) = agreed.filter(|_| !work.is_empty() || !unmerged.is_empty()) {
-            files = self.files_now(record, work, cancel).await?;
+            files = self.files_now(record, work, false, cancel).await?;
             if stamp_of_work(tip.as_deref(), &unmerged, &files).as_deref() != Some(agreed) {
                 return judged(Some(kept("changed")), Files::new());
             }
@@ -1087,10 +1092,6 @@ impl Worktrees {
         if self.merged_checkout(record, cancel).await?.is_none() {
             return Ok(Some(kept("unmerged")));
         }
-        let lost = self.copies_the_project_lost(record, cancel).await?;
-        if !lost.is_empty() {
-            return Ok(Some(ignored_keep(&lost)));
-        }
         let settings = self.scm().open(&path, cancel).await?.identity.git_dir.join("config.worktree");
         let own = on_lane(self.scm().lane, cancel, move || std::fs::metadata(settings).is_ok_and(|meta| meta.len() > 0)).await?;
         Ok(own.then(|| kept("worktree-config")))
@@ -1102,7 +1103,7 @@ impl Worktrees {
         let Some((branch, head)) = self.merged_checkout(record, cancel).await? else { return Ok(None) };
         let base = PathBuf::from(&record.path);
         let (_, ignored) = split_status(&self.scm().git.text(cancel, &base, &FULL_STATUS, &no_index_refresh()).await?);
-        let roots = self.include_roots(record);
+        let roots = self.intact_include_roots(record, cancel).await?;
         let session_root = crate::worktree::setup_claim::session_root(record);
         let (installed, links) = on_lane(self.scm().lane, cancel, move || {
             let installed: Vec<String> = artefacts
@@ -1326,10 +1327,10 @@ impl Worktrees {
             return Ok(true);
         }
         let Decided { files, made_again } = decided.unwrap_or_default();
-        let mut work = self.automatic_keep_paths(record, cancel).await?.work();
+        let mut work = self.automatic_keep_paths(record, false, cancel).await?.work();
         // With the ignore file already taken, what it named is listed as untracked.
         work.retain(|rel| !made_again.iter().any(|root| covered_by(root, rel)));
-        let now = self.files_now(record, work, cancel).await?;
+        let now = self.files_now(record, work, false, cancel).await?;
         Ok(now.iter().any(|(rel, now)| now.as_deref() != Some(GONE) && (now.is_none() || files.get(rel) != Some(now))))
     }
 
@@ -1405,8 +1406,8 @@ impl Worktrees {
             let head = self.checkout_head_commit(current, cancel).await?;
             let mut deleting = json!({ "force": request.force, "safeOnly": request.safe_only, "headCommit": head, "startedAt": now_ms(), "remaining": [] });
             if !is_snapshot(current) && Path::new(&current.path).join(".git").exists() {
-                let local = self.automatic_keep_paths(current, cancel).await?;
-                let files = self.files_now(current, local.work(), cancel).await?;
+                let local = self.automatic_keep_paths(current, false, cancel).await?;
+                let files = self.files_now(current, local.work(), false, cancel).await?;
                 deleting["held"] = json!(Decided { files, made_again: local.made_again });
             }
             current.state = "deleting".into();

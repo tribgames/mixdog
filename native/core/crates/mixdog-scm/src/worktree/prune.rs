@@ -21,6 +21,7 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::measure::covered_by;
 use crate::worktree::names;
 use crate::worktree::no_index_refresh;
+use crate::worktree::registry::STORE_DIR;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::AutoOptions;
 use crate::worktree::removal::FULL_STATUS;
@@ -108,6 +109,8 @@ impl Worktrees {
         if !Path::new(&checked.path).join(".git").exists() || self.sessions_used_since(checked, idle).await {
             return Ok(Vec::new());
         }
+        // A copy of the data folder still names the checkouts of the first one: what is looked at below must be what goes.
+        self.assert_managed_path(checked, cancel).await?;
         match self.assert_recovery_stores_clear(checked, cancel).await {
             Err(error) if error.code() == Some(errors::WORKTREE_FILE_RECOVERY) => return Ok(Vec::new()),
             other => other?,
@@ -179,7 +182,7 @@ impl Worktrees {
                 .filter_map(|folder| {
                     // Under the caller's hold, which found it unused, as it was judged, and made again by an install or a build.
                     let last = Last { unused: true, unchanged: true, allowed: true };
-                    match into_trash(&data, &below(&base, &folder.rel), &store, &id, last) {
+                    match into_trash(&data.join(STORE_DIR), &below(&base, &folder.rel), &store, &id, last) {
                         Ok(trash) => Some((folder, trash)),
                         Err(blocker) => {
                             tracing::info!("worktree cleanup: kept {} of {id}: {blocker}", folder.rel);

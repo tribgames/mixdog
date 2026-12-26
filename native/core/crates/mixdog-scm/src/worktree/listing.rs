@@ -98,8 +98,10 @@ fn cleanup_row(row: &Value) -> CleanupRow {
 enum Inspect {
     Nothing,
     Counts,
-    /// The counts, and `stamp`: what stands for the very work counted, `null` where that cannot be told.
-    Stamped,
+    /// The counts, and `stamp`: what the work counted is like, told without reading any of it.
+    Listed,
+    /// Also `work`, the stamp a loss is agreed to by ([`Worktrees::remove_chosen`]); `null` where part of it cannot be told.
+    Chosen,
 }
 
 /// What the count/age limits are chosen over: the listed rows, who is live and what runs.
@@ -127,13 +129,14 @@ impl Worktrees {
         self.rows_of(self.all_records(cancel).await?, live, retained, inspect, size, cancel).await
     }
 
-    /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with the `stamp` a loss is agreed to
-    /// by ([`Self::remove_chosen`]) and every reason to keep one:
+    /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with `stamp`, what its work is like
+    /// (and with `chosen` the stamp of the `work` itself, for the question before a deletion), and every reason to keep one:
     /// `pinned`, `favorite` (a conversation that keeps it is one, or which are cannot be told), and `decided`: its deletion was
     /// decided and nothing came into it since.
     pub async fn inspected(
         &self,
         only: Option<&str>,
+        chosen: bool,
         sessions: &Arc<dyn SessionSource>,
         live: &HashSet<String>,
         cancel: &CancellationToken,
@@ -144,7 +147,7 @@ impl Worktrees {
             Some(id) => self.record(cancel, id).await?.into_iter().collect(),
             None => self.all_records(cancel).await?,
         };
-        let mut rows = self.rows_of(records.clone(), live, &retained, Inspect::Stamped, false, cancel).await?;
+        let mut rows = self.rows_of(records.clone(), live, &retained, if chosen { Inspect::Chosen } else { Inspect::Listed }, false, cancel).await?;
         for (record, row) in records.iter().zip(&mut rows) {
             let decided = record.state == "deleting" && !Self::is_automatic(record) && !self.worked_in_since(record, cancel).await.unwrap_or(true);
             let mut sessions = record.owner_session_id.iter().chain(&record.shared_session_ids);
@@ -188,12 +191,16 @@ impl Worktrees {
     /// `dirty`, `ignored` and `unmerged` of a ready checkout; `null` when git cannot read them.
     async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, inspect: Inspect, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let counts: Result<(usize, usize, usize), ScmFailure> = async {
-            let local = self.automatic_keep_paths(record, cancel).await?;
+            let local = self.automatic_keep_paths(record, inspect != Inspect::Chosen, cancel).await?;
             let (tip, unmerged) = self.checkout_unmerged(record, cancel).await?;
             let (dirty, ignored) = (local.dirty.len() + local.ignored.len(), local.ignored.len());
-            if inspect == Inspect::Stamped {
-                let files = self.files_now(record, local.work(), cancel).await?;
+            if inspect != Inspect::Counts {
+                let files = self.files_now(record, local.work(), true, cancel).await?;
                 row["stamp"] = json!(stamp_of_work(tip.as_deref(), &unmerged, &files));
+            }
+            if inspect == Inspect::Chosen {
+                let files = self.files_now(record, local.work(), false, cancel).await?;
+                row["work"] = json!(stamp_of_work(tip.as_deref(), &unmerged, &files));
             }
             Ok((dirty, ignored, unmerged.len()))
         }

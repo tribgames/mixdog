@@ -6900,7 +6900,8 @@ ids: Array<string>,
  */
 kind?: StorageKind,
 /**
- * Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.
+ * Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work: of the preview's `losses`. Every
+ * other one that does stays. The preview itself does not read it.
  */
 confirmed?: Array<StorageLoss>, };
 
@@ -6919,7 +6920,12 @@ bytes: number,
 /**
  * In how many different conversations any picture, video or attachment among them is shown; absent while that is not known.
  */
-conversations?: number, };
+conversations?: number,
+/**
+ * The worktrees among the ids that hold work, with what of it is lost, looked at now: what the question names, and what
+ * `confirmed` of `storage/cleanStorage` takes back. One that is not here any more changed since it was listed.
+ */
+losses?: Array<StorageLoss>, };
 
 /**
  * One deletion of chosen items, as far as it is.
@@ -7094,18 +7100,22 @@ cleanable: boolean, };
 export type StorageListStorageItemsParams = { threadId?: ThreadId, query: StorageItemsQuery, };
 
 /**
- * A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they
- * were shown. One that holds more by the time it is its turn stays.
+ * A worktree with work in it and what is lost with it, as `storage/previewStorageClean` tells it for the question; sent back as it
+ * is in `confirmed` once the person agreed. One that holds other work by the time it is its turn stays.
  */
 export type StorageLoss = { id: string,
 /**
- * Absent: he was told of none.
+ * Files with uncommitted changes and those nothing else has; absent: none.
  */
 uncommitted?: number,
 /**
- * Absent: he was told of none.
+ * Commits the branch it came from lacks; absent: none.
  */
-unmerged?: number, };
+unmerged?: number,
+/**
+ * Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.
+ */
+stamp?: string, };
 
 /**
  * Whose an item is.

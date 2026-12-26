@@ -718,7 +718,7 @@ fn remove_taken_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTem
 /// mounted below it. What cannot be removed is passed over and the rest goes.
 pub(crate) fn remove_folder(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, last: Last, stop: &CancellationToken, freed: &AtomicU64) -> bool {
     let unlink = |path: &Path| mixdog_fsio::remove_file(lane, path).or_else(|_| mixdog_fsio::remove_dir(lane, path)).is_ok();
-    if let Err(why) = mixdog_statefile::last_check(lane, data, dir, last) {
+    if let Err(why) = mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, dir), dir, last) {
         tracing::debug!(dir = %dir.display(), why, "a folder is left");
         return false;
     }

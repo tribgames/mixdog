@@ -127,17 +127,22 @@ pub fn project_slug(cwd: &str) -> String {
 /// What a session leaves once it is deleted: nothing uses it, and that it goes was decided with it.
 const DELETED: mixdog_statefile::Last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
 
+/// Whether the last check lets `path` of the data folder `data` go.
+fn may_go(lane: &InLane<MaintenanceIo>, data: &Path, path: &Path) -> bool {
+    mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, path), path, DELETED).is_ok()
+}
+
 /// `clearOffloadSessionSync`: the session's offloaded tool results (`*.txt`), then its folder.
 fn clear_offloaded(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
     let Ok(names) = mixdog_statefile::list_dir(lane, dir) else { return };
     for path in names.iter().filter(|name| name.ends_with(".txt")).map(|name| dir.join(name)) {
         mixdog_rt::job_progress();
-        if mixdog_statefile::last_check(lane, data, &path, DELETED).is_ok() {
+        if may_go(lane, data, &path) {
             let _ = mixdog_statefile::remove_file(lane, &path);
         }
     }
     // `rmdirSync`: only an empty folder goes.
-    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) && mixdog_statefile::last_check(lane, data, dir, DELETED).is_ok() {
+    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) && may_go(lane, data, dir) {
         let _ = mixdog_statefile::remove_dir_all(lane, dir);
     }
 }
@@ -160,7 +165,7 @@ fn remove_transcripts(paths: &[PathBuf]) {
 fn remove_all(lane: &InLane<MaintenanceIo>, data: &Path, targets: &[PathBuf]) {
     for target in targets {
         mixdog_rt::job_progress();
-        if mixdog_statefile::last_check(lane, data, target, DELETED).is_err() {
+        if !may_go(lane, data, target) {
             continue;
         }
         let _ = match mixdog_statefile::metadata(lane, target) {

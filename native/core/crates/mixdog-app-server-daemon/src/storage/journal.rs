@@ -14,13 +14,16 @@ use mixdog_rt::MaintenanceIo;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The work the person was told goes with a worktree, and agreed to lose. Which work it is, the item's id stands for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The work the person was told goes with a worktree, and agreed to lose.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loss {
     /// Files with uncommitted changes, and the ignored ones nothing restores.
     pub uncommitted: u64,
     /// Commits the merge target lacks. Their branch, or a recovery ref, stays.
     pub unmerged: u64,
+    /// Stands for the very work.
+    #[serde(default)]
+    pub stamp: Option<String>,
 }
 
 /// One chosen item.

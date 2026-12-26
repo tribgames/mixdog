@@ -230,20 +230,23 @@ pub struct StorageItems {
     pub measuring: bool,
 }
 
-/// A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they
-/// were shown. One that holds more by the time it is its turn stays.
+/// A worktree with work in it and what is lost with it, as `storage/previewStorageClean` tells it for the question; sent back as it
+/// is in `confirmed` once the person agreed. One that holds other work by the time it is its turn stays.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "codegen", ts(optional_fields))]
 pub struct StorageLoss {
     pub id: String,
-    /// Absent: he was told of none.
+    /// Files with uncommitted changes and those nothing else has; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<u32>,
-    /// Absent: he was told of none.
+    /// Commits the branch it came from lacks; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmerged: Option<u32>,
+    /// Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
 }
 
 /// What `storage/cleanStorage` deletes.
@@ -258,7 +261,8 @@ pub struct StorageCleanInput {
     /// decides nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<StorageKind>,
-    /// Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.
+    /// Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work: of the preview's `losses`. Every
+    /// other one that does stays. The preview itself does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Vec<StorageLoss>>,
 }
@@ -302,6 +306,11 @@ pub struct StorageCleanPreview {
     /// In how many different conversations any picture, video or attachment among them is shown; absent while that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversations: Option<u32>,
+    /// The worktrees among the ids that hold work, with what of it is lost, looked at now: what the question names, and what
+    /// `confirmed` of `storage/cleanStorage` takes back. One that is not here any more changed since it was listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<Vec<StorageLoss>>"))]
+    pub losses: Vec<StorageLoss>,
 }
 
 /// Params of `storage/cancelStorageClean`.

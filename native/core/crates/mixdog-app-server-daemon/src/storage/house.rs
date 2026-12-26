@@ -176,6 +176,8 @@ pub struct House {
 /// The hex digits of an id that tell what the item was like, and those that tell which it is.
 const STAMP_DIGITS: usize = 12;
 const SUBJECT_DIGITS: usize = 16;
+/// Worktrees the question before a deletion has git look at together.
+const LOOKS: usize = 4;
 
 /// The id of an item: its keeper, what it was like when it was listed, and which it is. Short: 5000 of them fit one frame.
 fn id_of(tag: &str, stamp: &str, subject: &str) -> String {
@@ -444,10 +446,10 @@ impl House {
     }
 
     /// What the deletion of `ids` would come to.
-    pub fn preview(&self, ids: &[String]) -> Result<StorageCleanPreview, CoreError> {
+    pub async fn preview(&self, ids: &[String]) -> Result<StorageCleanPreview, CoreError> {
         let chosen = chosen(ids)?;
         let (view, around) = (self.view(), self.lock().around.clone());
-        let (mut preview, mut shown) = (StorageCleanPreview { count: 0, bytes: 0, conversations: None }, HashSet::new());
+        let (mut preview, mut shown) = (StorageCleanPreview { count: 0, bytes: 0, conversations: None, losses: Vec::new() }, HashSet::new());
         for (item, subject) in view.items.iter().filter(|(item, _)| item.in_use.is_none() && chosen.contains(item.id.as_str())) {
             preview.count += 1;
             preview.bytes += item.bytes;
@@ -460,7 +462,29 @@ impl House {
             }
         }
         preview.conversations = around.refs.is_some().then(|| around.count(shown.into_iter()));
+        let at_stake = |item: &StorageItem| item.detail.uncommitted.unwrap_or(0) > 0 || item.detail.unmerged.unwrap_or(0) > 0;
+        let working: Vec<(&StorageItem, &str)> = view
+            .items
+            .iter()
+            .filter(|(item, _)| item.in_use.is_none() && at_stake(item) && chosen.contains(item.id.as_str()))
+            .map(|(item, subject)| (item, subject.as_str()))
+            .collect();
+        for some in working.chunks(LOOKS) {
+            let looked = futures::future::join_all(some.iter().map(|(item, subject)| self.loss(&item.id, subject, &around))).await;
+            preview.losses.extend(looked.into_iter().flatten());
+        }
         Ok(preview)
+    }
+
+    /// What is lost with item `id`, for the question before it is deleted.
+    async fn loss(&self, id: &str, subject: &str, around: &Around) -> Option<StorageLoss> {
+        let (tag, hash, _) = parsed(id)?;
+        let (stamp, loss) = self.keeper(tag)?.loss(subject, around, &self.parts.work.stop).await?;
+        if hash_of(&stamp, STAMP_DIGITS) != hash {
+            return None;
+        }
+        let told = |count: u64| (count > 0).then(|| u32::try_from(count).unwrap_or(u32::MAX));
+        Some(StorageLoss { id: id.to_owned(), uncommitted: told(loss.uncommitted), unmerged: told(loss.unmerged), stamp: loss.stamp })
     }
 
     fn keeper(&self, tag: &str) -> Option<&Arc<dyn Keeper>> {
@@ -667,7 +691,9 @@ impl House {
         confirmed: Vec<StorageLoss>,
     ) -> Result<StorageCleanStarted, CoreError> {
         let mut seen = chosen(&ids)?;
-        let told = |loss: StorageLoss| (loss.id, Loss { uncommitted: loss.uncommitted.unwrap_or(0).into(), unmerged: loss.unmerged.unwrap_or(0).into() });
+        let told = |loss: StorageLoss| {
+            (loss.id, Loss { uncommitted: loss.uncommitted.unwrap_or(0).into(), unmerged: loss.unmerged.unwrap_or(0).into(), stamp: loss.stamp })
+        };
         let agreed: HashMap<String, Loss> = confirmed.into_iter().map(told).collect();
         let of_place = |item: &StorageItem| kind.map_or(item.safe, |kind| item.kind == kind && item.in_use.is_none());
         if !self.parts.conversations.is_ready() {
@@ -685,7 +711,7 @@ impl House {
                 let item = which(id).and_then(|which| view.items.get(*view.by.get(&which)?));
                 let kind = item.map(|(item, _)| item.kind).or_else(|| parsed(id).and_then(|(tag, ..)| self.keeper(tag)).map(|keeper| keeper.kind()));
                 let name = item.map(|(item, _)| item.name.clone()).unwrap_or_default();
-                let loss = agreed.get(id).copied().unwrap_or_default();
+                let loss = agreed.get(id).cloned().unwrap_or_default();
                 Chosen { id: id.clone(), subject: item.map(|(_, subject)| subject.clone()), kind, name, loss }
             })
             .collect();
@@ -817,7 +843,7 @@ impl House {
         let (freed, refused) = match found {
             None => (0, Some(StorageRefusal::Changed.into())),
             Some((keeper, hash, subject)) => {
-                let Some(told) = self.remove(logs, at, keeper, hash, subject, item.loss).await else { return false };
+                let Some(told) = self.remove(logs, at, keeper, hash, subject, item.loss.clone()).await else { return false };
                 told
             }
         };
@@ -913,15 +939,22 @@ impl House {
         Some((freed, refused))
     }
 
-    /// The last check of where those of `paths` lie that are in the data folder. What they are now, their owner asks itself again.
+    /// The last check of where those of `paths` lie that are in the data folder, from the root of their kind, which the person may
+    /// keep elsewhere. What they are now, their owner asks itself again.
     async fn way_to(&self, paths: &[PathBuf]) -> Result<(), Refused> {
-        let (data, paths) = (self.parts.data.clone(), paths.to_vec());
+        let kinds = self.parts.keepers.iter().flat_map(|keeper| keeper.roots()).map(|root| self.parts.data.join(root));
+        let (roots, paths): (Vec<PathBuf>, _) = (kinds.chain([self.parts.data.clone()]).collect(), paths.to_vec());
         let checked = on_lane(self.parts.lane, &self.parts.work.stop, move |lane| {
             let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
-            paths.iter().try_for_each(|path| match mixdog_statefile::place_in(lane, &data, path) {
-                Ok(Some(path)) => mixdog_statefile::last_check(lane, &data, &path, last),
-                Ok(None) => Ok(()),
-                Err(_) => Err("where it lies cannot be told"),
+            paths.iter().try_for_each(|path| {
+                for root in &roots {
+                    match mixdog_statefile::place_in(lane, root, path) {
+                        Ok(Some(path)) => return mixdog_statefile::last_check(lane, root, &path, last),
+                        Ok(None) => {}
+                        Err(_) => return Err("where it lies cannot be told"),
+                    }
+                }
+                Ok(())
             })
         });
         let why = checked.await.unwrap_or(Err("it could not be looked at"));

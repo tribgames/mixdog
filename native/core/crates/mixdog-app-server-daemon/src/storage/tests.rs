@@ -54,9 +54,15 @@ impl House {
     }
 }
 
-/// The person agreed to lose `item` with what its row said.
+/// The person agreed to lose `item` with what the question told him.
 fn agreed(item: &StorageItem) -> StorageLoss {
-    StorageLoss { id: item.id.clone(), uncommitted: item.detail.uncommitted, unmerged: item.detail.unmerged }
+    let some = |count: Option<u32>| count.filter(|count| *count > 0);
+    StorageLoss { id: item.id.clone(), uncommitted: some(item.detail.uncommitted), unmerged: some(item.detail.unmerged), stamp: Some(contents_of(&item.name)) }
+}
+
+/// What stands for the work in worktree `id` once it is looked into.
+fn contents_of(id: &str) -> String {
+    format!("contents of {id}")
 }
 
 struct Watch;
@@ -142,8 +148,12 @@ impl keepers::Checkouts for World {
     async fn inspected(&self, _: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
         Ok(lock(&self.worktrees).clone())
     }
-    async fn inspected_one(&self, id: &str, _: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
-        Ok(lock(&self.worktrees).iter().find(|row| row["id"] == id).cloned())
+    async fn inspected_one(&self, id: &str, chosen: bool, _: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
+        let mut row = lock(&self.worktrees).iter().find(|row| row["id"] == id).cloned();
+        if let Some(row) = row.as_mut().filter(|_| chosen) {
+            row["work"] = json!(contents_of(id));
+        }
+        Ok(row)
     }
     async fn delete(&self, id: &str, agreed: Option<String>, _: &Ours, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let mut rows = lock(&self.worktrees);
@@ -494,19 +504,20 @@ async fn a_link_is_not_followed_and_a_changed_folder_stays() {
     assert_eq!(run.freed_bytes, named(&items, "About sess_links").bytes);
 }
 
-/// A chosen item that lies behind a link in the data folder stays; behind one that leads to the whole folder it goes.
+/// Pictures the person keeps elsewhere, behind a link in the data folder, and a data folder that is a link are ours all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_goes_through_a_link_below_the_data_folder() {
+async fn what_the_person_keeps_elsewhere_goes_like_the_rest() {
     let rig = Rig::new();
-    rig.conversation("sess_linked", &[]);
-    let (sessions, outside) = (rig.data.join("sessions"), rig.data.parent().unwrap().join("outside"));
+    let picture = rig.picture("a red fox", 10_000);
+    let (media, away) = (rig.data.join("media"), rig.data.parent().unwrap().join("away"));
+    let real = away.join(picture.strip_prefix(&media).unwrap());
+    std::fs::rename(&media, &away).unwrap();
+    link_dir(&away, &media);
     let house = rig.measured().await;
-    let items = listed(&house, StorageKind::Conversations).await;
-    std::fs::rename(&sessions, &outside).unwrap();
-    link_dir(&outside, &sessions);
+    let items = listed(&house, StorageKind::Media).await;
+    assert!(items.len() == 1 && real.exists());
     let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
-    assert_eq!(reasons(&run), [("About sess_linked", StorageRefusal::Unknown)]);
-    assert!(outside.join("sess_linked").exists() && lock(&rig.world.deleted).is_empty());
+    assert!(reasons(&run).is_empty() && !real.exists(), "{run:?}");
 
     let mut moved = Rig::new();
     moved.conversation("sess_moved", &[]);
@@ -607,6 +618,8 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
     let safe = house.items(&StorageItemsQuery { safe: Some(true), ..StorageItemsQuery::default() }).await.unwrap();
     assert_eq!((safe.total, safe.items[0].name.as_str(), safe.total_bytes), (1, "done", house.summary().safe_bytes));
 
+    let all: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+    assert_eq!(house.preview(&all).await.unwrap().losses, [agreed(named(&items, "dirty"))], "of what can go, what is lost with it");
     let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from([("dirty", StorageRefusal::Uncommitted), ("live", StorageRefusal::Running)]));
     assert!(
@@ -624,7 +637,8 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
 }
 
 /// Only the worktree whose loss was agreed to goes with work in it, and only with what was told: the others of the run stay, one that
-/// holds more than was told or as much of other work stays, and so it is for the run the next start ends.
+/// holds more than was told or as much of other work stays, as does one whose work was not looked
+/// into for the question, and so it is for the run the next start ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
     let rig = Rig::new();
@@ -639,9 +653,20 @@ async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
     let own = &named(&items, "more").detail;
     assert_eq!((own.uncommitted, own.unmerged, own.merged), (Some(3), Some(2), Some(false)));
     let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-    let less = |uncommitted: u32, unmerged: u32| StorageLoss { id: named(&items, "more").id.clone(), uncommitted: Some(uncommitted), unmerged: Some(unmerged) };
+    let less = |uncommitted: u32, unmerged: u32| StorageLoss {
+        id: named(&items, "more").id.clone(),
+        uncommitted: Some(uncommitted),
+        unmerged: Some(unmerged),
+        stamp: Some(contents_of("more")),
+    };
     lock(&rig.world.worktrees)[0]["stamp"] = json!("other work");
-    house.choose(ids, None, vec![agreed(named(&items, "edited")), agreed(named(&items, "agreed")), less(2, 2)]).unwrap();
+    let told = house.preview(&ids).await.unwrap().losses;
+    assert_eq!(
+        told.iter().map(|loss| loss.id.as_str()).collect::<HashSet<_>>(),
+        HashSet::from(["agreed", "dirty", "ahead", "more"].map(|name| named(&items, name).id.as_str()))
+    );
+    let unread = StorageLoss { stamp: None, ..agreed(named(&items, "dirty")) };
+    house.choose(ids, None, vec![agreed(named(&items, "edited")), agreed(named(&items, "agreed")), unread, less(2, 2)]).unwrap();
     let run = ended(&house).await;
     let stayed = [
         ("edited", StorageRefusal::Changed),
@@ -651,12 +676,12 @@ async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
     ];
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from(stayed));
     let lost: HashMap<String, Option<String>> = lock(&rig.world.lost).drain(..).collect();
-    assert_eq!(lost, HashMap::from([("agreed".to_owned(), Some("work of agreed".to_owned())), ("clean".to_owned(), None)]));
+    assert_eq!(lost, HashMap::from([("agreed".to_owned(), Some(contents_of("agreed"))), ("clean".to_owned(), None)]));
     house.choose(vec![named(&items, "more").id.clone()], None, vec![less(3, 1)]).unwrap();
     assert_eq!(reasons(&ended(&house).await), [("more", StorageRefusal::Unmerged)]);
 
     // Begun as the app ended, with the loss agreed to or without.
-    for (loss, gone) in [(Loss::default(), false), (Loss { uncommitted: 3, unmerged: 2 }, true)] {
+    for (loss, gone) in [(Loss::default(), false), (Loss { uncommitted: 3, unmerged: 2, stamp: Some(contents_of("more")) }, true)] {
         let item = Chosen { id: named(&items, "more").id.clone(), subject: Some("more".into()), kind: Some(StorageKind::Worktrees), name: "more".into(), loss };
         let mut record = Vec::new();
         for line in [Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)] {
@@ -715,11 +740,11 @@ async fn a_choice_counts_each_conversation_it_is_shown_in_once() {
     }
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Media).await;
-    let of = |names: &[&str]| house.preview(&names.iter().map(|name| named(&items, name).id.clone()).collect::<Vec<_>>()).unwrap();
+    let of = async |names: &[&str]| house.preview(&names.iter().map(|name| named(&items, name).id.clone()).collect::<Vec<_>>()).await.unwrap();
     assert_eq!(named(&items, "two").detail.conversations, Some(2));
-    assert_eq!(of(&["one", "two", "three"]).conversations, Some(2), "not the three the items add up to");
-    assert_eq!((of(&["one"]).conversations, of(&["three"]).conversations), (Some(1), Some(0)));
-    let both = of(&["one", "three"]);
+    assert_eq!(of(&["one", "two", "three"]).await.conversations, Some(2), "not the three the items add up to");
+    assert_eq!((of(&["one"]).await.conversations, of(&["three"]).await.conversations), (Some(1), Some(0)));
+    let both = of(&["one", "three"]).await;
     assert_eq!((both.count, both.bytes), (2, named(&items, "one").bytes + named(&items, "three").bytes));
 }
 
@@ -776,7 +801,7 @@ async fn an_attachment_a_fork_at_work_goes_on_with_stays() {
     let shown = |name: &str| named(&items, name).detail.conversations;
     assert_eq!((shown("handed.pdf"), shown("later.pdf")), (Some(1), Some(0)));
     let handed_item = named(&items, "handed.pdf");
-    assert_eq!(house.preview(&items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()).unwrap().conversations, Some(1));
+    assert_eq!(house.preview(&items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()).await.unwrap().conversations, Some(1));
 
     lock(&rig.world.in_use).insert("sess_fork".into());
     assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Running)]);

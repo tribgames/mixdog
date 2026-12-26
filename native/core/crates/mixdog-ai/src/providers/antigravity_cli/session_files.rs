@@ -307,7 +307,8 @@ impl Unowned {
         let refused = Freed { refused: 1, ..Freed::default() };
         // Whether it is in use or changed is asked again below, once it is claimed.
         let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
-        if mixdog_statefile::last_check(proof, &self.data, &self.base.join(self.folder), last).is_err() {
+        let folder = self.base.join(self.folder);
+        if mixdog_statefile::last_check(proof, &mixdog_statefile::kind_root(&self.data, &folder), &folder, last).is_err() {
             return refused;
         }
         let claims = self.base.join(CLAIMS);

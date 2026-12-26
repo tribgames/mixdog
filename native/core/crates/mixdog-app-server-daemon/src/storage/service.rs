@@ -104,7 +104,7 @@ impl DomainService for StorageService {
             }
             "storage/previewStorageClean" => {
                 let params: StoragePreviewStorageCleanParams = decode(&req)?;
-                told(self.house()?.preview(&params.input.ids)?).map(Reply::Value)
+                told(self.house()?.preview(&params.input.ids).await?).map(Reply::Value)
             }
             "storage/cleanStorage" => self.ops.run(&req, None, || self.clean(&req), || async { self.clean_again(&req) }).await,
             "storage/cancelStorageClean" => self.ops.run(&req, None, || self.cancel(&req), || async { self.cancel_again(&req) }).await,

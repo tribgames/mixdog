@@ -523,7 +523,7 @@ impl Worktrees {
         #[cfg(test)]
         self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let checked: Result<(u64, u64, i64), ScmFailure> = async {
-            let local = self.automatic_keep_paths(record, cancel).await?;
+            let local = self.automatic_keep_paths(record, false, cancel).await?;
             let dirty = (local.dirty.len() + local.ignored.len()) as u64;
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
             let Some(before) = before.filter(|_| dirty == 0 && unmerged == 0) else { return Ok((dirty, unmerged, 0)) };

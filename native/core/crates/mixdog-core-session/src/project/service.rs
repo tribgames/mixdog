@@ -346,8 +346,8 @@ impl ProjectService {
 
     /// The managed worktrees, or entry `only` of them, with every reason to keep one and what git says of it
     /// ([`Worktrees::inspected`]), snapshots included.
-    pub async fn inspected_worktrees(&self, only: Option<&str>, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
-        self.worktrees.inspected(only, &self.sessions, &(self.live)(), cancel).await
+    pub async fn inspected_worktrees(&self, only: Option<&str>, chosen: bool, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
+        self.worktrees.inspected(only, chosen, &self.sessions, &(self.live)(), cancel).await
     }
 
     /// Deletes the managed worktree `id` chosen on the storage page, with the work whose stamp is `agreed`

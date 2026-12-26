@@ -978,6 +978,15 @@ impl Worktrees {
         if !dirty.is_empty() {
             return Err(errors::dirty_files(record.id.clone(), dirty));
         }
+        // An include item this checkout has the last one of: replaced here, or changed or gone in the project.
+        let items = self.include_roots(record);
+        if !items.is_empty() {
+            let mut last = self.automatic_keep_paths(record, false, cancel).await?.work();
+            last.retain(|path| items.iter().any(|item| crate::worktree::measure::covered_by(item, path)));
+            if !last.is_empty() {
+                return Err(errors::dirty_files(record.id.clone(), last));
+            }
+        }
         let unmerged = self.checkout_unmerged(record, cancel).await?.1.len() as u64;
         if unmerged > 0 {
             return Err(errors::unmerged_commits(record.id.clone(), record.branch.clone(), record.merge_target.clone(), unmerged));

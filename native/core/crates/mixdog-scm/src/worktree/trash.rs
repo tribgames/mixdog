@@ -196,22 +196,22 @@ impl Sweeper {
     }
 }
 
-/// Deletes `root`, a folder in the data folder `data`, where [`last_check`] lets it go: every link in it is unlinked itself and
-/// its target never entered, its `.git` goes last. Tried again for a moment, as a busy Windows folder needs, and asked again
-/// each time: whose the data folder is and what lies there may change in between.
-pub(crate) fn remove_tree(data: &Path, root: &Path, last: Last) -> Cleared {
+/// Deletes `folder`, one below `root`, the root of the worktrees, where [`last_check`] lets it go: every link in it is unlinked
+/// itself and its target never entered, its `.git` goes last. Tried again for a moment, as a busy Windows folder needs, and asked
+/// again each time: whose the data folder is and what lies there may change in between.
+pub(crate) fn remove_tree(root: &Path, folder: &Path, last: Last) -> Cleared {
     let mut total = Cleared::default();
     for attempt in 0..=RETRIES {
-        if let Err(why) = last_check(&Unlaned, data, root, last) {
+        if let Err(why) = last_check(&Unlaned, root, folder, last) {
             total.blocked = Some((String::new(), why.into()));
             return total;
         }
-        let Ok(meta) = std::fs::symlink_metadata(root) else {
+        let Ok(meta) = std::fs::symlink_metadata(folder) else {
             total.blocked = None;
             return total;
         };
         // The verbatim form reaches names the plain one cannot (`nul`, a trailing dot, long paths); a link is not resolved.
-        let real = if meta.is_dir() { std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()) } else { root.to_path_buf() };
+        let real = if meta.is_dir() { std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()) } else { folder.to_path_buf() };
         let mut sweeper = Sweeper { root: real.clone(), volume: volume_of(&meta), mounts: mixdog_statefile::mount_points(), cleared: Cleared::default() };
         let gone = sweeper.remove(&real);
         total.bytes += sweeper.cleared.bytes;
@@ -227,22 +227,23 @@ pub(crate) fn remove_tree(data: &Path, root: &Path, last: Last) -> Cleared {
     total
 }
 
-/// The record beside `folder` of the trash: without it, recovery does not take the folder for one of ours.
+/// The record beside `folder` of the trash: which one it was.
 fn record_of(folder: &Path) -> PathBuf {
     let mut name = folder.as_os_str().to_owned();
     name.push(RECORD);
     PathBuf::from(name)
 }
 
-/// The label in a name [`into_trash`] gives.
+/// The label in a name [`into_trash`] gives: after it come the process, the time in milliseconds and a number.
 fn label_of(name: &str) -> Option<&str> {
     let mut parts = name.rsplitn(4, '-');
-    let numbered = parts.by_ref().take(3).filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())).count() == 3;
-    parts.next().filter(|label| numbered && !label.is_empty())
+    let [number, time, process] = [(); 3].map(|()| parts.next().filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
+    parts.next().filter(|label| !label.is_empty() && number.is_some() && process.is_some() && time.is_some_and(|time| time.len() == 13))
 }
 
-/// Renames `folder` of the data folder `data` into the trash of `store_root`; the text of the refusal when it stays.
-pub(crate) fn into_trash(data: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
+/// Renames `folder`, one below `root`, the root of the worktrees, into the trash of `store_root`; the text of the refusal when
+/// it stays.
+pub(crate) fn into_trash(root: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let trash = store_root.join(TRASH_DIR);
     let target = trash.join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -251,14 +252,12 @@ pub(crate) fn into_trash(data: &Path, folder: &Path, store_root: &Path, label: &
     let mut refused = String::new();
     for attempt in 0..=RETRIES {
         for path in [folder, &target] {
-            last_check(&Unlaned, data, path, last)?;
+            last_check(&Unlaned, root, path, last)?;
         }
         // Made again for every try: a deletion that ends removes the empty trash.
-        let moved = std::fs::create_dir_all(&trash).and_then(|()| {
-            // A full volume has no room for it: then the folder only is not found again after a stop.
-            let _ = std::fs::write(&record, serde_json::json!({ "folder": from }).to_string());
-            std::fs::rename(folder, &target)
-        });
+        let moved = std::fs::create_dir_all(&trash)
+            .and_then(|()| std::fs::write(&record, serde_json::json!({ "folder": from }).to_string()))
+            .and_then(|()| std::fs::rename(folder, &target));
         match moved {
             Ok(()) => return Ok(target),
             Err(error) => refused = error.to_string(),
@@ -286,34 +285,45 @@ pub(crate) fn move_to_free(folder: &Path, target: &Path) -> std::io::Result<()> 
     }
 }
 
-/// The folder of the trash of `store_root` that `record` is about, when [`into_trash`] wrote it.
-fn moved_by_us(store_root: &Path, record: &Path) -> Option<PathBuf> {
-    let name = record.file_name()?.to_str()?.strip_suffix(RECORD)?;
-    let told: serde_json::Value = serde_json::from_slice(&std::fs::read(record).ok()?).ok()?;
-    let from = Path::new(told["folder"].as_str()?).components().next()?;
-    (from.as_os_str() == label_of(name)?).then(|| store_root.join(TRASH_DIR).join(name))
+/// Whether [`into_trash`] moved `folder` into the trash: by the name it gives, which earlier versions gave without a record. One
+/// whose record tells of another folder is not ours, nor is one that cannot be looked at.
+fn moved_by_us(folder: &Path) -> bool {
+    let Some(label) = folder.file_name().and_then(|name| name.to_str()).and_then(label_of) else { return false };
+    let is_gone = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    if !std::fs::symlink_metadata(folder).map_or_else(is_gone, |meta| meta.is_dir()) {
+        return false;
+    }
+    let of_label = |record: Vec<u8>| {
+        // One a stop cut off tells nothing.
+        let told = serde_json::from_slice::<serde_json::Value>(&record).ok().and_then(|told| told["folder"].as_str().map(PathBuf::from));
+        told.is_none_or(|from| from.components().next().is_some_and(|first| first.as_os_str() == label))
+    };
+    std::fs::read(record_of(folder)).map_or_else(is_gone, of_label)
 }
 
 /// Every folder an earlier deletion moved into the trash of any repository's store in `data`: what else lies there is not ours to
 /// delete. Nothing is listed through a link.
-fn leftovers(data: &Path) -> Vec<PathBuf> {
+fn leftovers(data: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let store = data.join(STORE_DIR);
     let list = |dir: &Path| -> Vec<PathBuf> {
-        if link_below(&Unlaned, data, dir).is_some() {
+        if link_below(&Unlaned, &store, dir).is_some() {
             return Vec::new();
         }
         std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default()
     };
-    list(&data.join(STORE_DIR)).iter().flat_map(|root| list(&root.join(TRASH_DIR)).into_iter().filter_map(move |record| moved_by_us(root, &record))).collect()
+    // A record whose folder is gone goes, too.
+    let folder = |entry: PathBuf| entry.to_str().and_then(|name| name.strip_suffix(RECORD)).map_or(entry.clone(), PathBuf::from);
+    list(&store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).map(folder).filter(|folder| moved_by_us(folder)).collect()
 }
 
 impl Worktrees {
     /// Deletes one folder of the trash; what it freed counts even when something stays.
     pub(crate) async fn empty_trash(&self, folder: PathBuf) -> Result<Cleared, ScmFailure> {
-        let data = self.data_dir().to_path_buf();
+        let store = self.data_dir().join(STORE_DIR);
         // Decided already: a cancelled pass still finishes the folder it began.
         let cleared = on_lane(self.scm().lane, &CancellationToken::new(), move || {
             // It was judged before it was moved here, where nothing works.
-            let cleared = remove_tree(&data, &folder, Last { unused: true, unchanged: true, allowed: true });
+            let cleared = remove_tree(&store, &folder, Last { unused: true, unchanged: true, allowed: true });
             if cleared.blocked.is_none() {
                 let _ = std::fs::remove_file(record_of(&folder));
             }
@@ -397,6 +407,18 @@ mod tests {
         }
         assert_eq!(remove_tree(dir.path(), &doomed, LAST).blocked, None);
         assert!(!doomed.exists());
+    }
+
+    /// Without its record nothing is moved: the name of the folder still fits here, that of the record does not.
+    #[test]
+    fn a_folder_whose_record_cannot_be_written_stays() {
+        let dir = real_tempdir();
+        let doomed = dir.path().join("doomed");
+        std::fs::create_dir_all(&doomed).unwrap();
+        let label = "x".repeat(252 - format!("-{}-{}-0", std::process::id(), now_ms()).len());
+        assert!(into_trash(dir.path(), &doomed, dir.path(), &label, LAST).is_err());
+        assert!(doomed.exists());
+        assert!(into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).is_ok() && !doomed.exists());
     }
 
     /// Whose the data folder is may change while a busy folder is tried again: nothing goes once it is another core's.
