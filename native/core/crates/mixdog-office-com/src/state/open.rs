@@ -3,7 +3,7 @@
 //! * `attach` and `visible` first look for the exact document a running application holds (the running object table, then
 //!   the active application's collection) and take it as `attached`. `attach` refuses when it is not registered;
 //!   `visible` refuses to open a duplicate of a file that appears open.
-//! * Otherwise a new application is started, and it is owned only when its process is a new one. A background session
+//! * Otherwise a new application is started, and it is owned only when its process is a new one and nobody uses it. A background session
 //!   refuses a shared or unidentified application before it opens anything, and one that reused an existing process after.
 //! * The identity line (`ownership`, `ownsApplication`, `appPid`) is written before an open that can block.
 //! * On any failure the state built so far is closed through [`close_state`], owning the application only when it was not
@@ -26,6 +26,7 @@ use crate::host::Emitter;
 use crate::identity::Ownership;
 use crate::office::Env;
 use crate::office::active_application;
+use crate::office::application_unused;
 use crate::office::file_name;
 use crate::office::find_open_document;
 use crate::office::get_full_path;
@@ -367,7 +368,7 @@ impl<P: WriteProof> Opening<'_, P> {
         if work.process_id == 0 {
             work.process_id = wait_new_office_process_id(env, format, self.baseline);
         }
-        work.owns_application = work.process_id > 0 && !self.baseline.contains(&work.process_id);
+        work.owns_application = work.process_id > 0 && !self.baseline.contains(&work.process_id) && application_unused(env, &app, format, 0).unwrap_or(false);
         work.shared_background_process = !work.owns_application;
         let process_id = work.process_id;
         let owns = work.owns_application;

@@ -231,6 +231,19 @@ impl Seek for ExclusiveFile {
     }
 }
 
+/// The creation time of an open process as .NET UTC ticks, 0 when it cannot be read.
+fn start_ticks_of(process: &OwnedHandle) -> i64 {
+    let mut created = FILETIME::default();
+    let mut unused = FILETIME::default();
+    let (mut exited, mut kernel) = (unused, unused);
+    // SAFETY: the handle is open and every out pointer is valid.
+    let times = unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut unused) };
+    if times.is_err() {
+        return 0;
+    }
+    ticks_from_filetime((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
 impl Platform for WindowsPlatform {
     fn try_get_running_file(&self, path: &str) -> Option<RunningObject> {
         // SAFETY: COM calls on the calling thread's apartment; every interface is released when it drops.
@@ -383,15 +396,7 @@ impl Platform for WindowsPlatform {
 
     fn process_start_ticks(&self, process_id: i32) -> i64 {
         let Ok(process) = open_process(PROCESS_QUERY_LIMITED_INFORMATION, process_id) else { return 0 };
-        let mut created = FILETIME::default();
-        let mut unused = FILETIME::default();
-        let (mut exited, mut kernel) = (unused, unused);
-        // SAFETY: the handle is open and every out pointer is valid.
-        let times = unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut unused) };
-        if times.is_err() {
-            return 0;
-        }
-        ticks_from_filetime((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        start_ticks_of(&process)
     }
 
     fn process_exists(&self, process_id: i32) -> bool {
@@ -411,12 +416,11 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn kill_process(&self, process_id: i32) -> bool {
-        match open_process(PROCESS_TERMINATE, process_id) {
-            // SAFETY: the handle is open; -1 is the exit code .NET's Process.Kill uses.
-            Ok(process) => unsafe { TerminateProcess(process.0, u32::MAX) }.is_ok(),
-            Err(_) => false,
-        }
+    fn kill_process(&self, process_id: i32, start_ticks: i64) -> bool {
+        let rights = PROCESS_ACCESS_RIGHTS(PROCESS_QUERY_LIMITED_INFORMATION.0 | PROCESS_TERMINATE.0);
+        let Ok(process) = open_process(rights, process_id) else { return false };
+        // SAFETY: the handle is open; -1 is the exit code .NET's Process.Kill uses.
+        start_ticks > 0 && start_ticks_of(&process) == start_ticks && unsafe { TerminateProcess(process.0, u32::MAX) }.is_ok()
     }
 
     fn installed(&self, prog_id: &str) -> bool {

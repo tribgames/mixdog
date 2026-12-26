@@ -296,8 +296,8 @@ impl Platform for FakePlatform {
         false
     }
 
-    fn kill_process(&self, process_id: i32) -> bool {
-        match self.state().processes.iter_mut().find(|process| process.alive && process.process_id == process_id) {
+    fn kill_process(&self, process_id: i32, start_ticks: i64) -> bool {
+        match self.state().processes.iter_mut().find(|process| process.alive && process.process_id == process_id && process.start_ticks == start_ticks) {
             Some(process) => {
                 process.alive = false;
                 true

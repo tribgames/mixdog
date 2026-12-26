@@ -33,6 +33,7 @@ impl Registered {
 #[derive(Default)]
 pub struct ChartExcel {
     applications: Vec<Registered>,
+    own_window: i64,
 }
 
 impl ChartExcel {
@@ -57,6 +58,15 @@ impl ChartExcel {
         self.applications.iter().map(|entry| entry.process_id).collect()
     }
 
+    /// The PowerPoint window a chart edit of a background deck opened and hid, 0 for none.
+    pub fn own_window(&self) -> i64 {
+        self.own_window
+    }
+
+    pub fn set_own_window(&mut self, hwnd: i64) {
+        self.own_window = hwnd;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.applications.is_empty()
     }
@@ -65,7 +75,7 @@ impl ChartExcel {
     /// told `DisplayAlerts = false` and to quit (through the PowerPoint busy retry); every handle is released. Answers how
     /// many applications were tracked.
     pub fn close(&mut self, quit: bool, env: &Env<'_>) -> usize {
-        let records = std::mem::take(&mut self.applications);
+        let records = std::mem::take(self).applications;
         let count = records.len();
         for record in records {
             if quit && record.may_quit(env) {

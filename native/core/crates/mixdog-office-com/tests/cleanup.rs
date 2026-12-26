@@ -43,6 +43,7 @@ struct Counters {
     fail_quit: Cell<bool>,
     alerts_off: Cell<bool>,
     saves: Cell<u32>,
+    visible: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +84,8 @@ impl ComObject for Probe {
         let shared = &self.shared;
         match (self.part, call.kind, call.member) {
             (Part::Application, Kind::Get, "Documents" | "Workbooks" | "Presentations") => Ok(Value::Dispatch(probe(shared, Part::Collection, 2))),
+            (Part::Application, Kind::Get, "Visible") => Ok(Value::Bool(shared.visible.get())),
+            (Part::Application, Kind::Get, "UserControl") => Ok(Value::Bool(false)),
             (Part::Application, Kind::Call, "Quit") => {
                 if shared.fail_quit.get() {
                     return Err(failure("quit rejected"));
@@ -191,14 +194,14 @@ impl Platform for Timed {
         }
         if timeout_ms >= self.exits_after_ms {
             self.inner.sleep(self.exits_after_ms);
-            self.inner.kill_process(process_id);
+            self.inner.kill_process(process_id, self.inner.process_start_ticks(process_id));
             return true;
         }
         self.inner.sleep(timeout_ms);
         false
     }
-    fn kill_process(&self, process_id: i32) -> bool {
-        self.inner.kill_process(process_id)
+    fn kill_process(&self, process_id: i32, start_ticks: i64) -> bool {
+        self.inner.kill_process(process_id, start_ticks)
     }
     fn installed(&self, prog_id: &str) -> bool {
         self.inner.installed(prog_id)
@@ -311,6 +314,22 @@ fn another_open_document_keeps_the_application() {
     assert!(result.ok());
     assert_eq!((fixture.shared.count.get(), fixture.shared.quits.get()), (1, 0));
     assert!(result.application_retained);
+}
+
+#[test]
+fn the_window_a_chart_edit_opened_and_hid_does_not_make_powerpoint_the_users() {
+    for shown in [false, true] {
+        let platform = FakePlatform::new();
+        let mut window = FakeWindow::new(77, PID, "PPTFrameClass", "chart");
+        window.visible = shown;
+        platform.add_window(window);
+        let mut fixture = make("pptx", Ownership::Owned, true, 0);
+        fixture.shared.visible.set(true);
+        fixture.state.chart_excel.set_own_window(77);
+        let result = close(&mut fixture.state, &platform);
+        assert!(result.ok());
+        assert_eq!((result.application_quit, result.application_retained), (!shown, shown), "shown again, it is the user's");
+    }
 }
 
 #[test]

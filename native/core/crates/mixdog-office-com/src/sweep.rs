@@ -79,7 +79,7 @@ fn end_process(platform: &dyn Platform, pid: i32, start_ticks: i64) -> Fate {
     if platform.visible_window_count_for_process(pid) > 0 {
         return Fate::Spared;
     }
-    platform.kill_process(pid);
+    platform.kill_process(pid, start_ticks);
     if platform.wait_for_exit(pid, END_WAIT_MS) { Fate::Ended } else { Fate::Stuck }
 }
 

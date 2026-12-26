@@ -30,9 +30,9 @@ use crate::office::close_office_document;
 use crate::office::find_open_document;
 use crate::office::get_full_path;
 use crate::office::new_hidden_application;
-use crate::office::office_document_count;
 use crate::office::open_background_document;
 use crate::office::prog_id_for_format;
+use crate::office::quit_unused_application;
 use crate::office::save_document;
 use crate::platform::Platform;
 use crate::ps::ObjectKind;
@@ -275,7 +275,7 @@ impl<P: WriteProof> OneShotHandler for OneShotEntry<'_, P> {
         }
         if let Some(app) = held.app.take() {
             if held.created_app {
-                let quit = office_document_count(&app, &held.format).and_then(|count| if count == 0 { app.call("Quit", &[]).map(|_| ()) } else { Ok(()) });
+                let quit = quit_unused_application(&env, &app, &held.format, held.chart_excel.own_window());
                 if let Err(error) = quit {
                     out.cleanup_failure(&failed_cleanup(&format!("Application cleanup failed: {}", error.message())));
                 }

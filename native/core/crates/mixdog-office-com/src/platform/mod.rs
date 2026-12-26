@@ -292,8 +292,9 @@ pub trait Platform {
     /// Waits up to `timeout_ms` for a process to end; true when it has ended (also when it cannot be opened).
     fn wait_for_exit(&self, process_id: i32, timeout_ms: u32) -> bool;
 
-    /// `TerminateProcess`; true when the call succeeded.
-    fn kill_process(&self, process_id: i32) -> bool;
+    /// `TerminateProcess` of the process that started at `start_ticks`, never of another that has its id by now (one handle is
+    /// held over the check and the end); true when the call succeeded.
+    fn kill_process(&self, process_id: i32, start_ticks: i64) -> bool;
 
     /// `Installed`: the ProgID resolves to a class.
     fn installed(&self, prog_id: &str) -> bool;
