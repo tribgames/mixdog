@@ -76,8 +76,6 @@ interface DialogFrame {
   icon?: ReactNode;
   /** Beside the title: a face, a `Chip`. */
   badge?: ReactNode;
-  /** `large` only: its pages, a `Segmented`. On a phone they take the title's place. */
-  tabs?: ReactNode;
   /** At the other end of the title's line, before the close button. */
   tools?: ReactNode;
   /** `large` only: the 240 px beside the page. A phone leaves it out: its choice needs another place there. */
@@ -203,7 +201,6 @@ export function Dialog({
   hint,
   icon,
   badge,
-  tabs,
   tools,
   rail,
   onClose,
@@ -379,7 +376,7 @@ export function Dialog({
         {rail && !fill && <aside className="mx-dialog-rail">{rail}</aside>}
         <header className="mx-dialog-head">
           {fill && closeButton}
-          <div className={classes('mx-dialog-name', Boolean(tabs) && 'has-tabs')}>
+          <div className="mx-dialog-name">
             {icon && (
               <span className="mx-dialog-icon" aria-hidden="true">
                 {icon}
@@ -395,7 +392,6 @@ export function Dialog({
               )}
             </h2>
             {badge}
-            {tabs}
           </div>
           {tools && <div className="mx-dialog-tools">{tools}</div>}
           {!fill && !mustAnswer && closeButton}

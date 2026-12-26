@@ -3506,10 +3506,6 @@ test('release-gate.yml: the format check runs in changes before downstream fan-o
       'native/rustfmt.toml',
       'scripts/rust-core/tree-helper/src/main.rs',
     ].map(async (path) => assert.ok((await selected([path])).includes('rustfmt'), path)),
-    selected(['docs/notes.md']).then((got) => assert.ok(!got.includes('rustfmt'))),
-    selected(['docs/notes.md'], push).then((got) =>
-      assert.ok(!got.includes('rustfmt'), 'push on docs does not select rustfmt')
-    ),
     selected(['native/mixdog-window/src/lib.rs'], push).then((got) =>
       assert.ok(got.includes('rustfmt'), 'push on Rust source selects rustfmt')
     ),

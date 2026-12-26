@@ -14,6 +14,7 @@ import { normalizeModelOptions } from '../provider-display';
 import { record } from '../record-utils';
 import { announceSetupChange } from '../setup-change-refresh';
 import { acknowledgeLeadRoute, useSidebarReferences } from '../sidebar-reference-cache';
+import { subscriptionLabel } from '../subscription-providers';
 import { agentRosterOf, agentRouteSummary, ownRoute } from '../workflows-agent-rows';
 import { leadRouteFrom, useLeadMainRoute } from '../workflows-main-route';
 import { routeEditorModels } from '../workflows-editors';
@@ -26,7 +27,7 @@ interface Recommended {
   model: string;
   effort?: string;
 }
-export interface RouteWrite {
+interface RouteWrite {
   provider: string;
   model: string;
   effort?: string;
@@ -49,8 +50,11 @@ const takesEffort = (option: DesktopModelOption, effort = '') =>
 
 /** What runs `wanted` here: at the provider the agent is on, else a subscription, else an external agent, else a key. */
 function optionFor(wanted: Recommended, options: readonly DesktopModelOption[], current: RecordValue) {
-  const place = ({ provider, runner }: DesktopModelOption) =>
-    provider === current.provider ? 0 : provider.endsWith('-oauth') ? 1 : runner === 'acp' ? 2 : 3;
+  const place = ({ provider, runner }: DesktopModelOption) => {
+    if (provider === current.provider) return 0;
+    if (runner === 'acp') return 2;
+    return subscriptionLabel(provider) ? 1 : 3;
+  };
   return options.filter(({ model }) => sameModel(model, wanted.model)).sort((a, b) => place(a) - place(b))[0];
 }
 

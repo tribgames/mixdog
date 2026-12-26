@@ -9,7 +9,8 @@ use mixdog_core_api::service::Admit;
 use mixdog_core_api::{CoreError, CoreRequest, DomainService, Reply};
 use serde_json::{Value, json};
 
-use mixdog_core_base::support::{coded, failed};
+use mixdog_core_base::support::failed;
+use mixdog_protocol::DomainErrorDetail;
 use mixdog_protocol::ThreadId;
 
 use super::dreamina::Dreamina;
@@ -194,6 +195,12 @@ mod tests {
             message(call(&service, "media/startMediaJob", start).await),
             (Some("MEDIA_LANE_UNKNOWN".to_owned()), "unknown media lane \"harness-no-such-lane\"".to_owned())
         );
+        use mixdog_fsio::space::{GIB, Space, testing::set_space};
+        set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+        let start = json!({"opId": "o", "input": {"kind": "image", "prompt": "harness", "lane": "harness-no-such-lane"}});
+        let Err(CoreError::DomainError { code, detail, .. }) = call(&service, "media/startMediaJob", start).await else { panic!("a full disk is refused") };
+        assert_eq!(code.as_deref(), Some("MEDIA_DISK_CRITICAL"));
+        assert_eq!(detail.as_deref(), Some(&DomainErrorDetail::DiskCritical { free_bytes: 2 * GIB }));
     }
 
     #[tokio::test]
@@ -379,7 +386,12 @@ impl MediaService {
         let store = &self.store;
         let owned = args.clone();
         let owned_id = id.to_owned();
-        let job_failure = |f: super::jobs::MediaFailure| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message);
+        let job_failure = |f: super::jobs::MediaFailure| CoreError::DomainError {
+            domain: "media".into(),
+            code: Some(f.code.as_deref().unwrap_or("MEDIA_FAILED").into()),
+            message: Some(f.message.into()),
+            detail: f.free_bytes.map(|free_bytes| Box::new(DomainErrorDetail::DiskCritical { free_bytes })),
+        };
         match method {
             "media/getMediaDefault" => Ok(store.run(move |s| s.get_default(owned.get("kind"))).await?),
             "media/getMediaPins" => Ok(store.run(|s| s.get_pins()).await?),

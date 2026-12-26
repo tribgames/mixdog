@@ -224,8 +224,7 @@ async fn via_veo(
         parameters.insert("durationSeconds".into(), json!(duration));
     }
 
-    // The budget starts at submission, not after it: a hung predictLongRunning POST would
-    // otherwise run without any ceiling of its own.
+    // The budget starts at submission, not after it.
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     let body = json!({ "instances": [Value::Object(instance)], "parameters": Value::Object(parameters.clone()) });
     let started = http.post(&endpoint, &headers, &body, START_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;

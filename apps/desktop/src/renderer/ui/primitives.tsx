@@ -1,12 +1,5 @@
 import { ArrowLeft, X } from 'lucide-react';
-import {
-  type ButtonHTMLAttributes,
-  type HTMLAttributes,
-  type ReactNode,
-  type Ref,
-  useLayoutEffect,
-  useRef,
-} from 'react';
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useLayoutEffect, useRef } from 'react';
 
 import { coverConversation } from '../conversation-cover';
 import { t } from '../i18n';
@@ -15,7 +8,7 @@ import { MxIcon } from '../MxIcon';
 import { classes } from './classes';
 import type { ControlSize } from './field';
 
-const drawn = (icon: ReactNode) => (typeof icon === 'string' ? <MxIcon name={icon} size={14} /> : icon);
+const drawn = (icon: ReactNode, size: number) => (typeof icon === 'string' ? <MxIcon name={icon} size={size} /> : icon);
 
 /** A press that says what it does. One `primary` (or `danger`) to a place; `secondary` for the rest; `quiet` beside
  *  them (Cancel, Delete with `quiet-danger`). */
@@ -47,7 +40,7 @@ export function Button({
       disabled={disabled || busy}
       aria-busy={busy || undefined}
     >
-      {busy ? <MxIcon name="loading" size={14} /> : drawn(icon)}
+      {busy ? <MxIcon name="loading" size={14} /> : drawn(icon, 14)}
       {children}
     </button>
   );
@@ -82,20 +75,8 @@ export function IconButton({
       aria-label={label}
       aria-pressed={pressed}
     >
-      {typeof icon === 'string' ? <MxIcon name={icon} size={16} /> : icon}
+      {drawn(icon, 16)}
     </button>
-  );
-}
-
-export function Toolbar({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div {...props} className={classes('mx-toolbar', className)} />;
-}
-
-export function MenuList({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
-  return (
-    <div role="menu" aria-label={label} className={classes('mx-menu', className)}>
-      {children}
-    </div>
   );
 }
 
@@ -126,11 +107,11 @@ export function DialogCloseGlyphs() {
 
 /** The back arrow heading a dialog that fills a phone screen, for a dialog
  *  whose card has no close control of its own. */
-export function DialogBackButton({ onClick, disabled }: { onClick(): void; disabled?: boolean }) {
+export function DialogBackButton({ onClick }: { onClick(): void }) {
   const phone = usePhoneSurfaceMarked();
   if (!phone) return null;
   return (
-    <button type="button" className="dialog-back-button" aria-label={t('Close')} disabled={disabled} onClick={onClick}>
+    <button type="button" className="dialog-back-button" aria-label={t('Close')} onClick={onClick}>
       <DialogBackArrow />
     </button>
   );

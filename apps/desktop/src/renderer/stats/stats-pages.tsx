@@ -213,7 +213,7 @@ export const speedFacts = (): Record<
   },
 });
 
-export function speedFigure(
+function speedFigure(
   row: SpeedRow,
   key: SpeedFact,
   { say, none }: { say(value: number): string; none: string }
@@ -349,7 +349,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
           const row = all[index];
           if (!row) return null;
           const rod = (
-            <span className="pubstats-lone" style={inked(statsInk(row.maker))}>
+            <span style={inked(statsInk(row.maker))}>
               <Rod on={0} used={row.kept} />
             </span>
           );

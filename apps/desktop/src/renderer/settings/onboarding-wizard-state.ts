@@ -70,10 +70,11 @@ export function useOnboardingRun(api: DesktopApi) {
       }
       const execute = async (): Promise<T | undefined> => {
         try {
-          const result = (await invokeOrHeld<T>(api, { capability, args }))!.value;
+          const answer = await invokeOrHeld<T>(api, { capability, args });
+          if (!answer) throw new Error(t('This can only be managed on the host computer.'));
           // Invalidate only after the authoritative mutation has resolved.
           invalidateSidebarReferenceForMutation(capability);
-          return result;
+          return answer.value;
         } catch (rawReason) {
           const reason = friendlyCapabilityError(rawReason);
           // A throwing caller (the OAuth code paste) shows the error in its own dialog.
@@ -258,29 +259,22 @@ export function useOnboardingModality({
     const onKeyDown = (event: KeyboardEvent) => {
       const dialog = dialogRef.current;
       if (!dialog) return;
-      const nested = topNestedDialog();
-      if (nested?.dataset.settingsNestedDialog === 'own-keys') return;
+      if (topNestedDialog()) return;
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-        // Screen-local submit: never advance underneath a
-        // nested dialog (OAuth login, skip confirmation).
-        if (nested) return;
         event.preventDefault();
         event.stopPropagation();
         advanceRef.current();
         return;
       }
       if (event.key === 'Escape') {
-        if (portaledMenuOpen(dialog) || portaledMenuOpen(nested)) return;
+        if (portaledMenuOpen(dialog)) return;
         event.preventDefault();
         event.stopPropagation();
-        // The close buttons' labels are translated, so they are found by their marker.
-        if (nested) nested.querySelector<HTMLButtonElement>('[data-settings-nested-close]')?.click();
-        else requestSkip(closeRef.current);
+        requestSkip(closeRef.current);
         return;
       }
       if (event.key !== 'Tab') return;
-      const root = nested || dialog;
-      trapTab(event, root, Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)));
+      trapTab(event, dialog, Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)));
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);

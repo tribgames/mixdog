@@ -254,14 +254,11 @@ function priceNote(route: Row): string | undefined {
 export function RouteCells({
   route,
   costValue,
-  costLabel,
   speed,
   figures,
 }: {
   route: Row;
   costValue?: string;
-  /** Names the value column as its header does; the subscription tables' is the estimate. */
-  costLabel?: string;
   speed?: boolean;
   /** The row reads as two lines: each figure carries its mark and names itself. */
   figures?: boolean;
@@ -301,7 +298,7 @@ export function RouteCells({
         className="stats-cost-cell"
         data-price={priceUnavailable ? 'unavailable' : undefined}
         title={priceTitle}
-        aria-label={figureName(figures, costLabel ?? t('Est. value'), cost)}
+        aria-label={figureName(figures, t('Est. value'), cost)}
       >
         {cost}
       </td>

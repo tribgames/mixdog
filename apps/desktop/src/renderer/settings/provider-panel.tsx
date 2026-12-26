@@ -534,7 +534,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
     if (secretsPending && !provider.authenticated) return 'Checking…';
     const status = String(provider.status || '');
     if (provider.reauthRequired === true) return status || 'Reauth required';
-    if (provider.authenticated && /^(valid|set|access only)$/i.test(status)) return 'Connected';
+    if (provider.authenticated && provider.credentialSource !== 'environment') return 'Connected';
     return status || (provider.authenticated ? 'Connected' : 'Not connected');
   };
   const renderApiProvider = (provider: RecordValue) => {

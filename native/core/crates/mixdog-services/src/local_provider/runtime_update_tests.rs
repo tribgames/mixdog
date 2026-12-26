@@ -1296,6 +1296,25 @@ async fn a_runtime_switch_without_a_cached_candidate_settles_idle_after_a_failur
     assert_eq!(update["state"], "idle");
 }
 
+/// A disk too full to start is told by its code and free bytes on the job, beside the sentence for an older app.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_refused_by_a_full_disk_says_so_on_its_job_by_code() {
+    use mixdog_fsio::space::{GIB, Space, testing::set_space};
+    let dir = tempfile::tempdir().unwrap();
+    let (zip, cudart_zip) = (b"pinned-llama-12977", b"cudart-12.4");
+    let manifest = synthetic_manifest("b12977", "v1.1.1", zip, cudart_zip);
+    let (fetcher, procs) = (Arc::new(FakeFetcher::default()), FakeProcesses::new());
+    let provider = build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher, procs, Arc::new(FakeLauncher::default()), Some(manifest));
+    provider.wait_startup_ready().await;
+    set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+
+    let (_, refused) = provider.start_runtime_installation(None);
+    assert!(wait_install(refused).await.unwrap_err().contains("The disk is almost full (2.0 GB free)."));
+    let status = provider.status().await.unwrap();
+    let job = status["installations"].as_array().unwrap().iter().find(|job| job["phase"] == "runtime").unwrap();
+    assert_eq!((&job["errorCode"], &job["freeBytes"]), (&json!("LOCAL_PROVIDER_DISK_CRITICAL"), &json!(2 * GIB)));
+}
+
 /// Finding 1: cancelling an update or dropping an in-flight check restores the state before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_update_and_dropped_check_restore_prior_update_state() {

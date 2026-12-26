@@ -28,8 +28,8 @@ const anyLane = () => true;
  *  it derives (live or approval sessions) changes. A fresh live frame ends
  *  it. `retained` is the panel targets' map (heldAgentLanes), which outlives
  *  this component remounting on a host chat switch; its owner releases an
- *  entry with its panel target. The conversation inside reads
- *  the lane's states itself. */
+ *  entry with its panel target. The conversation inside reads the
+ *  lane's states itself. */
 export function useHeldSessionLane(
   sessionId: string,
   store = defaultSessionLaneStore,

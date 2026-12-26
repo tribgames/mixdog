@@ -289,11 +289,11 @@ function Cell<R, K extends string>({
   );
 }
 
-/** The figure that stays a column on a phone. */
-function phoneFigure<R, K extends string>(columns: ReadonlyArray<TableColumn<R, K>>, id?: K) {
+/** The figure that stays a column on a phone: the sorted one, or the last. */
+function phoneFigure<R, K extends string>(columns: ReadonlyArray<TableColumn<R, K>>, sorted?: K) {
   const figures = columns.filter(isTold);
   return (
-    figures.find((column) => column.id === id) ??
+    figures.find((column) => column.id === sorted) ??
     figures.findLast((column) => column.kind === 'figure' || column.kind === 'share')
   );
 }
@@ -332,11 +332,9 @@ export function Table<R, K extends string = string>({
   rows,
   rowKey,
   heading,
-  current,
   rowData,
   sort,
   onSort,
-  main,
   above,
   loading = false,
   busy = false,
@@ -351,15 +349,11 @@ export function Table<R, K extends string = string>({
   rowKey(row: R): string;
   /** A row over the ones it sums up. */
   heading?(row: R): boolean;
-  /** The row in use, in the accent. */
-  current?(row: R): boolean;
   /** `data-…` attributes of a row. */
   rowData?(row: R): Record<`data-${string}`, string | undefined>;
   sort?: TableSort<K>;
   /** Left out, the order is fixed and the sorted head only shows its mark. */
   onSort?(sort: TableSort<K>): void;
-  /** The figure that stays a column on a phone while nothing is sorted; the last one when left out. */
-  main?: K;
   /** A table right above with the same columns: these stand under them. */
   above?: RefObject<HTMLTableElement | null>;
   /** The first rows are on their way. */
@@ -377,7 +371,7 @@ export function Table<R, K extends string = string>({
   const phone = useMediaBand(PHONE_TABLE_QUERY);
   const held = Boolean(above) && !phone;
   useColumnsOf(table, above, phone);
-  const figure = phone ? phoneFigure(columns, sort?.id ?? main) : undefined;
+  const figure = phone ? phoneFigure(columns, sort?.id) : undefined;
   const shown = phone
     ? columns.filter(
         (column) =>
@@ -434,12 +428,7 @@ export function Table<R, K extends string = string>({
           )}
           {!loading &&
             rows.map((row) => (
-              <tr
-                key={rowKey(row)}
-                data-heading={heading?.(row) ? '' : undefined}
-                aria-current={current?.(row) || undefined}
-                {...rowData?.(row)}
-              >
+              <tr key={rowKey(row)} data-heading={heading?.(row) ? '' : undefined} {...rowData?.(row)}>
                 {shown.map((column) => (
                   <Cell key={column.id} column={column} row={row} under={under(row)} />
                 ))}

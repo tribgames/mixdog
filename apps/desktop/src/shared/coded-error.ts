@@ -6,6 +6,7 @@
 // on the message text.
 import { type AllowedCodes, appendCodedTrailer, carriedErrorDetails, readCodedTrailer } from './error-trailer';
 import { CHANNEL_CODES, channelErrorCode } from './channel-error-codes';
+import { DISK_CODES, diskErrorCode, diskErrorParams } from './disk-error-codes';
 import { fileErrorCode } from './file-error-codes';
 import { JUDGE_CODES, judgeErrorCode } from './judge-error-codes';
 import { MCP_CODES, mcpErrorCode } from './mcp-error-codes';
@@ -29,6 +30,7 @@ const PAGE_CODES: ReadonlySet<string> = new Set([
   ...MCP_CODES,
   ...CHANNEL_CODES,
   ...JUDGE_CODES,
+  ...DISK_CODES,
 ]);
 
 /** The codes a page decides on, so the only ones whose message carries a trailer. */
@@ -43,11 +45,12 @@ const CODE_PARAMS: Readonly<Record<string, readonly ScheduleErrorParamKey[]>> = 
 };
 const MAX_PARAM_LENGTH = 200;
 
-export type CodedErrorParams = Partial<Record<ScheduleErrorParamKey, string>>;
+export type CodedErrorParams = Partial<Record<ScheduleErrorParamKey, string>> & { freeBytes?: number };
 
-/** The string params `value` carries that `code` declares public, or
+/** The params `value` carries that `code` declares public, or
  *  undefined when there is none. */
 export function codedErrorParams(code: unknown, value: unknown): CodedErrorParams | undefined {
+  if (typeof code === 'string' && DISK_CODES.has(code)) return diskErrorParams(value);
   const keys = typeof code === 'string' && Object.hasOwn(CODE_PARAMS, code) ? CODE_PARAMS[code] : [];
   if (!keys.length || !value || typeof value !== 'object') return undefined;
   const params: CodedErrorParams = {};
@@ -58,8 +61,8 @@ export function codedErrorParams(code: unknown, value: unknown): CodedErrorParam
   return Object.keys(params).length ? params : undefined;
 }
 
-/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice, MCP, media, channel or judge),
- *  or undefined. */
+/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice, MCP, media, channel, judge or
+ *  disk), or undefined. */
 export function codedErrorCode(error: unknown): string | undefined {
   return (
     fileErrorCode(error) ??
@@ -71,7 +74,8 @@ export function codedErrorCode(error: unknown): string | undefined {
     mcpErrorCode(error) ??
     mediaErrorCode(error) ??
     channelErrorCode(error) ??
-    judgeErrorCode(error)
+    judgeErrorCode(error) ??
+    diskErrorCode(error)
   );
 }
 

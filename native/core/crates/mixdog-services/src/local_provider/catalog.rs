@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mixdog_fsio::Unlaned;
-use mixdog_fsio::space::{critical_text, critically_low, volume_space};
+use mixdog_fsio::space::{critically_low, volume_space};
 use mixdog_rt::DurabilityIo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -231,14 +231,14 @@ pub fn available_bytes(path: &Path) -> Option<i64> {
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
-pub fn ensure_disk_space(path: &Path, required: i64) -> Result<(), String> {
+pub fn ensure_disk_space(path: &Path, required: i64) -> Result<(), AssetError> {
     if let Some(free) = critically_low(&Unlaned, path) {
-        return Err(format!("[local-provider] {}", critical_text(free)));
+        return Err(AssetError::DiskCritical(free));
     }
-    fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    fs::create_dir_all(path)?;
     match available_bytes(path) {
         Some(available) if available < required + DISK_HEADROOM_BYTES => {
-            Err(format!("[local-provider] not enough free disk space: requires {} bytes", required + DISK_HEADROOM_BYTES))
+            Err(AssetError::Other(format!("[local-provider] not enough free disk space: requires {} bytes", required + DISK_HEADROOM_BYTES)))
         }
         _ => Ok(()),
     }
@@ -280,12 +280,14 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let models = dir.path().join("models");
         set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
-        assert_eq!(ensure_disk_space(&models, 1).unwrap_err(), "[local-provider] The disk is almost full (2.0 GB free). Free up space, then try again.");
+        let refused = ensure_disk_space(&models, 1).unwrap_err();
+        assert_eq!(refused.to_string(), "[local-provider] The disk is almost full (2.0 GB free). Free up space, then try again.");
+        assert!(matches!(refused, AssetError::DiskCritical(free) if free == 2 * GIB));
         assert!(!models.exists());
         set_space(dir.path(), Some(Space { free: 5 * GIB, total: 1000 * GIB }));
-        assert_eq!(ensure_disk_space(&models, 1), Ok(()));
+        ensure_disk_space(&models, 1).unwrap();
         set_space(dir.path(), None);
-        assert_eq!(ensure_disk_space(&models, 1), Ok(()));
+        ensure_disk_space(&models, 1).unwrap();
     }
 
     /// Defect caught: semver/string fallbacks in `is_newer_runtime_version` could offer a downgrade or non-build tag as an update.

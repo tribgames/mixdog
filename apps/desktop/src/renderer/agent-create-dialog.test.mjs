@@ -1,5 +1,5 @@
 // The Agents pane's "새 에이전트" dialog: Create waits for a name, the save
-// carries the picked mascot, "Advanced" reveals AGENT.md, and a created agent
+// carries the picked mascot and the instruction files, and a created agent
 // greets the user once through a hidden kickoff in its home thread.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -328,23 +328,12 @@ test('a picked face or instruction file holds a reload while it is read', async 
 });
 
 test('"성격과 일하는 방식" expands to PERSONA.md (empty) and AGENT.md (default body); files load into the right editor', async (t) => {
-  const render = harness(t);
-  const saved = [];
-  await render(
-    React.createElement(AgentCreateForm, {
-      models,
-      initialRoute: { provider: 'openai', model: 'test-model' },
-      busy: false,
-      onCancel() {},
-      onSave: (payload) => saved.push(payload),
-    })
-  );
+  const saved = await renderForm(t);
   assert.deepEqual(
     [...dialog().querySelectorAll('h3')].map((heading) => heading.textContent),
     ['Instruction settings'],
     'no "기본" heading above the fields'
   );
-  assert.equal(dialog().querySelector('details'), null, 'no folded row');
   const persona = () => dialog().querySelector('textarea[aria-label="Personality"]');
   const body = () => dialog().querySelector('textarea[aria-label="How it works"]');
   assert.match(rowTitled('Personality', dialog()).textContent, /PERSONA\.md/);

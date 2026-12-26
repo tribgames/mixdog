@@ -197,6 +197,7 @@ async fn a_pass_over_chosen_blobs_takes_no_other() {
     assert_eq!((report.skipped, report.deleted_files), (None, 1));
     assert!(!blobs.path(&chosen).exists() && blobs.path(&shared).exists() && blobs.path(&other).exists());
 }
+
 /// Phase 1 reclaims all 4 strict JSON slot schemas when unreferenced, keeps referenced ones, and
 /// conservatively leaves non-JSON blobs, small blobs, and untyped JSON blobs untouched.
 #[test]

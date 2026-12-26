@@ -11,13 +11,11 @@ const ranked = (rows) => rows.map((row, index) => ({ ...row, rank: index + 1, mo
 
 const efforts = (...rows) =>
   rows.map(([kept, limit], index) => ({
-    ...{
-      effort: ['low', 'medium', 'high'][index],
-      kept,
-      limit,
-      ms: 90_000 * (index + 1),
-      tokens: 40_000 * (index + 1),
-    },
+    effort: ['low', 'medium', 'high'][index],
+    kept,
+    limit,
+    ms: 90_000 * (index + 1),
+    tokens: 40_000 * (index + 1),
   }));
 
 /** Eight providers, best value first; what their plans are called and cost. */
@@ -131,7 +129,12 @@ const effortOptions = ['low', 'medium', 'high'].map((value) => ({ value, label: 
 export const modelsOf = (connected) =>
   connected.flatMap((key) =>
     RUNS[key].map((model) => ({
-      ...{ provider: OAUTH[key], id: model, model, display: model, effortOptions, autoEffortCapable: true },
+      provider: OAUTH[key],
+      id: model,
+      model,
+      display: model,
+      effortOptions,
+      autoEffortCapable: true,
     }))
   );
 

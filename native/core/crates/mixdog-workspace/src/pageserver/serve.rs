@@ -1199,15 +1199,13 @@ impl PageServer {
         if headers.contains_key("service-worker") {
             return refuse(StatusCode::FORBIDDEN);
         }
-        // The browser's own word, which no page can set.
-        let framed = headers.get("sec-fetch-dest").is_some_and(|dest| dest.as_bytes() == b"iframe");
-        match self.serve(method, headers, path, port, framed).await {
+        match self.serve(method, headers, path, port).await {
             Ok(response) => response,
             Err(status) => refuse(status),
         }
     }
 
-    async fn serve(&self, method: &Method, headers: &HeaderMap, path: &str, port: u16, framed: bool) -> Result<Response<PageBody>, StatusCode> {
+    async fn serve(&self, method: &Method, headers: &HeaderMap, path: &str, port: u16) -> Result<Response<PageBody>, StatusCode> {
         let head = *method == Method::HEAD;
         if !head && *method != Method::GET {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
@@ -1220,6 +1218,8 @@ impl PageServer {
         let token = parts.next().unwrap_or_default();
         let lease = self.leases.active(token, self.now()).ok_or(StatusCode::NOT_FOUND)?;
         let segments = parts.map(percent_decode).collect::<Option<Vec<String>>>().ok_or(StatusCode::BAD_REQUEST)?;
+        // The browser's own word, which no page can set.
+        let framed = headers.get("sec-fetch-dest").is_some_and(|dest| dest.as_bytes() == b"iframe");
         if let PageScope::Virtual { files } = &lease.scope {
             return self.serve_virtual(head, token, &lease, files.get(&segments.join("/")), framed).await;
         }

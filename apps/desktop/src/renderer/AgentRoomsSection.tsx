@@ -174,8 +174,6 @@ function NewRoomDialog({ onClose, onCreated }: { onClose(): void; onCreated?: Op
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const ready = name.trim().length > 0 && picked.length >= ROOM_MIN_MEMBERS && picked.length <= ROOM_MAX_MEMBERS;
-  // A contact's line is its job description; the empty-thread placeholder says nothing here.
-  const noMessages = t('No messages yet');
   const toggle = (id: string) =>
     setPicked((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]));
   const submit = async () => {
@@ -241,9 +239,8 @@ function NewRoomDialog({ onClose, onCreated }: { onClose(): void; onCreated?: Op
                   <RoomMemberFace member={label(contact.agentId)} />
                   <span className="agent-room-pick-copy">
                     {contact.name}
-                    {contact.preview && contact.preview !== noMessages && (
-                      <span className="agent-room-pick-note">{contact.preview}</span>
-                    )}
+                    {/* A contact's line is its job description; the empty-thread placeholder says nothing here. */}
+                    {!contact.previewEmpty && <span className="agent-room-pick-note">{contact.preview}</span>}
                   </span>
                 </span>
               </Choice>

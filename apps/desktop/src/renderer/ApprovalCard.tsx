@@ -1128,7 +1128,7 @@ function cardButtons(
 
 /** The card's one decision path: a decision in flight blocks the next, an
  *  unconfirmed refusal is retryable, and a failure is worded for the card. */
-export function useApprovalDecision<Decision = ToolApprovalDecision>(
+export function useApprovalDecision<Decision>(
   id: string,
   resolve: (decision: Decision) => Promise<unknown>,
   settled: ApprovalCardProps['settled']

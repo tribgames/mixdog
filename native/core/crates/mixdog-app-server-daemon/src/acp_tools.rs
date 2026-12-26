@@ -1060,6 +1060,7 @@ impl mixdog_services::media::AcpImageBackend for AcpImageAdapter {
                 refusal: None,
                 wait: None,
                 definite: false,
+                free_bytes: None,
             }
         })?;
         Ok(mixdog_services::media::AcpImageReply { images: vec![(reply.bytes, reply.mime)], revised_prompt: reply.revised_prompt, usage: reply.usage })
@@ -1326,7 +1327,16 @@ fn map_agy_image_error(error: mixdog_ai::providers::antigravity_cli::ephemeral::
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Unavailable(m)
         | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed(m) => ("MEDIA_PROVIDER_ERROR", m),
     };
-    mixdog_services::media::MediaFailure { message, code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None, wait: None, definite: false }
+    mixdog_services::media::MediaFailure {
+        message,
+        code: Some(code.to_owned()),
+        usage: None,
+        resets_at: None,
+        refusal: None,
+        wait: None,
+        definite: false,
+        free_bytes: None,
+    }
 }
 
 fn map_agy_search_error(error: mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError) -> mixdog_tools::web::AcpSearchError {

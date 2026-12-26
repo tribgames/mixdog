@@ -253,13 +253,6 @@ html[data-mx-input="keyboard"] :is(.mx-table-name, .mx-table-sort):not(#_):focus
 .mx-table tr[data-heading] > :is([data-strong], [data-kind="name"]):not(#_) {
   font-weight: var(--mx-weight-semibold);
 }
-.mx-table tr[aria-current] {
-  --ink: var(--mx-accent);
-}
-.mx-table tr[aria-current] :is(.mx-table-word, .mx-table-share > span),
-.mx-table tr[aria-current] > [data-kind="figure"]:not(#_) {
-  color: var(--mx-accent);
-}
 /* The card's visible width is what the words centre in. */
 .mx-table:not(#_) .mx-table-empty {
   height: 96px;

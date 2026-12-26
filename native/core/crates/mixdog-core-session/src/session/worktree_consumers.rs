@@ -58,21 +58,6 @@ pub(super) fn listing_failure(error: std::io::Error, dir: &std::path::Path) -> S
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A sub-agent its owner closed stays closed until a turn completes in it again.
-    #[test]
-    fn a_stored_sub_agent_is_closed_by_its_owner_until_it_works_again() {
-        let listed = |header: serde_json::Value| consumer("sub".into(), header.as_object().unwrap());
-        let closed = listed(serde_json::json!({ "owner": "agent", "cwd": "/wt", "ownerClosedAt": 20, "lastTurnCompletedAt": 10 }));
-        assert!(closed.owner_closed && !closed.active && !closed.closed);
-        assert!(!listed(serde_json::json!({ "owner": "agent", "ownerClosedAt": 20, "lastTurnCompletedAt": 30 })).owner_closed);
-        assert!(!listed(serde_json::json!({ "owner": "agent", "lastTurnCompletedAt": 30 })).owner_closed);
-    }
-}
-
 /// Whether the session's record says its owner closed it.
 pub fn owner_closed(header: &Header) -> bool {
     crate::session::agent_registry::rows::owner_closed(header)
@@ -89,5 +74,20 @@ fn consumer(id: String, header: &Header) -> LiveSession {
         owner_session_id: text("ownerSessionId").map(str::to_owned),
         parent_session_id: text("parentSessionId").map(str::to_owned),
         owner: text("owner").map(str::to_owned),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sub-agent its owner closed stays closed until a turn completes in it again.
+    #[test]
+    fn a_stored_sub_agent_is_closed_by_its_owner_until_it_works_again() {
+        let listed = |header: serde_json::Value| consumer("sub".into(), header.as_object().unwrap());
+        let closed = listed(serde_json::json!({ "owner": "agent", "cwd": "/wt", "ownerClosedAt": 20, "lastTurnCompletedAt": 10 }));
+        assert!(closed.owner_closed && !closed.active && !closed.closed);
+        assert!(!listed(serde_json::json!({ "owner": "agent", "ownerClosedAt": 20, "lastTurnCompletedAt": 30 })).owner_closed);
+        assert!(!listed(serde_json::json!({ "owner": "agent", "lastTurnCompletedAt": 30 })).owner_closed);
     }
 }

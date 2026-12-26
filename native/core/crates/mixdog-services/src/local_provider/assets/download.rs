@@ -36,6 +36,9 @@ pub enum AssetError {
     Incomplete(String, i64, i64),
     #[error("[local-provider] SHA-256 mismatch for {0}")]
     DigestMismatch(String),
+    /// Too little room to start; the free bytes.
+    #[error("[local-provider] {}", mixdog_fsio::space::critical_text(*.0))]
+    DiskCritical(u64),
     #[error("aborted")]
     Aborted,
     #[error("{0}")]
@@ -269,7 +272,7 @@ pub(super) async fn check_disk(lane: DurabilityIo, enabled: bool, dir: &Path, ne
         return Ok(());
     }
     let dir = dir.to_owned();
-    probe(lane, move || ensure_disk_space(&dir, need).map_err(AssetError::Other)).await?
+    probe(lane, move || ensure_disk_space(&dir, need)).await?
 }
 
 /// One owner per partial file: a download holds its destination's lock from its first file

@@ -24,6 +24,7 @@ fn provider_error(error: ProviderError) -> PortError {
     match error {
         ProviderError::Invalid(message) => invalid("args", message),
         ProviderError::Failed(message) => failed(message),
+        error @ ProviderError::DiskCritical(_) => failed(error.to_string()),
     }
 }
 

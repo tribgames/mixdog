@@ -123,7 +123,7 @@ test('a closed stdio pipe cannot crash the main process', async () => {
 
 test('Windows Crashpad starts locally in the instance that holds the lock, before any window', async () => {
   const main = await text('./index.ts');
-  const profile = main.indexOf('const PACKAGED_USER_DATA_DIRECTORY');
+  const profile = main.indexOf("app.setPath('userData'");
   const lock = main.indexOf('app.requestSingleInstanceLock()');
   const reporter = main.indexOf('crashReporter.start(');
   const window = main.indexOf('new BrowserWindow(');

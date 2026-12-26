@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { ipcErrorEnvelope, ipcErrorFromEnvelope } from '../shared/coded-error';
+import { coreErrorForWindow } from '../shared/core-lanes/core-error';
 import i18n from './i18n';
 import { localizeDiskCriticalError, localizeErrorCopy, localizeErrorRecovery } from './error-notice-copy';
 import { errorSummary } from './ErrorNotice.tsx';
@@ -40,6 +42,32 @@ test('the core’s refusal on an almost full disk is localized wherever a failur
     ])
       assert.equal(errorSummary(error), '디스크가 거의 찼습니다(2.0 GB 남음). 공간을 확보한 뒤 다시 시도하세요.');
     assert.equal(localizeDiskCriticalError('No space left on device'), null);
+  } finally {
+    await i18n.changeLanguage('en');
+  }
+});
+
+test('the refusal is worded from its code and free bytes, whatever its sentence says, on every way to a window', async () => {
+  const shown = (code, detail) =>
+    coreErrorForWindow({
+      detail: { kind: 'rpc', data: { reason: 'domainError', domain: 'media', code, message: 'reworded', detail } },
+    });
+  await i18n.changeLanguage('ko');
+  try {
+    for (const code of ['MEDIA_DISK_CRITICAL', 'LOCAL_PROVIDER_DISK_CRITICAL'])
+      for (const [freeBytes, free] of [
+        [2 * 1024 ** 3, '2.0 GB'],
+        [0, '0 B'],
+      ]) {
+        const direct = shown(code, { type: 'diskCritical', freeBytes });
+        const bridged = new Error(ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(direct))).message);
+        for (const error of [direct, bridged, { message: 'reworded', code, details: { freeBytes } }])
+          assert.equal(errorSummary(error), `디스크가 거의 찼습니다(${free} 남음). 공간을 확보한 뒤 다시 시도하세요.`);
+      }
+    const older = Object.assign(new Error('The disk is almost full (2.0 GB free). Free up space, then try again.'), {
+      code: 'MEDIA_DISK_CRITICAL',
+    });
+    assert.equal(errorSummary(older), '디스크가 거의 찼습니다(2.0 GB 남음). 공간을 확보한 뒤 다시 시도하세요.');
   } finally {
     await i18n.changeLanguage('en');
   }

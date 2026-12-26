@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::codepage::Label;
 use super::codepage::decode_shell_bytes;
+use super::temp_folder::CommandTemp;
 
 const STDOUT_SUFFIX: &str = ".stdout.log";
 const STDERR_SUFFIX: &str = ".stderr.log";
@@ -952,7 +953,6 @@ pub async fn remove_file(lane: impl LaneToken, path: &Path) -> bool {
 
 /// The TEMP of the session scratch folder `scratch`, both made when missing; `None` when it cannot be made.
 pub async fn ensure_temp(lanes: super::IoLanes, cancel: &CancellationToken, scratch: PathBuf) -> Option<PathBuf> {
-    use super::temp_folder::CommandTemp;
     let folder = scratch.clone();
     let there = lanes.spawn.submit(cancel, move |lane| CommandTemp::of(lane, &folder).map(|temp| temp.dir()).filter(|dir| dir.is_dir())).ok()?;
     if let Some(dir) = there.await.ok().flatten() {

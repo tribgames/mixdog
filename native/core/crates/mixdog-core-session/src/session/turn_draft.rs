@@ -442,26 +442,30 @@ mod tests {
         assert_eq!(journal.reset(&marks, &thread)["results"], json!([]));
     }
 
-    /// A thought's place is told in the text as the file holds it, a value before it redacted; one with a row in the log is the
-    /// log's.
-    #[test]
-    fn a_drafted_thought_stands_where_it_stood_in_the_text_as_stored() {
+    /// What the draft file of `chunks` reads back as, appended and then rewritten whole, in a session `730215` is hidden for.
+    fn drafted(chunks: [Value; 2]) -> [RunDraft; 2] {
         let marks = super::super::store::SensitiveMarksOf::new(std::sync::Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default()));
         let thread = ThreadId::from("draft-thoughts-test");
         let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });
         assert!(super::super::seams::SensitiveMarks::remember(&marks, &thread, &[fill]));
         let mut journal = DraftJournal::default();
-        let said = "The code is 730215. ";
-        let thinks = |text: &str, at: i64| json!([{ "id": "t", "behind": said.len(), "text": text, "startedAt": 1, "at": at, "redacted": false }]);
-        let mut file: Vec<Value> =
-            [json!({ "text": said, "thoughts": thinks("Is it right", 2) }), json!({ "text": "It is.", "thoughts": thinks(" at all?", 3) })]
-                .iter()
-                .filter_map(|body| journal.chunk(body, &marks, &thread).map(|(written, _)| written))
-                .collect();
-        file.push(journal.reset(&marks, &thread));
-        for bodies in [&file[..2], &file[2..]] {
+        let appended = chunks.map(|body| journal.chunk(&body, &marks, &thread).expect("written").0);
+        let whole = [journal.reset(&marks, &thread)];
+        [&appended[..], &whole[..]].map(|bodies| {
             let mut draft = RunDraft::default();
             draft.apply_file(bodies, |_| false, |_| false);
+            draft
+        })
+    }
+
+    /// A thought's place is told in the text as the file holds it, a value before it redacted; one with a row in the log is the
+    /// log's.
+    #[test]
+    fn a_drafted_thought_stands_where_it_stood_in_the_text_as_stored() {
+        let said = "The code is 730215. ";
+        let thinks = |text: &str, at: i64| json!([{ "id": "t", "behind": said.len(), "text": text, "startedAt": 1, "at": at, "redacted": false }]);
+        let chunks = [json!({ "text": said, "thoughts": thinks("Is it right", 2) }), json!({ "text": "It is.", "thoughts": thinks(" at all?", 3) })];
+        for mut draft in drafted(chunks) {
             let [DraftThought { thought, behind }] = &draft.thoughts[..] else { panic!("one thought: {draft:?}") };
             assert_eq!((*behind, thought.started_at, thought.at), ("The code is [redacted]. ".len(), 1, 3));
             assert!("Is it right at all?".starts_with(&thought.text) && thought.text.len() > "Is it right".len(), "{thought:?}");
@@ -474,21 +478,9 @@ mod tests {
     /// as it does in a stored row, however the file was written.
     #[test]
     fn a_drafted_thought_never_stands_inside_a_redacted_value() {
-        let marks = super::super::store::SensitiveMarksOf::new(std::sync::Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default()));
-        let thread = ThreadId::from("draft-border-test");
-        let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });
-        assert!(super::super::seams::SensitiveMarks::remember(&marks, &thread, &[fill]));
-        let mut journal = DraftJournal::default();
         let said = "The code is 730";
         let thought = json!([{ "id": "t", "behind": said.len(), "text": "why", "startedAt": 1, "at": 2, "redacted": false }]);
-        let mut file: Vec<Value> = [json!({ "text": said, "thoughts": thought }), json!({ "text": "215. It is right." })]
-            .iter()
-            .filter_map(|body| journal.chunk(body, &marks, &thread).map(|(written, _)| written))
-            .collect();
-        file.push(journal.reset(&marks, &thread));
-        for bodies in [&file[..2], &file[2..]] {
-            let mut draft = RunDraft::default();
-            draft.apply_file(bodies, |_| false, |_| false);
+        for draft in drafted([json!({ "text": said, "thoughts": thought }), json!({ "text": "215. It is right." })]) {
             assert!(draft.text.starts_with("The code is [redacted]. It is"), "{draft:?}");
             assert_eq!(
                 draft.thoughts.iter().map(|held| (held.behind, held.thought.text.as_str())).collect::<Vec<_>>(),

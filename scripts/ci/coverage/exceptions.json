@@ -109,6 +109,23 @@
     {
       "id": [
         "node",
+        "apps/desktop/src/main/computer/backend/bounded-uia.test.mjs",
+        "the secrets of a request are hidden before a text is cut or reworded, and none is known by a part"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/1of2#computer-fast"]
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/src/main/computer/backend/capture-deadline.test.mjs",
         "bounded WinRT waits cancel once, distinguish settled cancellation and never accept late work"
       ],
@@ -2931,6 +2948,40 @@
     {
       "id": [
         "node",
+        "apps/desktop/scripts/deploy-core-artifact.slow.test.mjs",
+        "deploy-core-build.ps1 builds with the statistics' address"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "the deploy scripts are Windows PowerShell",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-artifact.slow.test.mjs",
+        "dev-update-windows.ps1 builds with the statistics' address and keeps it for that build"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "the deploy scripts are Windows PowerShell",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
         "the core of a ref that stands still is built once, and the deploy of that commit takes it without a build"
       ],
@@ -2967,6 +3018,91 @@
         "node",
         "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
         "a ref that moves to another core ends the build and gets its own; one that leaves the core alone does not"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "a gate that cannot run a build ahead, or cannot be told to stop one, is given none"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "no build ahead starts while the gate is quiet, and a deploy still builds"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "a second prebuild beside a running one builds nothing and leaves its log and result alone"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "a build whose prebuild was killed ends by itself, and the next prebuild builds"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "PowerShell deploy script (Windows only)",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "none",
+        "reason": "local Windows run (no gate lane runs this file on Windows)"
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
+        "a build ahead that is killed itself leaves no lock behind"
       ],
       "platform": "linux",
       "kind": "skip",
@@ -4975,6 +5111,114 @@
         "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
         "lib",
         "mixdog_app_server_daemon",
+        "shared_stats::tests::the_open_server_signs_its_file_and_knows_its_tag"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "asks the open server",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: asks the open statistics server, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "shared_stats::tests::the_open_server_signs_its_file_and_knows_its_tag"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "asks the open server",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: asks the open statistics server, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "shared_stats::tests::the_open_server_signs_its_file_and_knows_its_tag"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "asks the open server",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: asks the open statistics server, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "shared_stats::tests::the_real_server_takes_and_gives_all_of_it"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs the server's repository and Node",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: the statistics server's repository (MIXDOG_STATS_REPO) and Node, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "shared_stats::tests::the_real_server_takes_and_gives_all_of_it"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs the server's repository and Node",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: the statistics server's repository (MIXDOG_STATS_REPO) and Node, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "shared_stats::tests::the_real_server_takes_and_gives_all_of_it"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs the server's repository and Node",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: the statistics server's repository (MIXDOG_STATS_REPO) and Node, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
         "exec::tests::pwsh_50_mib_command"
       ],
       "platform": "windows",
@@ -5516,6 +5760,24 @@
         "test",
         "it",
         "actions_live::a_workbook_with_a_zero_dpi_is_repaired_when_the_session_reopens_it"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
+      "replacement": {
+        "kind": "none",
+        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-office-com/Cargo.toml",
+        "test",
+        "it",
+        "actions_live::a_workbook_is_put_back_as_its_checkpoint_has_it_or_left_as_it_is"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -8099,6 +8361,42 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
+        "memory::tests::boot::deleted_conversations::a_deleted_conversation_is_quoted_no_more_and_a_failed_delete_is_made_up_for"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::boot::deleted_conversations::a_conversation_the_store_named_alone_goes_with_its_transcript"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
         "memory::tests::core_memory::edit_and_delete_follow_the_listed_revision"
       ],
       "platform": "windows",
@@ -8921,7 +9219,6 @@
         "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
       }
     },
-
     {
       "id": [
         "rust",

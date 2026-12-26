@@ -825,44 +825,78 @@ mod projector_tests {
         projector.indexed("sess_bad").await.expect("the index holds the session again");
     }
 
-    /// A projector over an index whose disk is `full` as the test says: it refuses every projection then, and catching a session
-    /// up tells `rounds` and waits for one permit of `go`.
-    fn projector_on(full: &Arc<std::sync::atomic::AtomicBool>, rounds: &Arc<std::sync::Mutex<Vec<String>>>, go: &Arc<tokio::sync::Semaphore>) -> Projector {
-        let refused = |full: &std::sync::atomic::AtomicBool| {
-            if full.load(std::sync::atomic::Ordering::SeqCst) { Err(Refused { why: "database or disk is full".into(), behind: true }) } else { Ok(()) }
-        };
-        let retire: QueueRetirement = Box::new(|_, _| Box::pin(std::future::ready(Err("no index".to_owned()))));
-        let (at_round, rounds, go) = (full.clone(), rounds.clone(), go.clone());
-        let catch_up: CatchUp = Box::new(move |session| {
-            rounds.lock().unwrap().push(session);
-            let (full, go) = (at_round.clone(), go.clone());
-            Box::pin(async move {
-                go.acquire().await.expect("open").forget();
-                refused(&full).map(|()| true)
-            })
-        });
-        let full = full.clone();
-        Projector::spawn_both(retire, catch_up, move |_: Projection| {
-            let answer = refused(&full);
-            std::future::ready(Ok::<_, String>(std::future::ready(answer)))
-        })
+    /// A projector over an index whose disk is `full` as the test says, full at first: it refuses every projection then, and
+    /// catching a session up tells `rounds` and waits for one permit of `go`.
+    struct FullDisk {
+        projector: Projector,
+        full: Arc<std::sync::atomic::AtomicBool>,
+        rounds: Arc<std::sync::Mutex<Vec<String>>>,
+        go: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl FullDisk {
+        fn new(permits: usize) -> Self {
+            let refused = |full: &std::sync::atomic::AtomicBool| {
+                if full.load(std::sync::atomic::Ordering::SeqCst) { Err(Refused { why: "database or disk is full".into(), behind: true }) } else { Ok(()) }
+            };
+            let full = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let rounds: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+            let go = Arc::new(tokio::sync::Semaphore::new(permits));
+            let retire: QueueRetirement = Box::new(|_, _| Box::pin(std::future::ready(Err("no index".to_owned()))));
+            let (at_round, told, waits) = (full.clone(), rounds.clone(), go.clone());
+            let catch_up: CatchUp = Box::new(move |session| {
+                told.lock().unwrap().push(session);
+                let (full, go) = (at_round.clone(), waits.clone());
+                Box::pin(async move {
+                    go.acquire().await.expect("open").forget();
+                    refused(&full).map(|()| true)
+                })
+            });
+            let at_projection = full.clone();
+            let projector = Projector::spawn_both(retire, catch_up, move |_: Projection| {
+                let answer = refused(&at_projection);
+                std::future::ready(Ok::<_, String>(std::future::ready(answer)))
+            });
+            Self { projector, full, rounds, go }
+        }
+
+        /// One that refused a projection of `sess_bad`, `marks` as sent, and takes writes again: the round for it is under way.
+        async fn reading(marks: bool) -> Self {
+            let disk = Self::new(0);
+            disk.projector.send_marking(empty_projection("sess_bad"), marks);
+            assert!(disk.projector.indexed("sess_bad").await.is_err());
+            disk.fill(false);
+            disk.rounds(1).await;
+            disk
+        }
+
+        fn fill(&self, full: bool) {
+            self.full.store(full, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Returns once `count` rounds have begun.
+        async fn rounds(&self, count: usize) {
+            while self.rounds.lock().unwrap().len() < count {
+                mixdog_rt::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
     }
 
     /// A session the full disk kept out of the index is caught up from its log with no restart and nothing new to write: its rows
     /// and marks are whole again, whatever another session lacks.
     #[tokio::test(start_paused = true)]
     async fn a_session_the_index_caught_up_with_lacks_nothing() {
-        let (full, rounds, go) = (Arc::new(std::sync::atomic::AtomicBool::new(true)), Arc::default(), Arc::new(tokio::sync::Semaphore::new(100)));
-        let projector = projector_on(&full, &rounds, &go);
+        let disk = FullDisk::new(100);
+        let projector = &disk.projector;
         projector.lose_rows("sess_other");
         projector.send_marking(empty_projection("sess_bad"), true);
         assert!(projector.indexed("sess_bad").await.is_err());
         assert!(projector.rows_lost("sess_bad") && projector.marks_lost() == ["sess_bad"]);
         // Refused as it comes while the disk is known to take none: no round and no wait.
         projector.send(empty_projection("sess_bad"));
-        assert!(projector.indexed("sess_bad").await.is_err() && rounds.lock().unwrap().is_empty());
+        assert!(projector.indexed("sess_bad").await.is_err() && disk.rounds.lock().unwrap().is_empty());
         let epoch = projector.marks_epoch();
-        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        disk.fill(false);
         let mut settled = projector.settled.clone();
         settled.wait_for(|_| !projector.rows_lost("sess_bad")).await.expect("the projector runs");
         projector.indexed("sess_bad").await.expect("the index holds all of the session");
@@ -874,27 +908,19 @@ mod projector_tests {
     /// meets the full disk again its loss stands, although the round before it ended well.
     #[tokio::test(start_paused = true)]
     async fn a_newer_loss_survives_the_round_before_it() {
-        let (full, rounds, go) = (Arc::new(std::sync::atomic::AtomicBool::new(true)), Arc::default(), Arc::new(tokio::sync::Semaphore::new(0)));
-        let projector = projector_on(&full, &rounds, &go);
-        projector.send_marking(empty_projection("sess_bad"), true);
-        assert!(projector.indexed("sess_bad").await.is_err());
-        full.store(false, std::sync::atomic::Ordering::SeqCst);
-        while rounds.lock().unwrap().is_empty() {
-            mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
+        let disk = FullDisk::reading(true).await;
+        let projector = &disk.projector;
         projector.send_marking(empty_projection("sess_bad"), true);
         projector.drained().await;
-        go.add_permits(1);
-        while rounds.lock().unwrap().len() < 2 {
-            mixdog_rt::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        disk.go.add_permits(1);
+        disk.rounds(2).await;
         assert!(!projector.rows_lost("sess_bad"), "the first round cleared what was lost before it");
-        full.store(true, std::sync::atomic::Ordering::SeqCst);
-        go.add_permits(1);
+        disk.fill(true);
+        disk.go.add_permits(1);
         assert!(projector.indexed("sess_bad").await.is_err(), "the newer one was not taken");
         assert!(projector.rows_lost("sess_bad") && projector.marks_lost() == ["sess_bad"]);
-        full.store(false, std::sync::atomic::Ordering::SeqCst);
-        go.add_permits(100);
+        disk.fill(false);
+        disk.go.add_permits(100);
         let mut settled = projector.settled.clone();
         settled.wait_for(|_| !projector.rows_lost("sess_bad")).await.expect("the projector runs");
         projector.indexed("sess_bad").await.expect("taken in the end");
@@ -904,34 +930,26 @@ mod projector_tests {
     /// what that round read: its loss stands when the round ends well, and a later round takes it.
     #[tokio::test(start_paused = true)]
     async fn a_loss_met_while_a_round_runs_stands_after_it() {
-        let (full, rounds, go) = (Arc::new(std::sync::atomic::AtomicBool::new(true)), Arc::default(), Arc::new(tokio::sync::Semaphore::new(0)));
-        let projector = projector_on(&full, &rounds, &go);
-        projector.send(empty_projection("sess_bad"));
-        assert!(projector.indexed("sess_bad").await.is_err());
-        full.store(false, std::sync::atomic::Ordering::SeqCst);
-        while rounds.lock().unwrap().is_empty() {
-            mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
+        let disk = FullDisk::reading(false).await;
+        let projector = &disk.projector;
         // The round this happens in answers a projection of its own.
         projector.send_marking(empty_projection("sess_bad"), true);
         projector.drained().await;
-        go.add_permits(1);
-        while rounds.lock().unwrap().len() < 2 {
-            mixdog_rt::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-        full.store(true, std::sync::atomic::Ordering::SeqCst);
+        disk.go.add_permits(1);
+        disk.rounds(2).await;
+        disk.fill(true);
         projector.send(empty_projection("sess_other"));
         assert!(projector.indexed("sess_other").await.is_err());
         projector.send_marking(empty_projection("sess_bad"), true);
         projector.drained().await;
-        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        disk.fill(false);
         let mut settled = projector.settled.clone();
         settled.borrow_and_update();
-        go.add_permits(1);
+        disk.go.add_permits(1);
         settled.changed().await.expect("the round ends");
         assert!(projector.rows_lost("sess_bad") && projector.marks_lost() == ["sess_bad"]);
         assert!(projector.indexed("sess_bad").await.is_err());
-        go.add_permits(100);
+        disk.go.add_permits(100);
         settled.wait_for(|_| !projector.rows_lost("sess_bad")).await.expect("the projector runs");
         assert!(projector.marks_lost().is_empty());
     }
@@ -939,18 +957,12 @@ mod projector_tests {
     /// A rewrite of a log waits for the round reading it.
     #[tokio::test(start_paused = true)]
     async fn a_hold_waits_for_the_round_under_way() {
-        let (full, rounds, go) = (Arc::new(std::sync::atomic::AtomicBool::new(true)), Arc::default(), Arc::new(tokio::sync::Semaphore::new(0)));
-        let projector = projector_on(&full, &rounds, &go);
-        projector.send(empty_projection("sess_bad"));
-        assert!(projector.indexed("sess_bad").await.is_err());
-        full.store(false, std::sync::atomic::Ordering::SeqCst);
-        while rounds.lock().unwrap().is_empty() {
-            mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
+        let disk = FullDisk::reading(false).await;
+        let projector = &disk.projector;
         let (mut reached, release) = projector.hold(Some("sess_bad"));
         mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
         assert!(reached.try_recv().is_err(), "the log is still read");
-        go.add_permits(1);
+        disk.go.add_permits(1);
         reached.await.expect("held");
         assert!(!projector.rows_lost("sess_bad"));
         drop(release);
@@ -1533,9 +1545,9 @@ impl From<String> for Refused {
     }
 }
 
-impl From<mixdog_store::sqlite::DbError> for Refused {
-    fn from(error: mixdog_store::sqlite::DbError) -> Self {
-        Self { why: error.to_string(), behind: matches!(error, mixdog_store::sqlite::DbError::Unwritable(_)) }
+impl From<DbError> for Refused {
+    fn from(error: DbError) -> Self {
+        Self { why: error.to_string(), behind: matches!(error, DbError::Unwritable(_)) }
     }
 }
 
@@ -1664,16 +1676,15 @@ impl Projector {
         let marking: Arc<std::sync::Mutex<std::collections::HashSet<u64>>> = Arc::default();
         let marks_lost: Losses = Arc::default();
         let rows_lost: Losses = Arc::default();
-        let (rows_lost_here, rows_lost_behind) = (rows_lost.clone(), rows_lost.clone());
+        let rows_lost_here = rows_lost.clone();
         let (done_count, mark, failed) = (pending.clone(), StopMark(stopped.clone()), lost.clone());
         let marks_epoch: Arc<std::sync::atomic::AtomicU64> = Arc::default();
         let (marking_here, marks_lost_here, epoch_here) = (marking.clone(), marks_lost.clone(), marks_epoch.clone());
         let outstanding: Arc<Outstanding> = Arc::default();
         let sent: Arc<std::sync::atomic::AtomicU64> = Arc::default();
-        let (outstanding_here, outstanding_catching, sent_here, catching_here) = (outstanding.clone(), outstanding.clone(), sent.clone(), pending.clone());
+        let (outstanding_here, sent_here) = (outstanding.clone(), sent.clone());
         // Sent from the forwarding task alone: when it ends, a wait on the count ends with it.
         let (answered, settled) = tokio::sync::watch::channel(0u64);
-        let answered_catching = answered.clone();
         #[cfg(feature = "replay-settled")]
         {
             let pending = pending.clone();
@@ -1771,8 +1782,8 @@ impl Projector {
                 let (session, covered) = (session.clone(), std::mem::take(waiting));
                 // Numbered as a projection is: what has a lower number was sent once its batch was on disk, so the log read from
                 // here on holds it, and a read of the session waits for this. What is sent later waits for the next round.
-                catching_here.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mark = outstanding_catching.add(&session, &sent_here);
+                done_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mark = outstanding_here.add(&session, &sent_here);
                 let caught = catch_up(session.clone());
                 behind.catching = Some(Box::pin(async move { Caught { session, mark, covered, result: caught.await } }));
             };
@@ -1785,7 +1796,7 @@ impl Projector {
                             answer(Settled::Projected(number, session.clone(), Ok(())));
                         }
                         // A loss past `mark` is owed a round of its own.
-                        let lost = rows_lost_behind.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&session);
+                        let lost = rows_lost_here.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&session);
                         if !lost && behind.sessions.get(&session).is_some_and(Vec::is_empty) {
                             behind.sessions.remove(&session);
                         }
@@ -1811,9 +1822,9 @@ impl Projector {
                         }
                     }
                 }
-                catching_here.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                outstanding_catching.remove(&session, mark);
-                answered_catching.send_modify(|_| ());
+                done_count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                outstanding_here.remove(&session, mark);
+                answered.send_modify(|_| ());
             };
             loop {
                 start(&mut behind, &queued, &mut catch_up);

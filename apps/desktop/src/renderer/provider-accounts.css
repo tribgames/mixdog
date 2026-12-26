@@ -413,9 +413,7 @@
     min-width: 0;
   }
 }
-/* Narrowest card: drop the account count, the "Switch" prefix, the refresh
-   button (only with several accounts, where the policy menu carries it) and
-   per-row "Use" (tapping the row still selects). */
+/* Narrowest card: drop the account count and the "Switch" prefix. */
 @container (max-width: 380px) {
   .provider-accounts-heading > small,
   .provider-accounts-policy-lead {
