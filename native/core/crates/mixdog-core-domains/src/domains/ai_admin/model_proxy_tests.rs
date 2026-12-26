@@ -303,6 +303,8 @@ fn variant_name(event: &p::StreamEvent) -> &'static str {
         E::ProgressDelta(_) => "ProgressDelta",
         E::ThinkingTokens(_) => "ThinkingTokens",
         E::ReasoningReplay(_) => "ReasoningReplay",
+        E::ReasoningHeld(_) => "ReasoningHeld",
+        E::ReasoningRedacted => "ReasoningRedacted",
         E::ToolCallStart { .. } => "ToolCallStart",
         E::ToolCallIdRenamed { .. } => "ToolCallIdRenamed",
         E::ToolCallArgsDelta { .. } => "ToolCallArgsDelta",
@@ -331,7 +333,7 @@ fn variant_name(event: &p::StreamEvent) -> &'static str {
     }
 }
 
-const STREAM_EVENT_VARIANTS: [&str; 31] = [
+const STREAM_EVENT_VARIANTS: [&str; 33] = [
     "ProgressDelta",
     "ThinkingTokens",
     "AccountRouting",
@@ -343,6 +345,8 @@ const STREAM_EVENT_VARIANTS: [&str; 31] = [
     "TextDelta",
     "ReasoningDelta",
     "ReasoningReplay",
+    "ReasoningHeld",
+    "ReasoningRedacted",
     "ToolCallStart",
     "ToolCallIdRenamed",
     "ToolCallArgsDelta",
@@ -379,6 +383,8 @@ fn stream_event_samples() -> Vec<p::StreamEvent> {
         p::StreamEvent::ProgressDelta("reading".into()),
         p::StreamEvent::ThinkingTokens(1_250),
         p::StreamEvent::ReasoningReplay(p::ProviderReplay { owner: "openai".into(), items: json!([{ "id": "rs1" }]) }),
+        p::StreamEvent::ReasoningHeld(true),
+        p::StreamEvent::ReasoningRedacted,
         p::StreamEvent::ToolCallStart { id: "c1".into(), name: "read".into() },
         p::StreamEvent::ToolCallIdRenamed { from: "call_0000000000000001".into(), to: "c1".into() },
         p::StreamEvent::ToolCallArgsDelta { id: "c1".into(), delta: "{\"p".into() },
@@ -430,6 +436,8 @@ fn every_stream_event_survives_the_wire() {
                 assert!(!text.contains("k2"), "{text}");
                 p::StreamEvent::AccountStage(p::AccountStage::Changed { provider, account_id: String::new(), at })
             }
+            // The wire has no word for these two: the model reasons.
+            p::StreamEvent::ReasoningHeld(_) | p::StreamEvent::ReasoningRedacted => p::StreamEvent::Progress(p::ProgressKind::Reasoning),
             other => other,
         };
         assert_eq!(event_in(serde_json::from_str(&text).unwrap()).unwrap(), Incoming::Event(arrives), "{text}");
