@@ -233,4 +233,7 @@ test('on a shared PC every heavy file is a batch of its own and fast files go in
   const unsplit = ['--test-concurrency=9', '-x', ...heavy];
   const [whole] = planPlaces(['--test'], unsplit, { ...options, whole: true }, 'full.log');
   assert.deepEqual(whole.batches, [['-x', ...heavy]]);
+  const shard = { ...options, whole: true, argBudget: 1 };
+  const [split] = planPlaces(['--test', '--test-shard=1/2'], heavy, shard, 'full.log');
+  assert.equal(split.batches.length, heavy.length, 'a shard too long for one command line is split');
 });
