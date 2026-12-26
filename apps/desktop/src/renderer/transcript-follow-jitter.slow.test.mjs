@@ -330,6 +330,23 @@ test('a turn that ends hands its live band to its footer without the spacer shri
   assert.deepEqual(problems, []);
 });
 
+/** What a group keeps over its header (13-tool-cards.css): under a prompt the line stands that much lower in it than in a
+ *  row of its own. */
+const OVER_HEADER = 2;
+
+/** What is wrong with the way the status goes from `from` down to `to` above the dock: it slides there, one way, and rests. */
+function joinProblems(label, frames, from, to) {
+  const path = [from, ...frames.map((frame) => frame.status)];
+  const problems = path
+    .slice(1)
+    .flatMap((status, at) =>
+      status > path[at] ? [`${label} frame ${at}: the status went back from ${path[at]}px to ${status}px`] : []
+    );
+  if (!path.some((status) => status < from && status > to)) problems.push(`${label}: the status went there at once`);
+  if (path.at(-1) !== to) problems.push(`${label}: the status rests ${path.at(-1)}px above the dock, not ${to}px`);
+  return problems;
+}
+
 /** Each frame of a followed turn whose live status moved off its place above the dock (`rest`, its top above the dock's
  *  top), was drawn other than once, or whose band stood off the streaming reply's last line by other than `gap`. */
 function statusProblems(label, frames, rest, gap) {
@@ -339,7 +356,7 @@ function statusProblems(label, frames, rest, gap) {
       problems.push(`${label} frame ${at}: ${frame.statuses} status rows`);
       continue;
     }
-    if (Math.abs(frame.status - rest) > 1) {
+    if (rest !== null && Math.abs(frame.status - rest) > 1) {
       problems.push(`${label} frame ${at}: the status is ${frame.status}px above the dock, not ${rest}px`);
     }
     if (frame.textGap !== null && Math.abs(frame.textGap - gap) > 1) {
@@ -354,7 +371,8 @@ const STATUS_WORDS = 'more words of the reply that carry its paragraph on across
 test('the live status stays where it sits above the dock in every frame of a followed turn, drawn once, the band a fixed way under the text', async (t) => {
   const problems = [];
   let rest = null;
-  /** The frames of each step `steps` paints in `p`, judged against where the status sat at rest. */
+  /** The frames of each step `steps` paints in `p`, judged against where the status sat at rest; in the header of a call's
+   *  group (`hosted`) it slides to its place there and stays. */
   const judge = async (p, steps) => {
     await p.run(() => window.__jitter.paint(30));
     const still = await p.run(() => window.__jitter.sample());
@@ -363,12 +381,16 @@ test('the live status stays where it sits above the dock in every frame of a fol
     if (still.textGap !== null) assert.equal(still.textGap, rest.textGap, 'the band stands under the text as it did');
     assert.equal(still.status, rest.status, 'the status sits above the dock as it did');
     let last = still;
-    for (const [label, step] of steps) {
+    let at = rest.status;
+    for (const [label, step, hosted] of steps) {
       const frames = await step();
       t.diagnostic(
         `${label}: ${JSON.stringify(frames.map((frame) => [frame.statuses, frame.status, frame.textGap, frame.top]))}`
       );
-      problems.push(...statusProblems(label, frames, rest.status, rest.textGap));
+      const seat = hosted ? rest.status - OVER_HEADER : rest.status;
+      if (hosted && at !== seat) problems.push(...joinProblems(label, frames, at, seat));
+      problems.push(...statusProblems(label, frames, hosted && at !== seat ? null : seat, rest.textGap));
+      at = seat;
       last = frames.at(-1);
     }
     // The paced reveal shows each step over frames of its own: what grew is judged over them all.
@@ -415,10 +437,12 @@ test('the live status stays where it sits above the dock in every frame of a fol
         tooled.run(() =>
           window.__jitter.paint(40, (rig) => rig.core.tool('A', 'A-status', { done: false, name: 'grep' }))
         ),
+      true,
     ],
     [
       'the tool row completes and eases',
       () => tooled.run(() => window.__jitter.paint(60, (rig) => rig.core.tool('A', 'A-status', { name: 'grep' }))),
+      true,
     ],
     ['the reply streams after it', streamStep(tooled, `The reply after the tool, ${STATUS_WORDS}`)],
   ]);

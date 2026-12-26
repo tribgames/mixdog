@@ -335,6 +335,21 @@ test('a started call the model withdraws gives the working line back in one ease
 });
 
 for (const desktop of [false, true])
+  test(`${desktop ? 'desktop at 125%' : 'phone'}: a message sent while a call runs takes the line out of the call's header, and taken back gives it again: what is above goes one way each time`, async (t) => {
+    const p = await working(t, { desktop });
+    await painted(p, ({ core }) => core.stream('A', 'Looking at it now.', undefined, 'A-s1'));
+    const running = await painted(p, ({ core }) => core.started('A', 'c1', { name: 'read' }));
+    const sent = await painted(p, ({ core }) => core.queue('A', ['And this one too']));
+    const back = await painted(p, ({ core }) => core.queue('A', []));
+    for (const [label, before, frames] of [
+      ['the message sent', running.at(-1), sent],
+      ['the message taken back', sent.at(-1), back],
+    ])
+      assert.ok(assertOneWay([before, ...frames], 'A:A-s1', label).whole > 60, `${label}: the reply makes room`);
+    assertStill([running.at(-1), back.at(-1)], 'A:A-s1', 'the message taken back');
+  });
+
+for (const desktop of [false, true])
   test(`${desktop ? 'desktop at 125%' : 'phone'}: the line a turn ends in stands where the working line stood, and what is above it stays or makes room one way`, async (t) => {
     const p = await working(t, { desktop });
     const call = ({ core }) => {

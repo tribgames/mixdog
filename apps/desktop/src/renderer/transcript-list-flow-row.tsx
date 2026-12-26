@@ -150,7 +150,8 @@ type FlowRowProps = ReturnType<typeof rowSteps> & {
   tag: TranscriptRowModel['_tag'];
   bandIdle: boolean;
   variant: string;
-  leads: boolean;
+  /** `HeightSeat` `leads`. */
+  leads: boolean | string;
   /** What of the row's standing eases as it changes (`HeightSeat` `motionKey`). */
   shape: unknown;
   offscreen: boolean;
@@ -310,10 +311,15 @@ export function renderFlowRow(
   const place = rowNodes.among(index);
   const variant = transcriptRowVariant(place.rows, place.index, waiting);
   const line = row._tag === 'ToolActivity' && row.line === true;
+  const sentUnder =
+    row._tag === 'ToolActivity' && rows[index + 1]?._tag === 'TurnGap' && rows[index + 2]?._tag === 'UserMessage';
   // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands; so does the
-  // group that takes the working line in, where the line stood, and the line of folded work.
+  // group that takes the working line in, where the line stood, and the line of folded work. The group a prompt comes
+  // under gives up what it took for that line in the same frame: eased, the rows over it would come down after the send
+  // had raised them. The line it takes in as that prompt is taken back eases with the prompt's room.
+  const works = line && !sentUnder ? 'line' : sentUnder && !line ? 'sent' : '';
   const leads =
-    line ||
+    works ||
     (row._tag === 'TurnWork' && row.line === true && index === rows.length - 1) ||
     row._tag === 'UserMessage' ||
     (row._tag === 'TurnGap' && rows[index + 1]?._tag === 'UserMessage') ||
@@ -324,7 +330,7 @@ export function renderFlowRow(
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${line}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
+      : `${blank}:${line}:${works}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}

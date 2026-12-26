@@ -485,8 +485,9 @@ export interface HeightSeatProps {
   /** Content added under a transcript row's own: mounted into a row already shown it grows from nothing; mounted with
    *  its row it is drawn as it is. */
   arrives?: boolean;
-  /** Mounted live, lands at its full height in the commit that mounts it: a prompt sent shows where it rests. */
-  leads?: boolean;
+  /** Mounted live, lands at its full height in the commit that mounts it: a prompt sent shows where it rests. A row that
+   *  comes to lead, or by another name, lands in the commit that changes it. */
+  leads?: boolean | string;
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
@@ -555,7 +556,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
         yields && this.context
           ? laidOutLength(Math.max(0, initialHeight - takenAbove(box, this.context)))
           : initialHeight + (roomHanded.get(box) ?? 0);
-      this.ease(from, leads);
+      this.ease(from, Boolean(leads));
     }
   }
 
@@ -566,7 +567,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
     const row = this.context?.rowOf(box) ?? null;
     if (!this.props.appear && row !== 'arrived' && !(this.props.arrives && row === 'shown')) return false;
     for (let node = box.parentElement; node; node = node.parentElement) {
-      if (node.hasAttribute(SEAT_MARK) && (!placedSeats.has(node) || (node.style.height && !this.props.appear))) return false;
+      if (node.hasAttribute(SEAT_MARK) && (!placedSeats.has(node) || (node.style.height && !this.props.appear)))
+        return false;
       if (node.classList.contains('transcript-virtual-row')) break;
     }
     return true;
@@ -668,8 +670,9 @@ export class HeightSeat extends Component<HeightSeatProps> {
     }
     // A height no longer held was let go of in this commit already (`FootHandover`).
     if (from === null || !box?.style.height) return;
-    // A row a sent prompt comes to lead (the working line kept under it) lands with the prompt, as a mounted one does.
-    this.ease(from, !previous.leads && Boolean(this.props.leads) && !this.props.collapsed);
+    // A row a sent prompt comes to lead (the working line kept under it, the group it comes under) lands with the prompt,
+    // as a mounted one does.
+    this.ease(from, previous.leads !== this.props.leads && Boolean(this.props.leads) && !this.props.collapsed);
   }
 
   override componentWillUnmount(): void {

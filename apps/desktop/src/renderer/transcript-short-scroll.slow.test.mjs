@@ -39,11 +39,13 @@ function installReader() {
       return window.rig.settle();
     },
     state() {
-      const line = view().querySelector('.live-activity-status')?.getBoundingClientRect();
+      const status = view().querySelector('.live-activity-status');
+      const line = status?.getBoundingClientRect();
       const dock = view().closest('.conversation').querySelector('.composer-region').getBoundingClientRect();
       return {
         following: view().dataset.following === 'true',
         lineShown: Boolean(line) && line.height > 0 && line.top < dock.top,
+        lineIn: status?.closest('[data-tag]').dataset.tag,
         height: view().scrollHeight,
       };
     },
@@ -113,8 +115,9 @@ async function working(t, { surface, ...size }) {
       px
     );
   const state = () => p.run(() => window.reader.state());
-  /** Runs `act(rig)` and takes the frames after it: the lines in view stand still. `grows`: the transcript grew. */
-  const still = async (label, act, { count = 90, grows = true } = {}) => {
+  /** Runs `act(rig)` and takes the frames after it: the lines in view stand still. `grows`: the transcript grew; `joined`:
+   *  a call's group came and took the working line into its header, in the room the line had. */
+  const still = async (label, act, { count = 90, grows = true, joined = false } = {}) => {
     const before = await state();
     const { lines, stray, gone } = await p.run(
       (source, total) => window.reader.stray(new Function('rig', `return (${source})(rig)`), total),
@@ -125,7 +128,10 @@ async function working(t, { surface, ...size }) {
     assert.ok(lines >= 3, `${label}: lines are read (${lines})`);
     assert.equal(gone, 0, `${label}: the lines read stay in the page`);
     assert.ok(stray < SAME, `${label}: a line read moved ${stray.toFixed(1)}px`);
-    if (grows) assert.ok(after.height > before.height, `${label}: the transcript grew`);
+    if (joined) {
+      assert.deepEqual([before.lineIn, after.lineIn], ['Thinking', 'ToolActivity'], `${label}: the line goes into it`);
+      assert.equal(after.height, before.height, `${label}: the group takes the room the line had`);
+    } else if (grows) assert.ok(after.height > before.height, `${label}: the transcript grew`);
   };
   const leave = async (label, px) => {
     await scroll(px);
@@ -178,7 +184,7 @@ for (const size of [PHONE, DESKTOP]) {
     await p.act((words) => window.rig.core.stream('A', words, undefined, 'A-s1'), paragraphs(1, 40));
     await p.act(() => window.rig.core.reply('A'));
     await leave('a reply stored', 40);
-    await still('a call under the reply', call('c1'));
+    await still('a call under the reply', call('c1'), { joined: true });
     await still('the next reply', `({ core }) => core.stream('A', 'And on.\\n\\nWith more.', undefined, 'A-s2')`);
     await p.run(() => window.reader.toEnd());
     await p.act((words) => window.rig.core.stream('A', words), paragraphs(1, 40));

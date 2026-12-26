@@ -320,11 +320,21 @@ for (const phone of [true, false])
         ws.open(ws.session('A'));
       });
       assert.ok(before.first.offset <= 0, 'the conversation fills the pane');
-      const title = () => p.run(() => [...document.querySelectorAll('.tool-activity-title')].at(-1).textContent);
-      assert.equal(await title(), 'Read 60 files');
+      // While the turn is at work in the group its header holds the working line, and says what the group holds once a text
+      // follows it.
+      const lastGroup = () =>
+        p.run(() => {
+          const header = [...document.querySelectorAll('.tool-activity-header')].at(-1);
+          return {
+            title: header.querySelector('.tool-activity-title')?.textContent ?? null,
+            line: header.querySelector('.live-activity-status') !== null,
+          };
+        });
+      const atWork = { title: null, line: true };
+      assert.deepEqual(await lastGroup(), atWork);
       const held = paneFrames(await p.frames(givenAnew(way), { count: 18, rest: false }));
       assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'the page above the group is in flight');
-      assert.equal(await title(), 'Read 60 files', 'the group keeps the calls the page holds');
+      assert.deepEqual(await lastGroup(), atWork, 'the turn is still at work in the group');
       const landed = paneFrames(await p.frames(({ core }) => core.release()));
       assertStill([...held, ...landed], before, `${label} with no new messages`);
 
@@ -336,6 +346,11 @@ for (const phone of [true, false])
         })
       );
       assert.ok(await p.run(() => window.rig.core.pendingCount() > 0), 'history is still held');
+      assert.deepEqual(
+        await lastGroup(),
+        { title: 'Read 60 files', line: false },
+        'the group keeps the calls the page holds'
+      );
       assert.ok(
         live.every((view) => view.shown && view.first.offset <= 0),
         'history still fills the pane'
