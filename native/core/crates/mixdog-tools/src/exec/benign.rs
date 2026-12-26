@@ -95,6 +95,12 @@ pub(super) fn split_outputs_as(statement: &str, powershell: bool) -> Vec<String>
     })
 }
 
+/// Whether two parts of `text` are joined by an unquoted, unescaped `separator`.
+fn joined_by(text: &str, separator: &str) -> bool {
+    let separator: Vec<char> = separator.chars().collect();
+    split_unquoted(text, false, |chars, i| chars[i..].starts_with(&separator).then_some(separator.len())).len() > 1
+}
+
 /// `shellSplitPipelineSegments`: on `|` and `|&`.
 pub fn split_pipeline_segments(segment: &str) -> Vec<String> {
     split_pipeline_segments_as(segment, false)
@@ -310,7 +316,7 @@ fn fails_in_sight(stage: &str) -> bool {
     let Some(head) = tokens.first().map(|token| normalize_head(token)) else { return false };
     let count = |ch: char| stage.matches(ch).count();
     // Another command stands beside it or in its group, or its stderr goes elsewhere.
-    if tokens.iter().any(|token| token.contains('&') || token == ">" || token == ">>") || count(')') > count('(') || count('}') > count('{') {
+    if joined_by(stage, "&") || tokens.iter().any(|token| token == ">" || token == ">>") || count(')') > count('(') || count('}') > count('{') {
         return false;
     }
     let flag = |lowered: &[&str]| tokens.iter().any(|token| lowered.iter().any(|flag| token.to_lowercase().starts_with(flag)));
@@ -356,7 +362,7 @@ pub fn benign_exit_one(command: &str, exit_code: i32, signal: bool, stderr: &str
     }
     let stages = split_pipeline_segments(last_segment);
     let last = stages.last().unwrap_or(last_segment);
-    if stages.len() > 1 && (last_segment.contains("|&") || !stages[..stages.len() - 1].iter().all(|stage| fails_in_sight(stage))) {
+    if stages.len() > 1 && (joined_by(last_segment, "|&") || !stages[..stages.len() - 1].iter().all(|stage| fails_in_sight(stage))) {
         return None;
     }
     // PowerShell's call operator runs the program after it.
@@ -436,6 +442,8 @@ mod tests {
             "Get-ChildItem -Recurse | Select-String x",
             "false; grep a f | grep b",
             "echo 'a>b' | grep x",
+            "cat f | grep 'a|&b'",
+            "echo \"a|&b\" | grep x",
         ] {
             assert!(benign(command, 1, false, ""), "{command}");
         }

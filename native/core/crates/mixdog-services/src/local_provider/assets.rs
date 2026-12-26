@@ -55,11 +55,14 @@ impl RuntimeUpdateErrorCode {
 pub struct RuntimeUpdateError {
     pub code: RuntimeUpdateErrorCode,
     pub detail: String,
+    /// The disk was too full to start: what it still has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
 }
 
 impl RuntimeUpdateError {
     pub fn new(code: RuntimeUpdateErrorCode, detail: impl Into<String>) -> Self {
-        Self { code, detail: detail.into() }
+        Self { code, detail: detail.into(), free_bytes: None }
     }
 
     pub fn no_asset(detail: impl Into<String>) -> Self {

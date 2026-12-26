@@ -460,21 +460,19 @@ impl SqliteStore {
     }
 }
 
-/// The log in `dir` replayed from its first frame, the rows the index held of the session purged first and its hole recorded
-/// with the first of them: read here, applied by the writer a transaction at a time.
+/// The log of `to`'s session replayed from its first frame, the rows the index held of the session purged first and its hole
+/// recorded with the first of them: read here, applied by the writer a transaction at a time.
 fn replay_whole_log(
     to: ToWriter<'_>,
     data: &Path,
-    dir: &Path,
     blobs: &crate::blobs::BlobStore,
     fold: &mut Option<crate::fold::Fold>,
 ) -> Result<Result<(), LogFailure>, String> {
     to.send(RepairWork::Purge { session: to.session.to_owned(), started: false })?;
     #[cfg(test)]
     reconcile_seam::wait_in_rebuild(data);
-    #[cfg(not(test))]
-    let _ = data;
-    project_session(&mut Streaming { to, start: None }, dir, blobs, fold, None)
+    let dir = data.join("sessions").join(to.session);
+    project_session(&mut Streaming { to, start: None }, &dir, blobs, fold, None)
 }
 
 /// A live session's rows brought up to its log ([`SqliteStore::catch_up`]): the frames past the index's cursor, or all of them
@@ -491,7 +489,7 @@ pub(super) fn catch_up(c: &Connection, sender: &mpsc::Sender<Command>, data: &Pa
     let holed = c.prepare_cached("SELECT 1 FROM meta WHERE key = ?1")?.exists([hole_key(session)])?;
     let mut fold = None;
     let read = if holed {
-        replay_whole_log(to, data, &dir, &blobs, &mut fold)
+        replay_whole_log(to, data, &blobs, &mut fold)
     } else {
         let from = projected_on(c, session)?;
         let mut to = to;
@@ -515,7 +513,7 @@ pub(super) fn replay_rewritten(sender: &mpsc::Sender<Command>, rewrite: &Rewritt
     let to = ToWriter { sender, session, unwritable: None };
     let dir = data.join("sessions").join(session);
     let mut fold = None;
-    let damage = replay_whole_log(to, data, &dir, &crate::blobs::BlobStore::new(data), &mut fold)?.err().map(|(error, at)| damage_text(&dir, at, &error));
+    let damage = replay_whole_log(to, data, &crate::blobs::BlobStore::new(data), &mut fold)?.err().map(|(error, at)| damage_text(&dir, at, &error));
     let head = fold.as_ref().map_or_else(|| unreadable_head(session), CatalogHead::of);
     to.send(RepairWork::Finish(Box::new(Finish { session: session.clone(), head, damage, dirty: *dirty, recovery: false, replaced: true, viewing: false })))
 }
@@ -587,7 +585,7 @@ pub(super) fn repair_session(
         // Its rows hold frames past its cursor, or a rebuild of them was cut off (its row is then gone, or dirty with
         // part of its frames in): they are not continued from the cursor. They go, the hole kept, and the log is replayed
         // from its first frame, read here and applied by the writer a transaction at a time.
-        replay_whole_log(to, data, &dir, blobs, &mut fold)?
+        replay_whole_log(to, data, blobs, &mut fold)?
     } else if owed_rebuild {
         // No row yet: the log is read whole for one transaction shared with the other repairs', or past its size the row
         // is written dirty at the log's first frame and the frames follow.

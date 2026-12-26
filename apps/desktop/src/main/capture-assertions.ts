@@ -434,7 +434,8 @@ export async function readPhoneSettingsAssertions(window: BrowserWindow): Promis
         categoryLabelsSeparated = categoryLabelsSeparated
           && (!(first instanceof HTMLElement) || rect(first).right <= controlRect.left + 1);
         const fillTargets = Array.from(control.querySelectorAll(
-          '.settings-select.mx-select-root, .effort-control, input:not([type="checkbox"])',
+          '.mx-row.is-value > .mx-row-control > .mx-field:not(.is-own), '
+          + '.mx-row.is-value > .mx-row-control > .mx-pick-room:not(.is-own) > .mx-field',
         )).filter((element) => element instanceof HTMLElement && visible(element));
         for (const target of fillTargets) {
           const targetRect = rect(target);

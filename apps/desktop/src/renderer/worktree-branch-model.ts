@@ -18,7 +18,10 @@ import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds, rectFrom } from 
 import { confirmAction } from './app-confirm';
 import { composerScopeHasContent } from './composer-draft';
 import { t, uiFormatLocale } from './i18n';
+import { formatByteSize } from './text-format';
 import { holdsUnsentInput } from './unsent-input';
+
+export { formatByteSize };
 
 export interface WorktreeFailure {
   code: DesktopWorktreeErrorCode | null;
@@ -48,18 +51,6 @@ export function worktreeFailure(error: unknown): WorktreeFailure {
   const source = record.details && typeof record.details === 'object' ? record.details : trailed;
   const details = source && typeof source === 'object' ? (source as Record<string, unknown>) : {};
   return { code, message, details };
-}
-
-export function formatByteSize(bytes: number): string {
-  if (!(bytes > 0)) return '';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
 export function largeRepoPrompt(failure: WorktreeFailure): string {

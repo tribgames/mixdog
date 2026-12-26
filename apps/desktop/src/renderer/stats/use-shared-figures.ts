@@ -5,7 +5,7 @@ import { readStatsFigures, type StatsFigures, type StatsPeriod } from './stats-f
 import type { StatsApi } from './stats-routes';
 
 /** What the core answered for a period: figures, none yet (`few`), or none because the server is out of reach. */
-export type SharedFigures = StatsFigures | 'few' | 'offline';
+type SharedFigures = StatsFigures | 'few' | 'offline';
 
 async function readFigures(api: StatsApi | undefined, period: StatsPeriod): Promise<SharedFigures> {
   const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [{ period }] }])) ?? [];

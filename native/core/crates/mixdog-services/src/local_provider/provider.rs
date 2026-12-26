@@ -18,7 +18,7 @@ use super::change::ChangeSignal;
 use super::context::{local_context_settings, save_local_context, validate_local_context};
 use super::hardware::{HardwareProbe, host_of_platform_key, host_platform_key, select_gpu};
 use super::hugging_face::{HfHttp, HuggingFaceCatalog};
-use super::installations::{BeginCommit, IN_PROGRESS_PERCENT_CAP, Installations, Progress, runtime_progress, wait};
+use super::installations::{BeginCommit, IN_PROGRESS_PERCENT_CAP, InstallFailure, Installations, Progress, runtime_progress, wait};
 use super::model_state::ModelState;
 use super::request_queue::{DEFAULT_LOCAL_IDLE_TTL_SECONDS, IdleSwitchGuard, QueueError, RequestQueue, Unload};
 use super::server_process::{Health, Launch, Launcher, Ready, ServerProcess, StartSpec, Timing, fetch_props};
@@ -36,6 +36,9 @@ pub enum ProviderError {
     Failed(String),
     #[error("{0}")]
     Invalid(String),
+    /// Too little room to start; the free bytes.
+    #[error("{}", AssetError::DiskCritical(*.0))]
+    DiskCritical(u64),
 }
 
 fn failed<T>(m: impl Into<String>) -> Result<T, ProviderError> {
@@ -44,9 +47,20 @@ fn failed<T>(m: impl Into<String>) -> Result<T, ProviderError> {
 
 impl From<AssetError> for ProviderError {
     fn from(e: AssetError) -> Self {
-        Self::Failed(e.to_string())
+        match e {
+            AssetError::DiskCritical(free) => Self::DiskCritical(free),
+            e => Self::Failed(e.to_string()),
+        }
     }
 }
+
+impl From<ProviderError> for InstallFailure {
+    fn from(error: ProviderError) -> Self {
+        let free_bytes = if let ProviderError::DiskCritical(free) = error { Some(free) } else { None };
+        Self { message: error.to_string(), free_bytes }
+    }
+}
+
 impl From<QueueError> for ProviderError {
     fn from(e: QueueError) -> Self {
         Self::Failed(e.to_string())
@@ -993,7 +1007,7 @@ impl LocalProvider {
                 let id = entry["id"].as_str().unwrap_or("").to_owned();
                 Ok(self.installs.track("model", Some(&id), move |progress: Progress, cancel| async move {
                     let installed =
-                        install_model(&this.catalog, this.fetcher.as_ref(), this.durability, &entry, progress, cancel).await.map_err(|e| e.to_string());
+                        install_model(&this.catalog, this.fetcher.as_ref(), this.durability, &entry, progress, cancel).await.map_err(InstallFailure::from);
                     // The job completes after the installed models are published, so a read after it sees the model.
                     let _ = this.refresh_installed().await;
                     installed
@@ -1128,7 +1142,7 @@ impl LocalProvider {
                     if err.detail != "aborted" {
                         this.record_runtime_update_error(LocalRuntimeUpdateOperation::PinMigration, &err);
                     }
-                    return Err(err.to_string());
+                    return Err(err.into());
                 }
             };
             let guard = match this.wait_for_idle_switch_guard(&cancel).await {
@@ -1138,7 +1152,7 @@ impl LocalProvider {
                     if err.detail != "aborted" {
                         this.clear_pending_runtime_download().await;
                     }
-                    return Err(err.to_string());
+                    return Err(err.into());
                 }
             };
             progress(runtime_progress("switching", None, None, Some(IN_PROGRESS_PERCENT_CAP)));
@@ -1147,9 +1161,9 @@ impl LocalProvider {
                     this.clear_pending_runtime_download().await;
                     this.record_runtime_update_error(LocalRuntimeUpdateOperation::PinMigration, &err);
                 }
-                return Err(err.to_string());
+                return Err(err.into());
             }
-            this.status().await.map_err(|e| e.to_string())
+            this.status().await.map_err(InstallFailure::from)
         })
     }
 
@@ -1397,7 +1411,7 @@ impl LocalProvider {
         let this = self.clone();
         self.installs
             .track_kind_with_commit("runtime", None, "user_update", true, move |progress, cancel, begin_commit| async move {
-                this.install_runtime_update_inner(candidate, true, progress, cancel, Some(begin_commit)).await.map_err(|err| err.to_string())
+                this.install_runtime_update_inner(candidate, true, progress, cancel, Some(begin_commit)).await.map_err(InstallFailure::from)
             })
             .map_err(|_| RuntimeUpdateError::busy("A pinned Local Provider runtime installation is currently in progress."))
     }
@@ -1538,7 +1552,7 @@ impl LocalProvider {
                     if e.detail != "aborted" {
                         this.record_runtime_update_error(LocalRuntimeUpdateOperation::Install, &e);
                     }
-                    e.to_string()
+                    InstallFailure::from(e)
                 })?;
                 let pin = this.catalog.runtime_version().to_owned();
                 if let Err(err) = this.switch_to_staged_runtime(staged, (!pin.is_empty()).then_some(pin), Some(begin_commit)).await {
@@ -1546,7 +1560,7 @@ impl LocalProvider {
                         this.clear_pending_runtime_download().await;
                         this.record_runtime_update_error(LocalRuntimeUpdateOperation::Install, &err);
                     }
-                    return Err(err.to_string());
+                    return Err(err.into());
                 }
                 this.catalog.status(Some(&this.platform_key)).await.map_err(|e| e.to_string())?
             };
@@ -1680,7 +1694,7 @@ impl LocalProvider {
             let queue = this.queue.clone();
             async move {
                 queue
-                    .run(Some(cancel), move |cancel| async move { this.maintenance_body(&entry, &op, publish, cancel).await.map_err(|e| e.to_string()) })
+                    .run(Some(cancel), move |cancel| async move { this.maintenance_body(&entry, &op, publish, cancel).await.map_err(InstallFailure::from) })
                     .await
                     .map_err(|e| e.to_string())?
             }

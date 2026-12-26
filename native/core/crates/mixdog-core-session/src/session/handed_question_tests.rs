@@ -29,7 +29,7 @@ use super::thread_state::SessionThreads;
 use crate::eventually_on;
 
 struct World {
-    rig: Rig,
+    _rig: Rig,
     directory: Arc<SessionDirectory>,
     host: Arc<DelegatedApprovalHost>,
     resolved: Arc<Mutex<Option<ApprovalResolution>>>,
@@ -68,7 +68,7 @@ fn world() -> World {
     deps.runtime_hooks = hub.clone();
     let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
     assert!(hub.bind(Arc::new(SessionThreads::new(directory.clone()))).is_ok());
-    World { rig, directory, host, resolved, settled }
+    World { _rig: rig, directory, host, resolved, settled }
 }
 
 async fn chat(world: &World, id: &str) -> (ThreadId, Arc<SessionHandle>) {
@@ -124,7 +124,6 @@ async fn a_question_of_a_task_is_answered_in_the_chat_that_handed_it_over() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["record"], "User has answered your questions: \"Push?\"=\"Yes\". You can now continue with these answers in mind.");
     assert!(!answer(&world, &home, &id).await, "an answered copy is not answered again");
-    drop(world.rig);
 }
 
 /// The room shows its members' copies on its own log, so the answer names the log.

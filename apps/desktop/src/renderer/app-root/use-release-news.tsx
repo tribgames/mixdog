@@ -32,6 +32,8 @@ type Over =
     }
   | { kind: 'earlier'; Dialog: typeof import('../settings/changelog-dialog').default; fromPopup: boolean };
 
+const faded = (over: Over | null): Over | null => (over?.kind === 'popup' ? { ...over, leaving: true } : over);
+
 /** The panel is dismissed, or a dialog comes over the window. */
 function subscribeLeaving(listener: () => void): () => void {
   const stops = [subscribeDrawerDismiss(listener), subscribeTitleBarDim(listener)];
@@ -76,7 +78,7 @@ export function useReleaseNews({
   openSettings(page: SettingsCategory): void;
   cancelSettingsOpen(): void;
   /** The places of the workspace an item of the popup can lead to. */
-  ways: Partial<ReleaseWays>;
+  ways: ReleaseWays;
   /** Where the keyboard goes when what it stood on is gone. */
   focusComposer(): void;
 }) {
@@ -103,7 +105,7 @@ export function useReleaseNews({
   const closedElsewhere = !popup && over?.kind === 'popup' && !over.leaving;
   useEffect(() => {
     if (!closedElsewhere) return;
-    setOver((current) => (current?.kind === 'popup' ? { ...current, leaving: true } : current));
+    setOver(faded);
     focusComposer();
   }, [closedElsewhere, focusComposer]);
 
@@ -153,7 +155,7 @@ export function useReleaseNews({
   const leave = () => {
     cancelNotes();
     retire();
-    setOver((current) => (current?.kind === 'popup' ? { ...current, leaving: true } : current));
+    setOver(faded);
   };
   const closePopup = useStableEvent(() => {
     if (askInPlace()) {

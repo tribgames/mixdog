@@ -10,6 +10,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use mixdog_protocol::tool_modules::LocalInstallErrorCode;
+
+use super::assets::{AssetError, RuntimeUpdateError};
 use super::change::ChangeSignal;
 use crate::media::store::now_ms;
 
@@ -50,6 +53,38 @@ pub(super) fn runtime_progress(stage: &str, received: Option<i64>, total: Option
     }
     m.insert("percent".into(), json!(percent.map(|p| p.clamp(0, IN_PROGRESS_PERCENT_CAP))));
     m
+}
+
+/// Why an installation failed, with what a disk too full to start it still has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallFailure {
+    pub message: String,
+    pub free_bytes: Option<u64>,
+}
+
+impl From<String> for InstallFailure {
+    fn from(message: String) -> Self {
+        Self { message, free_bytes: None }
+    }
+}
+
+impl From<&str> for InstallFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<AssetError> for InstallFailure {
+    fn from(error: AssetError) -> Self {
+        let free_bytes = if let AssetError::DiskCritical(free) = error { Some(free) } else { None };
+        Self { message: error.to_string(), free_bytes }
+    }
+}
+
+impl From<RuntimeUpdateError> for InstallFailure {
+    fn from(error: RuntimeUpdateError) -> Self {
+        Self { message: error.to_string(), free_bytes: error.free_bytes }
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -109,7 +144,7 @@ impl Installations {
     pub fn track<F, Fut>(self: &Arc<Self>, phase: &str, model_id: Option<&str>, operation: F) -> (Value, Completion)
     where
         F: FnOnce(Progress, CancellationToken) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+        Fut: Future<Output = Result<Value, InstallFailure>> + Send + 'static,
     {
         self.track_with_commit(phase, model_id, |progress, cancel, _| operation(progress, cancel))
     }
@@ -147,7 +182,7 @@ impl Installations {
     pub(super) fn track_with_commit<F, Fut>(self: &Arc<Self>, phase: &str, model_id: Option<&str>, operation: F) -> (Value, Completion)
     where
         F: FnOnce(Progress, CancellationToken, BeginCommit) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+        Fut: Future<Output = Result<Value, InstallFailure>> + Send + 'static,
     {
         self.track_kind_with_commit(phase, model_id, "", false, operation).expect("reject_other_kind is false")
     }
@@ -165,7 +200,7 @@ impl Installations {
     ) -> Result<(Value, Completion), (Value, &'static str, Completion)>
     where
         F: FnOnce(Progress, CancellationToken, BeginCommit) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+        Fut: Future<Output = Result<Value, InstallFailure>> + Send + 'static,
     {
         let key = key(phase, model_id);
         let (tx, rx) = watch::channel(None);
@@ -228,9 +263,16 @@ impl Installations {
                 } else {
                     let update = match &result {
                         Ok(_) => Map::from_iter([("state".into(), json!("complete")), ("stage".into(), json!("complete")), ("percent".into(), json!(100))]),
-                        Err(message) => Map::from_iter([("state".into(), json!("failed")), ("error".into(), json!(message))]),
+                        Err(failure) => {
+                            let mut update = Map::from_iter([("state".into(), json!("failed")), ("error".into(), json!(failure.message))]);
+                            if let Some(free) = failure.free_bytes {
+                                update.insert("errorCode".into(), json!(LocalInstallErrorCode::LocalProviderDiskCritical));
+                                update.insert("freeBytes".into(), json!(free));
+                            }
+                            update
+                        }
                     };
-                    (result, update)
+                    (result.map_err(|failure| failure.message), update)
                 };
                 entry.status.extend(update);
                 entry.status.insert("updatedAt".into(), json!(now_ms()));
@@ -309,7 +351,7 @@ mod tests {
                 Ok(json!("done"))
             }
         });
-        let (second, rx2) = installs.track("model", Some("m"), |_, _| async { Err("must not start".to_owned()) });
+        let (second, rx2) = installs.track("model", Some("m"), |_, _| async { Err("must not start".into()) });
         assert_eq!(first["jobId"], second["jobId"]);
         tokio::task::yield_now().await;
         assert_eq!(installs.status()[0]["percent"], 99.0);
@@ -355,7 +397,7 @@ mod tests {
         let installs = Arc::new(Installations::default());
         let (status, rx) = installs.track("model", Some("m"), |_, cancel| async move {
             cancel.cancelled().await;
-            Err("aborted".to_owned())
+            Err("aborted".into())
         });
         let job = status["jobId"].as_str().unwrap().to_owned();
         assert_eq!(installs.forget("model", Some("m")), Err(InstallError::StillRunning));
@@ -413,11 +455,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disk_too_full_is_told_by_its_code_and_free_bytes_beside_the_sentence() {
+        let installs = Arc::new(Installations::default());
+        let asset = AssetError::DiskCritical(5);
+        let update = RuntimeUpdateError { free_bytes: Some(5), ..RuntimeUpdateError::download_failed(asset.to_string()) };
+        for failure in [InstallFailure::from(asset), InstallFailure::from(update)] {
+            let sentence = failure.message.clone();
+            let (_, done) = installs.track("model", Some("m"), move |_, _| async move { Err(failure) });
+            assert_eq!(wait(done).await, Err(sentence.clone()));
+            let job = installs.status()[0].clone();
+            assert_eq!((&job["errorCode"], &job["freeBytes"]), (&json!("LOCAL_PROVIDER_DISK_CRITICAL"), &json!(5)));
+            assert!(sentence.ends_with("The disk is almost full (5 B free). Free up space, then try again.") && job["error"] == sentence, "{job}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_failure_is_reported_and_a_new_attempt_starts_a_new_job() {
         let installs = Arc::new(Installations::default());
-        let (first, rx) = installs.track("model", Some("m"), |_, _| async { Err("disk full".to_owned()) });
+        let (first, rx) = installs.track("model", Some("m"), |_, _| async { Err("disk full".into()) });
         assert_eq!(wait(rx).await, Err("disk full".to_owned()));
-        assert_eq!(installs.status()[0]["state"], "failed");
+        let failed = installs.status()[0].clone();
+        assert_eq!((&failed["state"], failed.get("errorCode")), (&json!("failed"), None));
         let (second, rx) = installs.track("model", Some("m"), |_, _| async { Ok(json!(1)) });
         assert_ne!(first["jobId"], second["jobId"]);
         assert_eq!(wait(rx).await, Ok(json!(1)));

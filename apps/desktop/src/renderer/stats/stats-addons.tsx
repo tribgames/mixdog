@@ -128,7 +128,7 @@ export function useStatsExtensions(api: StatsApi | undefined, openExtension: () 
   };
 }
 
-export interface ConnectorServers {
+interface ConnectorServers {
   servers: RecordValue[] | null;
   googleClient: boolean;
 }

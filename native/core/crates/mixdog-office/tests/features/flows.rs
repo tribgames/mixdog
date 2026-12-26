@@ -16,6 +16,20 @@ use serde_json::{Value, json};
 
 use crate::support::{Harness, TestPlatform, find};
 
+/// One cell of `path` edited in a batch without a session; the session it opened, if it did, is closed again.
+fn edit_and_close(office: &Harness, path: &str, output: Option<&str>, value: &str) -> Value {
+    let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
+    let mut call = json!({ "action": "batch", "path": path, "mode": "portable", "operations": operations });
+    if let Some(output) = output {
+        call["output"] = json!(output);
+    }
+    let answer = office.call(call);
+    if answer["session"].is_string() {
+        office.call(json!({ "action": "close", "session": session_of(&answer) }));
+    }
+    answer
+}
+
 fn session_of(answer: &Value) -> String {
     answer["session"].as_str().unwrap_or_else(|| panic!("no session in {answer}")).to_owned()
 }
@@ -181,14 +195,8 @@ fn the_newest_copy_with_earlier_edits_is_named_when_its_document_is_opened_or_ed
     let named = |answer: &Value| answer["earlierEdits"].as_str().and_then(|note| note.split(" holds earlier edits").next()).map(str::to_owned);
     let open = |path: &str| office.call(json!({ "action": "open", "path": path, "mode": "portable" }));
     let batch = |path: &str, output: Option<&str>, value: &str| {
-        let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
-        let mut call = json!({ "action": "batch", "path": path, "mode": "portable", "operations": operations });
-        if let Some(output) = output {
-            call["output"] = json!(output);
-        }
-        let answer = office.call(call);
+        let answer = edit_and_close(&office, path, output, value);
         assert_eq!(answer["ok"], true, "{answer}");
-        office.call(json!({ "action": "close", "session": session_of(&answer) }));
         answer
     };
     let reading = open("hubs.csv");
@@ -214,18 +222,7 @@ fn the_newest_copy_with_earlier_edits_is_named_when_its_document_is_opened_or_ed
 fn a_file_of_the_persons_own_is_never_taken_for_an_edited_copy_whatever_its_name_or_time() {
     let office = Harness::new();
     office.put("hubs.csv", "a,b\n1,2\n");
-    let batch = |output: Option<&str>, value: &str| {
-        let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
-        let mut call = json!({ "action": "batch", "path": "hubs.csv", "mode": "portable", "operations": operations });
-        if let Some(output) = output {
-            call["output"] = json!(output);
-        }
-        let answer = office.call(call);
-        if answer["session"].is_string() {
-            office.call(json!({ "action": "close", "session": session_of(&answer) }));
-        }
-        answer
-    };
+    let batch = |output: Option<&str>, value: &str| edit_and_close(&office, "hubs.csv", output, value);
     let earlier = || {
         let opened = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" }));
         office.call(json!({ "action": "close", "session": session_of(&opened) }));
@@ -303,6 +300,7 @@ fn closing_an_unedited_session_deletes_its_copy_only_while_it_holds_what_mixdog_
     close(&opened);
     assert_eq!(office.read("out.csv"), "the person's\n");
 }
+
 /// Microsoft Office as open sees it, with nothing started.
 struct InstalledOffice;
 

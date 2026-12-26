@@ -6,7 +6,6 @@ use super::interactive::asking;
 use super::interactive::result;
 use super::interactive::secret;
 use super::interactive::text;
-use super::interactive::walk;
 use crate::exec::PromptKind;
 use crate::exec::PromptOutcome;
 use crate::exec::PromptRefusal;
@@ -24,10 +23,7 @@ async fn a_terminal_that_hides_what_is_typed_asks_for_a_secret_and_the_next_ques
     assert_eq!(on.reply(&second.id, text("Ada")).await, Ok(PromptOutcome::Accepted));
     let shown = result(call).await;
     assert!(shown.contains("[hidden] 7 Ada"), "{shown}");
-    let mut kept = shown;
-    for entry in walk(on.rig.dir.path()) {
-        kept.push_str(&String::from_utf8_lossy(&std::fs::read(entry).unwrap()));
-    }
+    let kept = shown + &on.on_disk();
     assert!(!kept.contains("hunter2"), "{kept}");
 }
 

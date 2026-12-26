@@ -68,8 +68,7 @@ export function StudioModelSelect({
       setBox(routeSheetBox(rect, ROUTE_MODEL_FLYOUT_MAX_HEIGHT, currentViewport(node), width, placement, 'end'));
       return;
     }
-    const line = (node.closest('.mx-row') ?? node).getBoundingClientRect();
-    const row = { left: line.left, width: line.width };
+    const row = (node.closest('.mx-row') ?? node).getBoundingClientRect();
     setBox(
       onAnchorEdges(
         routeSheetBox(rect, ROUTE_MODEL_FLYOUT_MAX_HEIGHT, currentViewport(node), row.width, 'below', 'start'),

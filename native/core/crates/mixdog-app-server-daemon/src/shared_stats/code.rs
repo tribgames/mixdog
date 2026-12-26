@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +25,7 @@ use mixdog_scm::exec::Exec;
 use mixdog_scm::git::Git;
 use mixdog_scm::git::RunOptions;
 use mixdog_scm::repo;
+use mixdog_workspace::pathguard::lexical;
 use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
@@ -135,7 +135,7 @@ fn on_this_pc(path: &Path) -> bool {
     #[cfg(windows)]
     {
         const DRIVE_REMOTE: u32 = 4;
-        let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+        let Some(std::path::Component::Prefix(prefix)) = path.components().next() else { return false };
         let (std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter)) = prefix.kind() else { return false };
         let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
         // SAFETY: a NUL-terminated drive root.
@@ -163,28 +163,14 @@ fn on_this_pc(path: &Path) -> bool {
     }
 }
 
-/// `path` without the steps up a linked work tree's Git folder names its common one by.
-fn plain(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            Component::CurDir => {}
-            part => plain.push(part),
-        }
-    }
-    plain
-}
-
 #[allow(clippy::disallowed_methods, reason = "one small file, in a job of the maintenance lane")]
 fn checkout(root: &Path) -> Option<Checkout> {
     let identity = repo::discover(root).ok()?;
     let head = std::fs::read_to_string(identity.git_dir.join("HEAD")).ok()?;
     Some(Checkout {
         top: identity.work_tree.clone()?,
-        common: plain(&identity.common_dir).to_str()?.to_owned(),
+        // A linked work tree's Git folder names its common one by steps up.
+        common: lexical(&identity.common_dir).to_str()?.to_owned(),
         branch: head.trim().strip_prefix("ref: refs/heads/").unwrap_or_default().to_owned(),
         base: repo::head_oid(&identity).ok()?.map(|oid| oid.0).unwrap_or_default(),
     })
@@ -192,8 +178,8 @@ fn checkout(root: &Path) -> Option<Checkout> {
 
 /// The path of a record below the top of its work tree.
 fn below(top: &Path, root: &Path, path: &str) -> Option<String> {
-    let path = plain(&root.join(path));
-    let below = path.strip_prefix(plain(top)).ok()?.to_str()?.replace('\\', "/");
+    let path = lexical(&root.join(path));
+    let below = path.strip_prefix(lexical(top)).ok()?.to_str()?.replace('\\', "/");
     (!below.is_empty() && !below.contains('\n')).then_some(below)
 }
 
@@ -258,11 +244,12 @@ impl Code {
         let extra_env = vec![("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned())];
         let options = RunOptions { input, extra_env, max_output: Some(max_output), ..RunOptions::read() };
         let output = self.git.outcome(&CancellationToken::new(), folder, args, &options).await?;
-        // `check-ignore` and `merge-base` say "none" with 1.
-        Ok(matches!(output.code, Some(0 | 1))
-            .then_some(output)
-            .filter(|output| output.success() || output.stderr.is_empty())
-            .map(|output| if output.success() { output.stdout } else { Vec::new() }))
+        Ok(match output.code {
+            Some(0) => Some(output.stdout),
+            // `check-ignore` and `merge-base` say "none" with 1.
+            Some(1) if output.stderr.is_empty() => Some(Vec::new()),
+            _ => None,
+        })
     }
 
     /// What the turns of `sent` changed in the time between `from` and `to`.
@@ -351,16 +338,16 @@ impl Code {
         if !on_this_pc(repo) {
             return None;
         }
-        let mut names = vec!["HEAD".to_owned()];
-        names.extend(files.iter().map(|file| file.branch.clone()).filter(|branch| !branch.is_empty()).collect::<HashSet<_>>());
-        let refs: Vec<String> =
-            names.iter().map(|name| if name == "HEAD" { "HEAD^{commit}".to_owned() } else { format!("refs/heads/{name}^{{commit}}") }).collect();
+        let branches: HashSet<String> = files.iter().map(|file| file.branch.clone()).filter(|branch| !branch.is_empty()).collect();
+        let mut refs = vec!["HEAD^{commit}".to_owned()];
+        refs.extend(branches.iter().map(|branch| format!("refs/heads/{branch}^{{commit}}")));
         let folder = repo.to_path_buf();
         let tips = self
             .on_lane(move || repo::resolve_refs(&repo::RepoIdentity { work_tree: None, git_dir: folder.clone(), common_dir: folder }, &refs).ok())
             .await??;
-        let mut tips: HashMap<String, String> = names.into_iter().zip(tips).filter_map(|(name, oid)| Some((name, oid?.0))).collect();
-        let head = tips.remove("HEAD");
+        let mut tips = tips.into_iter();
+        let head = tips.next().flatten().map(|oid| oid.0);
+        let tips: HashMap<String, String> = branches.into_iter().zip(tips).filter_map(|(branch, oid)| Some((branch, oid?.0))).collect();
         // Where its branch is, or, without one, where the work tree stood when the file was noted.
         let tip = |file: &Written| tips.get(&file.branch).unwrap_or(&file.base).clone();
         let commits: HashSet<String> = files.iter().map(tip).filter(|tip| !tip.is_empty()).collect();

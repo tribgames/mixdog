@@ -72,11 +72,6 @@ html[data-mixdog-mobile-tabs] .mx-radio::after {
   display: grid;
   gap: 4px;
 }
-.mx-choices.is-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-}
 .mx-choice {
   box-sizing: border-box;
   width: fit-content;

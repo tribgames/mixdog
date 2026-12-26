@@ -353,9 +353,7 @@ button.agent-room-pick:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 방 정보 (AgentRoomPanel.tsx): the agent profile panel's frame — its hero,
-   padding (routines.css .agent-profile*) — around the Routines tab's cards
-   and rows. Its actions live in the dock header's ⋯ menu. */
+/* 방 정보 (AgentRoomPanel.tsx), in the agent profile panel's frame (routines.css .agent-profile*). */
 .agent-room-panel {
   min-height: 0;
   height: 100%;

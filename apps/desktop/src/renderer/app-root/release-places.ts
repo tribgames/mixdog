@@ -41,7 +41,7 @@ export function releaseWays({
 
 /** The way to a release item's `open` from here. */
 export function useReleasePlaces(
-  ways: Partial<ReleaseWays>,
+  ways: ReleaseWays,
   openSettings: (page: SettingsCategory) => void
 ): (open: string | undefined) => Way {
   const { has } = useSettingsPages();

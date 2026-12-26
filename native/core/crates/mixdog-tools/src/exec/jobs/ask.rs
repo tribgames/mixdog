@@ -216,15 +216,10 @@ struct Book {
 }
 
 /// The open prompts of a runtime, one a command at the most.
+#[derive(Default)]
 pub(super) struct PromptBook {
     book: Mutex<Book>,
     changed: watch::Sender<u64>,
-}
-
-impl Default for PromptBook {
-    fn default() -> Self {
-        Self { book: Mutex::default(), changed: watch::channel(0).0 }
-    }
 }
 
 impl Book {
@@ -241,7 +236,7 @@ impl Book {
 
 /// How far the look at an interactive command's last line came.
 #[derive(Default)]
-pub(super) struct Look {
+struct Look {
     revision: u64,
     used: Option<(Instant, Option<TreeUse>)>,
     pause: Duration,

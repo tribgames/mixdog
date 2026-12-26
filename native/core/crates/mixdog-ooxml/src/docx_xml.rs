@@ -1067,11 +1067,6 @@ pub fn check_docx_column(op: &Value, table_xml: &str) -> Result<usize, String> {
     ))
 }
 
-/// `replaceDocxTable(current, table, nextTable)`.
-pub fn replace_docx_table(current: &str, table: &Matched, next_table: &str) -> String {
-    format!("{}{}{}", &current[..table.index], next_table, &current[table.index + table.xml.len()..])
-}
-
 /// `replaceWordProperties(xml, owner, propertyTag, value)`: the owner's property element given the new content, or added
 /// right after the owner's opening tag.
 pub fn replace_word_properties(xml: &str, owner: &str, property_tag: &str, value: &str) -> String {

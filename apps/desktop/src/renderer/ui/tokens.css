@@ -300,47 +300,8 @@ html[data-mx-input="keyboard"] .mx-button.is-set:not(#_):focus-visible {
     background: ButtonFace;
   }
 }
-.mx-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--mx-space-2);
-  min-width: 0;
-}
 .mx-menu {
   min-width: 0;
-}
-.mx-dialog {
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(720px, calc(100dvh - 32px));
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: var(--mx-popup-border, 1px solid var(--mx-border));
-  border-radius: var(--mx-popup-radius-card, var(--mx-radius-lg));
-  background: var(--mx-popup-bg, var(--mx-bg-base));
-  box-shadow: var(--mx-popup-shadow, var(--mx-overlay));
-}
-.mx-dialog > header,
-.mx-dialog > footer {
-  display: flex;
-  align-items: center;
-  gap: var(--mx-space-2);
-  padding: var(--mx-space-3);
-}
-.mx-dialog > header {
-  border-bottom: 1px solid var(--mx-border-muted);
-}
-.mx-dialog > header > strong {
-  flex: 1;
-}
-.mx-dialog > footer {
-  justify-content: flex-end;
-  border-top: 1px solid var(--mx-border-muted);
-}
-.mx-dialog-body {
-  min-height: 0;
-  overflow: auto;
-  padding: var(--mx-space-3);
 }
 @media (min-resolution: 1.5dppx) {
   :root {

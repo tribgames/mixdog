@@ -318,7 +318,6 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
     // Common and project memory share one editor and one injection store.
     const [editTarget, setEditTarget] = useState<ProjectEditTarget | null>(null);
     const [editName, setEditName] = useState('');
-    const [editBusy, setEditBusy] = useState(false);
     const [editError, setEditError] = useState('');
     const [editConfirmRemove, setEditConfirmRemove] = useState(false);
     const editOpenRequestRef = useRef(0);
@@ -433,10 +432,6 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       setConfirmDeleteMemory(null);
       setMemoryRuntime(undefined);
     };
-    const closeEdit = () => {
-      if (editBusy || memoryBusy) return;
-      resetEdit();
-    };
     useImperativeHandle(ref, () => ({
       open(path, options) {
         if (path === null) {
@@ -466,17 +461,12 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       setEditName(title);
     };
     const { path } = editTarget;
-    const busy = editBusy || memoryBusy;
     const save = () => {
       const alias = editName.trim();
-      setEditBusy(true);
-      setEditError('');
       try {
         if (path !== null && alias && alias !== editTarget.title) onRename(path, alias);
-        setEditBusy(false);
         resetEdit();
       } catch (reason) {
-        setEditBusy(false);
         setEditError(errorMessage(reason));
       }
     };
@@ -486,15 +476,15 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
           size="middle"
           title={editTarget.title}
           text={path}
-          onClose={closeEdit}
-          locked={busy}
+          onClose={resetEdit}
+          locked={memoryBusy}
           // Memories save per row, so the common editor only closes.
           {...(path === null
             ? { cancel: t('Close') }
             : { onSubmit: save, main: { label: t('Save'), disabled: memoriesLoading || addingMemory } })}
           left={
             path !== null && (
-              <Button variant="quiet-danger" disabled={busy} onClick={() => setEditConfirmRemove(true)}>
+              <Button variant="quiet-danger" disabled={memoryBusy} onClick={() => setEditConfirmRemove(true)}>
                 {t('Remove')}
               </Button>
             )
@@ -505,23 +495,22 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
           error={editError ? { error: editError } : ''}
         >
           {path !== null && (
-            <Group>
-              <Row title={t('Name')} description={t('Changes the display name without renaming the folder.')}>
-                <TextField
-                  name="project-alias"
-                  value={editName}
-                  maxLength={120}
-                  disabled={editBusy}
-                  label={t('Project display name')}
-                  onChange={setEditName}
-                />
-              </Row>
-            </Group>
-          )}
-          {path !== null && (
-            <Group title={t('Connectors')}>
-              <ConnectorSwitchList api={connectorApi} kind="project" target={path} />
-            </Group>
+            <>
+              <Group>
+                <Row title={t('Name')} description={t('Changes the display name without renaming the folder.')}>
+                  <TextField
+                    name="project-alias"
+                    value={editName}
+                    maxLength={120}
+                    label={t('Project display name')}
+                    onChange={setEditName}
+                  />
+                </Row>
+              </Group>
+              <Group title={t('Connectors')}>
+                <ConnectorSwitchList api={connectorApi} kind="project" target={path} />
+              </Group>
+            </>
           )}
           {onMemoryControl && (
             <Group

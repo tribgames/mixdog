@@ -968,6 +968,27 @@
           "type": "object"
         },
         {
+          "description": "`MEDIA_DISK_CRITICAL`, `LOCAL_PROVIDER_DISK_CRITICAL`: the disk has too little room to start; the byte count fills the refusal text.",
+          "properties": {
+            "freeBytes": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "diskCritical"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "freeBytes",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`MERGE_CONFLICT`: the conflicted files, as git listed them.",
           "properties": {
             "files": {

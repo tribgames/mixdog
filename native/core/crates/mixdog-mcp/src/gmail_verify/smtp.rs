@@ -206,9 +206,8 @@ async fn deliver<S: AsyncRead + AsyncWrite + Unpin>(wire: &mut Wire<S>, envelope
     }
     if refused.len() == envelope.recipients.len() {
         let Some(last) = refused.last() else { return Err(Failure::new("EENVELOPE", "No recipients defined")) };
-        let response_code = Failure::smtp("", "EENVELOPE", Some(&last.reply)).response_code;
         let message = format!("Can't send mail - all recipients were rejected: {}", refusals(&refused));
-        return Err(Failure { response_code, ..Failure::new("EENVELOPE", message) });
+        return Err(Failure { message, response: None, ..Failure::smtp("", "EENVELOPE", Some(&last.reply)) });
     }
     wire.send(b"DATA\r\n").await?;
     let data = reply(wire).await?;

@@ -57,7 +57,8 @@ pub fn critically_low<P: ReadProof>(proof: &P, path: &Path) -> Option<u64> {
     volume_space(proof, path).filter(Space::critical).map(|space| space.free)
 }
 
-/// What a refusal of heavy work on a critically low volume says, the same for each of them: the desktop translates this sentence.
+/// What a refusal of heavy work on a critically low volume says, the same for each of them. The free bytes go beside it under a
+/// code of the refusing part: a surface words the refusal from those.
 pub fn critical_text(free: u64) -> String {
     format!("The disk is almost full ({} free). Free up space, then try again.", if free == 0 { "0 B".to_owned() } else { format_byte_size(free) })
 }

@@ -1529,12 +1529,11 @@ html[data-mixdog-mobile-tabs] :is(.schedules-dialog, .mx-dialog) > header {
   align-items: center;
   padding: 6px 8px 6px 16px;
 }
-html[data-mixdog-mobile-tabs]
-  :is(.schedules-dialog footer button, .onboarding-dialog > footer button, .mx-dialog > footer button) {
+html[data-mixdog-mobile-tabs] :is(.schedules-dialog footer button, .mx-dialog > footer button) {
   min-height: var(--mx-touch);
   padding-inline: 16px;
 }
-html[data-mixdog-mobile-tabs] :is(.mx-dialog > footer) {
+html[data-mixdog-mobile-tabs] .mx-dialog > footer {
   /* The layer already clears the home indicator; the footer only keeps the
      dialog's own gutter instead of reserving the inset a second time. */
   padding-bottom: var(--mx-dialog-inset);
@@ -1566,7 +1565,7 @@ html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) {
   box-shadow: none;
 }
 /* The actions share the floor at full width, each at least as wide as its
-   label; a note or an error over them takes its own line, and an empty spacer goes. */
+   label; a note or an error over them takes its own line. */
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer,
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer {
   margin-top: auto;
@@ -1577,10 +1576,6 @@ html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) >
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer > :not(button) {
   flex: 1 0 100%;
 }
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > :empty:not(button),
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer > :empty:not(button) {
-  display: none;
-}
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > button,
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer > button,
 html[data-mixdog-mobile-tabs]
@@ -1590,19 +1585,6 @@ html[data-mixdog-mobile-tabs]
   > button {
   flex: 1 1 0;
   min-width: max-content;
-}
-/* An editor's Delete leads the row at its label's width, as it stands apart on the desktop footer: a third of the
-   floor gave it Save's weight. A danger that ends the row is that dialog's answer and keeps its share. */
-html[data-mixdog-mobile-tabs]
-  [role="dialog"]:has(> header .dialog-close-back)
-  > footer
-  > button.danger:not(:last-child),
-html[data-mixdog-mobile-tabs]
-  [role="dialog"]:has(> header .dialog-close-back)
-  > form
-  > footer
-  > button.danger:not(:last-child) {
-  flex: none;
 }
 /* Stretched over its share of the floor, the ghost Cancel read as a stray word: it takes the ladder's quiet plate,
    which a tap's stuck hover leaves alone; the press itself still washes through the ladder's rules. */
@@ -1621,14 +1603,13 @@ html[data-mixdog-mobile-tabs] .schedules-dialog:has(> header .dialog-close-back)
   display: flex;
   flex-direction: column;
 }
-html[data-mixdog-mobile-tabs] :is(.schedules-dialog) > header:has(.dialog-close-back) {
+html[data-mixdog-mobile-tabs] .schedules-dialog > header:has(.dialog-close-back) {
   justify-content: flex-start;
   gap: 4px;
   padding-inline: 4px 16px;
 }
-/* Cards that pad themselves: the header becomes the same row, and the
-   connection card's arrow steps out to that 4px edge. */
-html[data-mixdog-mobile-tabs] :is(.browser-import-dialog) > header:has(.dialog-close-back) {
+/* A card that pads itself: the header becomes the same row. */
+html[data-mixdog-mobile-tabs] .browser-import-dialog > header:has(.dialog-close-back) {
   display: flex;
   justify-content: flex-start;
   align-items: center;

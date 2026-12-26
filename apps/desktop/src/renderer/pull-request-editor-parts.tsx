@@ -97,7 +97,7 @@ export function PullRequestConversationPanel({
   onSubmitted(): void;
 }) {
   return (
-    <div {...panel} className="dock-pr-panel dock-pr-conversation-panel" data-pr-detail-panel="conversation">
+    <div {...panel} className="dock-pr-panel dock-pr-conversation-panel">
       <section className="dock-pr-description">
         <header>
           <AuthorIcon login={detail.author} />
@@ -170,7 +170,7 @@ export function PullRequestChecksPanel({ panel, detail }: { panel: Panel; detail
   else if (detail.checks.failing > 0) checksLabel = t('{{count}} checks failing', { count: detail.checks.failing });
   else if (detail.checks.pending > 0) checksLabel = t('{{count}} checks pending', { count: detail.checks.pending });
   return (
-    <div {...panel} className="dock-pr-panel dock-pr-checks-panel" data-pr-detail-panel="checks">
+    <div {...panel} className="dock-pr-panel dock-pr-checks-panel">
       <section className="dock-pr-check-card">
         <header>
           <span className="dock-pr-check-state" data-checks={checksTone} aria-hidden="true" />
@@ -256,7 +256,7 @@ export function PullRequestFilesPanel({
   onOpenFile(path: string): void;
 }) {
   return (
-    <div {...panel} className="dock-pr-files-panel" data-pr-detail-panel="files">
+    <div {...panel} className="dock-pr-files-panel">
       <header className="dock-pr-files-summary">
         <div>
           <b>{t('Files changed')}</b>

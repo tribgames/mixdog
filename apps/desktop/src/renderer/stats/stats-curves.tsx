@@ -11,7 +11,7 @@ export const dated = (figures: StatsFigures, ago: number) =>
   ago || daysBehind(figures) ? dayOf(figures, ago, uiFormatLocale()) : t('Today');
 
 /** A figure with the small words beside it, which stand before or after it, as the language has them. */
-export interface PerFigure {
+interface PerFigure {
   before: string;
   figure: string;
   after: string;
@@ -105,7 +105,7 @@ export function curved(points: ReadonlyArray<readonly [number, number]>): string
     .join('');
 }
 
-export interface Curve {
+interface Curve {
   id: string;
   name: string;
   /** Small beside the name, where there is room. */
@@ -121,7 +121,7 @@ export interface Curve {
 }
 
 /** What a chart's figures run between, and how its lines across are told. */
-export interface CurveScale {
+interface CurveScale {
   /** Nothing, wherever a thing is so many times another: then a fall looks as large as it is. */
   base?: number;
   top: number;

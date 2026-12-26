@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from 'react';
+import type { ButtonHTMLAttributes, CSSProperties, Ref } from 'react';
 
 import { MxIcon } from '../MxIcon';
 import { OpenSelect, type OpenSelectOption, type OpenSelectProps } from '../OpenSelect';
@@ -78,8 +78,6 @@ export function PickerTrigger({
   id,
   size,
   open,
-  leading,
-  empty,
   ref,
   children,
   ...props
@@ -87,9 +85,6 @@ export function PickerTrigger({
   Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'style' | 'type' | 'aria-label' | 'aria-expanded'> & {
     size?: ControlSize;
     open: boolean;
-    leading?: ReactNode;
-    /** Nothing is chosen: `children` is the placeholder. */
-    empty?: boolean;
     ref?: Ref<HTMLButtonElement>;
   }) {
   const name = useControlName({ label, invalid, id });
@@ -97,10 +92,7 @@ export function PickerTrigger({
     <span className="mx-pick-room">
       <span className={pickClass(size)}>
         <button aria-haspopup="menu" {...props} {...name} ref={ref} type="button" aria-expanded={open}>
-          {leading && <span className="mx-select-leading">{leading}</span>}
-          <span className="mx-select-value" data-empty={empty ? '' : undefined}>
-            {children}
-          </span>
+          <span className="mx-select-value">{children}</span>
           <MxIcon name="chevron-down" size={16} />
         </button>
       </span>

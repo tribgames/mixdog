@@ -1702,7 +1702,7 @@ export type DomainErrorDetail = { "type": "worktreeBusyJobs", reason: string, ou
 /**
  * `session` or `external` (today's `kind`).
  */
-kind?: string, sessionId?: string, } | { "type": "worktreeMissing", entryId?: string, worktreeId?: string, path?: string, } | { "type": "worktreeFileRecovery", entryId: string, path: string, recoveryRoot: string, } | { "type": "worktreeDefaultBranch", branch: string, } | { "type": "worktreeDiskInsufficient", requiredBytes: number, freeBytes?: number, path: string, reason?: string, } | { "type": "worktreeLargeRepoConfirm", estimateBytes: number, thresholdBytes: number, } | { "type": "worktreeProjectMismatch", projectPath: string, worktreeId?: string, worktreeProject?: string, repoCommonDir?: string, } | { "type": "worktreeRemovalIncomplete", entryId: string, path: string, retryable: boolean, remaining: Array<RemovalRemnant>, reason?: string, revision?: number, } | { "type": "mergeFailed", reason: string, source?: string, aborted?: boolean, } | { "type": "mergeTargetDirty", operation: string, files: Array<string>, count?: number, } | { "type": "roomMemberSwitchedOff", name: string, } | { "type": "scheduleNameTaken", name: string, } | { "type": "scheduleRenameRunning", name: string, } | { "type": "scheduleRenameReloadFailed", name: string, } | { "type": "scheduleCronInvalid", expression: string, reason?: ScheduleCronInvalidReason, } | { "type": "mergeConflict", files: Array<string>, } | { "type": "turnReviewRefused", cause: TurnReviewErrorCode, path?: string, } | { "type": "undoIneligible", reason: UndoIneligibleCode, } | { "type": "undoError", reason: UndoErrorCode, };
+kind?: string, sessionId?: string, } | { "type": "worktreeMissing", entryId?: string, worktreeId?: string, path?: string, } | { "type": "worktreeFileRecovery", entryId: string, path: string, recoveryRoot: string, } | { "type": "worktreeDefaultBranch", branch: string, } | { "type": "worktreeDiskInsufficient", requiredBytes: number, freeBytes?: number, path: string, reason?: string, } | { "type": "worktreeLargeRepoConfirm", estimateBytes: number, thresholdBytes: number, } | { "type": "worktreeProjectMismatch", projectPath: string, worktreeId?: string, worktreeProject?: string, repoCommonDir?: string, } | { "type": "worktreeRemovalIncomplete", entryId: string, path: string, retryable: boolean, remaining: Array<RemovalRemnant>, reason?: string, revision?: number, } | { "type": "mergeFailed", reason: string, source?: string, aborted?: boolean, } | { "type": "mergeTargetDirty", operation: string, files: Array<string>, count?: number, } | { "type": "roomMemberSwitchedOff", name: string, } | { "type": "scheduleNameTaken", name: string, } | { "type": "scheduleRenameRunning", name: string, } | { "type": "scheduleRenameReloadFailed", name: string, } | { "type": "scheduleCronInvalid", expression: string, reason?: ScheduleCronInvalidReason, } | { "type": "diskCritical", freeBytes: number, } | { "type": "mergeConflict", files: Array<string>, } | { "type": "turnReviewRefused", cause: TurnReviewErrorCode, path?: string, } | { "type": "undoIneligible", reason: UndoIneligibleCode, } | { "type": "undoError", reason: UndoErrorCode, };
 
 /**
  * One tracked download (`browser/downloads.ts` `TrackedBrowserDownload`).
@@ -3803,6 +3803,11 @@ export type LocalInferenceEnd = {
  */
 at: string, queueWaitMs: number, durationMs: number, firstResponseMs: number | null, outputTokens: number | null, inputTokens: number | null, tokensPerSecond: number | null, error: string | null, };
 
+/**
+ * Why an installation failed, where a surface words it itself.
+ */
+export type LocalInstallErrorCode = "LOCAL_PROVIDER_DISK_CRITICAL";
+
 export type LocalInstallKind = "pinned_install" | "pin_migration" | "user_update";
 
 export type LocalInstallPhase = "runtime" | "model";
@@ -3820,7 +3825,7 @@ stage: string,
 /**
  * `null` while unknown.
  */
-percent: number | null, updatedAt?: number, error?: string | null,
+percent: number | null, updatedAt?: number, error?: string | null, errorCode?: LocalInstallErrorCode, freeBytes?: number,
 /**
  * Paused partial downloads only.
  */

@@ -308,9 +308,14 @@ async fn a_disk_that_fills_stops_the_turn_before_its_next_tool_call_and_nothing_
 
     *lock(&rig.store.failing) = None;
     handle.request(start("op-2")).await.expect("the held rows are saved, so the next turn starts");
-    let stored = || format!("{:?}", rig.store.records(&id));
-    eventually_on_awaiting(|| "the next turn's answer on disk".to_owned(), &[handle.stepped()], || stored().contains("op-2").then_some(())).await;
-    let stored = stored();
+    let answered = || {
+        rig.store.records(&id).iter().any(|(_, record)| match record {
+            Record::Item(item) if item.model => matches!(&item.body, Slot::Inline(body) if body["role"] == "assistant" && body["content"] == "ok"),
+            _ => false,
+        })
+    };
+    eventually_on_awaiting(|| "the next turn's answer on disk".to_owned(), &[handle.stepped()], || answered().then_some(())).await;
+    let stored = format!("{:?}", rig.store.records(&id));
     let at = |text: &str| stored.find(text).unwrap_or_else(|| panic!("{text} is not stored: {stored}"));
     assert!(at("filled") < at("this call was not run") && at("this call was not run") < at("disk-full-stopped") && at("disk-full-stopped") < at("op-2"));
     directory.shutdown().await;

@@ -28,12 +28,11 @@
 }
 /* The scrim layer, the card chrome, the header ladder, the footer plate and
    the button ladder are declared ONCE for every modal in the dialog system
-   (30-dialogs.css). Only what belongs to the rail editors themselves stays
-   here: how wide the card is, and how its scrolling form body is laid out. */
+   (30-dialogs.css). Only what belongs to the composer's goal and pasted-text
+   editors stays here: how wide the card is, and how its scrolling form body is
+   laid out. */
 .schedules-dialog {
-  /* ONE width ladder for the rail editors: a card with a Markdown body keeps
-     the chat composer's 800, and the short forms step down through
-     --mx-editor-width so three fields never float in an 800px card. */
+  /* The chat composer's 800; a short form steps down through --mx-editor-width. */
   width: min(var(--mx-editor-width, 800px), 100%);
 }
 .schedules-dialog > form {
@@ -74,9 +73,6 @@
 }
 /* The field plate itself (32px, 8px text inset, hairline, focus ring) is
    declared once in the dialog system; only the read-only tone lives here. */
-/* The switch's native checkbox stays out: this unlayered opacity outranked the
-   layered `.mixdog-settings__switch input { opacity: 0 }` and flashed the
-   hidden box while a toggle's write held the dialog busy. */
 .schedules-dialog input:not([type="checkbox"]):disabled {
   color: var(--mx-text-muted);
   -webkit-text-fill-color: var(--mx-text-muted);
@@ -102,10 +98,6 @@
   flex-wrap: wrap;
   padding: 0;
 }
-.schedules-field > .mx-select-root .mx-select-trigger {
-  height: 32px;
-  border-radius: var(--mx-radius-md);
-}
 .schedules-dialog footer {
   /* Pinned to the card floor while the form scrolls beneath it. It wears the
      CARD's own tone with no hairline — opaque only so scrolled fields vanish seamlessly under it. Its
@@ -125,8 +117,6 @@
      the form so the floor read as a separate, empty strip. */
   background: var(--mx-popup-bg);
 }
-/* The button ladder (quiet plate, contrast submit, ghost, danger) is the
-   dialog system's; this family only places its destructive action. */
 .schedules-list {
   display: grid;
   gap: 8px;
@@ -161,9 +151,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.schedules-dialog-header-actions > .compact-switch {
-  flex: 0 0 auto;
 }
 .schedules-row-spinner {
   width: 12px;
@@ -336,15 +323,6 @@
 }
 .workflows-section-head h2 {
   margin: 0;
-}
-/* The destructive action sits alone on the footer's left edge; its ink and
-   plate come from the shared danger variant. */
-.schedules-dialog footer button.danger {
-  margin-right: auto;
-}
-.schedules-dialog footer button.danger.confirming {
-  color: var(--mx-grey-50);
-  background: var(--mx-danger);
 }
 /* Field note grammar: every
    dialog field title may carry one muted meta-sized line under it. */

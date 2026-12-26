@@ -1717,6 +1717,7 @@ mod tests {
             assert_eq!(kinds_of(&click(name)), None, "{name}");
         }
     }
+
     #[test]
     fn post_labelled_native_submit_control_is_classified_as_post() {
         for label in

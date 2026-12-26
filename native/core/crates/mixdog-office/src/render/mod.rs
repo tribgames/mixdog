@@ -163,6 +163,14 @@ pub async fn render<E: RenderEngine, P: WriteProof>(
     if reviewed { Ok(pptx_review_artifacts(proof, engine.fonts(), engine.note(), &session, receipts, &preview)) } else { Ok(preview) }
 }
 
+/// Whether the Office host wrote the document for the render it answers, or why it drew nothing.
+fn host_rendered(answer: &Value) -> Result<bool, String> {
+    if !answer.get("ok").is_some_and(truthy) {
+        return Err(answer.get("error").filter(|error| truthy(error)).map_or_else(|| "Microsoft Office render failed".to_owned(), value_to_string));
+    }
+    Ok(answer.get("wroteDocument").is_some_and(truthy))
+}
+
 /// Runs `work` on `lane` and waits for its answer.
 pub(crate) async fn lane_job<L, R, F>(lane: L, work: F) -> Result<R, String>
 where
@@ -274,12 +282,7 @@ impl RenderEngine for SystemRender {
                 "output": output.to_string_lossy(),
             });
             let options = CallOptions { timeout: OFFICE_RENDER_TIMEOUT, cancel: session.cancel.clone().unwrap_or_default() };
-            let answer = self.office.call(&request, options).await.value;
-            if !answer.get("ok").is_some_and(truthy) {
-                return Err(answer.get("error").filter(|error| truthy(error)).map_or_else(|| "Microsoft Office render failed".to_owned(), value_to_string));
-            }
-            // PowerPoint saves the deck before a repeat export.
-            return Ok(session.format == "pptx");
+            return host_rendered(&self.office.call(&request, options).await.value);
         }
         self.draw_portable(&target, output, session.format == "docx").await
     }
@@ -312,5 +315,18 @@ impl RenderEngine for SystemRender {
             Ok(results)
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deck_counts_as_written_only_when_the_host_says_it_saved_it() {
+        assert_eq!(host_rendered(&json!({ "ok": true, "output": "a.pdf", "wroteDocument": true })), Ok(true));
+        assert_eq!(host_rendered(&json!({ "ok": true, "output": "a.pdf", "wroteDocument": false })), Ok(false));
+        assert_eq!(host_rendered(&json!({ "ok": true, "output": "a.pdf" })), Ok(false));
+        assert_eq!(host_rendered(&json!({ "ok": false, "error": "busy" })), Err("busy".to_owned()));
     }
 }

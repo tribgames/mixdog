@@ -23,6 +23,7 @@ use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_protocol::JsonValue;
 use mixdog_rt::LaneToken;
+use unicode_normalization::UnicodeNormalization;
 
 pub(crate) use super::path_admit::Access;
 
@@ -290,7 +291,6 @@ fn guard_real_target(roots: &[String], full: &Path) -> Option<String> {
 /// is not there by its own name is the file there by the other Unicode form of it. `Ok(Err(text))` is the refusal.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 pub(crate) async fn admit(ctx: &ToolContext, base: &AbsPath, raw: &str, access: Access) -> Result<Result<AbsPath, String>, ToolError> {
-    use unicode_normalization::UnicodeNormalization;
     if access == Access::Read {
         return admit_spelled(ctx, base, raw, raw, access).await;
     }

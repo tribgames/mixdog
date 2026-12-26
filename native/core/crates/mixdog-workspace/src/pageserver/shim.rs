@@ -5,7 +5,7 @@
 /// The inline script text (an IIFE); plain ES5, no `</script` inside.
 pub const SHIM_SOURCE: &str = include_str!("shim.js");
 
-/// Notes what a framed page sounds before the desktop's sound script is there (`shared/visualize-sound.ts`, pinned the same way).
+/// Notes what a framed page sounds before the desktop's sound script (`shared/visualize-sound.ts`) is there; `visualize-feedback.test.mjs` runs both.
 pub const EARLY_SOUND_SOURCE: &str = include_str!("early-sound.js");
 
 /// `/\s/` of JavaScript: the Unicode space separators, the line terminators, tab, vertical tab, form feed and the byte order mark.
