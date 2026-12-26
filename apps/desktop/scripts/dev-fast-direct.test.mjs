@@ -776,6 +776,42 @@ test('after the swap the install is checked against the deploy that recorded it:
   await assert.rejects(run('verify-installed'), /coreExe, coreArtifact differ/);
 });
 
+test("a prebuilt core is taken only when it was built with the statistics' address", async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-core-binary-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source');
+  await mkdir(join(source, 'native', 'core'), { recursive: true });
+  await promisify(execFile)('git', ['init', '-q'], { cwd: source });
+  await writeFile(join(source, 'native', 'core', 'Cargo.toml'), '[workspace]\n');
+  const binary = join(dir, 'release', 'mixdogd.exe');
+  await mkdir(join(dir, 'release', 'deps'), { recursive: true });
+  await writeFile(binary, 'core');
+  const run = (action) =>
+    promisify(execFile)(process.execPath, [
+      join(import.meta.dirname, 'dev-fast-direct.mjs'),
+      `--action=${action}`,
+      `--install-dir=${dir}`,
+      `--source-root=${source}`,
+      `--binary=${binary}`,
+    ]);
+  const depInfo = (hash) => join(dir, 'release', 'deps', `mixdog_app_server_daemon-${hash}.d`);
+  const without = /not known to be built with MIXDOG_STATS_RELEASE=1/;
+  await assert.rejects(run('stamp-core-binary'), without);
+  await writeFile(depInfo('1'), 'a.rlib: lib.rs\n\n# env-dep:MIXDOG_STATS_RELEASE\n');
+  await assert.rejects(run('stamp-core-binary'), without);
+  await writeFile(depInfo('1'), 'a.rlib: lib.rs\n\n# env-dep:MIXDOG_STATS_RELEASE=1\n');
+  await writeFile(depInfo('test'), 'a.exe: lib.rs\n\n# env-dep:MIXDOG_STATS_RELEASE\n');
+  await run('stamp-core-binary');
+  await run('assert-core-binary');
+  // A stamp of the time before it named the build's environment.
+  const [hash] = (await readFile(`${binary}.source-hash`, 'utf8')).split(' ');
+  await writeFile(`${binary}.source-hash`, `${hash}\n`);
+  await assert.rejects(run('assert-core-binary'), without);
+  await run('stamp-core-binary');
+  await writeFile(depInfo('2'), 'b.rlib: lib.rs\n\n# env-dep:MIXDOG_STATS_RELEASE\n');
+  await assert.rejects(run('stamp-core-binary'), without);
+});
+
 test('assertBuiltOutputPathsInAsar passes on complete built output and rejects chunk-relative preload paths', async (context) => {
   const validFiles = {
     'out/main/index.js':

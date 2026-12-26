@@ -69,6 +69,8 @@ export const desktopUpdater = {
   },
 };
 
+export const PACKAGED_USER_DATA_DIRECTORY = 'mixdog-desktop';
+
 /** `stop` disposes the app's own resources after the local core has exited. */
 export function startAutoUpdater(
   stop: () => Promise<void>,
@@ -142,7 +144,9 @@ export function startAutoUpdater(
       },
       automaticAllowed,
       // The statistics' server counts every look as a PC that is on.
-      onCheck: isRehearsal(devFeed, process.env) ? undefined : onCheck,
+      onCheck: isRehearsal(devFeed, process.env, join(app.getPath('appData'), PACKAGED_USER_DATA_DIRECTORY))
+        ? undefined
+        : onCheck,
       // The packaged app's own core (extraResources `core/`) reports the old core's exit.
       core: createCoreUpdateGate({
         waitExit: ctlWaitExit(
