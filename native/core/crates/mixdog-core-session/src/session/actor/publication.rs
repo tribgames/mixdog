@@ -270,7 +270,11 @@ impl SessionActor {
                     .and_then(|aid| self.book.open_request(aid))
                     .is_some_and(|(turn, ask)| !self.asks_for(turn, ask)) => {}
             Effect::PublishApproval(request) => {
+                let asked = mixdog_core_base::approvals::parse_id(&request.id);
                 self.deps.server_requests.publish(request);
+                if let Some(aid) = asked {
+                    self.hand_question(aid);
+                }
                 // `approveToolRequest` sets the spinner's `tool-approval` before `requestToolApproval` (turn.mjs:295-296): the
                 // request's frame shows that mode, however the run's mark and this effect reached the actor.
                 if self.run.is_some() && self.spinner().is_some_and(|spinner| spinner.get("mode").and_then(Value::as_str) != Some("tool-approval")) {
@@ -283,6 +287,7 @@ impl SessionActor {
             }
             Effect::Resolved(aid, resolution) => {
                 self.hold_handover(aid, &resolution);
+                self.settle_question(aid, &resolution);
                 self.book.resolved(aid, &resolution);
                 self.deps.server_requests.resolved(&aid.request_id(), resolved_frame(&self.id, aid, &resolution));
             }

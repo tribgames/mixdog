@@ -569,9 +569,21 @@ mod tests {
 impl Inner {
     /// Seals one frame for a phone and writes it to the leg: binary relay frames when the relay
     /// takes them, otherwise JSON text frames. A `droppable` frame is one the relay may skip for a
-    /// phone that cannot take it.
-    async fn write_sealed(&self, client_id: &str, sealed: Sealed, droppable: bool) {
-        let out = self.outgoing(client_id, sealed, droppable);
+    /// phone that cannot take it. A message past the frame limit the relay declared is not sent to be refused there: its phone is
+    /// told of the refusal at once, and fails what waits for that frame.
+    async fn write_sealed(&self, client_id: &str, generation: u64, sealed: Sealed, droppable: bool) {
+        let mut out = self.outgoing(client_id, sealed, droppable);
+        let bytes = match &out {
+            Outgoing::Text(text) => text.len() as u64,
+            Outgoing::Binary(bytes) => bytes.len() as u64,
+        };
+        let limit = self.state().caps.frame_limit();
+        if bytes > limit {
+            let notice = relay_payload_rejected_frame(Some(bytes), Some(limit)).to_string();
+            let sealed = self.state().table.seal(client_id, generation, notice.as_bytes(), false);
+            let Ok(sealed) = sealed else { return };
+            out = self.outgoing(client_id, sealed, false);
+        }
         self.cfg.link.send_wait(out).await;
     }
 
@@ -743,7 +755,7 @@ impl PhoneSink for RuntimeSink {
                 }
                 let sealed = self.inner.state().table.seal(&peer_id, generation, &bytes, binary);
                 if let Ok(sealed) = sealed {
-                    self.inner.write_sealed(&peer_id, sealed, droppable).await;
+                    self.inner.write_sealed(&peer_id, generation, sealed, droppable).await;
                 }
                 None
             }

@@ -335,6 +335,41 @@ async fn a_failure_after_a_mid_turn_hop_names_the_provider_the_turn_ended_on() {
     assert_eq!(detail["providerError"]["provider"], "openai-oauth", "{detail}");
 }
 
+/// A tool whose schema the provider refused is left out of the session's later turns too: a turn that offered it again would pay for
+/// the same refusal before its first answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_the_provider_refused_stays_out_of_the_sessions_next_turn() {
+    use mixdog_core_api::domain::provider::ErrorKind;
+    let inner = scripted(&["without it", "next", "elsewhere"]);
+    let provider = ArmedRefusal::new(inner.clone());
+    let mut refused = ProviderError::new(ErrorKind::ToolSchemaRejected, DeliveryState::Accepted);
+    refused.status = Some(400);
+    refused.message = "Invalid schema for function 'list'".into();
+    refused.rejected_tool = Some("list".into());
+    *lock(&provider.refusal) = Some(refused);
+    let world = turn_world_full(provider, Arc::new(NoMcp), Vec::new(), false, None, None, Arc::new(MockFileService::default()), true).await;
+    let (id, handle) = started_thread(&world, json!({ "provider": "scripted", "model": "m", "tools": [{ "name": "list" }] })).await;
+    let run_turn = |op: &'static str, count: usize| {
+        let (handle, id, world) = (handle.clone(), id.clone(), &world);
+        async move {
+            handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": op } }), op)).await.expect("turn/start");
+            let ended = || (ended_runs(&world.rig, &id) >= count && !handle.turn_busy()).then_some(());
+            eventually_on_awaiting(|| format!("the end of turn {count}"), &[&world.rig.store.committed, handle.stepped()], ended).await;
+        }
+    };
+    let offered = |at: usize| lock(&inner.requests)[at].tools.iter().any(|tool| tool.name == "list");
+    run_turn("op-1", 1).await;
+    assert!(!offered(0), "the refused turn went on without the tool");
+    run_turn("op-2", 2).await;
+    assert!(!offered(1), "the next turn does not offer it again");
+
+    // Another wire family has a schema rule of its own.
+    let route = json!({ "threadId": id, "set": { "provider": "scripted", "model": "gemini-3" } });
+    handle.request(CoreRequest { method: Method("thread/header/patch"), params: route, op: None, ctx: CallContext::internal("test") }).await.expect("route");
+    run_turn("op-3", 3).await;
+    assert!(offered(2), "a route on another wire family is offered it");
+}
+
 /// A → B → C with A not available at preflight and B a removed custom provider (no family serves it): B is absent, not
 /// an error, and the turn runs on C.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -2992,6 +2992,11 @@ impl SessionActor {
             tracing::warn!("session {}: it ends owing draft file writes; the next open takes them", self.id.as_str());
         }
         self.cancel_toast_timers();
+        // A question nobody will answer any more leaves the chats that show a copy of it.
+        let unanswered: Vec<ApprovalId> = self.book.open_requests().map(|(aid, _)| aid).collect();
+        for aid in unanswered {
+            self.settle_question(aid, &ApprovalResolution::Interrupted { at: self.deps.clock.now_ms() });
+        }
         self.deps.runtime_hooks.stopped(&self.id, self.runtime);
         self.deps.snapshots.runtime_stopped(&self.id);
         // What its background summaries spent reaches the usage log as a run's summaries do: no run will bill it now.

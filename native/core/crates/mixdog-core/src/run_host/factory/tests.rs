@@ -2381,10 +2381,8 @@ async fn turn_world_routed(
                 }
                 deps.side = Arc::new(super::super::side_question_store::SideQuestionService::new(side_store, side_next));
                 // A Lead world's sessions are judged by the surface the composition derives from the header (`compose_flip`).
-                if lead {
+                if lead || header_surfaces {
                     deps.surfaces = Arc::new(mixdog_core_session::session::HeaderToolSurfaces::new(surfaces_from));
-                } else if header_surfaces {
-                    deps.surfaces = Arc::new(mixdog_core_session::session::HeaderToolSurfaces::new(Arc::new(mixdog_core_session::session::NoRouteExclusions)));
                 }
                 deps
             }

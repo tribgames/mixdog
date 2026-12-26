@@ -1109,6 +1109,30 @@ test("resolveToolApproval answers the server request the card shows with the cor
   assert.equal(calls.length, 2);
 });
 
+// A question of a session this chat handed work to is shown in the chat as a copy the core holds; the request itself is another
+// thread's, so the answer names the chat and the copy.
+test("resolveToolApproval answers a handed-off question's copy in the chat that shows it", async () => {
+  const { emit, lane, calls } = recordingLane(async () => ({ accepted: true }));
+  emit({
+    type: 'serverRequest',
+    request: {
+      id: 9,
+      method: 'item/tool/requestUserInput',
+      params: { threadId: 'task-1', turnId: 't', itemId: 'i9', order: 1, card: { id: 'itm_copy', kind: 'question' } },
+    },
+  });
+  const answers = [{ selected: ['Yes'] }];
+  // The phone names it by the request's own id.
+  for (const id of ['itm_copy', '9']) {
+    assert.equal(await lane.resolveToolApproval('sess_home_lead', id, { approved: true, answers }), true);
+    assert.deepEqual(calls.at(-1).params, {
+      threadId: 'sess_home_lead',
+      approvalId: 'itm_copy',
+      result: { approved: true, answers },
+    });
+  }
+});
+
 // The core's card shows its own id (`params.card.id`, room_approval.rs `card_id`), not the request's: an answer naming the card's id
 // reaches the request, which `thread/approval/answer` names by its own id.
 test('resolveToolApproval finds the request by the id its card shows', async () => {

@@ -627,7 +627,7 @@ impl SetupService {
                 let patch = args.get("worktree").cloned().unwrap_or(Value::Null);
                 mixdog_core_config::config::set_worktree_settings(&self.config, &patch).await.map_err(|error| match error {
                     mixdog_core_api::CoreError::InvalidParams { path, expected } => invalid(&path, expected.to_string()),
-                    other => PortError::Failed { capability: "config".into(), message: format!("{other:?}") },
+                    other => PortError::Failed { capability: "config".into(), message: other.to_string() },
                 })
             }
             "set_bot_order" => {

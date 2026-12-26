@@ -216,6 +216,41 @@ fn live() -> Arc<Live> {
     })
 }
 
+/// Every getter refuses, as the domain table does.
+struct Refusing(CoreError);
+
+#[async_trait]
+impl DomainCalls for Refusing {
+    async fn call(&self, _: &'static str, _: Value) -> Result<Value, CoreError> {
+        Err(self.0.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_getters_refusal_reaches_the_caller_in_its_own_words() {
+    let message = "Settings could not be read.";
+    let named = CoreError::DomainError { domain: "config".into(), code: Some("EIO".into()), message: Some(message.into()), detail: None };
+    let locked = CoreError::CapabilityUnavailable { capability: "config".into(), detail: "the settings file is locked".into() };
+    for (error, shown) in [(named, message), (locked, "config is unavailable: the settings file is locked")] {
+        let dir = tempfile::tempdir().unwrap();
+        let world = Arc::new(World::default());
+        *world.caller.lock().unwrap() = "human".into();
+        let (service, config, _) = settings_service(dir.path(), json!({ "agent": {} }), &world, false).await;
+        let table = Arc::new(Refusing(error));
+        let features = Arc::new(FeatureStatus::new(table.clone(), Settings::new(config, Arc::new(NoEffects), Arc::new(|_| None)), Arc::new(Active(&[]))));
+        let owner = || facts(Value::Null, Value::Null, Value::Null);
+        let service = service
+            .with_status(Arc::new(ConfigStatus::new(table.clone())))
+            .with_status(features.clone())
+            .with_status(Arc::new(WorkflowStatus::new(owner(), table.clone())))
+            .with_status(Arc::new(SummaryStatus::new(table, owner(), features, live())));
+        for domain in ["features", "websearch", "summary", "shell"] {
+            let refusal = settings_call_on(&service, "sess_1", &json!({ "action": "status", "domain": domain })).await.unwrap_err();
+            assert_eq!(refusal, shown, "{domain}");
+        }
+    }
+}
+
 struct Live {
     route: Value,
     positions: Value,

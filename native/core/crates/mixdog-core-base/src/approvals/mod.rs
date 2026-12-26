@@ -629,6 +629,11 @@ impl ApprovalBook {
         self.open.get(&aid).map(|open| (&open.rid, &open.request.ask))
     }
 
+    /// Held request `aid` itself.
+    pub fn request_of(&self, aid: ApprovalId) -> Option<&ApprovalRequest> {
+        self.open.get(&aid).map(|open| &open.request)
+    }
+
     /// Whether a call still waits for the answer to held request `aid`.
     pub fn awaited(&self, aid: ApprovalId) -> bool {
         self.open.get(&aid).and_then(|open| open.waiter.as_ref()).is_some_and(|waiter| !waiter.is_closed())

@@ -12,7 +12,7 @@ use mixdog_tools::orch::util::PortError;
 use serde_json::{Map, Value, json};
 
 use super::{HandoffQuestionsHub, RuntimeHooks};
-use crate::session::delegated_host::{Answered, Delegated, DelegatedApprovalHost};
+use crate::session::delegated_host::{Delegated, DelegatedApprovalHost};
 
 #[derive(Default)]
 struct Feed(Mutex<Vec<(String, Vec<Value>)>>, tokio::sync::Notify);
@@ -71,7 +71,7 @@ fn question(id: &str, to: &str) -> Delegated {
         id: id.into(),
         session_id: to.into(),
         request: json!({ "id": id, "kind": "question", "sessionId": "task" }),
-        answer: Arc::new(|answered: &Answered| answered.approved),
+        answer: Arc::new(|_| Box::pin(async { Ok(true) })),
     }
 }
 
@@ -106,17 +106,17 @@ async fn a_runtime_shows_the_questions_waiting_for_it_and_those_that_come_until_
     let ids = |feed: &Feed| last(feed).unwrap().1.iter().map(|request| request["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(ids(&feed), ["q1", "q2"]);
 
-    // Answered here: forwarded to the owner, the copy leaves.
-    let answered = Answered { approved: true, ..Answered::default() };
-    assert_eq!(hub.finish_question(&thread, "q1", &answered), Some(true));
-    assert_eq!(hub.finish_question(&thread, "q1", &answered), None);
+    // Answered here: the owner settles it, and the copy leaves.
+    assert!(hub.handed_question(&thread, "q1").is_some());
+    hub.question_settled("q1", &json!({ "approved": true, "device": "PC" }));
+    assert!(hub.handed_question(&thread, "q1").is_none());
     shown(&feed, Some(("home".into(), vec![q2]))).await;
     assert_eq!(ids(&feed), ["q2"]);
 
     // Stopped: nothing more is shown, and the copies were dropped silently.
     hub.stopped(&thread, 1);
     host.delegate_approval(question("q3", "home"));
-    assert_eq!(hub.finish_question(&thread, "q2", &answered), None);
+    assert!(hub.handed_question(&thread, "q2").is_none());
     // A publisher that survived the stop would still hold q3. Its drain task ends only when every owner of the queue is
     // gone, and publishes whatever was queued first, so what the feed holds once the tasks have ended is final.
     let publishers = hub.take_publishers();

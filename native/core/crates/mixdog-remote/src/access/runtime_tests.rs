@@ -1625,6 +1625,31 @@ async fn a_session_whose_core_dial_is_pending_is_neither_resumed_nor_kept() {
     runtime.close().await;
 }
 
+/// A reply larger than the relay takes is not written to the leg: its phone alone is told, with the sizes the relay would have named,
+/// and its channel goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_past_the_relays_frame_limit_is_answered_by_a_refusal_the_phone_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(true).await;
+    let runtime = runtime(dir.path(), relay.port).await;
+    let device = relay.leg().await;
+    let pairing = runtime.inner.live().unwrap().identity.pairing();
+    let mut phone = relay.pair(&device, &pairing, "p1", CRED).await;
+    let generation = runtime.inner.state().table.generation_of("p1").expect("the phone's open");
+    let sink = RuntimeSink { inner: runtime.inner.clone() };
+    let reply = |data: String| ToPhone::Frame { peer_id: "p1".into(), generation, frame: Frame::Text(json!({ "id": 1, "result": data }).to_string()) };
+
+    sink.deliver(reply(incompressible(1_100_000, 1))).await;
+    let told: Value = serde_json::from_slice(&phone.open(Wire::Text(&relay.to_client("p1").await.unwrap())).unwrap()).unwrap();
+    assert_eq!((told["event"].as_str(), told["payload"]["limit"].as_u64()), (Some("relayPayloadRejected"), Some(1_048_576)), "not the oversize frame");
+    assert!(told["payload"]["bytes"].as_u64().is_some_and(|bytes| bytes > 1_100_000), "{told}");
+
+    sink.deliver(reply("small".into())).await;
+    let next: Value = serde_json::from_slice(&phone.open(Wire::Text(&relay.to_client("p1").await.unwrap())).unwrap()).unwrap();
+    assert_eq!(next["result"], "small");
+    runtime.close().await;
+}
+
 /// On a transport session whose stream has no room (its phone acknowledges nothing), a relay that keeps naming the phone's refused
 /// replies leaves one notice outstanding in the session, however many it names: the next is told only once that one is in the stream.
 #[tokio::test(flavor = "multi_thread")]

@@ -440,6 +440,22 @@ mod tools {
         assert!(out.ends_with("second try"), "{out}");
     }
     #[tokio::test]
+    async fn a_retry_after_no_clock_can_hold_neither_ends_the_fetch_nor_blocks_the_host() {
+        let server = MockServer::start().await;
+        for (route, wait) in [("/inf", "inf"), ("/huge", "1e30"), ("/far", "1e19")] {
+            Mock::given(path(route)).respond_with(ResponseTemplate::new(503).insert_header("retry-after", wait)).up_to_n_times(1).mount(&server).await;
+            page(&server, route, "<main>second try</main>").await;
+        }
+        let web = service(|_| {});
+        for route in ["/inf", "/huge"] {
+            let out = text(&call(&web, "web_fetch", json!({"url": format!("{}{route}", server.uri())})).await);
+            assert!(out.ends_with("second try"), "{route}: {out}");
+        }
+        // A wait past the fetch's own budget is not waited for.
+        let out = text(&call(&web, "web_fetch", json!({"url": format!("{}/far", server.uri())})).await);
+        assert!(out.contains("HTTP_ERROR: HTTP 503"), "{out}");
+    }
+    #[tokio::test]
     async fn permanent_status_fails_without_retry() {
         let server = MockServer::start().await;
         Mock::given(path("/gone")).respond_with(ResponseTemplate::new(404)).expect(1).mount(&server).await;

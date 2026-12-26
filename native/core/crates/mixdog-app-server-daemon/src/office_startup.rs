@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use mixdog_core_api::domain::ext::{ExtCall, ExtFrame, ExtPool};
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_session::session::delegated_host::{Answer, CopyFor, Delegated};
 use mixdog_core_session::session::runtime_hooks::RuntimeHooks;
 use mixdog_rt::{CancellationToken, LaneToken as _, MaintenanceIo};
 
@@ -100,6 +101,18 @@ impl RuntimeHooks for OfficeStartup {
 
     fn stopped(&self, thread: &ThreadId, runtime: u64) {
         self.inner.stopped(thread, runtime);
+    }
+
+    fn question_asked(&self, asked: Delegated, copy_for: CopyFor) {
+        self.inner.question_asked(asked, copy_for);
+    }
+
+    fn question_settled(&self, id: &str, result: &serde_json::Value) {
+        self.inner.question_settled(id, result);
+    }
+
+    fn handed_question(&self, chat: &ThreadId, id: &str) -> Option<Answer> {
+        self.inner.handed_question(chat, id)
     }
 }
 

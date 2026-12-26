@@ -30,6 +30,7 @@ use super::access::RefTarget;
 use super::access::call_ref;
 use super::access::edit_ref;
 use super::access::prepare_ref;
+use crate::actions::target::snapshot_of_ref;
 use crate::error::HostCallError;
 use crate::limits::COMMAND_TIMEOUT;
 use crate::port::BrowserHost;
@@ -62,11 +63,6 @@ pub struct RefActions {
     pub timer: Option<Arc<CommandTimer>>,
 }
 
-/// The snapshot a ref belongs to: a ref is `<snapshot id>-e<n>`.
-fn snapshot_of(ref_id: &str) -> &str {
-    ref_id.rfind("-e").map_or(ref_id, |at| &ref_id[..at])
-}
-
 impl RefActions {
     /// `callRef` on this page: `declaration` runs with the element as `this`.
     pub(super) async fn call(&self, ref_id: &str, declaration: &str, args: Vec<Value>) -> Result<Value, RefError> {
@@ -80,7 +76,7 @@ impl RefActions {
     }
 
     pub(super) fn target<'a>(&'a self, ref_id: &'a str) -> RefTarget<'a> {
-        RefTarget { page_id: &self.page_id, snapshot_id: snapshot_of(ref_id), ref_id, expect: Some(&self.expect) }
+        RefTarget { page_id: &self.page_id, snapshot_id: snapshot_of_ref(ref_id), ref_id, expect: Some(&self.expect) }
     }
 
     /// `prepareRef`: the read-only preflight (the element is still in its document and, when `editable`, accepts writing).
@@ -135,7 +131,7 @@ impl RefActions {
             delta_y: None,
             to_x: None,
             to_y: None,
-            hit_guard: Some(BrowserHitGuard { snapshot_id: snapshot_of(ref_id).to_string(), ref_id: ref_id.to_string() }),
+            hit_guard: Some(BrowserHitGuard { snapshot_id: snapshot_of_ref(ref_id).to_string(), ref_id: ref_id.to_string() }),
         };
         self.edit_input(vec![InputStep::Pointer(step)]).await
     }
@@ -216,10 +212,18 @@ pub(crate) mod tests {
         )
     }
 
-    #[test]
-    fn a_ref_names_its_snapshot() {
-        assert_eq!(snapshot_of("p1-s2-e3"), "p1-s2");
-        assert_eq!(snapshot_of("odd"), "odd");
+    /// A ref the page minted for a CSS selector (`<snapshot>-t<n>`) acts under the snapshot it was minted in.
+    #[tokio::test]
+    async fn a_selectors_ref_is_called_under_its_own_snapshot() {
+        for ref_id in [REF, "p1-s2-t3"] {
+            assert_eq!(actions(Arc::new(FakeHost::scripted(Vec::new()))).target(ref_id).snapshot_id, "p1-s2", "{ref_id}");
+        }
+        let host = Arc::new(FakeHost::scripted(vec![
+            Expect::ok("host/browser/ref/call", json!({"value": true, "facts": page_facts("p1", 4)}))
+                .with_params(json!({"snapshotId": "p1-s2", "ref": "p1-s2-t3"})),
+        ]));
+        assert_eq!(actions(host.clone()).call("p1-s2-t3", "function(){return true}", Vec::new()).await, Ok(json!(true)));
+        host.finish().expect("one call");
     }
 
     #[tokio::test]

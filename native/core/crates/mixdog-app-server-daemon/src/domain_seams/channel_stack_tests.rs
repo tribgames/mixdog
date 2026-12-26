@@ -53,7 +53,7 @@ async fn existing_file_webhook_routes_signed_deliveries_without_displacing_datab
     struct NoInjections;
     #[async_trait]
     impl EventSink for NoInjections {
-        async fn inject(&self, _: &str, _: &str) -> Result<(), String> {
+        async fn inject(&self, _: &str, _: &str) -> Result<(), crate::event_pipeline::InjectFailure> {
             unreachable!("the queue is not run in this test")
         }
     }
@@ -193,7 +193,7 @@ async fn a_reload_hands_the_running_pipeline_the_new_event_rules() {
     struct NoInjections;
     #[async_trait]
     impl EventSink for NoInjections {
-        async fn inject(&self, _: &str, _: &str) -> Result<(), String> {
+        async fn inject(&self, _: &str, _: &str) -> Result<(), crate::event_pipeline::InjectFailure> {
             unreachable!("the queue is not run in this test")
         }
     }
