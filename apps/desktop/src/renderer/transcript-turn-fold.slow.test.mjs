@@ -156,9 +156,15 @@ test('the line opens and shuts in place, its rows in order, with the focus on it
   assert.deepEqual(await shownIds(page), ['line', 'a1', 't1', 'a2', 't2', 'a3']);
   assert.equal(await page.evaluate(() => document.activeElement.closest('.turn-work') !== null), true);
   const rail = await page.evaluate(() =>
-    [...document.querySelectorAll('.transcript-virtual-row-content[data-inside]')].map((row) => row.dataset.inside)
+    [...document.querySelectorAll('.transcript-virtual-row-content[data-inside]')].map((row) =>
+      [row.dataset.inside, row.querySelector(':scope > .turn-work-sign')?.dataset.sign, row.dataset.rail].join(' ')
+    )
   );
-  assert.deepEqual(rail, ['first', 'on', 'on', 'on']);
+  assert.deepEqual(
+    rail,
+    ['head read under', 'on  under', 'head read over', 'on  '],
+    'a sign for each stretch, joined between them'
+  );
   const shut = await press();
   assert.deepEqual((await shownIds(page)).slice(-2), ['line', 'a3']);
   assert.ok(shut.after >= shut.before - 1, 'and shuts to where it stands');

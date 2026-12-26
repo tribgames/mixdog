@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 
 import { transcriptTurnKeys } from '../shared/core-src/runtime/shared/transcript-turn-keys.mjs';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
-import { createTurnFolder, handoffsShown, shownIndex, silentEndsOf, wholeIndex, wholeRows } from './turn-fold.ts';
+import {
+  createTurnFolder,
+  followsWithin,
+  handoffsShown,
+  shownIndex,
+  silentEndsOf,
+  wholeIndex,
+  wholeRows,
+  workSign,
+} from './turn-fold.ts';
 
 const NONE = new Map();
 let clock = 0;
@@ -98,6 +107,32 @@ test('a finished turn is one line over its last words, and opens in order', () =
     'a3',
   ]);
   assert.equal(fold(rows, { style: 'full' }), rows, 'and nothing folds in the third style');
+});
+
+test('opened, words are known by the calls they led to, which stand under them', () => {
+  const edit = read('e1', { name: 'apply_patch', args: { patch: '*** Update File: a.ts' } });
+  const items = [
+    user('u'),
+    said('a1'),
+    read('t1'),
+    said('a2'),
+    thought('r1'),
+    read('t2'),
+    edit,
+    report('b1'),
+    said('a3'),
+  ];
+  items.push(done('d', { finalAssistantId: 'a3', toolCount: 3 }));
+  const rows = rowsOf(items);
+  const shown = fold(rows, { chosen: new Map([[fold(rows)[1].rows[0].key, true]]) });
+  const signs = shown.map((row, index) => {
+    if (!row.inside) return '-';
+    return followsWithin(row, shown[index - 1]) ? '' : workSign(row, shown[index + 1]);
+  });
+  assert.deepEqual(
+    shape(shown).map((row, index) => `${row} ${signs[index]}`),
+    ['u -', 'line 3 open -', '|a1 read', '|t1 ', '|a2 say', '|r1 think', '|t2+e1+b1 ', 'a3 -']
+  );
 });
 
 test('at work the line stands over the newest words alone, or over none', () => {

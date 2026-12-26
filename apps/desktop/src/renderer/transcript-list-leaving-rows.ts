@@ -86,8 +86,7 @@ function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly Tra
   const followed = rows.length > kept && !previous.slice(kept).some((row) => row.key === last?.key);
   const next = new Map(
     [...leaving].filter(
-      ([key, { row }]) =>
-        !keys.has(key as Key) && !(followed && (row._tag === 'BandRest' || row._tag === 'Thinking'))
+      ([key, { row }]) => !keys.has(key as Key) && !(followed && (row._tag === 'BandRest' || row._tag === 'Thinking'))
     )
   );
   const shut = shutBehind(rows, kept);

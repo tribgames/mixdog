@@ -416,28 +416,58 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-step-before="true"] {
   padding-top: 8px;
 }
-/* After a turn's changed-files card (the last of its turn-end stack), and around and within the work opened over a turn's
-   line, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
+/* After a turn's changed-files card (the last of its turn-end stack), under a turn's line and between the stretches of the
+   work opened there, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
 .transcript-virtual-row-content[data-after-changes="true"] {
   padding-top: 20px;
 }
-/* The work opened over a turn's line stands along one thin rule at its left. */
+/* The work opened under a turn's line: each stretch begins at a sign of what it did, and a hairline joins the signs. */
 .transcript-virtual-row-content[data-inside] {
+  --sign-top: 8px;
+  --sign-line: var(--mx-line-body);
+  --rail-over: transparent;
+  --rail-under: transparent;
   position: relative;
-  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset) + 16px);
+  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset) + 28px);
+}
+.transcript-virtual-row-content[data-inside][data-after-changes="true"] {
+  --sign-top: 20px;
+}
+/* A group's header with the room around it (13-tool-cards.css). */
+.transcript-virtual-row-content[data-inside][data-tag="ToolActivity"] {
+  --sign-line: 30px;
+}
+.transcript-virtual-row-content[data-rail~="over"] {
+  --rail-over: var(--mx-border);
+}
+.transcript-virtual-row-content[data-rail~="under"] {
+  --rail-under: var(--mx-border);
 }
 .transcript-virtual-row-content[data-inside]::before {
   content: "";
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(var(--pane-inset) + var(--transcript-text-inset));
+  inset-block: 0;
+  left: calc(var(--pane-inset) + var(--transcript-text-inset) + 7.5px);
   width: 1px;
-  background: var(--mx-border);
+  background: var(--rail-under);
   pointer-events: none;
 }
-.transcript-virtual-row-content[data-inside="first"]::before {
-  top: 20px;
+.transcript-virtual-row-content[data-inside="head"]::before {
+  background: linear-gradient(
+    to bottom,
+    var(--rail-over) calc(var(--sign-top) - 2px),
+    transparent 0 calc(var(--sign-top) + var(--sign-line)),
+    var(--rail-under) 0
+  );
+}
+.turn-work-sign {
+  position: absolute;
+  top: var(--sign-top);
+  left: calc(var(--pane-inset) + var(--transcript-text-inset));
+  height: var(--sign-line);
+  display: flex;
+  align-items: center;
+  color: var(--mx-text-muted);
 }
 /* The live band under a reply part or tool card is a 40px slot: the row above
    it takes no step, the band leads in 16px over its 24px row. Under a prompt it keeps the prompt's

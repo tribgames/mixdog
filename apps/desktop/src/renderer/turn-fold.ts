@@ -14,7 +14,7 @@ import {
   type TurnWorkRow,
   type WokenBy,
 } from './transcript-rows';
-import { flattenedToolActivityItems } from './transcript-tool-core';
+import { desktopToolActivityCategory, flattenedToolActivityItems } from './transcript-tool-core';
 import { callsMade, leavesCards } from './working-line';
 
 type Row = TranscriptRowModel;
@@ -107,6 +107,50 @@ function openedRows(row: Row, bare: boolean): Rows {
   } else if (row._tag === 'AssistantPart') rows = [{ ...row, inside: true }];
   openRows.set(row, { bare, rows });
   return rows;
+}
+
+/** Whether a row stands in the work opened under a turn's line. */
+export const isInside = (row: Row | undefined): boolean => row !== undefined && 'inside' in row && row.inside === true;
+
+/** A row of calls, which stand with the words, the thought or the report they came from. */
+const isCalls = (row: Row | undefined): boolean =>
+  row?._tag === 'ToolActivity' && !groupSteps(row).every((step) => isThought(step) || isReport(step));
+
+/** Whether an opened row stands right under what led to it. */
+export const followsWithin = (row: Row, before: Row | undefined): boolean =>
+  isInside(row) && isCalls(row) && isInside(before) && !isCalls(before);
+
+export type WorkSign = 'say' | 'think' | 'reply' | 'read' | 'search' | 'edit' | 'run' | 'web' | 'use';
+
+const SIGNS: Readonly<Record<string, WorkSign>> = {
+  Read: 'read',
+  Load: 'read',
+  Office: 'read',
+  Search: 'search',
+  Explore: 'search',
+  Memory: 'search',
+  Patch: 'edit',
+  Shell: 'run',
+  Terminal: 'run',
+  Git: 'run',
+  Agent: 'reply',
+  Task: 'reply',
+  Browser: 'web',
+  'Web Research': 'web',
+};
+
+/** What an opened row that begins a stretch tells of, `next` being the row under it: words are known by the calls they
+ *  led to. */
+export function workSign(row: Row, next: Row | undefined): WorkSign {
+  const steps = itemsOf(row);
+  if (steps.length > 0 && steps.every(isReport)) return 'reply';
+  if (row._tag === 'ToolActivity' && steps.every(isThought)) return 'think';
+  const calls = isCalls(row) ? row : next;
+  if (!calls || !isInside(calls) || !isCalls(calls)) return 'say';
+  const kinds = flattenedToolActivityItems(itemsOf(calls))
+    .filter((step) => !isThought(step))
+    .map(({ name, args }) => desktopToolActivityCategory(name, args));
+  return kinds.includes('Patch') ? 'edit' : (SIGNS[kinds[0] ?? ''] ?? 'use');
 }
 
 function madeRow(row: ToolActivityRow): ToolActivityRow {

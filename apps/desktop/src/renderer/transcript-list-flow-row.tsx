@@ -1,3 +1,15 @@
+import {
+  Bot,
+  Brain,
+  CodeXml,
+  FileText,
+  Globe,
+  type LucideIcon,
+  MessageCircle,
+  Search,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
 import { memo, type ReactNode } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { HeightSeat } from './transcript-height-motion';
@@ -7,6 +19,19 @@ import { drawsSame } from './transcript-list-row-equality';
 import { paintsNothing, type TranscriptRowNodes } from './transcript-list-row-nodes';
 import { BandDividerContext, isCompactionDivider, isThreadDivider } from './transcript-primitives';
 import type { TranscriptRowModel } from './transcript-rows';
+import { followsWithin, isInside, type WorkSign, workSign } from './turn-fold';
+
+const SIGN_ICONS: Readonly<Record<WorkSign, LucideIcon>> = {
+  say: MessageCircle,
+  think: Brain,
+  reply: Bot,
+  read: FileText,
+  search: Search,
+  edit: CodeXml,
+  run: Terminal,
+  web: Globe,
+  use: Wrench,
+};
 
 /** What the stylesheet keys a row's gaps and bands off, on the row's content (`FlowRow`): each moves the row's
  *  height. */
@@ -91,9 +116,19 @@ export function rowSteps(
   // A turn's changed-files card closes its stack: a row after it in the same
   // turn takes the turn gap, never the 8px part step (12-transcript.css).
   const afterChanges = stepBefore && stepsWide(before, row);
-  const within = 'inside' in row && row.inside === true;
+  const within = isInside(row) && !blank;
+  const heads = within && !followsWithin(row, before);
+  // The stretch is this row and, under words or a thought, the calls they led to: the rail goes on when another follows.
+  const goesOn =
+    next !== undefined &&
+    isInside(next) &&
+    (!followsWithin(next, row) || isInside(rows[rowNodes.paintedBelow(nextIndex)]));
+  const over = heads && before?._tag !== 'TurnWork' ? 'over' : '';
+  const under = within && goesOn ? 'under' : '';
   return {
-    inside: within && !blank ? (before?._tag === 'TurnWork' ? 'first' : 'on') : '',
+    inside: heads ? 'head' : within ? 'on' : '',
+    sign: heads ? workSign(row, next) : undefined,
+    rail: [over, under].filter(Boolean).join(' '),
     blank,
     bandSeat: seated && !blank,
     bandLead,
@@ -143,6 +178,8 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   turnEnd: Object.is,
   afterChanges: Object.is,
   inside: Object.is,
+  sign: Object.is,
+  rail: Object.is,
   dividerAbove: Object.is,
   dividerStep: Object.is,
   dividerGap: Object.is,
@@ -175,6 +212,8 @@ const FlowRow = memo(function FlowRow({
   turnEnd,
   afterChanges,
   inside,
+  sign,
+  rail,
   dividerAbove,
   dividerStep,
   dividerGap,
@@ -190,6 +229,7 @@ const FlowRow = memo(function FlowRow({
   onLeft,
   node,
 }: FlowRowProps) {
+  const Sign = sign && SIGN_ICONS[sign];
   const content = (
     <div
       className="transcript-virtual-row-content"
@@ -202,12 +242,18 @@ const FlowRow = memo(function FlowRow({
       data-step-before={stepBefore ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
       data-inside={inside || undefined}
+      data-rail={rail || undefined}
       data-divider-step={dividerStep ? 'true' : undefined}
       data-divider-gap={dividerGap ? 'true' : undefined}
       data-blank={blank ? 'true' : undefined}
       data-band-idle={bandIdle ? 'true' : undefined}
       data-variant={variant || undefined}
     >
+      {Sign && (
+        <span className="turn-work-sign" data-sign={sign} aria-hidden="true">
+          <Sign size={16} />
+        </span>
+      )}
       <MarkdownParseOffscreenContext.Provider value={parseMode}>
         {tag === 'Thinking' ? (
           <BandDividerContext.Provider value={dividerAbove}>{node}</BandDividerContext.Provider>
