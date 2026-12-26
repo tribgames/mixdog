@@ -93,18 +93,13 @@ pub fn session_scratch_dir(data_dir: &Path, session_id: &str) -> Option<PathBuf>
     Some(data_dir.join("scratch").join(format!("s.{hex}")))
 }
 
-/// The folder of [`session_scratch_dir`] that is TEMP of the session's commands. All it holds is disposable; what lies
-/// beside it (downloads, captures, produced files, and everything of a session from before the two were told apart) is kept.
-pub const COMMAND_TEMP: &str = "cmd-temp";
-
-/// `<session scratch>/cmd-temp`, or `None` as [`session_scratch_dir`].
-pub fn session_temp_dir(data_dir: &Path, session_id: &str) -> Option<PathBuf> {
-    session_scratch_dir(data_dir, session_id).map(|dir| dir.join(COMMAND_TEMP))
-}
+/// Names a command the session's scratch folder: what it writes there is kept, unlike what it writes to TEMP.
+pub const SCRATCH_VAR: &str = "MIXDOG_SCRATCH";
 
 pub struct ShellEnv<'a> {
     pub cwd: &'a str,
     pub windows: bool,
+    pub scratch_dir: Option<&'a Path>,
     pub temp_dir: Option<&'a Path>,
     pub skill_launcher_dir: Option<&'a Path>,
 }
@@ -178,6 +173,9 @@ pub fn shell_env(vars: &[(String, String)], shell: &ShellEnv<'_>) -> EnvSpec {
         let path: Vec<&str> = std::iter::once(dir.as_str()).chain(entries).collect();
         set.push((key.to_owned(), path.join(&delimiter.to_string())));
     }
+    if let Some(dir) = shell.scratch_dir {
+        set.push((SCRATCH_VAR.to_owned(), dir.to_string_lossy().into_owned()));
+    }
     if let Some(dir) = shell.temp_dir {
         let dir = dir.to_string_lossy().into_owned();
         for name in ["TEMP", "TMP", "TMPDIR"] {
@@ -246,7 +244,13 @@ mod tests {
     fn locale_temp_and_launcher_path_are_applied() {
         let env = shell_env(
             &vars(&[("Path", "C:\\a;C:\\launch;C:\\b"), ("OPENAI_API_KEY", "k"), ("HOME", "h")]),
-            &ShellEnv { cwd: "C:\\w", windows: true, temp_dir: Some(Path::new("C:\\s")), skill_launcher_dir: Some(Path::new("C:\\launch")) },
+            &ShellEnv {
+                cwd: "C:\\w",
+                windows: true,
+                scratch_dir: Some(Path::new("C:\\k")),
+                temp_dir: Some(Path::new("C:\\s")),
+                skill_launcher_dir: Some(Path::new("C:\\launch")),
+            },
         );
         assert!(env.inherit);
         assert_eq!(env.remove, vec!["OPENAI_API_KEY".to_owned()]);
@@ -256,6 +260,7 @@ mod tests {
         assert_eq!(get("PYTHONUTF8"), Some("1"));
         assert_eq!(get("Path"), Some("C:\\launch;C:\\a;C:\\b"));
         assert_eq!(get("TMPDIR"), Some("C:\\s"));
+        assert_eq!(get("MIXDOG_SCRATCH"), Some("C:\\k"));
     }
 
     /// Git never waits for a person in any command: no pager, editor, terminal prompt or credential window.
@@ -263,7 +268,7 @@ mod tests {
     fn every_command_keeps_git_non_interactive() {
         let env = shell_env(
             &vars(&[("GIT_PAGER", "less"), ("GIT_EDITOR", "vim")]),
-            &ShellEnv { cwd: "/w", windows: false, temp_dir: None, skill_launcher_dir: None },
+            &ShellEnv { cwd: "/w", windows: false, scratch_dir: None, temp_dir: None, skill_launcher_dir: None },
         );
         let get = |name: &str| env.set.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
         for (name, value) in
@@ -274,7 +279,7 @@ mod tests {
     }
 
     fn git_env(pairs: &[(&str, &str)], windows: bool) -> EnvSpec {
-        shell_env(&vars(pairs), &ShellEnv { cwd: "/w", windows, temp_dir: None, skill_launcher_dir: None })
+        shell_env(&vars(pairs), &ShellEnv { cwd: "/w", windows, scratch_dir: None, temp_dir: None, skill_launcher_dir: None })
     }
 
     fn config_set(env: &EnvSpec) -> Vec<(&str, &str)> {
@@ -314,7 +319,7 @@ mod tests {
     fn every_command_keeps_the_agent_and_signing_variables() {
         let env = shell_env(
             &vars(&[("SSH_AUTH_SOCK", "/s"), ("GNUPGHOME", "/g"), ("GPG_AGENT_INFO", "i"), ("LD_PRELOAD", "x")]),
-            &ShellEnv { cwd: "/w", windows: false, temp_dir: None, skill_launcher_dir: None },
+            &ShellEnv { cwd: "/w", windows: false, scratch_dir: None, temp_dir: None, skill_launcher_dir: None },
         );
         assert_eq!(env.remove, ["LD_PRELOAD"]);
     }

@@ -17,7 +17,7 @@ use super::jobs::ExecRuntime;
 struct Slot {
     commands: usize,
     watched: bool,
-    /// A command began since the watch did.
+    /// A command ran at some moment since the watch began.
     entered: bool,
     /// Entries are being taken out: no command begins.
     claimed: bool,
@@ -94,7 +94,7 @@ impl ExecRuntime {
     pub fn watch_temp(self: &Arc<Self>, owner: &ThreadId) -> TempWatch {
         let mut slots = self.temp_uses.slots();
         let slot = slots.entry(owner.clone()).or_default();
-        (slot.watched, slot.entered) = (true, false);
+        (slot.watched, slot.entered) = (true, slot.commands > 0);
         drop(slots);
         TempWatch { runtime: self.clone(), owner: owner.clone() }
     }
@@ -102,7 +102,7 @@ impl ExecRuntime {
 
 impl TempWatch {
     /// Runs `work` while no command of the session runs or begins; `None`, without running it, when one runs, may have left
-    /// a process, or began since the watch did.
+    /// a process, or ran since the watch began.
     pub fn while_unused<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
         {
             let mut slots = self.runtime.temp_uses.slots();

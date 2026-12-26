@@ -363,7 +363,7 @@ pub(crate) async fn prune_offloads(
     copies: OffloadCopies,
 ) {
     let now = u64::try_from(clock.now_ms()).unwrap_or(0);
-    ToolResultArtifacts::new(*io, data_dir, thread.as_str()).prune(candidates, transcripts, copies, now).await;
+    ToolResultArtifacts::new(*io, data_dir, thread.as_str()).prune_guarded(candidates, transcripts, copies.read, copies.delete, now).await;
 }
 
 /// `compactSessionMessages` after a pass that did not fail: the reading of the last request is reset.

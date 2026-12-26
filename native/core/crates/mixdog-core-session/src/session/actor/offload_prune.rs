@@ -107,7 +107,10 @@ async fn prune(
     };
     let Ok(rows) = rows else { return };
     let (unknown_tx, unknown) = oneshot::channel();
-    let copies = Box::pin(judged(deps.clone(), thread.clone(), jobs.clone(), cancel.clone(), unknown_tx));
+    let copies = super::super::turn_ops::OffloadCopies {
+        read: Box::pin(judged(deps.clone(), thread.clone(), jobs.clone(), cancel.clone(), unknown_tx)),
+        delete: mixdog_core_run::run_host::artifact::unguarded(),
+    };
     deps.compaction.prune_offloads(&thread, candidates, held.lists(rows), copies).await;
     if let Ok(unknown) = unknown.await {
         scan_unknown(&deps, &thread, unknown, &jobs, &cancel).await;
@@ -219,37 +222,38 @@ async fn known_copy_transcripts(deps: &SessionDeps, own: &ThreadId, cancel: &Can
     }
 }
 
-/// A prune of `candidates`, tool results of one folder, by what is stored alone: for `owners`, the listed sessions the folder
-/// belongs to (`segment`, its name, when none does), none of them open here. A session with input still queued, or one that
-/// cannot be read, keeps them. `false` when no folder can be judged now: whom the results are referenced by is not known.
+/// A prune of `candidates`, the tool results of session `own`, by what is stored alone, each delete run by `delete`. `listed`:
+/// the session is stored; one with input still queued, or that cannot be read, keeps them. `false` when no session's can be
+/// judged now: whom the results are referenced by is not known.
 pub(in crate::session) async fn prune_stored(
     deps: &Arc<SessionDeps>,
-    segment: &str,
-    owners: &[ThreadId],
+    own: &ThreadId,
+    listed: bool,
     candidates: Vec<std::path::PathBuf>,
+    delete: mixdog_core_run::run_host::artifact::DeleteGuard,
     cancel: &CancellationToken,
 ) -> bool {
     let mut lists = Vec::new();
-    for owner in owners {
-        let (store, read) = (deps.store.clone(), owner.clone());
+    if listed {
+        let (store, read) = (deps.store.clone(), own.clone());
         let queued = mixdog_core_base::support::on_lane(deps.lanes.io, cancel, move |lane| store.queued_ids(lane, &read)).await;
         if !matches!(queued, Ok(Ok(queued)) if queued.is_empty()) {
             return true;
         }
-        let Ok(Some(messages)) = stored_messages(deps, owner).await else { return true };
+        let Ok(Some(messages)) = stored_messages(deps, own).await else { return true };
         lists.push(Value::Array(messages));
     }
-    let own = owners.first().cloned().unwrap_or_else(|| ThreadId::from(segment));
     let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let copies = {
         let (deps, own, cancel, known) = (deps.clone(), own.clone(), cancel.clone(), known.clone());
-        Box::pin(async move {
+        let read = Box::pin(async move {
             let copies = known_copy_transcripts(&deps, &own, &cancel).await;
             known.store(copies.is_some(), SeqCst);
             copies
-        })
+        });
+        super::super::turn_ops::OffloadCopies { read, delete }
     };
-    deps.compaction.prune_offloads(&own, candidates, mixdog_js::json_stringify(&Value::Array(lists)), copies).await;
+    deps.compaction.prune_offloads(own, candidates, mixdog_js::json_stringify(&Value::Array(lists)), copies).await;
     known.load(SeqCst)
 }
 

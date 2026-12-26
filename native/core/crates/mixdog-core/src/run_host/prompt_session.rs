@@ -299,8 +299,8 @@ impl SessionPrompt {
 /// `scratchEnvironmentLine(sessionId)`.
 pub fn scratch_environment_line(session_id: &str, sources: &dyn PromptSources) -> String {
     sources.scratch_dir(session_id).filter(|dir| !dir.is_empty()).map_or_else(String::new, |dir| {
-        let temp = mixdog_tools::exec::COMMAND_TEMP;
-        format!("- Scratch: {dir} — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point to its {temp} folder, which is thrown away.")
+        let var = mixdog_tools::exec::SCRATCH_VAR;
+        format!("- Scratch: {dir} — kept with this session, {var} in shell commands; put what is to be kept or reported there, as their TEMP, TMP and TMPDIR are thrown away.")
     })
 }
 
@@ -747,7 +747,7 @@ mod tests {
     fn the_scratch_line_tells_the_kept_folder_from_the_one_thrown_away() {
         assert_eq!(
             scratch_environment_line("sess_scratch", &Sources),
-            "- Scratch: /data/scratch/s.1 — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point to its cmd-temp folder, which is thrown away."
+            "- Scratch: /data/scratch/s.1 — kept with this session, MIXDOG_SCRATCH in shell commands; put what is to be kept or reported there, as their TEMP, TMP and TMPDIR are thrown away."
         );
         assert_eq!(scratch_environment_line("sess_none", &Sources), "");
     }

@@ -287,7 +287,7 @@ impl ScratchReaper {
                 let dir = scratch.join(&name);
                 let modified = |dir: &std::path::Path| mixdog_statefile::metadata(lane, dir).ok().filter(std::fs::Metadata::is_dir)?.modified().ok();
                 // What the session's commands write goes into the folder below, which leaves this one's time as it was.
-                let used = modified(&dir).max(modified(&dir.join(mixdog_tools::exec::COMMAND_TEMP)));
+                let used = modified(&dir).max(mixdog_tools::exec::CommandTemp::of(lane, &dir).and_then(|temp| modified(&temp.dir())));
                 let old = used.and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age >= ORPHAN_SCRATCH_MIN_AGE);
                 // A file an agent's process still holds keeps its folder for the next pass.
                 if old && crate::temp_sweep::remove_folder(lane, &data, &dir, &stop, &std::sync::atomic::AtomicU64::new(0)) {
@@ -596,12 +596,12 @@ mod tests {
         }
     }
 
-    /// A command writes into the folder's `cmd-temp`, which leaves the folder's own time as it was.
+    /// A command writes into the folder's TEMP, which leaves the folder's own time as it was.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_scratch_folder_whose_command_temp_is_fresh_is_not_orphaned_yet() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = mixdog_tools::exec::session_scratch_dir(tmp.path(), "sess_starting").unwrap();
-        std::fs::create_dir_all(folder.join(mixdog_tools::exec::COMMAND_TEMP)).unwrap();
+        mixdog_tools::exec::CommandTemp::ensure(&mixdog_fsio::Unlaned, &folder).unwrap();
         age_dir(&folder, std::time::SystemTime::now() - Duration::from_secs(3 * 60 * 60));
         let reaper = ScratchReaper::new(tmp.path(), mixdog_rt::testing::tokens().maintenance_io);
         let (ids, live) = (["sess_other".to_owned()], CancellationToken::new());

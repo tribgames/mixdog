@@ -63,7 +63,7 @@ use super::describe_type;
 use super::direct::plan_direct_exe;
 use super::env::ShellEnv;
 use super::env::env_flag;
-use super::env::session_temp_dir;
+use super::env::session_scratch_dir;
 use super::env::shell_env;
 use super::guard::Guarded;
 use super::guard::guard_call;
@@ -1346,8 +1346,17 @@ async fn prepare_shell_spawn(
     temp: Option<&Path>,
     launcher_dir: Option<&Path>,
 ) -> SpawnPlan {
-    let mut env =
-        shell_env(vars, &ShellEnv { cwd: &cwd.as_path().to_string_lossy(), windows: runtime.config.windows, temp_dir: temp, skill_launcher_dir: launcher_dir });
+    let scratch = runtime.config.data_dir.as_deref().and_then(|data| session_scratch_dir(data, thread_id.as_str()));
+    let mut env = shell_env(
+        vars,
+        &ShellEnv {
+            cwd: &cwd.as_path().to_string_lossy(),
+            windows: runtime.config.windows,
+            scratch_dir: scratch.as_deref(),
+            temp_dir: temp,
+            skill_launcher_dir: launcher_dir,
+        },
+    );
     // A simple native `.exe` skips the PowerShell startup (Windows + PowerShell only).
     let path_value = env.set.iter().chain(vars.iter()).find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone()).unwrap_or_default();
     let direct =
@@ -1826,10 +1835,10 @@ impl ShellTool {
                 return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
             }
         };
-        let temp = runtime.config.data_dir.as_deref().and_then(|data| session_temp_dir(data, ctx.thread_id.as_str()));
-        if let Some(dir) = &temp {
-            spill::create_dir(runtime.config.lanes.spawn, &ctx.cancel, dir).await;
-        }
+        let temp = match runtime.config.data_dir.as_deref().and_then(|data| session_scratch_dir(data, ctx.thread_id.as_str())) {
+            Some(scratch) => spill::ensure_temp(runtime.config.lanes, &ctx.cancel, scratch).await,
+            None => None,
+        };
         let vars: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
         // The skill launchers: files written for this installation, their directory first on PATH.
         let launcher_dir: Option<PathBuf> = match (&runtime.config.skill_runtime, runtime.config.data_dir.as_deref()) {

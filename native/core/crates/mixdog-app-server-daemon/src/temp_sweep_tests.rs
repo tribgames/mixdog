@@ -1,23 +1,29 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests read and write their fixture files on the test thread")]
 
+use std::collections::HashSet;
+
 use mixdog_core_api::domain::mock::MockOwnership;
 use mixdog_core_api::domain::ownership::FenceReason;
-use mixdog_tools::exec::session_temp_dir;
 
 use super::*;
 
-/// `sess_*` are conversations, `agent_*` finished sub-agents.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `sess_*` are conversations, `agent_*` sub-agents, finished long ago and heard unless `standing` says otherwise.
 #[derive(Default)]
 struct Sessions {
     ids: Mutex<Vec<String>>,
     in_use: Mutex<HashSet<String>>,
     unreadable: Mutex<HashSet<String>>,
+    standing: Mutex<HashMap<String, Standing>>,
+    /// The questions asked, in order.
+    asked: Mutex<Vec<&'static str>>,
     /// A command begins between the look at TEMP and the step that empties it.
     command_begins: AtomicBool,
     references_unknown: AtomicBool,
     /// Results a stored conversation references.
     referenced: Mutex<HashSet<PathBuf>>,
-    pruned: Mutex<Vec<(String, Vec<String>)>>,
+    pruned: Mutex<Vec<(String, bool)>>,
 }
 
 struct Watch(bool);
@@ -36,17 +42,25 @@ impl TempSessions for Sessions {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
         Ok(lock(&self.ids).clone())
     }
-    async fn is_sub_agent(&self, id: &str) -> Result<bool, String> {
-        if lock(&self.unreadable).contains(id) { Err("unreadable".into()) } else { Ok(id.starts_with("agent_")) }
+    async fn standing(&self, id: &str) -> Result<Standing, String> {
+        lock(&self.asked).push("standing");
+        if lock(&self.unreadable).contains(id) {
+            return Err("unreadable".into());
+        }
+        let given = lock(&self.standing).get(id).copied();
+        let finished = Standing::Agent { ended: SystemTime::UNIX_EPOCH, heard: true };
+        Ok(given.unwrap_or(if id.starts_with("agent_") { finished } else { Standing::Conversation }))
     }
     async fn in_use(&self, id: &str) -> bool {
+        lock(&self.asked).push("in_use");
         lock(&self.in_use).contains(id)
     }
     fn watch(&self, _: &str) -> Arc<dyn UnusedTemp> {
+        lock(&self.asked).push("watch");
         Arc::new(Watch(!self.command_begins.load(Ordering::SeqCst)))
     }
-    async fn prune_results(&self, segment: &str, owners: &[String], candidates: Vec<PathBuf>, _: &CancellationToken) -> bool {
-        lock(&self.pruned).push((segment.to_owned(), owners.to_vec()));
+    async fn prune_results(&self, own: &str, listed: bool, candidates: Vec<PathBuf>, _: &CancellationToken) -> bool {
+        lock(&self.pruned).push((own.to_owned(), listed));
         if self.references_unknown.load(Ordering::SeqCst) {
             return false;
         }
@@ -61,7 +75,6 @@ struct Rig {
     dir: tempfile::TempDir,
     sessions: Arc<Sessions>,
     ownership: Arc<MockOwnership>,
-    rested: Arc<RestedSessions>,
     migrated: Arc<AtomicBool>,
     sweeper: TempSweeper,
 }
@@ -70,10 +83,10 @@ impl Rig {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (sessions, ownership) = (Arc::new(Sessions::default()), Arc::new(MockOwnership::default()));
-        let (rested, migrated) = (Arc::new(RestedSessions::default()), Arc::new(AtomicBool::new(true)));
+        let migrated = Arc::new(AtomicBool::new(true));
         let lane = mixdog_rt::testing::tokens().maintenance_io;
-        let sweeper = TempSweeper::new(&dir.path().join("data"), lane, ownership.clone(), migrated.clone(), sessions.clone(), rested.clone());
-        Self { dir, sessions, ownership, rested, migrated, sweeper }
+        let sweeper = TempSweeper::new(&dir.path().join("data"), lane, ownership.clone(), migrated.clone(), sessions.clone());
+        Self { dir, sessions, ownership, migrated, sweeper }
     }
 
     fn data(&self) -> PathBuf {
@@ -91,7 +104,12 @@ impl Rig {
             ids.push(id.to_owned());
         }
         drop(ids);
-        write(&session_temp_dir(&self.data(), id).unwrap().join(name), bytes)
+        write(&self.temp(id).join(name), bytes)
+    }
+
+    /// The session's TEMP as a command of it makes it.
+    fn temp(&self, id: &str) -> PathBuf {
+        CommandTemp::ensure(&mixdog_fsio::Unlaned, &self.folder(id)).unwrap().dir()
     }
 
     fn set_in_use(&self, id: &str, in_use: bool) {
@@ -104,14 +122,27 @@ impl Rig {
     }
 
     async fn sweep(&self, limits: Limits) -> u64 {
-        let freed = Arc::new(AtomicU64::new(0));
-        self.sweeper.sweep_temps(limits, &CancellationToken::new(), &freed).await;
-        freed.load(Ordering::Relaxed)
+        self.sweep_after(limits, Duration::ZERO).await
     }
 
-    async fn sweep_owed(&self) {
-        self.sweeper.sweep_owed(&CancellationToken::new(), &Arc::default()).await;
+    /// A sweep `later` than now.
+    async fn sweep_after(&self, limits: Limits, later: Duration) -> u64 {
+        let pass = after(limits, later);
+        self.sweeper.sweep_temps(&pass).await;
+        pass.freed()
     }
+
+    /// Every session owed is due.
+    async fn sweep_owed_after(&self, later: Duration) {
+        lock(&self.sweeper.owed).values_mut().for_each(|at| *at = tokio::time::Instant::now());
+        self.sweeper.sweep_owed(&after(STANDING, later)).await;
+    }
+}
+
+fn after(limits: Limits, later: Duration) -> Pass {
+    let mut pass = Pass::new(limits, &CancellationToken::new());
+    pass.now += later;
+    pass
 }
 
 fn write(path: &Path, bytes: usize) -> PathBuf {
@@ -132,31 +163,52 @@ fn link_dir(target: &Path, link: &Path) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rested_sub_agents_temp_goes_at_once_and_what_it_kept_stays() {
+async fn a_finished_sub_agents_temp_goes_and_what_it_kept_stays() {
     let rig = Rig::new();
-    let cancel = CancellationToken::new();
     let nested = rig.temp_file("agent_a", "build/deep/object.o", 10);
     let own = rig.temp_file("sess_open", "fresh.txt", 10);
     let download = write(&rig.folder("agent_a").join("page.pdf"), 5);
-    rig.rested.note("agent_a");
-    rig.rested.note("sess_open");
-    rig.sweeper.sweep_rested(&cancel).await;
-    assert!(!nested.exists() && !rig.folder("agent_a").join(TAKEN_OUT).exists());
+    assert_eq!(rig.sweep(STANDING).await, 10);
+    assert!(!nested.exists());
     assert!(download.exists(), "a kept download stays");
     assert!(own.exists(), "a conversation's fresh entry stays");
 
     // Resumed, it finds TEMP empty; what it writes stays while it works, and goes when it rests again.
-    assert_eq!(std::fs::read_dir(session_temp_dir(&rig.data(), "agent_a").unwrap()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(rig.temp("agent_a")).unwrap().count(), 0);
     let again = rig.temp_file("agent_a", "again.txt", 10);
     rig.set_in_use("agent_a", true);
-    rig.rested.note("agent_a");
-    rig.sweeper.sweep_rested(&cancel).await;
-    rig.sweep_owed().await;
+    rig.sweep(STANDING).await;
+    rig.sweep_owed_after(Duration::ZERO).await;
     assert!(again.exists(), "a process of it is alive");
     rig.set_in_use("agent_a", false);
-    rig.sweep_owed().await;
+    rig.sweep_owed_after(Duration::ZERO).await;
     assert!(!again.exists(), "it was owed");
     assert!(download.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_temp_waits_for_its_parent_and_an_hour() {
+    let rig = Rig::new();
+    let file = rig.temp_file("agent_a", "result.txt", 10);
+    let stands = |heard: bool| lock(&rig.sessions.standing).insert("agent_a".into(), Standing::Agent { ended: SystemTime::now(), heard });
+    stands(false);
+    rig.sweep_after(STANDING, DAY).await;
+    assert_eq!(rig.sweep(FOR_SPACE).await, 0);
+    assert!(file.exists(), "its parent has not ended a turn since the report");
+    stands(true);
+    rig.sweep_owed_after(HOUR - Duration::from_secs(60)).await;
+    assert!(file.exists(), "within the hour");
+    rig.sweep_owed_after(HOUR + Duration::from_secs(60)).await;
+    assert!(!file.exists());
+}
+
+/// What a command, a turn or a terminal does between an answer and the removal is only seen by a watch that began before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_watched_before_anything_is_asked_of_it_and_asked_again_before_the_removal() {
+    let rig = Rig::new();
+    rig.temp_file("agent_a", "a", 10);
+    assert_eq!(rig.sweep(STANDING).await, 10);
+    assert_eq!(*lock(&rig.sessions.asked), ["watch", "in_use", "standing", "in_use"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -167,7 +219,7 @@ async fn a_command_that_begins_during_a_sweep_keeps_temp() {
     assert_eq!(rig.sweep(FOR_SPACE).await, 0);
     assert!(file.exists());
     rig.sessions.command_begins.store(false, Ordering::SeqCst);
-    rig.sweep_owed().await;
+    rig.sweep_owed_after(Duration::ZERO).await;
     assert!(!file.exists());
 }
 
@@ -177,14 +229,14 @@ async fn a_link_in_temp_goes_and_its_target_is_not_touched() {
     let outside = rig.dir.path().join("project");
     let source = write(&outside.join("src").join("main.rs"), 7);
     let beside = rig.temp_file("agent_a", "node_modules/left/index.js", 10);
-    let temp = session_temp_dir(&rig.data(), "agent_a").unwrap();
+    let temp = rig.temp("agent_a");
     let (direct, deep) = (temp.join("link"), temp.join("node_modules").join("linked"));
     link_dir(&outside, &direct);
     link_dir(&outside, &deep);
     // Another session's TEMP is itself a link.
-    let foreign = rig.folder("agent_b");
-    std::fs::create_dir_all(&foreign).unwrap();
-    link_dir(&outside, &foreign.join(COMMAND_TEMP));
+    let foreign = rig.temp("agent_b");
+    std::fs::remove_dir(&foreign).unwrap();
+    link_dir(&outside, &foreign);
     lock(&rig.sessions.ids).push("agent_b".into());
     assert_eq!(rig.sweep(FOR_SPACE).await, 10);
     assert!(!beside.exists());
@@ -199,10 +251,21 @@ async fn a_mixed_folder_of_an_earlier_version_is_left_whole() {
     lock(&rig.sessions.ids).push("agent_old".into());
     let folder = rig.folder("agent_old");
     let (temp, kept) = (write(&folder.join("tmp1234").join("a.o"), 9), write(&folder.join("report.docx"), 9));
-    rig.rested.note("agent_old");
-    rig.sweeper.sweep_rested(&CancellationToken::new()).await;
+    assert_eq!(rig.sweep_after(STANDING, 30 * DAY).await, 0);
     assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 0);
     assert!(temp.exists() && kept.exists());
+}
+
+/// A folder that has the name of a TEMP, and was not made as one, is somebody's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn folders_named_as_temp_that_were_there_before_are_never_touched() {
+    let rig = Rig::new();
+    let folder = rig.folder("agent_a");
+    let there = ["cmd-temp", "cmd-temp.gone", "t0a1b", "t0a1bx"].map(|name| write(&folder.join(name).join("mine.txt"), 9));
+    let temp = rig.temp_file("agent_a", "a.o", 10);
+    assert_eq!(rig.sweep_after(STANDING, 30 * DAY).await, 10);
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 0);
+    assert!(!temp.exists() && there.iter().all(|file| file.exists()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -217,24 +280,29 @@ async fn over_the_limits_the_oldest_entries_go_first_and_none_of_a_session_in_us
     rig.set_in_use("sess_busy", true);
     let there = || files.iter().map(|file| file.exists()).collect::<Vec<_>>();
     assert_eq!(rig.sweep(STANDING).await, 0);
+    // What changed in the last two hours is not taken for a limit.
+    assert_eq!(rig.sweep_after(Limits { session_bytes: 0, total_bytes: 0, ..STANDING }, HOUR).await, 0);
     // `sess_a` holds 300 of its 200.
-    assert_eq!(rig.sweep(Limits { session_bytes: 200, ..STANDING }).await, 100);
+    assert_eq!(rig.sweep_after(Limits { session_bytes: 200, ..STANDING }, 3 * HOUR).await, 100);
     assert_eq!(there(), [true, false, true, true, true, true]);
-    // 500 of 350 in all: the two oldest a sweep may take, whichever session's.
-    assert_eq!(rig.sweep(Limits { total_bytes: 350, ..STANDING }).await, 200);
+    // The four at rest hold 400; the busy session's 100 push none of them out.
+    assert_eq!(rig.sweep_after(Limits { total_bytes: 400, ..STANDING }, 3 * HOUR).await, 0);
+    assert_eq!(rig.sweep_after(Limits { total_bytes: 250, ..STANDING }, 3 * HOUR).await, 200);
     assert_eq!(there(), [true, false, false, false, true, true]);
 }
 
-#[test]
-fn an_entry_untouched_for_a_day_goes_and_a_younger_one_stays() {
-    let now = SystemTime::now();
-    let entry = |name: &str, hours: u64| Entry { name: name.into(), bytes: 1, touched: now - Duration::from_secs(hours * 60 * 60) };
-    let (going, staying) = due(vec![entry("young", 23), entry("old", 24)], STANDING, now);
-    let names = |entries: Vec<Entry>| entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>();
-    assert_eq!((names(going), names(staying)), (vec!["old".into()], vec!["young".into()]));
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_untouched_for_a_day_goes_and_a_younger_one_stays() {
+    let rig = Rig::new();
+    let file = rig.temp_file("sess_a", "old/a", 10);
+    assert_eq!(rig.sweep(STANDING).await, 0);
+    assert_eq!(rig.sweep_after(STANDING, DAY - HOUR).await, 0);
+    assert!(file.exists());
+    assert_eq!(rig.sweep_after(STANDING, DAY + HOUR).await, 10);
+    assert!(!file.exists());
 }
 
-/// The times of `path` as they were `days` ago.
+/// The times of `path` as they were `days` ago, but for the one the file system notes itself.
 #[cfg(windows)]
 fn age(path: &Path, days: u64) {
     use std::os::windows::fs::FileTimesExt;
@@ -244,17 +312,70 @@ fn age(path: &Path, days: u64) {
     file.set_times(std::fs::FileTimes::new().set_created(then).set_modified(then)).unwrap();
 }
 
+/// A file moved or linked into TEMP brings its old times; it counts from when it came.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_with_one_fresh_file_is_not_old() {
+async fn a_file_moved_or_linked_into_temp_counts_from_its_arrival() {
     let rig = Rig::new();
-    let (old, used) = (rig.temp_file("sess_a", "old/a", 10), rig.temp_file("sess_a", "used/a", 10));
-    let temp = session_temp_dir(&rig.data(), "sess_a").unwrap();
-    for path in [&old, &temp.join("old"), &temp.join("used")] {
-        age(path, 2);
+    let temp = rig.temp("sess_a");
+    std::fs::create_dir(temp.join("used")).unwrap();
+    age(&temp.join("used"), 9);
+    let outside = |name: &str| {
+        let file = write(&rig.dir.path().join(name), 10);
+        age(&file, 9);
+        file
+    };
+    let came = ["moved", "linked", "used/moved"].map(|name| temp.join(name));
+    std::fs::rename(outside("a"), &came[0]).unwrap();
+    std::fs::hard_link(outside("b"), &came[1]).unwrap();
+    std::fs::rename(outside("c"), &came[2]).unwrap();
+    lock(&rig.sessions.ids).push("sess_a".into());
+    // Without the time a sweep first saw it, the file system's own is what tells.
+    let lane = mixdog_rt::testing::tokens().maintenance_io;
+    for path in ["moved", "linked", "used"].map(|name| temp.join(name)) {
+        let (_, touched) = on_lane(lane, &CancellationToken::new(), move |lane| measure(lane, path)).await.unwrap().unwrap();
+        assert!(SystemTime::now().duration_since(touched).unwrap_or_default() < HOUR);
     }
-    assert_eq!(rig.sweep(STANDING).await, 10);
-    assert!(!old.exists() && used.exists());
+    rig.sweep(STANDING).await;
+    assert!(came.iter().all(|file| file.exists()));
+    rig.sweep_after(STANDING, DAY + HOUR).await;
+    assert!(!came.iter().any(|file| file.exists()));
+}
+
+/// Paths past Windows' 260 characters are measured and removed as others are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_past_the_limit_is_measured_and_removed() {
+    let rig = Rig::new();
+    let temp = std::fs::canonicalize(rig.temp("sess_a")).unwrap();
+    lock(&rig.sessions.ids).push("sess_a".into());
+    let deep = (0..8).fold(temp.join("deep"), |path, _| path.join("d".repeat(60)));
+    let file = write(&deep.join("file.o"), 10);
+    assert!(file.as_os_str().len() > 500);
+    assert_eq!(rig.sweep(STANDING).await, 0);
+    assert_eq!(rig.sweep_after(Limits { session_bytes: 9, ..STANDING }, 3 * HOUR).await, 10);
+    assert!(!temp.join("deep").exists());
+}
+
+/// What cannot be measured may be in use or huge: it stays, and is not taken for empty.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_that_cannot_be_measured_stays() {
+    let rig = Rig::new();
+    let file = rig.temp_file("sess_a", "closed/in/a", 10);
+    let closed = file.parent().unwrap();
+    let icacls = |args: &[&str]| {
+        let done = std::process::Command::new("icacls").arg(closed).args(args).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    icacls(&["/deny", "*S-1-1-0:(RD)"]);
+    let (data, folder) = (rig.data(), rig.folder("sess_a"));
+    let looked = move |lane: &InLane<MaintenanceIo>| held(lane, &data, &folder, true, SystemTime::now());
+    let looked = on_lane(mixdog_rt::testing::tokens().maintenance_io, &CancellationToken::new(), looked).await.unwrap();
+    let freed = rig.sweep(FOR_SPACE).await;
+    let there = closed.exists();
+    icacls(&["/remove:d", "*S-1-1-0"]);
+    assert_eq!((looked.unmeasured, looked.entries.len(), freed, there), (1, 0, 0, true));
+    assert_eq!(rig.sweep(FOR_SPACE).await, 10);
 }
 
 #[cfg(windows)]
@@ -315,7 +436,6 @@ async fn reclaim_for_space_frees_all_that_is_disposable_and_answers_the_bytes() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     let rig = Rig::new();
-    let (cancel, freed) = (CancellationToken::new(), Arc::new(AtomicU64::new(0)));
     let results = rig.data().join("tool-results");
     lock(&rig.sessions.ids).push("sess_a".into());
     let (own, gone) = (write(&results.join("sess_a").join("1.txt"), 3), write(&results.join("sess_gone").join("1.txt"), 4));
@@ -323,37 +443,87 @@ async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     let foreign = write(&outside.join("1.txt"), 5);
     link_dir(&outside, &results.join("sess_linked"));
 
-    // A week has not passed.
-    rig.sweeper.sweep_results(STANDING, &cancel, &freed).await;
     rig.migrated.store(false, Ordering::SeqCst);
-    rig.sweeper.sweep_results(FOR_SPACE, &cancel, &freed).await;
+    let pass = after(FOR_SPACE, Duration::ZERO);
+    rig.sweeper.sweep_results(&pass).await;
     assert!(lock(&rig.sessions.pruned).is_empty());
 
     rig.migrated.store(true, Ordering::SeqCst);
     rig.sessions.references_unknown.store(true, Ordering::SeqCst);
-    rig.sweeper.sweep_results(FOR_SPACE, &cancel, &freed).await;
+    rig.sweeper.sweep_results(&pass).await;
     assert_eq!(std::mem::take(&mut *lock(&rig.sessions.pruned)).len(), 1, "the pass stops");
     assert!(own.exists() && gone.exists());
 
     rig.sessions.references_unknown.store(false, Ordering::SeqCst);
-    rig.sweeper.sweep_results(FOR_SPACE, &cancel, &freed).await;
+    rig.sweeper.sweep_results(&pass).await;
     let mut pruned = lock(&rig.sessions.pruned).clone();
     pruned.sort();
-    assert_eq!(pruned, [("sess_a".to_owned(), vec!["sess_a".to_owned()]), ("sess_gone".to_owned(), Vec::new())]);
-    assert_eq!(freed.load(Ordering::Relaxed), 7);
+    assert_eq!(pruned, [("sess_a".to_owned(), true), ("sess_gone".to_owned(), false)]);
+    assert_eq!(pass.freed(), 7);
     assert!(foreign.exists());
 }
 
-#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_a_week_old_goes_and_a_younger_one_stays() {
     let rig = Rig::new();
-    let results = rig.data().join("tool-results").join("sess_gone");
-    let (old, young) = (write(&results.join("1.txt"), 3), write(&results.join("2.txt"), 4));
-    age(&old, 8);
-    age(&young, 6);
-    let freed = Arc::new(AtomicU64::new(0));
-    rig.sweeper.sweep_results(STANDING, &CancellationToken::new(), &freed).await;
-    assert!(!old.exists() && young.exists());
-    assert_eq!(freed.load(Ordering::Relaxed), 3);
+    let result = write(&rig.data().join("tool-results").join("sess_gone").join("1.txt"), 3);
+    rig.sweeper.sweep_results(&after(STANDING, 6 * DAY)).await;
+    assert!(result.exists());
+    let pass = after(STANDING, 8 * DAY);
+    rig.sweeper.sweep_results(&pass).await;
+    assert!(!result.exists());
+    assert_eq!(pass.freed(), 3);
+}
+
+/// The running core's watch: anything written to the session's log and anything its terminal printed since it began refuses the
+/// removal, though neither runs any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_or_a_terminal_that_came_and_went_during_the_look_keeps_temp() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::mock::MockScopedFeeds;
+    use mixdog_core_api::mock::MockStatePublisher;
+    use mixdog_core_api::service::DomainService as _;
+    use mixdog_spawn::LocalProcessManager;
+    use mixdog_spawn::ProcessConfig;
+    use mixdog_spawn::service::ProcessFeeds;
+    use mixdog_spawn::service::TerminalService;
+    use mixdog_spawn::service::TerminalServiceConfig;
+
+    let tokens = mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let rig = mixdog_core_session::session::testing::Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let manager = LocalProcessManager::new(tokens.spawn_io, ProcessConfig::default());
+    let feeds = ProcessFeeds::new(manager.clone(), Arc::new(MockScopedFeeds::new(MockLimits::default())));
+    let terminal = TerminalService::new(manager.clone(), feeds, Arc::new(MockStatePublisher::default()), TerminalServiceConfig::default());
+    let (exec, _events) = crate::exec::build_exec(
+        &tokens,
+        dir.path(),
+        dir.path().join("launchers"),
+        "sh".into(),
+        Arc::default(),
+        mixdog_tools::exec::SkillRuntime { platform: "win32".into(), interpreter: "node".into(), entry: "skill-entry.mjs".into(), electron: false },
+        crate::exec::ExecHosts { ext_pool: Arc::new(mixdog_core_api::domain::mock::MockExtPool::new(1)), processes: manager },
+    );
+    let id = ThreadId::from("sess_look");
+    let watch = || CoreTemp::watch(&exec.runtime, &terminal, &directory, id.clone());
+    let unused = |watch: &CoreTemp| watch.while_unused(&mut || ());
+
+    let quiet = watch();
+    assert!(unused(&quiet));
+    drop(mixdog_store::log_epoch::writing(id.as_str()));
+    assert!(!unused(&quiet), "a turn wrote");
+    drop(quiet);
+
+    let without = watch();
+    let params = serde_json::json!({ "opId": "op-ensure", "tabId": "session-terminal:sess_look", "options": { "cwd": dir.path().to_string_lossy() } });
+    let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, CancellationToken::new());
+    terminal.call(CoreRequest { method: Method("terminal/ensure"), params, op: None, ctx }).await.unwrap();
+    assert_eq!(terminal.tabs().session_tabs("sess_look").len(), 1);
+    assert!(!unused(&without), "a terminal opened");
+    terminal.tabs().dispose_all();
 }
