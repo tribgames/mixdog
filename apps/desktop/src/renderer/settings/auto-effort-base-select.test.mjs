@@ -267,6 +267,8 @@ test('a failed external judgment is said in one line, and never for the built-in
   const fault = () => document.querySelector('.extensions-item-fault');
   assert.equal(fault().textContent, translate(FAILURE));
   assert.equal(fault().getAttribute('role'), 'status');
+  await render({ ...builtIn, kind: 'external', source: 'api', failed: true, failedCode: 'keyMissing' });
+  assert.equal(fault().textContent, translate('The API key is missing, so messages are sent at the base effort.'));
   await render({ ...builtIn, failed: true });
   assert.equal(fault(), null);
 });

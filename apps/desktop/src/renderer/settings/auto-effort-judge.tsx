@@ -207,7 +207,9 @@ export function AutoEffortJudgeRows({
         }
         fault={
           external && judge.failed === true
-            ? t('The last judgment failed, so the message was sent at the base effort.')
+            ? judge.failedCode === 'keyMissing'
+              ? t('The API key is missing, so messages are sent at the base effort.')
+              : t('The last judgment failed, so the message was sent at the base effort.')
             : undefined
         }
         control={

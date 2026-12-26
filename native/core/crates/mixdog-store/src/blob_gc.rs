@@ -17,8 +17,9 @@
 //!   `ownership.revalidate()` before scanning, after scanning, and before every `remove_file`.
 //! - **Phase 1 scope**: only single-link (`nlink == 1`) regular files larger than `INLINE_MAX` whose bytes parse strictly
 //!   (`deny_unknown_fields`) as a store-exclusive JSON slot schema (`CheckpointState`, non-empty `Vec<ReplacementEntry>`
-//!   with object bodies, `HeaderChange`, or `ModelSwitchEntry`) are eligible. Non-JSON blobs (images, attachments) and
-//!   untyped JSON slots are left untouched until their owners hold explicit references.
+//!   with object bodies, `HeaderChange`, or `ModelSwitchEntry`) are eligible; of the chosen blobs of a deleted session its
+//!   header too. Non-JSON blobs (images, attachments) and untyped JSON slots are left untouched until their owners hold
+//!   explicit references.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "blob GC file I/O runs only in maintenance lane jobs (lane proof arguments)")]
 
 use std::collections::HashMap;
@@ -57,6 +58,7 @@ use crate::schema::migration::COMPLETE_PATH;
 use crate::schema::migration::MANIFEST_PATH;
 use crate::schema::migration::QUARANTINE_DIR;
 use crate::schema::migration::STAGE_DIR;
+use crate::schema::record::Header;
 use crate::schema::record::HeaderChange;
 use crate::schema::record::ModelSwitchEntry;
 use crate::schema::record::ReplacementEntry;
@@ -276,6 +278,8 @@ pub struct BlobReapReport {
     pub deleted_files: u64,
     /// Total bytes unlinked in this pass.
     pub deleted_bytes: u64,
+    /// What the disk got back for them: the bytes it had given to the files that are gone.
+    pub freed_bytes: u64,
     /// Unreferenced files skipped because their OS hard-link count is not 1.
     pub skipped_hardlinked: u64,
     /// Unreferenced files skipped because they are not a Phase 1 strict JSON slot schema.
@@ -885,7 +889,7 @@ fn sweep_blobs(
                 }
             }
 
-            let Some(reclaimable) = inspect_candidate(&path, len, report) else {
+            let Some((reclaimable, disk_bytes)) = inspect_candidate(&path, &meta, chosen.is_some(), report) else {
                 continue;
             };
             if !reclaimable {
@@ -914,7 +918,9 @@ fn sweep_blobs(
             let tomb = tombstone_path(&shard_path);
             match std::fs::rename(&path, &tomb) {
                 Ok(()) => {
-                    let _ = std::fs::remove_file(&tomb);
+                    if std::fs::remove_file(&tomb).is_ok() {
+                        report.freed_bytes += disk_bytes;
+                    }
                     report.deleted_files += 1;
                     report.deleted_bytes += len;
                 }
@@ -936,42 +942,53 @@ fn interrupted(ownership: &dyn Ownership, cancel: &CancellationToken) -> Option<
     cancel.is_cancelled().then_some(BlobReapSkip::Cancelled)
 }
 
-/// Opens `path`, verifies link count == 1 on Windows, peeks the leading byte, and classifies the blob.
+/// Opens `path`, verifies link count == 1 on Windows, peeks the leading byte, and classifies the blob: whether it goes, and
+/// the bytes the disk gives it. `chosen`: a session's log named it as its own slot, so it is a slot whatever its value; the
+/// `session` record's is the session's opaque header, which no strict schema tells from another JSON object.
 /// Returns `None` if the file was skipped (vanished, unreadable, or hard-linked) so the caller should
 /// not count it under `skipped_non_slot`. The file handle is dropped before returning.
-fn inspect_candidate(path: &Path, expected_len: u64, report: &mut BlobReapReport) -> Option<bool> {
+fn inspect_candidate(path: &Path, meta: &std::fs::Metadata, chosen: bool, report: &mut BlobReapReport) -> Option<(bool, u64)> {
     let mut file = File::open(path).ok()?;
     #[cfg(windows)]
-    {
-        if windows_link_count(&file) != Some(1) {
+    let disk_bytes = match windows_links_and_disk_bytes(&file) {
+        Some((1, bytes)) => bytes,
+        _ => {
             report.skipped_hardlinked += 1;
             return None;
         }
-    }
-    #[cfg(not(windows))]
-    let _ = report;
+    };
+    #[cfg(unix)]
+    let disk_bytes = {
+        use std::os::unix::fs::MetadataExt;
+        let _ = report;
+        meta.blocks() * 512
+    };
 
     let mut first = [0u8; 1];
     file.read_exact(&mut first).ok()?;
     if first[0] != b'{' && first[0] != b'[' {
-        return Some(false);
+        return Some((false, disk_bytes));
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(expected_len).unwrap_or(0).min(MAX_BLOB_BYTES as usize + 1));
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0).min(MAX_BLOB_BYTES as usize + 1));
     bytes.push(first[0]);
     file.take(MAX_BLOB_BYTES).read_to_end(&mut bytes).ok()?;
-    Some(is_reclaimable_slot_blob(&bytes))
+    let is_slot = is_reclaimable_slot_blob(&bytes) || (chosen && serde_json::from_slice::<Header>(&bytes).is_ok());
+    Some((is_slot, disk_bytes))
 }
 
+/// How many names the file has, and the bytes the disk gives it.
 #[cfg(windows)]
-fn windows_link_count(file: &File) -> Option<u64> {
+fn windows_links_and_disk_bytes(file: &File) -> Option<(u32, u64)> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
-    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+    use windows_sys::Win32::Storage::FileSystem::FILE_STANDARD_INFO;
+    use windows_sys::Win32::Storage::FileSystem::FileStandardInfo;
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
 
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: `file` is a valid open file handle for the duration of the call, and `info` is a valid out-pointer.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
-    (ok != 0).then_some(u64::from(info.nNumberOfLinks))
+    let mut info = FILE_STANDARD_INFO::default();
+    let size = u32::try_from(std::mem::size_of::<FILE_STANDARD_INFO>()).ok()?;
+    // SAFETY: `file` is a valid open file handle for the duration of the call, and `info` is an out struct of the size told.
+    let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle() as _, FileStandardInfo, std::ptr::from_mut(&mut info).cast(), size) };
+    (ok != 0).then(|| (info.NumberOfLinks, u64::try_from(info.AllocationSize).unwrap_or(0)))
 }
 
 fn is_lower_hex(b: u8) -> bool {
