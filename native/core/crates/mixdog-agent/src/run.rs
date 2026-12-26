@@ -651,8 +651,6 @@ pub struct Run {
     /// The cache owner refused this send's attempt before anything was requested: the attempt that follows is that same
     /// first attempt, admitted, and announces nothing again.
     pub(crate) readmitting: bool,
-    /// The tools and prompt were written anew since the last answer: whichever account the next request goes to may read them.
-    pub(crate) front_renewed: bool,
     pub(crate) replay_repair_used: bool,
     pub(crate) tool_schema_drop_used: bool,
     pub(crate) step_effort: Option<crate::step_effort::PendingStep>,
@@ -836,7 +834,6 @@ impl Run {
             sent_tools: Default::default(),
             reissue: None,
             readmitting: false,
-            front_renewed: false,
             replay_repair_used: false,
             tool_schema_drop_used: false,
             step_effort: None,
@@ -1148,7 +1145,6 @@ impl Run {
         self.size_refusal_retry_used = false;
         self.reactive_overflow_error = None;
         self.model_notice_injected_this_iteration = false;
-        self.front_renewed = false;
         self.iterations += 1;
         self.compaction_guard.record_round();
         let model = if response.model.is_empty() { self.model.clone() } else { response.model.clone() };

@@ -183,11 +183,6 @@ pub(crate) fn rebind_thinking(original: &[AgentMessage], messages: &mut Vec<Agen
     changed || ended
 }
 
-/// The signed thinking of every message is unbound: what leads the request it was signed over reads otherwise now.
-pub(crate) fn unbind_thinking(messages: &mut Vec<AgentMessage>) -> bool {
-    rebind_thinking(&[], messages, RoundEnd::Continue)
-}
-
 pub(crate) fn repair_rejected_thinking(messages: &mut Vec<AgentMessage>) -> bool {
     let from = messages.iter().rposition(|m| matches!(m.source, Some(Source::CompactExecutionRecovery | Source::CompactSummary))).unwrap_or(0);
     drop_stale_thinking(messages, from, true, true)

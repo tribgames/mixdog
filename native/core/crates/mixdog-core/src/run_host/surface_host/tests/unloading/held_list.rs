@@ -462,36 +462,6 @@ async fn time_that_runs_out_inside_a_turn_waits_for_the_next() {
     }
 }
 
-/// A route left within a turn takes its cache along: the first request to the other one, and the first after a return,
-/// carry the current prompt and tools; until the next move they are held.
-#[tokio::test]
-async fn a_fallback_inside_a_turn_is_sent_the_front_written_anew() {
-    for route in ROUTES {
-        let new = updated(&sent_by_v1(route, json!({})).await);
-        let thread = ThreadId::from(THREAD);
-        *new.memory.0.lock().expect("memory") = "";
-        new.host.reconcile(&thread, true).await.expect("the turn start");
-        let boundary = async || {
-            let moved = new.host.migrate_exposure_with_pending(&thread, false).await.expect("the request boundary").is_some();
-            new.host.refresh_mcp(&thread).await.expect("the request boundary");
-            (moved, new.request().await)
-        };
-        let (moved, held) = boundary().await;
-        assert!(!moved && held.contains("the user likes tea") && held.contains("grep of v1"), "{route:?}: {held}");
-
-        for (at, now) in [(10, "the user likes cocoa"), (20, "")] {
-            *new.memory.0.lock().expect("memory") = now;
-            new.set("routeChangedAt", json!(at));
-            let (moved, sent) = boundary().await;
-            assert!(moved && sent.contains("grep of v2") && !sent.contains("grep of v1"), "{route:?} {at}: {sent}");
-            assert!(!sent.contains("the user likes tea") && sent.contains("cocoa") == !now.is_empty(), "{route:?} {at}: {sent}");
-            new.set("lastProviderSendAt", json!(at + 1));
-            *new.memory.0.lock().expect("memory") = "the user likes water";
-            assert_eq!(boundary().await, (false, sent), "{route:?} {at}: held again");
-        }
-    }
-}
-
 /// `readonly` narrows what runs at once and the list later; a restart in between changes nothing of that.
 #[tokio::test]
 async fn read_only_mode_refuses_at_once_and_keeps_the_sent_list() {

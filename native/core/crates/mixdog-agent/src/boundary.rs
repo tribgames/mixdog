@@ -406,7 +406,6 @@ impl Run {
                 self.provider_state = None;
                 self.baseline = None;
                 self.carry.prefix_guard = None;
-                self.front_renewed = true;
                 self.cache_break_intent = Some("tool_surface_bridge_migration".to_owned());
             }
             mcp.refresh().await;
@@ -867,50 +866,21 @@ impl Run {
         // folds nothing: the disk keeps the old history under the old prompt, and the run goes on from the rewritten
         // transcript it holds under the prompt it has.
         let stored = or_cancelled(&self.cancel, self.env.sink.replaced()).await.ok_or(AgentError::Aborted)?;
-        if stored {
-            self.take_folded_prompt().await?;
+        if stored
+            && let Some(mcp) = self.env.mcp.clone()
+            && let Some(system) = mcp.fold_compacted().await.map_err(AgentError::RequestTools)?
+        {
+            let leading = self.messages.iter().take_while(|m| m.message.role == Role::System).count();
+            // Compared with the set this run sends, not with what the store held: a fold another writer made first is
+            // taken too.
+            if !self.messages[..leading].iter().map(|m| &m.message).eq(system.iter().map(|m| &m.message)) {
+                self.messages.splice(..leading, system);
+                self.carry.prefix_guard = None;
+            }
         }
         // The rewritten transcript is a cold point whether or not the prompt moved: the run's tools are frozen anew for it.
         self.unfreeze_surface();
         self.adopt_request_tool_surface().await
-    }
-
-    /// Folds the session's prompt and takes it; whether it reads otherwise than the one the run sent.
-    async fn take_folded_prompt(&mut self) -> Result<bool, AgentError> {
-        let Some(mcp) = self.env.mcp.clone() else { return Ok(false) };
-        let Some(system) = mcp.fold_compacted().await.map_err(AgentError::RequestTools)? else { return Ok(false) };
-        self.front_renewed = true;
-        let leading = self.messages.iter().take_while(|m| m.message.role == Role::System).count();
-        // Compared with the set this run sends, not with what the store held: a fold another writer made first is
-        // taken too.
-        let moved = !self.messages[..leading].iter().map(|m| &m.message).eq(system.iter().map(|m| &m.message));
-        if moved {
-            self.messages.splice(..leading, system);
-            self.carry.prefix_guard = None;
-        }
-        Ok(moved)
-    }
-
-    /// The next request goes to an account that holds none of the conversation's cache: its tools and prompt are written anew
-    /// for it. Where they read otherwise, the thinking signed over the old ones is unbound and no continuation is kept, which
-    /// a later return to the account that made them would use.
-    pub(crate) async fn renew_front(&mut self) -> Result<(), AgentError> {
-        let tools = self.request_tools();
-        let moved = self.take_folded_prompt().await?;
-        self.front_renewed = true;
-        self.unfreeze_surface();
-        self.adopt_request_tool_surface().await?;
-        if moved || tools != self.request_tools() {
-            if crate::recovery::unbind_thinking(&mut self.messages) {
-                self.env.sink.replace(&self.messages, &Rewrite::default());
-            }
-            self.forget_transcript_readings();
-            self.provider_state = None;
-            self.provider_state_changed = true;
-            self.carry.prefix_guard = None;
-            self.rewrote_transcript();
-        }
-        Ok(())
     }
 
     /// Right after a settled response, while the cache it read is just written: a summary of the conversation it answered

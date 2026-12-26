@@ -207,22 +207,6 @@ pub(super) fn log_renewed(thread: &ThreadId, before: &Header, reason: &str, now:
     tracing::info!(thread = thread.as_str(), built_by = built_by(before), held_ms, reason, "[prompt-front] renewed");
 }
 
-/// Whether the route the front was last sent on was left since: the one the session stands on holds nothing of it.
-pub(super) fn route_left(header: &Header) -> bool {
-    sent_at(header).is_some_and(|sent| mixdog_js::to_number_of(header.get(ROUTE_CHANGED_AT)) >= sent)
-}
-
-/// Why a running turn writes its front anew.
-pub(super) fn lost_in_turn(header: &Header) -> &'static str {
-    if compaction_unsent(header) {
-        "compaction"
-    } else if route_left(header) {
-        "route"
-    } else {
-        "account"
-    }
-}
-
 /// Why the provider holds nothing worth keeping of the prefix the session was last sent with; `None` while it can: sent on
 /// this route, not compacted away since, its lifetime not over. A prefix that must not be sent again ([`safe`]) or has
 /// differed for [`HOLD_LIMIT_MS`] is worth nothing.
@@ -233,10 +217,8 @@ pub(super) fn lost(header: &Header, prefix: &dyn SentPrefix) -> Option<&'static 
     if !safe(header) {
         return Some("safety");
     }
-    if !was_sent(header) {
-        return Some(UNSENT);
-    }
-    if route_left(header) {
+    let Some(sent) = sent_at(header) else { return Some(UNSENT) };
+    if mixdog_js::to_number_of(header.get(ROUTE_CHANGED_AT)) >= sent {
         return Some("route");
     }
     if prefix.lapsed(header) {

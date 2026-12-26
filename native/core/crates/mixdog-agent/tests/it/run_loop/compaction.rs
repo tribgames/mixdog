@@ -875,30 +875,6 @@ async fn a_reloaded_history_is_sent_folded_with_the_thinking_of_its_appended_row
     assert!(replaced[0].0.iter().all(|message| message.message.thinking_blocks.is_none()));
 }
 
-/// A pool that would answer on another account sends nothing: the front is folded and read by whichever account it goes to
-/// next, with no thinking signed over the old one. Once answered, it is held again.
-#[tokio::test]
-async fn a_move_to_another_account_is_sent_the_front_written_anew() {
-    use mixdog_core_api::domain::cache_tail::TailRefusal;
-    let calls = turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]);
-    let mut h =
-        Harness::new(vec![Attempt::Reject(ProviderError::tail_refused(TailRefusal::AccountMoved)), calls, turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    let folds = Arc::new(FoldMcp::default());
-    h.mcp = Some(folds.clone());
-    let signed = json!({
-        "role": "assistant", "content": "step",
-        "thinkingBlocks": [{ "type": "thinking", "thinking": "t", "signature": "sig" }],
-    });
-    let signed = mixdog_agent::message_row::message_of_owned(signed).expect("a row");
-    let messages = vec![system_message("old rules"), AgentMessage::user("before"), signed, AgentMessage::user("go")];
-    finish(h.run(config(), vec![Echo::tool()], messages)).await;
-    assert_eq!(folds.folds(), 1);
-    let sent = h.provider.requests();
-    assert_eq!(wire_dump(&sent[1]), ["System:folded rules 1", "User:before", "Assistant:step", "User:go"]);
-    assert!(sent[1].messages.iter().all(|message| message.thinking_blocks.is_none()));
-    assert_eq!(sent.iter().map(|request| request.options.front_held).collect::<Vec<_>>(), [true, false, true]);
-}
-
 /// The rewrite of an expired history is made inside the send loop for a delegated agent session: its fold lands in the
 /// request that follows it, once.
 #[tokio::test]

@@ -321,8 +321,6 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         // gateway routes the model afresh.
         wire_pin: None,
         account_pin: o.account_pin,
-        // The proxy wire does not carry it, nor the refusal it asks for.
-        front_held: false,
         // No book of the server's session lives on this PC: a session send's owner judges each POST over the call's link
         // (`ProxyRunner::send` sets it), and a plain send goes out as Node 1.4.5 sent it.
         tail_gate: None,
@@ -1034,7 +1032,7 @@ fn refusal_out(r: TailRefusal) -> w::ProxyTailRefusal {
         TailRefusal::Skip(cold) => w::ProxyTailRefusal::Skip { cold: cold_out(cold) },
         TailRefusal::Wait(ticket) => w::ProxyTailRefusal::Wait { ticket },
         // The owner's own book judges here and never answers unjudged; were it to, the PC sends nothing either way.
-        TailRefusal::Stale | TailRefusal::Unjudged | TailRefusal::AccountMoved => w::ProxyTailRefusal::Stale,
+        TailRefusal::Stale | TailRefusal::Unjudged => w::ProxyTailRefusal::Stale,
     }
 }
 

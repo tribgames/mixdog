@@ -776,7 +776,7 @@ impl SideQuestions for SideQuestionService {
             Ok(_) => Err(SideFailure::Aborted),
             Err(_) if cancel.is_cancelled() => Err(SideFailure::Aborted),
             Err(mut error) => match error.tail_refusal.take() {
-                Some(TailRefusal::Stale | TailRefusal::Skip(_) | TailRefusal::Rebuild(_) | TailRefusal::Wait(_) | TailRefusal::AccountMoved) => {
+                Some(TailRefusal::Stale | TailRefusal::Skip(_) | TailRefusal::Rebuild(_) | TailRefusal::Wait(_)) => {
                     Ok(SideReply { content: String::new(), tool_call: false })
                 }
                 Some(TailRefusal::Unjudged) | None => Err(SideFailure::Failed(error.into_message())),
@@ -851,7 +851,7 @@ impl SideQuestions for SideQuestionService {
                     }
                     compacted = true;
                 }
-                TailRefusal::Skip(_) | TailRefusal::Rebuild(_) | TailRefusal::AccountMoved => return decline(&refusal.1),
+                TailRefusal::Skip(_) | TailRefusal::Rebuild(_) => return decline(&refusal.1),
                 // The owner of the transcript on another host could not be reached: nothing was sent.
                 TailRefusal::Unjudged => return Err(SideFailure::Failed(refusal.1)),
             }

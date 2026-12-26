@@ -158,11 +158,6 @@ pub enum TailRefusal {
     Stale,
     /// The owner, on another host, could not be reached to judge the attempt (the link to it went): it is not sent.
     Unjudged,
-    /// Another account than the one that served the conversation would answer ([`RequestOptions::front_held`]): its tools and
-    /// prompt are written anew first.
-    ///
-    /// [`RequestOptions::front_held`]: super::provider::RequestOptions::front_held
-    AccountMoved,
 }
 
 pub enum Verdict {

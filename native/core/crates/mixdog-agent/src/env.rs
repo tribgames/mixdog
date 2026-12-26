@@ -1362,7 +1362,7 @@ pub trait McpCatalog: Send + Sync {
     /// The prompt fold a compaction owes, taken with it: the session's prompt rebuilt from current sources (the settings
     /// its dropped notices told, the tools opened since), for the request that follows the compaction and writes the
     /// conversation anew anyway. The system messages of the session's prompt as it stands after the fold, moved or not;
-    /// `None` when the session's prompt is never rebuilt. A run that moves to another account owes the same fold.
+    /// `None` when the session's prompt is never rebuilt.
     async fn fold_compacted(&self) -> Result<Option<Vec<crate::message::AgentMessage>>, String> {
         Ok(None)
     }
