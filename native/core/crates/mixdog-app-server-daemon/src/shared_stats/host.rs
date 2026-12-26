@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::effort::EffortSnapshot;
+use mixdog_agent::effort::model_key;
 use mixdog_ai::accounts::AccountStore;
+use mixdog_ai::effort::EffortAuto;
 use mixdog_core::run_host::accounting_scope::role_of;
 use mixdog_core::run_host::workflow_surface::FeatureProbes;
 use mixdog_core_config::config::Config;
@@ -19,6 +21,7 @@ use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
 use mixdog_core_domains::domains::ai_account::usage::dashboard::UsageSources;
 use mixdog_ledger::quota::QuotaHistoryOptions;
 use mixdog_ledger::quota::get_quota_history;
+use mixdog_ledger::quota::quota_reading_at;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
@@ -30,6 +33,8 @@ use serde_json::Value;
 use super::catalogue;
 use super::catalogue::Id;
 use super::house::AppFacts;
+use super::house::Began;
+use super::house::Past;
 use super::house::Turn;
 use super::report::PlanRow;
 use super::report::Setup;
@@ -39,6 +44,8 @@ use crate::compose_domains::EnvReader;
 const MIN_SAMPLES: u64 = 10;
 /// A reading of a limit older than this says nothing of the day.
 const READING_MS: f64 = 36.0 * 3_600_000.0;
+/// So many turns of a session are read at once at the most.
+const PORTION: usize = 200;
 
 pub struct HostFacts {
     pub config: Config,
@@ -68,13 +75,22 @@ fn told_plan(value: &Value) -> Option<&str> {
 /// How far the weekly limit of `history` is used up, and what a percent of it is worth: both of a limit read lately alone, as
 /// the last window of a subscription may be months old.
 pub(super) fn week_of(history: &Value, now: f64) -> (Option<u32>, Option<f64>) {
-    let (focus, summary) = (&history["focus"], &history["summary"]);
+    let focus = &history["focus"];
     if !focus["readAt"].as_f64().is_some_and(|at| now - at < READING_MS) {
         return (None, None);
     }
-    let week = focus["usedPct"].as_f64().filter(|used| (0.0..=100.0).contains(used)).map(|used| used.round() as u32);
+    (focus["usedPct"].as_f64().and_then(percent), worth_of(history))
+}
+
+fn percent(used: f64) -> Option<u32> {
+    (0.0..=100.0).contains(&used).then(|| used.round() as u32)
+}
+
+/// What a percent of the window of `history` is worth.
+fn worth_of(history: &Value) -> Option<f64> {
+    let summary = &history["summary"];
     let worth = summary["costPerPercent"].as_f64().filter(|_| summary["estimateSamples"].as_u64().is_some_and(|samples| samples >= MIN_SAMPLES));
-    (week, worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd)))
+    worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd))
 }
 
 impl HostFacts {
@@ -94,7 +110,8 @@ impl HostFacts {
         on
     }
 
-    async fn plan(&self, subscription: Id, known: &[PlanRow]) -> Option<PlanRow> {
+    /// The plan of the subscription, and the provider and account it is signed in as.
+    async fn tier(&self, subscription: Id) -> Option<(&'static str, String, Id)> {
         for provider in catalogue::signed_in_as(subscription) {
             let account =
                 self.accounts.pool(provider).await.ok().and_then(|pool| pool.selected_id).filter(|id| !id.is_empty()).unwrap_or_else(|| "default".to_owned());
@@ -108,22 +125,29 @@ impl HostFacts {
                 None => self.usage.cached_oauth(provider, true).await.as_ref().and_then(tier),
             };
             if let Some(tier) = tier {
-                if let Some(known) = known.iter().find(|row| row.provider == subscription && row.tier == tier) {
-                    return Some(known.clone());
-                }
-                let (week_pct, usd_per_pct) = self.week(provider, account).await.unwrap_or_default();
-                return Some(PlanRow { provider: subscription, tier, week_pct, usd_per_pct });
+                return Some((provider, account, tier));
             }
         }
         None
     }
 
-    /// [`week_of`] the account.
-    async fn week(&self, provider: &str, account: String) -> Option<(Option<u32>, Option<f64>)> {
+    async fn plan(&self, subscription: Id, known: &[PlanRow]) -> Option<PlanRow> {
+        let (provider, account, tier) = self.tier(subscription).await?;
+        if let Some(known) = known.iter().find(|row| row.provider == subscription && row.tier == tier) {
+            return Some(known.clone());
+        }
+        let week = self.window(provider, &account, None).await;
+        let (week_pct, usd_per_pct) = week.map(|history| week_of(&history, (self.now)() as f64)).unwrap_or_default();
+        Some(PlanRow { provider: subscription, tier, week_pct, usd_per_pct })
+    }
+
+    /// The history of a weekly limit of the account: of the window called `anchor`, else of the last one.
+    async fn window(&self, provider: &str, account: &str, anchor: Option<String>) -> Option<Value> {
         let options = QuotaHistoryOptions {
             provider: Some(provider.to_owned()),
-            account: Some(account.clone()),
+            account: Some(account.to_owned()),
             window: Some("7D".to_owned()),
+            anchor,
             meter_providers: self.meter_providers.clone(),
             ..QuotaHistoryOptions::default()
         };
@@ -136,7 +160,44 @@ impl HostFacts {
         if text(selection, "provider") != provider || text(selection, "account") != account || !matches!(text(selection, "label"), "7D" | "W") {
             return None;
         }
-        Some(week_of(&history, now as f64))
+        Some(history)
+    }
+
+    /// How far the weekly limit was used up at each of `times`, the last of which is now, and what a percent of it was worth then.
+    async fn weeks(&self, provider: &str, account: &str, times: &[i64]) -> Vec<(Option<u32>, Option<f64>)> {
+        let mut weeks = vec![(None, None); times.len()];
+        let mut history = self.window(provider, account, None).await;
+        let Some(label) = history.as_ref().map(|history| text(&history["selection"], "label").to_owned()) else { return weeks };
+        if let (Some(last), Some(history)) = (weeks.last_mut(), &history) {
+            *last = week_of(history, (self.now)() as f64);
+        }
+        let past = times[..times.len().saturating_sub(1)].to_vec();
+        let (provider_, account_) = (provider.to_owned(), account.to_owned());
+        let read = move |conn: &_| past.iter().map(|at| quota_reading_at(conn, &provider_, &account_, &label, *at)).collect::<Result<Vec<_>, _>>();
+        let Some(ledger) = self.ledger.ledger().await.ok() else { return weeks };
+        let Ok(readings) = ledger.reader.share(false, read).await else { return weeks };
+        let mut open: Vec<usize> = Vec::new();
+        for (at, reading) in readings.into_iter().enumerate() {
+            if let Some((seen, used)) = reading.filter(|(seen, _)| ((times[at] - seen) as f64) < READING_MS) {
+                debug_assert!(seen <= times[at]);
+                weeks[at].0 = percent(used);
+                open.push(at);
+            }
+        }
+        // From the newest window back to the one the first of them is in.
+        while let Some(window) = history {
+            let (from, worth) = (window["period"]["fromMs"].as_f64().unwrap_or(f64::MIN), worth_of(&window));
+            open.retain(|at| {
+                let within = times[*at] as f64 >= from;
+                if within {
+                    weeks[*at].1 = worth;
+                }
+                !within
+            });
+            let Some(before) = window["period"]["previousAnchor"].as_str().filter(|_| !open.is_empty()) else { break };
+            history = self.window(provider, account, Some(before.to_owned())).await;
+        }
+        weeks
     }
 }
 
@@ -161,6 +222,55 @@ impl AppFacts for HostFacts {
             plans.extend(self.plan(*subscription, known).await);
         }
         plans
+    }
+
+    async fn plans_at(&self, used: &[Id], times: &[i64]) -> Vec<Vec<PlanRow>> {
+        let mut plans = vec![Vec::new(); times.len()];
+        for subscription in used {
+            let Some((provider, account, tier)) = self.tier(*subscription).await else { continue };
+            let weeks = self.weeks(provider, &account, times).await;
+            for (plans, (week_pct, usd_per_pct)) in plans.iter_mut().zip(weeks) {
+                plans.push(PlanRow { provider: *subscription, tier, week_pct, usd_per_pct });
+            }
+        }
+        plans
+    }
+
+    async fn past(&self, session: &str, since: i64) -> Option<Past> {
+        let mut after = uuid::Builder::from_unix_timestamp_millis(since.max(0) as u64, &[0; 10]).into_uuid().to_string();
+        let mut past: Option<Past> = None;
+        let mut settled = None;
+        loop {
+            let (sessions, id, from) = (self.sessions.clone(), session.to_owned(), after.clone());
+            let read = move |lane: &InLane<MaintenanceIo>| sessions.turns_on_lane(lane, &id, &from, PORTION);
+            let found = self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()??;
+            if past.is_none() {
+                let role = role_of(&found.header)?;
+                let of = |key: &str| found.header.get(key).and_then(Value::as_str).unwrap_or_default();
+                // An agent keeps the route it was made with; the Lead's may have been another then.
+                let keeps = of("owner") == "agent" && !EffortAuto::resolve(&found.header, true).is_auto();
+                settled = keeps.then(|| (of("provider").to_owned(), model_key(of("model")), of("effort").to_owned()));
+                past = Some(Past { role, source: of("sourceType").to_owned(), turns: Vec::new() });
+            }
+            let read = found.turns.len();
+            after = found.turns.last().map(|(turn, _)| turn.clone()).unwrap_or_default();
+            let began = |(turn, body): (String, Value)| {
+                // The name of a turn holds the time it was made.
+                let (seconds, nanos) = uuid::Uuid::parse_str(&turn).ok()?.get_timestamp()?.to_unix();
+                let sent = match EffortSnapshot::from_body(&body) {
+                    // The automatic adjustment may have changed the effort at each step, which is not kept in one place.
+                    Some(sent) => (!sent.judged).then_some((sent.provider, sent.model, sent.effort)),
+                    None => settled.clone(),
+                };
+                Some(Began { at: seconds as i64 * 1000 + i64::from(nanos / 1_000_000), turn, sent })
+            };
+            let past = past.as_mut()?;
+            past.turns.extend(found.turns.into_iter().filter_map(began));
+            if read < PORTION {
+                break;
+            }
+        }
+        past
     }
 
     async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {

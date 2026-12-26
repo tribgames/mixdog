@@ -110,6 +110,14 @@ pub fn encode_usage_id(id: &str) -> Vec<u8> {
     }
 }
 
+/// The record id [`encode_usage_id`] stored.
+pub(crate) fn decode_usage_id(id: &[u8]) -> String {
+    match id {
+        [0, digest @ ..] => digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        id => String::from_utf8_lossy(id.get(1..).unwrap_or_default()).into_owned(),
+    }
+}
+
 /// The rates key that holds one request's 1-hour cache-write token count.
 const CACHE_1H_KEY: &str = "\"cacheWrite1hTokens\":";
 

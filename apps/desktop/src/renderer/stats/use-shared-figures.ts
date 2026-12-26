@@ -16,7 +16,7 @@ interface Answer {
   awaits?: unknown;
 }
 const OFFLINE: Answer = { figures: 'offline' };
-const AGAIN_MS = 10_000;
+const AGAIN_MS = 3_000;
 
 async function readFigures(api: StatsApi | undefined, query: { period: StatsPeriod; held?: true }): Promise<Answer> {
   const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [query] }])) ?? [];
@@ -51,6 +51,7 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     async (period: StatsPeriod, awaited: unknown) => {
       if (!awaited || following.current.has(period)) return;
       following.current.add(period);
+      let renewed = false;
       for (let awaits: unknown = awaited; awaits; ) {
         await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
         if (!live.current) break;
@@ -65,7 +66,9 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
         );
         const changed = Boolean(answer.text) && answer.text !== texts.current.get(period);
         if (changed) show(period, answer);
-        if (changed && awaits !== 'report') break;
+        // The days before joining may come in two files: it ends with one that stays the same.
+        if (awaits === 'file' && renewed && !changed) break;
+        renewed ||= changed && awaits === 'file';
         awaits = answer.awaits;
       }
       following.current.delete(period);

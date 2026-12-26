@@ -254,6 +254,30 @@ async fn the_input_of_a_turn_is_found_by_the_name_its_change_record_has() {
     assert_eq!(input("nope").await, None);
 }
 
+/// The message that began each turn is read in the order of the turns, a portion after another, as its newest amend left it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turns_of_a_session_are_read_in_portions() {
+    let env = Env::new();
+    let header = json!({ "agent": "lead", "sourceType": "lead", "sourceName": "Agent:x", "owner": "cli", "effort": "high" });
+    let w = env.create_from("s1", rec(json!({"k":"session","v":2,"id":"s1","log_id":LOG_ID,"header":{"inline":header}}))).await;
+    let of = |iid: &str, turn: &str| {
+        rec(
+            json!({"k":"item","iid":iid,"turn":turn,"role":"user","form":"message","model":true,"visible":true,"refs":[],"body":{"inline":{"content":iid,"role":"user"}}}),
+        )
+    };
+    let amend = rec(json!({"k":"amend","iid":"c","refs":[],"body":{"inline":{"content":"c!","role":"user"}}}));
+    let (_w, _) = env.commit(w, vec![of("a", "t1"), of("b", "t2"), of("b2", "t2"), of("c", "t3"), amend, of("d", "t4")]).await;
+    let turns = async |after: &'static str| {
+        let store = env.store.clone();
+        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turns_on_lane(lane, "s1", after, 2).unwrap().unwrap();
+        let found = tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap();
+        assert_eq!((&found.header["owner"], &found.header["effort"], &found.header["sourceName"]), (&json!("cli"), &json!("high"), &json!("agent:x")));
+        found.turns.into_iter().map(|(turn, body)| format!("{turn} {}", body["content"].as_str().unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(turns("t1").await, ["t2 b", "t3 c!"]);
+    assert_eq!(turns("t3").await, ["t4 d"]);
+}
+
 /// Every batch's catalog head shares the values of the session's header instead of copying them, whether or not the batch
 /// before is still held; a batch that changes the header carries the change and still shares the rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

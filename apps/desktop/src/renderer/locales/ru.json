@@ -8211,6 +8211,7 @@
   "Your ssh config forwards ports for {{name}}, and Mixdog could not set them aside for this connection. If you continue, these forwards also run while connected:": "Ваша конфигурация SSH переадресует порты для {{name}}, но исключить их для этого подключения не удалось. Если продолжить, эти переадресации также будут работать во время подключения:",
   "Your ssh config forwards ports for {{name}}, and the app could not set them aside for this connection. If you continue, these forwards also run while connected:": "Ваша конфигурация SSH переадресует порты для {{name}}, но исключить их для этого подключения не удалось. Если продолжить, эти переадресации также будут работать во время подключения:",
   "Your title and experience level.": "Обращение к вам и уровень опыта.",
+  "Your usage of the last 7 days is included right away.": "Данные об использовании за последние 7 дней учитываются сразу.",
   "Your work continues on your PC. Retry this screen or reload the interface.": "Ваша работа продолжается на ПК. Повторите попытку на этом экране или перезагрузите интерфейс.",
   "Zone: Below": "Снизу",
   "Zone: Composer": "Поле ввода",

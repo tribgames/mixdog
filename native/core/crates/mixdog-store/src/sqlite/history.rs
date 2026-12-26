@@ -421,6 +421,59 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    /// The header members a listing reads of `session`, and the messages that began its turns after the one named `after`, by the
+    /// names of the turns and as they were sent: at most `most`, so that a long session is read in portions. None where the index
+    /// has no such session. A message the log cannot tell is `Null`.
+    pub fn turns_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, after: &str, most: usize) -> Result<Option<SessionTurns>, DbError> {
+        let found = self.with_of(&[session], |c| {
+            let header = c
+                .prepare_cached("SELECT source_fold,listed FROM sessions WHERE id=?1 AND deleted=0")?
+                .query_row([session], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))
+                .optional()?;
+            let Some(header) = header else { return Ok(None) };
+            let mut turns = c.prepare_cached(TURNS_SQL)?;
+            let turns = turns.query_map(params![session, after, most as i64], |r| {
+                let pos = FramePos { ordinal: r.get::<_, i64>(1)? as u64, file_no: r.get(2)?, offset: r.get::<_, i64>(3)? as u64 };
+                Ok((r.get::<_, String>(0)?, pos, r.get::<_, i64>(4)? as u64))
+            })?;
+            Ok(Some((header, turns.collect::<rusqlite::Result<Vec<_>>>()?)))
+        })?;
+        let Some(((source_name, listed), turns)) = found else { return Ok(None) };
+        let mut header: serde_json::Map<_, _> = listed.and_then(|listed| serde_json::from_str(&listed).ok()).unwrap_or_default();
+        header.insert("id".to_owned(), session.into());
+        header.insert("sourceName".to_owned(), source_name.into());
+        let folder = self.shared.data.join("sessions").join(session);
+        let mut reader = crate::log::FrameReader::default();
+        let mut body = |pos, len| match reader.read(lane, &folder, pos, len) {
+            Ok(crate::schema::record::Record::Item(item)) => item.body,
+            Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
+            _ => crate::schema::blob::Slot::Inline(serde_json::Value::Null),
+        };
+        let turns = turns.into_iter().map(|(turn, pos, len)| match body(pos, len) {
+            crate::schema::blob::Slot::Inline(body) => (turn, body),
+            _ => (turn, serde_json::Value::Null),
+        });
+        Ok(Some(SessionTurns { header, turns: turns.collect() }))
+    }
+}
+
+/// The names of turns sort by the time they began.
+const TURNS_SQL: &str = "SELECT t.turn,
+        COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len)
+     FROM (SELECT turn, min(ordinal) AS ordinal FROM history WHERE session = ?1 AND model = 1 AND turn > ?2 GROUP BY turn ORDER BY turn LIMIT ?3) t
+     CROSS JOIN history h ON h.session = ?1 AND h.ordinal = t.ordinal
+     LEFT JOIN amends a ON a.session = ?1 AND a.ordinal =
+        (SELECT max(ordinal) FROM amends WHERE session = ?1 AND target_ordinal = h.ordinal)
+     ORDER BY t.turn";
+
+/// What [`SqliteStore::turns_on_lane`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionTurns {
+    pub header: serde_json::Map<String, serde_json::Value>,
+    pub turns: Vec<(String, serde_json::Value)>,
+}
+
 /// What [`SqliteStore::turn_input_on_lane`] found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnInput {

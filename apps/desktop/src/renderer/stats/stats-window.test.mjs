@@ -228,9 +228,9 @@ test('nothing is asked again while the window stays open', async (t) => {
 });
 
 const seconds = (t, count) => act(async () => t.mock.timers.tick(count * 1000));
-/** Lets `count` times ten seconds pass, each with its answer. */
+/** Lets `count` times three seconds pass, each with its answer. */
 async function rounds(t, count) {
-  for (let round = 0; round < count; round++) await seconds(t, 10);
+  for (let round = 0; round < count; round++) await seconds(t, 3);
 }
 
 test('after joining it fills by itself once the first report is in the file, and asks no more', async (t) => {
@@ -244,12 +244,15 @@ test('after joining it fills by itself once the first report is in the file, and
   await rounds(t, 2);
   assert.deepEqual([host.asked.length, filled()], [2, false]);
   answers[7] = { figures: sharedFigures() };
-  await seconds(t, 9);
+  await seconds(t, 2);
   assert.equal(filled(), false);
   await seconds(t, 1);
   assert.deepEqual([host.asked.length, filled()], [3, true]);
+  // The file came in the middle of the days before; the next one has them all.
+  const { share } = sharedFigures();
+  answers[7] = { figures: sharedFigures(7, { share: { ...share, all: { rows: share.all.rows.slice(0, 1) } } }) };
   await rounds(t, 6);
-  assert.equal(host.asked.length, 3);
+  assert.equal(host.asked.length, 5, 'it ends with one that stays the same');
 });
 
 test('after joining it stops asking once the core awaits nothing more, and when it is closed', async (t) => {
@@ -288,6 +291,8 @@ test('who joins while the window stands open sees it fill as well', async (t) =>
   await rounds(t, 2);
   assert.ok(texts('.pubstats-menu button').length > 1);
   assert.equal(host.asked.length, 2);
+  await rounds(t, 4);
+  assert.equal(host.asked.length, 3);
 });
 
 test('while it loads every page has its places, and no word or colour of the placeholders', async (t) => {

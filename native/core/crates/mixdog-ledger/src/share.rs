@@ -10,12 +10,14 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::append::UsageRecord;
+use crate::append::decode_usage_id;
 use crate::db::Connection;
 use crate::db::OptionalExtension;
 use crate::db::Transaction;
 use crate::db::TransactionBehavior;
 use crate::db::params;
 use crate::error::Result;
+use crate::measure::NO_USAGE_COST_SOURCE;
 use crate::measure::is_unmeasuring_provider;
 
 pub const DAY_MS: i64 = 86_400_000;
@@ -107,11 +109,8 @@ impl Counted {
     fn of(row: &UsageRecord, tag: &ShareTag, used: Vec<&'static str>) -> Self {
         let rates = row.rates.as_deref().and_then(|rates| serde_json::from_str::<Value>(rates).ok());
         let output_known = rates.as_ref().and_then(|rates| rates.get("outputTokensKnown")) != Some(&Value::Bool(false));
-        let tokens = row.input + row.cache_write + row.output;
         Self {
             role: tag.role.clone(),
-            provider: row.provider.clone(),
-            model: row.model.clone(),
             effort: tag.effort.clone(),
             auto: tag.auto,
             thread: tag.thread.clone(),
@@ -119,13 +118,23 @@ impl Counted {
             checkpoint: tag.checkpoint.clone(),
             request: tag.request,
             failed: row.status == "failed",
-            tokens: (output_known && tokens > 0.0 && !is_unmeasuring_provider(&row.provider)).then_some(tokens),
             usd: row.cost_usd,
-            speed: (output_known && row.output > 0.0 && row.duration_ms > 0.0).then_some((row.output, row.duration_ms)),
             ttft_ms: row.ttft_ms.filter(|ms| *ms > 0.0),
             task_ms: tag.task_ms,
-            ended: false,
             used: used.into_iter().map(str::to_owned).collect(),
+            ..Self::measured(row.provider.clone(), row.model.clone(), output_known, row.input + row.cache_write, row.output, row.duration_ms)
+        }
+    }
+
+    /// The figures of a request; `input` is what the model had not read before.
+    fn measured(provider: String, model: String, output_known: bool, input: f64, output: f64, duration_ms: f64) -> Self {
+        let tokens = input + output;
+        Self {
+            tokens: (output_known && tokens > 0.0 && !is_unmeasuring_provider(&provider)).then_some(tokens),
+            speed: (output_known && output > 0.0 && duration_ms > 0.0).then_some((output, duration_ms)),
+            provider,
+            model,
+            ..Self::default()
         }
     }
 }
@@ -201,6 +210,9 @@ pub struct State {
     /// The last day whose report has its [`Measured`].
     #[serde(default)]
     pub measured: i64,
+    /// What was used before the consent is still to be told ([`earlier`]). No day is closed until then.
+    #[serde(default)]
+    pub earlier: bool,
 }
 
 impl State {
@@ -459,6 +471,88 @@ pub fn ran(conn: &Connection, from: i64, to: i64) -> Result<Vec<Ran>> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
+/// So many records are read at once at the most.
+const PORTION: usize = 1000;
+
+/// A request of the ledger as it is counted, but for what the ledger does not hold: its agent, effort and task. `row.thread` is
+/// its session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Earlier {
+    pub at: i64,
+    pub id: String,
+    /// The kind of session it was sent for.
+    pub source: String,
+    pub row: Counted,
+}
+
+/// A [`PORTION`] of those from `from` through `to`, the oldest first, and where the next one begins; none after the last.
+pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, Option<i64>)> {
+    let mut statement = conn.prepare_cached(
+        "SELECT e.ts,e.id,e.route,s.value,e.input,e.output,e.cache_write,e.cost_usd,e.duration_ms,COALESCE(r.status,'completed'),f.ttft_ms
+         FROM usage_events e CROSS JOIN usage_sessions s ON s.id=e.session LEFT JOIN usage_requests r ON r.id=e.id
+         LEFT JOIN usage_request_first_output f ON f.id=e.id WHERE e.ts>=?1 AND e.ts<=?2 ORDER BY e.ts LIMIT ?3",
+    )?;
+    let mut routes = std::collections::HashMap::new();
+    let (mut read, mut last, mut found) = (0, from, Vec::new());
+    let mut rows = statement.query(params![from, to, PORTION as i64])?;
+    while let Some(row) = rows.next()? {
+        (read, last) = (read + 1, row.get(0)?);
+        let route = match routes.entry(row.get::<_, i64>(2)?) {
+            std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
+            std::collections::hash_map::Entry::Vacant(new) => {
+                let route = conn.prepare_cached("SELECT signature FROM usage_routes WHERE id=?1")?.query_row([*new.key()], |r| r.get::<_, String>(0))?;
+                new.insert(serde_json::from_str::<Vec<Value>>(&route).unwrap_or_default())
+            }
+        };
+        let part = |at: usize| route.get(at).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let status: String = row.get(9)?;
+        // A step that only waits has no usage and is none; its request is recorded when it is answered.
+        if part(6) != "live" || (part(4) == NO_USAGE_COST_SOURCE && status == "completed") {
+            continue;
+        }
+        let known = !part(5).contains("\"outputTokensKnown\":false");
+        let (provider, tokens, output, duration): (_, f64, f64, f64) = (part(0), row.get::<_, f64>(4)? + row.get::<_, f64>(6)?, row.get(5)?, row.get(8)?);
+        let counted = Counted {
+            thread: row.get(3)?,
+            request: status != "cancelled",
+            failed: status == "failed",
+            usd: row.get(7)?,
+            ttft_ms: row.get::<_, Option<f64>>(10)?.filter(|ms| *ms > 0.0),
+            ..Counted::measured(provider, part(1), known, tokens, output, duration)
+        };
+        found.push(Earlier { at: last, id: decode_usage_id(row.get_ref(1)?.as_blob().unwrap_or_default()), source: part(3), row: counted });
+    }
+    if read < PORTION {
+        return Ok((found, None));
+    }
+    // More of the same moment may follow: they are read together.
+    let whole = found.iter().take_while(|request| request.at < last).count();
+    if last == from {
+        return Ok((found, Some(last + 1)));
+    }
+    found.truncate(whole);
+    Ok((found, Some(last)))
+}
+
+/// Counts requests made before the consent on the day it was given: time, id and row. One that is counted already is not again.
+pub fn count_earlier(conn: &mut Connection, epoch: &str, rows: &[(i64, String, Counted)]) -> Result<()> {
+    within(conn, epoch, |tx, state| if state.earlier { rows.iter().try_for_each(|(at, id, row)| insert(tx, *at, id, row)) } else { Ok(()) })
+}
+
+/// Keeps the reports of the days up to `last`, those before the consent, for sending at once. That happens once.
+pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, now: i64, reports: &[(i64, String)]) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        if !std::mem::take(&mut state.earlier) {
+            return Ok(());
+        }
+        for (day, body) in reports {
+            put(tx, &format!("{REPORT}{day:07}"), &Sealed { body: body.clone(), due: now, revision: next_revision(tx)? })?;
+        }
+        state.sealed = state.sealed.max(last);
+        delete_range(tx, ROW, &row_key(state.end_of(last)))
+    })
+}
+
 /// The last [`note_measured`] of this consent.
 pub fn measured(conn: &Connection) -> Result<Option<Measured>> {
     get(conn, MEASURED)
@@ -525,7 +619,8 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
         forget(&tx)?;
         delete(&tx, RETRY)?;
         let sealed = now.div_euclid(DAY_MS) - 2;
-        put(&tx, STATE, &State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0 })?;
+        let state = State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0, earlier: true };
+        put(&tx, STATE, &state)?;
     }
     Ok(tx.commit()?)
 }
@@ -696,6 +791,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn earlier_requests_are_read_in_portions_each_once_and_whole_moments() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        let route = json!(["openai", "m", "api", "cli", "catalog", r#"{"outputTokensKnown":false}"#, "live", 0]).to_string();
+        conn.execute("INSERT INTO usage_routes VALUES (1,?1)", [route]).unwrap();
+        conn.execute("INSERT INTO usage_sessions VALUES (1,'s')", []).unwrap();
+        for n in 0..PORTION as i64 + 3 {
+            // The end of the first portion is in the middle of a moment.
+            let (id, ts) = (crate::append::encode_usage_id(&format!("{n:064x}")), n.min(PORTION as i64 - 2));
+            conn.execute("INSERT INTO usage_events VALUES (?1,?2,20260101,1,1,1,1,1,0,0.5,9)", params![id, ts]).unwrap();
+        }
+        let (first, next) = earlier(&conn, 0, i64::MAX).unwrap();
+        let (second, end) = earlier(&conn, next.unwrap(), i64::MAX).unwrap();
+        assert_eq!((first.len(), second.len(), end), (PORTION - 2, 5, None));
+        let ids: std::collections::BTreeSet<_> = first.iter().chain(&second).map(|request| request.id.clone()).collect();
+        assert_eq!((ids.len(), ids.first().unwrap().len()), (PORTION + 3, 64));
+        let row = &first[0].row;
+        assert_eq!((row.thread.as_str(), row.request, row.tokens, row.speed, row.usd), ("s", true, None, None, Some(0.5)));
+    }
 
     #[test]
     fn output_is_unmeasured_only_by_the_flag_of_the_rates_however_they_are_written() {

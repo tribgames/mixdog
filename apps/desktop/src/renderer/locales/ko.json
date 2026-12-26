@@ -7935,6 +7935,7 @@
   "Your ssh config forwards ports for {{name}}, and Mixdog could not set them aside for this connection. If you continue, these forwards also run while connected:": "ssh 설정에 {{name}}의 포트 포워딩이 지정되어 있으며, 이번 연결에서 이를 제외하지 못했습니다. 계속하면 연결된 동안 아래 포트 포워딩도 함께 동작합니다:",
   "Your ssh config forwards ports for {{name}}, and the app could not set them aside for this connection. If you continue, these forwards also run while connected:": "ssh 설정에 {{name}} 포트 포워딩이 있어 이번 연결에서 빼지 못했습니다. 계속하면 연결된 동안 아래 포워딩도 함께 동작합니다:",
   "Your title and experience level.": "호칭과 숙련도",
+  "Your usage of the last 7 days is included right away.": "최근 7일 사용량부터 바로 반영합니다.",
   "Your work continues on your PC. Retry this screen or reload the interface.": "PC의 작업은 계속 진행됩니다. '다시 시도'를 누르거나, 문제가 지속되면 '인터페이스 다시 불러오기'를 누르세요.",
   "Zone: Below": "하단",
   "Zone: Composer": "컴포저",
