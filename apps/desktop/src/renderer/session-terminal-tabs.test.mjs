@@ -168,9 +168,10 @@ test('the PC and a phone show the terminals the core has, and neither numbers a 
   );
   const sid = 'tabs-shared';
   const first = sessionTerminalId(sid);
-  const row = (n, core = 'run-1') => ({ id: n === 1 ? first : `${first}:${n}`, terminal: { core, incarnation: n } });
+  const row = (n) => ({ id: n === 1 ? first : `${first}:${n}` });
+  let run = 'run-1';
   const lists = (...rows) => {
-    for (const device of [pc, phone]) device.followCoreTerminals(rows);
+    for (const device of [pc, phone]) device.followCoreTerminals(rows, run);
   };
   const shown = (device) => device.getSessionTerminalTabs(sid).tabs.map((tab) => tab.name ?? tab.n);
   pc.openSessionTerminalTab(sid);
@@ -205,9 +206,10 @@ test('the PC and a phone show the terminals the core has, and neither numbers a 
   assert.deepEqual(shown(pc), [1, 'build', 3]);
 
   // A core that started again takes no tab away, and a session keeps its last one.
-  for (const device of [pc, phone]) device.followCoreTerminals(undefined);
-  lists(row(1, 'run-2'));
-  lists(row(2, 'run-3'));
+  run = 'run-2';
+  lists(row(1));
+  run = 'run-3';
+  lists(row(2));
   assert.deepEqual(
     [shown(pc), shown(phone)],
     [
@@ -215,8 +217,8 @@ test('the PC and a phone show the terminals the core has, and neither numbers a 
       [1, 2, 3],
     ]
   );
-  lists(row(2, 'run-3'), { ...row(1, 'run-3'), id: 'session-terminal:alone' });
-  lists(row(2, 'run-3'));
+  lists(row(2), { id: 'session-terminal:alone' });
+  lists(row(2));
   assert.equal(pc.getSessionTerminalTabs('alone').tabs.length, 1);
 });
 

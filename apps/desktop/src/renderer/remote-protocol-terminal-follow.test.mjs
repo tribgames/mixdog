@@ -513,7 +513,7 @@ test('a tab an older core answers without a terminal name is judged by no list, 
 });
 
 /** The adapter installed on a client whose core lists what `list` says and answers every ensure and attach with a running terminal. */
-function adapterPage(t) {
+function adapterPage(t, page = { epoch: 'core-1' }) {
   installTestDom(t);
   let tabs;
   const storeListeners = new Set();
@@ -533,6 +533,7 @@ function adapterPage(t) {
     },
     store: {
       section: (name) => (name === 'terminalTabs' && tabs !== undefined ? { value: tabs } : undefined),
+      appFeed: () => ({ id: 'app', epoch: page.epoch, seq: 1 }),
       subscribe: (listener) => {
         storeListeners.add(listener);
         return () => storeListeners.delete(listener);
@@ -612,15 +613,22 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
 });
 
 test('the phone shows the tabs the PC opened in a session, and another PC’s list takes none away', async (t) => {
-  const { getSessionTerminalTabs } = await import('./session-terminal-tabs.ts');
-  const { list, stop } = adapterPage(t);
+  const { getSessionTerminalTabs, openSessionTerminalTab } = await import('./session-terminal-tabs.ts');
+  const page = { epoch: 'core-1' };
+  const { list, notify, stop } = adapterPage(t, page);
   const shown = () => getSessionTerminalTabs('shared').tabs.map((tab) => tab.n);
   list(listing(['session-terminal:shared', 1], ['session-terminal:shared:2', 2]));
   assert.deepEqual(shown(), [1, 2]);
+  openSessionTerminalTab('shared');
+  notify({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
+  page.epoch = 'core-2';
+  notify({ type: 'status', status: { state: 'ready' } });
+  list(listing());
+  assert.deepEqual(shown(), [1, 2, 3], 'nor does the PC’s next core, which has no terminal yet');
   stop();
-  const other = adapterPage(t);
+  const other = adapterPage(t, { epoch: 'other' });
   other.list(listing(['session-terminal:elsewhere', 1]));
-  assert.deepEqual(shown(), [1, 2]);
+  assert.deepEqual(shown(), [1, 2, 3]);
   other.stop();
 });
 

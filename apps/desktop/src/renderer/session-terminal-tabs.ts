@@ -9,6 +9,8 @@ export interface SessionTerminalTab {
   cwd?: string;
   /** The user's name for the tab; it replaces the shell name. */
   name?: string;
+  /** Its terminal was ended on another device: the tab is not shown unless that terminal starts again. */
+  ended?: true;
 }
 
 interface SessionTerminalTabsState {
@@ -79,6 +81,7 @@ function parseState(sessionId: string, raw: unknown): SessionTerminalTabsState |
       shell: typeof item.shell === 'string' ? item.shell : '',
       ...(typeof item.cwd === 'string' && item.cwd ? { cwd: item.cwd } : {}),
       ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim() } : {}),
+      ...(item.ended ? { ended: true } : {}),
     });
   }
   const activeId = tabs.some((tab) => tab.id === value.activeId) ? (value.activeId as string) : (tabs[0]?.id ?? '');
@@ -124,14 +127,10 @@ interface CoreTerminal {
   tab: number;
   shell?: string | null;
   cwd?: string | null;
-  /** Which run of the core it is of. */
-  core?: string;
 }
 
-/** The session terminals the core last listed, whichever device opened them; null while it lists none. */
-let listed: ReadonlyMap<string, CoreTerminal> | null = null;
-/** The tabs whose terminal another device ended: one started again under its id takes its tab back. */
-const ended = new Map<string, SessionTerminalTab | undefined>();
+/** The session terminals the core last listed, whichever device opened them, and which run of it did; null while it lists none. */
+let listed: { run?: string; terminals: ReadonlyMap<string, CoreTerminal> } | null = null;
 /** The terminals this window ends itself: their tab is closed already, or starts anew. */
 const endingHere = new Set<string>();
 
@@ -227,6 +226,7 @@ function heldState(sessionId: string): SessionTerminalTabsState {
   let state = states.get(sessionId);
   if (!state) {
     state = parseState(sessionId, readStored()[sessionId]) ?? listedState(sessionId) ?? initialState(sessionId);
+    if (state.tabs.some((tab) => tab.ended)) state = { ...state, tabs: state.tabs.filter((tab) => !tab.ended) };
     states.set(sessionId, state);
   }
   return state;
@@ -234,7 +234,7 @@ function heldState(sessionId: string): SessionTerminalTabsState {
 
 /** The tabs of a session this device has none of its own for, where the core has some. */
 function listedState(sessionId: string): SessionTerminalTabsState | null {
-  const tabs = [...(listed?.values() ?? [])]
+  const tabs = [...(listed?.terminals.values() ?? [])]
     .filter((entry) => entry.sessionId === sessionId)
     .sort((a, b) => a.tab - b.tab);
   return tabs.length ? parseState(sessionId, { tabs: tabs.map((entry) => ({ ...entry, n: entry.tab })) }) : null;
@@ -247,9 +247,9 @@ export function getSessionTerminalTabs(sessionId: string): SessionTerminalTabsSt
   if (known?.state === state) return known.shown;
   const away = awayIds(sessionId);
   let next = state;
-  if (state.tabs.some((tab) => away.has(tab.id))) {
+  const here = (tab: SessionTerminalTab) => !away.has(tab.id) && !tab.ended;
+  if (!state.tabs.every(here)) {
     const at = state.tabs.findIndex((tab) => tab.id === state.activeId);
-    const here = (tab: SessionTerminalTab) => !away.has(tab.id);
     const active = state.tabs.slice(Math.max(at, 0)).find(here) ?? state.tabs.findLast(here);
     next = { ...state, tabs: state.tabs.filter(here), activeId: active?.id ?? '' };
   }
@@ -268,7 +268,8 @@ function freeNumber(sessionId: string, state: SessionTerminalTabsState): number 
   let next = state.nextN;
   if (own) next = Math.max(next, parseState(sessionId, readStored()[sessionId])?.nextN ?? 0);
   for (const held of openWindows().values()) if (held.sessionId === sessionId) next = Math.max(next, held.nextN);
-  for (const entry of listed?.values() ?? []) if (entry.sessionId === sessionId) next = Math.max(next, entry.tab + 1);
+  for (const entry of listed?.terminals.values() ?? [])
+    if (entry.sessionId === sessionId) next = Math.max(next, entry.tab + 1);
   return next;
 }
 
@@ -403,8 +404,8 @@ export function openSessionTerminalTab(sessionId: string, shell = '', cwd = ''):
   return tab;
 }
 
-/** Adds a tab for each listed terminal this device lacks; the active tab is
- *  unchanged. An existing tab keeps its shell: a changed shell respawns the
+/** Adds a tab for each listed terminal this device lacks and shows one marked
+ *  `ended` again; the active tab is unchanged. An existing tab keeps its shell: a changed shell respawns the
  *  tab's process (TerminalPane), and the core only reports the one it runs. */
 export function adoptSessionTerminalTabs(
   sessionId: string,
@@ -419,10 +420,12 @@ export function adoptSessionTerminalTabs(
       continue;
     if (state.tabs.some((tab) => tab.n === n) || added.some((tab) => tab.n === n)) continue;
     const shell = typeof entry.shell === 'string' ? entry.shell : '';
-    added.push(ended.get(entry.id) ?? { id: entry.id, n, shell, ...(entry.cwd ? { cwd: entry.cwd } : {}) });
+    added.push({ id: entry.id, n, shell, ...(entry.cwd ? { cwd: entry.cwd } : {}) });
   }
-  if (!added.length) return;
-  const tabs = [...state.tabs, ...added].sort((a, b) => a.n - b.n);
+  const back = (tab: SessionTerminalTab) => tab.ended && listed.some((entry) => entry.id === tab.id);
+  if (!added.length && !state.tabs.some(back)) return;
+  const held = state.tabs.map((tab) => (back(tab) ? { ...tab, ended: undefined } : tab));
+  const tabs = added.length ? [...held, ...added].sort((a, b) => a.n - b.n) : held;
   commit(sessionId, {
     tabs,
     activeId: tabs.some((tab) => tab.id === state.activeId) ? state.activeId : tabs[0].id,
@@ -432,65 +435,52 @@ export function adoptSessionTerminalTabs(
 
 /** `id`'s terminal is ended by this window, which keeps the tab if it still has it. */
 export function endingTerminal(id: string): void {
-  if (listed?.has(id)) endingHere.add(id);
+  if (listed?.terminals.has(id)) endingHere.add(id);
 }
 
-/** The core's `terminalTabs` section: a terminal opened on another device gets its tab here, one ended there loses it. A session's
- *  last tab stays, and a list of another run of the core, or none, says nothing of what stood before it. */
-export function followCoreTerminals(section: unknown): void {
-  const before = listed;
+/** The core's `terminalTabs` section, `run` naming the run of the core it is of: a terminal listed has its tab, one the same run
+ *  listed before and does not any more has it marked `ended`. */
+export function followCoreTerminals(section: unknown, run?: string): void {
+  const before = listed?.run === run ? listed?.terminals : undefined;
+  if (!before) endingHere.clear();
   if (!Array.isArray(section)) {
     listed = null;
-    ended.clear();
-    endingHere.clear();
     return;
   }
-  const now = new Map<string, CoreTerminal>();
-  for (const row of section as (Pick<CoreTerminal, 'id' | 'shell' | 'cwd'> & {
-    tab?: false;
-    terminal?: { core: string };
-  })[]) {
-    const { id, shell, cwd, terminal } = row;
+  const terminals = new Map<string, CoreTerminal>();
+  for (const row of section as (Pick<CoreTerminal, 'id' | 'shell' | 'cwd'> & { tab?: false })[]) {
+    const { id, shell, cwd } = row;
     const [, sessionId, tab = '1'] = /^session-terminal:(.+?)(?::([1-9]\d*))?$/.exec(String(id)) ?? [];
     // A row with `tab: false` is a size claim on an id with no terminal.
-    if (sessionId && row.tab !== false)
-      now.set(id, { id, sessionId, tab: Number(tab), shell, cwd, core: terminal?.core });
+    if (sessionId && row.tab !== false) terminals.set(id, { id, sessionId, tab: Number(tab), shell, cwd });
   }
-  listed = now;
-  const run = [...now.values()][0]?.core;
-  const opened = [...now.values()].filter((entry) => !before?.has(entry.id));
+  listed = { run, terminals };
+  const opened = [...terminals.values()].filter((entry) => !before?.has(entry.id));
   const gone = [...(before?.values() ?? [])].filter(
-    (entry) => !now.has(entry.id) && !endingHere.delete(entry.id) && (run === undefined || entry.core === run)
+    (entry) => !terminals.has(entry.id) && !endingHere.delete(entry.id)
   );
-  for (const { id } of gone) ended.set(id, undefined);
   const separate = own !== null || Boolean(globalThis.window?.mixdogDesktop?.separate?.self);
   for (const sessionId of new Set([...opened, ...gone].map((entry) => entry.sessionId))) {
     if (separate && own?.sessionId !== sessionId) continue;
-    // A separate window lists only what it holds, or held until it ended; what is made elsewhere is the main window's.
-    const fresh = opened.filter((entry) => entry.sessionId === sessionId && (!separate || ended.get(entry.id)));
-    if (own) own.closed = own.closed.filter((id) => !fresh.some((entry) => entry.id === id));
-    adoptSessionTerminalTabs(sessionId, fresh);
-    for (const { id } of fresh) ended.delete(id);
-    dropEnded(sessionId);
+    // A separate window follows the tabs it holds; what is made elsewhere is the main window's.
+    const holds = ({ id }: CoreTerminal) => !separate || heldState(sessionId).tabs.some((tab) => tab.id === id);
+    adoptSessionTerminalTabs(
+      sessionId,
+      opened.filter((entry) => entry.sessionId === sessionId && holds(entry))
+    );
+    markEnded(sessionId, new Set(gone.map((entry) => entry.id)));
   }
 }
 
-function dropEnded(sessionId: string): void {
+/** Marks the tabs `ids`, but never the last one this window shows of the session. */
+function markEnded(sessionId: string, ids: ReadonlySet<string>): void {
   const state = heldState(sessionId);
-  const away = awayIds(sessionId);
-  const drops = state.tabs.filter((tab) => ended.has(tab.id) && !away.has(tab.id));
-  if (!drops.length || drops.length === state.tabs.length) return;
-  const { activeId } = getSessionTerminalTabs(sessionId);
-  const tabs = state.tabs.filter((tab) => !drops.includes(tab));
-  for (const tab of drops) {
-    ended.set(tab.id, tab);
-    if (own) own.closed.push(tab.id);
-  }
-  const at = state.tabs.findIndex((tab) => tab.id === activeId);
-  const next = state.tabs.slice(Math.max(at, 0)).find((tab) => tabs.includes(tab)) ?? tabs.at(-1);
-  commit(sessionId, { ...state, tabs, activeId: next?.id ?? '' });
+  const shownHere = getSessionTerminalTabs(sessionId);
+  const last = shownHere.tabs.every((tab) => ids.has(tab.id)) ? shownHere.activeId : '';
+  const ends = (tab: SessionTerminalTab) => ids.has(tab.id) && tab.id !== last;
+  if (!state.tabs.some(ends)) return;
+  commit(sessionId, { ...state, tabs: state.tabs.map((tab) => (ends(tab) ? { ...tab, ended: true } : tab)) });
 }
-
 export function selectSessionTerminalTab(sessionId: string, id: string): void {
   const state = getSessionTerminalTabs(sessionId);
   if (state.activeId === id || !state.tabs.some((tab) => tab.id === id)) return;

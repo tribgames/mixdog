@@ -18,6 +18,7 @@ function setup({ answers = {}, sections = {}, deferredDetachTimeoutMs, client } 
   const eventListeners = new Set();
   const storeListeners = new Set();
   const replaced = new Set();
+  const rig = { epoch: 'core-1' };
   const connection = {
     onEvent: (l) => {
       eventListeners.add(l);
@@ -38,7 +39,10 @@ function setup({ answers = {}, sections = {}, deferredDetachTimeoutMs, client } 
       entries: Object.entries(sections).map(([section, value]) => ({ section, key: null, revision: 1, value })),
     }),
     protocolClient: () => ({
-      store: { section: (name) => (name in sections ? { value: sections[name] } : undefined) },
+      store: {
+        section: (name) => (name in sections ? { value: sections[name] } : undefined),
+        appFeed: () => ({ id: 'app', epoch: rig.epoch, seq: 1 }),
+      },
     }),
     ...(client ? { client } : {}),
   };
@@ -52,7 +56,7 @@ function setup({ answers = {}, sections = {}, deferredDetachTimeoutMs, client } 
     },
   };
   const api = createTerminalApi(ctx, deferredDetachTimeoutMs === undefined ? undefined : { deferredDetachTimeoutMs });
-  return {
+  return Object.assign(rig, {
     api,
     connection,
     calls,
@@ -70,7 +74,7 @@ function setup({ answers = {}, sections = {}, deferredDetachTimeoutMs, client } 
       replaced.forEach((l) => {
         l();
       }),
-  };
+  });
 }
 const delta = (tab, text, seq = 1) => ({
   type: 'notification',
@@ -563,6 +567,28 @@ test('the tabs of a session follow the terminals the core lists', async () => {
     getSessionTerminalTabs('listed').tabs.map((tab) => tab.n),
     [2]
   );
+});
+
+test('a new core whose list is empty takes no tab away; the same core’s does, also across a reconnect', async () => {
+  const { getSessionTerminalTabs, openSessionTerminalTab } = await import('../session-terminal-tabs.ts');
+  const rig = setup({ sections: {} });
+  const list = (...ids) => {
+    rig.sections.terminalTabs = ids.map((id) => ({ id: `session-terminal:kept${id}` }));
+    rig.store({ type: 'appSnapshot' });
+  };
+  const shown = () => getSessionTerminalTabs('kept').tabs.map((tab) => tab.n);
+  list('', ':2');
+  openSessionTerminalTab('kept');
+  rig.emit({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
+  rig.epoch = 'core-2';
+  rig.emit({ type: 'status', status: { state: 'ready' } });
+  list();
+  assert.deepEqual(shown(), [1, 2, 3]);
+  list('', ':2');
+  rig.emit({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
+  rig.emit({ type: 'status', status: { state: 'ready' } });
+  list('');
+  assert.deepEqual(shown(), [1, 3]);
 });
 
 test('termActivity without the section fails as the operation lane did', async () => {

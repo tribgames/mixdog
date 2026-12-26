@@ -325,7 +325,7 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
   host.declareLane(TERMINAL_LANE, [LANE_FEED]);
   const readTabs = (): void => {
     const listed = sectionValue(client, 'terminalTabs');
-    followCoreTerminals(listed);
+    followCoreTerminals(listed, client.store.appFeed()?.epoch);
     output.listed(listed);
     const events = terminalSizeOwnerChanges(owners, listed, connection);
     if (!laneInUse()) return;
@@ -391,7 +391,6 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
     window.removeEventListener('mixdog:remote-terminal-gap', onGap);
     remembered.delete(ctx);
     output.stop();
-    followCoreTerminals(undefined);
   };
 }
 

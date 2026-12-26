@@ -204,6 +204,45 @@ test('a separate window loaded again keeps its tabs, and gives them back once it
   assert.deepEqual([...pc.stored.keys()], [MAIN_KEY]);
 });
 
+test('a tab restarted from another device stays in every window, the only one shown in it and beside a new one', async (t) => {
+  const pc = await desktop(t);
+  const main = await threeTabs(pc);
+  const separate = await pc.open('separate', 'terminal:s:2');
+  await separate.run((tabs) => tabs.takeTerminalTabs('terminal:s:2', SID, { ids: [id(2)] }));
+  await main.run((tabs) => tabs.closeSessionTerminalTab(SID, id(3)));
+  const lists = async (...numbers) => {
+    const rows = numbers.map((n) => ({ id: id(n), terminal: { core: 'run-1', incarnation: n } }));
+    for (const window of [main, separate]) await window.run((tabs) => tabs.followCoreTerminals(rows, 'run-1'));
+  };
+  await lists(1, 2);
+  for (const left of [1, 2]) {
+    await lists(left);
+    assert.deepEqual(
+      [main.shown(), separate.shown()],
+      [
+        [[1], id(1)],
+        [[2], id(2)],
+      ]
+    );
+    await lists(1, 2);
+  }
+  await main.run((tabs) => tabs.openSessionTerminalTab(SID));
+  await separate.run((tabs) => tabs.openSessionTerminalTab(SID));
+  assert.deepEqual(
+    [main.shown()[0], separate.shown()[0]],
+    [
+      [1, 4],
+      [2, 5],
+    ]
+  );
+  await lists(1, 2, 4, 5);
+  await lists(1, 2);
+  assert.deepEqual([main.shown()[0], separate.shown()[0]], [[1], [2]], 'one ended for good goes');
+  const held = await separate.run((tabs) => tabs.giveTerminalTabs());
+  await main.run((tabs) => tabs.returnTerminalTabs('terminal:s:2', held));
+  assert.deepEqual(main.shown()[0], [1, 2]);
+});
+
 test("a session's end takes the tabs of its separate window with it", async (t) => {
   const pc = await desktop(t);
   const main = await threeTabs(pc);
