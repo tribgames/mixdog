@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
@@ -30,6 +31,7 @@ use mixdog_ledger::refresh::UsageRefresher;
 use mixdog_ledger::share;
 use mixdog_ledger::share::Counted;
 use mixdog_ledger::share::Spent;
+use mixdog_ledger::share::Standing;
 use mixdog_ledger::share::Tasks;
 use mixdog_ledger::writer::UsageWriter;
 use ring::signature::KeyPair;
@@ -39,14 +41,15 @@ use serde_json::json;
 use super::catalogue;
 use super::catalogue::Id;
 use super::code::Code;
-use super::code::Standing;
 use super::house::AppFacts;
 use super::house::House;
 use super::house::Parts;
+use super::house::Turn;
 use super::report::PlanRow;
 use super::report::Setup;
 use super::report::Tally;
 use super::report::code_rows;
+use super::report::sent;
 
 mod code;
 
@@ -112,7 +115,7 @@ impl HttpSend for Fake {
             (None, "DELETE") => (204, String::new()),
             (None, "PUT") => {
                 let day = chrono::NaiveDate::parse_from_str(request.url.rsplit('/').next().unwrap(), "%Y-%m-%d").unwrap();
-                if day >= chrono::DateTime::from_timestamp_millis(now).unwrap().date_naive() {
+                if day > chrono::DateTime::from_timestamp_millis(now).unwrap().date_naive() {
                     headers.push(("retry-after".to_owned(), "3600".to_owned()));
                     (409, r#"{"error":"day-not-over"}"#.to_owned())
                 } else {
@@ -120,6 +123,11 @@ impl HttpSend for Fake {
                 }
             }
             (None, _) if self.away.load(Ordering::Relaxed) => (503, String::new()),
+            (None, _) if Self::header(&request, "prefer").is_some() => {
+                let tag = Self::header(&request, "if-none-match").unwrap();
+                headers.push(("ETag".to_owned(), format!("{}.{}\"", tag.split('.').next().unwrap(), now.div_euclid(DAY))));
+                (304, String::new())
+            }
             (None, _) => {
                 let file = self.file.lock().unwrap().clone();
                 let hash = file.as_ref().map(|file| format!("\"{}.", hash_of(file)));
@@ -152,6 +160,11 @@ impl Pricer for NoPrices {
 
 struct App;
 
+/// What is recorded of the turns of a session.
+static TURNS: Mutex<Vec<(&str, Turn)>> = Mutex::new(Vec::new());
+/// How many times the plans were read.
+static PLANS_READ: AtomicUsize = AtomicUsize::new(0);
+
 fn id(id: Option<Id>) -> Id {
     id.unwrap()
 }
@@ -163,8 +176,13 @@ impl AppFacts for App {
     }
 
     async fn plans(&self, used: &[Id]) -> Vec<PlanRow> {
+        PLANS_READ.fetch_add(1, Ordering::Relaxed);
         let row = |provider: &Id| Some(PlanRow { provider: *provider, tier: catalogue::tier(*provider, "Max")?, week_pct: Some(58), usd_per_pct: Some(3.1) });
         used.iter().filter_map(row).collect()
+    }
+
+    async fn turn(&self, session: &str, _: &str) -> Option<Turn> {
+        TURNS.lock().unwrap().iter().find(|(of, _)| *of == session).map(|(_, turn)| turn.clone())
     }
 }
 
@@ -239,9 +257,46 @@ impl Rig {
         }
     }
 
+    /// Begins to take part. The report that comes with it is another test's.
     async fn join(&self) {
-        assert_eq!(self.house.set_sharing(true).await.unwrap().since, Some(self.now()));
+        self.join_telling().await;
+        self.server.seen.lock().unwrap().retain(|request| request.method != "PUT");
         self.house.tick().await.unwrap();
+    }
+
+    async fn join_telling(&self) {
+        assert_eq!(self.house.set_sharing(true).await.unwrap().since, Some(self.now()));
+        // What goes on behind the answer rests when it is done.
+        while self.house.open_rest.load(Ordering::Relaxed) != self.now() + HOUR {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
+    /// A task comes to its end, and the open day is looked at within the minute.
+    async fn task_ends(&self) {
+        mixdog_rt::uses::task_ended("turn-1", self.now(), true);
+        self.minutes(1).await;
+    }
+
+    /// Lets `minutes` pass, with a look at the open day after each.
+    async fn minutes(&self, minutes: i64) {
+        for _ in 0..minutes {
+            self.clock.fetch_add(MINUTE, Ordering::Relaxed);
+            self.house.tell().await.unwrap();
+        }
+    }
+
+    /// The day and the body of each report that went out, and that each has a higher revision than the one before.
+    fn reports(&self) -> Vec<(String, Value)> {
+        let mut last = 0;
+        let read = |request: WireRequest| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let revision = body["rev"].as_u64().unwrap();
+            assert!(revision > last, "{revision} after {last}");
+            last = revision;
+            (request.url.rsplit('/').next().unwrap().to_owned(), body)
+        };
+        self.server.seen("PUT").into_iter().map(read).collect()
     }
 
     async fn request(&self, id: &str) {
@@ -307,7 +362,7 @@ async fn without_an_address_there_is_nothing_of_it() {
     assert_eq!(rig.house.set_sharing(true).await.unwrap(), super::house::Standing::default());
     rig.request("a").await;
     rig.pass(2 * DAY).await;
-    assert_eq!(rig.house.figures(7).await.unwrap(), super::house::Figures::default());
+    assert_eq!(rig.house.figures(7, false).await.unwrap(), super::house::Figures::default());
     assert_eq!(rig.house.preview().await.unwrap(), None);
     rig.house.look_in();
     assert!(rig.server.seen.lock().unwrap().is_empty());
@@ -346,9 +401,9 @@ async fn without_a_consent_only_the_published_file_is_looked_at_when_the_app_loo
     rig.clock.fetch_add(5 * MINUTE, Ordering::Relaxed);
     rig.house.look().await;
     assert_eq!(rig.stored("share:"), stored, "an answer that changes nothing is not written");
-    // The window that opens now needs no other answer.
-    let figures = rig.house.figures(7).await.unwrap();
-    assert_eq!((figures.figures.unwrap()["period"].as_i64(), figures.checked_at), (Some(7), Some(rig.now())));
+    // What is held asks nobody.
+    let figures = rig.house.figures(7, true).await.unwrap();
+    assert_eq!((figures.figures.unwrap()["period"].as_i64(), figures.checked_at), (Some(7), Some(NOON + 2 * DAY)));
     rig.clock.fetch_add(DAY, Ordering::Relaxed);
     rig.house.look().await;
     assert_ne!(rig.stored("share:asked:"), stored, "another tag is");
@@ -357,7 +412,7 @@ async fn without_a_consent_only_the_published_file_is_looked_at_when_the_app_loo
     let seen = rig.server.seen.lock().unwrap().clone();
     for request in &seen {
         assert_eq!((request.method.as_str(), request.url.as_str(), request.body.len()), ("GET", "http://stats/v1/public/7.json", 0));
-        assert!(request.headers.iter().all(|(name, _)| name == "if-none-match" || name == "user-agent"), "{:?}", request.headers);
+        assert!(request.headers.iter().all(|(name, _)| ["if-none-match", "user-agent", "prefer"].contains(&name.as_str())), "{:?}", request.headers);
     }
     let version = mixdog_rt::app_version();
     let agents = [format!("Mixdog/{version} used"), format!("Mixdog/{version}"), format!("Mixdog/{version}"), format!("Mixdog/{version}")];
@@ -396,7 +451,7 @@ async fn until_it_has_a_tag_a_look_tells_a_new_installation_from_one_that_was_in
         let (house, _ledger) = core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", &key, &rig.clock);
         rig.server.away.store(false, Ordering::Relaxed);
         // Another period's file says nothing of the app.
-        house.figures(30).await.unwrap();
+        house.figures(30, false).await.unwrap();
         house.look().await;
         house.look().await;
 
@@ -419,7 +474,7 @@ async fn a_file_that_is_refused_is_not_fetched_again_until_it_changes() {
     rig.house.look().await;
     assert_eq!(rig.stored("share:"), stored);
     assert!(rig.stored("share:pub:").is_empty());
-    let refused = rig.house.figures(7).await.unwrap();
+    let refused = rig.house.figures(7, false).await.unwrap();
     assert_eq!((refused.figures, refused.checked_at, refused.unreachable), (None, None, true));
     *rig.server.file.lock().unwrap() = Some(file.clone());
     rig.house.look_in();
@@ -428,7 +483,7 @@ async fn a_file_that_is_refused_is_not_fetched_again_until_it_changes() {
     }
 
     // Waits for the look to end.
-    assert!(!rig.house.figures(7).await.unwrap().unreachable);
+    assert!(!rig.house.figures(7, false).await.unwrap().unreachable);
 
     // The figures kept stay, and nobody says that they are the newest.
     rig.clock.fetch_add(DAY, Ordering::Relaxed);
@@ -437,14 +492,14 @@ async fn a_file_that_is_refused_is_not_fetched_again_until_it_changes() {
     let (house, _ledger) =
         core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", &URL_SAFE_NO_PAD.encode(rig.signer.public_key()), &rig.clock);
     for house in [&rig.house, &house] {
-        let old = house.figures(7).await.unwrap();
+        let old = house.figures(7, false).await.unwrap();
         assert_eq!((old.figures.unwrap()["share"].as_i64(), old.checked_at, old.unreachable), (Some(12), Some(NOON), true));
     }
     *rig.server.file.lock().unwrap() = Some(file.clone());
-    assert!(!rig.house.figures(7).await.unwrap().unreachable);
+    assert!(!rig.house.figures(7, false).await.unwrap().unreachable);
     let sent: Vec<_> = rig.server.seen("GET").iter().map(|request| Fake::header(request, "if-none-match")).collect();
     let bad = tag(&forged, 0);
-    assert_eq!(sent, [None, bad.clone(), bad.clone(), bad, tag(&file, 0), tag(&forged, 1), tag(&forged, 1), tag(&forged, 1)]);
+    assert_eq!(sent, [None, bad.clone(), bad.clone(), bad, tag(&file, 0), tag(&file, 0), tag(&forged, 1), tag(&forged, 1), tag(&forged, 1)]);
 }
 
 #[tokio::test]
@@ -473,14 +528,15 @@ async fn a_day_is_sent_once_as_it_was_shown_and_several_cores_send_it_once() {
     let open = rig.house.preview().await.unwrap().unwrap();
     assert_eq!((open.day.as_str(), open.closed), ("2026-03-10", false));
 
-    // Nothing goes out before the day has ended and its last requests are in.
-    rig.pass(12 * HOUR).await;
+    // The PC goes off, and is on again as the day ends: nothing goes out before its last requests are in.
+    rig.clock.fetch_add(12 * HOUR + 5 * MINUTE, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
     assert!(rig.server.seen("PUT").is_empty());
     assert_eq!(rig.stored("share:row:").len(), 1);
     rig.pass(10 * MINUTE).await;
     let shown = rig.house.preview().await.unwrap().unwrap();
     assert_eq!((shown.day.as_str(), shown.closed), ("2026-03-10", true));
-    assert_eq!(shown.body, open.body);
+    assert_eq!(shown.body, sent(&open.body, 2));
     assert!(rig.stored("share:row:").is_empty());
 
     rig.request("b").await;
@@ -490,12 +546,233 @@ async fn a_day_is_sent_once_as_it_was_shown_and_several_cores_send_it_once() {
         one.unwrap();
         two.unwrap();
     }
-    let sent = rig.server.seen("PUT");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].url, "http://stats/v1/reports/2026-03-10");
+    let (sent, open): (Vec<_>, Vec<_>) = rig.server.seen("PUT").into_iter().partition(|request| request.url == "http://stats/v1/reports/2026-03-10");
+    assert_eq!((sent.len(), open.len()), (1, 1));
     assert_eq!(Fake::header(&sent[0], "authorization").as_deref(), Some("Bearer ticket-1.secret"));
     assert_eq!(String::from_utf8(sent[0].body.clone()).unwrap(), shown.body);
     assert_eq!(rig.house.preview().await.unwrap().unwrap().day, "2026-03-11");
+}
+
+fn requests(body: &Value) -> i64 {
+    body["models"].as_array().unwrap().iter().map(|row| row["requests"].as_i64().unwrap()).sum()
+}
+
+#[tokio::test]
+async fn joining_tells_of_the_open_day_at_once_and_of_nothing_before_it() {
+    let rig = Rig::new("http://stats");
+    rig.request("before").await;
+    rig.minutes(1).await;
+    assert!(rig.server.seen.lock().unwrap().is_empty(), "nothing without a consent");
+    rig.join_telling().await;
+    let reports = rig.reports();
+    assert_eq!((reports.len(), reports[0].0.as_str()), (1, "2026-03-10"));
+    let body = &reports[0].1;
+    assert_eq!((&body["models"], &body["providers"]), (&json!([]), &json!([])));
+    assert_eq!(body["extensions"], json!([{ "id": "git", "used": false }]));
+    assert_eq!(body["connectors"], json!([{ "id": "gmail", "used": false }]));
+    assert!(body["plans"].as_array().unwrap().iter().any(|plan| plan["provider"] == "anthropic" && plan["tier"] == "max"), "{body}");
+
+    // The day goes by without use: there is nothing more to tell of it, nor of the next one.
+    for _ in 0..200 {
+        rig.minutes(10).await;
+        rig.house.tick().await.unwrap();
+    }
+    assert_eq!(rig.reports().len(), 1);
+
+    rig.house.set_sharing(false).await.unwrap();
+    rig.request("after").await;
+    rig.minutes(90).await;
+    assert_eq!(rig.reports().len(), 1);
+}
+
+#[tokio::test]
+async fn the_first_task_that_ends_is_told_of_at_once_and_later_ones_once_an_hour() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    mixdog_rt::uses::task_started("turn-1", "checkpoint-1");
+    rig.request("a").await;
+    rig.minutes(2).await;
+    assert_eq!(rig.reports().len(), 1, "it is under way");
+    rig.task_ends().await;
+    let reports = rig.reports();
+    assert_eq!((reports.len(), requests(&reports[1].1)), (2, 1));
+
+    rig.request("b").await;
+    rig.task_ends().await;
+    rig.pass(50 * MINUTE).await;
+    // As after a restart, and in a second core on the data folder.
+    let other = || core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", "", &rig.clock);
+    let (second, _ledger) = other();
+    second.tick().await.unwrap();
+    assert_eq!(rig.reports().len(), 2);
+    rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
+    let ((second, _ledger), (third, _other)) = (other(), other());
+    let (one, two) = tokio::join!(second.tick(), third.tick());
+    one.unwrap();
+    two.unwrap();
+    let reports = rig.reports();
+    assert_eq!((reports.len(), requests(&reports[2].1)), (3, 2));
+
+    // A PC that does nothing writes nothing either.
+    rig.pass(HOUR).await;
+    let (stored, read) = (rig.stored("share:"), PLANS_READ.load(Ordering::Relaxed));
+    rig.pass(3 * HOUR).await;
+    other().0.tick().await.unwrap();
+    assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (3, read), "nothing changed");
+    assert_eq!(rig.stored("share:"), stored);
+}
+
+#[tokio::test]
+async fn what_is_counted_while_a_report_is_under_way_or_fails_is_in_the_next() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    rig.request("a").await;
+    rig.clock.fetch_add(HOUR, Ordering::Relaxed);
+    let late = async {
+        while rig.server.seen("PUT").len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        rig.request("b").await;
+    };
+    let (told, ()) = tokio::join!(rig.house.tick(), late);
+    told.unwrap();
+    assert_eq!(requests(&rig.reports()[1].1), 1);
+    rig.server.refusals.lock().unwrap().push_back(503);
+    rig.pass(HOUR).await;
+    assert_eq!(rig.reports().len(), 3);
+    rig.request("c").await;
+    rig.pass(3 * HOUR).await;
+    let reports = rig.reports();
+    assert_eq!((reports.len(), requests(&reports[2].1), requests(&reports[3].1)), (4, 2, 3));
+}
+
+#[tokio::test]
+async fn the_last_report_of_a_day_replaces_the_ones_before_only_where_it_says_more() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    rig.request("a").await;
+    rig.task_ends().await;
+    assert_eq!(rig.reports().len(), 2);
+    let read = PLANS_READ.load(Ordering::Relaxed);
+    rig.pass(DAY).await;
+    assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (2, read), "the server had all of it");
+    assert!(rig.stored("share:row:").is_empty());
+
+    // The PC goes off before the last request is told of, and is on again days later.
+    rig.request("b").await;
+    rig.pass(HOUR).await;
+    rig.request("c").await;
+    rig.clock.fetch_add(3 * DAY, Ordering::Relaxed);
+    rig.pass(7 * HOUR).await;
+    let reports = rig.reports();
+    assert_eq!(reports.iter().map(|(day, _)| day.as_str()).collect::<Vec<_>>(), ["2026-03-10", "2026-03-10", "2026-03-11", "2026-03-11"]);
+    assert_eq!([requests(&reports[2].1), requests(&reports[3].1)], [1, 2]);
+    assert_eq!(reports[3].1["plans"], json!([{ "provider": "anthropic", "tier": "max", "weekPct": 58, "usdPerPct": 3.1 }]));
+}
+
+#[tokio::test]
+async fn a_round_ends_when_a_task_starts_and_is_made_up_for() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    let starts = async { mixdog_rt::uses::task_started("turn-1", "checkpoint-1") };
+    let (round, ()) = tokio::join!(rig.house.tick(), starts);
+    round.unwrap();
+    assert!(rig.stored("share:ctl:measured").is_empty());
+    mixdog_rt::uses::task_ended("turn-1", rig.now(), true);
+    rig.house.tick().await.unwrap();
+    assert_eq!(rig.stored("share:ctl:measured").len(), 1);
+}
+
+#[tokio::test]
+async fn a_look_only_says_that_the_pc_is_on_while_the_file_held_is_new() {
+    let rig = Rig::new("http://stats");
+    let publish = |share: i64| *rig.server.file.lock().unwrap() = Some(rig.publish(&json!({ "kind": "mixdog-stats", "period": 7, "share": share })));
+    let held = async || rig.house.figures(7, true).await.unwrap().figures.unwrap()["share"].as_i64().unwrap();
+    publish(1);
+    rig.house.look().await;
+    publish(2);
+    let stored = rig.stored("share:");
+    rig.clock.fetch_add(5 * HOUR, Ordering::Relaxed);
+    rig.house.look().await;
+    assert_eq!((held().await, rig.stored("share:")), (1, stored));
+    rig.clock.fetch_add(HOUR, Ordering::Relaxed);
+    rig.house.look().await;
+    assert_eq!(held().await, 2);
+    // The window asks for the file with the tag of a look, which counts on alone.
+    publish(3);
+    rig.clock.fetch_add(5 * HOUR + 59 * MINUTE + HOUR, Ordering::Relaxed);
+    rig.house.look().await;
+    publish(4);
+    rig.clock.fetch_add(5 * HOUR, Ordering::Relaxed);
+    let before = rig.stored("share:pub:");
+    rig.house.look().await;
+    assert_eq!(rig.stored("share:pub:"), before);
+    assert!(rig.stored("share:asked:")[0].contains(&format!(".{}", rig.now().div_euclid(DAY))), "the next day's tag is kept");
+    assert_eq!(rig.house.figures(7, false).await.unwrap().figures.unwrap()["share"], 4);
+    let prefers: Vec<_> = rig.server.seen("GET").iter().map(|request| Fake::header(request, "prefer").is_some()).collect();
+    assert_eq!(prefers, [false, true, false, false, true, false]);
+}
+
+#[tokio::test]
+async fn an_answer_settles_the_report_it_was_for_and_no_other() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    let today = NOON.div_euclid(DAY);
+    let seen = rig
+        .ledger
+        .writer
+        .share(move |conn| {
+            let state = share::control(conn)?.state.unwrap();
+            let last = state.told.as_ref().map(|told| told.revision);
+            let open = share::revise(conn, &state.epoch, today, last)?.unwrap();
+            let report = Some(share::Sealed { body: "{}".to_owned(), due: 0, revision: 0 });
+            share::seal(conn, &state.epoch, state.sealed, today, &[(today, share::Closed { report, ..share::Closed::default() })])?;
+            // The answer to the report of the open day comes after the day was closed.
+            share::settled(conn, &state.epoch, today, open)?;
+            let left = share::control(conn)?.reports;
+            let again = share::revise(conn, &state.epoch, today, last)?;
+            share::settled(conn, &state.epoch, today, left[0].1.revision)?;
+            Ok((open, left[0].1.revision, again, share::control(conn)?.reports.len()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(seen, (2, 3, None, 0));
+}
+
+#[tokio::test]
+async fn a_ledger_of_an_earlier_build_goes_on() {
+    let rig = Rig::new("http://stats");
+    let day = NOON.div_euclid(DAY);
+    let state = json!({ "epoch": "e", "since": NOON - DAY, "ticket": { "id": "ticket-0", "secret": "s" }, "skew": 0, "noted": NOON, "sealed": day - 1 });
+    let waits = json!({ "body": r#"{"v":1}"#, "due": NOON });
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    for (key, value) in [("share:ctl:state".to_owned(), state), (format!("share:out:{:07}", day - 1), waits)] {
+        conn.execute("INSERT INTO metadata VALUES (?1,?2)", [key, value.to_string()]).unwrap();
+    }
+    rig.request("a").await;
+    rig.minutes(1).await;
+    let sent = rig.server.seen("PUT");
+    assert_eq!(sent.len(), 2);
+    assert_eq!((sent[0].url.as_str(), sent[0].body.as_slice()), ("http://stats/v1/reports/2026-03-09", br#"{"v":1}"#.as_slice()));
+    assert!(sent[1].url.ends_with("/2026-03-10") && requests(&serde_json::from_slice(&sent[1].body).unwrap()) == 1);
+    assert!(rig.stored("share:out:").is_empty());
+}
+
+#[tokio::test]
+async fn a_window_that_opens_has_what_is_held_at_once_and_asks_for_the_newest_each_time() {
+    let rig = Rig::new("http://stats");
+    let publish = |share: i64| *rig.server.file.lock().unwrap() = Some(rig.publish(&json!({ "kind": "mixdog-stats", "period": 7, "share": share })));
+    let share = async |held: bool| rig.house.figures(7, held).await.unwrap().figures.map(|figures| figures["share"].as_i64().unwrap());
+    assert_eq!((share(true).await, rig.server.seen("GET").len()), (None, 0));
+    publish(1);
+    assert_eq!(share(false).await, Some(1));
+    publish(2);
+    assert_eq!((share(true).await, rig.server.seen("GET").len()), (Some(1), 1));
+    // However new the held one is.
+    assert_eq!((share(false).await, share(false).await), (Some(2), Some(2)));
+    let asked = rig.server.seen("GET");
+    assert_eq!(asked.len(), 3);
+    assert!(asked[1..].iter().all(|request| Fake::header(request, "if-none-match").is_some()));
 }
 
 #[tokio::test]
@@ -503,12 +780,13 @@ async fn a_report_is_repeated_byte_for_byte_and_a_lost_ticket_is_replaced() {
     let rig = Rig::new("http://stats");
     rig.join().await;
     rig.request("a").await;
-    rig.pass(12 * HOUR).await;
+    rig.clock.fetch_add(12 * HOUR, Ordering::Relaxed);
     rig.server.refusals.lock().unwrap().extend([503, 429, 401]);
     rig.pass(12 * HOUR).await;
-    let sent = rig.server.seen("PUT");
+    let of = |day: &str| rig.server.seen("PUT").into_iter().filter(|request| request.url.ends_with(day)).collect::<Vec<_>>();
+    let sent = of("/2026-03-10");
     assert_eq!(sent.len(), 4);
-    assert!(sent.iter().all(|request| request.body == sent[0].body && request.url == sent[0].url));
+    assert!(sent.iter().all(|request| request.body == sent[0].body));
     assert_eq!(rig.server.seen("POST").len(), 2);
     assert_eq!(Fake::header(&sent[3], "authorization").as_deref(), Some("Bearer ticket-2.secret"));
     assert!(rig.stored("share:out:").is_empty() && rig.stored("share:ctl:retry").is_empty());
@@ -516,8 +794,9 @@ async fn a_report_is_repeated_byte_for_byte_and_a_lost_ticket_is_replaced() {
     // What the server will never take is given up.
     rig.request("b").await;
     rig.server.refusals.lock().unwrap().push_back(410);
+    let before = of("/2026-03-11").len();
     rig.pass(DAY).await;
-    assert_eq!(rig.server.seen("PUT").len(), 5);
+    assert_eq!(of("/2026-03-11").len(), before + 1);
     assert!(rig.stored("share:out:").is_empty());
 }
 
@@ -526,7 +805,6 @@ async fn a_server_that_is_away_is_asked_ever_less() {
     let rig = Rig::new("http://stats");
     rig.join().await;
     rig.request("a").await;
-    rig.pass(12 * HOUR).await;
     rig.server.refusals.lock().unwrap().extend([503; 1000]);
     rig.pass(3 * DAY).await;
     let tries = rig.server.seen("PUT").len();
@@ -574,26 +852,27 @@ async fn days_are_the_servers() {
 }
 
 #[tokio::test]
-async fn a_day_a_fast_clock_closed_too_early_is_sent_once_when_it_is_over() {
+async fn a_day_a_fast_clock_closed_too_early_is_sent_once() {
     let rig = Rig::new("http://stats");
     rig.join().await;
     rig.clock.fetch_add(7 * HOUR, Ordering::Relaxed);
     rig.server.ahead.store(-7 * HOUR, Ordering::Relaxed);
     rig.request("a").await;
     // Closed by this PC's clock, while the server's day goes on for hours.
-    rig.pass(5 * HOUR + 10 * MINUTE).await;
+    rig.clock.fetch_add(5 * HOUR + 10 * MINUTE, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
     let shown = rig.house.preview().await.unwrap().unwrap();
     assert_eq!((shown.day.as_str(), shown.closed), ("2026-03-10", true));
     rig.pass(DAY).await;
     let sent = rig.server.seen("PUT");
-    assert_eq!(sent.len(), 2, "refused as not over, then taken");
-    assert!(sent.iter().all(|request| request.url.ends_with("/2026-03-10") && request.body == shown.body.as_bytes()));
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].url.ends_with("/2026-03-10") && sent[0].body == shown.body.as_bytes());
     assert!(rig.stored("share:out:").is_empty());
 
     rig.request("b").await;
     rig.pass(DAY + 6 * HOUR).await;
     let sent = rig.server.seen("PUT");
-    assert_eq!((sent.len(), sent[2].url.as_str()), (3, "http://stats/v1/reports/2026-03-11"));
+    assert_eq!((sent.len(), sent[1].url.as_str()), (2, "http://stats/v1/reports/2026-03-11"));
 }
 
 #[tokio::test]
@@ -656,12 +935,12 @@ async fn new_models_are_believed_from_a_rightly_signed_file_alone() {
     let file =
         rig.publish(&json!({ "kind": "mixdog-stats", "period": 7, "newModels": [{ "model": "claude-98-sample", "maker": "anthropic", "day": "2026-03-09" }] }));
     *rig.server.file.lock().unwrap() = Some(file.replace("claude-98", "claude-99"));
-    assert!(rig.house.figures(7).await.unwrap().unreachable);
+    assert!(rig.house.figures(7, false).await.unwrap().unreachable);
     assert!(models().await.is_empty());
     let file =
         rig.publish(&json!({ "kind": "mixdog-stats", "period": 7, "newModels": [{ "model": "claude-99-sample", "maker": "anthropic", "day": "2026-03-09" }] }));
     *rig.server.file.lock().unwrap() = Some(file);
-    rig.house.figures(7).await.unwrap();
+    rig.house.figures(7, false).await.unwrap();
     assert_eq!(models().await, ["claude-99-sample"]);
 
     catalogue::learn(["C:\\kimcorp\\plans", "kim corp", "kim@corp", "", &"a".repeat(101)].into_iter());
@@ -870,7 +1149,7 @@ async fn the_open_server_signs_its_file_and_knows_its_tag() {
     let (house, _ledger) = core(&dir.path().join("ledger.sqlite"), http.clone(), super::OPEN_SERVER, super::PUBLIC_KEYS[0], &clock);
     house.look().await;
     house.look().await;
-    let figures = house.figures(7).await.unwrap();
+    let figures = house.figures(7, false).await.unwrap();
     assert_eq!(figures.figures.expect("signed with the key in use")["period"], 7);
     let seen = http.seen.lock().unwrap().clone();
     let (tag, status) = (seen[0].2.clone(), seen.iter().map(|(_, status, _)| *status).collect::<Vec<_>>());
@@ -938,14 +1217,16 @@ async fn the_real_server_takes_and_gives_all_of_it() {
     let (house, ledger) = core(&dir.path().join("ledger.sqlite"), http, &format!("http://127.0.0.1:{port}"), key.trim(), &clock);
 
     for period in [1, 7, 30] {
-        let figures = house.figures(period).await.unwrap();
+        let figures = house.figures(period, false).await.unwrap();
         assert!(!figures.unreachable);
         assert_eq!(figures.figures.expect("signed by the sample key")["period"], period);
     }
     house.set_sharing(true).await.unwrap();
-    house.tick().await.unwrap();
+    while house.open_rest.load(Ordering::Relaxed) != NOON + HOUR {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let rows = |tables: &Value| ["tickets", "reports"].map(|name| tables[name].as_array().unwrap().len());
-    assert_eq!(rows(&tables()), [1, 0]);
+    assert_eq!(rows(&tables()), [1, 1], "the open day is taken");
     ledger.writer.record_queued(UsageRecord { model: "claude-99-sample".to_owned(), ..record("a", NOON) }).await.unwrap();
     ledger.writer.record_queued(record("b", NOON)).await.unwrap();
     let body = house.preview().await.unwrap().unwrap().body;

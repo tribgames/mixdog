@@ -6344,7 +6344,11 @@ export type SharedStatsQuery = {
 /**
  * Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.
  */
-period?: number, };
+period?: number,
+/**
+ * Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.
+ */
+held: boolean, };
 
 /**
  * One question a command waits on.

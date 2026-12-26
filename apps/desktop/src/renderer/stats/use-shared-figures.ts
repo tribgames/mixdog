@@ -7,15 +7,24 @@ import type { StatsApi } from './stats-routes';
 /** What the core answered for a period: figures, none yet (`few`), or none because the server is out of reach. */
 type SharedFigures = StatsFigures | 'few' | 'offline';
 
-async function readFigures(api: StatsApi | undefined, period: StatsPeriod): Promise<SharedFigures> {
-  const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [{ period }] }])) ?? [];
-  if (!answer?.ok) return 'offline';
+interface Answer {
+  figures: SharedFigures;
+  /** The figures as they came: the same text is the same figures. */
+  text?: string;
+}
+const OFFLINE: Answer = { figures: 'offline' };
+
+async function readFigures(api: StatsApi | undefined, query: { period: StatsPeriod; held?: true }): Promise<Answer> {
+  const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [query] }])) ?? [];
+  if (!answer?.ok) return OFFLINE;
   const { figures, unreachable } = record(answer.value);
-  return readStatsFigures(figures) ?? (unreachable === true ? 'offline' : 'few');
+  const read = readStatsFigures(figures);
+  if (read) return { figures: read, text: JSON.stringify(figures) };
+  return unreachable === true ? OFFLINE : { figures: 'few' };
 }
 
-/** The figures of the wanted periods, each read once while the window is open; the core keeps them, so a period read
- *  before costs nothing. undefined: not answered yet. */
+/** The figures of the wanted periods. Each is asked of the server once while the window is open; what the core holds
+ *  of it stands until then. undefined: not answered yet. */
 export function useSharedFigures(api: StatsApi | undefined, wanted: readonly StatsPeriod[]) {
   const [read, setRead] = useState<Partial<Record<StatsPeriod, SharedFigures>>>({});
   const asked = useRef(new Set<StatsPeriod>());
@@ -27,19 +36,29 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     };
   }, []);
   const ask = useCallback(
-    (period: StatsPeriod) => {
+    async (period: StatsPeriod) => {
       asked.current.add(period);
-      setRead((now) => ({ ...now, [period]: undefined }));
-      void readFigures(api, period)
-        .catch((): SharedFigures => 'offline')
-        .then((figures) => {
-          if (live.current) setRead((now) => ({ ...now, [period]: figures }));
-        });
+      const show = (figures?: SharedFigures) => {
+        if (live.current) setRead((now) => ({ ...now, [period]: figures }));
+      };
+      show();
+      const newest = readFigures(api, { period }).catch(() => OFFLINE);
+      const held = readFigures(api, { period, held: true }).catch(() => OFFLINE);
+      const first = await Promise.race([newest, held]);
+      if (first.text) show(first.figures);
+      const last = await newest;
+      // Held figures stay where the server is out of reach, and are not drawn again where they are the newest.
+      if (!first.text || (last.text && last.text !== first.text)) show(last.figures);
     },
     [api]
   );
   useEffect(() => {
-    for (const period of wanted) if (!asked.current.has(period)) ask(period);
+    for (const period of wanted) if (!asked.current.has(period)) void ask(period);
   });
-  return { of: (period: StatsPeriod) => read[period], again: () => wanted.forEach(ask) };
+  return {
+    of: (period: StatsPeriod) => read[period],
+    again: () => {
+      for (const period of wanted) void ask(period);
+    },
+  };
 }

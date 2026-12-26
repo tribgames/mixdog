@@ -2077,7 +2077,7 @@ pub fn quota_text(value: Option<&str>) -> String {
 
 /// `getQuotaHistory` over the ledger, before the account service adds its labels: a window
 /// list page when `page` is given, else the history of the named window or period.
-pub(crate) fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions, in_use: &BTreeMap<String, String>, now: i64) -> Result<Value> {
+pub fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions, in_use: &BTreeMap<String, String>, now: i64) -> Result<Value> {
     let provider = quota_text(options.provider.as_deref());
     let account = quota_text(options.account.as_deref());
     let label = quota_text(options.window.as_deref());

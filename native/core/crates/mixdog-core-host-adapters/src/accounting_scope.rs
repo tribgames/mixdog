@@ -42,6 +42,21 @@ pub fn spend_owner(sessions: &dyn SessionHeaders, session: &str) -> String {
     sessions.header(session).as_deref().and_then(owner_of).unwrap_or_else(|| session.to_owned())
 }
 
+/// The agent whose work a session with `header` is, for the shared statistics; none for a bot's.
+pub fn role_of(header: &Header) -> Option<String> {
+    let is = |key: &str, value: &str| header.get(key).and_then(Value::as_str) == Some(value);
+    let agent = text(header, "agent")?;
+    let id = text(header, "id").unwrap_or_default();
+    // Mixy's chats, rooms and runs carry the Lead's id, and are not the Lead's work.
+    let bot = || {
+        agent_id_of_home_session(&id).is_some()
+            || room_member_of_session(&id).is_some()
+            || text(header, "sourceName").is_some_and(|name| name.starts_with("agent:"))
+    };
+    let counts = if agent == "lead" { is("sourceType", "lead") && !is("owner", "agent") && !bot() } else { is("owner", "agent") };
+    counts.then_some(agent)
+}
+
 /// What the shared statistics count a send by: the agent it runs for, its effort and its task. None for a send that is
 /// nobody's work (a title, a summary) and for a bot's; whose agent is not a built-in one, or whose model nobody knows, is
 /// told where the day is summed.
@@ -61,19 +76,7 @@ fn share_tag(header: Option<&Header>, options: &RequestOptions) -> Option<ShareT
         helper.to_owned()
     } else {
         let header = header?;
-        let is = |key: &str, value: &str| header.get(key).and_then(Value::as_str) == Some(value);
-        let agent = text(header, "agent")?;
-        let id = text(header, "id").unwrap_or_default();
-        // Mixy's chats, rooms and runs carry the Lead's id, and are not the Lead's work.
-        let bot = || {
-            agent_id_of_home_session(&id).is_some()
-                || room_member_of_session(&id).is_some()
-                || text(header, "sourceName").is_some_and(|name| name.starts_with("agent:"))
-        };
-        let counts = if agent == "lead" { is("sourceType", "lead") && !is("owner", "agent") && !bot() } else { is("owner", "agent") };
-        if !counts {
-            return None;
-        }
+        let agent = role_of(header)?;
         // A header from before each route had its own choice says only that the adjustment was wanted.
         auto = EffortAuto::resolve(header, true).is_auto();
         agent

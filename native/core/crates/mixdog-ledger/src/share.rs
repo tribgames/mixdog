@@ -27,6 +27,8 @@ const LEASE_MS: i64 = 120_000;
 const STATE: &str = "share:ctl:state";
 const RETRY: &str = "share:ctl:retry";
 const LEASE: &str = "share:ctl:lease";
+/// The number of the last report of this consent. It only grows, so of two reports of a day the later one is known.
+const REVISION: &str = "share:ctl:revision";
 const DROP: &str = "share:ctl:drop:";
 const REPORT: &str = "share:out:";
 const PUBLISHED: &str = "share:pub:";
@@ -37,6 +39,8 @@ const ROW: &str = "share:row:";
 const CODE: &str = "share:code:";
 /// The tasks of a closed day that wrote code: turn -> [`Spent`].
 const SPENT: &str = "share:spent:";
+/// [`Measured`]
+const MEASURED: &str = "share:ctl:measured";
 /// What an agent wrote is looked at again this many days later.
 pub const KEPT_DAYS: i64 = 7;
 
@@ -191,6 +195,12 @@ pub struct State {
     pub noted: i64,
     /// The last day (UTC, by the server's clock) that is closed: nothing of it is counted or reported again.
     pub sealed: i64,
+    /// The last report the server took of a day that was not over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Told>,
+    /// The last day whose report has its [`Measured`].
+    #[serde(default)]
+    pub measured: i64,
 }
 
 impl State {
@@ -204,11 +214,30 @@ impl State {
     }
 }
 
+/// What the server knows of a day that was not over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    pub day: i64,
+    pub at: i64,
+    pub revision: u64,
+    /// The counted rows of the day ([`rows_of`]) that are in it.
+    pub rows: i64,
+    /// It, or one before it, had a task that was over.
+    pub ended: bool,
+    /// It has the code of the week before.
+    #[serde(default)]
+    pub code: bool,
+    pub body: String,
+}
+
 /// A report as it is sent, byte for byte at every attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sealed {
     pub body: String,
     pub due: i64,
+    /// Given by [`seal`]; 0 in one an earlier build closed.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +279,23 @@ pub struct Spent {
 
 /// The tasks of a day, by turn.
 pub type Tasks = std::collections::BTreeMap<String, Spent>;
+
+/// How many of the lines written into a file still stand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub turn: String,
+    pub path: String,
+    pub written: u32,
+    pub kept: u32,
+}
+
+/// What stood of the code of the week before when it was looked at for the report of `day`: every report of the day has this.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub day: i64,
+    pub standing: Vec<Standing>,
+    pub tasks: Tasks,
+}
 
 /// What a day leaves behind when it closes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -345,6 +391,17 @@ pub fn counted(conn: &Connection, state: &State, last: i64, mut each: impl FnMut
     counted_between(conn, state.end_of(state.sealed), state.end_of(last), |ts, row| each(state.day_of(ts), row))
 }
 
+/// How many rows are counted of `day`. While it is open they only become more.
+pub fn rows_of(conn: &Connection, state: &State, day: i64) -> Result<i64> {
+    let mut count = conn.prepare_cached("SELECT COUNT(*) FROM metadata WHERE key>=?1 AND key<?2")?;
+    Ok(count.query_row([row_key(state.end_of(day - 1)), row_key(state.end_of(day))], |r| r.get(0))?)
+}
+
+/// Whether anything was counted since `from`.
+pub fn any_since(conn: &Connection, from: i64) -> Result<bool> {
+    Ok(conn.prepare_cached("SELECT 1 FROM metadata WHERE key>=?1 AND key<?2 LIMIT 1")?.exists([row_key(from), after(ROW)])?)
+}
+
 /// A request of a turn whose changes are recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
@@ -375,6 +432,41 @@ pub fn code(conn: &Connection, day: Option<i64>) -> Result<Vec<(i64, Written)>> 
 /// What the tasks that wrote code on `day` took.
 pub fn spent(conn: &Connection, day: i64) -> Result<Tasks> {
     Ok(get(conn, &format!("{SPENT}{day:07}"))?.unwrap_or_default())
+}
+
+/// A request of the ledger, whoever took part when it was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub at: i64,
+    pub session: String,
+    pub provider: String,
+    pub model: String,
+}
+
+/// Those from `from` up to `to`, in their order.
+pub fn ran(conn: &Connection, from: i64, to: i64) -> Result<Vec<Ran>> {
+    let mut rows = conn.prepare_cached(
+        "SELECT e.ts,s.value,json_extract(r.signature,'$[0]'),json_extract(r.signature,'$[1]') FROM usage_events e
+         JOIN usage_routes r ON r.id=e.route JOIN usage_sessions s ON s.id=e.session WHERE e.ts>=?1 AND e.ts<?2 ORDER BY e.ts",
+    )?;
+    let rows = rows.query_map([from, to], |r| Ok(Ran { at: r.get(0)?, session: r.get(1)?, provider: r.get(2)?, model: r.get(3)? }))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// The last [`note_measured`] of this consent.
+pub fn measured(conn: &Connection) -> Result<Option<Measured>> {
+    get(conn, MEASURED)
+}
+
+/// Keeps what was measured for the reports of an open day, unless another core has or the day was closed.
+pub fn note_measured(conn: &mut Connection, epoch: &str, measured: &Measured) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        if measured.day <= state.measured.max(state.sealed) {
+            return Ok(());
+        }
+        state.measured = measured.day;
+        put(tx, MEASURED, measured)
+    })
 }
 
 /// Notes the code written between `from` and `to`, unless another core has, and the tasks of this one that ended.
@@ -426,7 +518,8 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
     if get::<State>(&tx, STATE)?.is_none() {
         forget(&tx)?;
         delete(&tx, RETRY)?;
-        put(&tx, STATE, &State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed: now.div_euclid(DAY_MS) - 2 })?;
+        let sealed = now.div_euclid(DAY_MS) - 2;
+        put(&tx, STATE, &State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0 })?;
     }
     Ok(tx.commit()?)
 }
@@ -445,6 +538,8 @@ pub fn leave(conn: &mut Connection) -> Result<()> {
 }
 
 fn forget(conn: &Connection) -> Result<()> {
+    delete(conn, REVISION)?;
+    delete(conn, MEASURED)?;
     [ROW, CODE, SPENT].iter().try_for_each(|prefix| delete_all(conn, prefix))
 }
 
@@ -463,10 +558,12 @@ pub fn issued(conn: &mut Connection, epoch: &str, ticket: &Ticket) -> Result<()>
     Ok(tx.commit()?)
 }
 
-/// The server does not know the ticket any more; the next report asks for another.
+/// The server does not know the ticket any more, nor what was told under it; the next report asks for another.
 pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
     within(conn, epoch, |_, state| {
-        state.ticket.take_if(|ticket| ticket.id == id);
+        if state.ticket.take_if(|ticket| ticket.id == id).is_some() {
+            state.told = None;
+        }
         Ok(())
     })
 }
@@ -484,7 +581,7 @@ pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i
         }
         for (day, Closed { report, tasks }) in days {
             if let Some(report) = report {
-                put(tx, &format!("{REPORT}{day:07}"), report)?;
+                put(tx, &format!("{REPORT}{day:07}"), &Sealed { revision: next_revision(tx)?, ..report.clone() })?;
             }
             if !tasks.is_empty() {
                 put(tx, &format!("{SPENT}{day:07}"), tasks)?;
@@ -498,9 +595,42 @@ pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i
     })
 }
 
-/// The report of `day` is done with.
-pub fn settled(conn: &mut Connection, epoch: &str, day: i64) -> Result<()> {
-    within(conn, epoch, |tx, _| delete(tx, &format!("{REPORT}{day:07}")))
+fn next_revision(conn: &Connection) -> Result<u64> {
+    let next = get::<u64>(conn, REVISION)?.unwrap_or_default() + 1;
+    put(conn, REVISION, &next)?;
+    Ok(next)
+}
+
+/// A revision for a report of `day`, made after the one with the revision `last`. None when the day was closed or another core
+/// told of it meanwhile.
+pub fn revise(conn: &mut Connection, epoch: &str, day: i64, last: Option<u64>) -> Result<Option<u64>> {
+    let mut revision = None;
+    within(conn, epoch, |tx, state| {
+        if state.sealed < day && state.told.as_ref().map(|told| told.revision) == last {
+            revision = Some(next_revision(tx)?);
+        }
+        Ok(())
+    })?;
+    Ok(revision)
+}
+
+/// The server has the report `told`, unless it is known to have a later one.
+pub fn told(conn: &mut Connection, epoch: &str, told: Told) -> Result<()> {
+    within(conn, epoch, |_, state| {
+        if state.told.as_ref().is_none_or(|last| last.revision <= told.revision) {
+            state.told = Some(told);
+        }
+        Ok(())
+    })
+}
+
+/// The report of the closed `day` is done with, where it is still the one with `revision`.
+pub fn settled(conn: &mut Connection, epoch: &str, day: i64, revision: u64) -> Result<()> {
+    let key = format!("{REPORT}{day:07}");
+    within(conn, epoch, |tx, _| match get::<Sealed>(tx, &key)? {
+        Some(report) if report.revision == revision => delete(tx, &key),
+        _ => Ok(()),
+    })
 }
 
 /// Follows the server's clock. While this PC's ran ahead, days were closed too early. The report of the server's own day waits

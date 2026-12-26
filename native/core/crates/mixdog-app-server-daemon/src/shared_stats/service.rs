@@ -62,7 +62,7 @@ impl StatsService {
         let sharing = self.standing().await?;
         let figures = match params.input.period {
             None => Figures::default(),
-            Some(period @ (1 | 7 | 30)) => self.house.figures(period).await.map_err(|error| failed(DOMAIN, error))?,
+            Some(period @ (1 | 7 | 30)) => self.house.figures(period, params.input.held).await.map_err(|error| failed(DOMAIN, error))?,
             Some(_) => return Err(CoreError::InvalidParams { path: "input.period".into(), expected: "1, 7 or 30".into() }),
         };
         told(SharedStats { sharing, figures: figures.figures, checked_at: figures.checked_at, unreachable: figures.unreachable })

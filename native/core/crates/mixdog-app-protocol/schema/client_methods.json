@@ -17476,6 +17476,10 @@
     "SharedStatsQuery": {
       "additionalProperties": false,
       "properties": {
+        "held": {
+          "description": "Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.",
+          "type": "boolean"
+        },
         "period": {
           "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
           "format": "uint32",

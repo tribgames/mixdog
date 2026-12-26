@@ -172,6 +172,58 @@ test('one period is read once, and another only when it is chosen', async (t) =>
   assert.equal(host.asked.length, 2);
 });
 
+test('what is held stands at once, and the newest takes its place without a new page', async (t) => {
+  let answer;
+  const answers = { 7: new Promise((resolve) => (answer = resolve)) };
+  const { share } = sharedFigures();
+  const rows = share.all.rows.slice(0, 1);
+  const options = { answers, kept: { 7: sharedFigures(7, { share: { all: { rows } } }) }, page: 'Share' };
+  const { all, texts } = await open(t, options);
+  assert.equal(texts('.pubstats-name > b').length, 1);
+  const [scroller] = all('.pubstats-scroll');
+  scroller.scrollTop = 40;
+  await act(async () => answer({ figures: sharedFigures() }));
+  assert.equal(texts('.pubstats-name > b').length, share.all.rows.length);
+  assert.equal(all('.pubstats-scroll')[0], scroller);
+  assert.equal(scroller.scrollTop, 40);
+});
+
+test('the newest that is what is held, or a server out of reach, changes nothing', async (t) => {
+  for (const [what, answer] of [
+    ['the same', { figures: sharedFigures() }],
+    ['out of reach', { unreachable: true }],
+  ]) {
+    await t.test(what, async (each) => {
+      let tell;
+      const answers = { 7: new Promise((resolve) => (tell = resolve)) };
+      const { document, window } = await open(each, { answers, kept: { 7: sharedFigures() }, page: 'Share' });
+      const changes = [];
+      const seen = new window.MutationObserver((found) => changes.push(...found));
+      seen.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      await act(async () => tell(answer));
+      seen.disconnect();
+      assert.equal(changes.length, 0);
+      assert.equal(document.querySelectorAll('.pubstats-empty').length, 0);
+    });
+  }
+});
+
+test('nothing is asked again while the window stays open', async (t) => {
+  const timers = [];
+  const { host, window, document, goTo } = await open(t);
+  window.setInterval = (...args) => timers.push(args);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  for (const [target, name] of [
+    [document, 'visibilitychange'],
+    [window, 'focus'],
+    [window, 'online'],
+  ]) {
+    await act(async () => target.dispatchEvent(new window.Event(name)));
+  }
+  await goTo('Combinations');
+  assert.deepEqual([host.asked.length, timers.length], [1, 0]);
+});
+
 test('while it loads every page has its places, and no word or colour of the placeholders', async (t) => {
   const never = new Promise(() => {});
   const { all, click, document } = await open(t, { loading: true, answers: { 7: never, 30: never } });

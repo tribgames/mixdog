@@ -394,7 +394,51 @@ impl SqliteStore {
     ) -> Result<Option<CompactionEntry>, DbError> {
         self.with_of(&levels(lineage), |c| compaction_entry_on(c, lineage, cut, iid))
     }
+
+    /// The message that began the turn of `session` a change record names by `checkpoint` (its `iid` or an alias), as it was
+    /// sent, for one who looks back at a quiet moment; none where the index or the log cannot tell.
+    pub fn turn_input_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, checkpoint: &str) -> Result<Option<TurnInput>, DbError> {
+        let found = self.with_of(&[session], |c| {
+            Ok(c.prepare_cached(TURN_INPUT_SQL)?
+                .query_row(params![session, checkpoint], |r| {
+                    let texts = ["agent", "owner", "sourceType", "sourceName"].into_iter().enumerate();
+                    let header = texts.map(|(at, key)| Ok((key, r.get::<_, Option<String>>(at)?))).collect::<rusqlite::Result<Vec<_>>>()?;
+                    let pos = FramePos { ordinal: r.get::<_, i64>(4)? as u64, file_no: r.get(5)?, offset: r.get::<_, i64>(6)? as u64 };
+                    Ok((header, pos, r.get::<_, i64>(7)? as u64))
+                })
+                .optional()?)
+        })?;
+        let Some((header, pos, len)) = found else { return Ok(None) };
+        let body = match crate::log::read_frame(lane, &self.shared.data.join("sessions").join(session), pos, len) {
+            Ok(crate::schema::record::Record::Item(item)) => item.body,
+            Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
+            _ => return Ok(None),
+        };
+        let crate::schema::blob::Slot::Inline(body) = body else { return Ok(None) };
+        let mut told: serde_json::Map<_, _> = header.into_iter().filter_map(|(key, value)| Some((key.to_owned(), value?.into()))).collect();
+        told.insert("id".to_owned(), session.into());
+        Ok(Some(TurnInput { header: told, body }))
+    }
 }
+
+/// What [`SqliteStore::turn_input_on_lane`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnInput {
+    /// Whose the session is: `id`, `agent`, `owner`, `sourceType` and the folded `sourceName`.
+    pub header: serde_json::Map<String, serde_json::Value>,
+    pub body: serde_json::Value,
+}
+
+/// The oldest model message named `?2`, read from its newest amend where it has one.
+const TURN_INPUT_SQL: &str = "SELECT s.agent, json_extract(s.listed, '$.owner'), s.source_type, s.source_fold,
+        COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len)
+     FROM (SELECT ordinal FROM history WHERE session = ?1 AND iid = ?2
+           UNION SELECT ordinal FROM history_alias WHERE session = ?1 AND alias = ?2) named
+     CROSS JOIN history h ON h.session = ?1 AND h.ordinal = named.ordinal
+     CROSS JOIN sessions s ON s.id = h.session
+     LEFT JOIN amends a ON a.session = h.session AND a.ordinal =
+        (SELECT max(ordinal) FROM amends WHERE session = h.session AND target_ordinal = h.ordinal)
+     WHERE h.model = 1 AND s.deleted = 0 ORDER BY h.ordinal LIMIT 1";
 
 /// The `compacted` frame holding a replacement entry.
 #[derive(Debug, Clone, PartialEq, Eq)]

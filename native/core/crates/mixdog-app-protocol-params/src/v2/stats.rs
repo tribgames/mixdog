@@ -35,6 +35,9 @@ pub struct SharedStatsQuery {
     /// Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<u32>,
+    /// Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// Params of `stats/getSharedStats`.

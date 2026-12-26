@@ -228,6 +228,32 @@ async fn a_row_a_client_names_is_found_without_walking_the_history() {
     assert_eq!(find(&["nope", "nope:1"], "nope").await, None);
 }
 
+/// The message a turn began with is read by its own id or its submission's, as its newest amend left it, with whose the session is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_input_of_a_turn_is_found_by_the_name_its_change_record_has() {
+    let env = Env::new();
+    let header = json!({ "agent": "lead", "sourceType": "lead", "sourceName": "Agent:x", "owner": "cli" });
+    let w = env.create_from("s1", rec(json!({"k":"session","v":2,"id":"s1","log_id":LOG_ID,"header":{"inline":header}}))).await;
+    let body = |effort: &str| json!({ "content": "d", "role": "user", "meta": { "effort": effort, "transcript": { "clientSubmissionId": "sub" } } });
+    let prompt = rec(json!({"k":"item","iid":"d","role":"user","form":"message","model":true,"visible":true,"refs":[],"body":{"inline":body("low")}}));
+    let amend = |effort: &str| rec(json!({"k":"amend","iid":"d","refs":[],"body":{"inline":body(effort)}}));
+    let (_w, _) = env.commit(w, vec![item("a"), prompt, amend("medium"), amend("high"), item("z")]).await;
+    let input = async |name: &'static str| {
+        let store = env.store.clone();
+        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turn_input_on_lane(lane, "s1", name).unwrap();
+        tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap()
+    };
+    let of_d = input("d").await.unwrap();
+    assert_eq!(of_d.body, body("high"));
+    assert_eq!(
+        serde_json::Value::Object(of_d.header.clone()),
+        json!({ "id": "s1", "agent": "lead", "sourceType": "lead", "sourceName": "agent:x", "owner": "cli" })
+    );
+    assert_eq!(input("sub").await, Some(of_d));
+    assert_eq!(input("a").await.unwrap().body, json!({ "content": "a", "role": "user" }));
+    assert_eq!(input("nope").await, None);
+}
+
 /// Every batch's catalog head shares the values of the session's header instead of copying them, whether or not the batch
 /// before is still held; a batch that changes the header carries the change and still shares the rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

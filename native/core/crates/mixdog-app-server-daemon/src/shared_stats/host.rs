@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_agent::effort::EffortSnapshot;
 use mixdog_ai::accounts::AccountStore;
+use mixdog_core::run_host::accounting_scope::role_of;
 use mixdog_core::run_host::workflow_surface::FeatureProbes;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::tool_modules::value::builtin_feature_active;
@@ -16,12 +18,19 @@ use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
 use mixdog_core_domains::domains::ai_account::usage::dashboard::UsageSources;
 use mixdog_ledger::quota::QuotaHistoryOptions;
+use mixdog_ledger::quota::get_quota_history;
+use mixdog_rt::CancellationToken;
+use mixdog_rt::InLane;
+use mixdog_rt::LaneToken;
+use mixdog_rt::MaintenanceIo;
+use mixdog_store::sqlite::SqliteStore;
 use serde_json::Map;
 use serde_json::Value;
 
 use super::catalogue;
 use super::catalogue::Id;
 use super::house::AppFacts;
+use super::house::Turn;
 use super::report::PlanRow;
 use super::report::Setup;
 use crate::compose_domains::EnvReader;
@@ -41,6 +50,8 @@ pub struct HostFacts {
     pub ledger: Arc<dyn LedgerAccess>,
     /// Meter provider -> every provider whose turns count against that meter.
     pub meter_providers: BTreeMap<String, Vec<String>>,
+    pub sessions: SqliteStore,
+    pub lane: MaintenanceIo,
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -114,7 +125,10 @@ impl HostFacts {
             ..QuotaHistoryOptions::default()
         };
         let now = (self.now)();
-        let history = self.ledger.ledger().await.ok()?.get_quota_history(options, BTreeMap::new(), now).await.ok()?;
+        let ledger = self.ledger.ledger().await.ok()?;
+        ledger.writer.settle_writes().await;
+        // Nobody waits for it: `UsageLedger::get_quota_history` reads at the priority of a screen.
+        let history = ledger.reader.share(false, move |conn| get_quota_history(conn, &options, &BTreeMap::new(), now)).await.ok()?;
         let selection = &history["selection"];
         if text(selection, "provider") != provider || text(selection, "account") != account || !matches!(text(selection, "label"), "7D" | "W") {
             return None;
@@ -144,5 +158,15 @@ impl AppFacts for HostFacts {
             plans.extend(self.plan(*subscription).await);
         }
         plans
+    }
+
+    async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {
+        let (sessions, session, checkpoint) = (self.sessions.clone(), session.to_owned(), checkpoint.to_owned());
+        let read = move |lane: &InLane<MaintenanceIo>| sessions.turn_input_on_lane(lane, &session, &checkpoint);
+        let input = self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()??;
+        // The automatic adjustment may have changed the effort at each step of the turn, which its input does not tell.
+        let sent = EffortSnapshot::from_body(&input.body).filter(|sent| !sent.judged)?;
+        let at = input.body.pointer("/meta/transcript/at")?.as_i64()?;
+        Some(Turn { at, role: role_of(&input.header)?, provider: sent.provider, model: sent.model, effort: sent.effort })
     }
 }
