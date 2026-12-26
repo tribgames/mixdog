@@ -16,6 +16,7 @@ mod engine;
 mod equation;
 mod error;
 mod flow;
+mod heading;
 mod read;
 
 use mixdog_ooxml_text::ExtractOptions;

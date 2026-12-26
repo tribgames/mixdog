@@ -291,6 +291,7 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     // The session reads the file itself; the first edit gives it a working copy so the user's document is never written in place.
     session.reads_source = reads;
     session.working_copy_created = copies && !existed;
+    session.working_copy_unasked = copies && !args.get("output").is_some_and(truthy);
     session.converted_from = converted_from;
     session.known_files = known_files;
     let mut receipt = Map::new();

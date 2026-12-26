@@ -8,7 +8,9 @@ use rhwp::parser::FileFormat;
 use rhwp::parser::ParseError;
 
 use crate::error::HwpError;
+use crate::heading;
 use mixdog_ooxml_text::hangul::HangulFormat;
+use mixdog_ooxml_text::hangul::hangul_format;
 
 /// The engine walks nested tables, groups and equations recursively, with frames of several kilobytes in a debug build.
 const STACK_BYTES: usize = 64 * 1024 * 1024;
@@ -29,7 +31,11 @@ pub fn guarded<T: Send>(work: impl FnOnce() -> Result<T, HwpError> + Send) -> Re
 }
 
 pub fn open(bytes: &[u8]) -> Result<Document, HwpError> {
-    rhwp::parser::parse_document(bytes).map_err(open_error)
+    let mut document = rhwp::parser::parse_document(bytes).map_err(open_error)?;
+    if hangul_format(bytes) == Some(HangulFormat::Hwpx) {
+        heading::restore(bytes, &mut document);
+    }
+    Ok(document)
 }
 
 fn open_error(error: ParseError) -> HwpError {
