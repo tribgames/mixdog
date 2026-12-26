@@ -137,7 +137,9 @@
 }
 
 /* A phone: a picker takes the line under its title, as a page of settings lays it; a name beside its field keeps it. */
-html[data-mixdog-mobile-tabs] .mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) > .settings-group-body {
+html[data-mixdog-mobile-tabs]
+  .mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *)
+  > .settings-group-body {
   --row-inset: var(--group-inset, 14px);
 }
 html[data-mixdog-mobile-tabs] .mx-row:not(#_):not(.is-sm, .mixdog-settings-v2 *) {

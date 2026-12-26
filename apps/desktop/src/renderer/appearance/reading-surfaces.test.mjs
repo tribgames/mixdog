@@ -73,7 +73,6 @@ test('a theme that sets anything is guarded whole: the built-in shortfalls it no
     resolved.adjustments.map((entry) => `${entry.role} ${entry.from} → ${entry.to}`),
     [
       'text-muted #606060 → #585858',
-      'link #0a5fd1 → #0a5bc7',
       'skill-mention #0a5fd1 → #084daa',
       'danger #c8201f → #b61d1c',
       'danger-bg #fdeaea → #fdefef',

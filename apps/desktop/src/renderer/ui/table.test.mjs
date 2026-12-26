@@ -21,7 +21,14 @@ const ROWS = [
 const COLUMNS = [
   { id: 'rank', kind: 'rank', label: 'Rank', value: (row) => ROWS.indexOf(row) + 1 },
   { id: 'name', kind: 'name', label: 'Extension', icon: () => h('svg'), value: (row) => row.name },
-  { id: 'on', kind: 'share', label: 'On', sort: true, value: (row) => `${row.on}%`, parts: (row) => [row.on, row.used] },
+  {
+    id: 'on',
+    kind: 'share',
+    label: 'On',
+    sort: true,
+    value: (row) => `${row.on}%`,
+    parts: (row) => [row.on, row.used],
+  },
   { id: 'used', kind: 'figure', label: 'Used', sort: true, value: (row) => `${row.used}%` },
   { id: 'state', kind: 'status', label: 'State', value: (row) => row.state, tone: (row) => row.tone },
   { id: 'do', kind: 'action', label: 'Actions', quiet: true, value: () => h('button', { type: 'button' }, 'Remove') },
