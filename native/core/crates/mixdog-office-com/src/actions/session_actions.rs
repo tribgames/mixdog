@@ -159,14 +159,16 @@ fn batch<P: WriteProof>(
         deck_checkpoint = actions.temporary_name("mixdog-pptx-batch", path_extension(&state.path));
         save_document_copy(&document, &format, &deck_checkpoint).map_err(text)?;
     }
-    let outcome = run_batch(actions, state, &document, &format, request);
-    if outcome.is_err() {
+    let mut outcome = run_batch(actions, state, &document, &format, request);
+    if let Err(failure) = &mut outcome {
         if !excel_checkpoint.is_empty() {
-            let _ = if owned_background(state) {
-                reopen_background_excel_session(actions, state, "")
-            } else {
-                restore_excel_checkpoint(&document, &excel_checkpoint).map_err(text)
-            };
+            if owned_background(state) {
+                let _ = reopen_background_excel_session(actions, state, "");
+            } else if let Err(error) = restore_excel_checkpoint(&document, &excel_checkpoint) {
+                // The message names the checkpoint, which is then kept.
+                *failure = format!("{failure}. {}", error.message());
+                excel_checkpoint.clear();
+            }
         }
         // This handle is the reference the batch took to the deck. A reload that falls back to a full reopen quits the
         // application and waits for its process to end, and an application that something still holds a reference to does

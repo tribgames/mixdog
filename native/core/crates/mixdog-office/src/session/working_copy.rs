@@ -11,6 +11,7 @@
 //! snapshot of a protected sheet needs it; it is re-exported here so open, create and the snapshot use one.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::{js_to_lowercase, nodepath};
@@ -98,17 +99,45 @@ fn free_copy<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, so
     Ok(target)
 }
 
+/// The folder of the data directory with a record for each copy: the source's key, and the copy's path on the next line.
+const COPY_RECORDS: &str = "office-copies";
+
 /// Where the record of the copy at `target` is kept.
 fn copy_record(env: &Environment, data_dir: &Path, target: &str) -> PathBuf {
-    data_dir.join("office-copies").join(sha256(document_session_key(env, target)))
+    data_dir.join(COPY_RECORDS).join(sha256(document_session_key(env, target)))
 }
 
 /// Records that the file at `target` is Mixdog's copy of `source`. Not recorded, a later session with the same `output` is refused,
 /// so nothing is lost.
 pub(crate) fn remember_copy<P: WriteProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, target: &str) {
     let record = copy_record(env, data_dir, target);
-    let _ =
-        mixdog_fsio::create_dir_all(proof, data_dir.join("office-copies")).and_then(|()| mixdog_fsio::write(proof, record, document_session_key(env, source)));
+    let _ = mixdog_fsio::create_dir_all(proof, data_dir.join(COPY_RECORDS))
+        .and_then(|()| mixdog_fsio::write(proof, record, format!("{}\n{target}", document_session_key(env, source))));
+}
+
+/// The newest copy of `source`, other than `target`, that holds something else than `source` does, and when it was written.
+fn newest_copy<P: ReadProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, target: &str) -> Option<(SystemTime, String)> {
+    let (of, own) = (document_session_key(env, source), document_session_key(env, target));
+    let records = mixdog_fsio::read_dir(proof, data_dir.join(COPY_RECORDS)).into_iter().flatten().flatten();
+    let recorded = records.filter_map(|record| {
+        let text = mixdog_fsio::read_to_string(proof, record.path()).ok()?;
+        text.split_once('\n').filter(|(copied, _)| *copied == of).map(|(_, copy)| copy.to_owned())
+    });
+    // An older version made its copies without a record.
+    recorded
+        .chain([default_output(source)])
+        .filter(|copy| document_session_key(env, copy) != own && holds_other(proof, source, copy).unwrap_or(false))
+        .filter_map(|copy| Some((mixdog_fsio::metadata(proof, &copy).ok()?.modified().ok()?, copy)))
+        .max()
+}
+
+/// The file that holds the latest earlier edits of `source`: its newest copy, or the newer copy an edit of that one made.
+pub(crate) fn edited_copy<P: ReadProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, target: &str) -> Option<String> {
+    let (mut written, mut newest) = newest_copy(proof, env, data_dir, source, target)?;
+    while let Some((later, copy)) = newest_copy(proof, env, data_dir, &newest, target).filter(|(later, _)| *later > written) {
+        (written, newest) = (later, copy);
+    }
+    Some(newest)
 }
 
 /// Makes room at the `target` a caller named: an earlier copy of `source` that holds something else moves to the next free name,
@@ -125,7 +154,7 @@ pub(crate) fn set_aside<P: WriteProof>(
         return Ok(None);
     }
     let key = |path: &str| document_session_key(env, path);
-    let recorded = mixdog_fsio::read_to_string(proof, copy_record(env, data_dir, target)).is_ok_and(|of| of == key(source));
+    let recorded = mixdog_fsio::read_to_string(proof, copy_record(env, data_dir, target)).is_ok_and(|of| of.lines().next() == Some(key(source).as_str()));
     if !recorded && key(target) != key(&default_output(source)) {
         return Err(format!("{target} already exists and is not a copy Mixdog made of {source}, so it was not replaced: pass another output"));
     }
@@ -138,6 +167,7 @@ pub(crate) fn set_aside<P: WriteProof>(
     }
     note.note_write(Path::new(&aside));
     mixdog_fsio::rename(proof, target, &aside).map_err(|error| format!("the earlier copy {target} could not be set aside: {error}"))?;
+    remember_copy(proof, env, data_dir, source, &aside);
     Ok(Some(aside))
 }
 

@@ -172,6 +172,42 @@ fn a_named_output_is_written_again_and_only_a_file_of_the_persons_own_is_refused
     assert_eq!(office.read("same.csv"), "a,b\n1,2\n");
 }
 
+#[test]
+fn the_newest_copy_with_earlier_edits_is_named_when_its_document_is_opened_or_edited_again() {
+    let office = Harness::new();
+    office.put("hubs.csv", "a,b\n1,2\n");
+    let named = |answer: &Value| answer["earlierEdits"].as_str().and_then(|note| note.split(" holds earlier edits").next()).map(str::to_owned);
+    let open = |path: &str| office.call(json!({ "action": "open", "path": path, "mode": "portable" }));
+    let batch = |path: &str, output: Option<&str>, value: &str| {
+        let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
+        let mut call = json!({ "action": "batch", "path": path, "mode": "portable", "operations": operations });
+        if let Some(output) = output {
+            call["output"] = json!(output);
+        }
+        let answer = office.call(call);
+        assert_eq!(answer["ok"], true, "{answer}");
+        office.call(json!({ "action": "close", "session": session_of(&answer) }));
+        answer
+    };
+    let reading = open("hubs.csv");
+    assert_eq!(named(&reading), None, "{reading}");
+    assert_eq!(named(&batch("hubs.csv", Some("out.csv"), "first")), None);
+    // The session that reads the document was opened before the edit.
+    let again = open("hubs.csv");
+    assert!(named(&again).is_some_and(|path| path.ends_with("out.csv")), "{again}");
+    office.call(json!({ "action": "close", "session": session_of(&again) }));
+
+    let second = batch("hubs.csv", Some("out.csv"), "second");
+    assert!(second["setAside"].as_str().is_some_and(|path| path.ends_with("out-2.csv")), "{second}");
+    assert!(named(&second).is_some_and(|path| path.ends_with("out-2.csv")), "{second}");
+    let third = batch("hubs.csv", None, "third");
+    assert!(named(&third).is_some_and(|path| path.ends_with("out.csv")), "{third}");
+    // What went on from a copy is the newest of the document too.
+    batch("hubs.mixdog-edit.csv", Some("next.csv"), "fourth");
+    let opened = open("hubs.csv");
+    assert!(named(&opened).is_some_and(|path| path.ends_with("next.csv")), "{opened}");
+}
+
 /// Microsoft Office as open sees it, with nothing started.
 struct InstalledOffice;
 

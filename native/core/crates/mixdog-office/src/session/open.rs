@@ -30,8 +30,8 @@ use serde_json::{Map, Value, json};
 
 use super::design::{DesignContext, resolve_office_design_context};
 use super::mode::{OfficeHost, select_mode};
-use super::registry::Registry;
-use super::working_copy::{dirname, editable_target, exists, full_path, join, remember_copy, set_aside, stem};
+use super::registry::{Registry, lock};
+use super::working_copy::{dirname, editable_target, edited_copy, exists, full_path, join, remember_copy, set_aside, stem};
 use super::{Backend, DesignState, Mode, Session, SessionHandle, SessionInit};
 use crate::hwp;
 
@@ -229,6 +229,16 @@ fn package_source<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, H>, path
     Ok((converted, path.to_owned()))
 }
 
+/// Puts in the session's receipt the file that holds earlier edits of its document, when there is one.
+fn note_earlier_edits<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, H>, session: &mut Session) {
+    if let Some(copy) = edited_copy(env.design.lane, env.design.env, env.data_dir, &session.source, &session.target)
+        && let Some(receipt) = session.create_receipt.get_or_insert_with(|| json!({})).as_object_mut()
+    {
+        let note = format!("{copy} holds earlier edits of this document that are not in this session. To go on with them, open that file instead.");
+        receipt.insert("earlierEdits".to_owned(), Value::String(note));
+    }
+}
+
 /// `openSession(args, cwd, dataDir, { readOnly })`.
 pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, H>, args: &Value, read_only: bool) -> Result<OpenedSession, String> {
     let proof = env.design.lane;
@@ -249,6 +259,12 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     let copies = !reads && matches!(selected.mode, Mode::Background | Mode::Portable);
     let target = if copies { editable_target(proof, env.design.env, env.registry, args, env.cwd, &source)? } else { source.clone() };
     if let Some(existing) = env.registry.for_document(env.design.env, &target) {
+        {
+            let mut session = lock(&existing);
+            if session.target == session.source {
+                note_earlier_edits(env, &mut session);
+            }
+        }
         return Ok(OpenedSession::reused(existing));
     }
     let aside = if copies { set_aside(proof, env.note, env.design.env, env.data_dir, &source, &target)? } else { None };
@@ -293,16 +309,17 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     session.working_copy_created = copies && !existed;
     session.converted_from = converted_from;
     session.known_files = known_files;
-    if !lost.is_empty() || aside.is_some() {
-        let mut receipt = Map::new();
-        if !lost.is_empty() {
-            receipt.insert("lost".to_owned(), json!(lost));
-        }
-        if let Some(aside) = aside {
-            receipt.insert("setAside".to_owned(), Value::String(aside));
-        }
+    let mut receipt = Map::new();
+    if !lost.is_empty() {
+        receipt.insert("lost".to_owned(), json!(lost));
+    }
+    if let Some(aside) = aside {
+        receipt.insert("setAside".to_owned(), Value::String(aside));
+    }
+    if !receipt.is_empty() {
         session.create_receipt = Some(Value::Object(receipt));
     }
+    note_earlier_edits(env, &mut session);
     if selected.backend == Backend::MicrosoftOfficeCom {
         attach_microsoft_office(env.host, &mut session, None, env.cancel).await?;
     }

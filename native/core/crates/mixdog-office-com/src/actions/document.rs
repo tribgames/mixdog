@@ -11,6 +11,7 @@ use super::text;
 use crate::com::Error;
 use crate::com::Obj;
 use crate::com::Result;
+use crate::com::SafeArray;
 use crate::com::Value as Com;
 use crate::office::save_format_for_path;
 
@@ -69,88 +70,195 @@ fn copy_saved_file(source: &str, output: &str) -> Result<()> {
         .map_err(|error| Error::host(format!("Save-copy of {source} to {output} failed: {error}")))
 }
 
-/// The last worksheet of a workbook.
-fn last_sheet(book: &Obj) -> Result<Com> {
-    let sheets = book.get("Worksheets")?;
-    let count = sheets.member("Count")?;
-    item_with(&sheets, count)
+/// `xlWorksheet` (a chart sheet has no tables), `xlSheetVisible`, `xlExcelLinks`, `xlLinkTypeExcelLinks`, `xlCellTypeAllValidation`.
+const WORKSHEET: i64 = -4167;
+const SHEET_VISIBLE: i32 = -1;
+const EXCEL_LINKS: i32 = 1;
+const VALIDATED_CELLS: i32 = -4174;
+
+/// A sheet of the checkpoint, and what its copy needs to know of it.
+struct Saved {
+    sheet: Com,
+    name: String,
+    visible: Com,
+    worksheet: bool,
+    tables: bool,
 }
 
-/// Each of `sheets` copied after the workbook's last sheet, kept in `copies` with the copy made of it.
-fn copy_sheets(book: &Obj, sheets: &[Com], copies: &mut Vec<(Com, Com)>) -> Result<()> {
+fn text_member(object: &Com, name: &str) -> Result<String> {
+    Ok(object.member(name)?.as_str().unwrap_or_default().to_owned())
+}
+
+/// The checkpoint's sheets, each made visible there: Excel does not copy a very hidden one.
+fn saved_sheets(checkpoint: &Com) -> Result<Vec<Saved>> {
+    let mut saved = Vec::new();
+    for sheet in items_of(&checkpoint.member("Sheets")?)? {
+        let worksheet = sheet.member("Type")?.as_i64() == Some(WORKSHEET);
+        let tables = worksheet && sheet.member("ListObjects")?.member("Count")?.as_i64() != Some(0);
+        let visible = sheet.member("Visible")?;
+        sheet.set_member("Visible", Com::I4(SHEET_VISIBLE))?;
+        saved.push(Saved { name: text_member(&sheet, "Name")?, visible, worksheet, tables, sheet });
+    }
+    Ok(saved)
+}
+
+fn position(index: usize) -> Com {
+    Com::I4(i32::try_from(index).unwrap_or(i32::MAX))
+}
+
+fn delete_sheets(sheets: &[Com]) -> Result<()> {
     for sheet in sheets {
-        sheet.call_member("Copy", &[Com::Missing, last_sheet(book)?])?;
-        copies.push((sheet.clone(), last_sheet(book)?));
+        sheet.set_member("Visible", Com::I4(SHEET_VISIBLE))?;
+        sheet.call_member("Delete", &[])?;
     }
     Ok(())
 }
 
-fn delete_sheet(sheet: &Com) -> Result<()> {
-    sheet.call_member("Delete", &[]).map(drop)
-}
-
-/// `copy` given the name of `original`, when it came in under another.
-fn restore_name(original: &Com, copy: &Com) -> Result<()> {
-    let name = original.member("Name")?;
-    if copy.member("Name")?.as_str() == name.as_str() { Ok(()) } else { copy.set_member("Name", name) }
-}
-
-/// [`restore_name`] of a sheet and of each of its tables.
-fn restore_names(sheet: &Com, copy: &Com) -> Result<()> {
-    let named = restore_name(sheet, copy);
-    let (tables, copied) = (items_of(&sheet.member("ListObjects")?)?, items_of(&copy.member("ListObjects")?)?);
-    tables.iter().zip(&copied).fold(named, |done, (table, copied)| done.and(restore_name(table, copied)))
-}
-
-/// The sheets of a workbook put back from a checkpoint copy: the original sheets are replaced by the checkpoint's, so
-/// every cell, name and chart is as it was when the copy was taken. No original is deleted before every copy is in; until one is,
-/// a failure takes the copies out again.
+/// The checkpoint's sheets copied behind the workbook's own, once the sheets `replaced` are deleted. Answers the copies, in the
+/// checkpoint's order, and the empty sheet after them that kept the workbook from being without one.
 ///
-/// Beside the originals Excel gives a copy's tables other names, and a protected sheet refuses to have them renamed: once the
-/// originals are gone the sheets are copied again, under their own names, and the first copies, which only made sure that
-/// nothing is lost, are deleted.
-fn replace_sheets(book: &Obj, app: &Com, checkpoint: &str, source: &mut Option<Com>) -> Result<()> {
-    let opened = app.member("Workbooks")?.call_member("Open", &[Com::from(checkpoint), Com::Null, Com::Bool(true)])?;
-    let opened = source.insert(opened);
-    let original_sheets = items_of(&book.get("Worksheets")?)?;
-    let sheets = items_of(&opened.member("Worksheets")?)?;
-    let (mut kept, mut spare) = (Vec::new(), Vec::new());
-    let copied = copy_sheets(book, &sheets, &mut spare);
-    if let Err(error) = copied.and_then(|()| original_sheets.first().map_or(Ok(()), delete_sheet)) {
-        for (_, copy) in &spare {
-            let _ = delete_sheet(copy);
+/// Sheets copied in one call keep their formulas, charts and checks to each other. Excel does not copy a table that way (it was seen
+/// to crash), so a sheet with one is copied by itself: what reads across is then a link to the checkpoint, which is turned to the
+/// workbook itself. A protected sheet refuses that.
+fn copy_in(book: &Obj, checkpoint: &Com, saved: &[Saved], replaced: &[Com]) -> Result<(Vec<Com>, Com)> {
+    let sheets = book.get("Sheets")?;
+    let last = item_with(&sheets, sheets.member("Count")?)?;
+    let spare = book.get("Worksheets")?.call_member("Add", &[Com::Missing, last])?;
+    delete_sheets(replaced)?;
+    let before = sheets.member("Count")?.as_i64().and_then(|count| usize::try_from(count).ok()).unwrap_or_default();
+    let together: Vec<Com> = saved.iter().filter(|saved| !saved.tables).map(|saved| Com::from(saved.name.as_str())).collect();
+    if !together.is_empty() {
+        item_with(&checkpoint.member("Sheets")?, SafeArray::one_d(0, together).into())?.call_member("Copy", &[spare.clone()])?;
+    }
+    for (index, table_sheet) in saved.iter().enumerate().filter(|(_, saved)| saved.tables) {
+        table_sheet.sheet.call_member("Copy", &[item_with(&sheets, position(before + index))?])?;
+    }
+    book.call("Activate", &[])?;
+    spare.call_member("Select", &[])?;
+    let source = text_member(checkpoint, "FullName")?;
+    if let Com::Array(links) = book.call("LinkSources", &[Com::I4(EXCEL_LINKS)])?
+        && links.data().iter().any(|link| link.as_str().is_some_and(|link| link.eq_ignore_ascii_case(&source)))
+    {
+        book.call("ChangeLink", &[Com::from(source), book.get("FullName")?, Com::I4(EXCEL_LINKS)])?;
+    }
+    let mut copies = Vec::new();
+    for (index, saved) in saved.iter().enumerate() {
+        let copy = item_with(&sheets, position(before + index))?;
+        if saved.worksheet {
+            restore_pivot_sources(&saved.sheet, &copy)?;
         }
-        return Err(error);
+        copies.push(copy);
     }
-    let mut outcome = original_sheets.iter().skip(1).try_for_each(delete_sheet).and_then(|()| copy_sheets(book, &sheets, &mut kept));
-    if outcome.is_err() {
-        std::mem::swap(&mut kept, &mut spare);
-    }
-    for (_, copy) in &spare {
-        outcome = outcome.and(delete_sheet(copy));
-    }
-    for (sheet, copy) in &kept {
-        outcome = outcome.and(restore_names(sheet, copy));
-    }
-    book.put("Saved", Com::Bool(false))?;
-    outcome
+    Ok((copies, spare))
 }
 
-/// `Restore-ExcelCheckpoint`: with the application's alerts off (and put back as they were), the checkpoint opened
-/// read-only, its sheets copied in, every original sheet deleted, and the workbook marked edited.
+/// A copied pivot table reads the checkpoint's cells, and no link shows it: it is given the source it had.
+fn restore_pivot_sources(sheet: &Com, copy: &Com) -> Result<()> {
+    let (tables, copied) = (items_of(&sheet.call_member("PivotTables", &[])?)?, items_of(&copy.call_member("PivotTables", &[])?)?);
+    for (table, copied) in tables.iter().zip(&copied) {
+        let source = table.member("SourceData")?;
+        if source.as_str().is_some() && copied.member("SourceData")?.as_str() != source.as_str() {
+            copied.set_member("SourceData", source)?;
+        }
+    }
+    Ok(())
+}
+
+/// The workbook's names made the checkpoint's: a copied sheet brings names of its own where the workbook has the name already, and
+/// a name whose sheet was deleted reads nothing.
+fn restore_workbook_names(book: &Obj, checkpoint: &Com) -> Result<()> {
+    let mut wanted = Vec::new();
+    for name in items_of(&checkpoint.member("Names")?)? {
+        wanted.push((text_member(&name, "Name")?, text_member(&name, "RefersTo")?, name));
+    }
+    let names = book.get("Names")?;
+    let mut held = Vec::new();
+    for name in items_of(&names)? {
+        let (label, refers_to) = (text_member(&name, "Name")?, text_member(&name, "RefersTo")?);
+        if wanted.iter().any(|(wanted, _, _)| *wanted == label) {
+            held.push((label, refers_to));
+        } else {
+            name.call_member("Delete", &[])?;
+        }
+    }
+    for (label, refers_to, name) in wanted {
+        if !label.contains('!') && !held.iter().any(|(held, to)| *held == label && *to == refers_to) {
+            names.call_member("Add", &[Com::from(label), Com::from(refers_to), name.member("Visible")?])?;
+        }
+    }
+    Ok(())
+}
+
+/// How many conditional formats a sheet has and how many of its cells have a check; a protected sheet does not say the second.
+fn check_counts(sheet: &Com) -> Result<(Option<i64>, Option<f64>)> {
+    let cells = sheet.member("Cells")?;
+    let formats = cells.member("FormatConditions")?.member("Count")?.as_i64();
+    let validated = cells.call_member("SpecialCells", &[Com::I4(VALIDATED_CELLS)]).and_then(|cells| cells.member("CountLarge"));
+    Ok((formats, validated.ok().and_then(|count| count.as_f64())))
+}
+
+/// The workbook's sheets replaced by the checkpoint's. Answers the sheets that lost checks or conditional formats.
+fn replace_sheets(book: &Obj, checkpoint: &Com, saved: &[Saved], originals: &[Com]) -> Result<Vec<String>> {
+    let (copies, spare) = copy_in(book, checkpoint, saved, originals)?;
+    restore_workbook_names(book, checkpoint)?;
+    let mut lost = Vec::new();
+    let apart = saved.iter().any(|saved| saved.tables);
+    for (saved, copy) in saved.iter().zip(&copies) {
+        if apart && saved.worksheet && check_counts(&saved.sheet)? != check_counts(copy)? {
+            lost.push(saved.name.clone());
+        }
+        copy.set_member("Visible", saved.visible.clone())?;
+    }
+    spare.call_member("Delete", &[])?;
+    let active = text_member(&checkpoint.member("ActiveSheet")?, "Name")?;
+    item_with(&book.get("Sheets")?, Com::from(active))?.call_member("Select", &[])?;
+    Ok(lost)
+}
+
+/// The workbook put back from the open checkpoint. The sheets are copied in twice: beside the workbook's own, to see that every one
+/// comes in whole before any of those is deleted, and then for good, once their names and their tables' names are free.
+fn put_back(book: &Obj, checkpoint: &Com, file: &str) -> Result<()> {
+    let refused =
+        |error: Error| Error::host(format!("The workbook was not put back to its state before the edit, which is kept in {file}: {}", error.message()));
+    let saved = saved_sheets(checkpoint).map_err(refused)?;
+    let originals = items_of(&book.get("Sheets")?)?;
+    let active = book.get("ActiveSheet")?;
+    let proven = copy_in(book, checkpoint, &saved, &[]).map(drop);
+    let cleared = items_of(&book.get("Sheets")?).and_then(|sheets| delete_sheets(sheets.get(originals.len()..).unwrap_or_default()));
+    if let Err(error) = proven.and(cleared) {
+        let _ = active.call_member("Select", &[]);
+        return Err(refused(error));
+    }
+    let replaced = replace_sheets(book, checkpoint, &saved, &originals);
+    book.put("Saved", Com::Bool(false))?;
+    match replaced {
+        Ok(lost) if lost.is_empty() => Ok(()),
+        Ok(lost) => Err(Error::host(format!(
+            "The workbook was put back, but drop-down checks or conditional formats that read another sheet are gone from {}; its state before the edit is kept in {file}",
+            lost.join(", ")
+        ))),
+        Err(error) => Err(Error::host(format!("The workbook was put back only in part; its state before the edit is kept in {file}: {}", error.message()))),
+    }
+}
+
+/// `Restore-ExcelCheckpoint`: with the application's alerts off (and put back as they were), the checkpoint opened read-only and
+/// its sheets, names and tables put in place of the workbook's, which stays open in its window. An error says what state the
+/// workbook is in; the caller then keeps the checkpoint.
 pub fn restore_excel_checkpoint(book: &Obj, checkpoint: &str) -> Result<()> {
     let app = book.get("Application")?;
+    let in_front = app.member("ActiveWorkbook")?;
     let alerts = app.member("DisplayAlerts")?;
     app.set_member("DisplayAlerts", Com::Bool(false))?;
-    let mut source: Option<Com> = None;
-    let outcome = replace_sheets(book, &app, checkpoint, &mut source);
-    if let Some(source) = &source {
-        let _ = source.call_member("Close", &[Com::Bool(false)]);
-    }
+    let opened = app.member("Workbooks").and_then(|books| books.call_member("Open", &[Com::from(checkpoint), Com::Null, Com::Bool(true)]));
+    let outcome = opened.and_then(|opened| {
+        let outcome = put_back(book, &opened, checkpoint);
+        let _ = opened.call_member("Close", &[Com::Bool(false)]);
+        outcome
+    });
+    let _ = in_front.call_member("Activate", &[]);
     app.set_member("DisplayAlerts", alerts)?;
     outcome
 }
-
 /// `Rollback-LiveDocument`: Word's undo stack, a workbook's checkpoint, or PowerPoint's Undo command, once per unit.
 pub fn rollback_live_document(document: &Obj, format: &str, checkpoint: &str, undo_units: i32) -> Result<()> {
     match format {

@@ -131,6 +131,12 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             && let Some(fields) = value.as_object_mut()
         {
             fields.insert("implicitSession".to_owned(), Value::Bool(true));
+            if action == "batch"
+                && !resolved.opened.reused
+                && let Some(Value::Object(receipt)) = &lock(&handle).create_receipt
+            {
+                fields.extend(receipt.clone());
+            }
         }
         let images = take_images(&mut value);
         Ok(self.tool_result(value, &action, Some(&handle), started, &images))

@@ -164,7 +164,7 @@ fn batch<P: WriteProof>(actions: &Actions<'_, P>, held: &mut Held, document: &Ob
     let operations = payload::property(request, "operations");
     let spec =
         Batch { operations: &operations, live, require_changes: convert::to_bool(&payload::property(request, "requireChanges")), allow_ui_activation: live };
-    let outcome = apply_operations(actions, &mut held.chart_excel, document, &format, &spec).and_then(|applied| {
+    let mut outcome = apply_operations(actions, &mut held.chart_excel, document, &format, &spec).and_then(|applied| {
         let save = !live || convert::to_bool(&payload::property(request, "save"));
         if save {
             save_document(Some(document), &format).map_err(text)?;
@@ -174,8 +174,13 @@ fn batch<P: WriteProof>(actions: &Actions<'_, P>, held: &mut Held, document: &Ob
             vec![("saved", Value::Bool(save)), ("results", payload::property(&applied, "results")), ("undoUnits", payload::property(&applied, "undoUnits"))],
         ))
     });
-    if outcome.is_err() && !excel_checkpoint.is_empty() {
-        let _ = restore_excel_checkpoint(document, &excel_checkpoint);
+    if let Err(failure) = &mut outcome
+        && !excel_checkpoint.is_empty()
+        && let Err(error) = restore_excel_checkpoint(document, &excel_checkpoint)
+    {
+        // The message names the checkpoint, which is then kept.
+        *failure = format!("{failure}. {}", error.message());
+        excel_checkpoint.clear();
     }
     if !excel_checkpoint.is_empty() {
         actions.remove_quietly(&excel_checkpoint);

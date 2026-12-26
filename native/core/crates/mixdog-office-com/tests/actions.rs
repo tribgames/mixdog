@@ -275,121 +275,207 @@ fn actions<'a>(platform: &'a FakePlatform, apps: &'a ScriptedApplications, drive
     Actions { env: Env { platform, applications: apps }, proof: &Unlaned, drivers }
 }
 
-/// The calls up to the checkpoint's sheets: the book is object 3 with sheets 21 and 22, its application 1, the checkpoint opens as
-/// 11 with the sheets `checkpoint`.
-fn checkpoint_opened(checkpoint: &[u64]) -> Log {
-    let mut log = Log::default();
-    log.get(3, "Application", obj(1));
-    log.get(1, "DisplayAlerts", b(true));
-    log.put(1, "DisplayAlerts", b(false));
-    log.get(1, "Workbooks", obj(10));
-    log.call(10, "Open", vec![s("C:\\cp.xlsx"), null(), b(true)], obj(11));
-    log.get(3, "Worksheets", obj(20));
-    log.next(20, obj(21));
-    log.next(20, obj(22));
-    log.end_of_enumeration(20);
-    log.get(11, "Worksheets", obj(30));
-    for sheet in checkpoint {
-        log.next(30, obj(*sheet));
+/// A workbook (object 3 of application 1) whose sheet `Data` a failed batch deleted, so it has `Calc` (21) alone, and its
+/// checkpoint (11) with `Calc` (31), a very hidden sheet that reads `Data`, and `Data` (32), which has a table. What the calls
+/// answer is what Excel 16 answered: a group of sheets with a table does not copy, a very hidden sheet does not either, a sheet copied by
+/// itself links to the checkpoint, and a protected sheet refuses to have its links changed.
+struct Restore {
+    log: Log,
+}
+
+const BOOK: &str = "C:\\book.xlsx";
+const CHECKPOINT: &str = "C:\\cp.xlsx";
+const PROTECTED: &str = "the cell is on a protected sheet";
+
+fn failure(message: &str) -> Json {
+    json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": message, "inner_message": message, "unknown_member": false})
+}
+
+impl Restore {
+    fn opened() -> Restore {
+        let mut log = Log::default();
+        log.get(3, "Application", obj(1));
+        log.get(1, "ActiveWorkbook", obj(9));
+        log.get(1, "DisplayAlerts", b(true));
+        log.put(1, "DisplayAlerts", b(false));
+        log.get(1, "Workbooks", obj(10));
+        log.call(10, "Open", vec![s(CHECKPOINT), null(), b(true)], obj(11));
+        let mut restore = Restore { log };
+        restore.listed(11, "Sheets", 30, &[31, 32]);
+        for (sheet, name, tables, visible) in [(31, "Calc", 0, 2), (32, "Data", 1, -1)] {
+            restore.log.get(sheet, "Type", i4(-4167));
+            restore.log.get(sheet, "ListObjects", obj(sheet + 10));
+            restore.log.get(sheet + 10, "Count", i4(tables));
+            restore.log.get(sheet, "Visible", i4(visible));
+            restore.log.put(sheet, "Visible", i4(-1));
+            restore.log.get(sheet, "Name", s(name));
+        }
+        restore.listed(3, "Sheets", 20, &[21]);
+        restore.log.get(3, "ActiveSheet", obj(21));
+        restore
     }
-    log.end_of_enumeration(30);
-    log
-}
 
-/// The last of the book's `count` sheets read.
-fn last_sheet_read(log: &mut Log, count: i32, sheet: u64) {
-    log.get(3, "Worksheets", obj(20));
-    log.get(20, "Count", i4(count));
-    log.get_with(20, "Item", vec![i4(count)], obj(sheet));
-}
-
-fn restore(log: &Log) -> ComResult<()> {
-    let fake = log.fake();
-    let outcome = restore_excel_checkpoint(&fake.object(3), "C:\\cp.xlsx");
-    fake.finish();
-    outcome
-}
-
-/// The sheet `sheet` with the name `name` and one table (`tables`, `table`) named `named`, read.
-fn names_read(log: &mut Log, sheets: [u64; 2], names: [&str; 2], tables: [&str; 2], refused: bool) {
-    let failure =
-        json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": "protected", "inner_message": "protected", "unknown_member": false});
-    let [sheet, copy] = sheets;
-    log.get(sheet, "Name", s(names[0]));
-    log.get(copy, "Name", s(names[1]));
-    if names[0] != names[1] {
-        log.put(copy, "Name", s(names[0]));
+    fn listed(&mut self, owner: u64, member: &str, list: u64, items: &[u64]) {
+        self.log.get(owner, member, obj(list));
+        self.enumerated(list, items);
     }
-    for (of, list, table) in [(sheet, 40, 42), (copy, 41, 43)] {
-        log.get(of, "ListObjects", obj(list));
-        log.next(list, obj(table));
-        log.end_of_enumeration(list);
-    }
-    log.get(42, "Name", s(tables[0]));
-    log.get(43, "Name", s(tables[1]));
-    if refused {
-        log.push(json!({"obj": 43, "kind": "put", "member": "Name", "flags": 4, "args": [], "value": s(tables[0]), "error": failure}));
-    }
-}
 
-/// The first copy of sheet 31 made as 24, the originals deleted.
-fn originals_replaced() -> Log {
-    let mut log = checkpoint_opened(&[31]);
-    last_sheet_read(&mut log, 2, 22);
-    log.call(31, "Copy", vec![missing(), obj(22)], empty());
-    last_sheet_read(&mut log, 3, 24);
-    log.call(21, "Delete", vec![], empty());
-    log.call(22, "Delete", vec![], empty());
-    last_sheet_read(&mut log, 1, 24);
-    log
-}
+    fn enumerated(&mut self, list: u64, items: &[u64]) {
+        for item in items {
+            self.log.next(list, obj(*item));
+        }
+        self.log.end_of_enumeration(list);
+    }
 
-fn restore_ended(log: &mut Log) {
-    log.put(3, "Saved", b(false));
-    log.call(11, "Close", vec![b(false)], empty());
-    log.put(1, "DisplayAlerts", b(true));
+    fn deleted(&mut self, sheets: &[u64]) {
+        for sheet in sheets {
+            self.log.put(*sheet, "Visible", i4(-1));
+            self.log.call(*sheet, "Delete", vec![], empty());
+        }
+    }
+
+    /// The checkpoint's sheets copied before the empty sheet `spare` as `copies`, the sheets `replaced` deleted first; `refusal` is
+    /// what Excel says to the links' change.
+    fn copied(&mut self, copies: [u64; 2], spare: u64, replaced: &[u64], refusal: Option<&str>) {
+        let before = if replaced.is_empty() { 2 } else { 1 };
+        self.log.get(3, "Sheets", obj(20));
+        self.log.get(20, "Count", i4(1));
+        self.log.get_with(20, "Item", vec![i4(1)], obj(21));
+        self.log.get(3, "Worksheets", obj(25));
+        self.log.call(25, "Add", vec![missing(), obj(21)], obj(spare));
+        self.deleted(replaced);
+        self.log.get(20, "Count", i4(before));
+        self.log.get(11, "Sheets", obj(30));
+        self.log.get_with(30, "Item", vec![json!({"t": "array", "dims": [[0, 1]], "data": [s("Calc")]})], obj(33));
+        self.log.call(33, "Copy", vec![obj(spare)], empty());
+        self.log.get_with(20, "Item", vec![i4(before + 1)], obj(spare));
+        self.log.call(32, "Copy", vec![obj(spare)], empty());
+        self.log.call(3, "Activate", vec![], empty());
+        self.log.call(spare, "Select", vec![], empty());
+        self.log.get(11, "FullName", s(CHECKPOINT));
+        self.log.call(3, "LinkSources", vec![i4(1)], json!({"t": "array", "dims": [[1, 2]], "data": [s("C:\\other.xlsx"), s(CHECKPOINT)]}));
+        self.log.get(3, "FullName", s(BOOK));
+        let change = json!({"obj": 3, "kind": "call", "member": "ChangeLink", "flags": 3, "args": [s(CHECKPOINT), s(BOOK), i4(1)]});
+        if let Some(message) = refusal {
+            let mut change = change;
+            change["error"] = failure(message);
+            self.log.push(change);
+            return;
+        }
+        self.log.call(3, "ChangeLink", vec![s(CHECKPOINT), s(BOOK), i4(1)], empty());
+        for (sheet, copy, position) in [(31, copies[0], before), (32, copies[1], before + 1)] {
+            self.log.get_with(20, "Item", vec![i4(position)], obj(copy));
+            self.log.call(sheet, "PivotTables", vec![], obj(sheet + 20));
+            let pivots: [&[u64]; 2] = if sheet == 31 { [&[71], &[72]] } else { [&[], &[]] };
+            self.enumerated(sheet + 20, pivots[0]);
+            self.log.call(copy, "PivotTables", vec![], obj(copy + 20));
+            self.enumerated(copy + 20, pivots[1]);
+            if sheet == 31 {
+                self.log.get(71, "SourceData", s("Costs"));
+                self.log.get(72, "SourceData", s("'C:\\cp.xlsx'!Costs"));
+                self.log.put(72, "SourceData", s("Costs"));
+            }
+        }
+    }
+
+    /// `Total`, whose sheet was deleted, is given its cells again; the name the copy of `Data` brought along is deleted.
+    fn names_put_back(&mut self) {
+        self.listed(11, "Names", 80, &[81, 82]);
+        for (name, label, refers_to) in [(81, "Rate", "=0.5"), (82, "Total", "=Data!$B$2:$B$4")] {
+            self.log.get(name, "Name", s(label));
+            self.log.get(name, "RefersTo", s(refers_to));
+        }
+        self.listed(3, "Names", 85, &[86, 87, 88]);
+        for (name, label, refers_to) in [(86, "Rate", "=0.5"), (87, "Data!Total", "=Data!$B$2:$B$4"), (88, "Total", "=#REF!$B$2:$B$4")] {
+            self.log.get(name, "Name", s(label));
+            self.log.get(name, "RefersTo", s(refers_to));
+            if name == 87 {
+                self.log.call(name, "Delete", vec![], empty());
+            }
+        }
+        self.log.get(82, "Visible", b(true));
+        self.log.call(85, "Add", vec![s("Total"), s("=Data!$B$2:$B$4"), b(true)], empty());
+    }
+
+    /// The copies compared with their originals: `formats` conditional formats are left on the copy of `Calc`, which had one.
+    fn compared(&mut self, copies: [u64; 2], formats: i32) {
+        for (sheet, copy, held, visible) in [(31, copies[0], formats, 2), (32, copies[1], 1, -1)] {
+            for (of, count) in [(sheet, 1), (copy, held)] {
+                self.log.get(of, "Cells", obj(of + 100));
+                self.log.get(of + 100, "FormatConditions", obj(of + 200));
+                self.log.get(of + 200, "Count", i4(count));
+                self.log
+                    .push(json!({"obj": of + 100, "kind": "call", "member": "SpecialCells", "flags": 3, "args": [i4(-4174)], "error": failure("no cells")}));
+            }
+            self.log.put(copy, "Visible", i4(visible));
+        }
+    }
+
+    /// Proven beside the workbook's sheet, then done in its place.
+    fn replaced(&mut self, formats: i32) {
+        self.copied([22, 23], 24, &[], None);
+        self.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
+        self.deleted(&[22, 23, 24]);
+        self.copied([26, 27], 28, &[21], None);
+        self.names_put_back();
+        self.compared([26, 27], formats);
+        self.log.call(28, "Delete", vec![], empty());
+        self.log.get(11, "ActiveSheet", obj(32));
+        self.log.get(32, "Name", s("Data"));
+        self.log.get(3, "Sheets", obj(20));
+        self.log.get_with(20, "Item", vec![s("Data")], obj(27));
+        self.log.call(27, "Select", vec![], empty());
+        self.log.put(3, "Saved", b(false));
+    }
+
+    fn ended(mut self) -> ComResult<()> {
+        self.log.call(11, "Close", vec![b(false)], empty());
+        self.log.call(9, "Activate", vec![], empty());
+        self.log.put(1, "DisplayAlerts", b(true));
+        let fake = self.log.fake();
+        let outcome = restore_excel_checkpoint(&fake.object(3), CHECKPOINT);
+        fake.finish();
+        outcome
+    }
 }
 
 #[test]
-fn a_workbook_is_restored_with_its_table_names_though_a_protected_sheet_refuses_a_rename() {
-    // Beside the originals the first copy's table came in under another name, which protection keeps; the copy made once the
-    // names are free has its own.
-    let mut log = originals_replaced();
-    log.call(31, "Copy", vec![missing(), obj(24)], empty());
-    last_sheet_read(&mut log, 2, 25);
-    log.call(24, "Delete", vec![], empty());
-    names_read(&mut log, [31, 25], ["Data", "Data"], ["Table1", "Table1"], false);
-    restore_ended(&mut log);
-    restore(&log).expect("restored");
+fn a_workbook_is_put_back_with_its_formulas_names_tables_and_hidden_sheets() {
+    let mut restore = Restore::opened();
+    restore.replaced(1);
+    restore.ended().expect("restored");
 }
 
 #[test]
-fn a_second_copy_that_fails_keeps_the_first_and_marks_the_workbook_edited() {
-    let mut log = originals_replaced();
-    let error =
-        json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": "no copy", "inner_message": "no copy", "unknown_member": false});
-    log.push(json!({"obj": 31, "kind": "call", "member": "Copy", "flags": 3, "args": [missing(), obj(24)], "error": error}));
-    names_read(&mut log, [31, 24], ["Data", "Data (2)"], ["Table1", "Table13"], true);
-    restore_ended(&mut log);
-    assert!(restore(&log).is_err());
+fn checks_that_a_table_sheets_copy_lost_are_named_in_the_error() {
+    let mut restore = Restore::opened();
+    restore.replaced(0);
+    let error = restore.ended().expect_err("a loss").message().to_owned();
+    assert!(error.contains("put back, but") && error.contains("gone from Calc;") && error.contains(CHECKPOINT), "{error}");
 }
 
 #[test]
-fn a_checkpoint_sheet_that_does_not_copy_leaves_the_workbooks_own_sheets() {
-    let mut log = checkpoint_opened(&[31, 32]);
-    last_sheet_read(&mut log, 2, 22);
-    log.call(31, "Copy", vec![missing(), obj(22)], empty());
-    last_sheet_read(&mut log, 3, 24);
-    last_sheet_read(&mut log, 3, 24);
-    let error =
-        json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": "no copy", "inner_message": "no copy", "unknown_member": false});
-    log.push(json!({"obj": 32, "kind": "call", "member": "Copy", "flags": 3, "args": [missing(), obj(24)], "error": error}));
-    log.call(24, "Delete", vec![], empty());
-    log.call(11, "Close", vec![b(false)], empty());
-    log.put(1, "DisplayAlerts", b(true));
-    assert!(restore(&log).is_err());
+fn a_protected_sheet_that_would_be_left_linked_to_the_checkpoint_leaves_the_workbooks_own_sheets() {
+    let mut restore = Restore::opened();
+    restore.copied([22, 23], 24, &[], Some(PROTECTED));
+    restore.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
+    restore.deleted(&[22, 23, 24]);
+    restore.log.call(21, "Select", vec![], empty());
+    let error = restore.ended().expect_err("refused").message().to_owned();
+    assert!(error.contains("was not put back") && error.contains(CHECKPOINT) && error.contains(PROTECTED), "{error}");
 }
 
+#[test]
+fn a_restore_that_stops_after_the_sheets_were_deleted_says_so_and_names_the_checkpoint() {
+    let mut restore = Restore::opened();
+    restore.copied([22, 23], 24, &[], None);
+    restore.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
+    restore.deleted(&[22, 23, 24]);
+    restore.copied([26, 27], 28, &[21], Some(PROTECTED));
+    restore.log.put(3, "Saved", b(false));
+    let error = restore.ended().expect_err("half").message().to_owned();
+    assert!(error.contains("only in part") && error.contains(CHECKPOINT), "{error}");
+}
 // ---------------------------------------------------------------------------------------------------------------------
 // The session actions of an owned background Word session.
 
