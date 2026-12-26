@@ -129,7 +129,7 @@ function buildSurface() {
           import { flushSync } from "react-dom";
           import { createRoot } from "react-dom/client";
           import { CommandSurface } from "./CommandSurface";
-          import { focusQuotaUsage } from "./usage-surface-mode";
+          import { focusQuotaUsage, writeUsageSurfaceMode } from "./usage-surface-mode";
           import { initUiLanguage } from "./i18n";
           // The shipped UI font, so every OS measures the same column widths.
           import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
@@ -170,6 +170,7 @@ function buildSurface() {
           const root = createRoot(document.getElementById("root"));
           const period = ${JSON.stringify(usageSnapshot('hour').period)};
           window.renderStats = () => {
+            writeUsageSurfaceMode("tokens");
             const route = {
               turns: 195, sessions: 4, input: 234000, output: 56000, tokens: 1234000,
               cacheRead: 9000000, cacheWrite: 100000, cacheTokens: 9100000, costUsd: 12.34,

@@ -381,7 +381,14 @@ async function openStopConfirmation(t) {
     write: false,
     format: 'iife',
     jsx: 'automatic',
-    loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
+    loader: {
+      '.woff': 'dataurl',
+      '.woff2': 'dataurl',
+      '.ttf': 'dataurl',
+      '.svg': 'dataurl',
+      '.jpg': 'dataurl',
+      '.webm': 'empty',
+    },
   });
   const bundle = await stopConfirmationBundle;
   const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
