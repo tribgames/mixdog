@@ -27,6 +27,8 @@ struct Sessions {
     /// Results a stored conversation references.
     referenced: Mutex<HashSet<PathBuf>>,
     pruned: Mutex<Vec<(String, bool)>>,
+    /// Another core takes the data directory over once a session's standing was asked.
+    lost_at_standing: Mutex<Option<Arc<MockOwnership>>>,
 }
 
 struct Watch(bool);
@@ -49,6 +51,9 @@ impl TempSessions for Sessions {
     }
     async fn standing(&self, id: &str) -> Result<Standing, String> {
         lock(&self.asked).push("standing");
+        if let Some(ownership) = lock(&self.lost_at_standing).take() {
+            ownership.lose(FenceReason::LockLost);
+        }
         if lock(&self.unreadable).contains(id) {
             return Err("unreadable".into());
         }
@@ -161,7 +166,7 @@ fn write(path: &Path, bytes: usize) -> PathBuf {
 }
 
 /// A directory link: a junction on Windows, which needs no privilege, a symlink elsewhere.
-fn link_dir(target: &Path, link: &Path) {
+pub(crate) fn link_dir(target: &Path, link: &Path) {
     #[cfg(windows)]
     {
         let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
@@ -593,6 +598,19 @@ async fn a_chosen_part_in_use_or_changed_stays() {
     rig.temp_file("sess_a", "second", 3);
     assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
     assert!(file.exists());
+}
+
+/// A clearing that did not run, for another core owns the data directory by then, is not told as a session at work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clearing_that_did_not_run_is_not_told_as_in_use() {
+    for part in [ScratchPart::Temp, ScratchPart::SetAside] {
+        let rig = Rig::new();
+        let files = [rig.temp_file("sess_a", "build", 10), write(&rig.folder("sess_a").join("report.pdf"), 7)];
+        let chosen = rig.part("sess_a", part).await;
+        *lock(&rig.sessions.lost_at_standing) = Some(rig.ownership.clone());
+        assert_eq!(rig.clear(&chosen).await, (Err(ClearRefusal::Unknown), 0), "{part:?}");
+        assert!(files.iter().all(|file| file.exists()));
+    }
 }
 
 /// A file written to three folders down since the part was listed keeps the whole of it.

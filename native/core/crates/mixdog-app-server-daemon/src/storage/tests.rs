@@ -1,6 +1,5 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests lay out and read their folders on the test thread")]
 
-use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 
@@ -19,7 +18,6 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::storage::keepers;
-use crate::storage::keepers::Session;
 use crate::temp_sweep::Standing;
 use crate::temp_sweep::TempSessions;
 use crate::temp_sweep::TempSweeper;
@@ -276,6 +274,12 @@ impl Rig {
         [database, checkpoint]
     }
 
+    /// Leaves the record of a run the app ended in.
+    fn record<const N: usize>(&self, lines: [Line; N]) {
+        let text: Vec<u8> = lines.iter().flat_map(|line| line.text().unwrap()).collect();
+        std::fs::write(self.data.join("storage").join("clean.journal"), text).unwrap();
+    }
+
     fn blobs(&self) -> usize {
         let folders = std::fs::read_dir(BlobStore::new(&self.data).root()).unwrap();
         folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap().count()).sum()
@@ -329,13 +333,38 @@ fn big(tag: &str) -> String {
     format!("{tag} {}", "x".repeat(mixdog_protocol::INLINE_MAX + 128))
 }
 
-async fn measure(house: &Arc<House>) {
+/// Measures anew.
+async fn survey(house: &Arc<House>) {
     // One at work, begun as a run ended, may have looked before what the test did since.
     until("the measurement before", || house.lock().survey.is_none()).await;
     house.lock().surveyed = None;
     house.refresh();
     until("measured", || house.lock().surveyed.is_some()).await;
+}
+
+async fn measure(house: &Arc<House>) {
+    survey(house).await;
     assert!(!house.summary().measuring, "{:?}", house.summary());
+}
+
+/// Everybody is refused `rights` on a file or folder until this goes.
+#[cfg(windows)]
+struct Denied(PathBuf);
+
+#[cfg(windows)]
+impl Denied {
+    fn new(path: &Path, rights: &str) -> Self {
+        let done = std::process::Command::new("icacls").arg(path).args(["/deny", &format!("*S-1-1-0:({rights})")]).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        Self(path.to_path_buf())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Denied {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("icacls").arg(&self.0).args(["/remove:d", "*S-1-1-0"]).output();
+    }
 }
 
 async fn listed(house: &House, kind: StorageKind) -> Vec<StorageItem> {
@@ -349,8 +378,8 @@ async fn ended(house: &House) -> StorageCleanRun {
     run
 }
 
-async fn cleaned(house: &Arc<House>, items: &[&StorageItem]) -> StorageCleanRun {
-    assert!(house.choose(items.iter().map(|item| item.id.clone()).collect(), None, Vec::new()).unwrap().started);
+async fn cleaned<'a>(house: &Arc<House>, items: impl IntoIterator<Item = &'a StorageItem>) -> StorageCleanRun {
+    assert!(house.choose(items.into_iter().map(|item| item.id.clone()).collect(), None, Vec::new()).unwrap().started);
     ended(house).await
 }
 
@@ -408,7 +437,7 @@ async fn a_shared_blob_is_not_promised_and_stays() {
     assert!(a.bytes >= blob && a.bytes < 2 * blob && b.bytes < blob, "{items:?}");
     assert!(!a.safe && !b.safe, "a conversation is only ever chosen by hand");
 
-    let run = cleaned(&house, &[a]).await;
+    let run = cleaned(&house, [a]).await;
     assert_eq!((run.state, run.done, reasons(&run)), (StorageCleanState::Completed, 1, Vec::new()));
     assert!(run.freed_bytes >= blob && run.freed_bytes <= a.bytes, "{run:?} of {a:?}");
     assert!(!rig.data.join("sessions/sess_a").exists() && rig.data.join("sessions/sess_b").exists());
@@ -417,7 +446,7 @@ async fn a_shared_blob_is_not_promised_and_stays() {
     measure(&house).await;
     let items = listed(&house, StorageKind::Conversations).await;
     assert!(named(&items, "About sess_b").bytes >= blob, "alone with it now");
-    cleaned(&house, &[named(&items, "About sess_b")]).await;
+    cleaned(&house, [named(&items, "About sess_b")]).await;
     assert_eq!(rig.blobs(), 0);
 }
 
@@ -434,7 +463,7 @@ async fn a_conversation_at_work_or_just_reopened_stays() {
     lock(&rig.world.sessions).iter_mut().find(|session| session.id == "sess_reopened").unwrap().activity = 2000;
     assert_eq!(named(&listed(&house, StorageKind::Conversations).await, "About sess_works").in_use, Some(StorageRefusal::Running), "told of a listed page");
 
-    let mut run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let mut run = cleaned(&house, &items).await;
     run.failures.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(reasons(&run), [("About sess_reopened", StorageRefusal::Changed), ("About sess_works", StorageRefusal::Running)]);
     assert_eq!((run.state, run.done), (StorageCleanState::Completed, 3));
@@ -452,12 +481,85 @@ async fn a_file_that_cannot_be_deleted_is_named_and_the_rest_goes() {
     let items = listed(&house, StorageKind::Media).await;
     assert_eq!(items[0].name, "held", "largest first");
     let _open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&held).unwrap();
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert_eq!(reasons(&run), [("held", StorageRefusal::Locked)]);
     assert!(run.failures[0].message.is_some());
     assert_eq!((run.state, run.done, run.freed_bytes), (StorageCleanState::Completed, 2, items[1].bytes));
     assert!(held.exists() && !free.exists());
     assert_eq!(rig.media.list_assets(None, None, None, "").unwrap()["total"], 1);
+}
+
+/// A file nobody may delete is not told as open in another program.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_may_not_be_deleted_is_not_told_as_open() {
+    let rig = Rig::new();
+    let (picture, copy) = (rig.picture("a red fox", 10_000), rig.attachment("one.pdf", 9_000).0);
+    let house = rig.measured().await;
+    let _denied = [&picture, &copy].map(|file| [Denied::new(file, "DE"), Denied::new(file.parent().unwrap(), "DC")]);
+    for kind in [StorageKind::Media, StorageKind::Attachments] {
+        let run = cleaned(&house, &listed(&house, kind).await).await;
+        assert_eq!(run.failures.iter().map(|failure| failure.reason).collect::<Vec<_>>(), [StorageRefusal::Refused], "{kind:?}");
+        assert!(run.failures[0].message.is_some());
+    }
+    assert!(picture.exists() && copy.exists());
+}
+
+/// Tool results that cannot be read are not told as none: their folder is not safe, and stays without being told as deleted.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_results_that_cannot_be_read_stay_and_are_told_so() {
+    let rig = Rig::new();
+    let result = write(&rig.data.join("tool-results/sess_gone/1.txt"), 100);
+    let denied = Denied::new(result.parent().unwrap(), "RD");
+    let house = rig.open().await;
+    survey(&house).await;
+    let items = listed(&house, StorageKind::Conversations).await;
+    let run = cleaned(&house, &items).await;
+    assert_eq!(run.failures.iter().map(|failure| failure.reason).collect::<Vec<_>>(), [StorageRefusal::Unknown]);
+    assert_eq!((items[0].safe, items[0].in_use), (false, Some(StorageRefusal::Unknown)));
+
+    // Not to be read any more once it was listed.
+    drop(denied);
+    measure(&house).await;
+    let items = listed(&house, StorageKind::Conversations).await;
+    assert!(items[0].safe);
+    let denied = Denied::new(result.parent().unwrap(), "RD");
+    assert_eq!(reasons(&cleaned(&house, &items).await), [("", StorageRefusal::Unknown)]);
+    let root = Denied::new(&rig.data.join("tool-results"), "RD");
+    drop(denied);
+    assert_eq!(reasons(&cleaned(&house, &items).await), [("", StorageRefusal::Unknown)]);
+    drop(root);
+    assert!(result.exists());
+}
+
+/// A folder that cannot be listed leaves the size of what holds it a lower bound, told as one that is not whole, at the next start too.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_cannot_be_listed_leaves_the_size_open() {
+    let rig = Rig::new();
+    rig.conversation("sess_a", &[]);
+    let closed = [rig.data.join("sessions/sess_a/closed"), rig.data.join("scratch/tool/closed")];
+    for closed in &closed {
+        write(&closed.join("big.bin"), 50_000);
+        write(&closed.parent().unwrap().join("seen.bin"), 20_000);
+    }
+    let denied = closed.each_ref().map(|closed| Denied::new(closed, "RD"));
+    let house = rig.open().await;
+    survey(&house).await;
+    let next = rig.open().await;
+    for house in [&house, &next] {
+        for kind in [StorageKind::Conversations, StorageKind::Temporary] {
+            let item = listed(house, kind).await.remove(0);
+            assert!(item.measuring && (20_000..50_000).contains(&item.bytes), "{item:?}");
+            assert!(house.summary().kinds.iter().any(|usage| usage.kind == kind && usage.measuring), "{kind:?}");
+        }
+        assert!(house.summary().measuring);
+    }
+    drop(denied);
+    measure(&house).await;
+    let item = listed(&house, StorageKind::Conversations).await.remove(0);
+    assert!(!item.measuring && item.bytes >= 70_000, "{item:?}");
 }
 
 /// A cancel lets the item at work end and leaves those after it; a second call meanwhile is told of the run and doubles nothing.
@@ -513,7 +615,7 @@ async fn a_link_is_not_followed_and_a_changed_folder_stays() {
     let items = listed(&house, StorageKind::Temporary).await;
     assert!(items.iter().all(|item| (20_000..100_000).contains(&item.bytes)), "{items:?}");
     write(&temp("sess_grows").join("fresh"), 10);
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert_eq!(reasons(&run), [("About sess_grows", StorageRefusal::Changed)]);
     assert!(outside.exists() && temp("sess_grows").join("build").exists() && !temp("sess_links").join("build").exists());
     assert_eq!(run.freed_bytes, named(&items, "About sess_links").bytes);
@@ -531,7 +633,7 @@ async fn what_the_person_keeps_elsewhere_goes_like_the_rest() {
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Media).await;
     assert!(items.len() == 1 && real.exists());
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert!(reasons(&run).is_empty() && !real.exists(), "{run:?}");
 
     let mut moved = Rig::new();
@@ -542,7 +644,7 @@ async fn what_the_person_keeps_elsewhere_goes_like_the_rest() {
     moved.data = moved.world.data.clone();
     let house = moved.measured().await;
     let items = listed(&house, StorageKind::Conversations).await;
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert!(reasons(&run).is_empty() && !whole.join("sessions/sess_moved").exists(), "{run:?}");
 }
 
@@ -584,12 +686,7 @@ async fn a_run_the_app_ended_in_is_ended_by_the_next_start() {
         Chosen { id: item.id.clone(), subject, kind: Some(item.kind), name: item.name.clone(), loss: Loss::default() }
     });
     let chosen = chosen.collect();
-    let mut record = Vec::new();
-    for line in [Line::Run { run: "r1".into(), kind: Some(StorageKind::Media), at: 1, items: chosen, left: 0 }, Line::Blobs(left), Line::Begin(0)] {
-        record.extend(serde_json::to_vec(&line).unwrap());
-        record.push(b'\n');
-    }
-    std::fs::write(rig.data.join("storage").join("clean.journal"), &record).unwrap();
+    rig.record([Line::Run { run: "r1".into(), kind: Some(StorageKind::Media), at: 1, items: chosen, left: 0 }, Line::Blobs(left), Line::Begin(0)]);
 
     let next = rig.open().await;
     let run = ended(&next).await;
@@ -621,7 +718,7 @@ async fn a_full_disk_gives_the_reserve_up_and_the_deletion_goes_on() {
         if is_full {
             lock(&crate::storage::FULL).push(rig.data.clone());
         }
-        let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+        let run = cleaned(&house, &items).await;
         assert_eq!((run.state, reasons(&run).len()), (StorageCleanState::Completed, 0), "{free:?}");
         assert!(!picture.exists() && rig.data.join(mixdog_store::reserve::RESERVE_FILE).exists() != gives, "{free:?}");
     }
@@ -634,7 +731,7 @@ async fn nothing_goes_when_the_record_cannot_be_written() {
     let picture = rig.picture("a red fox", 10_000);
     let house = rig.measured().await;
     std::fs::create_dir_all(rig.data.join("storage").join("clean.journal").join("in the way")).unwrap();
-    let run = cleaned(&house, &listed(&house, StorageKind::Media).await.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &listed(&house, StorageKind::Media).await).await;
     assert_eq!((run.state, run.done, run.freed_bytes), (StorageCleanState::Failed, 0, 0));
     assert!(picture.exists());
 }
@@ -663,7 +760,7 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
     let all: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
     let dirty = StorageLoss { files: vec!["a.txt".into()], copies: vec![".env".into()], ..agreed(named(&items, "dirty")) };
     assert_eq!(house.preview(&all).await.unwrap().losses, [dirty], "of what can go, what is lost with it");
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from([("dirty", StorageRefusal::Uncommitted), ("live", StorageRefusal::Running)]));
     assert!(
         house
@@ -680,8 +777,8 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
 }
 
 /// Only the worktree whose loss was agreed to goes with work in it, and only with what was told: the others of the run stay, one that
-/// holds more than was told or as much of other work stays, as does one whose work was not looked
-/// into for the question, and so it is for the run the next start ends.
+/// holds more than was told or as much of other work stays, as does one whose work was not looked into for the question, and so it is
+/// for the run the next start ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
     let rig = Rig::new();
@@ -727,12 +824,7 @@ async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
     // Begun as the app ended, with the loss agreed to or without.
     for (loss, gone) in [(Loss::default(), false), (Loss { uncommitted: 3, unmerged: 2, stamp: Some(contents_of("more")) }, true)] {
         let item = Chosen { id: named(&items, "more").id.clone(), subject: Some("more".into()), kind: Some(StorageKind::Worktrees), name: "more".into(), loss };
-        let mut record = Vec::new();
-        for line in [Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)] {
-            record.extend(serde_json::to_vec(&line).unwrap());
-            record.push(b'\n');
-        }
-        std::fs::write(rig.data.join("storage").join("clean.journal"), &record).unwrap();
+        rig.record([Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)]);
         let next = rig.open().await;
         ended(&next).await;
         assert_eq!(lock(&rig.world.worktrees).iter().all(|row| row["id"] != "more"), gone);
@@ -757,7 +849,7 @@ async fn an_item_spelled_another_way_goes_through_no_link() {
     *lock(&rig.world.worktrees) = vec![row("one", "linked"), row("two", "repo")];
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Worktrees).await;
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert_eq!(reasons(&run), [("one", StorageRefusal::Unknown)]);
     assert!(theirs.exists() && !rig.data.join("worktrees-v1/repo/two").exists());
 }
@@ -811,7 +903,7 @@ async fn an_attachments_copies_go_and_the_file_itself_stays() {
     }
     assert_eq!(seen.iter().map(|item| item.name.as_str()).collect::<HashSet<_>>(), HashSet::from(["one.pdf", "two.pdf", "three.pdf"]));
     assert!(seen.len() == 3 && seen.iter().all(|item| !item.safe && item.detail.conversations == Some(0)));
-    let run = cleaned(&house, &[named(&seen, "one.pdf")]).await;
+    let run = cleaned(&house, [named(&seen, "one.pdf")]).await;
     assert!(run.failures.is_empty() && run.freed_bytes >= 9_000);
     assert_eq!(copies.each_ref().map(|copy| copy.exists()), [false, true, true]);
     assert_eq!(rig.blobs(), 3);
@@ -823,7 +915,7 @@ async fn an_attachments_copies_go_and_the_file_itself_stays() {
     measure(&house).await;
     let items = listed(&house, StorageKind::Attachments).await;
     assert_eq!((named(&items, "two.pdf").in_use, named(&items, "three.pdf").in_use), (Some(StorageRefusal::Kept), None));
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert!(run.failures.len() == 2 && run.failures.iter().all(|failure| failure.reason == StorageRefusal::Kept), "{run:?}");
     assert!(copies[1].exists() && copies[2].exists());
 }
@@ -848,7 +940,7 @@ async fn an_attachment_a_fork_at_work_goes_on_with_stays() {
     assert_eq!(house.preview(&items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()).await.unwrap().conversations, Some(1));
 
     lock(&rig.world.in_use).insert("sess_fork".into());
-    assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Running)]);
+    assert_eq!(reasons(&cleaned(&house, [handed_item]).await), [("handed.pdf", StorageRefusal::Running)]);
 
     // The app ended as the item had begun, and the turn goes on: nothing of the logs was read yet at this start.
     let item = Chosen {
@@ -858,24 +950,20 @@ async fn an_attachment_a_fork_at_work_goes_on_with_stays() {
         name: "handed.pdf".into(),
         loss: Loss::default(),
     };
-    let mut record = Vec::new();
-    for line in [Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)] {
-        record.extend(serde_json::to_vec(&line).unwrap());
-        record.push(b'\n');
-    }
-    std::fs::write(rig.data.join("storage").join("clean.journal"), &record).unwrap();
+    rig.record([Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)]);
     std::fs::remove_file(rig.data.join("storage").join("refs.json")).unwrap();
     let next = rig.open().await;
     assert_eq!(reasons(&ended(&next).await), [("handed.pdf", StorageRefusal::Running)]);
 
     #[cfg(windows)]
     {
+        use std::io::Write;
         use std::os::windows::fs::OpenOptionsExt;
         lock(&rig.world.in_use).clear();
         until("nobody reads it", || [&house, &next].iter().all(|house| house.lock().surveyed.is_some())).await;
         std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"\n").unwrap();
         let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&log).unwrap();
-        assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Unknown)]);
+        assert_eq!(reasons(&cleaned(&house, [handed_item]).await), [("handed.pdf", StorageRefusal::Unknown)]);
     }
     assert!(log.exists() && handed.exists() && later.exists());
 }
@@ -919,7 +1007,7 @@ async fn the_agent_work_a_conversation_goes_on_with_stays() {
     assert_eq!(items.len(), 2);
     let own = named(&items, "About sess_idle");
     assert_eq!((own.in_use, own.safe), (Some(StorageRefusal::Needed), false));
-    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    let run = cleaned(&house, &items).await;
     assert_eq!(reasons(&run), [("About sess_idle", StorageRefusal::Needed)]);
     assert!(needed.iter().all(|path| path.exists()) && !orphan[0].exists());
 }

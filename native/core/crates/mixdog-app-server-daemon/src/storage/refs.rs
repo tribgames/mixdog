@@ -273,13 +273,12 @@ impl Logs {
             // Another folder's log is a holder of its own.
             whole.entry(session_of(path).unwrap_or(path)).or_default().add((*log.refs).clone());
         }
-        let is_session = |id: &str| !id.contains('/');
         let mut refs = Refs { whole: !self.unread.iter().any(|path| path == "sessions" || session_of(path).is_some()), ..Refs::default() };
         for (id, named) in &whole {
             for digest in named.digests.keys() {
                 *refs.holders.entry(*digest).or_default() += 1;
             }
-            if !is_session(id) {
+            if id.contains('/') {
                 continue;
             }
             refs.slots.insert((*id).to_owned(), named.slots.iter().copied().collect());

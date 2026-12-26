@@ -34,6 +34,7 @@ use async_trait::async_trait;
 use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_core_base::support::on_lane;
 use mixdog_core_session::session::SessionDirectory;
+use mixdog_fsio::space::GIB;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
@@ -54,7 +55,6 @@ const PARENT_EVERY: Duration = Duration::from_secs(5 * 60);
 const TEMPS_EVERY: Duration = Duration::from_secs(60 * 60);
 /// A pass reads the transcript of every session that has results.
 const RESULTS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-const GB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -66,7 +66,7 @@ struct Limits {
 }
 
 const STANDING: Limits =
-    Limits { untouched: Duration::from_secs(24 * 60 * 60), session_bytes: 2 * GB, total_bytes: 10 * GB, quota_rest: Duration::from_secs(2 * 60 * 60) };
+    Limits { untouched: Duration::from_secs(24 * 60 * 60), session_bytes: 2 * GIB, total_bytes: 10 * GIB, quota_rest: Duration::from_secs(2 * 60 * 60) };
 
 /// One pass: its limits, the time it judges ages at, and the bytes it freed.
 #[derive(Clone)]
@@ -447,7 +447,8 @@ impl TempSweeper {
         }
         for (at, names) in going {
             let left = &sessions[at];
-            self.free(&left.id, &left.folder, left.watch.clone(), names, pass).await;
+            // One that stays is looked at by the next sweep.
+            let _ = self.free(&left.id, &left.folder, left.watch.clone(), names, pass).await;
         }
     }
 
@@ -497,7 +498,7 @@ impl TempSweeper {
         }
         let (going, staying) = if whole { (entries, Vec::new()) } else { due(entries, pass) };
         let going = going.into_iter().map(|entry| entry.name).collect();
-        if !self.free(&id, &folder, watch.clone(), going, pass).await {
+        if self.free(&id, &folder, watch.clone(), going, pass).await.is_err() {
             self.owe(&id, RETRY_EVERY);
             return None;
         }
@@ -505,26 +506,27 @@ impl TempSweeper {
     }
 
     /// Takes `names` out of the session's TEMP and deletes them, with what an earlier sweep took out and could not delete.
-    /// `false` when the session came into use, or this core no longer owns the data directory: nothing was taken out.
-    async fn free(&self, id: &str, folder: &Path, watch: Arc<dyn UnusedTemp>, names: Vec<OsString>, pass: &Pass) -> bool {
+    /// An error when nothing was taken out: the session came into use (`Running`), or this core no longer owns the data directory
+    /// or did not get to it (`Unknown`).
+    async fn free(&self, id: &str, folder: &Path, watch: Arc<dyn UnusedTemp>, names: Vec<OsString>, pass: &Pass) -> Result<(), ClearRefusal> {
         if !names.is_empty() && self.sessions.in_use(id).await {
-            return false;
+            return Err(ClearRefusal::Running);
         }
         let (data, folder, ownership, pass) = (self.data_dir.clone(), folder.to_path_buf(), self.ownership.clone(), pass.clone());
         let cancel = pass.cancel.clone();
         let job = move |lane: &InLane<MaintenanceIo>| {
-            let Some(temp) = CommandTemp::of(lane, &folder) else { return true };
+            let Some(temp) = CommandTemp::of(lane, &folder) else { return Ok(()) };
             if ownership.revalidate().is_err() {
-                return false;
+                return Err(ClearRefusal::Unknown);
             }
             let dir = temp.dir();
             if !names.is_empty() && !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
-                return false;
+                return Err(ClearRefusal::Running);
             }
             remove_taken_out(lane, &data, &temp, &pass);
-            true
+            Ok(())
         };
-        on_lane(self.lane, &cancel, job).await.unwrap_or(false)
+        on_lane(self.lane, &cancel, job).await.unwrap_or(Err(ClearRefusal::Unknown))
     }
 
     async fn sweep_results(&self, pass: &Pass) {
@@ -810,4 +812,4 @@ pub use chosen::ScratchPart;
 
 #[cfg(test)]
 #[path = "temp_sweep_tests.rs"]
-mod tests;
+pub(crate) mod tests;

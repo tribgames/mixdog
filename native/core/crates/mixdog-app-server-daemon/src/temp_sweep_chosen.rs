@@ -1,8 +1,6 @@
 //! What the scratch folders hold, told part by part, and the clearing of a chosen part: the sweeps' own steps, under their
 //! lock, without their ages and limits.
 
-use std::collections::HashMap;
-
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +109,7 @@ fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<Vec<OsString>> {
 /// through a link.
 fn parts(lane: &InLane<MaintenanceIo>, data: &Path, name: &str, session: Option<&str>) -> Vec<Scratch> {
     let folder = data.join("scratch").join(name);
-    if super::is_linked(lane, data, &folder) || !mixdog_fsio::is_dir(lane, &folder) {
+    if is_linked(lane, data, &folder) || !mixdog_fsio::is_dir(lane, &folder) {
         return Vec::new();
     }
     let told = |part, found: Option<Looked>| {
@@ -136,7 +134,7 @@ fn parts(lane: &InLane<MaintenanceIo>, data: &Path, name: &str, session: Option<
         all.into_iter().filter(|name| !mine(name)).collect::<Vec<_>>()
     });
     let beside = beside.map_or_else(|| Some(unseen(&folder)), |beside| part_of(lane, &folder, &beside));
-    let temp = temp.filter(|temp| !super::is_linked(lane, data, &temp.dir()));
+    let temp = temp.filter(|temp| !is_linked(lane, data, &temp.dir()));
     let in_temp = temp.and_then(|temp| names_in(lane, &temp.dir()).map_or_else(|| Some(unseen(&temp.dir())), |names| part_of(lane, &temp.dir(), &names)));
     [told(ScratchPart::Temp, in_temp), told(ScratchPart::SetAside, beside)].into_iter().flatten().collect()
 }
@@ -211,6 +209,7 @@ impl TempSweeper {
         }
         self.judge(&found).await?;
         let pass = Pass { freed: freed.clone(), ..Pass::new(STANDING, cancel) };
+        let names = found.paths.iter().filter_map(|path| path.file_name().map(OsString::from)).collect();
         let cleared = match (part, session, watch) {
             (ScratchPart::Orphan, ..) => {
                 // Looking took a while: a session may have come that the folder is.
@@ -219,11 +218,8 @@ impl TempSweeper {
                 }
                 self.remove_orphan(folder, pass).await
             }
-            (ScratchPart::Temp, Some(id), Some(watch)) => {
-                let names = found.paths.iter().filter_map(|path| path.file_name().map(OsString::from)).collect();
-                self.free(&id, &self.data_dir.join("scratch").join(folder), watch, names, &pass).await
-            }
-            (ScratchPart::SetAside, Some(_), Some(watch)) => self.free_aside(folder, &found, watch, &pass).await,
+            (ScratchPart::Temp, Some(id), Some(watch)) => self.free(&id, &self.data_dir.join("scratch").join(folder), watch, names, &pass).await,
+            (ScratchPart::SetAside, Some(_), Some(watch)) => self.free_aside(folder, names, watch, &pass).await,
             _ => return Err(ClearRefusal::Kept),
         };
         let paths = found.paths;
@@ -232,10 +228,8 @@ impl TempSweeper {
             Ok(())
         } else if cancel.is_cancelled() {
             Err(ClearRefusal::Cancelled)
-        } else if !cleared && part != ScratchPart::Orphan {
-            Err(ClearRefusal::Running)
         } else {
-            Err(ClearRefusal::Held)
+            Err(cleared.err().unwrap_or(ClearRefusal::Held))
         }
     }
 
@@ -255,32 +249,34 @@ impl TempSweeper {
         on_lane(self.lane, cancel, look).await.map_err(|_| ClearRefusal::Unknown)?
     }
 
-    async fn remove_orphan(&self, folder: &str, pass: Pass) -> bool {
-        let (data, cancel) = (self.data_dir.clone(), pass.cancel.clone());
+    async fn remove_orphan(&self, folder: &str, pass: Pass) -> Result<(), ClearRefusal> {
+        let (data, cancel, ownership) = (self.data_dir.clone(), pass.cancel.clone(), self.ownership.clone());
         let dir = data.join("scratch").join(folder);
         let job = move |lane: &InLane<MaintenanceIo>| {
             let last = Last { unused: true, unchanged: true, allowed: true };
-            remove_folder(lane, &data, &dir, last, &pass.cancel, &pass.freed)
+            if !remove_folder(lane, &data, &dir, last, &pass.cancel, &pass.freed) && ownership.revalidate().is_err() {
+                return Err(ClearRefusal::Unknown);
+            }
+            Ok(())
         };
-        on_lane(self.lane, &cancel, job).await.unwrap_or(false)
+        on_lane(self.lane, &cancel, job).await.unwrap_or(Err(ClearRefusal::Unknown))
     }
 
     /// [`Self::free`] of what lies beside TEMP.
-    async fn free_aside(&self, folder: &str, found: &Scratch, watch: Arc<dyn UnusedTemp>, pass: &Pass) -> bool {
-        let names: Vec<OsString> = found.paths.iter().filter_map(|path| path.file_name().map(OsString::from)).collect();
+    async fn free_aside(&self, folder: &str, names: Vec<OsString>, watch: Arc<dyn UnusedTemp>, pass: &Pass) -> Result<(), ClearRefusal> {
         let (data, dir, ownership, pass) = (self.data_dir.clone(), self.data_dir.join("scratch").join(folder), self.ownership.clone(), pass.clone());
         let cancel = pass.cancel.clone();
         let job = move |lane: &InLane<MaintenanceIo>| {
             if ownership.revalidate().is_err() {
-                return false;
+                return Err(ClearRefusal::Unknown);
             }
-            let Some(temp) = CommandTemp::ensure(lane, &dir) else { return false };
+            let Some(temp) = CommandTemp::ensure(lane, &dir) else { return Err(ClearRefusal::Unknown) };
             if !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
-                return false;
+                return Err(ClearRefusal::Running);
             }
             remove_taken_out(lane, &data, &temp, &pass);
-            true
+            Ok(())
         };
-        on_lane(self.lane, &cancel, job).await.unwrap_or(false)
+        on_lane(self.lane, &cancel, job).await.unwrap_or(Err(ClearRefusal::Unknown))
     }
 }

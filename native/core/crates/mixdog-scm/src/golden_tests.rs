@@ -1472,11 +1472,12 @@ async fn the_list_carries_sizes_until_the_worktree_is_removed_and_measured_again
 async fn an_automatic_removal_that_finds_the_checkout_changed_keeps_it() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
+    use crate::worktree::removal::KeepReason;
     let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     let mut record = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     std::fs::write(std::path::Path::new(&record.path).join("late.txt"), "x\n").unwrap();
     match worktrees.remove_automatically(&mut record, &AutoOptions::default(), &cancel).await.unwrap() {
-        Auto::Kept(verdict) => assert_eq!(verdict["reason"], "dirty"),
+        Auto::Kept(kept) => assert_eq!(kept.reason, KeepReason::Dirty),
         Auto::Removed(_) => panic!("dirty work was removed"),
     }
     assert!(std::path::Path::new(&record.path).exists());
@@ -1488,6 +1489,7 @@ async fn an_automatic_removal_that_finds_the_checkout_changed_keeps_it() {
 async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
+    use crate::worktree::removal::KeepReason;
     let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     // A final check that runs out is `busy` by design (its own test below); this test is about the
     // record check, so the bound is lifted and a slow `git status` on a loaded machine cannot turn
@@ -1497,7 +1499,7 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
     let mut stale = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     worktrees.mark_disposable(&entry.id, true, &cancel).await.unwrap();
     match worktrees.remove_automatically(&mut stale, &options, &cancel).await.unwrap() {
-        Auto::Kept(verdict) => assert_eq!(verdict["reason"], "changed", "{verdict}"),
+        Auto::Kept(kept) => assert_eq!(kept.reason, KeepReason::Changed, "{kept:?}"),
         Auto::Removed(_) => panic!("a worktree whose record changed was removed"),
     }
     assert!(std::path::Path::new(&stale.path).exists());
@@ -1506,7 +1508,7 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
     let mut current = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     match worktrees.remove_automatically(&mut current, &options, &cancel).await.unwrap() {
         Auto::Removed(_) => {}
-        Auto::Kept(verdict) => panic!("the current record was kept: {verdict}"),
+        Auto::Kept(kept) => panic!("the current record was kept: {kept:?}"),
     }
     assert!(!std::path::Path::new(&stale.path).exists());
 }
@@ -1517,6 +1519,7 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
 async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
+    use crate::worktree::removal::KeepReason;
     let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     let mut dirty = worktrees.record(&cancel, &first.id).await.unwrap().unwrap();
     let mut clean = worktrees.record(&cancel, &second.id).await.unwrap().unwrap();
@@ -1534,7 +1537,7 @@ async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
         .await
         .expect("the checks do not wait for the lock")
         .unwrap();
-    assert!(matches!(&kept, Auto::Kept(verdict) if verdict["reason"] == "dirty"));
+    assert!(matches!(&kept, Auto::Kept(kept) if kept.reason == KeepReason::Dirty));
     // Clean and merged: the removal waits for the lock, and runs once it is free.
     let removal = worktrees.remove_automatically(&mut clean, &options, &cancel);
     tokio::pin!(removal);
@@ -1555,12 +1558,13 @@ async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
 async fn an_automatic_removal_whose_final_check_runs_out_of_time_is_kept_busy() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
+    use crate::worktree::removal::KeepReason;
     let (_guard, _data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     let mut record = worktrees.record(&cancel, &entry.id).await.unwrap().unwrap();
     // A zero bound is spent before `git status` can answer: never read as clean.
     let options = AutoOptions { final_check_timeout: std::time::Duration::ZERO, ..AutoOptions::default() };
     match worktrees.remove_automatically(&mut record, &options, &cancel).await.unwrap() {
-        Auto::Kept(verdict) => assert_eq!(verdict["reason"], "busy"),
+        Auto::Kept(kept) => assert_eq!(kept.reason, KeepReason::Busy),
         Auto::Removed(_) => panic!("a check that timed out was read as clean"),
     }
     assert!(std::path::Path::new(&record.path).exists());

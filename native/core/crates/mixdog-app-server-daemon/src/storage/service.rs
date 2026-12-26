@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use super::house::DOMAIN;
 use super::house::House;
-use super::house::KINDS;
+use super::view::KINDS;
 
 pub struct StorageService {
     house: Arc<OnceLock<Arc<House>>>,

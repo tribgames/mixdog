@@ -67,13 +67,21 @@ pub enum Line {
     },
 }
 
+impl Line {
+    pub fn text(&self) -> serde_json::Result<Vec<u8>> {
+        let mut text = serde_json::to_vec(self)?;
+        text.push(b'\n');
+        Ok(text)
+    }
+}
+
 /// What the lines tell of the last run.
 pub struct Told {
     pub run: StorageCleanRun,
     pub items: Vec<Chosen>,
     pub left: u32,
     pub finished: bool,
-    /// Items without an end, that were begun.
+    /// The item that was begun and has no end.
     pub begun: Option<usize>,
     pub blobs: Vec<String>,
 }
@@ -88,18 +96,15 @@ impl Journal {
 
     /// Starts the record of a run over, with the blobs an earlier one still owes.
     pub fn start(&self, lane: &InLane<MaintenanceIo>, line: &Line, owed: Vec<String>) -> std::io::Result<()> {
-        let mut text = serde_json::to_vec(line)?;
-        text.push(b'\n');
+        let mut text = line.text()?;
         if !owed.is_empty() {
-            text.extend(serde_json::to_vec(&Line::Blobs(owed))?);
-            text.push(b'\n');
+            text.extend(Line::Blobs(owed).text()?);
         }
         super::write(lane, &self.0, &text)
     }
 
     pub fn add(&self, lane: &InLane<MaintenanceIo>, line: &Line) -> std::io::Result<()> {
-        let mut text = serde_json::to_vec(line)?;
-        text.push(b'\n');
+        let text = line.text()?;
         let mut file = mixdog_fsio::OpenOptions::new().append(true).open(lane, &self.0)?;
         file.write_all(&text)?;
         file.sync_data(lane)
@@ -111,21 +116,7 @@ impl Journal {
         // The last line may be cut off: what it was to tell of had not begun.
         let mut lines = text.split(|byte| *byte == b'\n').map_while(|line| serde_json::from_slice::<Line>(line).ok());
         let Some(Line::Run { run, kind, at, items, left }) = lines.next() else { return None };
-        let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
-        let run = StorageCleanRun {
-            run_id: run,
-            kind,
-            seq: 0,
-            state: StorageCleanState::Interrupted,
-            total,
-            done: 0,
-            freed_bytes: 0,
-            current: None,
-            failed: 0,
-            failures: Vec::new(),
-            started_at: at,
-            finished_at: None,
-        };
+        let run = StorageCleanRun { seq: 0, state: StorageCleanState::Interrupted, ..super::house::new_run(run, kind, items.len(), at) };
         let mut told = Told { run, items, left, finished: false, begun: None, blobs: Vec::new() };
         for line in lines {
             told.run.seq += 1;
