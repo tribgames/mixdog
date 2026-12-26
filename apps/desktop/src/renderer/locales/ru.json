@@ -7718,6 +7718,7 @@
   "Until tomorrow morning": "До завтрашнего утра",
   "Untitled session": "Сессия без названия",
   "Untracked nested repositories can't be brought along. Leave the changes in the project folder instead.": "Неотслеживаемые вложенные репозитории нельзя перенести. Оставьте изменения в папке проекта.",
+  "Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.": "Неиспользуемые worktree теперь удаляются сами, первые {{count}} — в течение часа. Их ветки остаются, а worktree возвращается, когда его беседа продолжается. Изменить: Настройки > Worktree.",
   "Up": "Вверх",
   "Up to {{cost}} credits (limit {{limit}}). Nothing spent.": "До {{cost}} кредитов (лимит {{limit}}). Ничего не списано.",
   "Up to {{cost}} credits + cutout (limit {{limit}}). Nothing spent.": "До {{cost}} кредитов + вырезка (лимит {{limit}}). Ничего не списано.",

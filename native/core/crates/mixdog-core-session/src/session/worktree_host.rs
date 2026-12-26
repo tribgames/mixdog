@@ -48,6 +48,8 @@ pub struct LiveSession {
     pub parent_session_id: Option<String>,
     /// The session's `owner` header: `agent` for a worker (`AGENT_OWNER`).
     pub owner: Option<String>,
+    /// A sub-agent its owner closed: its record alone uses no folder.
+    pub owner_closed: bool,
 }
 
 /// A background command's folder.
@@ -117,6 +119,11 @@ pub trait WorkspaceHost: Send + Sync + 'static {
 
     async fn running_jobs(&self) -> Vec<JobCwd>;
 
+    /// The folders the running terminals were started in.
+    async fn terminal_folders(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Running background shell jobs owned by any of `session_ids`.
     async fn shell_job_count(&self, session_ids: &[String]) -> u64;
 
@@ -137,4 +144,7 @@ pub trait WorkspaceHost: Send + Sync + 'static {
 
     /// Prepare a new checkout's dependencies at the first turn there.
     async fn run_pending_setup(&self, session_id: &str, cancel: &CancellationToken) -> Result<(), ScmFailure>;
+
+    /// The checkout the session works in was made again at the path it had.
+    async fn checkout_restored(&self, _session_id: &str) {}
 }

@@ -26,6 +26,10 @@ pub struct SetupClaim {
     pub blocked: Vec<String>,
     /// Links the user asked for in `.worktreeinclude`, which the planner leaves alone.
     pub shared: Vec<String>,
+    /// Dependency folders a cleanup took from this checkout, to install again.
+    pub reinstall: Vec<String>,
+    /// The checkout was made again since the last claim.
+    pub restored: bool,
 }
 
 fn is_dependency_link(item: &IncludeItem) -> bool {
@@ -40,7 +44,7 @@ fn subdir_of(record: &WorktreeRecord) -> String {
     record.extra.get("projectSubdir").and_then(Value::as_str).unwrap_or("").to_owned()
 }
 
-fn session_root(record: &WorktreeRecord) -> PathBuf {
+pub(crate) fn session_root(record: &WorktreeRecord) -> PathBuf {
     let subdir = subdir_of(record);
     subdir.split('/').filter(|s| !s.is_empty()).fold(PathBuf::from(&record.path), |p, s| p.join(s))
 }
@@ -58,8 +62,30 @@ fn set_setup(record: &mut WorktreeRecord, pending: bool, claimed_at: Option<u64>
     setup.insert("pending".into(), json!(pending));
     if let Some(at) = claimed_at {
         setup.insert("claimedAt".into(), json!(at));
+        setup.shift_remove("reinstall");
     }
     record.extra.insert("setup".into(), Value::Object(setup));
+}
+
+/// Whether the checkout was made again and no claim told it yet; told with this one.
+fn take_restored(record: &mut WorktreeRecord) -> bool {
+    let setup = record.extra.get_mut("setup").and_then(Value::as_object_mut);
+    setup.and_then(|setup| setup.shift_remove("restored")) == Some(Value::Bool(true))
+}
+
+/// The dependency folders the next setup installs again (forward-slash, relative to the session's folder).
+fn reinstall_of(record: &WorktreeRecord) -> Vec<String> {
+    record.extra.get("setup").and_then(|s| s.get("reinstall")).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+}
+
+/// Makes the dependency preparation due again, `dirs` included.
+pub(crate) fn ask_reinstall(record: &mut WorktreeRecord, dirs: &[String]) {
+    let mut all = reinstall_of(record);
+    all.extend(dirs.iter().filter(|dir| !all.contains(dir)).cloned().collect::<Vec<_>>());
+    set_setup(record, true, None);
+    if let Some(setup) = record.extra.get_mut("setup").and_then(Value::as_object_mut) {
+        setup.insert("reinstall".into(), json!(all));
+    }
 }
 
 impl Worktrees {
@@ -124,15 +150,17 @@ impl Worktrees {
         if blocked.is_empty() {
             (blocked, shared) = self.reachable_links(&current, &ledger, cancel).await?;
         }
+        let restored = take_restored(&mut current);
         if !blocked.is_empty() {
             set_setup(&mut current, true, None);
             self.put_record(cancel, current).await?;
-            return Ok(Some(SetupClaim { prepared: None, blocked, shared: Vec::new() }));
+            return Ok(Some(SetupClaim { prepared: None, blocked, shared: Vec::new(), reinstall: Vec::new(), restored }));
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let reinstall = reinstall_of(&current);
         set_setup(&mut current, false, Some(now));
         let prepared = if pending { current.extra.get("setup").and_then(|s| s.get("prepared")).cloned() } else { None };
         self.put_record(cancel, current).await?;
-        Ok(Some(SetupClaim { prepared, blocked: Vec::new(), shared }))
+        Ok(Some(SetupClaim { prepared, blocked: Vec::new(), shared, reinstall, restored }))
     }
 }

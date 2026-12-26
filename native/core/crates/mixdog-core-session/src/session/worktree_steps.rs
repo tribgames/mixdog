@@ -98,7 +98,11 @@ impl Inner {
         let (tx_id, journal) = transaction;
         let project_path = previous.project_path.clone();
         let project = self.ops.inspect(&project_path, cancel).await?;
-        let (entry, changes) = match self.ops.session_worktree(session, cancel).await? {
+        let entry = match self.ops.session_worktree(session, cancel).await? {
+            Some(entry) => Some(entry),
+            None => self.taken_worktree(session, &project, &project_path, cancel).await?,
+        };
+        let (entry, changes) = match entry {
             Some(entry) => {
                 if !self.ops.exists(&entry.path, cancel).await? {
                     return Err(errors::missing(None, Some(entry.id.clone()), Some(entry.path.clone())));
@@ -153,6 +157,27 @@ impl Inner {
             extra.push(("changes", json!({ "mode": mode, "count": count })));
         }
         Ok(with_fields(entered, extra))
+    }
+
+    /// The session's worktree the idle cleanup took, made again. One that cannot be is given up: the session works
+    /// elsewhere now and asked for a worktree, so it gets a new one.
+    async fn taken_worktree(
+        &self,
+        session: &str,
+        project: &RepoFacts,
+        project_path: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<WorktreeRecord>, ScmFailure> {
+        let Some(retired) = self.ops.wt.retired_of_session(session, cancel).await? else { return Ok(None) };
+        assert_retained_fits(&retired.record, project, project_path)?;
+        match self.ops.wt.restore_session_worktree(&self.ops.owner(session), cancel).await {
+            Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => {
+                tracing::warn!(id = %retired.record.id, "the worktree cannot be made again, a new one is made: {failure}");
+                self.ops.wt.forget_retired_of_session(session, false, cancel).await?;
+                Ok(None)
+            }
+            restored => restored,
+        }
     }
 
     /// A carry clears the project folder: it is held, and every session sharing it must be quiet (no
@@ -305,7 +330,10 @@ impl Inner {
                 journal.push(self.claim_undo(&entry.id, session));
             }
         }
-        let Some(entry) = entry else { return Ok(with_fields(result, vec![("removed", JsonValue::Null)])) };
+        let Some(entry) = entry else {
+            let taken = self.ops.wt.forget_retired_of_session(session, false, cancel).await?;
+            return Ok(with_fields(result, vec![("removed", if taken { json!({ "removed": true }) } else { JsonValue::Null })]));
+        };
         let revision = result["revision"].as_u64().unwrap_or(previous.revision);
         self.delete_worktree(session, (&entry, force), revision, result, journal, cancel).await
     }

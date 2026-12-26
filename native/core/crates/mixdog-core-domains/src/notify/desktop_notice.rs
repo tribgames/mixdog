@@ -155,6 +155,11 @@ impl DesktopNotices {
     pub fn offload_prune_blocked(&self, name: &str) {
         self.raise("offload-prune-blocked", "offload-prune-blocked", &[("name", name)]);
     }
+
+    /// The automatic cleanup is about to remove worktrees for the first time: how many, and the renderer says where to change it.
+    pub fn worktrees_first_cleanup(&self, count: usize) {
+        self.raise("worktrees-first-cleanup", "worktrees-first-cleanup", &[("count", &count.to_string())]);
+    }
 }
 
 fn disk_low_key(volume: &str) -> String {

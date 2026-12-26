@@ -544,7 +544,8 @@ markers are read with `status desktop`.
   names what is in effect. A manual `url` cannot carry a user name or password
   (it is stored in plain text); a proxy that needs one goes in `HTTPS_PROXY`.
 - `set_worktree_settings`: `maxWorktrees` / `unusedDays` of `0` disable that
-  cleanup criterion; setting a positive value where it was `0`, or lowering a
+  cleanup criterion (above `maxWorktrees`, only worktrees without work in them
+  that were unused for a day go); setting a positive value where it was `0`, or lowering a
   positive one, makes cleanup remove more, and `deleteBranch:true` also lets
   cleanup delete a removed worktree's branch (default `false`: the branch
   stays): confirm with the user first. Even then only a branch Mixdog created

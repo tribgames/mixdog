@@ -585,13 +585,14 @@ pub fn recover_owner<S: std::borrow::Borrow<Row>>(row: &Row, sessions: &[S]) -> 
     out.insert("ownerSessionId".into(), Value::String(clean(either(session, "ownerSessionId", "parentSessionId"))));
     Some(out)
 }
+/// The agent tool closed it as its owner and no turn completed since: it is not taken up again.
+pub fn owner_closed(record: &Row) -> bool {
+    let closed_at = stamp_ms(record.get("ownerClosedAt"));
+    closed_at > 0.0 && closed_at >= stamp_ms(record.get("lastTurnCompletedAt"))
+}
 /// `resumableAfterReap`.
 pub fn resumable_after_reap(record: &Row) -> bool {
-    if record.get("closeProvenance").and_then(Value::as_f64) != Some(CLOSE_PROVENANCE_VERSION) {
-        return false;
-    }
-    let closed_at = stamp_ms(record.get("ownerClosedAt"));
-    !(closed_at > 0.0 && closed_at >= stamp_ms(record.get("lastTurnCompletedAt")))
+    record.get("closeProvenance").and_then(Value::as_f64) == Some(CLOSE_PROVENANCE_VERSION) && !owner_closed(record)
 }
 /// `sessionActivityAt`.
 pub fn session_activity_at(record: &Row) -> f64 {

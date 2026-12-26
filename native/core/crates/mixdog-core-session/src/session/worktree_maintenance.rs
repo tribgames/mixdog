@@ -1,10 +1,11 @@
-//! The managed-worktree maintenance the session runtime drives: the startup reconcile, the periodic
-//! cleanup, a deleted session's cleanup and the archive marks. The policy and every removal
-//! are `mixdog-scm`'s [`Worktrees`]; this layer supplies what only the session runtime knows:
-//! the sessions of this process (each counts as a live owner, read again before each removal)
-//! and the stored sessions, favorites, activity and background jobs ([`SessionSource`]).
+//! The managed-worktree maintenance the session runtime drives: the startup reconcile, the hourly
+//! cleanup, the room it makes on a full volume, a deleted session's cleanup and the archive marks.
+//! The policy and every removal are `mixdog-scm`'s [`Worktrees`]; this layer supplies what only the
+//! session runtime knows: the sessions of this process, read again before each removal, and the
+//! stored sessions, favorites, activity and background jobs ([`SessionSource`]).
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,25 +35,45 @@ pub type LiveSessions = Arc<dyn Fn() -> HashSet<String> + Send + Sync>;
 /// Stops the snapshot cleanups still retrying for a session (every session's with `None`).
 pub type CancelSnapshotCleanups = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
+/// Tells the user, once per data directory, that so many worktrees are about to be removed for the first time.
+pub type FirstRemovalNotice = Arc<dyn Fn(usize) + Send + Sync>;
+
+#[derive(Clone)]
 pub struct WorktreeMaintenance {
     worktrees: Arc<Worktrees>,
     sessions: Arc<dyn SessionSource>,
     live: LiveSessions,
     cancel_snapshot_cleanups: CancelSnapshotCleanups,
+    first_removal: FirstRemovalNotice,
+    /// Held by the pass that runs: one at a time in this process.
+    pass: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn count(report: &Value, key: &str) -> usize {
     report.get(key).and_then(Value::as_array).map_or(0, Vec::len)
 }
 
+/// The removals that did not finish, each with what blocks it.
 fn incomplete_ids(report: &Value) -> Vec<String> {
+    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned);
+    let blocked = |item: &Value| {
+        let left = item.get("remaining").and_then(Value::as_array)?.first()?;
+        let what = text(left, "path").or_else(|| text(left, "name")).or_else(|| text(left, "kind"))?;
+        Some(match text(left, "error") {
+            Some(error) => format!("{what}: {error}"),
+            None => what,
+        })
+    };
     report
         .get("kept")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|item| item.get("reason").and_then(Value::as_str) == Some("incomplete"))
-        .map(|item| item.get("id").and_then(Value::as_str).unwrap_or("").to_owned())
+        .filter(|item| matches!(item.get("reason").and_then(Value::as_str), Some("incomplete" | "deleting")))
+        .map(|item| {
+            let id = text(item, "id").unwrap_or_default();
+            blocked(item).map_or_else(|| id.clone(), |blocker| format!("{id} blocked by {blocker}"))
+        })
         .collect()
 }
 
@@ -75,43 +96,84 @@ pub fn startup_summary(report: &Value) -> Option<String> {
 
 /// The line the daemon logs after the periodic cleanup; `None` when nothing happened.
 pub fn cleanup_summary(report: &Value) -> Option<String> {
-    let (removed, errors) = (count(report, "removed"), count(report, "errors"));
+    let (removed, freed, errors) = (count(report, "removed"), count(report, "reproducible"), count(report, "errors"));
     let incomplete = incomplete_ids(report);
-    if removed == 0 && errors == 0 && incomplete.is_empty() {
+    if removed == 0 && freed == 0 && errors == 0 && incomplete.is_empty() {
         return None;
     }
     let ids = if incomplete.is_empty() { String::new() } else { format!(" ({})", incomplete.join(", ")) };
-    Some(format!("worktree cleanup: removed {removed}, incomplete {}{ids}, errors {errors}", incomplete.len()))
+    let freed = if freed == 0 { String::new() } else { format!(", dependencies and caches freed in {freed}") };
+    Some(format!("worktree cleanup: removed {removed}{freed}, incomplete {}{ids}, errors {errors}", incomplete.len()))
 }
 
 impl WorktreeMaintenance {
     pub fn new(worktrees: Arc<Worktrees>, sessions: Arc<dyn SessionSource>, live: LiveSessions, cancel_snapshot_cleanups: CancelSnapshotCleanups) -> Self {
-        Self { worktrees, sessions, live, cancel_snapshot_cleanups }
+        let first_removal: FirstRemovalNotice =
+            Arc::new(|count| tracing::info!("worktree cleanup: {count} unused worktrees are removed at the next hourly pass (Settings, Worktrees)"));
+        Self { worktrees, sessions, live, cancel_snapshot_cleanups, first_removal, pass: Arc::default() }
+    }
+
+    /// Where the notice before the very first automatic removal goes; the log without one.
+    pub fn with_first_removal_notice(mut self, notice: FirstRemovalNotice) -> Self {
+        self.first_removal = notice;
+        self
     }
 
     /// Every session open here counts as live, read again right before each removal (one that
     /// opened meanwhile keeps its folder).
     fn options(&self) -> CleanupOptions {
-        CleanupOptions { live: (self.live)(), current_live: self.live.clone(), ..CleanupOptions::default() }
+        CleanupOptions { live: (self.live)(), current_live: self.live.clone(), notice: self.first_removal.clone(), ..CleanupOptions::default() }
+    }
+
+    /// One pass at a time, on a task of its own: a caller that stops waiting leaves no folder held by
+    /// a removal cut off in the middle; `cancel` ends it between two steps.
+    async fn one_pass<T, F>(&self, cancel: &CancellationToken, pass: impl FnOnce(Self, CancellationToken) -> F) -> Result<T, ScmFailure>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, ScmFailure>> + Send + 'static,
+    {
+        let (turn, stop, work) = (self.pass.clone(), cancel.clone(), pass(self.clone(), cancel.clone()));
+        let running = mixdog_rt::spawn("worktree.cleanup", TaskClass::Work, async move {
+            let _turn = tokio::select! {
+                () = stop.cancelled() => return Err(ScmFailure::Cancelled),
+                turn = turn.lock_owned() => turn,
+            };
+            work.await
+        });
+        running.await.map_err(|error| ScmFailure::git(format!("the worktree cleanup ended early: {error}")))?
     }
 
     /// Daemon startup, off the boot path: resume interrupted deletions and creations, release
     /// stale leases, prune stale registrations; with autoCleanup on, also the automatic
-    /// cleanup. Never removes a worktree a session keeps.
+    /// cleanup.
     pub async fn reconcile_at_startup(&self, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
-        self.worktrees.reconcile_at_startup(&self.sessions, &self.options(), cancel).await
+        self.one_pass(cancel, |this, cancel| async move { this.worktrees.reconcile_at_startup(&this.sessions, &this.options(), &cancel).await }).await
     }
 
-    /// The periodic cleanup (the count/age limits and archive rules once the desktop's
-    /// favorites are known), run while no session is mid-turn.
+    /// The hourly cleanup (the idle limits and archive rules once the desktop's favorites are
+    /// known). It runs beside working sessions: what uses a folder is asked right before it goes.
     pub async fn run_cleanup(&self, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
-        self.worktrees.run_worktree_cleanup(&self.sessions, &self.options(), cancel).await
+        self.one_pass(cancel, |this, cancel| async move { this.worktrees.run_worktree_cleanup(&this.sessions, &this.options(), &cancel).await }).await
+    }
+
+    /// Makes room on a volume that runs out of it: merged, clean worktrees, and the reproducible
+    /// folders of the others, after one hour without a use. A first removal is told, not kept
+    /// waiting. Answers the bytes freed.
+    pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+        let freed =
+            self.one_pass(cancel, |this, cancel| async move { this.worktrees.reclaim_idle_worktrees(&this.sessions, &this.options(), &cancel).await }).await;
+        freed.unwrap_or_else(|error| {
+            if !matches!(error, ScmFailure::Cancelled) {
+                tracing::warn!("worktree space: nothing more could be freed: {error}");
+            }
+            0
+        })
     }
 
     /// The daemon's worktree jobs: the startup reconcile, off the boot path,
     /// and the `worktree-cleanup` task on `schedule` (due 3 minutes after this call, then
-    /// hourly, only at an idle tick). Both report through `log`; `schedule` must be ticking
-    /// (`MaintenanceSchedule::start`) and carry the "no session is mid-turn" idle probe.
+    /// hourly, whatever else runs). Both report through `log`; `schedule` must be ticking
+    /// (`MaintenanceSchedule::start`).
     pub fn start(self: &Arc<Self>, schedule: &Arc<MaintenanceSchedule>, clock: &Clock, log: ErrorSink, cancel: CancellationToken) -> TaskRegistration {
         let (reconcile, log_reconcile) = (self.clone(), log.clone());
         drop(mixdog_rt::spawn("worktree.reconcile", TaskClass::Work, async move {
@@ -142,7 +204,7 @@ impl WorktreeMaintenance {
         schedule.register_task(
             "worktree-cleanup",
             run,
-            TaskOptions { interval: CLEANUP_INTERVAL, initial_delay: CLEANUP_INITIAL_DELAY, on_error: Some(on_error) },
+            TaskOptions { interval: CLEANUP_INTERVAL, initial_delay: CLEANUP_INITIAL_DELAY, on_error: Some(on_error), needs_idle: false },
             clock(),
         )
     }

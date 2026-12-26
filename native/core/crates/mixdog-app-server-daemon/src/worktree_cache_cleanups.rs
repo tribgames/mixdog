@@ -39,6 +39,11 @@ impl RootCleanup for TurnSnapshotCleanup {
         "turn-worktree-snapshots"
     }
 
+    /// The conversation's reviews and undo read the shadow repository of the same path when it goes on.
+    fn only_when_given_up(&self) -> bool {
+        true
+    }
+
     async fn run(&self, root: &Path, _entry_id: &str) -> Result<(), String> {
         let (_removed, kept) = self.review.forget_worktree_root(&root.to_string_lossy()).await;
         kept_error(&kept)
@@ -116,6 +121,11 @@ impl TrustedRootCleanup {
 impl RootCleanup for TrustedRootCleanup {
     fn name(&self) -> &str {
         "trusted-code-graph-root"
+    }
+
+    /// The checkout made again at the path is the root that was trusted.
+    fn only_when_given_up(&self) -> bool {
+        true
     }
 
     async fn run(&self, root: &Path, _entry_id: &str) -> Result<(), String> {

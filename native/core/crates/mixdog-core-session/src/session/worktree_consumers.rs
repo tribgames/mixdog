@@ -4,7 +4,8 @@
 //!
 //! Every stored session is read; one whose record cannot be read refuses the whole listing
 //! ("Cannot inspect session <id>; no workspace was removed.") so an unreadable store never reads
-//! as "no consumers". A closed session (`closed === true`) is not a consumer. `active` is
+//! as "no consumers". A closed session (`closed === true`) is not a consumer; a sub-agent its owner
+//! closed is listed as such: it keeps what it owns, but its record uses no folder. `active` is
 //! whether the `status` of a stored session no live runtime speaks for is in `ACTIVE_STAGES`,
 //! compared lower-cased.
 
@@ -57,6 +58,26 @@ pub(super) fn listing_failure(error: std::io::Error, dir: &std::path::Path) -> S
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sub-agent its owner closed stays closed until a turn completes in it again.
+    #[test]
+    fn a_stored_sub_agent_is_closed_by_its_owner_until_it_works_again() {
+        let listed = |header: serde_json::Value| consumer("sub".into(), header.as_object().unwrap());
+        let closed = listed(serde_json::json!({ "owner": "agent", "cwd": "/wt", "ownerClosedAt": 20, "lastTurnCompletedAt": 10 }));
+        assert!(closed.owner_closed && !closed.active && !closed.closed);
+        assert!(!listed(serde_json::json!({ "owner": "agent", "ownerClosedAt": 20, "lastTurnCompletedAt": 30 })).owner_closed);
+        assert!(!listed(serde_json::json!({ "owner": "agent", "lastTurnCompletedAt": 30 })).owner_closed);
+    }
+}
+
+/// Whether the session's record says its owner closed it.
+pub fn owner_closed(header: &Header) -> bool {
+    crate::session::agent_registry::rows::owner_closed(header)
+}
+
 fn consumer(id: String, header: &Header) -> LiveSession {
     let text = |key: &str| header.get(key).and_then(serde_json::Value::as_str);
     LiveSession {
@@ -64,6 +85,7 @@ fn consumer(id: String, header: &Header) -> LiveSession {
         cwd: text("cwd").filter(|cwd| !cwd.is_empty()).map(str::to_owned),
         active: text("status").is_some_and(|status| ACTIVE_STAGES.contains(&status.to_lowercase().as_str())),
         closed: false,
+        owner_closed: owner_closed(header),
         owner_session_id: text("ownerSessionId").map(str::to_owned),
         parent_session_id: text("parentSessionId").map(str::to_owned),
         owner: text("owner").map(str::to_owned),

@@ -13,6 +13,8 @@ use super::worktree_setup_run::output_tail;
 #[derive(Default)]
 pub struct PreparationReport<'a> {
     pub root: &'a str,
+    /// The cleanup had taken the checkout and it was made again since the last note.
+    pub restored: bool,
     /// What creation recorded: `{ root, copied, linked, skipped }`.
     pub prepared: Option<&'a Value>,
     pub dependency_notes: &'a [String],
@@ -90,8 +92,12 @@ pub fn worktree_preparation_note(report: &PreparationReport<'_>) -> String {
     } else {
         report.prepared.and_then(|p| p.get("root")).and_then(Value::as_str).filter(|root| !root.is_empty()).unwrap_or("an unknown path").to_owned()
     };
-    let mut lines =
-        vec![format!("This worktree was made from the main checkout at {root}; ignored files there (build output, caches) are not here unless listed below.")];
+    let made = if report.restored {
+        "This worktree's checkout was made again from its branch; its local state (ignored files, build output, caches) is new.".to_owned()
+    } else {
+        format!("This worktree was made from the main checkout at {root}; ignored files there (build output, caches) are not here unless listed below.")
+    };
+    let mut lines = vec![made];
     list(&mut lines, "Copied from the main checkout", strings(report.prepared, "copied"));
     list(&mut lines, "Linked from the main checkout", strings(report.prepared, "linked"));
     lines.extend(report.dependency_notes.iter().cloned());

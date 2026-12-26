@@ -3812,15 +3812,21 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             late.directory().expect("session directory bound (compose::verify_bound)").loaded_ids().into_iter().map(|id| id.as_str().to_owned()).collect()
         })
     };
-    let worktree_maintenance = Arc::new(mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance::new(
-        worktrees.clone(),
-        worktree_sessions.clone(),
-        {
-            let ids = live_ids.clone();
-            Arc::new(move || ids().into_iter().collect())
-        },
-        snapshot_cleanups.cancel_hook(),
-    ));
+    let worktree_maintenance = Arc::new(
+        mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance::new(
+            worktrees.clone(),
+            worktree_sessions.clone(),
+            {
+                let ids = live_ids.clone();
+                Arc::new(move || ids().into_iter().collect())
+            },
+            snapshot_cleanups.cancel_hook(),
+        )
+        .with_first_removal_notice({
+            let notices = desktop_notices.clone();
+            Arc::new(move |count| notices.worktrees_first_cleanup(count))
+        }),
+    );
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
     let search_usage = builtin_tools::push_builtin_tools(
         &b,
@@ -4748,7 +4754,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             Arc::new(move || directory.loaded_ids())
         }),
     ));
-    // The idle-time maintenance schedule (Node `startDaemonMaintenance`, daemon.mjs:938-980): one idle probe, the hourly `worktree-cleanup` task, a 60 s tick.
+    // The maintenance schedule (Node `startDaemonMaintenance`, daemon.mjs:938-980): one idle probe for the tasks that need a quiet moment, the hourly
+    // `worktree-cleanup` task, which runs beside working sessions (it asks what uses a folder before it takes one), a 60 s tick.
     // Idle = no loaded session has a turn running or a stage still owning provider/tool work (`IN_FLIGHT_STAGES`, runtime-state.mjs:13: connecting,
     // requesting, streaming, tool_running, cancelling). `WorktreeMaintenance::start` also spawns the startup reconcile off the boot path (daemon.mjs:1001-1015) and
     // registers `worktree-cleanup` with `interval 60 * 60_000`, `initialDelay 3 * 60_000` (daemon.mjs:972-976; worktree_maintenance.rs CLEANUP_INTERVAL /
@@ -5776,6 +5783,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         }),
         config: config.clone(),
         feature_denied: run_workflow_surface.clone(),
+        terminals: terminal.tabs().clone(),
     });
     let workspaces = mixdog_core_session::session::worktree::SessionWorkspaces::new(
         worktrees.clone(),

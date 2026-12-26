@@ -14,6 +14,7 @@ use crate::git::RunOptions;
 use crate::repo::on_lane;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::merge::parse_status_entries;
+use crate::worktree::no_index_refresh;
 use crate::worktree::registry::WorktreeRecord;
 
 /// Paths a cleanup preview lists.
@@ -48,12 +49,17 @@ impl Worktrees {
             return Ok(0);
         };
         let path = PathBuf::from(&record.path);
-        let tip = if path.exists() {
+        let present = path.exists();
+        let tip = if present {
             let head = self.scm().git.outcome(cancel, &path, &["rev-parse", "--verify", "-q", "HEAD"], &RunOptions::read()).await?;
             if head.success() { Some(head.stdout_text().trim().to_owned()) } else { self.branch_commit(&repo_cwd(record), branch, cancel).await? }
         } else {
             self.branch_commit(&repo_cwd(record), branch, cancel).await?
         };
+        if present && tip.is_none() {
+            // A checkout git names no commit for: what it holds is unknown, so it counts as work.
+            return Ok(1);
+        }
         self.unmerged_commit_count(record, tip.as_deref(), cancel).await
     }
 
@@ -62,16 +68,91 @@ impl Worktrees {
         let Some(tip) = tip.filter(|tip| !tip.is_empty()) else {
             return Ok(0);
         };
-        let cwd = repo_cwd(record);
         let Some(reference) = self.merge_reference(record, cancel).await? else {
             return Ok(0);
         };
-        let counted = self.scm().git.run(cancel, &cwd, &["rev-list", "--count", tip, "--not", &reference]).await?;
-        let count: u64 = counted.trim().parse().unwrap_or(0);
-        if count == 0 || self.changes_contained_in(&cwd, tip, &reference, cancel).await? {
+        self.commits_missing_from(&repo_cwd(record), tip, &reference, cancel).await
+    }
+
+    /// Commits of `tip` that `reference` lacks; 0 when their changes are all in it.
+    async fn commits_missing_from(&self, cwd: &Path, tip: &str, reference: &str, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
+        let counted = self.scm().git.run(cancel, cwd, &["rev-list", "--count", tip, "--not", reference]).await?;
+        let count: u64 = counted.trim().parse().unwrap_or(1);
+        if count == 0 || self.changes_contained_in(cwd, tip, reference, cancel).await? {
             return Ok(0);
         }
         Ok(count)
+    }
+
+    /// The branch checked out in the worktree and its commit, when that commit is merged into the
+    /// recorded merge target. `None` for every doubt: no recorded target or one that is gone, a
+    /// detached HEAD, a branch that is the target itself, commits the target lacks.
+    pub(crate) async fn merged_checkout(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Option<(String, String)>, ScmFailure> {
+        let Some(target) = &record.merge_target else { return Ok(None) };
+        let (cwd, path) = (repo_cwd(record), PathBuf::from(&record.path));
+        let Some(reference) = self.branch_commit(&cwd, target, cancel).await? else { return Ok(None) };
+        let named = self.scm().git.outcome(cancel, &path, &["symbolic-ref", "--quiet", "HEAD"], &RunOptions::read()).await?;
+        let name = named.stdout_text();
+        let Some(branch) = name.trim().strip_prefix("refs/heads/").filter(|branch| named.success() && !branch.is_empty() && branch != target) else {
+            return Ok(None);
+        };
+        let Some(head) = self.branch_commit(&path, branch, cancel).await? else { return Ok(None) };
+        let merged = self.commits_missing_from(&cwd, &head, &reference, cancel).await? == 0;
+        Ok(merged.then(|| (branch.to_owned(), head)))
+    }
+
+    /// Edits `git status` does not show: a file marked assume-unchanged or skip-worktree whose
+    /// contents are not the staged ones, or that is gone although git was only told to assume it
+    /// unchanged. A skipped file that is not there is what skipping means.
+    pub(crate) async fn hidden_edits(&self, path: &Path, cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
+        let git = &self.scm().git;
+        let listing = git.text(cancel, path, &["ls-files", "-v", "-s", "-z"], &no_index_refresh()).await?;
+        let mut marked: Vec<(String, String, bool, bool)> = Vec::new();
+        for row in crate::git::nul_records(&listing) {
+            let Some((facts, rel)) = row.split_once('\t') else { continue };
+            let mut facts = facts.split(' ');
+            let (tag, mode, oid) = (facts.next().unwrap_or(""), facts.next().unwrap_or(""), facts.next().unwrap_or(""));
+            let assumed = tag.chars().all(|c| c.is_ascii_lowercase());
+            if assumed || tag == "S" {
+                marked.push((rel.to_owned(), oid.to_owned(), assumed, mode.starts_with("100")));
+            }
+        }
+        if marked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = path.to_path_buf();
+        let present: Vec<Option<bool>> = {
+            let names: Vec<String> = marked.iter().map(|(rel, ..)| rel.clone()).collect();
+            on_lane(self.scm().lane, cancel, move || {
+                names
+                    .iter()
+                    .map(|rel| match std::fs::symlink_metadata(rel.split('/').fold(root.clone(), |p, s| p.join(s))) {
+                        Ok(meta) => Some(meta.is_file()),
+                        // A name git printed in another encoding is not "not there".
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !rel.contains('\u{fffd}') => None,
+                        Err(_) => Some(false),
+                    })
+                    .collect()
+            })
+            .await?
+        };
+        let mut edited = Vec::new();
+        let mut compared: Vec<(String, String)> = Vec::new();
+        for ((rel, oid, assumed, regular), present) in marked.into_iter().zip(present) {
+            match present {
+                None if !assumed => {}
+                Some(true) if regular => compared.push((rel, oid)),
+                _ => edited.push(rel),
+            }
+        }
+        for batch in compared.chunks(100) {
+            let mut args = vec!["hash-object", "--"];
+            args.extend(batch.iter().map(|(rel, _)| rel.as_str()));
+            let hashed = git.text(cancel, path, &args, &no_index_refresh()).await?;
+            let mut ids = hashed.lines();
+            edited.extend(batch.iter().filter(|(_, oid)| ids.next().map(str::trim) != Some(oid.as_str())).map(|(rel, _)| rel.clone()));
+        }
+        Ok(edited)
     }
 
     async fn changes_contained_in(&self, cwd: &Path, tip: &str, reference: &str, cancel: &CancellationToken) -> Result<bool, ScmFailure> {

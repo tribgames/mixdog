@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
 use crate::repo::on_lane;
+use crate::worktree::errors;
+use crate::worktree::housekeeping::repo_cwd;
 use crate::worktree::maintenance::CleanupReason;
 use crate::worktree::maintenance::CleanupRow;
 use crate::worktree::maintenance::SelectOptions;
@@ -26,8 +28,37 @@ use crate::worktree::maintenance::select_worktree_cleanup;
 use crate::worktree::maintenance::within;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::entry_json;
+use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
+use crate::worktree::registry::Retired;
 use crate::worktree::registry::WorktreeRecord;
+
+/// The `state` of a listed worktree whose checkout the cleanup took and that is made again when its conversation goes on.
+pub const RETIRED: &str = "retired";
+
+/// A retired worktree as a row of the list: no folder, so nothing to count or measure.
+fn retired_row(entry: &Retired, live: &HashSet<String>, retained: &HashSet<String>) -> Value {
+    let owned_by = |sessions: &HashSet<String>| entry.record.owner_session_id.as_ref().is_some_and(|id| sessions.contains(id));
+    let mut row = entry_json(&entry.record);
+    for (key, value) in [
+        ("state", json!(RETIRED)),
+        ("branch", json!(entry.branch)),
+        ("retiredAt", json!(entry.retired_at)),
+        ("sharedSessionIds", json!([])),
+        ("retained", json!(owned_by(retained))),
+        ("ownerLive", json!(owned_by(live))),
+        ("removable", json!(false)),
+        ("dirty", json!(0)),
+        ("ignored", json!(0)),
+        ("unmerged", json!(0)),
+        ("sizeBytes", json!(0)),
+        ("sizeComplete", json!(true)),
+        ("pinned", json!(is_pinned(&entry.record))),
+    ] {
+        row[key] = value;
+    }
+    row
+}
 
 fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
@@ -52,11 +83,12 @@ fn cleanup_row(row: &Value) -> CleanupRow {
         state: text(row, "state").unwrap_or_default(),
         dirty: count("dirty"),
         unmerged: count("unmerged"),
-        owner_live: row.get("ownerLive") == Some(&Value::Bool(true)),
         in_use: false,
         owner_session_id: text(row, "ownerSessionId"),
         shared_session_ids: row.get("sharedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         created_at: row.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
+        pinned: row.get("pinned") == Some(&Value::Bool(true)),
+        ..CleanupRow::default()
     }
 }
 
@@ -160,13 +192,39 @@ impl Worktrees {
             potential: false,
             repo_common_dir: None,
             max_removals: usize::MAX,
+            idle_ms: None,
         };
         Some(select_worktree_cleanup(&policy_rows, &settings, &options).into_iter().map(|picked| (picked.id, picked.reason)).collect())
     }
 
+    /// Keeps a worktree, retired or not, from every automatic removal, or gives it back to them.
+    pub async fn set_pinned(&self, entry_id: &str, pinned: bool, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        fn mark(record: &mut WorktreeRecord, pinned: bool) {
+            if pinned {
+                record.extra.insert("pinned".into(), json!(true));
+            } else {
+                record.extra.shift_remove("pinned");
+            }
+        }
+        let missing = || errors::missing(Some(entry_id.to_owned()), None, None);
+        if let Some(record) = self.record(cancel, entry_id).await? {
+            let opened = self.scm().open(&repo_cwd(&record), cancel).await?;
+            let _lock = opened.lock_repository().await?;
+            let mut current = self.record(cancel, entry_id).await?.filter(|record| !is_snapshot(record)).ok_or_else(missing)?;
+            mark(&mut current, pinned);
+            return self.put_record(cancel, current).await;
+        }
+        let entry = self.retired_entry_of(entry_id, cancel).await?.ok_or_else(missing)?;
+        let (id, session) = (entry.record.id, entry.record.owner_session_id);
+        let kept =
+            self.with_registry(cancel, move |registry| registry.change_retired(&id, session.as_deref(), |entry| mark(&mut entry.record, pinned))).await?;
+        kept.map(|_| ()).ok_or_else(missing)
+    }
+
     /// The manual list: every managed worktree with its retention. `details` adds what the
-    /// worktree list shows (counts, size, owner title, archive flag, `lastActiveAt` and
-    /// `cleanupReason`). Snapshots are included; the caller drops them for the desktop list.
+    /// worktree list shows (counts, size, owner title, archive flag, `lastActiveAt`,
+    /// `cleanupReason` and whether the user keeps it: `pinned`) and the retired worktrees
+    /// (`state: retired`, `retiredAt`). Snapshots are included; the caller drops them for the desktop list.
     pub async fn list_with_retention(
         &self,
         sessions: &Arc<dyn SessionSource>,
@@ -183,7 +241,12 @@ impl Worktrees {
         let jobs = sessions.running_jobs().await.ok();
         let mut live = live.clone();
         live.extend(jobs.iter().flatten().filter_map(|job| job.owner_session_id.clone()));
-        let rows = self.list_managed(&live, &retained, true, true, cancel).await?;
+        let mut rows = self.list_managed(&live, &retained, true, true, cancel).await?;
+        let pinned: HashSet<String> = self.all_records(cancel).await?.into_iter().filter(is_pinned).map(|record| record.id).collect();
+        for row in &mut rows {
+            row["pinned"] = json!(text(row, "id").is_some_and(|id| pinned.contains(&id)));
+        }
+        rows.extend(self.with_registry(cancel, |registry| registry.retired()).await?.iter().map(|entry| retired_row(entry, &live, &retained)));
         let owners: Vec<String> = rows.iter().flat_map(owners_of).collect();
         let activity = sessions.activity(&owners).await;
         // `None`: the marks could not be read. A row then carries no `ownerArchived` and no `cleanupReason` (both optional in

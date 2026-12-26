@@ -146,6 +146,11 @@ impl SnapshotLedger {
         self.turns.lock().expect("snapshot ledger").entry(session.to_owned()).or_default().insert(tx.to_owned());
     }
 
+    /// Whether the turn that made a snapshot in transaction `tx` still runs.
+    pub(crate) fn turn_open(&self, session: &str, tx: &str) -> bool {
+        self.turns.lock().expect("snapshot ledger").get(session).is_some_and(|made| made.contains(tx))
+    }
+
     fn take_turns(&self, session: &str) -> Vec<String> {
         self.turns.lock().expect("snapshot ledger").remove(session).map(|set| set.into_iter().collect()).unwrap_or_default()
     }
@@ -170,12 +175,13 @@ impl Worktrees {
             "" => format!("{prefix}-{}-{}", std::process::id(), ledger.sequence.fetch_add(1, Ordering::Relaxed)),
             given => given.to_owned(),
         };
+        // Noted first: a cleanup between the two finds the turn open.
+        ledger.note_turn(session, &tx);
         let record = match holder {
             SnapshotHolder::Worker(session) => self.snapshot(project, session, commit, &tx, confirm_large, cancel).await?,
             SnapshotHolder::Turn(owner) => self.snapshot_held(project, owner, commit, &tx, confirm_large, cancel).await?,
         };
         ledger.register(&record.id, Path::new(&record.path));
-        ledger.note_turn(session, &tx);
         Ok(entry_json(&record))
     }
 

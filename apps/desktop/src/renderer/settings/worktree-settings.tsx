@@ -18,7 +18,7 @@ const GIB = 1024 ** 3;
 const EXAMPLE_TASK = 'sidebar-fix';
 const PRESET_PREFIX = 'mixdog/';
 const MAX_WORKTREE_CHOICES = [5, 10, 15, 20, 30, 50];
-const UNUSED_DAY_CHOICES = [7, 14, 30, 60, 90];
+const UNUSED_DAY_CHOICES = [1, 7, 14, 30, 60, 90];
 
 /** The offered choices, then the zero option. The setup tool and the config
  *  accept any integer within the schema bounds, so a saved value outside the
@@ -68,7 +68,7 @@ export function WorktreeSettings({ active = true }: { active?: boolean }) {
   const dayOptions = choiceOptions(
     UNUSED_DAY_CHOICES,
     settings.unusedDays,
-    (count) => t('{{count}} days', { count }),
+    (count) => (count === 1 ? t('1 day') : t('{{count}} days', { count })),
     t('Never')
   );
   return (

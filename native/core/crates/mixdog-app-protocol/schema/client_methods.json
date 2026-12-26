@@ -13012,6 +13012,26 @@
       ],
       "type": "object"
     },
+    "ProjectKeepWorktreeParams": {
+      "description": "Params of `project/keepWorktree`.",
+      "properties": {
+        "input": true,
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
+      ],
+      "type": "object"
+    },
     "ProjectListParams": {
       "description": "Params of `project/list`.",
       "type": "object"
@@ -13140,6 +13160,26 @@
         }
       },
       "required": [
+        "opId"
+      ],
+      "type": "object"
+    },
+    "ProjectRestoreWorktreeParams": {
+      "description": "Params of `project/restoreWorktree`.",
+      "properties": {
+        "input": true,
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
         "opId"
       ],
       "type": "object"
@@ -29399,6 +29439,12 @@
       },
       "result": true
     },
+    "project/keepWorktree": {
+      "params": {
+        "$ref": "#/definitions/ProjectKeepWorktreeParams"
+      },
+      "result": true
+    },
     "project/list": {
       "params": {
         "$ref": "#/definitions/ProjectListParams"
@@ -29450,6 +29496,12 @@
     "project/removeWorktree": {
       "params": {
         "$ref": "#/definitions/ProjectRemoveWorktreeParams"
+      },
+      "result": true
+    },
+    "project/restoreWorktree": {
+      "params": {
+        "$ref": "#/definitions/ProjectRestoreWorktreeParams"
       },
       "result": true
     },

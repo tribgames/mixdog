@@ -67,7 +67,9 @@ impl Inner {
         for session in live.into_iter().filter(|s| !s.closed) {
             consumers.insert(session.id.clone(), session);
         }
-        let affected: Vec<&LiveSession> = consumers.values().filter(|s| s.cwd.as_deref().is_some_and(|cwd| wanted.iter().any(|f| is_within(f, cwd)))).collect();
+        // A closed sub-agent uses its folder only while a turn still runs in it.
+        let uses = |s: &LiveSession| (s.active || !s.owner_closed) && s.cwd.as_deref().is_some_and(|cwd| wanted.iter().any(|f| is_within(f, cwd)));
+        let affected: Vec<&LiveSession> = consumers.values().filter(|s| uses(s)).collect();
         let blocking: Vec<String> = affected
             .iter()
             .filter(|s| {
@@ -159,6 +161,11 @@ impl Inner {
             let entry = match workspace.worktree_id {
                 Some(_) => self.ops.worktree_containing(&workspace.cwd, cancel).await?,
                 None => self.ops.session_worktree(session, cancel).await?,
+            };
+            // The branch is what a merge needs: a checkout the idle cleanup took is not made again for it.
+            let entry = match entry {
+                Some(entry) => Some(entry),
+                None => self.ops.wt.retired_of_session(session, cancel).await?.map(|retired| retired.record),
             };
             let entry = entry.ok_or_else(|| errors::missing(None, None, None))?;
             assert_retained_fits(&entry, &project, &workspace.project_path)?;
