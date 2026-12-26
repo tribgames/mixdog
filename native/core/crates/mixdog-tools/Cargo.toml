@@ -47,6 +47,7 @@ url = { workspace = true }
 regex = { workspace = true }
 regress = { workspace = true }
 unicode-normalization = { workspace = true }
+unicode-width = { workspace = true }
 encoding_rs = { workspace = true }
 dom_query = { workspace = true }
 dom_smoothie = { workspace = true }

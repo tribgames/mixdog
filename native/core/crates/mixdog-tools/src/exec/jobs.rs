@@ -823,6 +823,7 @@ mod tests {
         Job {
             id: id.into(),
             command: "echo hi".into(),
+            written: None,
             cwd: dir.to_string_lossy().into_owned(),
             owner: ThreadId::from("t1"),
             handle: ProcessHandle(id.into()),
@@ -2642,8 +2643,16 @@ mod tests {
         assert!(told.contains(" output=\"none\" log=\""), "{told}");
         assert_eq!(job4.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "(no output)");
 
-        let (queued_job, _cancel, _qlogs) =
-            runtime.start_queued("task-queued-empty".into(), "sleep 1".into(), dir.path().to_string_lossy().into_owned(), ThreadId::from("t1"), 0, None, None);
+        let (queued_job, _cancel, _qlogs) = runtime.start_queued(
+            "task-queued-empty".into(),
+            "sleep 1".into(),
+            None,
+            dir.path().to_string_lossy().into_owned(),
+            ThreadId::from("t1"),
+            0,
+            None,
+            None,
+        );
         runtime.finish_queued_unstarted(&queued_job, ExitFacts::cancelled()).await;
         assert_eq!(queued_job.state().retained_output_bytes(), 0);
         assert_eq!(queued_job.pending_completion_output().as_deref(), Some("(no output)"));

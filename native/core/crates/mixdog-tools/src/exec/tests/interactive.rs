@@ -145,6 +145,31 @@ async fn a_yes_no_question_is_answered_and_the_exit_code_is_the_programs() {
     assert!(!result.contains('\u{1b}'), "{result:?}");
 }
 
+/// What the person gave goes in as it is, whatever words the question offers.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_is_typed_as_it_was_given() {
+    let on = asking();
+    let call = on.ask("g1", "$a = Read-Host 'Overwrite? (yes/no)'; \"got <$a>\"");
+    let prompt = on.prompt("").await;
+    assert_eq!(prompt.kind, PromptKind::YesNo);
+    on.reply(&prompt.id, text("y")).await.unwrap();
+    let shown = result(call).await;
+    assert!(shown.contains("got <y>"), "{shown}");
+}
+
+/// The person judges by the command whether to answer: an inline script is shown as the agent wrote it, not as the file it runs from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_names_the_command_as_it_was_written() {
+    let on = asking();
+    let written = format!("{} -c \"print('got ' + input('Password: '))\"", if cfg!(windows) { "python" } else { "python3" });
+    let call = on.ask("i1", &written);
+    let prompt = on.prompt("").await;
+    assert_eq!(prompt.command, written);
+    on.reply(&prompt.id, secret("hunter2")).await.unwrap();
+    assert!(result(call).await.contains("got [hidden]"));
+}
+
 /// Whatever a question says, a person may answer it privately: the answer is then kept as a password is.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

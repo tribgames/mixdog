@@ -35,6 +35,8 @@ use mixdog_core_api::domain::process::ProcessInfo;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
 use mixdog_core_api::domain::process::ProcessQueue;
+#[cfg(unix)]
+use mixdog_core_api::domain::process::PtyInput;
 use mixdog_core_api::domain::process::PtySize;
 use mixdog_core_api::domain::process::SpawnRequest;
 use mixdog_core_api::domain::process::SpawnedProcess;
@@ -1925,8 +1927,13 @@ impl ProcessManager for LocalProcessManager {
     }
 
     #[cfg(unix)]
-    fn pty_hides_input(&self, handle: &ProcessHandle) -> bool {
-        self.inner.lookup(handle).is_ok_and(|proc| proc.pty.as_ref().is_some_and(Pty::hides_input))
+    fn pty_input(&self, handle: &ProcessHandle) -> Option<PtyInput> {
+        self.inner.lookup(handle).ok()?.pty.as_ref()?.input()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pty_is_read(&self, handle: &ProcessHandle) -> bool {
+        self.inner.lookup(handle).is_ok_and(|proc| proc.pty.as_ref().is_some_and(Pty::is_read))
     }
 
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {

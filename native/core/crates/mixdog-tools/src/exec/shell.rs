@@ -586,6 +586,8 @@ struct ForegroundOutput {
     has_stdout: bool,
     has_stderr: bool,
     last_exit_code: Option<i32>,
+    /// What became of the question the command asked a person.
+    input: Option<InputNote>,
 }
 
 impl ForegroundOutput {
@@ -669,6 +671,7 @@ fn foreground_payload(
             has_stdout: !out_empty,
             has_stderr: !err_empty && !warnings_only,
             last_exit_code,
+            input: None,
         }
     })
 }
@@ -787,6 +790,7 @@ async fn completed(
         ),
     };
     output.last_exit_code = output.last_exit_code.or_else(|| job.last_exit_code());
+    output.input = job.input_note();
     // The result points at the logs: say when one of them lacks part of the output.
     if let Some(note) = job.log_note() {
         output.payload.push_str(&format!("\n\n{note}"));
@@ -853,7 +857,7 @@ fn render_foreground_result(
     cancel: &tokio_util::sync::CancellationToken,
     tee_tail: Option<&str>,
 ) -> ToolOutcome {
-    let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue, has_stdout, has_stderr, last_exit_code } = output;
+    let ForegroundOutput { mut payload, exit, benign_search, hint, attach_rescue, has_stdout, has_stderr, last_exit_code, input } = output;
     let clean_exit = clean_exit_code(exit);
     let benign = if clean_exit == Some(1) { benign_search } else { None };
     if attach_rescue
@@ -863,13 +867,22 @@ fn render_foreground_result(
     {
         payload.push_str(&filter_rescue_note(tail));
     }
+    // One ended over its question says that in place of the kill's marker.
+    let ended_over =
+        matches!(exit, Some(ProcessExit { killed: Some(kill), .. }) if kill != KillReason::TimeLimit) && input.as_ref().is_some_and(InputNote::ended);
+    let asked = input.map(|note| format!("[input: {}]", note.text()));
     // `_composeShellFailure`: the rewrite note rides the status; the PowerShell hint follows the
     // payload of a command that failed.
     let compose = |marker: String, error: bool, failed_command: bool| {
         let prefix = if error { "Error: " } else { "" };
         let notes = if warning_block.is_empty() { String::new() } else { format!("\n{warning_block}") };
         let shown = if (error || failed_command) && !hint.is_empty() { format!("{payload}\n{hint}") } else { payload.clone() };
-        place_warnings_after_status(command, format!("{prefix}{marker}{notes}\n\n{shown}"))
+        let text = place_warnings_after_status(command, format!("{prefix}{marker}{notes}\n\n{shown}"));
+        match &asked {
+            Some(line) if !error => format!("{line}\n{text}"),
+            Some(line) if !ended_over => format!("{text}\n\n{line}"),
+            _ => text,
+        }
     };
     let Some(exit) = exit else {
         if cancel.is_cancelled() {
@@ -895,7 +908,8 @@ fn render_foreground_result(
         }
         (Some(_), status) => {
             let signal = signal_of(status).unwrap_or_default();
-            let text = compose(format!("[shell-run-failed] [signal: {signal} cause: cancellation]"), true, false);
+            let why = asked.as_ref().filter(|_| ended_over).cloned().unwrap_or_else(|| format!("[signal: {signal} cause: cancellation]"));
+            let text = compose(format!("[shell-run-failed] {why}"), true, false);
             Err(partial_failure(ToolErrorCode::Cancelled, text, payload))
         }
         (None, ExitStatus::Signal(n)) => {
@@ -1341,32 +1355,31 @@ async fn acquire_shell_slot(
 }
 
 struct SpawnPlan {
-    spec: CommandSpec,
-    env: mixdog_core_api::domain::process::EnvSpec,
+    request: SpawnRequest,
     tee_path: Option<PathBuf>,
     fed_script: Option<FedScript>,
     /// The file an interactive PowerShell run reads its script from.
     script_file: Option<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments, reason = "Shared by foreground and queued background shell spawns without coupling to ToolContext.")]
 async fn prepare_shell_spawn(
     runtime: &ExecRuntime,
     processes: &Arc<dyn ProcessManager>,
     cancel: &CancellationToken,
     thread_id: &ThreadId,
     call_id: &ToolCallId,
-    command: &str,
-    shell_program: String,
-    cwd: &AbsPath,
-    vars: &[(String, String)],
-    scratch: Option<&Path>,
-    launcher_dir: Option<&Path>,
-    interactive: bool,
+    plan: &RunPlan,
 ) -> Result<SpawnPlan, ToolError> {
+    let RunPlan { command, cwd, vars, interactive, .. } = plan;
+    let (interactive, launcher_dir) = (*interactive, plan.launcher_dir.as_deref());
     let mut env = shell_env(
         vars,
-        &ShellEnv { cwd: &cwd.as_path().to_string_lossy(), windows: runtime.config.windows, scratch_dir: scratch, skill_launcher_dir: launcher_dir },
+        &ShellEnv {
+            cwd: &cwd.as_path().to_string_lossy(),
+            windows: runtime.config.windows,
+            scratch_dir: plan.scratch.as_deref(),
+            skill_launcher_dir: launcher_dir,
+        },
     );
     if interactive {
         make_interactive(&mut env);
@@ -1377,24 +1390,44 @@ async fn prepare_shell_spawn(
         plan_direct_exe(runtime.config.lanes.spawn, cancel, command, runtime.config.windows, runtime.config.powershell, cwd.as_path(), &path_value).await;
     let (spec, tee_path, fed_script) = match direct {
         Some(direct) => (CommandSpec::Argv { program: direct.exe.to_string_lossy().into_owned(), args: direct.argv }, None, None),
-        None => shell_command_spec(runtime, processes, cancel, thread_id, call_id, command, shell_program, cwd, launcher_dir, &mut env, interactive).await,
+        None => {
+            shell_command_spec(runtime, processes, cancel, thread_id, call_id, command, plan.shell_program.clone(), cwd, launcher_dir, &mut env, interactive)
+                .await
+        }
     };
-    let Some(script) = fed_script.as_ref().filter(|_| interactive) else {
-        return Ok(SpawnPlan { spec, env, tee_path, fed_script, script_file: None });
+    let (fed_script, script_file) = match fed_script {
+        Some(script) if interactive => {
+            let framed = frame_powershell_with_setup(&script.setup, &script.body);
+            let Some(file) = spill::write_hoist_file(runtime.config.lanes.spawn, cancel, ".txt", &framed).await else {
+                return Err(failed(ToolErrorCode::Io { os_code: None }, tool_failure("the command was not run: its script file could not be written")));
+            };
+            env.set.push((INTERACTIVE_SCRIPT_ENV.to_owned(), file.to_string_lossy().into_owned()));
+            (None, Some(file))
+        }
+        script => (script, None),
     };
-    let framed = frame_powershell_with_setup(&script.setup, &script.body);
-    let Some(file) = spill::write_hoist_file(runtime.config.lanes.spawn, cancel, ".txt", &framed).await else {
-        let reason = "its script file could not be written";
-        return Err(failed(ToolErrorCode::Io { os_code: None }, tool_failure(&format!("the command was not run: {reason}"))));
+    let request = SpawnRequest {
+        handle: ProcessHandle(plan.task_id.clone()),
+        command: spec,
+        cwd: cwd.clone(),
+        env,
+        pty: interactive.then_some(PTY_SIZE),
+        stdin_piped: fed_script.is_some(),
+        output: OutputMode::Separate,
+        owner: ProcessOwner::Tool { thread_id: thread_id.clone(), tool_call_id: call_id.clone() },
+        // An interactive command's own limit stands still while a person is asked: its job keeps it.
+        time_limit: (plan.time_limit > 0 && !interactive).then(|| Duration::from_millis(plan.time_limit)),
+        no_child_processes: false,
     };
-    env.set.push((INTERACTIVE_SCRIPT_ENV.to_owned(), file.to_string_lossy().into_owned()));
-    Ok(SpawnPlan { spec, env, tee_path, fed_script: None, script_file: Some(file) })
+    Ok(SpawnPlan { request, tee_path, fed_script, script_file })
 }
 
 /// What a call runs once its command is prepared, shared by the foreground run and a queued background start.
 struct RunPlan {
     task_id: String,
     command: String,
+    /// What the agent wrote, where `command` was made from it.
+    written: Option<String>,
     shell_program: String,
     cwd: AbsPath,
     vars: Vec<(String, String)>,
@@ -1433,23 +1466,8 @@ async fn run_queued_shell(q: QueuedShell) {
             return;
         }
     };
-    let fallback_shell = q.plan.shell_program.clone();
-    let prepared = prepare_shell_spawn(
-        &q.runtime,
-        &q.processes,
-        &q.queued_cancel,
-        &q.thread_id,
-        &q.call_id,
-        &q.plan.command,
-        q.plan.shell_program,
-        &q.plan.cwd,
-        &q.plan.vars,
-        q.plan.scratch.as_deref(),
-        q.plan.launcher_dir.as_deref(),
-        q.plan.interactive,
-    )
-    .await;
-    let SpawnPlan { spec, env, tee_path, fed_script, script_file } = match prepared {
+    let prepared = prepare_shell_spawn(&q.runtime, &q.processes, &q.queued_cancel, &q.thread_id, &q.call_id, &q.plan).await;
+    let SpawnPlan { request, tee_path, fed_script, script_file } = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             discard(&q.runtime, q.plan.hoist_path).await;
@@ -1464,26 +1482,14 @@ async fn run_queued_shell(q: QueuedShell) {
         q.runtime.finish_queued_unstarted(&q.job, ExitFacts::cancelled()).await;
         return;
     }
-    let fresh = q.job.handle.clone();
-    let request = SpawnRequest {
-        handle: fresh.clone(),
-        command: spec,
-        cwd: q.plan.cwd,
-        env,
-        pty: q.plan.interactive.then_some(PTY_SIZE),
-        stdin_piped: fed_script.is_some(),
-        output: OutputMode::Separate,
-        owner: ProcessOwner::Tool { thread_id: q.thread_id, tool_call_id: q.call_id },
-        time_limit: (q.plan.time_limit > 0 && !q.plan.interactive).then(|| Duration::from_millis(q.plan.time_limit)),
-        no_child_processes: false,
-    };
+    let fresh = request.handle.clone();
     let queued_spawn_limit = Some(spawn_limit(q.plan.time_limit, q.plan.background_limit, None));
     if let Err(error) = q.runtime.attach_queued(&q.job, &q.processes, request, q.logs, &q.queued_cancel, queued_spawn_limit).await {
         discard(&q.runtime, q.plan.hoist_path.into_iter().chain(tee_path).chain(script_file)).await;
         drop(lease);
         let facts = match error {
             StartError::Cancelled => ExitFacts::cancelled(),
-            other => ExitFacts::failed(Some(start_failure(other, &fallback_shell).message_for_model)),
+            other => ExitFacts::failed(Some(start_failure(other, &q.plan.shell_program).message_for_model)),
         };
         q.runtime.finish_queued_unstarted(&q.job, facts).await;
         return;
@@ -1549,6 +1555,7 @@ async fn queue_saturated(
     let (job, queued_cancel, logs) = runtime.start_queued(
         plan.task_id.clone(),
         plan.command.clone(),
+        plan.written.clone(),
         plan.cwd.as_path().to_string_lossy().into_owned(),
         ctx.thread_id.clone(),
         plan.time_limit.max(plan.background_limit),
@@ -1876,9 +1883,11 @@ impl ShellTool {
             return Err(admit_error_outcome(error));
         }
         let interactive = args.interactive == Some(true);
+        let written = given["command"].as_str().filter(|written| *written != command).map(str::to_owned);
         let plan = RunPlan {
             task_id,
             command,
+            written,
             shell_program,
             cwd,
             vars,
@@ -2048,24 +2057,9 @@ struct Launched {
 /// discards the plan's files.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunPlan, background: bool) -> Result<Launched, ToolError> {
-    let RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, interactive, .. } = plan;
-    let fallback_shell = shell_program.clone();
-    let prepared = prepare_shell_spawn(
-        runtime,
-        &ctx.processes,
-        &ctx.cancel,
-        &ctx.thread_id,
-        &ctx.call_id,
-        &command,
-        shell_program,
-        &cwd,
-        &vars,
-        scratch.as_deref(),
-        launcher_dir.as_deref(),
-        interactive,
-    )
-    .await;
-    let SpawnPlan { spec, env: spawn_env, tee_path, fed_script, script_file } = match prepared {
+    let prepared = prepare_shell_spawn(runtime, &ctx.processes, &ctx.cancel, &ctx.thread_id, &ctx.call_id, &plan).await;
+    let RunPlan { task_id, command, written, shell_program: fallback_shell, hoist_path, time_limit, background_limit, .. } = plan;
+    let SpawnPlan { request, tee_path, fed_script, script_file } = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             discard(runtime, hoist_path).await;
@@ -2077,18 +2071,6 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
         return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
     }
 
-    let request = SpawnRequest {
-        handle: ProcessHandle(task_id.clone()),
-        command: spec,
-        cwd,
-        env: spawn_env,
-        pty: interactive.then_some(PTY_SIZE),
-        stdin_piped: fed_script.is_some(),
-        output: OutputMode::Separate,
-        owner: ProcessOwner::Tool { thread_id: ctx.thread_id.clone(), tool_call_id: ctx.call_id.clone() },
-        time_limit: (time_limit > 0 && !interactive).then(|| Duration::from_millis(time_limit)),
-        no_child_processes: false,
-    };
     // A PowerShell script runs in the parked warm standby when it matches (`takeStandby`, `shell-run-spawn.mjs`),
     // fed what the hand-off sets first; any miss spawns.
     let fresh = request.handle.clone();
@@ -2124,6 +2106,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
             standby,
             task_id,
             command.clone(),
+            written,
             ctx.thread_id.clone(),
             time_limit.max(background_limit),
             ctx.review.clone(),
@@ -2200,13 +2183,7 @@ struct StartedCommand<'a> {
 impl StartedCommand<'_> {
     /// The call's answer for a command that ended within it.
     async fn finish(&self) -> ToolOutcome {
-        let outcome =
-            completed(self.runtime, self.ctx, &self.job, &self.command, &self.analysis_command, self.tee_path.as_deref(), &self.rewrite_note, self.time_limit)
-                .await;
-        match self.job.input_note() {
-            Some(note) => with_input_note(outcome, &note),
-            None => outcome,
-        }
+        completed(self.runtime, self.ctx, &self.job, &self.command, &self.analysis_command, self.tee_path.as_deref(), &self.rewrite_note, self.time_limit).await
     }
 
     /// Moves the command to the background at the end of its hold (`reason`), releasing its slot; the call answers with
@@ -2262,32 +2239,6 @@ impl StartedCommand<'_> {
             drop(lease);
             runtime.release(job);
             self.finish().await
-        }
-    }
-}
-
-/// The result of a command that asked a person, saying what became of its question; one ended over it says that in place of the
-/// kill's marker.
-#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-fn with_input_note(outcome: ToolOutcome, note: &InputNote) -> ToolOutcome {
-    let line = format!("[input: {}]", note.text());
-    match outcome {
-        Ok(mut output) => {
-            match output.parts.iter_mut().find_map(|part| if let ToolPart::Text(text) = part { Some(text) } else { None }) {
-                Some(text) => *text = format!("{line}\n{text}"),
-                None => output.parts.push(ToolPart::Text(line)),
-            }
-            Ok(output)
-        }
-        Err(mut error) => {
-            const KILLED: &str = " cause: cancellation]";
-            let text = &error.message_for_model;
-            let marker = text.find("[signal: ").and_then(|at| Some((at, at + text[at..].find(KILLED)? + KILLED.len())));
-            error.message_for_model = match marker.filter(|_| note.ended()) {
-                Some((at, end)) => format!("{}{line}{}", &text[..at], &text[end..]),
-                None => format!("{text}\n\n{line}"),
-            };
-            Err(error)
         }
     }
 }

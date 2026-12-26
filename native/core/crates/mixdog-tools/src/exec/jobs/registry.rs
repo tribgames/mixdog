@@ -706,6 +706,7 @@ impl ExecRuntime {
         standby: Option<ProcessHandle>,
         task_id: String,
         command: String,
+        written: Option<String>,
         owner: ThreadId,
         time_limit_ms: u64,
         review: Option<Arc<dyn TurnReviewApi>>,
@@ -742,6 +743,7 @@ impl ExecRuntime {
         let job = Arc::new(Job {
             id: task_id.clone(),
             command,
+            written,
             cwd,
             owner,
             handle,
@@ -778,6 +780,7 @@ impl ExecRuntime {
         self: &Arc<Self>,
         task_id: String,
         command: String,
+        written: Option<String>,
         cwd: String,
         owner: ThreadId,
         time_limit_ms: u64,
@@ -816,6 +819,7 @@ impl ExecRuntime {
         let job = Arc::new(Job {
             id: task_id.clone(),
             command,
+            written,
             cwd,
             owner,
             handle: ProcessHandle(task_id.clone()),
@@ -1180,6 +1184,7 @@ impl ExecRuntime {
         let tracked = Arc::new(Job {
             id: job.id.clone(),
             command: job.command.clone(),
+            written: job.written.clone(),
             cwd: job.cwd.clone(),
             owner: job.owner.clone(),
             handle: job.handle.clone(),
@@ -1453,6 +1458,7 @@ impl ExecRuntime {
         Job {
             id: kept.id.clone(),
             command: kept.command(),
+            written: None,
             cwd: kept.text("cwd"),
             owner: kept.owner(),
             handle: ProcessHandle(kept.id.clone()),

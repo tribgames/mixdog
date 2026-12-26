@@ -291,7 +291,7 @@ async fn a_queued_shell_is_silent_only_from_its_start() {
     let (runtime, _queue) = check_in_runtime(&rig, &now, &notices);
     let owner = ThreadId::from("t");
     let (job, cancel, logs) =
-        runtime.start_queued("task-q1".into(), "sleep 300".into(), rig.dir.path().to_string_lossy().into_owned(), owner.clone(), 0, None, None);
+        runtime.start_queued("task-q1".into(), "sleep 300".into(), None, rig.dir.path().to_string_lossy().into_owned(), owner.clone(), 0, None, None);
     at(10);
     assert_eq!(runtime.check_in(&owner).await, None, "a shell waiting for a slot is not silent");
     let request = SpawnRequest {
@@ -486,7 +486,7 @@ async fn a_shell_waiting_at_a_prompt_is_told_of_once() {
     assert_eq!((look(120).await, look(135).await), (1, 1), "the first still waits in the queue");
     *queue.held.lock().unwrap() = None;
     assert_eq!(look(150).await, 2);
-    print(&rig, &job, b"\ndownloading: ").await;
+    print(&rig, &job, b"\ndownloading 10% ").await;
     assert_eq!((look(180).await, look(195).await), (2, 2), "no prompt");
     exit_process(&rig, "task-p1");
     job.settled().await;

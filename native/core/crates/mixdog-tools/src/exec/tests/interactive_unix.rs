@@ -40,3 +40,30 @@ async fn a_line_editor_asks_for_no_secret() {
     let shown = result(call).await;
     assert!(shown.contains("got Ada"), "{shown}");
 }
+
+/// A terminal set to single keys gets the key alone: an Enter behind it would answer the next question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_key_is_typed_without_an_enter() {
+    let on = asking();
+    let call = on.ask("u3", "read -rn1 -p 'Go on? ' a; echo; read -rp 'Name: ' b; echo \"<$a> <$b>\"");
+    let first = on.prompt("").await;
+    on.reply(&first.id, text("y")).await.unwrap();
+    let second = on.prompt(&first.id).await;
+    assert_eq!(second.question, "Name:");
+    on.reply(&second.id, text("Ada")).await.unwrap();
+    let shown = result(call).await;
+    assert!(shown.contains("<y> <Ada>"), "{shown}");
+}
+
+/// The read of the terminal itself tells that a command waits, whatever its last line says.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_reads_the_terminal_waits_whatever_it_wrote() {
+    let on = asking();
+    let call = on.ask("u4", "echo 'Type the name of the site'; read -r a; echo \"got $a\"");
+    let prompt = tokio::time::timeout(std::time::Duration::from_secs(10), on.prompt("")).await.expect("seen by its read, not by its silence");
+    assert_eq!((prompt.question.as_str(), prompt.kind), ("Type the name of the site", PromptKind::Text));
+    on.reply(&prompt.id, text("Ada")).await.unwrap();
+    let shown = result(call).await;
+    assert!(shown.contains("got Ada"), "{shown}");
+}

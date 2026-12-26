@@ -54,10 +54,6 @@ fn ended(ended: EndedPrompt) -> wire::ShellPromptEnded {
     wire::ShellPromptEnded { prompt_id: ended.id, reason, device: ended.by }
 }
 
-fn time(ms: u64) -> i64 {
-    i64::try_from(ms).unwrap_or(i64::MAX)
-}
-
 /// `prompt` as the conversation `surface` shows it.
 fn shown(prompt: ShellPrompt, surface: ThreadId) -> wire::ShellPrompt {
     wire::ShellPrompt {
@@ -76,11 +72,10 @@ fn shown(prompt: ShellPrompt, surface: ThreadId) -> wire::ShellPrompt {
             PromptKind::Code => wire::ShellPromptKind::Code,
             PromptKind::Key => wire::ShellPromptKind::Key,
         },
-        digits: prompt.digits,
         interactive: prompt.interactive,
         can_run_interactively: prompt.can_rerun,
-        asked_at: time(prompt.asked_ms),
-        expires_at: prompt.expires_ms.map(time),
+        asked_at: prompt.asked_ms.cast_signed(),
+        expires_at: prompt.expires_ms.map(u64::cast_signed),
     }
 }
 

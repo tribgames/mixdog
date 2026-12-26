@@ -7,7 +7,8 @@ import { act, dom, mount, React, settle } from './test-support/approval-card-env
 
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
 const { sessionAttentionIndex, sessionAttentionOf } = await import('./session-attention-index.ts');
-const { shellPromptOutput, shellPromptSessionIds, subscribeShellPrompts } = await import('./shell-prompts.ts');
+const { shellPromptSessionIds, subscribeShellPrompts } = await import('./shell-prompts.ts');
+const { TooltipLayer } = await import('./TooltipLayer.tsx');
 
 const HOME = 'sess_home';
 const doc = dom.window.document;
@@ -102,7 +103,7 @@ test('a yes-or-no question shows the last lines and its own words, and is answer
     await ui.core.publish([first]);
     assert.equal(ui.title(), 'Answer yes or no');
     assert.equal(ui.lines(), 'two\nthree\nfour\nfive\nsix');
-    assert.equal(ui.asks(), 'Remove 3 files?');
+    assert.equal(ui.asks(), 'Remove 3 files? [y/N]', "the program's own words, whole");
     assert.match(doc.querySelector('.approval-quiet').textContent, /C:\\work · rm-old --all/);
     assert.deepEqual(ui.rows(), ['Stop command', 'No', 'Yes']);
     assert.equal(doc.activeElement, ui.button('Yes'));
@@ -115,20 +116,58 @@ test('a yes-or-no question shows the last lines and its own words, and is answer
     assert.equal(doc.querySelector('.approval-prompt'), null);
     assert.equal(ui.flash(), 'Terminal input · Done');
 
-    const second = prompt({ kind: 'yesNo', question: 'Continue? (y/n)' });
-    await ui.core.publish([second]);
-    await settle();
-    await ui.key('Escape');
-    assert.deepEqual(ui.core.calls.at(-1), ['answer', second.promptId, 'n'], 'Esc is the no');
-    await ui.end(second.promptId, 'answered');
+    // Each types the word as the question spells it.
+    for (const [question, yes, no] of [
+      ['Continue? (y/n)', 'y', 'n'],
+      ['Are you sure you want to continue connecting (yes/no)?', 'yes', 'no'],
+      ['Copy (new, 2 files)? [Yes|No]', 'Yes', 'No'],
+    ]) {
+      const refused = prompt({ kind: 'yesNo', question });
+      await ui.core.publish([refused]);
+      await settle();
+      await ui.key('Escape');
+      assert.deepEqual(ui.core.calls.at(-1), ['answer', refused.promptId, no], 'Esc is the no');
+      const accepted = prompt({ kind: 'yesNo', question });
+      await ui.core.publish([accepted]);
+      await settle();
+      await ui.click(ui.button('Yes'));
+      assert.deepEqual(ui.core.calls.at(-1), ['answer', accepted.promptId, yes]);
+    }
   } finally {
     await ui.done();
   }
 });
 
-test('a key press is one button; the numbers of a list are a button each', async () => {
-  const output = 'Pick a template\n1) Empty\n2) Web app\n3) Library\n';
-  const ui = await open({ output });
+test('a press on the command shows it whole and answers nothing', async () => {
+  const ui = await open();
+  try {
+    await ui.show(
+      React.createElement(
+        React.Fragment,
+        null,
+        [Dock, TooltipLayer].map((part) => React.createElement(part, { key: part.name }))
+      )
+    );
+    const command = `node ${'folder/'.repeat(60)}setup.js`;
+    await ui.core.publish([prompt({ command })]);
+    assert.equal(doc.activeElement, ui.field(), 'the field keeps the keyboard until then');
+    await settle();
+    const line = doc.querySelector('.approval-quiet');
+    const shown = () => doc.querySelector('[role="tooltip"]')?.textContent;
+    // A tap: it focuses the line and never hovers it.
+    await act(async () => line.focus());
+    assert.equal(shown(), undefined);
+    await ui.click(line);
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    assert.equal(shown(), `C:\\work · ${command}`);
+    assert.deepEqual(ui.core.calls, []);
+  } finally {
+    await ui.done();
+  }
+});
+
+test('a key press is one button', async () => {
+  const ui = await open();
   try {
     const key = prompt({ kind: 'key', question: 'Press any key to continue' });
     await ui.core.publish([key]);
@@ -137,34 +176,9 @@ test('a key press is one button; the numbers of a list are a button each', async
     await settle();
     await ui.click(ui.button('Continue'), 0);
     assert.deepEqual(ui.core.calls, [['answer', key.promptId, '']]);
-
-    const pick = prompt({ question: 'Select an option:' });
-    await ui.core.publish([pick]);
-    assert.equal(ui.lines(), 'Pick a template', 'the list stands on the buttons');
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close', '1) Empty', '2) Web app', '3) Library']);
-    assert.equal(ui.field(), null);
-    await settle();
-    await ui.click(ui.button('2) Web app'));
-    assert.deepEqual(ui.core.calls.at(-1), ['answer', pick.promptId, '2']);
   } finally {
     await ui.done();
   }
-});
-
-test('a list becomes buttons only under a question that asks for one number of it', () => {
-  const list = '1. a\n2. b\n';
-  const choices = (question, text = list, kind = 'text') =>
-    shellPromptOutput(text, { question, kind }).choices.map(({ answer }) => answer);
-  assert.deepEqual(choices('Enter a number:'), ['1', '2']);
-  assert.deepEqual(choices('번호를 선택하세요:'), ['1', '2']);
-  assert.deepEqual(choices('Choice [1-2]:'), ['1', '2']);
-  assert.deepEqual(choices('package name:'), [], 'another question keeps its field');
-  assert.deepEqual(choices('Select one or multiple:'), []);
-  assert.deepEqual(choices('Select:', '2. b\n3. c\n'), [], 'its beginning is cut off');
-  assert.deepEqual(choices('Select:', '1. a\n3. c\n'), []);
-  assert.deepEqual(choices('Select:', '1. a\n2. b\nor type a name\n'), [], 'the list does not end the output');
-  // An ordinary command's output ends with the question itself.
-  assert.deepEqual(shellPromptOutput('hello\nName: ', { question: 'Name:', kind: 'text' }).lines, ['hello']);
 });
 
 test('any other question has a field: what is typed goes on Enter, an empty line too', async () => {
@@ -224,13 +238,10 @@ test('the lock hides an ordinary answer, sends it privately and leaves nothing o
     assert.deepEqual(ui.core.calls, [['secret', first.promptId, 'tok-1']]);
     assert.equal(field.value, '', 'gone as it was sent');
     assert.doesNotMatch(doc.body.innerHTML, /tok-1/);
-    // An empty private answer is none.
     const second = prompt();
     await ui.core.publish([second]);
     await settle();
     await ui.click(ui.lock());
-    await ui.key('Enter');
-    assert.equal(ui.core.calls.length, 1);
     // Taken away while typed in: the field that leaves keeps nothing.
     await ui.type(ui.field(), 'tok-2');
     const leaving = ui.field();
@@ -242,32 +253,35 @@ test('the lock hides an ordinary answer, sends it privately and leaves nothing o
   }
 });
 
-test('a password is private by itself; a code goes as its last digit is typed', async () => {
+test('a password and a code are private by themselves and go as typed, once the person sends them', async () => {
   const ui = await open();
   try {
     const password = prompt({ kind: 'password', question: 'Password:', reply: 'wrong password' });
     await ui.core.publish([password]);
     assert.equal(ui.title(), 'Enter the password');
-    assert.equal(ui.asks(), 'Password');
+    assert.equal(ui.asks(), 'Password:');
     assert.equal(ui.field().type, 'password');
     assert.equal(ui.lock().getAttribute('aria-pressed'), 'true');
     assert.ok(ui.lock().disabled, 'the core takes it in no other way');
-    assert.match(doc.querySelector('.approval-quiet').textContent, /The agent never sees this\./);
+    assert.match(doc.querySelector('.approval-quiet').textContent, /^Goes to this command only · /);
     await settle();
     await ui.type(ui.field(), 'hunter2');
     await ui.click(ui.button('Enter'));
     assert.deepEqual(ui.core.calls, [['secret', password.promptId, 'hunter2']]);
 
-    const code = prompt({ kind: 'code', digits: 6, question: 'Enter the 6-digit code:' });
+    const code = prompt({ kind: 'code', question: 'Enter the 6-digit code:' });
     await ui.core.publish([code]);
     assert.equal(ui.title(), 'Enter the verification code');
     await settle();
-    await ui.type(ui.field(), '123 4');
-    assert.equal(ui.field().value, '1234');
+    await ui.type(ui.field(), '123-456');
+    assert.equal(ui.core.calls.length, 1);
     await ui.key('Enter');
-    assert.equal(ui.core.calls.length, 1, 'half a code is not sent');
-    await ui.type(ui.field(), '123456');
-    assert.deepEqual(ui.core.calls.at(-1), ['secret', code.promptId, '123456']);
+    assert.deepEqual(ui.core.calls.at(-1), ['secret', code.promptId, '123-456']);
+    const passphrase = prompt({ kind: 'password', question: 'Enter passphrase (empty for no passphrase):' });
+    await ui.core.publish([passphrase]);
+    await settle();
+    await ui.key('Enter');
+    assert.deepEqual(ui.core.calls.at(-1), ['secret', passphrase.promptId, '']);
   } finally {
     await ui.done();
   }
@@ -324,7 +338,7 @@ test('several waiting things queue: the first to stand stays, and every one coun
     const second = prompt({ question: 'second:', originThreadId: 'sess_worker' });
     await ui.core.publish([first, second]);
     assert.equal(ui.queue(), '1/2');
-    assert.equal(ui.asks(), 'first');
+    assert.equal(ui.asks(), 'first:');
     await ui.type(ui.field(), 'half');
     const approval = { id: 'a1', name: 'shell', kind: 'approval', args: { command: 'npm test' }, remember: ['once'] };
     await ui.show(React.createElement(Dock, { snapshot: { toolApproval: approval } }));
@@ -334,7 +348,7 @@ test('several waiting things queue: the first to stand stays, and every one coun
     assert.equal(ui.field(), null, 'the approval waited before the second question stood');
     assert.equal(ui.queue(), '1/2');
     await ui.show(React.createElement(Dock));
-    assert.equal(ui.asks(), 'second');
+    assert.equal(ui.asks(), 'second:');
     assert.equal(ui.queue(), '1/1', "a sub-agent's counts even alone");
     assert.ok(doc.querySelector('.approval-link'), 'its session is one press away');
     assert.deepEqual(ui.core.reads.at(-1).slice(0, 2), ['sess_worker', 'task_1'], 'its output is read where it runs');

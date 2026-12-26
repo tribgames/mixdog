@@ -33,6 +33,7 @@ use mixdog_core_api::domain::process::ProcessEvent;
 use mixdog_core_api::domain::process::ProcessInfo;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
+use mixdog_core_api::domain::process::PtyInput;
 use mixdog_core_api::domain::process::PtySize;
 use mixdog_core_api::domain::process::SpawnRequest;
 use mixdog_core_api::domain::process::SpawnedProcess;
@@ -158,8 +159,12 @@ impl ProcessManager for IsolatedProcessManager {
         self.inner.resize_pty(handle, size)
     }
 
-    fn pty_hides_input(&self, handle: &ProcessHandle) -> bool {
-        self.inner.pty_hides_input(handle)
+    fn pty_input(&self, handle: &ProcessHandle) -> Option<PtyInput> {
+        self.inner.pty_input(handle)
+    }
+
+    fn pty_is_read(&self, handle: &ProcessHandle) -> bool {
+        self.inner.pty_is_read(handle)
     }
 
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {

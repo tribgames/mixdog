@@ -128,6 +128,16 @@ pub struct SpawnRequest {
     pub no_child_processes: bool,
 }
 
+/// How a terminal's programs set it to take input.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PtyInput {
+    /// Whole lines are read and not shown, as a program that asks for a secret has it. A line editor hides them too, but reads
+    /// key by key and shows them itself.
+    pub hidden: bool,
+    /// Each key is read as it comes, without an Enter. A line editor also reads them so, but takes Enter untranslated.
+    pub single_keys: bool,
+}
+
 /// Rewrites a PTY's output on its reader thread before it reaches the feed (the terminal tab
 /// layer strips shell-integration markers and decodes text here).
 pub trait OutputFilter: Send {
@@ -376,9 +386,13 @@ pub trait ProcessManager: Send + Sync {
     }
     fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError>;
     fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError>;
-    /// Whether the process's terminal takes whole lines without showing them, as a program that asks for a secret sets it; `false`
-    /// where that cannot be told (a Windows pseudo-console). A program that reads key by key shows what is typed itself.
-    fn pty_hides_input(&self, handle: &ProcessHandle) -> bool {
+    /// How the process's terminal takes input now; `None` where that cannot be told (a Windows pseudo-console).
+    fn pty_input(&self, handle: &ProcessHandle) -> Option<PtyInput> {
+        let _ = handle;
+        None
+    }
+    /// Whether a program of the process blocks reading its terminal; `false` where that cannot be told. Reads the process table.
+    fn pty_is_read(&self, handle: &ProcessHandle) -> bool {
         let _ = handle;
         false
     }

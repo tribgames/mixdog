@@ -15,17 +15,8 @@ pub(super) const PROMPT_LOOK_MS: u64 = 15_000;
 const TAIL_BYTES: usize = 2 * 1024;
 pub(super) const LONGEST_PROMPT: usize = 300;
 
-/// A line that ends with `(y/n)`, `[Y/n]`, `(yes/no/all)` or `[Y,N]`; one that asks for a key.
-static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[\[(]\s*y(?:es)?\s*[/,|]\s*no?\b[^\])]*[\])]\s*[?:>]*$|\b(?:press|hit)\s+\W?(?:any key|a key|enter|return)\b").expect("static pattern")
-});
-/// A question, or a request for a value.
-static ASKED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)[?？]\s*[:>›]?$|\b(?:password|passphrase|passcode|user ?name|login|pin)\b[^:]{0,80}:$|\b(?:enter|type|input|choose|select|specify)\b.*[:>]$",
-    )
-    .expect("static pattern")
-});
+/// A line that ends with `(y/n)`, `[Y/n]`, `(yes/no/all)` or `[Y,N]`.
+static CHOICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[(]\s*y(?:es)?\s*[/,|]\s*no?\b[^\])]*[\])]$").expect("static pattern"));
 
 /// What was seen of a job's last line.
 #[derive(Default)]
@@ -36,9 +27,9 @@ pub(super) struct PromptLook {
     seen: Option<(u64, u64, TreeUse)>,
 }
 
-/// Whether `line` reads as a prompt.
+/// Whether `line` reads as a prompt: it ends as a question or a request for a value does, or asks for a key.
 pub(super) fn asks(line: &str) -> bool {
-    line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || ASKED.is_match(line))
+    line.chars().count() <= LONGEST_PROMPT && (line.ends_with([':', '：', '?', '？', '>', '›', '»']) || CHOICE.is_match(line) || ask::ANY_KEY.is_match(line))
 }
 
 /// The prompt `text` ends with: a last line without an end, behind which the cursor stands. A finished line is a log's, whatever
@@ -135,6 +126,7 @@ mod tests {
             "Password: ",
             "Enter passphrase for key 'id': ",
             "Enter a name: ",
+            "Name: ",
             "50%\r덮어쓸까요? ",
         ] {
             assert!(prompt_line(prompt).is_some(), "{prompt:?}");
@@ -150,7 +142,7 @@ mod tests {
             "answers (y/n) with y",
             "Ready to deploy?\n ",
             "Ready to deploy?\r\n",
-            "Downloading: ",
+            "Downloading 10% ",
             "Did you forget to set PORT?\n",
             "Continue? (y/N) y\nworking",
             "Password: accepted\n",

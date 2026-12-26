@@ -6341,10 +6341,6 @@ question: string,
  */
 reply?: string, kind: ShellPromptKind,
 /**
- * How many digits a `code` has, when the question says so.
- */
-digits?: number,
-/**
  * `false`: an ordinary command found waiting. It takes no answer and is only stopped or, with `canRunInteractively`, run again.
  */
 interactive: boolean, canRunInteractively: boolean, askedAt: number,

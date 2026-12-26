@@ -13,6 +13,7 @@ use mixdog_core_api::domain::process::OutputFilter;
 use mixdog_core_api::domain::process::PtySize;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use unicode_width::UnicodeWidthChar;
 use vte::Params;
 use vte::Parser;
 use vte::Perform;
@@ -47,7 +48,7 @@ pub(super) struct LastLine {
 
 #[derive(Clone, Default, PartialEq)]
 struct Cell {
-    /// `None`: the right half of a wide character.
+    /// `None`: the rest of a wide character.
     ch: Option<char>,
     marks: Vec<char>,
 }
@@ -76,10 +77,6 @@ struct Row {
 impl Row {
     fn new(wrapped: bool, sealed: bool) -> Self {
         Self { cells: Vec::new(), wrapped, sealed, fresh: None, held: None, changed: Instant::now(), given: None }
-    }
-
-    fn text(&self) -> String {
-        text_of(&self.cells)
     }
 
     /// Its text as it may be handed on, behind `text`.
@@ -133,17 +130,6 @@ impl Echo {
         (1..SHORTEST_MASKED).contains(&self.secret.len())
     }
 
-    fn write(&mut self, col: usize, c: char) {
-        let end = col + width(c);
-        if self.live.len() < end {
-            self.live.resize_with(end, Cell::blank);
-        }
-        self.live[col] = Cell { ch: Some(c), marks: Vec::new() };
-        if end == col + 2 {
-            self.live[col + 1] = Cell::default();
-        }
-    }
-
     /// Takes `c`, drawn at `col` where `asked` stood, as part of the echo; otherwise where the program's own words start.
     fn take(&mut self, col: usize, c: char, asked: Option<&Cell>) -> Option<usize> {
         let whole = self.most == self.secret.len() || self.signs == self.secret.len();
@@ -158,7 +144,7 @@ impl Echo {
             let own = !whole && self.most.max(self.signs) < SHORTEST_MASKED;
             let mut from = col;
             for (col, c) in std::mem::take(&mut self.run).into_iter().filter(|_| own) {
-                self.write(col, c);
+                draw(&mut self.live, col, c);
                 from = from.min(col);
             }
             return Some(from);
@@ -166,10 +152,10 @@ impl Echo {
         if c != ' ' && !whole && self.run.len() < COLS {
             self.run.push((col, c));
         }
-        let shown = if asked.is_some_and(|cell| cell.ch == Some(c)) { c } else { ' ' };
-        self.write(col, shown);
-        if shown == ' ' && width(c) == 2 {
-            self.write(col + 1, ' ');
+        if asked.is_some_and(|cell| cell.ch == Some(c)) {
+            draw(&mut self.live, col, c);
+        } else {
+            (col..col + width(c)).for_each(|col| draw(&mut self.live, col, ' '));
         }
         None
     }
@@ -199,25 +185,19 @@ struct Screen {
     ended: bool,
 }
 
-/// The columns `c` takes: East Asian wide and emoji ranges two, combining marks none.
+/// The columns `c` takes.
 fn width(c: char) -> usize {
-    match u32::from(c) {
-        0x0300..=0x036F | 0x1160..=0x11FF | 0x200B..=0x200F | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F => 0,
-        0x1100..=0x115F
-        | 0x2E80..=0x303E
-        | 0x3041..=0xA4CF
-        | 0xA960..=0xA97F
-        | 0xAC00..=0xD7A3
-        | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE6F
-        | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1F64F
-        | 0x1F680..=0x1F6FF
-        | 0x1F900..=0x1F9FF
-        | 0x20000..=0x3FFFD => 2,
-        _ => 1,
+    c.width().unwrap_or(0)
+}
+
+/// Writes `c`, `width(c)` columns wide, at `col`.
+fn draw(cells: &mut Vec<Cell>, col: usize, c: char) {
+    let end = col + width(c);
+    if cells.len() < end {
+        cells.resize_with(end, Cell::blank);
     }
+    cells[col..end].fill(Cell::default());
+    cells[col].ch = Some(c);
 }
 
 impl Screen {
@@ -316,7 +296,7 @@ impl Screen {
 
     /// The rows from the top to the last one written, handed on.
     fn give_all(&mut self) {
-        let last = self.rows.iter().rposition(|row| !row.text().trim().is_empty());
+        let last = self.rows.iter().rposition(|row| !text_of(&row.cells).trim().is_empty());
         let Some(last) = last.or(self.head.as_ref().map(|_| 0)) else { return };
         let mut at = 0;
         while at <= last {
@@ -334,7 +314,7 @@ impl Screen {
         while at < cursor {
             let (text, end) = self.line(at);
             // The script's own closing line, which is no output, is told from output at the command's end.
-            if text.contains(POWERSHELL_LAST_EXIT_MARKER_PREFIX) && self.rows.range(end..).all(|row| row.text().trim().is_empty()) {
+            if text.contains(POWERSHELL_LAST_EXIT_MARKER_PREFIX) && self.rows.range(end..).all(|row| text_of(&row.cells).trim().is_empty()) {
                 return false;
             }
             if self.rows.range(at..end).any(|row| now.saturating_duration_since(row.changed) < SETTLE) {
@@ -387,7 +367,7 @@ impl Screen {
     /// The cursor to the row below, the screen scrolled at its end; `wrapped` when a line goes on there.
     fn down(&mut self, wrapped: bool) {
         let (sealed, held) = (wrapped && self.rows[self.row].sealed, wrapped && self.rows[self.row].held.is_some());
-        let echoing = self.echoing();
+        let echoing = self.echo.as_ref().is_some_and(|echo| echo.row == self.row);
         if self.row + 1 == ROWS {
             self.rows.push_back(Row::new(wrapped, sealed));
             self.scroll_out();
@@ -408,23 +388,20 @@ impl Screen {
         }
     }
 
-    fn echoing(&self) -> bool {
-        self.echo.as_ref().is_some_and(|echo| echo.row == self.row)
-    }
-
     /// Whether `c`, drawn at the cursor, belongs to a line that stays as it was asked on.
     fn stays_back(&mut self, c: char) -> bool {
         let (row, col) = (self.row, self.col);
         if !self.rows[row].sealed {
             return false;
         }
-        let asked = self.rows[row].cells.get(col);
-        let Some(from) = self.echo.as_mut().filter(|echo| echo.row == row).and_then(|echo| echo.take(col, c, asked)) else { return true };
-        if let Some(echo) = self.echo.take() {
-            let at = &mut self.rows[row];
-            at.held = if echo.short() { Some(from) } else { at.held };
-            (at.cells, at.sealed, at.fresh) = (echo.live, false, Some(from));
-        }
+        let Some(mut echo) = self.echo.take_if(|echo| echo.row == row) else { return true };
+        let at = &mut self.rows[row];
+        let Some(from) = echo.take(col, c, at.cells.get(col)) else {
+            self.echo = Some(echo);
+            return true;
+        };
+        at.held = if echo.short() { Some(from) } else { at.held };
+        (at.cells, at.sealed, at.fresh) = (echo.live, false, Some(from));
         false
     }
 
@@ -463,14 +440,7 @@ impl Screen {
             self.touch();
         } else if self.rows[row].cells.get(col) != Some(&cell) {
             self.hold(c);
-            let cells = &mut self.rows[row].cells;
-            if cells.len() < col + wide {
-                cells.resize_with(col + wide, Cell::blank);
-            }
-            cells[col] = cell;
-            if wide == 2 {
-                cells[col + 1] = Cell::default();
-            }
+            draw(&mut self.rows[row].cells, col, c);
             self.touch();
         }
         self.col += wide;
@@ -694,7 +664,7 @@ impl PtyText {
         if screen.alternate.is_some() || screen.ended {
             return None;
         }
-        let mut at = screen.rows.range(..=screen.row).rposition(|row| !row.text().trim().is_empty())?;
+        let mut at = screen.rows.range(..=screen.row).rposition(|row| !text_of(&row.cells).trim().is_empty())?;
         let open = at == screen.row && {
             let written = screen.rows[at].cells.iter().rposition(|cell| cell.ch != Some(' ')).map_or(0, |last| last + 1);
             screen.wrap_pending || screen.col >= written
@@ -775,6 +745,7 @@ mod tests {
         assert_eq!(played("a 1\r\nb 1\r\n\x1b[2Aa 2\r\nb 2\r\n"), "a 2\nb 2\n");
         assert_eq!(played("before\r\n\x1b[?1049h\x1b[Hpager text\x1b[?1049lafter\r\n"), "before\nafter\n");
         assert_eq!(played("one\r\n\r\ntwo\r\n"), "one\n\ntwo\n");
+        assert_eq!(played("⌚\x1b[3Gx\r\n"), "⌚x\n");
         assert_eq!(played("kept\r\n\x1b[2J\x1b[Hnext"), "kept\nnext\n");
     }
 

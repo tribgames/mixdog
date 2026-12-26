@@ -1135,6 +1135,7 @@ export function toolActivityTargets(normalizedName: string, args: Record<string,
 
 export function toolActivityFieldLabel(key: string, normalizedName = ''): string {
   if (normalizedName === 'github' && key === 'title') return t('Pull request title');
+  if (normalizedName === 'shell' && key === 'interactive') return t('Asks you');
   const labels: Record<string, string> = {
     api_key: t('API key'),
     include_noise: t('Include ignored'),

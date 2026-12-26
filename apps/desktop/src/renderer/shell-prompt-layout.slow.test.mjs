@@ -17,6 +17,7 @@ const STYLES = [
     './ui/tokens.css',
     './desktop/15-composer.css',
     './desktop/15-approval-prompt.css',
+    './desktop/16-overlays.css',
   ].map(css),
 ].join('\n');
 
@@ -29,6 +30,7 @@ const PAGE = `
   import korean from './locales/ko.json';
   import { ComposerDock } from './ComposerDock.tsx';
   import { ShellPromptCard } from './ShellPromptCard.tsx';
+  import { TooltipLayer } from './TooltipLayer.tsx';
   const h = React.createElement;
   const api = {};
   // No \`sections\`: a window without the section source gets no section store (a function there is read as a source).
@@ -43,9 +45,9 @@ const PAGE = `
   const SCENES = {
     yesNo: [{ kind: 'yesNo', question: 'Move them to the archive? [y/n]', command: '.\\\\tidy.ps1 -Older 180' }, ['report-march.xlsx', 'report-april.xlsx', 'Found 2 files older than 180 days.']],
     password: [{ kind: 'password', question: 'Administrator password:', command: '.\\\\backup.ps1' }, ['Backing up to \\\\\\\\nas\\\\backup']],
-    code: [{ kind: 'code', digits: 6, question: 'Enter the 6-digit code:' }, ['Signed in.', 'A code was sent to your phone.']],
+    code: [{ kind: 'code', question: 'Enter the 6-digit code:' }, ['Signed in.', 'A code was sent to your phone.']],
     text: [{ kind: 'text', question: 'package name: (work)', command: 'node ' + LONG + 'setup.js && node ' + LONG + 'finish.js', cwd: LONG }, Array.from({ length: 5 }, (_, i) => 'line ' + i + ' ' + LONG)],
-    choices: [{ kind: 'text', question: 'Select a template:' }, ['Templates'], ['1) Empty project', '2) Web application with a server', '3) Library', '4) Command line tool']],
+    list: [{ kind: 'text', question: 'Select a template:' }, ['Templates', '1) Empty project', '2) Web application', '3) Library', '4) Command line tool']],
     ordinary: [{ kind: 'yesNo', question: 'Proceed [Y,N]?', interactive: false, canRunInteractively: true, command: 'choice /m Proceed' }, []],
   };
   const root = createRoot(document.getElementById('root'));
@@ -55,9 +57,8 @@ const PAGE = `
     i18next.addResourceBundle('de', 'translation', german);
     i18next.addResourceBundle('ko', 'translation', korean);
     await i18next.changeLanguage(language);
-    const [asks, lines, choices = []] = SCENES[scene];
+    const [asks, output] = SCENES[scene];
     const prompt = { ...base, promptId: scene, ...asks };
-    const output = { lines, choices: choices.map((label) => ({ label, answer: label[0] })) };
     flushSync(() => root.render(h('section', { className: 'conversation', style: { display: 'flex', flexDirection: 'column', width: '100%', height: '100vh', position: 'relative' } },
       h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
       h(ComposerDock, {
@@ -65,7 +66,7 @@ const PAGE = `
         reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
         approval: h(ShellPromptCard, { key: [scene, language, secrets].join(), prompt, output, hostSessionId: 'sess', queue: '1/2' }),
         children: h('form', { className: 'composer', style: { height: '96px' } }),
-      }))));
+      }), h(TooltipLayer))));
     // At rest once every animation that ends was finished and two frames have delivered the dock's fit steps since.
     for (;;) {
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -180,7 +181,7 @@ async function eachScene({ phone, width, height, secrets }, check) {
           );
         if (m.lock)
           assert.ok(m.lock.left >= m.input.right - 0.5 && m.lock.right <= m.field.right, `${at}: beside the text`);
-        check(m, at, scene);
+        await check(m, at, scene, tab);
       }
   } finally {
     await browser.close();
@@ -190,12 +191,26 @@ async function eachScene({ phone, width, height, secrets }, check) {
 for (const width of [1160, 360])
   test(`a command's question in a pane ${width} wide: field, lock and buttons hold`, () =>
     eachScene({ phone: false, width, height: 740, secrets: true }, (m, at, scene) => {
-      assert.equal(Boolean(m.lock), ['password', 'code', 'text'].includes(scene), at);
+      assert.equal(Boolean(m.lock), ['password', 'code', 'text', 'list'].includes(scene), at);
     }));
 
-test('on a phone the field and the buttons are a finger tall, and a secret has no field', () =>
-  eachScene({ phone: true, width: 390, height: 844, secrets: false }, (m, at, scene) => {
+test('on a phone the field and the buttons are a finger tall, a secret has no field, and a tap shows the whole command', () =>
+  eachScene({ phone: true, width: 390, height: 844, secrets: false }, async (m, at, scene, tab) => {
     assert.equal(m.lock, null, at);
-    assert.equal(Boolean(m.field), scene === 'text', at);
+    assert.equal(Boolean(m.field), ['text', 'list'].includes(scene), at);
     for (const target of [...m.buttons, ...(m.field ? [m.field] : [])]) assert.ok(target.height >= 40, at);
+    await tab.tap('.approval-quiet');
+    await tab.waitForFunction(() => document.querySelector('.mx-tooltip')?.style.visibility === '');
+    const tip = await tab.evaluate(() => {
+      const node = document.querySelector('.mx-tooltip');
+      for (const it of node.getAnimations()) it.finish();
+      const { left, right, top, bottom } = node.getBoundingClientRect();
+      const whole = node.textContent === document.querySelector('.approval-quiet').textContent;
+      return { whole, left, right, top, bottom };
+    });
+    if (process.env.APPROVAL_SHOTS)
+      await tab.screenshot({ path: `${process.env.APPROVAL_SHOTS}/shell-${scene}-tapped.png` });
+    assert.ok(tip.whole, at);
+    assert.ok(tip.left >= 0 && tip.right <= 390 && tip.top >= 0 && tip.bottom <= 844, `${at} ${JSON.stringify(tip)}`);
+    await tab.touchscreen.tap(1, 1);
   }));
