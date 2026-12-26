@@ -105,6 +105,14 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
   }
 }
 
+/** How a row is drawn where its key does not tell: one row stands in the open or in the work opened under a turn's line,
+ *  there as its thoughts alone, or as what its calls made. '' in the open, as heights were stored before work folded. */
+function drawnAs(row: TranscriptRowModel): string {
+  if (row._tag === 'ToolActivity' && row.made) return '|made';
+  const inside = isInside(row) ? '|inside' : '';
+  return row._tag === 'ToolActivity' && row.bare ? `${inside}|bare` : inside;
+}
+
 /** A row's kind: an unmeasured row of a shape not seen yet is estimated from the rows of its kind measured at that
  *  width, not from one height for every row. A message's kind keeps its length: a one-line note is not as tall as the
  *  long replies of its kind. */
@@ -164,7 +172,11 @@ export function transcriptRowInitialPrior(
   const partAbove = leadsBand || previous === 'Error';
   const dividedAbove = before?._tag === 'AssistantPart' && isThreadDivider(before.item);
   if (row._tag === 'Thinking' && row.hosted) return 0;
-  if (row._tag === 'Thinking' || row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && row.line)) {
+  if (
+    row._tag === 'Thinking' ||
+    row._tag === 'TurnWork' ||
+    (row._tag === 'ToolActivity' && (row.line || dividedAbove))
+  ) {
     return base + (leadsBand ? TRANSCRIPT_BAND_LEAD_PX : 0);
   }
   const stepBefore = !dividedAbove && partAbove;
@@ -255,7 +267,7 @@ export function createTranscriptRowHeightStore(
   // No variant leaves the key as it was stored before variants existed.
   const variantOf = (variant = '') => (variant ? `|${variant}` : '');
   const keyAt = (row: TranscriptRowModel, width: number, surface: TranscriptRowSurface = 'coding', variant?: string) =>
-    `${surfaceOf(surface)}${Math.round(width)}|${row.key}${variantOf(variant)}`;
+    `${surfaceOf(surface)}${Math.round(width)}|${row.key}${drawnAs(row)}${variantOf(variant)}`;
   const bucketAt = (width: number, surface: TranscriptRowSurface = 'coding') =>
     `${surfaceOf(surface)}${Math.round(width / SHAPE_WIDTH_STEP) * SHAPE_WIDTH_STEP}`;
   const shapeAt = (row: TranscriptRowModel, width: number, surface?: TranscriptRowSurface, variant?: string) =>

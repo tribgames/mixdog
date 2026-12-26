@@ -41,7 +41,12 @@ import {
   transcriptThreadInset,
 } from './transcript-list-geometry';
 import { carriedLast } from './list-carry';
-import { drawBlocksNearReader, parkedGrowthAbove, takeParkedGrowthAbove } from './markdown-block-parking';
+import {
+  drawBlocksNearReader,
+  forgetScrolledReach,
+  parkedGrowthAbove,
+  takeParkedGrowthAbove,
+} from './markdown-block-parking';
 import { wantsMarkdownParse } from './markdown-worker-client';
 import {
   type HeightMotionHost,
@@ -81,7 +86,7 @@ import { useStreamingFloors } from './transcript-list-streaming-floors';
 import { useTouchScrollDeviation } from './transcript-list-touch-deviation';
 import { continueFlowWindow } from './transcript-list-window-continuity';
 import { type KeepReadingPoint, ReadingPointContext } from './transcript-reading-point';
-import type { TranscriptRowSurface } from './transcript-row-estimates';
+import { stepsWide, type TranscriptRowSurface } from './transcript-row-estimates';
 import type { TranscriptRowModel } from './transcript-rows';
 import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
 import {
@@ -94,6 +99,7 @@ import {
 import {
   readTranscriptVirtualSnapshot,
   rememberTranscriptVirtualMeasurements,
+  TRANSCRIPT_AFTER_CHANGES_STEP_PX,
   TRANSCRIPT_ENTRY_LAYOUT_ATTRIBUTE,
   TRANSCRIPT_RELEARN_ATTRIBUTE,
 } from './transcript-virtual-cache';
@@ -163,20 +169,35 @@ const lastBand = carriedLast<TranscriptRowModel>((row) => row._tag === 'Thinking
 /** The place of the line of the turn at work over its folded work. */
 const lastLine = carriedLast<TranscriptRowModel>((row) => row._tag === 'TurnWork' && row.line === true);
 
-/** What the rows of the last turn among `before` that folded away gave up: its words and its line, and the working band
- *  where the line stands in its place and nothing else does. */
+/** Whether `rows[at]` is the gap over another turn: a message that waits for the turn over it begins none. */
+function beginsTurn(rows: readonly TranscriptRowModel[], at: number): boolean {
+  const next = rows[at + 1];
+  return rows[at]?._tag === 'TurnGap' && !(next?._tag === 'UserMessage' && next.item.steer);
+}
+
+/** What the rows of the last turn among `before` that folded away gave up: its words and its line, with the step the row
+ *  under that took from it, the gap over a turn that left nothing, and the working band where the line stands in its place
+ *  and nothing else does. */
 function foldedAway(
   before: readonly TranscriptRowModel[],
   rows: readonly TranscriptRowModel[],
   given: (key: unknown) => number
 ): number {
   const bandFolds = lastBand(rows) < 0 && rows.at(-1)?._tag !== 'BandRest';
+  const folds = (row: TranscriptRowModel, at: number): boolean =>
+    row._tag === 'Thinking'
+      ? bandFolds
+      : row._tag === 'AssistantPart' || row._tag === 'TurnWork' || beginsTurn(before, at);
   let folded = 0;
   for (let at = before.length - 1; at >= 0; at -= 1) {
     const row = before[at] as TranscriptRowModel;
     if (row._tag === 'UserMessage' && !row.item.steer) break;
-    if (row._tag === 'Thinking' ? bandFolds : row._tag === 'AssistantPart' || row._tag === 'TurnWork')
-      folded += given(row.key);
+    if (!folds(row, at)) continue;
+    const own = given(row.key);
+    folded += own;
+    const under = before[at + 1];
+    if (own > 0 && row._tag === 'TurnWork' && under && given(under.key) === 0 && stepsWide(row, under))
+      folded += TRANSCRIPT_AFTER_CHANGES_STEP_PX;
   }
   return folded;
 }
@@ -194,6 +215,10 @@ function lineAnswered(
   if (now?._tag !== 'TurnWork' || now.line || answer?._tag !== 'AssistantPart' || answer.inside) return undefined;
   return before.some((row) => row.key === answer.key) ? undefined : now.key;
 }
+
+/** Whether another turn comes under the row `at`. */
+const turnFollows = (rows: readonly TranscriptRowModel[], at: number): boolean =>
+  rows.some((_, index) => index > at && beginsTurn(rows, index));
 
 /** What the rows of `before` under its last one that `stays` gave up (`given`), the working band aside. */
 function endLeft(
@@ -1687,8 +1712,11 @@ export function TranscriptList({
   // Register synchronous width sync for pane-side-dock / composer flips.
   useLayoutEffect(() => registerTranscriptWidthSync(syncWidth), [syncWidth]);
 
-  /** An answer that comes whole at the followed end is read from its beginning: the end is not kept past its line. */
+  /** An answer that comes whole at the followed end is read from its beginning: the end is not kept past its line, until
+   *  the answer has landed, the reader lets go of the end or another turn comes. */
   const holdAnswerStart = () => {
+    const held = openedHeaderRef.current;
+    if (held?.until && !held.yielded && turnFollows(rows, model.indexOfKey(held.key))) openedHeaderRef.current = null;
     const key = answeredRef.current;
     answeredRef.current = undefined;
     if (key === undefined || !followingRef.current) return;
@@ -2600,6 +2628,7 @@ export function TranscriptList({
         ratioLeft?.removeEventListener?.('change', onRatio);
         root.removeEventListener('scroll', onScroll);
         releaseDisclosureAnchor();
+        forgetScrolledReach(root);
         unregisterGeometry();
       },
     };
@@ -2654,6 +2683,8 @@ export function TranscriptList({
         requestEndPin();
       } else if (!bottom) {
         scrollClampedTopRef.current = null;
+        const opened = openedHeaderRef.current;
+        if (!held && opened?.until && !opened.yielded) openedHeaderRef.current = null;
         cancelEndPin();
         clearAllStreamingShrinkHolds();
         captureLiveAnchor();

@@ -7,7 +7,7 @@ import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { commandActivityStartedAt, commandShowsActivity } from './transcript-status';
 import { useConversationFollowEffects } from './use-conversation-follow-effects';
-import { groupSteps, type TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
 import { cardsWithCallsAbove, placeOfFirstRecord, useTranscriptRows } from './use-conversation-rows';
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
@@ -33,7 +33,6 @@ import {
   voidReaderPlace,
 } from './transcript-list-reader-place';
 import { useTranscriptJump, waitingTranscriptJump } from './transcript-jump';
-import { lineOver, wholeRows } from './turn-fold';
 import { chooseWork } from './working-line';
 
 const idOf = (item: { id?: unknown } | undefined | null): string | undefined =>
@@ -268,10 +267,13 @@ export function useConversationTimeline({
   const opening = draftMode ? null : pendingReaderPlace(pane, sessionKey);
   const placedRows = !opening || rowOfPlace(transcriptRows, opening) >= 0;
   // A record the reader is taken to behind a turn's line has it opened; one they stood at stays folded, as it is now.
+  // The rows behind a line are read as they were cut: calls after a question stand behind another line than those before.
   const behindLine = useMemo(() => {
     if (placedRows || opening?.top !== 'center') return undefined;
-    const row = wholeRows(transcriptRows)[rowOfPlace(wholeRows(transcriptRows), opening)];
-    return row && lineOver(transcriptRows, row.key);
+    const shut = transcriptRows.filter((row): row is TurnWorkRow => row._tag === 'TurnWork' && !row.open);
+    const behind = shut.flatMap((line) => line.rows);
+    const row = behind[rowOfPlace(behind, opening)];
+    return row && shut.find((line) => line.rows.includes(row));
   }, [opening, placedRows, transcriptRows]);
   useLayoutEffect(() => {
     if (behindLine) chooseWork(behindLine.rows.map(({ key }) => [key, true]));

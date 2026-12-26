@@ -3,6 +3,7 @@ import { registerIdleReclaim } from './idle-reclaim';
 import { containsMarkdownMath } from './markdown-math-detect';
 import { DEFAULT_IDLE_TIMEOUT_MS, type MarkdownParsePriority, MarkdownWorkerHost } from './markdown-worker-host';
 export type { MarkdownParsePriority };
+import { textHash } from './list-carry';
 import { RendererLruCache } from './renderer-lru-cache';
 import {
   markdownAstCacheChars,
@@ -346,10 +347,12 @@ const PREFETCH_MAX_CHARACTERS = AST_CACHE_TOTAL_CHARACTERS - AST_CACHE_MAX_CHARA
 /** What one opening of a conversation has read ahead. */
 interface PrefetchOpening {
   texts: Iterable<string>;
-  /** The texts given to a parser so far: one whose parse failed, or was not kept, is not tried again. */
+  /** What tells the texts given to a parser so far (`textMark`): one whose parse failed, or was not kept, is not tried
+   *  again. */
   readonly tried: Set<string>;
 }
 const prefetches = new Set<PrefetchOpening>();
+const textMark = (text: string): string => `${text.length}:${textHash(text)}`;
 /** The one asked for last, while it has texts left. */
 let prefetching: PrefetchOpening | null = null;
 let prefetchScheduled = false;
@@ -373,7 +376,7 @@ function nextToPrefetch({ texts, tried }: PrefetchOpening): string | undefined {
     if (root) {
       held += markdownAstCacheChars(root, text);
       if (held > PREFETCH_MAX_CHARACTERS || parsed.push(text) >= AST_CACHE_MAX_ENTRIES - 1) return undefined;
-    } else if (!tried.has(text) && !inFlight.has(text)) {
+    } else if (!inFlight.has(text) && !tried.has(textMark(text))) {
       // The cache lets go of what was read longest ago: the nearest are read last.
       for (const near of parsed.reverse()) astCache.get(near);
       return text;
@@ -398,7 +401,7 @@ function pumpMarkdownPrefetch(): void {
       prefetching = null;
       return;
     }
-    prefetching.tried.add(text);
+    prefetching.tried.add(textMark(text));
     prefetchRunning += 1;
     void parseStreamingMarkdownAst(text, true, 'low')
       .catch(() => undefined)

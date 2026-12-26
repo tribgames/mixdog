@@ -136,6 +136,12 @@ export function drawBlocksNearReader(scroller: HTMLElement, scrolledPx = 0): voi
   for (const draw of [...(drawsIn.get(scroller) ?? [])]) draw();
 }
 
+/** The list in `scroller` leaves the page: no reader of its rests there any more. */
+export function forgetScrolledReach(scroller: HTMLElement): void {
+  clearTimeout(wideReaches.get(scroller)?.over);
+  wideReaches.delete(scroller);
+}
+
 /** A child of the reply that takes no box: a body whose parse is still to land. */
 const unshown = (element: Element) => (element as HTMLElement).hidden;
 

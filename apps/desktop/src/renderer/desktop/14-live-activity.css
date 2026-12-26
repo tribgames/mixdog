@@ -605,6 +605,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
 @media (prefers-reduced-motion: reduce) {
   .live-activity-status[data-animate="true"],
   .live-activity-words[data-changed],
+  .turn-work-words[data-changed],
   .live-activity-arc-strip,
   .live-activity-arcs {
     animation: none;
