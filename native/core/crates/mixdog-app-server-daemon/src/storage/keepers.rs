@@ -17,11 +17,14 @@ use mixdog_app_protocol::v2::storage::StorageItemDetail;
 use mixdog_app_protocol::v2::storage::StorageKind;
 use mixdog_app_protocol::v2::storage::StorageOwner;
 use mixdog_app_protocol::v2::storage::StorageRefusal;
+use mixdog_core_base::rooms::ids::agent_id_of_home_session;
+use mixdog_core_base::rooms::ids::is_room_thread_session_id;
 use mixdog_protocol::DomainErrorDetail;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_scm::error::ScmFailure;
 use mixdog_scm::worktree::errors;
+use mixdog_scm::worktree::removal::Loss;
 use mixdog_services::media::MediaStore;
 use mixdog_store::blobs::BlobStore;
 use mixdog_store::blobs::Copies;
@@ -65,11 +68,11 @@ pub struct Session {
 impl Session {
     /// A bot's or Mixy's chat, or a room's record: it goes with its owner alone, but for the chat a deleted bot left.
     pub fn is_kept(&self) -> bool {
-        ["sess_home_", "sess_room_", "sess_rmem_"].iter().any(|prefix| self.id.starts_with(prefix)) && !self.retired
+        (agent_id_of_home_session(&self.id).is_some() || is_room_thread_session_id(&self.id)) && !self.retired
     }
 
     pub fn owner(&self) -> StorageOwner {
-        if self.id.starts_with("sess_home_") {
+        if agent_id_of_home_session(&self.id).is_some() {
             StorageOwner::Bot
         } else if self.agent_only {
             StorageOwner::Agent
@@ -83,6 +86,8 @@ impl Session {
 #[derive(Clone, Default)]
 pub struct Around {
     pub sessions: Arc<HashMap<String, Session>>,
+    /// The sessions this process has, those not stored yet among them ([`crate::temp_sweep::known_ids`]).
+    pub held: Arc<Vec<String>>,
     /// `None` before the logs were read the first time.
     pub refs: Option<Arc<Refs>>,
 }
@@ -97,8 +102,10 @@ impl Around {
         u32::try_from(ids.filter(|id| self.sessions.contains_key(*id)).count()).unwrap_or(u32::MAX)
     }
 
-    pub fn stored(&self) -> Vec<StoredSession> {
-        self.sessions.values().map(|session| StoredSession { id: session.id.clone(), cwds: session.cwds.clone() }).collect()
+    /// Every session there is.
+    pub fn known(&self) -> Vec<StoredSession> {
+        let held = self.held.iter().filter(|id| !self.sessions.contains_key(*id)).map(|id| StoredSession { id: id.clone(), cwds: Vec::new() });
+        self.sessions.values().map(|session| StoredSession { id: session.id.clone(), cwds: session.cwds.clone() }).chain(held).collect()
     }
 }
 
@@ -158,7 +165,8 @@ pub struct Removal<'a> {
     pub subject: &'a str,
     /// Whether a stamp is the one the item was listed with.
     pub same: &'a (dyn Fn(&str) -> bool + Send + Sync),
-    pub force: bool,
+    /// What the person agreed to lose with it.
+    pub loss: Loss,
     pub around: &'a Around,
     /// Whether this core still owns the data folder: asked right before anything goes.
     pub ours: &'a Ours,
@@ -186,7 +194,7 @@ pub trait Keeper: Send + Sync {
 }
 
 pub fn millis(at: SystemTime) -> i64 {
-    i64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(i64::MAX)
+    i64::try_from(super::millis(at)).unwrap_or(i64::MAX)
 }
 
 // ---- Worktrees ------------------------------------------------------------------------------------------------------------
@@ -197,7 +205,7 @@ pub trait Checkouts: Send + Sync {
     async fn inspected(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure>;
     async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure>;
     /// Answers what is left when not all of it went.
-    async fn delete(&self, id: &str, force: bool, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
+    async fn delete(&self, id: &str, loss: Loss, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
 }
 
 #[async_trait]
@@ -208,8 +216,8 @@ impl Checkouts for mixdog_core_session::project::service::ProjectService {
     async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
         Ok(self.inspected_worktrees(Some(id), cancel).await?.pop())
     }
-    async fn delete(&self, id: &str, force: bool, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
-        let removed = self.delete_chosen_worktree(id, force, ours, cancel).await?;
+    async fn delete(&self, id: &str, loss: Loss, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+        let removed = self.delete_chosen_worktree(id, loss, ours, cancel).await?;
         let left = removed["remaining"].as_array().and_then(|left| left.first());
         let why = left.map(|left| left["error"].as_str().or(left["path"].as_str()).unwrap_or_default().to_owned());
         Ok((removed["removed"] != Value::Bool(true)).then(|| why.unwrap_or_default()))
@@ -234,6 +242,7 @@ impl Worktrees {
             owner_title: owner.and_then(|id| around.title(id)),
             project_path: row["projectPath"].as_str().map(str::to_owned),
             merged: unmerged.map(|commits| commits == 0),
+            unmerged,
             uncommitted: dirty,
             last_used_at: last_used.max(row["createdAt"].as_i64()),
             ..StorageItemDetail::default()
@@ -300,14 +309,26 @@ impl Keeper for Worktrees {
         if !(removal.same)(&found.stamp) {
             return Err(StorageRefusal::Changed.into());
         }
-        if !removal.force && !found.safe && found.detail.uncommitted != Some(0) {
+        let more = |found: Option<u32>, agreed: u64| found.is_none_or(|found| u64::from(found) > agreed);
+        if !found.safe && more(found.detail.uncommitted, removal.loss.uncommitted) {
             return Err(StorageRefusal::Uncommitted.into());
         }
-        match self.0.delete(removal.subject, removal.force, removal.ours, removal.cancel).await {
+        if !found.safe && more(found.detail.unmerged, removal.loss.unmerged) {
+            return Err(StorageRefusal::Unmerged.into());
+        }
+        match self.0.delete(removal.subject, removal.loss, removal.ours, removal.cancel).await {
             Ok(None) => Ok(()),
             Ok(Some(left)) => Err(Refused(StorageRefusal::Locked, Some(left))),
             Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => Ok(()),
-            Err(failure) => Err(Self::refused(failure)),
+            Err(failure) => {
+                let mut refused = Self::refused(failure);
+                // What was agreed to is not what keeps it (a repository of its own in it, a merge under way): to be asked again would
+                // not help.
+                if removal.loss != Loss::default() && matches!(refused.0, StorageRefusal::Uncommitted | StorageRefusal::Unmerged) {
+                    refused.0 = StorageRefusal::Refused;
+                }
+                Err(refused)
+            }
         }
     }
 }
@@ -319,7 +340,6 @@ pub struct Temporary(pub Arc<TempSweeper>);
 fn refusal_of(refusal: ClearRefusal) -> StorageRefusal {
     match refusal {
         ClearRefusal::Running => StorageRefusal::Running,
-        ClearRefusal::Recent => StorageRefusal::Recent,
         ClearRefusal::Unread => StorageRefusal::Unread,
         ClearRefusal::Changed => StorageRefusal::Changed,
         ClearRefusal::Unknown | ClearRefusal::Cancelled => StorageRefusal::Unknown,
@@ -437,12 +457,12 @@ impl Keeper for AgentWork {
     }
 
     async fn list(&self, around: &Around, cancel: &CancellationToken) -> Result<Vec<Found>, String> {
-        let kept = self.files.kept(around.stored(), cancel).await.ok_or("whose the agents' conversations are cannot be told now")?;
+        let kept = self.files.kept(around.known(), cancel).await.ok_or("whose the agents' conversations are cannot be told now")?;
         Ok(kept.into_iter().map(|kept| Self::found(kept, around)).collect())
     }
 
     async fn remove(&self, removal: &Removal<'_>) -> Result<(), Refused> {
-        let sessions = || removal.around.stored();
+        let sessions = || removal.around.known();
         let kept = self.files.kept(sessions(), removal.cancel).await.ok_or(StorageRefusal::Unknown)?;
         let Some(kept) = kept.into_iter().find(|kept| format!("{}/{}", kept.account, kept.id) == removal.subject) else { return Ok(()) };
         if !(removal.same)(&Self::stamp(&kept)) {

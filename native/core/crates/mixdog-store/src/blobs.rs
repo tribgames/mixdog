@@ -165,6 +165,9 @@ impl BlobStore {
         if copies.only || !attached(self.path(&digest)) || !copies.files.iter().all(|(name, ..)| attached(copies.folder.join(name))) {
             return Ok(CopiesRemoved::Only);
         }
+        let data = self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root);
+        let last = mixdog_statefile::Last { owned: true, unused: true, unchanged: true, allowed: true };
+        mixdog_statefile::last_check(proof, data, &copies.folder.join("copy"), last).map_err(std::io::Error::other)?;
         for (name, ..) in &copies.files {
             mixdog_fsio::remove_file(proof, copies.folder.join(name))?;
         }

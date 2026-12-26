@@ -55,7 +55,7 @@ impl StorageService {
     async fn clean(&self, req: &CoreRequest) -> Result<Value, CoreError> {
         let params: StorageCleanStorageParams = decode(req)?;
         let run = req.op.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |op| op.as_str().to_owned());
-        told(self.house()?.clean(run, params.input.ids, params.input.kind, params.input.force == Some(true))?)
+        told(self.house()?.clean(run, params.input.ids, params.input.kind, params.input.confirmed.unwrap_or_default())?)
     }
 
     async fn cancel(&self, req: &CoreRequest) -> Result<Value, CoreError> {

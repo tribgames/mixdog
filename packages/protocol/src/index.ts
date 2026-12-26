@@ -6900,9 +6900,9 @@ ids: Array<string>,
  */
 kind?: StorageKind,
 /**
- * Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.
+ * Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.
  */
-force?: boolean, };
+confirmed?: Array<StorageLoss>, };
 
 /**
  * Result of `storage/previewStorageClean`: what a choice comes to, for the question before it is deleted.
@@ -6986,7 +6986,11 @@ export type StorageItem = {
  * Opaque. It names the item as it was listed: once the item changed, the same thing is listed under another id and this
  * one is refused as `changed`.
  */
-id: string, kind: StorageKind,
+id: string,
+/**
+ * Opaque. It names the thing itself: the same for as long as it is there, whatever it is like. Nothing is chosen by it.
+ */
+subject: string, kind: StorageKind,
 /**
  * A title, branch or file name; empty when it has none.
  */
@@ -7025,7 +7029,11 @@ projectPath?: string,
  */
 merged?: boolean,
 /**
- * Worktree: how many files have uncommitted changes.
+ * Worktree: how many of its commits that branch lacks.
+ */
+unmerged?: number,
+/**
+ * Worktree: how many files have uncommitted changes, or are ignored by git and made by no install.
  */
 uncommitted?: number,
 /**
@@ -7084,6 +7092,20 @@ cleanable: boolean, };
  * Params of `storage/listStorageItems`.
  */
 export type StorageListStorageItemsParams = { threadId?: ThreadId, query: StorageItemsQuery, };
+
+/**
+ * A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they
+ * were shown. One that holds more by the time it is its turn stays.
+ */
+export type StorageLoss = { id: string,
+/**
+ * Absent: he was told of none.
+ */
+uncommitted?: number,
+/**
+ * Absent: he was told of none.
+ */
+unmerged?: number, };
 
 /**
  * Whose an item is.

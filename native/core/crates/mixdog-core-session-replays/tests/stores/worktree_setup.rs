@@ -132,7 +132,7 @@ async fn the_startup_reconcile_keeps_what_a_session_keeps_and_a_deleted_session_
     let maintenance = maintenance(&rig, sessions.clone(), &[], cancelled.clone());
     let cancel = CancellationToken::new();
     // The store keeps the Lead: its worktree stays.
-    let kept = maintenance.reconcile_at_startup(&cancel).await.unwrap();
+    let kept = maintenance.run_cleanup(&cancel).await.unwrap();
     assert_eq!(kept["removed"], json!([]), "{kept}");
     assert!(startup_summary(&kept).is_none());
     assert_eq!(rig.worktrees.list(None, &KeepNone, &cancel).await.unwrap().len(), 1);
@@ -321,7 +321,7 @@ async fn the_next_turn_after_a_restore_says_once_that_the_checkout_is_new() {
     let again = "checkout was made again from its branch; its local state";
     assert!(!note().await.unwrap().contains(again));
 
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), "{}").unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"noticedAt":0}"#).unwrap();
     let sessions = Arc::new(Sessions::default());
     sessions.stored.lock().unwrap().insert("lead".into());
     let options = mixdog_scm::worktree::maintenance::CleanupOptions {
@@ -581,6 +581,7 @@ fn aged(rig: &mixdog_core_session::session::worktree::worktree_tests::Rig, hours
 /// The entry for a full volume: an hour without a use is enough, although the hourly cleanup still waits for its days.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
+    use mixdog_core_base::disk_watch::Reclaim as _;
     let rig = rig();
     let entered = run(&rig, enter("feat", "c1")).await.unwrap();
     let folder = PathBuf::from(entered["workspace"]["cwd"].as_str().unwrap());
@@ -607,7 +608,7 @@ async fn the_daemon_jobs_reconcile_at_start_and_clean_up_on_the_hour() {
     run(&rig, enter("feat", "c1")).await.unwrap();
     run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
     // No stored session keeps the returned, merged worktree: the reconcile removes it, its notice given long ago.
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), "{}").unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"noticedAt":0}"#).unwrap();
     let maintenance = Arc::new(open_maintenance(&rig, Arc::default()));
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();

@@ -13,6 +13,10 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mixdog_fsio::Unlaned;
+use mixdog_statefile::Last;
+use mixdog_statefile::last_check;
+use mixdog_statefile::link_below;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
@@ -245,23 +249,26 @@ pub(crate) fn remove_tree(root: &Path) -> Cleared {
     total
 }
 
-/// Renames `folder` into the trash of `store_root`; the text of the refusal when it stays.
-pub(crate) fn into_trash(folder: &Path, store_root: &Path, label: &str) -> Result<PathBuf, String> {
+/// Renames `folder` of the data folder `data` into the trash of `store_root`; the text of the refusal when it stays.
+pub(crate) fn into_trash(data: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let trash = store_root.join(TRASH_DIR);
     let target = trash.join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut last = String::new();
+    for path in [folder, &target] {
+        last_check(&Unlaned, data, path, last)?;
+    }
+    let mut refused = String::new();
     for attempt in 0..=RETRIES {
         // Made again for every try: a deletion that ends removes the empty trash.
         match std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target)) {
             Ok(()) => return Ok(target),
-            Err(error) => last = error.to_string(),
+            Err(error) => refused = error.to_string(),
         }
         if attempt < RETRIES {
             std::thread::sleep(RETRY_DELAY);
         }
     }
-    Err(format!("something still has the folder open ({last})"))
+    Err(format!("something still has the folder open ({refused})"))
 }
 
 /// Renames `folder` to `target`, where nothing may be; tried again for a moment, as a busy Windows folder needs.
@@ -279,17 +286,27 @@ pub(crate) fn move_to_free(folder: &Path, target: &Path) -> std::io::Result<()> 
     }
 }
 
-/// Every folder an earlier deletion left in the trash of any repository's store.
-fn leftovers(store: &Path) -> Vec<PathBuf> {
-    let list = |dir: &Path| -> Vec<PathBuf> { std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default() };
-    list(store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect()
+/// Every folder an earlier deletion left in the trash of any repository's store in `data`. Nothing is listed through a link.
+fn leftovers(data: &Path) -> Vec<PathBuf> {
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        if link_below(&Unlaned, data, dir).is_some() {
+            return Vec::new();
+        }
+        std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default()
+    };
+    list(&data.join(STORE_DIR)).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect()
 }
 
 impl Worktrees {
     /// Deletes one folder of the trash; what it freed counts even when something stays.
     pub(crate) async fn empty_trash(&self, folder: PathBuf) -> Result<Cleared, ScmFailure> {
+        let (data, owned) = (self.data_dir().to_path_buf(), self.owned());
         // Decided already: a cancelled pass still finishes the folder it began.
         let cleared = on_lane(self.scm().lane, &CancellationToken::new(), move || {
+            // It was judged before it was moved here, where nothing works.
+            if let Err(why) = last_check(&Unlaned, &data, &folder, Last { owned: owned(), unused: true, unchanged: true, allowed: true }) {
+                return Cleared { blocked: Some((String::new(), why.into())), ..Cleared::default() };
+            }
             let cleared = remove_tree(&folder);
             if let Some(trash) = folder.parent() {
                 // Only when empty: another deletion may still use it.
@@ -307,9 +324,9 @@ impl Worktrees {
 
     /// Finishes what earlier deletions left in the trash: `(folder, what blocks it)` of each that stays.
     pub(crate) async fn sweep_trash(&self, cancel: &CancellationToken) -> Result<Vec<(PathBuf, String)>, ScmFailure> {
-        let store = self.data_dir().join(STORE_DIR);
+        let data = self.data_dir().to_path_buf();
         let mut stuck = Vec::new();
-        for folder in on_lane(self.scm().lane, cancel, move || leftovers(&store)).await? {
+        for folder in on_lane(self.scm().lane, cancel, move || leftovers(&data)).await? {
             if cancel.is_cancelled() {
                 return Err(ScmFailure::Cancelled);
             }
@@ -385,7 +402,8 @@ mod tests {
         let cleared = remove_tree(&doomed);
         assert_eq!(cleared.blocked.as_ref().map(|(path, _)| path.as_str()), Some("sub/open.txt"));
         assert!(doomed.join(".git").exists());
-        assert!(into_trash(&doomed, dir.path(), "doomed").is_err(), "an open file refuses the rename");
+        let last = Last { owned: true, unused: true, unchanged: true, allowed: true };
+        assert!(into_trash(dir.path(), &doomed, dir.path(), "doomed", last).is_err(), "an open file refuses the rename");
         assert!(doomed.join("sub/open.txt").exists());
         drop(held);
         assert_eq!(remove_tree(&doomed).blocked, None);

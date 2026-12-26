@@ -807,6 +807,7 @@ impl MediaStore {
     }
 
     /// Finishes the delete a stop cut short, or takes it back where the catalog still lists the asset.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     pub fn finish_deletes(&self) -> Result<(), MediaError> {
         if !self.deleting_path().exists() {
             return Ok(());

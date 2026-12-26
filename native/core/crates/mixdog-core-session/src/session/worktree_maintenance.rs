@@ -22,6 +22,7 @@ use mixdog_rt::CancellationToken;
 use mixdog_rt::TaskClass;
 use mixdog_scm::error::ScmFailure;
 use mixdog_scm::worktree::maintenance::CleanupOptions;
+use mixdog_scm::worktree::maintenance::FirstRemoval;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::manager::Worktrees;
 use serde_json::Value;
@@ -35,8 +36,8 @@ pub type LiveSessions = Arc<dyn Fn() -> HashSet<String> + Send + Sync>;
 /// Stops the snapshot cleanups still retrying for a session (every session's with `None`).
 pub type CancelSnapshotCleanups = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
-/// Tells the user, once per data directory, that so many worktrees are about to be removed for the first time.
-pub type FirstRemovalNotice = Arc<dyn Fn(usize) + Send + Sync>;
+/// Tells the user, once per data directory, of the first removal nobody asked for.
+pub type FirstRemovalNotice = Arc<dyn Fn(FirstRemoval) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct WorktreeMaintenance {
@@ -46,6 +47,7 @@ pub struct WorktreeMaintenance {
     cancel_snapshot_cleanups: CancelSnapshotCleanups,
     first_removal: FirstRemovalNotice,
     /// Held by the pass that runs: one at a time in this process.
+    #[allow(clippy::disallowed_types, reason = "one pass at a time, across the git and disk work it awaits")]
     pass: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -108,19 +110,27 @@ pub fn cleanup_summary(report: &Value) -> Option<String> {
 
 #[async_trait::async_trait]
 impl mixdog_core_base::disk_watch::Reclaim for WorktreeMaintenance {
+    /// Merged, clean worktrees and the reproducible folders of the others go after one hour without a use.
     async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
-        Self::reclaim_for_space(self, cancel).await
+        let freed =
+            self.one_pass(cancel, |this, cancel| async move { this.worktrees.reclaim_idle_worktrees(&this.sessions, &this.options(), &cancel).await }).await;
+        freed.unwrap_or_else(|error| {
+            if !matches!(error, ScmFailure::Cancelled) {
+                tracing::warn!("worktree space: nothing more could be freed: {error}");
+            }
+            0
+        })
     }
 }
 
 impl WorktreeMaintenance {
     pub fn new(worktrees: Arc<Worktrees>, sessions: Arc<dyn SessionSource>, live: LiveSessions, cancel_snapshot_cleanups: CancelSnapshotCleanups) -> Self {
         let first_removal: FirstRemovalNotice =
-            Arc::new(|count| tracing::info!("worktree cleanup: {count} unused worktrees are removed at the next hourly pass (Settings, Worktrees)"));
+            Arc::new(|told| tracing::info!("worktree cleanup: the first removal of unused worktrees: {told:?} (Settings, Worktrees)"));
         Self { worktrees, sessions, live, cancel_snapshot_cleanups, first_removal, pass: Arc::default() }
     }
 
-    /// Where the notice before the very first automatic removal goes; the log without one.
+    /// Where the notice of the very first automatic removal goes; the log without one.
     pub fn with_first_removal_notice(mut self, notice: FirstRemovalNotice) -> Self {
         self.first_removal = notice;
         self
@@ -150,31 +160,11 @@ impl WorktreeMaintenance {
         running.await.map_err(|error| ScmFailure::git(format!("the worktree cleanup ended early: {error}")))?
     }
 
-    /// Daemon startup, off the boot path: resume interrupted deletions and creations, release
-    /// stale leases, prune stale registrations; with autoCleanup on, also the automatic
-    /// cleanup.
-    pub async fn reconcile_at_startup(&self, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
-        self.one_pass(cancel, |this, cancel| async move { this.worktrees.reconcile_at_startup(&this.sessions, &this.options(), &cancel).await }).await
-    }
-
-    /// The hourly cleanup (the idle limits and archive rules once the desktop's favorites are
-    /// known). It runs beside working sessions: what uses a folder is asked right before it goes.
+    /// The cleanup of the start and of every hour: interrupted deletions and creations resumed, stale
+    /// leases and registrations let go; with autoCleanup on, also the idle limits and archive rules (once
+    /// the desktop's favorites are known). It runs beside working sessions: what uses a folder is asked right before it goes.
     pub async fn run_cleanup(&self, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         self.one_pass(cancel, |this, cancel| async move { this.worktrees.run_worktree_cleanup(&this.sessions, &this.options(), &cancel).await }).await
-    }
-
-    /// Makes room on a volume that runs out of it: merged, clean worktrees, and the reproducible
-    /// folders of the others, after one hour without a use. A first removal is told, not kept
-    /// waiting. Answers the bytes freed.
-    pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
-        let freed =
-            self.one_pass(cancel, |this, cancel| async move { this.worktrees.reclaim_idle_worktrees(&this.sessions, &this.options(), &cancel).await }).await;
-        freed.unwrap_or_else(|error| {
-            if !matches!(error, ScmFailure::Cancelled) {
-                tracing::warn!("worktree space: nothing more could be freed: {error}");
-            }
-            0
-        })
     }
 
     /// The daemon's worktree jobs: the startup reconcile, off the boot path,
@@ -184,8 +174,8 @@ impl WorktreeMaintenance {
     pub fn start(self: &Arc<Self>, schedule: &Arc<MaintenanceSchedule>, clock: &Clock, log: ErrorSink, cancel: CancellationToken) -> TaskRegistration {
         let (reconcile, log_reconcile) = (self.clone(), log.clone());
         drop(mixdog_rt::spawn("worktree.reconcile", TaskClass::Work, async move {
-            // Node's reconcile takes no signal and runs to its end: the core's stop does not cancel it.
-            match reconcile.reconcile_at_startup(&CancellationToken::new()).await {
+            // It takes no signal and runs to its end: the core's stop does not cancel it.
+            match reconcile.run_cleanup(&CancellationToken::new()).await {
                 Ok(report) => {
                     if let Some(line) = startup_summary(&report) {
                         log_reconcile(&line);

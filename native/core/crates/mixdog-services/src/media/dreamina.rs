@@ -1167,6 +1167,11 @@ impl Dreamina {
     pub(super) async fn sweep_scratch(&self) {
         let scratch = self.scratch.clone();
         let _ = on_disk(self.io, move |lane| {
+            // `<data>/media/dreamina`.
+            let data = scratch.ancestors().nth(2).unwrap_or(&scratch);
+            if mixdog_statefile::link_below(lane, data, &scratch).is_some() {
+                return Ok(());
+            }
             let entries = match mixdog_fsio::read_dir(lane, &scratch) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

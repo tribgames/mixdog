@@ -12310,10 +12310,13 @@
       "additionalProperties": false,
       "description": "What `storage/cleanStorage` deletes.",
       "properties": {
-        "force": {
-          "description": "Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.",
+        "confirmed": {
+          "description": "Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.",
+          "items": {
+            "$ref": "#/definitions/StorageLoss"
+          },
           "type": [
-            "boolean",
+            "array",
             "null"
           ]
         },
@@ -12486,6 +12489,37 @@
       },
       "required": [
         "query"
+      ],
+      "type": "object"
+    },
+    "StorageLoss": {
+      "additionalProperties": false,
+      "description": "A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they were shown. One that holds more by the time it is its turn stays.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "uncommitted": {
+          "description": "Absent: he was told of none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unmerged": {
+          "description": "Absent: he was told of none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },

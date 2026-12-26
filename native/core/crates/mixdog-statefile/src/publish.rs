@@ -396,6 +396,50 @@ pub fn link_below<P: ReadProof>(lane: &P, base: &Path, path: &Path) -> Option<Pa
     None
 }
 
+/// What whoever deletes something stored knows of it as it goes. What is not known is `false`.
+#[derive(Clone, Copy, Debug)]
+pub struct Last {
+    /// This process owns the data folder.
+    pub owned: bool,
+    /// Nothing works with it.
+    pub unused: bool,
+    /// It is still what was judged or chosen.
+    pub unchanged: bool,
+    /// Nothing needs it or it is made again, or the person agreed to lose this very item.
+    pub allowed: bool,
+}
+
+/// The one question before anything stored in `data` is deleted or taken away, asked right before it goes: why `path` stays.
+/// The folder that holds it must really lie in `data`, with no link on the way. `data` itself may be reached through one: the
+/// person may have moved it. A link at `path` is the caller's to unlink, never to follow.
+pub fn last_check<P: ReadProof>(lane: &P, data: &Path, path: &Path, last: Last) -> Result<(), &'static str> {
+    if !last.owned {
+        return Err("another core owns the data folder");
+    }
+    if !last.unused {
+        return Err("something still works with it");
+    }
+    if !last.unchanged {
+        return Err("it changed since");
+    }
+    if !last.allowed {
+        return Err("nobody agreed to lose it");
+    }
+    let plain = |rel: &Path| rel.components().next().is_some() && rel.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    let Some(holder) = path.parent().filter(|_| path.strip_prefix(data).is_ok_and(plain)) else {
+        return Err("it is outside the data folder");
+    };
+    if link_below(lane, data, holder).is_some() {
+        return Err("a link is on the way to it");
+    }
+    let real = |path: &Path| mixdog_fsio::canonicalize(lane, path);
+    match (real(data), real(holder)) {
+        (Ok(data), Ok(holder)) if holder.starts_with(&data) => Ok(()),
+        (_, Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err("it is outside the data folder"),
+    }
+}
+
 /// `rmSync(path, { recursive: true })`: the directory and what it holds; a missing path is an
 /// error.
 pub fn remove_dir_all<P: WriteProof>(lane: &P, path: &Path) -> io::Result<()> {

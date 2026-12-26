@@ -43,9 +43,9 @@ pub enum StorageRefusal {
     Needed,
     /// An agent's report no parent has read yet.
     Unread,
-    /// The worktree holds uncommitted changes (`force` deletes it).
+    /// The worktree holds uncommitted changes nobody agreed to lose (`confirmed` deletes it).
     Uncommitted,
-    /// The worktree holds commits nothing else has (`force` deletes it).
+    /// The worktree holds commits nothing else has, and nobody agreed to it (`confirmed` deletes it).
     Unmerged,
     /// It is not what was listed any more.
     Changed,
@@ -170,7 +170,10 @@ pub struct StorageItemDetail {
     /// Worktree: its commits are all in the branch it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<bool>,
-    /// Worktree: how many files have uncommitted changes.
+    /// Worktree: how many of its commits that branch lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmerged: Option<u32>,
+    /// Worktree: how many files have uncommitted changes, or are ignored by git and made by no install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<u32>,
     /// Picture, video, attachment: in how many conversations it is shown.
@@ -193,6 +196,8 @@ pub struct StorageItem {
     /// Opaque. It names the item as it was listed: once the item changed, the same thing is listed under another id and this
     /// one is refused as `changed`.
     pub id: String,
+    /// Opaque. It names the thing itself: the same for as long as it is there, whatever it is like. Nothing is chosen by it.
+    pub subject: String,
     pub kind: StorageKind,
     /// A title, branch or file name; empty when it has none.
     pub name: String,
@@ -225,6 +230,22 @@ pub struct StorageItems {
     pub measuring: bool,
 }
 
+/// A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they
+/// were shown. One that holds more by the time it is its turn stays.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct StorageLoss {
+    pub id: String,
+    /// Absent: he was told of none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<u32>,
+    /// Absent: he was told of none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmerged: Option<u32>,
+}
+
 /// What `storage/cleanStorage` deletes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -237,9 +258,9 @@ pub struct StorageCleanInput {
     /// decides nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<StorageKind>,
-    /// Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.
+    /// Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub force: Option<bool>,
+    pub confirmed: Option<Vec<StorageLoss>>,
 }
 
 /// Params of `storage/cleanStorage`.

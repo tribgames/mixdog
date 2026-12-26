@@ -14,7 +14,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use mixdog_fsio::Unlaned;
-use mixdog_fsio::space::Space;
 use mixdog_fsio::space::volume_space;
 use mixdog_rt::MaintenanceIo;
 use tokio_util::sync::CancellationToken;
@@ -27,15 +26,12 @@ use crate::repo::on_lane;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::now_ms;
 
-/// The least free-space margin kept over the checkout (`disk.mjs:12` `MARGIN_MIN_BYTES`).
+/// The least free-space margin kept over the checkout.
 pub const MARGIN_MIN_BYTES: u64 = 64 * 1024 * 1024;
-/// The margin is one tenth of the content (`disk.mjs:13` `MARGIN_RATIO = 0.1`).
+/// The margin is one tenth of the content.
 pub const MARGIN_RATIO_DIVISOR: u64 = 10;
 pub const FOLDER_SIZE_TTL: Duration = Duration::from_secs(5 * 60);
 const FOLDER_WALK_ENTRIES: usize = 250_000;
-
-/// The `reason` of `WORKTREE_DISK_INSUFFICIENT` when the disk is critically low, whatever the checkout needs.
-pub const DISK_CRITICAL: &str = "disk-critical";
 
 /// A measured folder size and when it was taken (epoch ms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,21 +190,6 @@ impl Worktrees {
         Ok(parse_tree_sizes(&listing))
     }
 
-    /// Refuses any worktree while the volume of `root` is critically low, whatever its size (`reason` is [`DISK_CRITICAL`]).
-    async fn assert_disk_not_critical(&self, root: &Path, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        let target = root.to_path_buf();
-        let Some(space) = on_lane(self.scm().lane, cancel, move || volume_space(&Unlaned, &target).filter(Space::critical)).await? else { return Ok(()) };
-        Err(ScmFailure::coded(
-            crate::worktree::errors::WORKTREE_DISK_INSUFFICIENT,
-            mixdog_protocol::DomainErrorDetail::WorktreeDiskInsufficient {
-                required_bytes: space.critical_mark(),
-                free_bytes: Some(space.free),
-                path: root.to_string_lossy().into_owned(),
-                reason: Some(DISK_CRITICAL.into()),
-            },
-        ))
-    }
-
     /// Refuses a worktree the volume cannot hold (`WORKTREE_DISK_INSUFFICIENT`) and one over the
     /// size threshold until the user confirmed (`WORKTREE_LARGE_REPO_CONFIRM`). Returns the
     /// tracked sizes and the bytes needed.
@@ -223,7 +204,6 @@ impl Worktrees {
         confirm_large: bool,
         cancel: &CancellationToken,
     ) -> Result<(Tracked, u64), ScmFailure> {
-        self.assert_disk_not_critical(root, cancel).await?;
         let tracked = self.tracked_checkout_bytes(cwd, commit, cancel).await?;
         let estimate = tracked.bytes + extra_bytes;
         let needed = required_bytes(estimate);
@@ -240,7 +220,7 @@ impl Worktrees {
                 },
             ));
         }
-        // After the disk check, and strictly above the threshold (`manager.mjs:1466`).
+        // After the disk check, and strictly above the threshold.
         if size_warn_bytes > 0 && estimate > size_warn_bytes && !confirm_large {
             return Err(ScmFailure::coded(
                 crate::worktree::errors::WORKTREE_LARGE_REPO_CONFIRM,

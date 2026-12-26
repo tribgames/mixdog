@@ -22,6 +22,7 @@ use mixdog_app_protocol::v2::storage::StorageItems;
 use mixdog_app_protocol::v2::storage::StorageItemsQuery;
 use mixdog_app_protocol::v2::storage::StorageKind;
 use mixdog_app_protocol::v2::storage::StorageKindUsage;
+use mixdog_app_protocol::v2::storage::StorageLoss;
 use mixdog_app_protocol::v2::storage::StorageRefusal;
 use mixdog_app_protocol::v2::storage::StorageSummary;
 use mixdog_core_api::CoreError;
@@ -31,6 +32,7 @@ use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_rt::time::Instant;
 use mixdog_rt::time::wall_now_ms;
+use mixdog_scm::worktree::removal::Loss;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
@@ -247,6 +249,7 @@ impl Places {
                 }
                 let item = StorageItem {
                     id: found.id.clone(),
+                    subject: which(&found.id).unwrap_or_default(),
                     kind: *kind,
                     name: found.name.clone(),
                     detail: found.detail.clone(),
@@ -259,7 +262,7 @@ impl Places {
             }
         }
         view.items.sort_by(|(a, _), (b, _)| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
-        view.by = view.items.iter().enumerate().filter_map(|(at, (item, _))| Some((which(&item.id)?, at))).collect();
+        view.by = view.items.iter().enumerate().map(|(at, (item, _))| (item.subject.clone(), at)).collect();
         let mut totals: BTreeMap<StorageKind, u64> = BTreeMap::new();
         let mut counted = HashSet::new();
         for (path, size) in measured.sizes.iter() {
@@ -563,10 +566,11 @@ impl House {
     /// Asks which conversations there are, with what `logs` tells of them; `false` when they cannot be told.
     async fn look_around(&self, logs: Option<&Logs>, stop: &CancellationToken) -> bool {
         let refs = self.together(logs, stop).await;
+        let held = Arc::new(self.parts.conversations.held());
         match self.parts.conversations.sessions().await {
             Ok(sessions) => {
                 let sessions = Arc::new(sessions.into_iter().map(|session| (session.id.clone(), session)).collect());
-                self.lock().around = Around { sessions, refs };
+                self.lock().around = Around { sessions, held, refs };
                 true
             }
             Err(why) => {
@@ -653,9 +657,18 @@ impl House {
 
     // ---- The deletion -----------------------------------------------------------------------------------------------------
 
-    /// Starts the deletion of `ids` as run `id` and answers before the first goes. While one runs it is answered instead.
-    pub fn clean(self: &Arc<Self>, id: String, ids: Vec<String>, kind: Option<StorageKind>, force: bool) -> Result<StorageCleanStarted, CoreError> {
+    /// Starts the deletion of `ids` as run `id` and answers before the first goes. While one runs it is answered instead. An item is
+    /// deleted with work in it only where `confirmed` names it, and with no more than it says.
+    pub fn clean(
+        self: &Arc<Self>,
+        id: String,
+        ids: Vec<String>,
+        kind: Option<StorageKind>,
+        confirmed: Vec<StorageLoss>,
+    ) -> Result<StorageCleanStarted, CoreError> {
         let mut seen = chosen(&ids)?;
+        let told = |loss: StorageLoss| (loss.id, Loss { uncommitted: loss.uncommitted.unwrap_or(0).into(), unmerged: loss.unmerged.unwrap_or(0).into() });
+        let agreed: HashMap<String, Loss> = confirmed.into_iter().map(told).collect();
         let of_place = |item: &StorageItem| kind.map_or(item.safe, |kind| item.kind == kind && item.in_use.is_none());
         if !self.parts.conversations.is_ready() {
             return Err(failed(DOMAIN, "The conversations are still being updated. Try again once that is done."));
@@ -672,7 +685,8 @@ impl House {
                 let item = which(id).and_then(|which| view.items.get(*view.by.get(&which)?));
                 let kind = item.map(|(item, _)| item.kind).or_else(|| parsed(id).and_then(|(tag, ..)| self.keeper(tag)).map(|keeper| keeper.kind()));
                 let name = item.map(|(item, _)| item.name.clone()).unwrap_or_default();
-                Chosen { id: id.clone(), subject: item.map(|(_, subject)| subject.clone()), kind, name }
+                let loss = agreed.get(id).copied().unwrap_or_default();
+                Chosen { id: id.clone(), subject: item.map(|(_, subject)| subject.clone()), kind, name, loss }
             })
             .collect();
         let run = StorageCleanRun {
@@ -707,7 +721,7 @@ impl House {
         };
         self.run_changed.notify_one();
         let (house, told) = (self.clone(), run.clone());
-        self.parts.work.spawn("storage-clean", async move { house.work(&told, items, force, left, &cancel).await });
+        self.parts.work.spawn("storage-clean", async move { house.work(&told, items, left, &cancel).await });
         Ok(StorageCleanStarted { started: true, run, left })
     }
 
@@ -751,13 +765,13 @@ impl House {
         }
     }
 
-    async fn work(self: &Arc<Self>, run: &StorageCleanRun, items: Vec<Chosen>, force: bool, left: u32, cancel: &CancellationToken) {
+    async fn work(self: &Arc<Self>, run: &StorageCleanRun, items: Vec<Chosen>, left: u32, cancel: &CancellationToken) {
         let mut logs = self.logs.lock().await;
         let (journal, owed) = (self.journal.clone(), self.lock().owed.clone());
-        let line = Line::Run { run: run.run_id.clone(), kind: run.kind, at: run.started_at, force, items: items.clone(), left };
+        let line = Line::Run { run: run.run_id.clone(), kind: run.kind, at: run.started_at, items: items.clone(), left };
         let started = self.owned(&CancellationToken::new(), move |lane| journal.start(lane, &line, owed)).await;
         let ended = if matches!(started, Some(Ok(()))) {
-            self.each(&mut logs, &items, force, cancel).await
+            self.each(&mut logs, &items, cancel).await
         } else {
             tracing::warn!(?started, "nothing is deleted: the record of it could not be written");
             StorageCleanState::Failed
@@ -779,14 +793,14 @@ impl House {
         }
     }
 
-    async fn each(&self, logs: &mut Option<Logs>, items: &[Chosen], force: bool, cancel: &CancellationToken) -> StorageCleanState {
+    async fn each(&self, logs: &mut Option<Logs>, items: &[Chosen], cancel: &CancellationToken) -> StorageCleanState {
         self.prepare(logs, items.iter(), cancel).await;
         for (at, item) in items.iter().enumerate() {
             if cancel.is_cancelled() {
                 break;
             }
             self.update(|run| run.current = Some(item.name.clone()));
-            if !self.one(logs, at, item, force).await {
+            if !self.one(logs, at, item).await {
                 return StorageCleanState::Failed;
             }
         }
@@ -798,12 +812,12 @@ impl House {
     }
 
     /// Deletes one chosen item; `false` when its record could not be written.
-    async fn one(&self, logs: &mut Option<Logs>, at: usize, item: &Chosen, force: bool) -> bool {
+    async fn one(&self, logs: &mut Option<Logs>, at: usize, item: &Chosen) -> bool {
         let found = parsed(&item.id).and_then(|(tag, hash, _)| Some((self.keeper(tag)?, hash, item.subject.as_deref()?)));
         let (freed, refused) = match found {
             None => (0, Some(StorageRefusal::Changed.into())),
             Some((keeper, hash, subject)) => {
-                let Some(told) = self.remove(logs, at, keeper, hash, subject, force).await else { return false };
+                let Some(told) = self.remove(logs, at, keeper, hash, subject, item.loss).await else { return false };
                 told
             }
         };
@@ -833,7 +847,7 @@ impl House {
         keeper: &Arc<dyn Keeper>,
         hash: &str,
         subject: &str,
-        force: bool,
+        loss: Loss,
     ) -> Option<(u64, Option<Refused>)> {
         let kind = keeper.kind();
         if kind == StorageKind::Attachments {
@@ -848,6 +862,7 @@ impl House {
         }
         let mut around = self.lock().around.clone();
         if matches!(kind, StorageKind::Conversations | StorageKind::AgentWork) {
+            around.held = Arc::new(self.parts.conversations.held());
             match self.parts.conversations.sessions().await {
                 Ok(sessions) => around.sessions = Arc::new(sessions.into_iter().map(|session| (session.id.clone(), session)).collect()),
                 Err(message) => return Some((0, Some(Refused(StorageRefusal::Unknown, Some(message))))),
@@ -882,8 +897,11 @@ impl House {
         if !ours() {
             return None;
         }
-        let removal = Removal { subject, same: &same, force, around: &around, ours: &ours, cancel: &self.parts.work.stop };
-        let refused = keeper.remove(&removal).await.err();
+        let removal = Removal { subject, same: &same, loss, around: &around, ours: &ours, cancel: &self.parts.work.stop };
+        let refused = match self.way_to(&paths, &ours).await {
+            Ok(()) => keeper.remove(&removal).await.err(),
+            Err(refused) => Some(refused),
+        };
         let touched =
             refused.as_ref().is_none_or(|Refused(reason, _)| matches!(reason, StorageRefusal::Locked | StorageRefusal::Refused | StorageRefusal::Unknown));
         let freed = if touched { self.look_again(paths).await } else { 0 };
@@ -893,6 +911,17 @@ impl House {
             found.retain(|found| found.subject != subject);
         }
         Some((freed, refused))
+    }
+
+    /// The last check of where those of `paths` lie that are in the data folder. What they are now, their owner asks itself again.
+    async fn way_to(&self, paths: &[PathBuf], ours: &Ours) -> Result<(), Refused> {
+        let (data, paths, ours) = (self.parts.data.clone(), paths.to_vec(), super::keepers::StillOurs(ours.clone()));
+        let checked = on_lane(self.parts.lane, &self.parts.work.stop, move |lane| {
+            let last = mixdog_statefile::Last { owned: ours.holds(), unused: true, unchanged: true, allowed: true };
+            paths.iter().filter(|path| path.starts_with(&data)).try_for_each(|path| mixdog_statefile::last_check(lane, &data, path, last))
+        });
+        let why = checked.await.unwrap_or(Err("it could not be looked at"));
+        why.map_err(|why| Refused(StorageRefusal::Unknown, Some(why.to_owned())))
     }
 
     /// Measures what is at `paths` now: the bytes it takes less than was known.
@@ -960,7 +989,7 @@ impl House {
         let begun = told.begun.and_then(|at| Some((at, told.items.get(at)?)));
         self.prepare(&mut logs, begun.iter().map(|(_, item)| *item), &self.parts.work.stop).await;
         if let Some((at, item)) = begun {
-            self.one(&mut logs, at, item, told.force).await;
+            self.one(&mut logs, at, item).await;
         }
         self.collect().await;
         drop(logs);

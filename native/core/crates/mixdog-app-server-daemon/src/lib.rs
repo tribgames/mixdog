@@ -424,7 +424,7 @@ fn start_after_ready_tasks(
     // Blob reclamation shares the migration `behind` gate with sub-agent retention: nothing is reaped while the earlier
     // version's sessions are still converting.
     let migration_ready = Arc::new(std::sync::atomic::AtomicBool::new(behind.is_none()));
-    let sweep = core.sweep_store(sweep_dir, stop.clone());
+    let sweep = core.sweep_store(sweep_dir, started.ownership().clone(), stop.clone());
     if acp_tools::DELETES_STORED_DATA {
         sweep.attach_blobs(sweep_store::BlobReaper::new(sweep_dir, maintenance_io, started.ownership().clone(), migration_ready.clone()));
     }

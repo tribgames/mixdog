@@ -11,6 +11,7 @@ use mixdog_app_protocol::v2::storage::StorageCleanState;
 use mixdog_app_protocol::v2::storage::StorageKind;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
+use mixdog_scm::worktree::removal::Loss;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -22,6 +23,9 @@ pub struct Chosen {
     pub subject: Option<String>,
     pub kind: Option<StorageKind>,
     pub name: String,
+    /// What the person agreed to lose with it.
+    #[serde(default)]
+    pub loss: Loss,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -31,7 +35,6 @@ pub enum Line {
         run: String,
         kind: Option<StorageKind>,
         at: i64,
-        force: bool,
         items: Vec<Chosen>,
         /// What the choice left of its place.
         #[serde(default)]
@@ -57,7 +60,6 @@ pub enum Line {
 pub struct Told {
     pub run: StorageCleanRun,
     pub items: Vec<Chosen>,
-    pub force: bool,
     pub left: u32,
     pub finished: bool,
     /// Items without an end, that were begun.
@@ -97,7 +99,7 @@ impl Journal {
         let text = mixdog_fsio::read(lane, &self.0).ok()?;
         // The last line may be cut off: what it was to tell of had not begun.
         let mut lines = text.split(|byte| *byte == b'\n').map_while(|line| serde_json::from_slice::<Line>(line).ok());
-        let Some(Line::Run { run, kind, at, force, items, left }) = lines.next() else { return None };
+        let Some(Line::Run { run, kind, at, items, left }) = lines.next() else { return None };
         let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
         let run = StorageCleanRun {
             run_id: run,
@@ -113,7 +115,7 @@ impl Journal {
             started_at: at,
             finished_at: None,
         };
-        let mut told = Told { run, items, force, left, finished: false, begun: None, blobs: Vec::new() };
+        let mut told = Told { run, items, left, finished: false, begun: None, blobs: Vec::new() };
         for line in lines {
             told.run.seq += 1;
             match line {

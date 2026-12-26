@@ -91,6 +91,9 @@ impl Retired {
 pub struct RetiredLink {
     pub rel: String,
     pub target: String,
+    /// `file` or `directory`; an earlier version did not write it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]

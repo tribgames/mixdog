@@ -238,10 +238,10 @@ async fn a_checkpoint_replaced_since_it_was_judged_is_kept_with_what_it_judged()
     let name = format!("{}.json", checkpoint_key("sess_a", "/elsewhere"));
     account.conversation(&id(1));
     account.record(&name, &format!(r#"{{"conversation_id":"{}"}}"#, id(1)));
-    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), later).unwrap();
+    let judged = unowned(&mixdog_fsio::Unlaned, data.path(), &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), later).unwrap();
     assert_eq!(judged.len(), 1);
     let resumed = account.record(&name, &format!(r#"{{"conversation_id":"{}","session":"sess_a"}}"#, id(2)));
-    assert_eq!(judged[0].remove(&mixdog_fsio::Unlaned, later, MIN_AGE), Freed::default());
+    assert_eq!(judged[0].remove(&mixdog_fsio::Unlaned, later, MIN_AGE, true), Freed::default());
     assert!(resumed.exists() && account.left(&id(1)) == 8);
 }
 
@@ -258,11 +258,11 @@ async fn a_conversation_claimed_since_it_was_judged_is_kept_after_its_process_en
         set_age(file, HOURS);
     }
     let now = SystemTime::now();
-    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), now).unwrap();
+    let judged = unowned(&mixdog_fsio::Unlaned, data.path(), &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), now).unwrap();
     let process = ProcessFiles::new(&account.dir, Some(io));
     process.claim(&id(1)).await.unwrap();
     drop(process);
-    assert_eq!((judged.len(), judged[0].remove(&mixdog_fsio::Unlaned, now, MIN_AGE)), (1, Freed::default()));
+    assert_eq!((judged.len(), judged[0].remove(&mixdog_fsio::Unlaned, now, MIN_AGE, true)), (1, Freed::default()));
     assert!(database.exists());
 }
 
@@ -298,6 +298,14 @@ async fn nothing_behind_a_link_is_removed() {
         drop(TempDirGuard::for_session(&account.dir, &id(1), None));
         assert_eq!(tree(&elsewhere), before, "{linked}");
     }
+
+    let root = tempfile::tempdir().unwrap();
+    let account = Account::new(&root.path().join("data"));
+    account.conversation(&id(1));
+    std::fs::rename(root.path().join("data/acp-agents"), root.path().join("elsewhere")).unwrap();
+    link_dir(&root.path().join("elsewhere"), &root.path().join("data").join("acp-agents"));
+    sweep(&root.path().join("data"), later).await;
+    assert_eq!(account.left(&id(1)), 8, "the folder above them all");
 
     // The data folder itself may be one: the user put it there.
     let root = tempfile::tempdir().unwrap();

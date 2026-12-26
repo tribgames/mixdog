@@ -1578,17 +1578,28 @@ impl Real {
     }
 
     /// The idle sweep's store (session/manager/idle-cleanup.mjs): rows from the session index, closes through the directory; `stop` is its shutdown.
-    pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
-        let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), data_dir.join("sessions")));
-        let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io);
+    pub fn sweep_store(
+        &self,
+        data_dir: &std::path::Path,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        stop: tokio_util::sync::CancellationToken,
+    ) -> Arc<crate::sweep_store::DirectorySweepStore> {
+        let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), self.held_sessions(), data_dir.join("sessions")));
+        let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io, ownership.clone());
         let session_files = mixdog_ai::providers::antigravity_cli::SessionFiles::new(data_dir, self.maintenance_io)
-            .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none());
+            .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none())
+            .with_ownership(Arc::new(move || ownership.revalidate().is_ok()));
         Arc::new(
             crate::sweep_store::DirectorySweepStore::new(rows, self.directory.clone(), stop)
                 .with_scratch(scratch)
                 .with_agent_storage(self.acp_storage.clone())
                 .with_session_files(session_files),
         )
+    }
+
+    fn held_sessions(&self) -> crate::temp_sweep::HeldSessions {
+        let (directory, exec) = (self.directory.clone(), self.exec.clone());
+        Arc::new(move || directory.held_ids().into_iter().chain(exec.temp_owners()).map(|id| id.as_str().to_owned()).collect())
     }
 
     /// The sweeps of what the sessions leave to be thrown away; `migration_ready` is off while an earlier version's sessions convert.
@@ -1600,6 +1611,7 @@ impl Real {
     ) -> Arc<crate::temp_sweep::TempSweeper> {
         let sessions = Arc::new(crate::temp_sweep::CoreTempSessions {
             index: self.catalog_index.clone(),
+            held: self.held_sessions(),
             directory: self.directory.clone(),
             exec: self.exec.clone(),
             terminal: self.terminal.clone(),
@@ -1630,6 +1642,7 @@ impl Real {
             data: data.clone(),
             lane,
             index: self.catalog_index.clone(),
+            held: self.held_sessions(),
             directory: self.directory.clone(),
             temps: temps.sessions().clone(),
             ownership,
@@ -3877,7 +3890,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             )))
             .with_root_cleanup(Arc::new(trusted_root_cleanup))
             .with_settings(Arc::new(mixdog_core_config::config::ConfigWorktreeSettings::new(config.clone())))
-            .with_activity(Arc::new(mixdog_scm::worktree::activity::Activity::new(&b.data_dir))),
+            .with_activity(Arc::new(mixdog_scm::worktree::activity::Activity::new(&b.data_dir)))
+            .with_ownership({
+                let ownership = ownership.clone();
+                Arc::new(move || ownership.revalidate().is_ok())
+            }),
     );
     let snapshot_cleanups = mixdog_core_session::session::worktree::SnapshotCleanups::new();
     // The sessions the worktree jobs and the workspaces ask about (wu-scm-10), and the live-session ids, each ONE value shared by `WorktreeMaintenance`,
@@ -3907,7 +3924,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         )
         .with_first_removal_notice({
             let notices = desktop_notices.clone();
-            Arc::new(move |count| notices.worktrees_first_cleanup(count))
+            Arc::new(move |first| match first {
+                mixdog_scm::worktree::maintenance::FirstRemoval::Coming(count) => notices.worktrees_first_cleanup(count),
+                mixdog_scm::worktree::maintenance::FirstRemoval::Done(count) => notices.worktrees_removed_for_space(count),
+            })
         }),
     );
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
@@ -4884,10 +4904,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             }),
             reclaimers,
             notices: desktop_notices.clone(),
-            dismissed_at: {
+            dismissed: {
                 let config = config.clone();
-                Arc::new(move || config.get(mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT)?.as_i64())
+                Arc::new(move || {
+                    let away = config.get(mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT)?;
+                    let at = away.as_i64().or_else(|| away["at"].as_i64())?;
+                    Some(mixdog_core_base::disk_watch::Dismissal { volume: away["volume"].as_str().map(str::to_owned), at })
+                })
             },
+            worked: Arc::new(mixdog_store::log_epoch::latest),
             now: now_ms.clone(),
             reserve: Some((disk_reserve, b.tokens.maintenance_io)),
         });

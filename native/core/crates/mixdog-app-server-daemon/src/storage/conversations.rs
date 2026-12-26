@@ -29,6 +29,7 @@ use super::keepers::Refused;
 use super::keepers::Removal;
 use super::keepers::Session;
 use super::on_lane;
+use crate::temp_sweep::HeldSessions;
 use crate::temp_sweep::Standing;
 use crate::temp_sweep::TempSessions;
 
@@ -40,6 +41,8 @@ pub trait Conversations: Send + Sync {
     /// Whether this core still owns the data folder: asked before anything of it is deleted or written.
     fn owns(&self) -> bool;
     async fn sessions(&self) -> Result<Vec<Session>, String>;
+    /// [`crate::temp_sweep::HeldSessions`], asked before [`Self::sessions`].
+    fn held(&self) -> Vec<String>;
     /// Whether anything of the session runs or may use its files; `true` when that is not known.
     async fn in_use(&self, id: &str) -> bool;
     /// The conversations at work now.
@@ -59,6 +62,7 @@ pub struct CoreConversations {
     pub data: PathBuf,
     pub lane: MaintenanceIo,
     pub index: Arc<SqliteStore>,
+    pub held: HeldSessions,
     pub directory: Arc<SessionDirectory>,
     pub temps: Arc<dyn TempSessions>,
     pub ownership: Arc<dyn Ownership>,
@@ -95,6 +99,10 @@ impl Conversations for CoreConversations {
         Ok(listed.into_iter().map(|listed| session(listed.row)).collect())
     }
 
+    fn held(&self) -> Vec<String> {
+        (self.held)()
+    }
+
     async fn in_use(&self, id: &str) -> bool {
         self.temps.in_use(id).await
     }
@@ -110,7 +118,7 @@ impl Conversations for CoreConversations {
     }
 
     async fn is_unread(&self, id: &str) -> Result<bool, String> {
-        Ok(matches!(self.temps.standing(id).await?, Standing::Agent { heard: false, .. }))
+        Ok(matches!(self.temps.standing(id).await?, Standing::Agent { heard: false }))
     }
 
     async fn delete(&self, id: &str, activity: i64, cancel: &CancellationToken) -> Result<bool, String> {
@@ -181,9 +189,9 @@ impl ConversationKeeper {
         found
     }
 
-    /// The folders of tool results no listed session owns, with the files in them.
+    /// The folders of tool results no session there is owns, with the files in them.
     async fn results(&self, around: &Around, cancel: &CancellationToken) -> Option<Vec<(String, Vec<PathBuf>, String)>> {
-        let owned: HashSet<String> = around.sessions.keys().map(|id| segment_key(&safe_segment(id))).collect();
+        let owned: HashSet<String> = around.sessions.keys().chain(&*around.held).map(|id| segment_key(&safe_segment(id))).collect();
         let data = self.data.clone();
         on_lane(self.lane, cancel, move |lane| {
             let root = data.join("tool-results");
@@ -208,7 +216,7 @@ impl ConversationKeeper {
         let results = self.results(removal.around, removal.cancel).await.ok_or(StorageRefusal::Unknown)?;
         let Some((_, files, stamp)) = results.into_iter().find(|(found, ..)| found == segment) else {
             // Gone, or a session owns it again.
-            let owned = removal.around.sessions.keys().any(|id| segment_key(&safe_segment(id)) == segment_key(segment));
+            let owned = removal.around.sessions.keys().chain(&*removal.around.held).any(|id| segment_key(&safe_segment(id)) == segment_key(segment));
             return if owned { Err(StorageRefusal::Changed.into()) } else { Ok(()) };
         };
         if !(removal.same)(&stamp) {
@@ -217,11 +225,12 @@ impl ConversationKeeper {
         if !self.sessions.prune_results(segment, files.clone(), removal.cancel).await {
             return Err(StorageRefusal::Unknown.into());
         }
-        let folder = self.data.join("tool-results").join(segment);
+        let (data, ours, folder) = (self.data.clone(), removal.ours.clone(), self.data.join("tool-results").join(segment));
         let whole = CancellationToken::new();
         let left = on_lane(self.lane, &whole, move |lane| {
             let left = files.iter().any(|path| mixdog_fsio::symlink_metadata(lane, path).is_ok());
-            if !left {
+            let last = mixdog_statefile::Last { owned: ours(), unused: true, unchanged: !left, allowed: true };
+            if mixdog_statefile::last_check(lane, &data, &folder, last).is_ok() {
                 let _ = mixdog_fsio::remove_dir(lane, &folder);
             }
             left

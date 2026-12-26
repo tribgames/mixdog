@@ -16,6 +16,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use super::millis;
+
 /// How long the size of a folder stands while its own times say nothing: what changes deep in it leaves them as they are.
 const STANDS: Duration = Duration::from_secs(24 * 60 * 60);
 /// The same of a folder something works in.
@@ -41,10 +43,6 @@ struct Leaf {
     /// The path's own time and size when it was measured, and when that was (epoch ms).
     stamp: (u64, u64),
     at: u64,
-}
-
-fn millis(at: SystemTime) -> u64 {
-    u64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn stamp_of(meta: &std::fs::Metadata) -> (u64, u64) {

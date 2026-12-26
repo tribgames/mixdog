@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use mixdog_statefile::Last;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
@@ -22,9 +23,9 @@ use crate::worktree::names;
 use crate::worktree::no_index_refresh;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::AutoOptions;
-use crate::worktree::removal::CACHEDIR_SIGNATURE;
 use crate::worktree::removal::FULL_STATUS;
 use crate::worktree::removal::below;
+use crate::worktree::removal::is_build_cache;
 use crate::worktree::removal::split_status;
 use crate::worktree::setup_claim::ask_reinstall;
 use crate::worktree::setup_claim::session_root;
@@ -79,9 +80,7 @@ impl Worktrees {
                         package.sources.iter().all(|source| !changed.contains(source) && below(&base, source).is_file()) && folder.starts_with(&root);
                     return restorable.then(|| Reproducible { rel: rel.to_owned(), installed: true });
                 }
-                let cache = rel.rsplit('/').next() == Some("__pycache__")
-                    || std::fs::read(folder.join("CACHEDIR.TAG")).is_ok_and(|bytes| bytes.starts_with(CACHEDIR_SIGNATURE.as_bytes()));
-                cache.then(|| Reproducible { rel: rel.to_owned(), installed: false })
+                is_build_cache(&folder).then(|| Reproducible { rel: rel.to_owned(), installed: false })
             };
             ignored.iter().filter_map(known).collect::<Vec<_>>()
         })
@@ -171,16 +170,21 @@ impl Worktrees {
             written => written.map(|()| true)?,
         };
         let count = folders.len();
-        let (base, id) = (PathBuf::from(&checked.path), checked.id.clone());
+        let (data, owned, id) = (self.data_dir().to_path_buf(), self.owned(), checked.id.clone());
+        let base = names::managed_path(&data, Path::new(&checked.repo_common_dir), &checked.id);
         let store = names::managed_root(self.data_dir(), Path::new(&checked.repo_common_dir));
         let moved: Vec<(Reproducible, PathBuf)> = on_lane(self.scm().lane, &decided, move || {
             folders
                 .into_iter()
-                .filter_map(|folder| match into_trash(&below(&base, &folder.rel), &store, &id) {
-                    Ok(trash) => Some((folder, trash)),
-                    Err(blocker) => {
-                        tracing::info!("worktree cleanup: kept {} of {id}: {blocker}", folder.rel);
-                        None
+                .filter_map(|folder| {
+                    // Under the caller's hold, which found it unused, as it was judged, and made again by an install or a build.
+                    let last = Last { owned: owned(), unused: true, unchanged: true, allowed: true };
+                    match into_trash(&data, &below(&base, &folder.rel), &store, &id, last) {
+                        Ok(trash) => Some((folder, trash)),
+                        Err(blocker) => {
+                            tracing::info!("worktree cleanup: kept {} of {id}: {blocker}", folder.rel);
+                            None
+                        }
                     }
                 })
                 .collect()

@@ -27,6 +27,7 @@ use crate::golden_tests::scm;
 use crate::worktree::errors;
 use crate::worktree::idle::FolderUsers;
 use crate::worktree::maintenance::CleanupOptions;
+use crate::worktree::maintenance::FirstRemoval;
 use crate::worktree::maintenance::SessionActivity;
 use crate::worktree::maintenance::SessionSource;
 use crate::worktree::maintenance::ShellJob;
@@ -35,6 +36,7 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
 use crate::worktree::registry::WorktreeRecord;
+use crate::worktree::removal::Loss;
 use crate::worktree::restore::Checkout;
 use crate::worktree::settings::WorktreeSettings;
 
@@ -811,7 +813,7 @@ async fn both_states_are_listed_and_one_can_be_made_again_or_kept() {
     assert_eq!(world.pass(40 * DAY).await["removed"], json!([first.id]));
 }
 
-/// Chosen among others once its conversation is gone, the one the user keeps stays, forced or not; the other goes. A deletion
+/// Chosen among others once its conversation is gone, the one the user keeps stays, its loss agreed to or not; the other goes. A deletion
 /// decided before work came into the folder is not finished over it.
 #[tokio::test]
 async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
@@ -823,15 +825,15 @@ async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
     let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
     let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
     let listed = async |id: &str| world.worktrees.inspected(Some(id), &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
-    let remove = async |id: &str, force: bool| world.worktrees.remove_chosen(id, force, &world.sessions(), &live, &ours, &world.cancel).await;
+    let remove = async |id: &str, loss: Loss| world.worktrees.remove_chosen(id, loss, &world.sessions(), &live, &ours, &world.cancel).await;
     let row = listed(&kept.id).await;
     assert_eq!((&row["removable"], &row["pinned"], &row["favorite"]), (&json!(true), &json!(false), &json!(false)));
 
     // Kept between the choice and the removal.
     world.worktrees.set_pinned(&kept.id, true, &world.cancel).await.unwrap();
     assert_eq!(listed(&kept.id).await["pinned"], true);
-    for force in [false, true] {
-        let refused = remove(&kept.id, force).await.unwrap_err();
+    for loss in [Loss::default(), Loss { uncommitted: 9, unmerged: 9 }] {
+        let refused = remove(&kept.id, loss).await.unwrap_err();
         assert!(matches!(refused.detail(), Some(mixdog_protocol::DomainErrorDetail::WorktreeBusyJobs { kept: Some(why), .. }) if why == "pinned"));
     }
     assert!(Path::new(&kept.path).join("a.txt").exists());
@@ -844,11 +846,75 @@ async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
     let draft = Path::new(&worked.path).join("draft.txt");
     std::fs::write(&draft, "mine").unwrap();
     assert_eq!(listed(&worked.id).await["decided"], false);
-    assert_eq!(remove(&worked.id, false).await.unwrap_err().code(), Some(errors::WORKTREE_DIRTY));
+    assert_eq!(remove(&worked.id, Loss::default()).await.unwrap_err().code(), Some(errors::WORKTREE_DIRTY));
     assert!(draft.exists());
 
-    assert_eq!(remove(&other.id, false).await.unwrap()["removed"], true);
+    assert_eq!(remove(&other.id, Loss::default()).await.unwrap()["removed"], true);
     assert!(!Path::new(&other.path).exists());
+}
+
+/// A chosen worktree goes with the work the user agreed to lose and with nothing more: not with a file or commit that came later, a
+/// repository of its own, a merge under way or somebody at work in it. Its commits stay in git.
+#[tokio::test]
+async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    world.ignore("*.sqlite\n");
+    world.know(|known| known.stored.clear());
+    for record in [&first, &second] {
+        world.worktrees.remove_owner_lease(record, &world.cancel).await.unwrap();
+    }
+    let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
+    let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
+    let remove = async |record: &WorktreeRecord, uncommitted: u64, unmerged: u64| {
+        let loss = Loss { uncommitted, unmerged };
+        world.worktrees.remove_chosen(&record.id, loss, &world.sessions(), &live, &ours, &world.cancel).await
+    };
+    let path = PathBuf::from(&first.path);
+    let stays = async |uncommitted: u64, unmerged: u64, code: &str, why: &str| {
+        let kept = remove(&first, uncommitted, unmerged).await;
+        assert_eq!(kept.expect_err(why).code(), Some(code), "{why}");
+        assert!(path.join("draft.txt").exists() && world.record(&first.id).await.unwrap().state == "ready", "{why}");
+    };
+    std::fs::write(path.join("done.txt"), "done").unwrap();
+    commit(&path, "mine");
+    std::fs::write(path.join("draft.txt"), "mine").unwrap();
+    std::fs::write(path.join("app.sqlite"), "mine").unwrap();
+    let head = rev(&path, "HEAD");
+    stays(1, 1, errors::WORKTREE_DIRTY, "the ignored file was not told").await;
+    stays(2, 0, errors::WORKTREE_UNMERGED, "the commit was not told").await;
+
+    *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("later.txt"), "mine").unwrap()));
+    stays(2, 1, errors::WORKTREE_BUSY_JOBS, "a file came as the folder was taken: it changed").await;
+    std::fs::remove_file(path.join("later.txt")).unwrap();
+
+    std::fs::create_dir_all(path.join("own")).unwrap();
+    git(&path.join("own"), &["init", "-q"]);
+    std::fs::write(path.join("own/kept.txt"), "mine").unwrap();
+    stays(9, 9, errors::WORKTREE_DIRTY, "a repository of its own").await;
+    std::fs::remove_dir_all(path.join("own")).unwrap();
+
+    let merging = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("MERGE_HEAD");
+    std::fs::write(&merging, format!("{head}\n")).unwrap();
+    stays(9, 9, errors::WORKTREE_DIRTY, "a merge under way").await;
+    std::fs::remove_file(&merging).unwrap();
+
+    world.users.busy.store(true, Ordering::SeqCst);
+    stays(2, 1, errors::WORKTREE_BUSY_JOBS, "somebody at work").await;
+    world.users.busy.store(false, Ordering::SeqCst);
+
+    let gone = remove(&first, 2, 1).await.unwrap();
+    assert!(gone["removed"] == true && !path.exists(), "{gone}");
+    assert_eq!(rev(&world.repo, &format!("refs/heads/{}", first.branch.as_deref().unwrap())), head);
+
+    // Its folder is gone, its commit is not merged.
+    let path = PathBuf::from(&second.path);
+    std::fs::write(path.join("done.txt"), "done").unwrap();
+    commit(&path, "mine");
+    let head = rev(&path, "HEAD");
+    std::fs::remove_dir_all(&path).unwrap();
+    assert_eq!(remove(&second, 0, 0).await.unwrap_err().code(), Some(errors::WORKTREE_UNMERGED));
+    assert_eq!(remove(&second, 0, 1).await.unwrap()["removed"], true);
+    assert_eq!(rev(&world.repo, &format!("refs/heads/{}", second.branch.as_deref().unwrap())), head);
 }
 
 /// The very first removal is announced with how many go, and waits for the next hourly pass; a full volume is told and not kept waiting.
@@ -858,7 +924,7 @@ async fn the_first_removal_is_announced_and_waits_for_the_next_hour() {
     std::fs::write(Path::new(&second.path).join("draft.txt"), "mine").unwrap();
     let marker = world.store().join("first-cleanup.json");
     std::fs::remove_file(&marker).unwrap();
-    let told: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let told: Arc<Mutex<Vec<FirstRemoval>>> = Arc::default();
     let pass = async |later: i64| {
         let sink = told.clone();
         let options = CleanupOptions { notice: Arc::new(move |going| sink.lock().unwrap().push(going)), ..world.at(later) };
@@ -866,9 +932,19 @@ async fn the_first_removal_is_announced_and_waits_for_the_next_hour() {
     };
     assert_eq!(pass(HOUR).await, (json!([]), vec![]), "nothing goes, nothing is said");
     let day = 25 * HOUR;
-    assert_eq!(pass(day).await, (json!([]), vec![1]));
-    assert_eq!(pass(day + 3 * MINUTE).await, (json!([]), vec![1]), "the second pass of a start");
-    assert_eq!(pass(day + HOUR).await, (json!([first.id]), vec![1]));
+    let coming = FirstRemoval::Coming(1);
+    assert_eq!(pass(day).await, (json!([]), vec![coming]));
+    assert_eq!(pass(day + 3 * MINUTE).await, (json!([]), vec![coming]), "the second pass of a start");
+    // The clock had run ahead when the notice was given, and is set back.
+    std::fs::write(&marker, json!({ "noticedAt": world.began + 40 * DAY }).to_string()).unwrap();
+    assert_eq!(pass(day + HOUR).await, (json!([]), vec![coming]), "the wait begins again");
+    assert_eq!(pass(day + 2 * HOUR).await, (json!([first.id]), vec![coming]));
+
+    restored(world.turn(Path::new(&first.path), "s1").await.unwrap());
+    std::fs::write(&marker, "{").unwrap();
+    assert_eq!(pass(3 * DAY).await, (json!([]), vec![coming, coming]), "a damaged one tells of no notice");
+    told.lock().unwrap().clear();
+    assert_eq!(pass(3 * DAY + HOUR).await, (json!([first.id]), vec![]));
 
     restored(world.turn(Path::new(&first.path), "s1").await.unwrap());
     std::fs::remove_file(&marker).unwrap();
@@ -876,5 +952,121 @@ async fn the_first_removal_is_announced_and_waits_for_the_next_hour() {
     let options = CleanupOptions { notice: Arc::new(move |going| sink.lock().unwrap().push(going)), ..world.at(day) };
     world.worktrees.reclaim_idle_worktrees(&world.sessions(), &options, &world.cancel).await.unwrap();
     assert!(!Path::new(&first.path).exists() && marker.exists());
-    assert_eq!(*told.lock().unwrap(), [1, 1]);
+    assert_eq!(*told.lock().unwrap(), [FirstRemoval::Done(1)], "it does not say that it waits");
+}
+
+/// Recovery deletes what earlier removals left in the trash of a store, and lists nothing through a link on the way there: what a
+/// linked trash or store leads to is somebody's.
+#[tokio::test]
+async fn a_linked_trash_leads_no_recovery_to_the_files_behind_it() {
+    let (world, [first]) = world([FIRST]).await;
+    let mut options = world.at(0);
+    options.settings = Some(WorktreeSettings { auto_cleanup: false, ..a_day() });
+    let pass = async || world.worktrees.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
+    let store = Path::new(&first.path).parent().unwrap().to_path_buf();
+    let theirs = tempfile::tempdir().unwrap();
+    let file = |folder: &str| {
+        let path = theirs.path().join(folder).join("photos").join("one.jpg");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "theirs").unwrap();
+        path
+    };
+    let (behind_trash, behind_store) = (file("a"), file("b/.trash"));
+    link_dir(&theirs.path().join("a"), &store.join(".trash"));
+    link_dir(&theirs.path().join("b"), &world.store().join("0123456789abcdef"));
+    pass().await;
+    assert!(behind_trash.exists() && behind_store.exists());
+
+    // Nor is a checkout moved into it.
+    world.worktrees.set_pinned(&first.id, false, &world.cancel).await.unwrap();
+    assert_eq!(world.pass(25 * HOUR).await["removed"], json!([]));
+    assert!(Path::new(&first.path).join("a.txt").exists() && behind_trash.exists());
+
+    std::fs::remove_dir(store.join(".trash")).or_else(|_| std::fs::remove_file(store.join(".trash"))).unwrap();
+    let left = store.join(".trash/left-1");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("a.txt"), "ours").unwrap();
+    pass().await;
+    assert!(!left.exists());
+}
+
+/// The hour an archived worktree is left alone counts from when it was archived, not from when it was made.
+#[tokio::test]
+async fn an_archived_worktree_has_its_hour_from_the_archiving() {
+    let (world, [first]) = world([FIRST]).await;
+    let mut record = world.record(&first.id).await.unwrap();
+    record.created_at -= 40 * DAY;
+    world.worktrees.put_record(&world.cancel, record).await.unwrap();
+    world.worktrees.remove_owner_lease(&first, &world.cancel).await.unwrap();
+    world.worktrees.set_session_worktrees_disposable(&HashSet::from(["s1".to_owned()]), true, &world.cancel).await.unwrap();
+    let removed = async |later: i64| {
+        let options = CleanupOptions {
+            live: HashSet::new(),
+            current_live: Arc::new(HashSet::new),
+            settings: Some(WorktreeSettings { max_worktrees: 0, unused_days: 0, cleanup_archived: true, ..WorktreeSettings::default() }),
+            ..world.at(later)
+        };
+        world.worktrees.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap()["removed"].clone()
+    };
+    assert_eq!(removed(30 * MINUTE).await, json!([]));
+    assert_eq!(removed(2 * HOUR).await, json!([first.id]));
+}
+
+/// A link made for a folder comes back as one, whatever stands at its target by then.
+#[tokio::test]
+async fn a_restored_link_is_of_the_kind_it_was() {
+    let (world, [first]) = world([FIRST]).await;
+    world.ignore("shared\n");
+    let (link, target) = (Path::new(&first.path).join("shared"), world.data.path().join("elsewhere"));
+    std::fs::create_dir_all(&target).unwrap();
+    link_dir(&target, &link);
+    assert_eq!(world.pass(25 * HOUR).await["removed"], json!([first.id]));
+    std::fs::remove_dir(&target).unwrap();
+    std::fs::write(&target, "a file now").unwrap();
+    restored(world.turn(Path::new(&first.path), "s1").await.unwrap());
+    let meta = std::fs::symlink_metadata(&link).unwrap();
+    assert!(meta.file_type().is_symlink());
+    #[cfg(windows)]
+    assert_ne!(std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x10, 0, "a folder's link");
+}
+
+/// While everything is inside the limits neither git nor the files are asked about any worktree, and beyond them only as far as it
+/// takes to choose.
+#[tokio::test]
+async fn only_what_the_limits_choose_is_looked_into() {
+    let (world, [first, second, third]) = world([FIRST, SECOND, ("s3", "third")]).await;
+    let began = world.began;
+    world.know(|known| {
+        known.activity = [("s1", 1), ("s2", 20), ("s3", 20)].map(|(id, at)| (id.to_owned(), began + at * DAY)).into();
+    });
+    let pass = async |settings: WorktreeSettings, later: i64| {
+        let options = CleanupOptions { settings: Some(settings), ..world.at(later) };
+        let report = world.worktrees.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
+        (report["removed"].clone(), world.worktrees.looks.swap(0, Ordering::SeqCst))
+    };
+    let limits = |max_worktrees: u64, unused_days: u64| WorktreeSettings { max_worktrees, unused_days, ..WorktreeSettings::default() };
+    assert_eq!(pass(limits(15, 30), 25 * DAY).await, (json!([]), 0));
+    assert_eq!(pass(limits(15, 30), 32 * DAY).await, (json!([first.id]), 1), "the old one alone");
+    assert_eq!(pass(limits(1, 0), 25 * DAY).await, (json!([second.id]), 2), "one more than the limit is known to be without work");
+    assert!(Path::new(&third.path).exists());
+}
+
+/// A deletion the user agreed to is not finished over work that came after it: only what was there when it was decided goes.
+#[tokio::test]
+async fn an_agreed_deletion_is_not_finished_over_later_work() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    for record in [&first, &second] {
+        std::fs::write(Path::new(&record.path).join("draft.txt"), "mine").unwrap();
+        let mut deciding = world.record(&record.id).await.unwrap();
+        deciding.state = "deleting".into();
+        let head = rev(Path::new(&record.path), "HEAD");
+        deciding.extra.insert("deleting".into(), json!({ "force": true, "headCommit": head, "startedAt": now_ms() + 1_000, "remaining": [] }));
+        world.worktrees.put_record(&world.cancel, deciding).await.unwrap();
+    }
+    let late = Path::new(&second.path).join("late.txt");
+    std::fs::write(&late, "mine").unwrap();
+    std::fs::File::options().write(true).open(&late).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    assert_eq!(world.pass(0).await["removed"], json!([first.id]));
+    assert!(late.exists());
+    assert_eq!(world.record(&second.id).await.unwrap().state, "ready");
 }

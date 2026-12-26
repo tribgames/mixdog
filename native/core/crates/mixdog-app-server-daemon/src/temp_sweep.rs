@@ -1,10 +1,10 @@
 //! What Mixdog's own sessions leave to be thrown away, and when it goes.
 //!
-//! - The TEMP of a session's commands ([`CommandTemp`]). A finished sub-agent's goes whole an hour after its last turn, once its
-//!   parent ended a turn that could read the report. A conversation's entries go when nothing in them changed for a day,
-//!   then the oldest while the session holds more than 2 GB or all sessions at rest more than 10 GB, but for these two limits
-//!   none that changed in the last two hours.
-//! - The tool results (`<data>/tool-results`) no stored conversation references, a week old.
+//! - The TEMP of a session's commands ([`CommandTemp`]). A finished sub-agent's goes whole once its parent ended a turn that
+//!   could read the report. A conversation's entries go when nothing in them changed for a day, then the oldest while the
+//!   session holds more than 2 GB or all sessions at rest more than 10 GB, but for these two limits none that changed in the
+//!   last two hours. A low disk only makes the next sweep come at once: a conversation finds its files there for the day.
+//! - The tool results (`<data>/tool-results`) no stored conversation references.
 //!
 //! Each session is judged by itself, whatever the others do: one that runs a turn, a command or a job, or left a process, is
 //! skipped, counts towards no limit, and is looked at again every minute until it is free. What lies beside TEMP in a
@@ -37,6 +37,7 @@ use mixdog_core_session::session::SessionDirectory;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
+use mixdog_statefile::Last;
 use mixdog_store::offload_sources::safe_segment;
 use mixdog_store::offload_sources::segment_key;
 use mixdog_store::sqlite::SqliteStore;
@@ -51,9 +52,8 @@ const RETRY_EVERY: Duration = Duration::from_secs(60);
 /// How often a sub-agent whose parent has not read its report yet is.
 const PARENT_EVERY: Duration = Duration::from_secs(5 * 60);
 const TEMPS_EVERY: Duration = Duration::from_secs(60 * 60);
-/// A pass reads the transcript of every session that has old results.
+/// A pass reads the transcript of every session that has results.
 const RESULTS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-const HOUR: Duration = Duration::from_secs(60 * 60);
 const GB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -63,28 +63,10 @@ struct Limits {
     total_bytes: u64,
     /// What changed within this is not taken for the two limits above.
     quota_rest: Duration,
-    /// How long after its last turn a sub-agent's TEMP goes.
-    agent_rest: Duration,
-    results_untouched: Duration,
 }
 
-const STANDING: Limits = Limits {
-    untouched: Duration::from_secs(24 * 60 * 60),
-    session_bytes: 2 * GB,
-    total_bytes: 10 * GB,
-    quota_rest: Duration::from_secs(2 * 60 * 60),
-    agent_rest: HOUR,
-    results_untouched: Duration::from_secs(7 * 24 * 60 * 60),
-};
-/// Everything not in use.
-const FOR_SPACE: Limits = Limits {
-    untouched: Duration::ZERO,
-    session_bytes: 0,
-    total_bytes: 0,
-    quota_rest: Duration::ZERO,
-    agent_rest: Duration::ZERO,
-    results_untouched: Duration::ZERO,
-};
+const STANDING: Limits =
+    Limits { untouched: Duration::from_secs(24 * 60 * 60), session_bytes: 2 * GB, total_bytes: 10 * GB, quota_rest: Duration::from_secs(2 * 60 * 60) };
 
 /// One pass: its limits, the time it judges ages at, and the bytes it freed.
 #[derive(Clone)]
@@ -109,18 +91,31 @@ impl Pass {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Standing {
     Conversation,
-    /// A sub-agent (`sub_agent_retention::member`): when its last turn ended, and whether every parent it has ended a turn
-    /// after that and has none to come.
+    /// A sub-agent (`sub_agent_retention::member`): whether every parent it has ended a turn after its last one and has none to
+    /// come.
     Agent {
-        ended: SystemTime,
         heard: bool,
     },
+}
+
+/// The sessions this process has, stored or not: those open, being opened or being started, and the owners of its commands.
+pub type HeldSessions = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// Every session there is, for whoever asks whose a folder is: what `held` tells and all that are stored. A folder listed
+/// before this is asked and named by none of them is nobody's: a session is held from before its first file until it is stored.
+/// `Err` when the store cannot be read whole.
+pub async fn known_ids(held: &HeldSessions, index: &SqliteStore) -> Result<Vec<String>, String> {
+    let mut ids = held();
+    ids.extend(index.sweep_session_ids().await.map_err(|error| error.to_string())?);
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// What the sweeps ask of the sessions.
 #[async_trait]
 pub trait TempSessions: Send + Sync {
-    /// The id of every session listed. `Err` when they cannot be read: nothing is swept then.
+    /// [`known_ids`]. `Err` when they cannot be read: nothing is swept then.
     async fn known_ids(&self) -> Result<Vec<String>, String>;
     /// `Err` when the session's record cannot be read.
     async fn standing(&self, id: &str) -> Result<Standing, String>;
@@ -143,6 +138,7 @@ pub trait UnusedTemp: Send + Sync {
 /// [`TempSessions`] of the running core.
 pub struct CoreTempSessions {
     pub index: Arc<SqliteStore>,
+    pub held: HeldSessions,
     pub directory: Arc<SessionDirectory>,
     pub exec: Arc<ExecRuntime>,
     pub terminal: Arc<mixdog_spawn::service::TerminalService>,
@@ -234,7 +230,7 @@ impl UnusedTemp for CoreTemp {
 #[async_trait]
 impl TempSessions for CoreTempSessions {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
-        self.index.sweep_session_ids().await.map_err(|error| error.to_string())
+        known_ids(&self.held, &self.index).await
     }
 
     async fn standing(&self, id: &str) -> Result<Standing, String> {
@@ -248,7 +244,7 @@ impl TempSessions for CoreTempSessions {
         for parent in &agent.parent_ids {
             heard = heard && self.directory.heard_by(&ThreadId::from(parent.as_str()), ended).await;
         }
-        Ok(Standing::Agent { ended: SystemTime::UNIX_EPOCH + Duration::from_millis(ended as u64), heard })
+        Ok(Standing::Agent { heard })
     }
 
     async fn in_use(&self, id: &str) -> bool {
@@ -315,7 +311,7 @@ pub struct TempSweeper {
 }
 
 /// The sweeper as the low-disk check calls it: waited for until the core serves, since an answer of nothing freed would keep
-/// the check from asking again for a day.
+/// the check from asking again until some session worked.
 pub struct LateTemps(pub tokio::sync::watch::Receiver<Option<Arc<TempSweeper>>>, pub Arc<crate::storage::Work>);
 
 #[async_trait]
@@ -395,16 +391,14 @@ impl TempSweeper {
         }
     }
 
-    /// Frees what the sweeps would, without their age and size limits: everything disposable that is not in use. A tool result
-    /// written or used again in the last ten minutes counts as in use (`PRUNE_MIN_AGE_MS`), as does the TEMP of a sub-agent
-    /// whose parent has not ended a turn since its report. The bytes freed, what was freed before `cancel` fired included.
+    /// Frees what the sweeps would, now. The bytes freed, what was freed before `cancel` fired included.
     pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
         let _one = tokio::select! {
             biased;
             () = cancel.cancelled() => return 0,
             one = self.sweeping.lock() => one,
         };
-        let pass = Pass::new(FOR_SPACE, cancel);
+        let pass = Pass::new(STANDING, cancel);
         self.sweep_temps(&pass).await;
         self.sweep_results(&pass).await;
         pass.freed()
@@ -486,18 +480,11 @@ impl TempSweeper {
         }
         let whole = match self.sessions.standing(&id).await {
             Ok(Standing::Conversation) => false,
-            Ok(Standing::Agent { heard: false, .. }) => {
+            Ok(Standing::Agent { heard: false }) => {
                 self.owe(&id, PARENT_EVERY);
                 return None;
             }
-            Ok(Standing::Agent { ended, heard: true }) => {
-                let left = pass.limits.agent_rest.saturating_sub(pass.now.duration_since(ended).unwrap_or_default());
-                if !left.is_zero() {
-                    self.owe(&id, left);
-                    return None;
-                }
-                true
-            }
+            Ok(Standing::Agent { heard: true }) => true,
             Err(error) => {
                 tracing::debug!(id, error, "a session's TEMP is left: what the session is could not be read");
                 return None;
@@ -536,7 +523,7 @@ impl TempSweeper {
             if !names.is_empty() && !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
                 return false;
             }
-            remove_folder(lane, &data, &temp.taken_out(), &pass.cancel, &pass.freed);
+            remove_taken_out(lane, &data, &temp, &*ownership, &pass);
             true
         };
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)
@@ -546,13 +533,13 @@ impl TempSweeper {
         if !self.migration_ready.load(Ordering::Acquire) {
             return;
         }
+        let data = self.data_dir.clone();
+        let Ok(folders) = on_lane(self.lane, &pass.cancel, move |lane| results(lane, &data)).await else { return };
         let Ok(ids) = self.sessions.known_ids().await else { return };
         let mut owners: HashMap<String, Vec<String>> = HashMap::new();
         for id in ids {
             owners.entry(segment_key(&safe_segment(&id))).or_default().push(id);
         }
-        let (data, now, untouched) = (self.data_dir.clone(), pass.now, pass.limits.results_untouched);
-        let Ok(folders) = on_lane(self.lane, &pass.cancel, move |lane| old_results(lane, &data, now, untouched)).await else { return };
         for (segment, files) in folders {
             if pass.cancel.is_cancelled() || self.ownership.revalidate().is_err() {
                 return;
@@ -720,15 +707,23 @@ fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, out: &Path, n
     }
 }
 
-/// Removes `dir`, a folder under `data`, and all it holds; whether it is gone. A link, `dir` itself included, is removed and what
-/// it leads to left alone; nothing is removed through a link on the way to `dir`, or where something is mounted below it. What
-/// cannot be removed is passed over and the rest goes.
-pub(crate) fn remove_folder(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, stop: &CancellationToken, freed: &AtomicU64) -> bool {
+/// Deletes what was taken out of a session's TEMP. What was taken out is nobody's any more: no command knows its name.
+fn remove_taken_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTemp, ownership: &dyn Ownership, pass: &Pass) {
+    let last = Last { owned: ownership.revalidate().is_ok(), unused: true, unchanged: true, allowed: true };
+    remove_folder(lane, data, &temp.taken_out(), last, &pass.cancel, &pass.freed);
+}
+
+/// Removes `dir`, a folder under `data`, and all it holds, if `last` and [`mixdog_statefile::last_check`] let it go; whether it
+/// is gone. A link, `dir` itself included, is removed and what it leads to left alone; nothing is removed where something is
+/// mounted below it. What cannot be removed is passed over and the rest goes.
+pub(crate) fn remove_folder(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, last: Last, stop: &CancellationToken, freed: &AtomicU64) -> bool {
     let unlink = |path: &Path| mixdog_fsio::remove_file(lane, path).or_else(|_| mixdog_fsio::remove_dir(lane, path)).is_ok();
-    match mixdog_statefile::link_below(lane, data, dir) {
-        Some(link) if link == dir && mixdog_fsio::is_symlink(lane, dir) => return unlink(dir),
-        Some(_) => return false,
-        None => {}
+    if let Err(why) = mixdog_statefile::last_check(lane, data, dir, last) {
+        tracing::debug!(dir = %dir.display(), why, "a folder is left");
+        return false;
+    }
+    if mixdog_fsio::is_symlink(lane, dir) {
+        return unlink(dir);
     }
     let Ok(real) = mixdog_fsio::canonicalize(lane, dir) else { return false };
     if mounted(mixdog_workspace::localfs::mount_points().as_deref(), &real) {
@@ -780,9 +775,9 @@ pub(crate) fn remove_folder(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Pat
     matches!(mixdog_fsio::exists(lane, dir), Ok(false))
 }
 
-/// The results of each folder of `<data>/tool-results` unchanged for `untouched`, with their size. Only the files a session's
-/// results are, in folders named as sessions' are.
-fn old_results(lane: &InLane<MaintenanceIo>, data: &Path, now: SystemTime, untouched: Duration) -> Vec<(String, Vec<(PathBuf, u64)>)> {
+/// The results in each folder of `<data>/tool-results`, with their size. Only the files a session's results are, in folders
+/// named as sessions' are.
+fn results(lane: &InLane<MaintenanceIo>, data: &Path) -> Vec<(String, Vec<(PathBuf, u64)>)> {
     let root = data.join("tool-results");
     let mut found = Vec::new();
     for segment in mixdog_statefile::list_dir(lane, &root).unwrap_or_default() {
@@ -791,14 +786,12 @@ fn old_results(lane: &InLane<MaintenanceIo>, data: &Path, now: SystemTime, untou
             continue;
         }
         let Ok(listed) = mixdog_fsio::read_dir(lane, &folder) else { continue };
-        let old = |path: &Path| {
+        let size = |path: &Path| {
             mixdog_rt::job_progress();
-            let meta = mixdog_fsio::symlink_metadata(lane, path).ok().filter(std::fs::Metadata::is_file)?;
-            let old = |at: SystemTime| now.duration_since(at).unwrap_or_default() >= untouched;
-            (old(changed_at(&meta)) && old(arrived_at(lane, path, &meta)?)).then_some(meta.len())
+            Some(mixdog_fsio::symlink_metadata(lane, path).ok().filter(std::fs::Metadata::is_file)?.len())
         };
         let results = listed.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt"));
-        let files: Vec<(PathBuf, u64)> = results.filter_map(|path| old(&path).map(|bytes| (path, bytes))).collect();
+        let files: Vec<(PathBuf, u64)> = results.filter_map(|path| size(&path).map(|bytes| (path, bytes))).collect();
         if !files.is_empty() {
             found.push((segment, files));
         }

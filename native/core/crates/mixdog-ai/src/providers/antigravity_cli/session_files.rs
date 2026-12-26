@@ -39,8 +39,9 @@ const SERVER_FOLDER: &str = "antigravity-acp";
 pub(super) const RECORDS: &str = "mixdog-sessions";
 /// One locked file for each conversation an `agy` process has open.
 const CLAIMS: &str = "mixdog-live";
-/// Files changed more recently than this may be of a conversation whose process has not named or claimed it yet. It is also
-/// how far apart the passes are: nothing gets old enough sooner.
+/// Files changed more recently than this may be of a conversation whose process has not named or claimed it yet: `agy` makes
+/// them before it tells us their id, and no session can claim them until then. It is also how far apart the passes are:
+/// nothing gets old enough sooner.
 const MIN_AGE: Duration = Duration::from_secs(60 * 60);
 /// The age for what an earlier version left without stating its session or claiming it: the idle time after which a
 /// sub-agent's session is deleted (`sub_agent_retention::DELETE_AFTER_MS`).
@@ -128,7 +129,7 @@ fn checkpoint_keys(session: &str, cwds: &[String]) -> HashSet<String> {
     cwds.iter().chain(&own).map(|cwd| checkpoint_key(session, cwd)).collect()
 }
 
-/// A Mixdog session the catalog lists.
+/// A Mixdog session the catalog lists, or the process has.
 pub struct StoredSession {
     pub id: String,
     /// Every folder it is known to have worked in.
@@ -200,7 +201,7 @@ impl Record {
         matches!(Self::read(proof, self.path.clone(), &self.key), Ok(Some(found)) if found == *self)
     }
 
-    /// A young one is owned whatever it states: its session may not be stored yet, or its turn is just taking it.
+    /// A young one is owned whatever it states: its turn may just be taking it.
     fn is_owned(&self, owners: &Owners, now: SystemTime) -> bool {
         let settled = if self.session.is_some() { MIN_AGE } else { UNSTATED_AGE };
         now.duration_since(self.modified).unwrap_or_default() < settled || (!is_cut_off(&self.path) && owners.hold(self))
@@ -290,6 +291,7 @@ impl Freed {
 
 /// A conversation nothing owns, and the checkpoints that still name it.
 struct Unowned {
+    data: PathBuf,
     base: PathBuf,
     folder: &'static str,
     id: String,
@@ -300,9 +302,14 @@ impl Unowned {
     /// Removes its files, its checkpoints last: a removal cut short is found again by either. They stay where a process has it
     /// open, where one of them was changed or it was claimed less than `min_age` ago, and where a checkpoint is no longer the
     /// one that was judged.
-    fn remove(&self, proof: &impl WriteProof, now: SystemTime, min_age: Duration) -> Freed {
+    fn remove(&self, proof: &impl WriteProof, now: SystemTime, min_age: Duration, owned: bool) -> Freed {
         let is_old = |changed: SystemTime| min_age.is_zero() || now.duration_since(changed).is_ok_and(|age| age >= min_age);
         let refused = Freed { refused: 1, ..Freed::default() };
+        // Whether it is in use or changed is asked again below, once it is claimed.
+        let last = mixdog_statefile::Last { owned, unused: true, unchanged: true, allowed: true };
+        if mixdog_statefile::last_check(proof, &self.data, &self.base.join(self.folder), last).is_err() {
+            return refused;
+        }
         let claims = self.base.join(CLAIMS);
         let claim = claims.join(&self.id);
         // A turn that gave up meanwhile put its checkpoint back and may have changed nothing else.
@@ -384,8 +391,8 @@ fn is_elsewhere(proof: &impl ReadProof, base: &Path, folder: &str) -> bool {
     held.iter().any(|dir| is_linked(proof, base.parent().unwrap_or(base), dir))
 }
 
-fn unowned(proof: &impl WriteProof, base: &Path, folder: &'static str, owners: &Owners, now: SystemTime) -> io::Result<Vec<Unowned>> {
-    if is_elsewhere(proof, base, folder) {
+fn unowned(proof: &impl WriteProof, data: &Path, base: &Path, folder: &'static str, owners: &Owners, now: SystemTime) -> io::Result<Vec<Unowned>> {
+    if mixdog_statefile::link_below(proof, data, base).is_some() || is_elsewhere(proof, base, folder) {
         return Ok(Vec::new());
     }
     let mut found = BTreeMap::<String, Vec<Record>>::new();
@@ -408,7 +415,7 @@ fn unowned(proof: &impl WriteProof, base: &Path, folder: &'static str, owners: &
         }
     }
     found.retain(|id, _| !owned.contains(id));
-    Ok(found.into_iter().map(|(id, records)| Unowned { base: base.to_path_buf(), folder, id, records }).collect())
+    Ok(found.into_iter().map(|(id, records)| Unowned { data: data.to_path_buf(), base: base.to_path_buf(), folder, id, records }).collect())
 }
 
 /// The conversations in the account's folder `base`, with the session of `sessions` each belongs to.
@@ -466,17 +473,22 @@ fn drop_ended_claims(proof: &impl WriteProof, base: &Path, now: SystemTime) {
     }
 }
 
-/// The runtime folder of each account.
+/// The runtime folder of each account, those reached through a link left out.
 fn accounts(proof: &impl ReadProof, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let runtime = data_dir.join("acp-agents").join("runtime");
+    let linked = |folder: &Path| mixdog_statefile::link_below(proof, data_dir, folder).is_some();
+    if linked(&runtime) {
+        return Ok(Vec::new());
+    }
     let folders = names(proof, &runtime)?.into_iter().map(|name| runtime.join(name));
-    Ok(folders.filter(|account| mixdog_fsio::is_dir(proof, account)).collect())
+    Ok(folders.filter(|account| mixdog_fsio::is_dir(proof, account) && !linked(account)).collect())
 }
 
 /// Removes the files of conversations nothing resumes any more from the data folder's own `agy` folders.
 pub struct SessionFiles {
     data_dir: PathBuf,
     lane: MaintenanceIo,
+    ours: Arc<dyn Fn() -> bool + Send + Sync>,
     retired_server: bool,
     /// When the next pass is due; none before the first one of this process ended.
     next: Mutex<Option<Instant>>,
@@ -484,7 +496,7 @@ pub struct SessionFiles {
 
 impl SessionFiles {
     pub fn new(data_dir: &Path, lane: MaintenanceIo) -> Self {
-        Self { data_dir: data_dir.to_path_buf(), lane, retired_server: false, next: Mutex::default() }
+        Self { data_dir: data_dir.to_path_buf(), lane, ours: Arc::new(|| true), retired_server: false, next: Mutex::default() }
     }
 
     /// No agent of this app runs in `homes/antigravity` any more, so a pass removes the conversations left there too. Its
@@ -492,6 +504,13 @@ impl SessionFiles {
     #[must_use]
     pub fn with_retired_server(mut self, retired: bool) -> Self {
         self.retired_server = retired;
+        self
+    }
+
+    /// `ours`: whether this core still owns the data folder, asked before each removal of a pass.
+    #[must_use]
+    pub fn with_ownership(mut self, ours: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.ours = ours;
         self
     }
 
@@ -514,23 +533,23 @@ impl SessionFiles {
             let mut found = Vec::new();
             for account in accounts(lane, &data_dir)? {
                 drop_ended_claims(lane, &account, now);
-                found.extend(judged(unowned(lane, &account, APP_DATA_DIR, &owners, now)).into_iter().map(|one| (one, MIN_AGE)));
+                found.extend(judged(unowned(lane, &data_dir, &account, APP_DATA_DIR, &owners, now)).into_iter().map(|one| (one, MIN_AGE)));
             }
             if retired_server {
                 let home = data_dir.join("acp-agents").join("homes").join("antigravity");
-                found.extend(judged(unowned(lane, &home, SERVER_FOLDER, &owners, now)).into_iter().map(|one| (one, UNSTATED_AGE)));
+                found.extend(judged(unowned(lane, &data_dir, &home, SERVER_FOLDER, &owners, now)).into_iter().map(|one| (one, UNSTATED_AGE)));
             }
             Ok(found)
         });
         let mut freed = Freed::default();
         let Some(mut found) = listed.await else { return freed };
         while !found.is_empty() && !cancel.is_cancelled() {
-            let (step, stop) = (found.split_off(found.len().saturating_sub(STEP)), cancel.clone());
+            let (step, stop, ours) = (found.split_off(found.len().saturating_sub(STEP)), cancel.clone(), self.ours.clone());
             let removed = self.on_lane(cancel, move |lane| {
                 let mut freed = Freed::default();
                 for (one, min_age) in step.iter().take_while(|_| !stop.is_cancelled()) {
                     mixdog_rt::job_progress();
-                    freed.add(one.remove(lane, now, *min_age));
+                    freed.add(one.remove(lane, now, *min_age, ours()));
                 }
                 Ok(freed)
             });
@@ -563,8 +582,9 @@ impl SessionFiles {
                     if record.session.as_ref().is_some_and(|owner| *owner != session) {
                         continue;
                     }
-                    let one = Unowned { base: base.clone(), folder: APP_DATA_DIR, id: record.conversation.clone(), records: vec![record] };
-                    freed.add(one.remove(lane, now, Duration::ZERO));
+                    let one =
+                        Unowned { data: data_dir.clone(), base: base.clone(), folder: APP_DATA_DIR, id: record.conversation.clone(), records: vec![record] };
+                    freed.add(one.remove(lane, now, Duration::ZERO, true));
                     one.drop_records(lane);
                 }
             }
@@ -626,11 +646,11 @@ impl SessionFiles {
             }
             let records = records(lane, &base, |_| true)?.into_iter().collect::<io::Result<Vec<_>>>()?;
             let records = records.into_iter().filter(|record| record.conversation == chosen.id).collect();
-            let one = Unowned { base, folder: APP_DATA_DIR, id: chosen.id, records };
+            let one = Unowned { data: data_dir.clone(), base, folder: APP_DATA_DIR, id: chosen.id, records };
             if !ours() {
                 return Ok(None);
             }
-            Ok(Some(match one.remove(lane, now, Duration::ZERO) {
+            Ok(Some(match one.remove(lane, now, Duration::ZERO, true) {
                 Freed { refused: 1.., .. } => KeptRemoval::Held,
                 Freed { conversations: 1.., .. } => KeptRemoval::Gone,
                 _ => KeptRemoval::Open,

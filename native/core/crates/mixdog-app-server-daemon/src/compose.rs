@@ -1615,8 +1615,13 @@ impl ComposedCore {
     }
 
     /// The idle sweep's store (`Real::sweep_store`).
-    pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
-        self.real.sweep_store(data_dir, stop)
+    pub fn sweep_store(
+        &self,
+        data_dir: &std::path::Path,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        stop: tokio_util::sync::CancellationToken,
+    ) -> Arc<crate::sweep_store::DirectorySweepStore> {
+        self.real.sweep_store(data_dir, ownership, stop)
     }
 
     /// The sweeps of the sessions' temporary files (`Real::temp_sweeper`).

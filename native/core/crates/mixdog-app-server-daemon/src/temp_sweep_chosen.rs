@@ -5,9 +5,6 @@ use std::collections::HashMap;
 
 use super::*;
 
-/// A session folder younger than this may be of a session that is not stored yet.
-const ORPHAN_MIN_AGE: Duration = HOUR;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScratchPart {
     /// The TEMP of the session's commands.
@@ -41,7 +38,6 @@ pub struct Scratch {
 pub enum ClearRefusal {
     /// Something of the session may use it now.
     Running,
-    Recent,
     /// The report of the agent it belongs to is not read yet.
     Unread,
     Changed,
@@ -51,10 +47,6 @@ pub enum ClearRefusal {
     /// No sweep removes it.
     Kept,
     Cancelled,
-}
-
-fn millis(at: SystemTime) -> u128 {
-    at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis()
 }
 
 /// What a part is made of, and what it is like.
@@ -85,7 +77,7 @@ fn part_of(lane: &InLane<MaintenanceIo>, dir: &Path, names: &[OsString]) -> Opti
         mixdog_rt::job_progress();
         let at = changed_at(&meta);
         let below = path.strip_prefix(&real).unwrap_or(&path).to_string_lossy();
-        sha2::Digest::update(&mut stamp, format!("{below}|{}|{}\n", millis(at), if meta.is_file() { meta.len() } else { 0 }));
+        sha2::Digest::update(&mut stamp, format!("{below}|{}|{}\n", mixdog_rt::time::epoch_ms(at), if meta.is_file() { meta.len() } else { 0 }));
         changed = changed.max(at);
         if meta.is_dir() {
             // Asked of each itself: what a Windows folder tells of its entries lags behind them.
@@ -157,9 +149,13 @@ impl TempSweeper {
 
     /// What `<data>/scratch` holds, part by part; `None` when whose it is cannot be told now.
     pub async fn scratch(&self, cancel: &CancellationToken) -> Option<Vec<Scratch>> {
-        let owners = self.sessions_by_folder().await.ok()?;
         let data = self.data_dir.clone();
-        let names = on_lane(self.lane, cancel, move |lane| names_in(lane, &data.join("scratch"))).await.ok()??;
+        let names = move |lane: &InLane<MaintenanceIo>| {
+            let scratch = data.join("scratch");
+            if mixdog_statefile::link_below(lane, &data, &scratch).is_some() { Some(Vec::new()) } else { names_in(lane, &scratch) }
+        };
+        let names = on_lane(self.lane, cancel, names).await.ok()??;
+        let owners = self.sessions_by_folder().await.ok()?;
         let mut found = Vec::new();
         // A job for each: other maintenance gets its turn between two.
         for name in names {
@@ -175,10 +171,9 @@ impl TempSweeper {
         if scratch.unread {
             return Err(ClearRefusal::Unknown);
         }
-        let rested = |least: Duration| mixdog_rt::wall_clock!().duration_since(scratch.changed).unwrap_or_default() >= least;
         let id = match (scratch.part, &scratch.session) {
             (ScratchPart::Unnamed, _) => return Err(ClearRefusal::Kept),
-            (ScratchPart::Orphan, _) | (_, None) => return if rested(ORPHAN_MIN_AGE) { Ok(true) } else { Err(ClearRefusal::Recent) },
+            (ScratchPart::Orphan, _) | (_, None) => return Ok(true),
             (_, Some(id)) => id,
         };
         if self.sessions.in_use(id).await {
@@ -186,9 +181,12 @@ impl TempSweeper {
         }
         match self.sessions.standing(id).await {
             Err(_) => Err(ClearRefusal::Unknown),
-            Ok(Standing::Agent { heard: false, .. }) => Err(ClearRefusal::Unread),
+            Ok(Standing::Agent { heard: false }) => Err(ClearRefusal::Unread),
             Ok(Standing::Agent { .. }) => Ok(scratch.part == ScratchPart::Temp),
-            Ok(Standing::Conversation) => Ok(scratch.part == ScratchPart::Temp && rested(STANDING.quota_rest)),
+            Ok(Standing::Conversation) => {
+                let rested = mixdog_rt::wall_clock!().duration_since(scratch.changed).unwrap_or_default() >= STANDING.quota_rest;
+                Ok(scratch.part == ScratchPart::Temp && rested)
+            }
         }
     }
 
@@ -215,14 +213,14 @@ impl TempSweeper {
             return Err(ClearRefusal::Changed);
         }
         self.judge(&found).await?;
-        let pass = Pass { freed: freed.clone(), ..Pass::new(FOR_SPACE, cancel) };
+        let pass = Pass { freed: freed.clone(), ..Pass::new(STANDING, cancel) };
         let cleared = match (part, session, watch) {
             (ScratchPart::Orphan, ..) => self.remove_orphan(folder, pass).await,
             (ScratchPart::Temp, Some(id), Some(watch)) => {
                 let names = found.paths.iter().filter_map(|path| path.file_name().map(OsString::from)).collect();
                 self.free(&id, &self.data_dir.join("scratch").join(folder), watch, names, &pass).await
             }
-            (ScratchPart::SetAside, Some(id), Some(watch)) => self.free_aside(&id, folder, &found, watch, &pass).await,
+            (ScratchPart::SetAside, Some(_), Some(watch)) => self.free_aside(folder, &found, watch, &pass).await,
             _ => return Err(ClearRefusal::Kept),
         };
         let paths = found.paths;
@@ -257,15 +255,15 @@ impl TempSweeper {
     async fn remove_orphan(&self, folder: &str, pass: Pass) -> bool {
         let (data, ownership, cancel) = (self.data_dir.clone(), self.ownership.clone(), pass.cancel.clone());
         let dir = data.join("scratch").join(folder);
-        let job = move |lane: &InLane<MaintenanceIo>| ownership.revalidate().is_ok() && remove_folder(lane, &data, &dir, &pass.cancel, &pass.freed);
+        let job = move |lane: &InLane<MaintenanceIo>| {
+            let last = Last { owned: ownership.revalidate().is_ok(), unused: true, unchanged: true, allowed: true };
+            remove_folder(lane, &data, &dir, last, &pass.cancel, &pass.freed)
+        };
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)
     }
 
     /// [`Self::free`] of what lies beside TEMP.
-    async fn free_aside(&self, id: &str, folder: &str, found: &Scratch, watch: Arc<dyn UnusedTemp>, pass: &Pass) -> bool {
-        if self.sessions.in_use(id).await {
-            return false;
-        }
+    async fn free_aside(&self, folder: &str, found: &Scratch, watch: Arc<dyn UnusedTemp>, pass: &Pass) -> bool {
         let names: Vec<OsString> = found.paths.iter().filter_map(|path| path.file_name().map(OsString::from)).collect();
         let (data, dir, ownership, pass) = (self.data_dir.clone(), self.data_dir.join("scratch").join(folder), self.ownership.clone(), pass.clone());
         let cancel = pass.cancel.clone();
@@ -277,7 +275,7 @@ impl TempSweeper {
             if !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
                 return false;
             }
-            remove_folder(lane, &data, &temp.taken_out(), &pass.cancel, &pass.freed);
+            remove_taken_out(lane, &data, &temp, &*ownership, &pass);
             true
         };
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)

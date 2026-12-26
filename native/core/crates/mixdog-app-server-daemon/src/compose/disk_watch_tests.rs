@@ -48,7 +48,11 @@ fn a_composed_core_tells_a_low_disk_and_takes_its_dismissal() {
         .await;
 
         let now = mixdog_rt::utc_now!().timestamp_millis();
-        core.real.config.write(DESKTOP_DISK_NOTICE_DISMISSED_AT, now.into(), ConfigWriteMode::Replace).await.unwrap();
+        core.real
+            .config
+            .write(DESKTOP_DISK_NOTICE_DISMISSED_AT, serde_json::json!({ "volume": volume.id, "at": now }), ConfigWriteMode::Replace)
+            .await
+            .unwrap();
         eventually("the notice to go", || !stands()).await;
         mixdog_rt::time::timeout(Duration::from_secs(30), core.stop("disk watch test")).await.expect("the core stopped in time");
         core.close_data_files();

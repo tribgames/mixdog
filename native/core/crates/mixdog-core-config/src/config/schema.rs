@@ -93,7 +93,8 @@ pub(crate) fn registry() -> Vec<Key> {
         key("desktop.browserCookieAutoImport", Kind::CookieAutoImport, None),
         key("desktop.editor.markdownDefaultView", Kind::MarkdownView, None),
         key("desktop.retentionState", Kind::Any, None),
-        key("desktop.diskNoticeDismissedAt", Kind::IntRange(0, 9_007_199_254_740_991), None),
+        // `{ volume, at }`, or of an earlier version the time alone.
+        key("desktop.diskNoticeDismissedAt", Kind::Any, None),
         key("desktop.unclassifiedWorkspaceRoot", Kind::String, None),
         flag("agent.autoClear.enabled", true),
         flag("agent.compaction.auto", true),

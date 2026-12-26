@@ -77,9 +77,15 @@ fn lock(stripe: usize) -> MutexGuard<'static, Stripe> {
     stripes().stripes[stripe].lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+static CLOCK: AtomicU64 = AtomicU64::new(1);
+
 fn next() -> u64 {
-    static CLOCK: AtomicU64 = AtomicU64::new(1);
     CLOCK.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A number that is another one once any session's log was written.
+pub fn latest() -> u64 {
+    CLOCK.load(Ordering::Relaxed)
 }
 
 /// An operation that may change a session's log, from before its first write to after its last (a rollback included).

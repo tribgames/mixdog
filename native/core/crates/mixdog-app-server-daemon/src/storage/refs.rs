@@ -9,7 +9,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::SystemTime;
 
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
@@ -21,6 +20,8 @@ use mixdog_store::log_refs::key_of;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
+
+use super::millis;
 
 const VERSION: u32 = 2;
 const TURN: Duration = Duration::from_secs(1);
@@ -113,10 +114,6 @@ impl Refs {
     pub fn is_base(&self, id: &str) -> bool {
         self.bases.contains(id)
     }
-}
-
-fn millis(at: SystemTime) -> u64 {
-    u64::try_from(at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn below(data: &Path, path: &Path) -> String {

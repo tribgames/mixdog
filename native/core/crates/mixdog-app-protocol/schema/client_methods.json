@@ -19537,10 +19537,13 @@
       "additionalProperties": false,
       "description": "What `storage/cleanStorage` deletes.",
       "properties": {
-        "force": {
-          "description": "Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.",
+        "confirmed": {
+          "description": "Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work. Every other one that does stays.",
+          "items": {
+            "$ref": "#/definitions/StorageLoss"
+          },
           "type": [
-            "boolean",
+            "array",
             "null"
           ]
         },
@@ -19831,6 +19834,10 @@
         "safe": {
           "description": "The app itself considers it disposable. Never a conversation, picture, video or attachment.",
           "type": "boolean"
+        },
+        "subject": {
+          "description": "Opaque. It names the thing itself: the same for as long as it is there, whatever it is like. Nothing is chosen by it.",
+          "type": "string"
         }
       },
       "required": [
@@ -19840,7 +19847,8 @@
         "kind",
         "measuring",
         "name",
-        "safe"
+        "safe",
+        "subject"
       ],
       "type": "object"
     },
@@ -19902,7 +19910,16 @@
           ]
         },
         "uncommitted": {
-          "description": "Worktree: how many files have uncommitted changes.",
+          "description": "Worktree: how many files have uncommitted changes, or are ignored by git and made by no install.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unmerged": {
+          "description": "Worktree: how many of its commits that branch lacks.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -20091,6 +20108,37 @@
       ],
       "type": "object"
     },
+    "StorageLoss": {
+      "additionalProperties": false,
+      "description": "A worktree the person agreed to lose, with what he was told is lost with it: `uncommitted` and `unmerged` of its detail as they were shown. One that holds more by the time it is its turn stays.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "uncommitted": {
+          "description": "Absent: he was told of none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unmerged": {
+          "description": "Absent: he was told of none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "StorageOwner": {
       "description": "Whose an item is.",
       "oneOf": [
@@ -20174,14 +20222,14 @@
           "type": "string"
         },
         {
-          "description": "The worktree holds uncommitted changes (`force` deletes it).",
+          "description": "The worktree holds uncommitted changes nobody agreed to lose (`confirmed` deletes it).",
           "enum": [
             "uncommitted"
           ],
           "type": "string"
         },
         {
-          "description": "The worktree holds commits nothing else has (`force` deletes it).",
+          "description": "The worktree holds commits nothing else has, and nobody agreed to it (`confirmed` deletes it).",
           "enum": [
             "unmerged"
           ],

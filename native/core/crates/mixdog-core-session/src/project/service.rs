@@ -37,6 +37,7 @@ use mixdog_scm::worktree::maintenance::CleanupOptions;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::manager::Worktrees;
 use mixdog_scm::worktree::menu::branch_menu_entries;
+use mixdog_scm::worktree::removal::Loss;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -354,16 +355,11 @@ impl ProjectService {
     pub async fn delete_chosen_worktree(
         &self,
         id: &str,
-        force: bool,
+        loss: Loss,
         ours: &Arc<dyn Fn() -> bool + Send + Sync>,
         cancel: &CancellationToken,
     ) -> Result<Value, ScmFailure> {
-        // The verified removal holds the folder itself.
-        let _admitted = match self.worktrees.record(cancel, id).await? {
-            Some(record) if force => Some(self.workspaces.folder_admission(None).admit(&[PathBuf::from(record.path)], false).await?),
-            _ => None,
-        };
-        self.worktrees.remove_chosen(id, force, &self.sessions, &self.live, ours, cancel).await
+        self.worktrees.remove_chosen(id, loss, &self.sessions, &self.live, ours, cancel).await
     }
 
     /// Delete managed worktree `entryId` from the worktree list, whoever owns it: a live owner or a

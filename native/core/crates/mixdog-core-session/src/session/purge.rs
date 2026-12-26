@@ -150,10 +150,15 @@ fn remove_transcripts(paths: &[PathBuf]) {
     }
 }
 
-/// `rmSync(dir, { recursive: true, force: true })` / `unlinkSync` that ignores what is gone.
-fn remove_all(lane: &InLane<MaintenanceIo>, targets: &[PathBuf]) {
+/// `rmSync(dir, { recursive: true, force: true })` / `unlinkSync` that ignores what is gone: what a session that is deleted
+/// leaves in `data`.
+fn remove_all(lane: &InLane<MaintenanceIo>, data: &Path, targets: &[PathBuf]) {
+    let last = mixdog_statefile::Last { owned: true, unused: true, unchanged: true, allowed: true };
     for target in targets {
         mixdog_rt::job_progress();
+        if mixdog_statefile::last_check(lane, data, target, last).is_err() {
+            continue;
+        }
         let _ = match mixdog_statefile::metadata(lane, target) {
             Ok(meta) if meta.is_dir() => mixdog_statefile::remove_dir_all(lane, target),
             Ok(_) => mixdog_statefile::remove_file(lane, target),
@@ -267,13 +272,15 @@ impl FileHooks {
             // for jobs it never published (`removePendingSidecar`, `compaction-archive-capture.mjs:738`).
             let sessions = data.join("sessions");
             let paths = [format!("{id}.compaction-archive.jsonl"), format!("{id}.compaction-archive.pending")].map(|name| sessions.join(name));
-            on_lane(lane, move |lane| remove_all(lane, &paths))
+            let data = data.clone();
+            on_lane(lane, move |lane| remove_all(lane, &data, &paths))
         });
         let scratch_dir = hook(move |id, _| {
             let Some(dir) = mixdog_tools::exec::session_scratch_dir(&data_dir, id) else { return done() };
             // Earlier versions named the folder after the full id.
             let legacy = data_dir.join("scratch").join(id);
-            on_lane(lane, move |lane| remove_all(lane, &[dir, legacy]))
+            let data = data_dir.clone();
+            on_lane(lane, move |lane| remove_all(lane, &data, &[dir, legacy]))
         });
         Self { transcript_export, tool_result_offload, transcripts, read_cache, connector_accounts, compaction_archive, scratch_dir }
     }

@@ -63,6 +63,10 @@ impl Work {
     }
 }
 
+fn millis(at: std::time::SystemTime) -> u64 {
+    u64::try_from(mixdog_rt::time::epoch_ms(at)).unwrap_or(u64::MAX)
+}
+
 /// Runs `job` once the lane has a place for it; `None` when it did not run.
 async fn on_lane<R: Send + 'static>(
     lane: MaintenanceIo,

@@ -1248,7 +1248,7 @@ async fn a_registered_recovery_store_keeps_its_worktree_through_a_restart_until_
     // The restart pass finds no stored session for it, but the retained record stops the removal.
     let sessions: std::sync::Arc<dyn SessionSource> = std::sync::Arc::new(Sessions { stored: Default::default(), jobs: Vec::new() });
     let options = CleanupOptions { settings: Some(crate::worktree::settings::WorktreeSettings::default()), ..CleanupOptions::default() };
-    let report = worktrees.reconcile_at_startup(&sessions, &options, &cancel).await.unwrap();
+    let report = worktrees.run_worktree_cleanup(&sessions, &options, &cancel).await.unwrap();
     assert!(
         report["errors"].as_array().unwrap().iter().any(|e| e["id"] == entry.id.as_str() && e["error"].as_str().unwrap().contains("Retained file recovery")),
         "{report}"
@@ -2134,9 +2134,10 @@ async fn a_new_transaction_of_a_session_that_retains_a_worktree_returns_it() {
     assert_eq!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().len(), 2);
 }
 
-/// On a critically low disk no worktree is made, however small the checkout; the refusal carries what is free and what to do.
+/// A disk without room for the checkout and its margin gets no worktree, one that is only low gets it; the refusal says how much is
+/// needed.
 #[tokio::test]
-async fn a_critically_low_disk_refuses_a_worktree_before_anything_is_made() {
+async fn a_disk_without_room_for_the_checkout_refuses_it_before_anything_is_made() {
     use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
     use mixdog_fsio::space::GIB;
@@ -2147,19 +2148,18 @@ async fn a_critically_low_disk_refuses_a_worktree_before_anything_is_made() {
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
     let request = CreateRequest { project_path: repo.clone(), session_id: "s1".into(), tx_id: "t1".into(), name_hint: "x".into(), ..CreateRequest::default() };
-    set_space(data.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+    set_space(data.path(), Some(Space { free: 10 * 1024 * 1024, total: 1000 * GIB }));
     let refused = worktrees.create(request.clone(), &cancel).await.unwrap_err();
     assert_eq!(refused.code(), Some(crate::worktree::errors::WORKTREE_DISK_INSUFFICIENT));
     let mixdog_core_api::CoreError::DomainError { code, detail, .. } = mixdog_core_api::CoreError::from(refused) else { panic!("not a domain error") };
     let detail = serde_json::to_value(detail).unwrap();
-    assert_eq!((detail["reason"].as_str(), detail["freeBytes"].as_u64()), (Some("disk-critical"), Some(2 * GIB)));
+    let needed = detail["requiredBytes"].as_u64().unwrap();
+    assert!((64 * 1024 * 1024..65 * 1024 * 1024).contains(&needed) && detail["freeBytes"] == 10 * 1024 * 1024, "{detail}");
     let detail = serde_json::from_value(detail).unwrap();
-    assert_eq!(
-        crate::worktree::texts::failure_text(code.as_deref().unwrap(), Some(&detail)),
-        "The disk is almost full (2.0 GB free). Free up space, then try again."
-    );
+    let text = crate::worktree::texts::failure_text(code.as_deref().unwrap(), Some(&detail));
+    assert!(text.starts_with("Not enough free disk space to create the worktree (64"), "{text}");
     assert!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().is_empty());
-    set_space(data.path(), Some(Space { free: 5 * GIB, total: 1000 * GIB }));
+    set_space(data.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
     worktrees.create(request, &cancel).await.unwrap();
 }
 

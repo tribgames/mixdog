@@ -292,6 +292,15 @@ fn assert_plain_parents(worktree: &Path, dest: &Path) -> Result<(), ()> {
     Ok(())
 }
 
+/// What the link at `path` was made for, as [`make_link`] takes it. Windows keeps that in the link, whatever became of its target.
+pub(crate) fn link_kind(path: &Path) -> &'static str {
+    #[cfg(windows)]
+    let directory = std::fs::symlink_metadata(path).is_ok_and(|meta| std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x10 != 0);
+    #[cfg(not(windows))]
+    let directory = std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
+    if directory { "directory" } else { "file" }
+}
+
 pub(crate) fn make_link(kind: &str, source: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {

@@ -2265,6 +2265,11 @@ impl SessionDirectory {
             .collect()
     }
 
+    /// The threads that are open here, or being opened or started: each is one before anything of it is stored.
+    pub fn held_ids(&self) -> Vec<ThreadId> {
+        self.inner.shards.iter().flat_map(|shard| lock(shard).keys().cloned().collect::<Vec<_>>()).collect()
+    }
+
     /// Whether thread `id` may use its files now: a turn runs, starts, settles or waits to run, a call went on past its turn, or
     /// the thread is being opened or created.
     pub fn thread_working(&self, id: &ThreadId) -> bool {

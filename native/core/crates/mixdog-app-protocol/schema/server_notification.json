@@ -4913,14 +4913,14 @@
           "type": "string"
         },
         {
-          "description": "The worktree holds uncommitted changes (`force` deletes it).",
+          "description": "The worktree holds uncommitted changes nobody agreed to lose (`confirmed` deletes it).",
           "enum": [
             "uncommitted"
           ],
           "type": "string"
         },
         {
-          "description": "The worktree holds commits nothing else has (`force` deletes it).",
+          "description": "The worktree holds commits nothing else has, and nobody agreed to it (`confirmed` deletes it).",
           "enum": [
             "unmerged"
           ],
