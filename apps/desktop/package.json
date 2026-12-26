@@ -57,6 +57,7 @@
     "verify:renderer": "node ../../scripts/test.mjs --import ./scripts/test-env.mjs --import ./scripts/test-tsx.mjs src/renderer && node src/renderer/verify-renderer.mjs && npm run typecheck:renderer",
     "build": "npm run typecheck && electron-vite build",
     "build:fast": "electron-vite build",
+    "build:stats-page": "node scripts/build-stats-page.mjs",
     "capture:ui": "npm run build && node src/renderer/capture-ui.mjs",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
     "prepare:fast-runtime-code": "node scripts/prepare-fast-runtime-code.mjs",
