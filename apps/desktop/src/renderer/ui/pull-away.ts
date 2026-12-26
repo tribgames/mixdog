@@ -6,14 +6,20 @@ const FLICK_PX_PER_MS = 0.5;
 const FAR = 0.25;
 
 /** A finger pulls `sheet`, which stands at the foot of a phone's screen, down and away; let go early it springs back
- *  (dialog.css `[data-pulled]`). Returns its end. */
+ *  (dialog.css `[data-pulled]`). Any other way, and while what it holds is scrolled, the finger is the scroll's. Returns
+ *  its end. */
 export function pullAway(sheet: HTMLElement, close: () => void): () => void {
   let pull: { id: number; x: number; y: number; at: number; held: boolean } | null = null;
   /** The last press moved the sheet: a click it still ends in, as on iOS, presses nothing. */
   let pulled = false;
-  const start = ({ isPrimary, pointerId, clientX, clientY, timeStamp }: PointerEvent) => {
+  const scrolled = (target: EventTarget | null) => {
+    let part = target as Element | null;
+    while (part && part !== sheet && !part.scrollTop) part = part.parentElement;
+    return part !== null && part !== sheet;
+  };
+  const start = ({ isPrimary, pointerId, clientX, clientY, timeStamp, target }: PointerEvent) => {
     pulled = false;
-    if (isPrimary) pull = { id: pointerId, x: clientX, y: clientY, at: timeStamp, held: false };
+    if (isPrimary && !scrolled(target)) pull = { id: pointerId, x: clientX, y: clientY, at: timeStamp, held: false };
   };
   const move = ({ pointerId, clientX, clientY }: PointerEvent) => {
     if (pointerId !== pull?.id) return;
@@ -21,7 +27,7 @@ export function pullAway(sheet: HTMLElement, close: () => void): () => void {
     if (!pull.held) {
       const across = Math.abs(clientX - pull.x);
       if (Math.max(Math.abs(down), across) < LOCK_PX) return;
-      if (across >= Math.abs(down)) {
+      if (across >= down) {
         pull = null;
         return;
       }
@@ -30,6 +36,10 @@ export function pullAway(sheet: HTMLElement, close: () => void): () => void {
       sheet.dataset.pulled = '';
     }
     sheet.style.translate = `0 ${Math.max(0, down)}px`;
+  };
+  // The browser would take a held finger for a scroll.
+  const keep = (event: TouchEvent) => {
+    if (pull?.held) event.preventDefault();
   };
   const end = ({ type, pointerId, clientY, timeStamp }: PointerEvent) => {
     if (pointerId !== pull?.id) return;
@@ -51,12 +61,14 @@ export function pullAway(sheet: HTMLElement, close: () => void): () => void {
   };
   sheet.addEventListener('pointerdown', start);
   sheet.addEventListener('pointermove', move);
+  sheet.addEventListener('touchmove', keep, { passive: false });
   sheet.addEventListener('pointerup', end);
   sheet.addEventListener('pointercancel', end);
   sheet.addEventListener('click', click, true);
   return () => {
     sheet.removeEventListener('pointerdown', start);
     sheet.removeEventListener('pointermove', move);
+    sheet.removeEventListener('touchmove', keep);
     sheet.removeEventListener('pointerup', end);
     sheet.removeEventListener('pointercancel', end);
     sheet.removeEventListener('click', click, true);

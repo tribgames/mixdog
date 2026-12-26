@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } fro
 import { appVersion } from '../app-meta';
 import { deferredModule } from '../deferred-module';
 import { subscribeDrawerDismiss } from '../drawer-intent';
+import { registerElements } from '../element-registry';
 import { t } from '../i18n';
 import type { ChangelogRelease } from '../settings/changelog';
 import { hasOpenModal, subscribeModals } from '../settings/dialog-modality';
@@ -11,6 +12,7 @@ import { useReleaseBanner } from '../settings/use-release-banner';
 import { subscribeTitleBarDim } from '../titlebar-dim';
 import { useModuleOpenRequest } from '../use-module-open-request';
 import { useStableEvent } from '../use-stable-event';
+import { useAtRest } from './at-rest';
 import { type ReleaseWays, useReleasePlaces } from './release-places';
 import { useStatsQuestion } from './use-stats-question';
 
@@ -36,6 +38,19 @@ function subscribeLeaving(listener: () => void): () => void {
   return () => {
     for (const stop of stops) stop();
   };
+}
+
+/** The panes' docks that stand open: the files can have opened in one. */
+const openDocks = registerElements('.pane-side-dock[data-open="true"]', ['data-open']);
+
+/** Calls `back` as the last open dock closes. */
+function onDocksClosed(back: () => void): () => void {
+  let open = openDocks.list().length > 0;
+  return openDocks.subscribe(() => {
+    const was = open;
+    open = openDocks.list().length > 0;
+    if (was && !open) back();
+  });
 }
 
 /** The running version's news after an update. New features come in a popup once; a version that only mends leaves a
@@ -65,21 +80,31 @@ export function useReleaseNews({
   /** Where the keyboard goes when what it stood on is gone. */
   focusComposer(): void;
 }) {
-  const { shown, waiting, retire } = useReleaseBanner(appVersion());
+  const { shown, updated, waiting, retire } = useReleaseBanner(appVersion());
   const popup = shown?.release.items.length ? shown : null;
   const card = popup ? null : shown;
   const [over, setOver] = useState<Over | null>(null);
   const uncovered = !useSyncExternalStore(subscribeModals, hasOpenModal, hasOpenModal);
   const free = uncovered && !settingsOpen && !onboardingActive && !over;
-  const { prepare, askInPlace, question } = useStatsQuestion({
-    free: free && !waiting && !popup,
+  /** The place “Go there” led to, until the person is back from it. */
+  const [visiting, setVisiting] = useState('');
+  const { prepare, want, askInPlace, question } = useStatsQuestion({
+    free: free && !waiting && !popup && !visiting,
+    starts: !updated,
     focusComposer,
   });
+  const comes = useAtRest(Boolean(popup) && free);
   useEffect(() => {
-    if (!popup || !free) return;
+    if (!popup || !comes) return;
     setOver({ kind: 'popup', news: popup, leaving: false });
     prepare();
-  }, [popup, free, prepare]);
+  }, [popup, comes, prepare]);
+  const closedElsewhere = !popup && over?.kind === 'popup' && !over.leaving;
+  useEffect(() => {
+    if (!closedElsewhere) return;
+    setOver((current) => (current?.kind === 'popup' ? { ...current, leaving: true } : current));
+    focusComposer();
+  }, [closedElsewhere, focusComposer]);
 
   const { request: requestNotes, cancel: cancelNotes } = useModuleOpenRequest({
     // Never at hand: each opening waits for its notes to be parsed.
@@ -140,19 +165,38 @@ export function useReleaseNews({
     focusComposer();
   });
 
-  const followed = useRef(false);
-  const placeOf = useReleasePlaces(ways, (page) => {
-    followed.current = true;
-    openSettings(page);
-  });
+  const wayTo = useReleasePlaces(ways, openSettings);
+  const placeOf = (open: string | undefined) => {
+    const go = wayTo(open);
+    return (
+      go &&
+      (() => {
+        setVisiting(open ?? '');
+        want();
+        go();
+      })
+    );
+  };
   const follow = (go: () => void) => {
     leave();
     // The popup gives the page and the keyboard back first.
     setTimeout(go);
   };
+  useEffect(() => {
+    if (!visiting) return undefined;
+    const back = () => setVisiting('');
+    window.addEventListener('focus', back);
+    const stop = visiting === 'panel:files' ? onDocksClosed(back) : undefined;
+    return () => {
+      window.removeEventListener('focus', back);
+      stop?.();
+    };
+  }, [visiting]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new place is the trigger.
+  useEffect(() => () => setVisiting((at) => (at === 'panel:files' ? '' : at)), [place]);
   const returnFromSettings = useStableEvent(() => {
-    if (!followed.current) return;
-    followed.current = false;
+    if (!visiting.startsWith('settings:')) return;
+    setVisiting('');
     focusComposer();
   });
   useEffect(() => (settingsOpen ? returnFromSettings : undefined), [settingsOpen, returnFromSettings]);

@@ -2,14 +2,17 @@ import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { readStatsSharing, setStatsSharing, useStatsSharing } from '../shared-stats';
+import { atNextConnection } from '../shown-once';
 import { Group, ToggleRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
 
 /** Settings → General: taking part in the shared statistics; nothing where the core has no server for them. */
 export function StatsSharingSetting({ pending }: Pick<PanelContext, 'pending'>) {
   const sharing = useStatsSharing();
+  const unread = !sharing;
   const [failed, setFailed] = useState(false);
   useEffect(() => void readStatsSharing(), []);
+  useEffect(() => (unread ? atNextConnection(() => void readStatsSharing()) : undefined), [unread]);
   if (!sharing?.offered) return null;
   return (
     <Group title={t('Statistics')}>

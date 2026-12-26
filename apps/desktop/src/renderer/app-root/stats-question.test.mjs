@@ -3,16 +3,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { fakeCoreConfig } from '../test-support/fake-core-config.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { window, document } = installTestDom(null, {
-  expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent', 'MutationObserver'],
+  expose: [
+    'navigator',
+    'Element',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'Node',
+    'Event',
+    'KeyboardEvent',
+    'MutationObserver',
+  ],
   globals: { getComputedStyle: (...asked) => window.getComputedStyle(...asked) },
 });
 window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+window.Element.prototype.checkVisibility ??= () => true;
+Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 const { createRoot } = await import('react-dom/client');
 const { announceStarterGuideGone, setStarterGuideBlocking } = await import('../starter-guide-gate.ts');
-const { readStatsSharing, statsAsked } = await import('../shared-stats.ts');
+const { _forgetStatsForTest, readStatsSharing, statsAsked } = await import('../shared-stats.ts');
 const { useStatsQuestion } = await import('./use-stats-question.tsx');
 
 test.after(() => window.close());
@@ -27,26 +40,35 @@ const settle = () =>
     for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
   });
 
-/** The window on a core that says `sharing` of the statistics. */
-async function mount(t, sharing, { save } = {}) {
+/** The window on a core that says `sharing` of the statistics. `read` stands before its answer, `core` pushes to it. */
+async function mount(t, sharing, { save, read, core = fakeCoreConfig({}), starts = false, ahead = true } = {}) {
+  _forgetStatsForTest();
+  window.localStorage.clear();
   const calls = [];
+  const reads = [];
   window.mixdogDesktop = {
-    readCapabilities: async (asked) => asked.map(() => ({ ok: true, value: { sharing } })),
+    sections: core.sections,
+    readCapabilities: async (asked) => {
+      reads.push(asked.length);
+      await read?.();
+      return asked.map(() => ({ ok: true, value: { sharing } }));
+    },
     invokeCapability: async ({ capability, args }) => {
       calls.push([capability, ...args]);
       if (save) await save();
-      return { value: { offered: true, joined: args[0] } };
+      return { value: { offered: true, joined: args[0], asked: true } };
     },
+    noteShownOnce: async (...fact) => void calls.push(fact),
   };
-  await readStatsSharing();
+  if (ahead) await readStatsSharing();
   function Probe({ free }) {
-    return useStatsQuestion({ free, focusComposer: () => calls.push('composer') }).question;
+    return useStatsQuestion({ free, starts, focusComposer: () => calls.push('composer') }).question;
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   t.after(() => act(async () => root.unmount()));
   const render = (free) => act(async () => root.render(React.createElement(Probe, { free })));
   await render(true);
-  return { calls, render };
+  return { calls, reads, render };
 }
 const guideGoes = async () => {
   await act(async () => announceStarterGuideGone());
@@ -92,4 +114,91 @@ test('“Join and view statistics” takes part at once; a failure is told and c
   assert.equal(statsAsked(), true);
   await guideGoes();
   assert.deepEqual(titles(), [], 'it is not asked again');
+});
+
+test('“Later” is told to every client of the core, and it is not asked again', async (t) => {
+  const { calls } = await mount(t, { offered: true, joined: false });
+  await guideGoes();
+  await press('Later');
+  assert.deepEqual([titles(), calls, statsAsked()], [[], [['statsAsked', true], 'composer'], true]);
+  await guideGoes();
+  assert.deepEqual(titles(), []);
+});
+
+test('answered at another client it goes at once, and where it was answered before it does not come', async (t) => {
+  const core = fakeCoreConfig({});
+  const { calls } = await mount(t, { offered: true, joined: false }, { core });
+  await guideGoes();
+  assert.deepEqual(titles(), ['Join statistics']);
+  await act(async () => core.tell({ statsAsked: true }));
+  assert.deepEqual([titles(), calls, statsAsked()], [[], ['composer'], true]);
+
+  await mount(t, { offered: true, joined: false, asked: true });
+  await guideGoes();
+  assert.deepEqual([titles(), statsAsked()], [[], true]);
+});
+
+test('a failed read asks again at the next connection', async (t) => {
+  let down = true;
+  const core = fakeCoreConfig({});
+  const read = () => (down ? Promise.reject(new Error('gone')) : undefined);
+  await mount(t, { offered: true, joined: false }, { core, read });
+  await guideGoes();
+  assert.deepEqual([titles(), statsAsked()], [[], false]);
+  down = false;
+  await act(async () => {
+    core.lose();
+    core.connect();
+  });
+  await settle();
+  assert.deepEqual(titles(), ['Join statistics']);
+});
+
+test('it waits while an approval waits for the person, and while he types', async (t) => {
+  const waits = document.body.appendChild(document.createElement('div'));
+  waits.className = 'approval-prompt';
+  const field = document.body.appendChild(document.createElement('textarea'));
+  t.after(() => field.remove());
+  await mount(t, { offered: true, joined: false });
+  field.focus();
+  await guideGoes();
+  assert.deepEqual(titles(), [], 'the approval');
+  field.value = 'Hello';
+  field.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await act(async () => waits.remove());
+  await settle();
+  assert.deepEqual([titles(), document.activeElement], [[], field], 'the words');
+  await act(async () => field.blur());
+  await settle();
+  assert.deepEqual(titles(), ['Join statistics']);
+});
+
+test('the window of a server does not ask: the statistics are this PC’s', async (t) => {
+  const { reads } = await mount(t, { offered: true, joined: false }, { ahead: false });
+  window.mixdogDesktop.connection = { kind: 'ssh' };
+  await guideGoes();
+  assert.deepEqual([titles(), reads], [[], []]);
+});
+
+test('a phone, which has no guide, asks once its start is over, unless the PC has answered', async (t) => {
+  const phone = (value) => Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value });
+  phone('Mozilla/5.0 (Linux; Android 15) Mobile');
+  t.after(() => phone('Electron'));
+  const options = { starts: true, ahead: false };
+  const answered = await mount(t, { offered: true, joined: false, asked: true }, options);
+  await settle();
+  assert.deepEqual([titles(), answered.reads.length], [[], 1]);
+  const told = await mount(
+    t,
+    { offered: true, joined: false },
+    { ...options, core: fakeCoreConfig({ statsAsked: true }) }
+  );
+  await settle();
+  assert.deepEqual([titles(), told.reads], [[], []], 'it has said so itself');
+  const news = await mount(t, { offered: true, joined: false }, { ...options, starts: false });
+  await settle();
+  assert.deepEqual([titles(), news.reads], [[], []], 'the news of an update come first');
+  await mount(t, { offered: true, joined: false }, options);
+  await settle();
+  assert.deepEqual(titles(), ['Join statistics']);
 });

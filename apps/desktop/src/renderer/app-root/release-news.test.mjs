@@ -2,10 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { fakeCoreConfig } from '../test-support/fake-core-config.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { window, document } = installTestDom(null, {
-  expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'Event', 'CustomEvent', 'KeyboardEvent', 'MutationObserver'],
+  expose: [
+    'navigator',
+    'Element',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'Node',
+    'Event',
+    'CustomEvent',
+    'KeyboardEvent',
+    'MutationObserver',
+  ],
   globals: {
     getComputedStyle: (...asked) => window.getComputedStyle(...asked),
     ResizeObserver: class {
@@ -20,6 +32,8 @@ const { window, document } = installTestDom(null, {
 window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 window.Element.prototype.scrollTo ??= () => {};
 window.Element.prototype.animate ??= () => {};
+window.Element.prototype.checkVisibility ??= () => true;
+Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 
 /** `7.x` brings new features; `8.x` only mends. */
 const notesOf = (version) => `## v${version} - 2026-10-12
@@ -37,6 +51,7 @@ open: panel:files
 
 title: Windows of their own
 text: Drag a terminal out of the window.
+open: window:conversation
 -->`
     : ''
 }
@@ -44,17 +59,9 @@ text: Drag a terminal out of the window.
 
 - Notes of ${version}.
 `;
-const VERSIONS = ['8.5.0', '8.4.0', '8.3.0', '8.2.0', '8.1.0'].concat([
-  '7.9.0',
-  '7.8.0',
-  '7.7.0',
-  '7.6.0',
-  '7.5.0',
-  '7.4.0',
-  '7.3.0',
-  '7.2.0',
-  '7.1.0',
-]);
+const VERSIONS = [5, 4, 3, 2, 1]
+  .map((minor) => `8.${minor}.0`)
+  .concat(Array.from({ length: 19 }, (_, index) => `7.${19 - index}.0`));
 const CHANGELOG = VERSIONS.map(notesOf).join('\n');
 // The page's record; a test runs as the version it sets there, since one that was closed stays closed.
 const page = {
@@ -96,15 +103,19 @@ const pressEscape = () =>
   );
 
 /** One launch after the update from 7.0.0, the drawer kept in state as the shell keeps it. `sharing` is what the core
- *  says of the statistics. */
-async function launch(t, version, { panelOpen = true, sharing = { offered: false }, ready } = {}) {
+ *  says of the statistics, `core` what it pushes. */
+async function launch(t, version, { panelOpen = true, sharing = { offered: false }, core, ready } = {}) {
   page.version = version;
   window.localStorage.setItem(SEEN_VERSION_KEY, '7.0.0');
   window.localStorage.setItem(STARTER_GUIDE_STORAGE_KEY, '{"closed":true}');
   const calls = [];
+  /** What was told to every client of the core. */
+  const noted = [];
   /** How often the core was asked about the statistics. */
   const reads = [];
   window.mixdogDesktop = {
+    ...(core ? { sections: core.sections } : {}),
+    noteShownOnce: async (...fact) => void noted.push(fact),
     readActivityRailPins: async () => null,
     subscribeActivityRailPins: () => () => {},
     readCapabilities: async (asked) => {
@@ -113,7 +124,10 @@ async function launch(t, version, { panelOpen = true, sharing = { offered: false
     },
   };
   const app = {};
-  const releaseWays = { 'panel:files': () => () => calls.push('files') };
+  const releaseWays = {
+    'panel:files': () => () => calls.push('files'),
+    'window:conversation': () => () => calls.push('window'),
+  };
   function Shell() {
     const [sidebarOpen, setSidebarOpen] = React.useState(panelOpen);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -163,6 +177,7 @@ async function launch(t, version, { panelOpen = true, sharing = { offered: false
   await act(async () => turns());
   return {
     calls,
+    noted,
     reads,
     setSettingsOpen: (open) => act(async () => app.setSettingsOpen(open)),
     showSession: (id) => act(async () => app.setShownKey(`session:${id}`)),
@@ -320,6 +335,114 @@ test('notes still loading when the user goes elsewhere do not open, and the card
 
 const OFFERED = { sharing: { offered: true, joined: false } };
 
+test('the popup waits while a question waits for the person, and while he types', async (t) => {
+  const card = document.body.appendChild(document.createElement('div'));
+  card.className = 'question-card';
+  card.dataset.asking = '';
+  const field = document.body.appendChild(document.createElement('textarea'));
+  t.after(() => field.remove());
+  field.value = 'A draft from before';
+  field.focus();
+  const waits = async (what) => {
+    await act(async () => turns(20));
+    assert.deepEqual([titles(), document.activeElement], [[], field], what);
+  };
+  await launch(t, '7.9.0', { ready: () => true });
+  await waits('the question');
+  field.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await act(async () => card.remove());
+  await waits('the words');
+  field.value = '';
+  field.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  await until(() => titles().length, 'they are sent');
+  assert.deepEqual(titles(), ['Update 7.9.0']);
+});
+
+test('a draft that only stands in the field holds nothing back', async (t) => {
+  const field = document.body.appendChild(document.createElement('textarea'));
+  t.after(() => field.remove());
+  field.value = 'A draft from before';
+  field.focus();
+  await launch(t, '7.10.0');
+  await click(inPopup('Close'));
+  await gone();
+  assert.equal(document.activeElement, field);
+});
+
+test('closed at another client, the popup fades here too, and no question follows it', async (t) => {
+  const core = fakeCoreConfig({});
+  const { calls, noted } = await launch(t, '7.11.0', { ...OFFERED, core });
+  await act(async () => core.tell({ releaseSeen: '7.11.0' }));
+  assert.ok(one('[data-leaving]'), 'it fades');
+  await gone();
+  await act(async () => turns(20));
+  assert.deepEqual([titles(), seen(), calls, noted], [[], '7.11.0', ['composer'], []]);
+});
+
+test('a question that waits under the popup comes before the one about the statistics', async (t) => {
+  const { reads } = await launch(t, '7.12.0', OFFERED);
+  await until(() => reads.length, 'the core was asked');
+  await act(async () => turns());
+  const card = document.body.appendChild(document.createElement('div'));
+  card.className = 'approval-prompt';
+  await click(inPopup('Close'));
+  await gone();
+  await act(async () => turns(20));
+  assert.deepEqual(titles(), []);
+  await act(async () => card.remove());
+  await until(() => titles().length, 'it is answered');
+  assert.deepEqual(titles(), ['Join statistics']);
+});
+
+/** “Go there” of the item `at`, and that no question comes over the place. */
+async function goThere(t, version, at) {
+  const app = await launch(t, version, OFFERED);
+  await click(document.querySelectorAll('.release-dots > button')[at]);
+  await click(inPopup('Go there'));
+  await until(() => app.calls.length, 'he is there');
+  await gone();
+  await act(async () => turns(20));
+  assert.deepEqual(titles(), []);
+  return app;
+}
+const asked = async () => {
+  await until(() => titles().length, 'he is back');
+  assert.deepEqual(titles(), ['Join statistics']);
+};
+
+test('after “Go there” the question comes as the person leaves the settings', async (t) => {
+  const { setSettingsOpen } = await goThere(t, '7.13.0', 0);
+  await setSettingsOpen(false);
+  await asked();
+});
+
+test('after “Go there” to the files it comes with another conversation, or as they close', async (t) => {
+  const { showSession } = await goThere(t, '7.14.0', 1);
+  await showSession('b');
+  await asked();
+});
+
+test('the files that close bring it, too', async (t) => {
+  const dock = document.body.appendChild(document.createElement('div'));
+  dock.className = 'pane-side-dock';
+  t.after(() => dock.remove());
+  await goThere(t, '7.15.0', 1);
+  await act(async () => dock.setAttribute('data-open', 'true'));
+  await act(async () => turns(20));
+  assert.deepEqual(titles(), []);
+  await act(async () => dock.setAttribute('data-open', 'false'));
+  await asked();
+});
+
+test('after “Go there” to a window it comes as the main one is used again, not with the tab that one took along', async (t) => {
+  const { calls, showSession } = await goThere(t, '7.16.0', 2);
+  assert.deepEqual(calls, ['window']);
+  await showSession('b');
+  await act(async () => turns(20));
+  assert.deepEqual(titles(), []);
+  await act(async () => window.dispatchEvent(new window.Event('focus')));
+  await asked();
+});
 test('closing the popup brings the question about the statistics in its place, at once', async (t) => {
   const { calls, reads } = await launch(t, '7.6.0', OFFERED);
   await until(() => reads.length, 'the core was asked');
@@ -346,6 +469,10 @@ test('so does closing the notes opened from it, and “Later” is final', async
   await click(inPopup('Later'));
   assert.deepEqual([titles(), first.calls], [[], ['composer']]);
   assert.equal(window.localStorage.getItem('mixdog.desktop.stats-asked'), '1');
+  assert.deepEqual(first.noted, [
+    ['releaseSeen', '7.7.0'],
+    ['statsAsked', true],
+  ]);
 
   const next = await launch(t, '7.8.0', OFFERED);
   await click(inPopup('Close'));

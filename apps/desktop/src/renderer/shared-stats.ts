@@ -13,8 +13,6 @@ export interface StatsSharing {
   joined: boolean;
 }
 
-const NOT_OFFERED: StatsSharing = { offered: false, joined: false };
-
 /** null until it was read. */
 let sharing: StatsSharing | null = null;
 let asked = false;
@@ -28,26 +26,22 @@ const subscribe = (listener: () => void) => {
 };
 
 function take(value: unknown): StatsSharing {
-  const { offered, joined } = record(value);
+  const { offered, joined, asked: answered } = record(value);
   sharing = { offered: offered === true, joined: joined === true };
-  // Whoever joined, on whatever device, has answered.
-  if (sharing.joined) markStatsAsked();
+  // Whoever answered, on whatever client of the core, is not asked again.
+  if (sharing.joined || answered === true) markStatsAsked();
   for (const listener of listeners) listener();
   return sharing;
 }
 
-/** Asks the core. Never at the start of the app: the statistics cost it nothing. */
+/** Asks the core. Never at the start of the app: the statistics cost it nothing. What stays unanswered (an older core does
+ *  not know the call, a connection was gone) leaves things as they were. */
 export async function readStatsSharing(): Promise<void> {
-  try {
-    const [answer] =
-      (await desktopBridge<Partial<DesktopApi>>()?.readCapabilities?.([
-        { capability: 'getSharedStats', args: [{}] },
-      ])) ?? [];
-    take(answer?.ok ? record(answer.value).sharing : NOT_OFFERED);
-  } catch {
-    // An older core does not know the call.
-    take(NOT_OFFERED);
-  }
+  const [answer] =
+    (await desktopBridge<Partial<DesktopApi>>()
+      ?.readCapabilities?.([{ capability: 'getSharedStats', args: [{}] }])
+      .catch(() => [])) ?? [];
+  if (answer?.ok) take(record(answer.value).sharing);
 }
 
 export async function setStatsSharing(enabled: boolean): Promise<StatsSharing> {
@@ -81,4 +75,9 @@ export function statsAsked(): boolean {
   } catch {
     return asked;
   }
+}
+
+export function _forgetStatsForTest(): void {
+  sharing = null;
+  asked = false;
 }

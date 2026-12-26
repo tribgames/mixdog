@@ -3,7 +3,8 @@
 A release's notes are the `## Unreleased` section of `CHANGELOG.md`, with the
 same section in every `changelog/<language>.md`. Deploy stamps it with the
 version and date. After the update the app announces the version once, on the PC
-and on the phone, and leads to these notes:
+and on the phone (closed on one of them it is closed on the other), and leads
+to these notes:
 
 - A release with new features opens a popup in the middle of the window. It
   shows the items of the release's banner comment.

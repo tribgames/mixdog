@@ -34,16 +34,32 @@ text: Three.
 
 - notes
 `;
+/** The pictures the app draws. */
+const DRAWN = `## v4.1.0 - 2026-10-12
+
+<!-- release banner
+${['composer', 'panels', 'windows']
+  .map((name) => `title: ${name}\ntext: One.\npicture: drawn:${name}\nalt: ${name}`)
+  .join('\n\n')}
+-->
+
+- notes
+`;
+const LONG = ['ru', 'fr', 'de'];
 const ENTRY = `
+  import i18next from 'i18next';
   import { createElement as h } from 'react';
   import { createRoot } from 'react-dom/client';
+  import './i18n.ts';
+  ${LONG.map((name) => `import ${name} from './locales/${name}.json';`).join('\n  ')}
   import { parseChangelog } from './settings/changelog.ts';
   import { ReleaseBanner, ReleasePopup } from './settings/ReleaseBanner.tsx';
   import './ui/tokens.css';
   window.calls = [];
-  const [release] = parseChangelog(${JSON.stringify(CHANGELOG)});
+  const [release] = parseChangelog(window.drawn ? ${JSON.stringify(DRAWN)} : ${JSON.stringify(CHANGELOG)});
   const does = { release, onNotes: () => calls.push('notes'), onClose: () => calls.push('close') };
-  createRoot(document.getElementById('root')).render(
+  for (const [name, words] of Object.entries({ ${LONG.join(', ')} })) i18next.addResourceBundle(name, 'translation', words);
+  void i18next.changeLanguage(window.words).then(() => createRoot(document.getElementById('root')).render(
     window.small
       ? h('aside', { className: 'workbench-side-panel', 'data-side': 'left', style: { width: 278, height: 700, display: 'flex', flexDirection: 'column' } },
           h('div', { className: 'session-sidebar-scroll', style: { flex: 1, minHeight: 0, overflow: 'auto' } }, h('div', { style: { height: 3000 } })),
@@ -54,7 +70,7 @@ const ENTRY = `
           placeOf: (open) => (open === 'settings:composer' ? () => {} : null),
           onFollow: () => calls.push('go'),
           onGone() {},
-        }));
+        })));
 `;
 
 /** Long enough for a drag to stand still before it is let go. */
@@ -62,7 +78,18 @@ const REST = 160;
 const GO = '.release-foot > .mx-button';
 
 let assets;
-async function open(t, { phone = false, reduced = false, dir = 'ltr', small = false } = {}) {
+async function open(
+  t,
+  {
+    phone = false,
+    reduced = false,
+    dir = 'ltr',
+    small = false,
+    words = 'en',
+    drawn = false,
+    size = phone ? { width: 412, height: 915 } : { width: 900, height: 760 },
+  } = {}
+) {
   const resolveDir = fileURLToPath(new URL('..', import.meta.url));
   assets ??= Promise.all([
     appStyles(),
@@ -86,25 +113,25 @@ async function open(t, { phone = false, reduced = false, dir = 'ltr', small = fa
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.setViewport(phone ? { width: 412, height: 915, hasTouch: true } : { width: 900, height: 760 });
+  await page.setViewport({ ...size, hasTouch: phone });
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }]);
   await page.setContent(
     `<!doctype html><html lang="en" dir="${dir}"${phone ? ' data-mixdog-mobile-tabs' : ''}><head></head><body><div id="root"></div></body></html>`
   );
   await page.addStyleTag({ content: `${styles}\n${file('.css')}` });
   await page.evaluate(
-    (pictures, card) => {
-      window.small = card;
+    (pictures, told) => {
+      Object.assign(window, told);
       window.mixdogAppMeta = { version: '4.1.0', changelog: {}, pictures };
     },
     PICTURES,
-    small
+    { small, words, drawn }
   );
   await page.addScriptTag({ content: file('.js') });
   await page.waitForSelector(small ? '.release-banner' : '.mx-dialog-card');
   await page.waitForFunction(
     () =>
-      [...document.querySelectorAll('.release-picture')].every((picture) => picture.naturalWidth === 1024) &&
+      [...document.querySelectorAll('img.release-picture')].every((picture) => picture.naturalWidth === 1024) &&
       !document.querySelector('.mx-dialog-card')?.getAnimations().length
   );
   const cdp = await page.createCDPSession();
@@ -383,6 +410,65 @@ test('a finger swipes to the next page; down it pulls the sheet away, and a shor
   await swipe(at(100), 0, 160);
   assert.deepEqual([await calls(), (await state()).shown], [['close'], 0]);
   assert.ok((await page.$eval('.mx-dialog-card', (card) => card.style.translate)) !== '', 'it goes on from there');
+});
+
+test('on a low screen a finger moves the sheet’s words, and pulls it away only down from their top', async (t) => {
+  const size = { width: 412, height: 380 };
+  const { page, box, settled, swipe, at, calls } = await open(t, { phone: true, size });
+  const scrolled = () => page.$eval('.mx-dialog-main', (main) => main.scrollTop);
+  const stands = (await box('.mx-dialog-card')).y;
+  await page.evaluate(() => {
+    window.pulls = 0;
+    new MutationObserver((changes) => {
+      window.pulls += changes.length;
+    }).observe(document.querySelector('.mx-dialog-card'), { attributeFilter: ['data-pulled'] });
+  });
+  await swipe(at(100), 0, -120);
+  await page.waitForFunction(() => document.querySelector('.mx-dialog-main').scrollTop > 40);
+  await settled();
+  const down = await scrolled();
+  await swipe([100, 200], 0, 60);
+  await page.waitForFunction((before) => document.querySelector('.mx-dialog-main').scrollTop < before, {}, down);
+  await settled();
+  assert.deepEqual(
+    [(await box('.mx-dialog-card')).y, await calls(), await page.evaluate(() => pulls)],
+    [stands, [], 0]
+  );
+  await page.$eval('.mx-dialog-main', (main) => {
+    main.scrollTop = 0;
+  });
+  await swipe([100, 120], 0, 200);
+  assert.deepEqual(await calls(), ['close']);
+});
+
+test('long languages stay inside what holds them: the pill beside the X, and the words of the drawn pictures', async (t) => {
+  for (const words of LONG) {
+    for (const phone of [false, true]) {
+      const size = phone ? { width: 320, height: 700 } : undefined;
+      const { page, box } = await open(t, { phone, words, drawn: true, size });
+      const [pill, close] = [await box('.release-glass'), await box('.mx-dialog-close')];
+      assert.ok(pill.right <= close.left, `${words}, ${phone ? 'phone' : 'PC'}: the pill`);
+      const over = await page.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            '.release-art :is(.art-composer, .art-chip, .art-tabs, .art-tabs > *, header, p)'
+          ),
+        ]
+          .filter((part) => {
+            const room = part.getBoundingClientRect();
+            const range = document.createRange();
+            return [...part.childNodes].some((child) => {
+              if (child.nodeType === 1 && child.matches('.art-pointer, .art-mark')) return false;
+              range.selectNodeContents(child);
+              const box = child.nodeType === 1 ? child.getBoundingClientRect() : range.getBoundingClientRect();
+              return box.width > 0 && box.right > room.right + 0.5;
+            });
+          })
+          .map((part) => `${part.className || part.localName}: ${part.textContent}`)
+      );
+      assert.deepEqual(over, [], `${words}, ${phone ? 'phone' : 'PC'}`);
+    }
+  }
 });
 
 test('a trackpad’s swipe turns by one however long it runs on', async (t) => {

@@ -156,7 +156,10 @@ export function AppShellLayout({
                 focusComposer={() => setComposerFocusRequest((value) => value + 1)}
                 shownKey={navigationKey(navigationSelection)}
                 releaseWays={releaseWays({
-                  openFiles: (path) => composerElementActions.openView('files', paneWorkspace.focusedLeafId, path),
+                  openFiles: (path) => {
+                    closeSidebarForNavigation('instant');
+                    sideDocks.sideViewPlaces.openFolder(paneWorkspace.focusedLeafId, path, '');
+                  },
                   projectPaths: [activeProjectPath, ...projectCatalog.projects.map(({ path }) => path)],
                   selection: navigationSelection,
                   sessions,

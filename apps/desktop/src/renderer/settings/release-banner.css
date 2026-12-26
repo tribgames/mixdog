@@ -35,13 +35,3 @@ html[data-mixdog-theme="light"] .release-banner .release-glass:not(#_):hover {
 html[data-mixdog-theme="light"] .release-banner .release-glass:not(#_):active {
   box-shadow: inset 0 0 0 1px rgb(38 52 84 / 30%);
 }
-/* A long language keeps the X in the card. */
-.release-banner > .release-glass:not(.mx-icon-button):not(#_) {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.release-banner > .release-glass > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}

@@ -13,6 +13,7 @@ import {
   requiredNotificationVolume,
   requiredSessionRetentionSetting,
 } from '../../shared/settings-input';
+import { shownOncePath } from '../../shared/shown-once';
 import { windowOfReply } from './client.ts';
 import type { DirectContext } from './context.ts';
 import { withDirectErrors } from './errors.ts';
@@ -141,6 +142,9 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     readMarkdownDefaultView: () => op('readMarkdownDefaultView'),
     // The lane's route takes the user-data directory first (the main process's own path); the core needs none.
     writeMarkdownDefaultView: (view) => op('writeMarkdownDefaultView', ['', view]),
+    noteShownOnce: async (what, value) => {
+      await withDirectErrors(ctx.call('config/value/write', { path: shownOncePath(what), value }));
+    },
     rotateRemoteAccess: () => access('remoteAccessRotate'),
     revokeRemoteAccessClient: (clientId) => access('remoteAccessRevokeClient', [clientId]),
     setRemoteAccessEnabled: (enabled) => op('remoteAccessSetEnabled', [enabled]),

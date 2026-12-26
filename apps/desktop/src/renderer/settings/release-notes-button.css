@@ -32,6 +32,16 @@
 :is(.release-glass, .is-poster .mx-dialog-close):not(#_):active {
   background: var(--glass-press);
 }
+/* A long language gives way to the X beside it. */
+.release-glass:not(.mx-icon-button):not(#_) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.release-glass > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .release-glass b {
   font-weight: var(--mx-weight-semibold);
 }

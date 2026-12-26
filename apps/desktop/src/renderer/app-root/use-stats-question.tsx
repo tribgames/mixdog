@@ -1,73 +1,101 @@
 import { useEffect, useState } from 'react';
 
 import { deferredModule } from '../deferred-module';
+import { isSshConnectionWindow } from '../desktop-connection';
 import { showDesktopToast } from '../desktop-toasts';
 import { t } from '../i18n';
+import { isMobileDeviceSurface } from '../mobile-surface';
 import { markStatsAsked, readStatsSharing, statsAsked, useStatsSharing } from '../shared-stats';
 import { openSharedStats } from '../shared-stats-window';
+import { atNextConnection, noteShownOnce, useCoreHeard, useShownOnce } from '../shown-once';
 import { subscribeStarterGuideGone, useStarterGuideBlocking } from '../starter-guide-gate';
 import { afterStartupReads } from '../startup-reads';
 import { useStableEvent } from '../use-stable-event';
+import { cardAsksPerson, useAtRest } from './at-rest';
 
 const questionModule = deferredModule(() => import('../settings/stats-question'));
 
-/** Whether to take part in the shared statistics, asked once on this device: as the starter guide goes away, or in the
- *  place of an update's popup (use-release-news.tsx). Where the core has no server for them it never comes. */
+/** Whether to take part in the shared statistics, asked once by whichever client of the core comes first to it: as the
+ *  starter guide goes away, on a phone, which has none, once its start is over, or in the place of an update's popup
+ *  (use-release-news.tsx). Where the core has no server for them it never comes. */
 export function useStatsQuestion({
   free,
+  starts,
   focusComposer,
 }: {
-  /** Nothing covers the window or is about to: a question that waited comes now. */
+  /** Nothing covers the window or is about to: a question that waited comes as soon as the person is at rest. */
   free: boolean;
+  /** No news of an update come with this start. */
+  starts: boolean;
   focusComposer(): void;
 }) {
   const [stage, setStage] = useState<'wanted' | 'open' | 'follows' | null>(null);
   const sharing = useStatsSharing();
+  const { statsAsked: askedElsewhere } = useShownOnce();
+  const heard = useCoreHeard();
+  // The statistics are this PC's: the core of a server's window has others.
+  const settled = () => askedElsewhere || statsAsked() || isSshConnectionWindow();
   // `prepare` reads the core last, so its answer also tells that the popup is at hand.
   const known = questionModule.peek() ? sharing : null;
-  const due = Boolean(known?.offered && !known.joined && !statsAsked());
+  const due = Boolean(known?.offered && !known.joined && !settled());
 
   const prepare = useStableEvent(() => {
-    if (statsAsked()) return;
+    if (settled()) return;
     questionModule.load().then(readStatsSharing, () => undefined);
   });
   const want = useStableEvent(() => {
-    if (stage || statsAsked()) return;
+    if (stage || settled()) return;
     if (!known) prepare();
     setStage('wanted');
   });
   /** Called as a popup closes. True when the question takes its place, at once; else it comes when it may. */
   const askInPlace = useStableEvent((): boolean => {
-    if (due) setStage('follows');
+    const now = due && !cardAsksPerson();
+    if (now) setStage('follows');
     else want();
-    return due;
+    return now;
   });
 
   const guideOpen = useStarterGuideBlocking();
   useEffect(() => (guideOpen ? afterStartupReads(prepare) : undefined), [guideOpen, prepare]);
   useEffect(() => subscribeStarterGuideGone(want), [want]);
+  const [noGuide] = useState(isMobileDeviceSurface);
+  const asksAtStart = noGuide && starts && heard;
+  useEffect(() => (asksAtStart ? afterStartupReads(want) : undefined), [asksAtStart, want]);
 
+  const unread = stage === 'wanted' && !known;
+  useEffect(() => (unread ? atNextConnection(prepare) : undefined), [unread, prepare]);
+  const atRest = useAtRest(stage === 'wanted' && due && free);
   useEffect(() => {
     if (stage !== 'wanted' || !known) return;
     if (!due) setStage(null);
-    else if (free) setStage('open');
-  }, [stage, known, due, free]);
+    else if (atRest) setStage('open');
+  }, [stage, known, due, atRest]);
 
-  const close = useStableEvent(() => {
+  const shown = stage === 'open' || stage === 'follows';
+  const leave = useStableEvent(() => {
     markStatsAsked();
     setStage(null);
-    focusComposer();
+    if (shown) focusComposer();
+  });
+  useEffect(() => {
+    if (askedElsewhere) leave();
+  }, [askedElsewhere, leave]);
+  const later = useStableEvent(() => {
+    noteShownOnce('statsAsked', true);
+    leave();
   });
   const joined = useStableEvent(() => {
-    close();
+    leave();
     showDesktopToast(t('Thank you for joining.'), 'success');
     openSharedStats();
   });
 
-  const Question = stage === 'open' || stage === 'follows' ? questionModule.peek()?.default : undefined;
+  const Question = shown ? questionModule.peek()?.default : undefined;
   return {
     prepare,
+    want,
     askInPlace,
-    question: Question && <Question follows={stage === 'follows'} onJoined={joined} onClose={close} />,
+    question: Question && <Question follows={stage === 'follows'} onJoined={joined} onClose={later} />,
   };
 }

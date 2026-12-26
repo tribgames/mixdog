@@ -27,6 +27,7 @@ import {
   webContents,
 } from 'electron';
 
+import { holdWindowsHidden } from './held-windows';
 import { type CoreTakeoverState, takeoverGate } from './takeover-gate';
 import {
   allowsTaskbarFlash,
@@ -255,6 +256,7 @@ const DESKTOP_WINDOW_SHOW_DEADLINE_MS = 3_000;
 // Start checks (app-start.electron.test.mjs) run the whole app with its window held off every display: the boot, the
 // renderer handshake and the core connection happen as usual, only the show step is skipped.
 const desktopWindowHeldHidden = process.env.MIXDOG_DESKTOP_HIDDEN_WINDOW === '1';
+if (desktopWindowHeldHidden) holdWindowsHidden(app);
 let launchFollowsUpdate: Promise<boolean> | null = null;
 const launchVersionPath = () => join(app.getPath('userData'), LAUNCH_VERSION_FILE);
 const launchRecordWriteFailure = (error: unknown) =>
@@ -3480,11 +3482,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
     installWhatsNewAcknowledge(ipcMain, window, {
       version: app.getVersion(),
       launchRecorded: () => Promise.resolve(launchFollowsUpdate),
-      acknowledge: async (version) => {
-        await acknowledgeAnnouncement(launchVersionPath(), version, launchRecordWriteFailure);
-        // Paired browsers read from the host's display state that these news were seen here.
-        await localService.invokeDesktopOperation('notifySettingsChanged', ['desktop']).catch(() => {});
-      },
+      acknowledge: (version) => acknowledgeAnnouncement(launchVersionPath(), version, launchRecordWriteFailure),
     });
   }
   diagnostics?.write('ipc-ready', {

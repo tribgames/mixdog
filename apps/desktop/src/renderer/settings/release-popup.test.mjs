@@ -165,6 +165,16 @@ test('“Go there” takes the way of the item shown, and is out of sight where 
   assert.equal(go.style.visibility, 'hidden', 'a phone has no windows');
 });
 
+test('a turn is read out, the first page as the popup opens is not said twice', async (t) => {
+  const { card, click, dots } = await mount(t, THREE);
+  const told = card.querySelectorAll('[aria-live]');
+  assert.deepEqual([told.length, told[0].textContent], [1, '']);
+  await click(dots[1]);
+  assert.equal(told[0].textContent, '2/3 Second. Two.');
+  await click(dots[0]);
+  assert.equal(told[0].textContent, '1/3 First. One.');
+});
+
 test('no item with a way leaves no room for the button, and one item needs no dots', async (t) => {
   const { go, dots } = await mount(t, ['title: Only', 'text: One.', 'open: window:conversation']);
   assert.deepEqual([go, dots], [null, []]);

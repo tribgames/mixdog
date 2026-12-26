@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { compareSemver } from '../../shared/core-src/runtime/shared/semver.mjs';
+import { isSshConnectionWindow } from '../desktop-connection';
 import { readStoredPaneLayout } from '../pane-workspace-storage';
+import { atNextConnection, noteShownOnce, useCoreHeard, useShownOnce } from '../shown-once';
 import { useStarterGuideBlocking } from '../starter-guide-gate';
 import { afterStartupReads } from '../startup-reads';
 import type { ChangelogRelease } from './changelog';
@@ -26,6 +28,8 @@ const RAN_BEFORE = (() => {
 const updatePending = () => window.mixdogDesktop?.bootContext?.afterUpdate === true;
 
 function readWhatsNewStatus(version: string, ranBefore: boolean): WhatsNewStatus {
+  // The news are of this PC's app, and its own window has them; what was seen there the server's core does not know.
+  if (isSshConnectionWindow()) return 'server-window';
   try {
     const followsUpdate = window.mixdogDesktop?.bootContext ? updatePending() : ranBefore;
     return peekWhatsNew(window.localStorage, version, followsUpdate);
@@ -47,46 +51,43 @@ function markSeen(version: string): void {
   acknowledgeUpdate(version);
 }
 
-/** On a phone: the PC's own window had these news closed already. */
-async function closedOnPc(version: string): Promise<boolean> {
-  try {
-    const seen = (await window.mixdogDesktop?.readHostDisplayPreferences?.())?.seenVersion;
-    return Boolean(seen && compareSemver(version, seen) <= 0);
-  } catch {
-    return false;
-  }
-}
-
 /** The running version's news after an update, once the starter guide leaves the window and the start is over, until
- *  they are retired: closed, or followed to the notes or to a place. */
+ *  they are retired: closed, or followed to the notes or to a place, here or at another client of the core. */
 export function useReleaseBanner(version: string, load: () => Promise<NewsModule> = loadNews, ranBefore = RAN_BEFORE) {
   const [status] = useState(() => readWhatsNewStatus(version, ranBefore));
   const [state, setState] = useState<(NewsModule & { release: ChangelogRelease }) | 'waiting' | 'done'>('waiting');
   const guideOpen = useStarterGuideBlocking();
-  const waiting = status === 'pending' && state === 'waiting';
+  const { releaseSeen } = useShownOnce();
+  const heard = useCoreHeard();
+  const updated = status === 'pending';
+  const seenElsewhere = updated && state !== 'done' && releaseSeen !== '' && compareSemver(version, releaseSeen) <= 0;
+  const waiting = updated && state === 'waiting' && !seenElsewhere;
   useEffect(() => {
-    if (status === 'pending') return;
+    if (updated) return;
     // Already closed (the stored mark matches): only main's record lags.
     if (status === 'current' || status === 'already-shown') acknowledgeUpdate(version);
     reportWhatsNew('skipped', version, { reason: status });
-  }, [status, version]);
-  useEffect(() => {
-    if (!waiting || guideOpen) return undefined;
-    let cancelled = false;
-    const skip = (reason: string) => {
+  }, [updated, status, version]);
+  const skip = useCallback(
+    (reason: string) => {
       setState('done');
       markSeen(version);
       reportWhatsNew('skipped', version, { reason });
-    };
-    const cancelStart = afterStartupReads(() => {
+    },
+    [version]
+  );
+  useEffect(() => {
+    if (seenElsewhere) skip('seen-elsewhere');
+  }, [seenElsewhere, skip]);
+  useEffect(() => {
+    if (!waiting || guideOpen || !heard) return undefined;
+    let cancelled = false;
+    let stop = () => {};
+    const take = () => {
+      stop();
       reportWhatsNew('taken', version);
-      Promise.all([load(), closedOnPc(version)])
-        .then(async ([module, closed]) => {
-          if (cancelled) return;
-          if (closed) {
-            skip('closed-on-pc');
-            return;
-          }
+      load()
+        .then(async (module) => {
           const release = await module.prepareReleaseBanner();
           if (cancelled) return;
           if (release) {
@@ -99,20 +100,24 @@ export function useReleaseBanner(version: string, load: () => Promise<NewsModule
         })
         .catch((error: unknown) => {
           reportWhatsNew('failed', version, { error });
-          if (!cancelled) setState('done');
+          if (!cancelled) stop = atNextConnection(take);
         });
-    });
+    };
+    stop = afterStartupReads(take);
     return () => {
       cancelled = true;
-      cancelStart();
+      stop();
     };
-  }, [waiting, guideOpen, version, load]);
+  }, [waiting, guideOpen, heard, version, load, skip]);
   const retire = useCallback(() => {
     setState('done');
     markSeen(version);
+    noteShownOnce('releaseSeen', version);
   }, [version]);
   return {
-    shown: typeof state === 'string' ? null : state,
+    shown: typeof state === 'string' || seenElsewhere ? null : state,
+    /** This start follows an update, whatever became of its news. */
+    updated,
     /** News of an update are still to come. */
     waiting,
     retire,

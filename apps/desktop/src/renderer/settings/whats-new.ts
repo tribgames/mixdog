@@ -1,9 +1,8 @@
 // Last app version whose news were closed or followed on this device. A fresh install has
 // nothing to announce, so it only records the current version.
 import { compareSemver } from '../../shared/core-src/runtime/shared/semver.mjs';
-import { SEEN_VERSION_KEY } from '../../shared/host-display-preferences';
 
-export { SEEN_VERSION_KEY };
+export const SEEN_VERSION_KEY = 'mixdog.desktop.whats-new-seen-version';
 
 type VersionStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -13,6 +12,7 @@ export type WhatsNewStatus =
   | 'current'
   | 'already-shown'
   | 'downgrade'
+  | 'server-window'
   | 'storage-unavailable';
 
 // Versions closed during this session, so a remount never repeats one even

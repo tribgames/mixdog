@@ -151,24 +151,17 @@ test('following the host again replaces a local choice', async (t) => {
 
 test('the host reads its window display choice and resolves the language', async () => {
   const code = [];
-  let seen = null;
   const window = {
     isDestroyed: () => false,
     webContents: {
       executeJavaScript: async (script) => {
         code.push(script);
-        return { theme: 'nord', language: null, seenVersion: seen, locales: ['ko-KR'] };
+        return { theme: 'nord', language: null, locales: ['ko-KR'] };
       },
     },
   };
   assert.deepEqual(await readHostWindowDisplayPreferences(window, 'en-US'), { theme: 'nord', language: 'ko' });
   assert.ok(code[0].includes(THEME_KEY) && code[0].includes(LANGUAGE_KEY));
-  seen = '1.5.10';
-  assert.deepEqual(
-    await readHostWindowDisplayPreferences(window, 'en-US'),
-    { theme: 'nord', language: 'ko', seenVersion: '1.5.10' },
-    'and the version whose news were closed there'
-  );
   assert.equal(await readHostWindowDisplayPreferences(null, 'en-US'), null);
   assert.equal(await readHostWindowDisplayPreferences({ ...window, isDestroyed: () => true }, 'en-US'), null);
 });

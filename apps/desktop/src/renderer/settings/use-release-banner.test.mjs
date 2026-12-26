@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { fakeCoreConfig } from '../test-support/fake-core-config.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
-const { window, document } = installTestDom(null, { expose: ['Element', 'HTMLElement', 'Node'] });
+const { window, document } = installTestDom(null, { expose: ['navigator', 'Element', 'HTMLElement', 'Node'] });
+Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 const { createRoot } = await import('react-dom/client');
 const { setStarterGuideBlocking } = await import('../starter-guide-gate.ts');
 const { _resetStartupReadsForTest, holdStartupReads, releaseStartupReads } = await import('../startup-reads.ts');
@@ -27,20 +29,29 @@ const settle = () =>
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
-/** One launch of `version` with the given stored mark; `boot: null` is a phone, which has no main process. `onPc` is what
- *  the PC's own window has seen. */
-async function launch(t, { version, seen, boot = { afterUpdate: true }, ranBefore = false, prepare, onPc }) {
+/** One launch of `version` with the given stored mark; `boot: null` is a phone, which has no main process. `core` pushes
+ *  what every client of it knows (fakeCoreConfig); without one it is a host that pushes nothing. */
+async function launch(
+  t,
+  { version, seen, boot = { afterUpdate: true }, ranBefore = false, prepare, core, note, connection }
+) {
   if (seen === undefined) window.localStorage.removeItem(SEEN_VERSION_KEY);
   else if (seen !== null) window.localStorage.setItem(SEEN_VERSION_KEY, seen);
   const acknowledged = [];
+  const noted = [];
   const steps = [];
   let loads = 0;
   let waiting;
   window.mixdogDesktop = {
     ...(boot ? { bootContext: { bootId: 'b', processStartedAt: 1, ...boot } } : {}),
+    ...(core ? { sections: core.sections } : {}),
+    connection,
     acknowledgeWhatsNew: (acked) => acknowledged.push(acked),
+    noteShownOnce: async (...fact) => {
+      noted.push(fact);
+      await note?.();
+    },
     rendererDiagnostic: (diagnostic) => steps.push(diagnostic.reason ?? diagnostic.event),
-    ...(onPc ? { readHostDisplayPreferences: onPc } : {}),
   };
   const load = async () => {
     loads += 1;
@@ -61,7 +72,7 @@ async function launch(t, { version, seen, boot = { afterUpdate: true }, ranBefor
   await settle();
   const banner = () => container.querySelector('.banner');
   const close = () => act(async () => banner().click());
-  return { acknowledged, steps, banner, close, end, loads: () => loads, waiting: () => waiting };
+  return { acknowledged, noted, steps, banner, close, end, loads: () => loads, waiting: () => waiting };
 }
 const seenVersion = () => window.localStorage.getItem(SEEN_VERSION_KEY);
 
@@ -177,20 +188,62 @@ test('a phone shows it after its page moved to a newer version, also where no ma
   assert.equal(unmarked.banner()?.textContent, 'v6.2.0');
 });
 
-test('what the PC’s own window has closed does not come up on a phone, and what it has not does', async (t) => {
-  const seenThere = (seenVersion) => async () => ({ theme: null, language: null, seenVersion });
-  const phone = { boot: null, ranBefore: true };
-  const closed = await launch(t, { ...phone, version: '6.3.0', seen: '6.2.0', onPc: seenThere('6.3.0') });
-  assert.deepEqual([closed.banner(), closed.steps], [null, ['taken', 'closed-on-pc']]);
-  assert.equal(seenVersion(), '6.3.0', 'the next launch does not ask again');
-  const open = await launch(t, { ...phone, version: '6.4.0', seen: null, onPc: seenThere('6.3.0') });
+test('what another client of the core has closed does not come up here, and goes when it is closed there', async (t) => {
+  const closed = await launch(t, {
+    version: '6.3.0',
+    seen: '6.2.0',
+    core: fakeCoreConfig({ releaseSeen: '6.3.0' }),
+  });
+  assert.deepEqual([closed.banner(), closed.loads(), closed.steps], [null, 0, ['seen-elsewhere']]);
+  assert.deepEqual([seenVersion(), closed.acknowledged], ['6.3.0', ['6.3.0']], 'the next launch does not ask again');
+
+  const core = fakeCoreConfig({ releaseSeen: '6.3.0' });
+  const open = await launch(t, { version: '6.4.0', seen: null, boot: null, core });
   assert.equal(open.banner()?.textContent, 'v6.4.0');
-  const older = () => Promise.reject(new Error('unknown method'));
-  const untold = await launch(t, { ...phone, version: '6.5.0', seen: '6.4.0', onPc: older });
-  assert.equal(untold.banner()?.textContent, 'v6.5.0', 'a PC that cannot tell');
+  await act(async () => core.tell({ releaseSeen: '6.10.0' }));
+  assert.equal(open.banner(), null);
+  assert.deepEqual([seenVersion(), open.noted], ['6.4.0', []], 'it is not told again');
 });
 
-test('it tells that news are still to come, until they are there, closed or failed', async (t) => {
+test('closing it tells the others; what could not be told is told at the next connection', async (t) => {
+  let down = true;
+  const core = fakeCoreConfig({});
+  const note = () => (down ? Promise.reject(new Error('gone')) : undefined);
+  const { close, banner, noted } = await launch(t, { version: '6.5.0', seen: '6.4.0', core, note });
+  await close();
+  assert.deepEqual([banner(), seenVersion(), noted], [null, '6.5.0', [['releaseSeen', '6.5.0']]]);
+  down = false;
+  core.lose();
+  core.connect();
+  await settle();
+  core.lose();
+  core.connect();
+  await settle();
+  assert.deepEqual(noted, [
+    ['releaseSeen', '6.5.0'],
+    ['releaseSeen', '6.5.0'],
+  ]);
+});
+
+test('until the core is reached nothing comes up, since it may have been closed elsewhere', async (t) => {
+  const core = fakeCoreConfig(null);
+  const { banner, loads, waiting } = await launch(t, { version: '6.5.5', seen: '6.5.0', boot: null, core });
+  assert.deepEqual([banner(), loads(), waiting()], [null, 0, true]);
+  await act(async () => core.connect());
+  await settle();
+  assert.equal(banner()?.textContent, 'v6.5.5');
+});
+
+test('the window of a server leaves the news to this PC’s own', async (t) => {
+  const { banner, loads, waiting, acknowledged } = await launch(t, {
+    version: '6.5.6',
+    seen: '6.5.5',
+    connection: { kind: 'ssh' },
+  });
+  assert.deepEqual([banner(), loads(), waiting(), acknowledged, seenVersion()], [null, 0, false, [], '6.5.5']);
+});
+
+test('it tells that news are still to come until they are there or closed, also after a failure', async (t) => {
   setStarterGuideBlocking(true);
   t.after(() => setStarterGuideBlocking(false));
   const held = await launch(t, { version: '6.6.0', seen: '6.5.0' });
@@ -200,8 +253,20 @@ test('it tells that news are still to come, until they are there, closed or fail
   assert.deepEqual([held.waiting(), Boolean(held.banner())], [false, true]);
   const none = await launch(t, { version: '6.6.0', seen: '6.6.0' });
   assert.equal(none.waiting(), false);
-  const failed = await launch(t, { version: '6.7.0', seen: '6.6.0', prepare: () => Promise.reject(new Error('gone')) });
-  assert.equal(failed.waiting(), false);
+  const core = fakeCoreConfig({});
+  let down = true;
+  const failed = await launch(t, {
+    version: '6.7.0',
+    seen: '6.6.0',
+    core,
+    prepare: () => (down ? Promise.reject(new Error('gone')) : Promise.resolve(release('6.7.0'))),
+  });
+  assert.deepEqual([failed.waiting(), failed.banner()], [true, null]);
+  down = false;
+  await act(async () => core.lose());
+  await act(async () => core.connect());
+  await settle();
+  assert.deepEqual([failed.waiting(), failed.banner()?.textContent], [false, 'v6.7.0'], 'at the next connection');
 });
 
 test('a downgrade neither shows nor acknowledges anything', async (t) => {

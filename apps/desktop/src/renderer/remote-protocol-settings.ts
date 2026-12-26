@@ -22,6 +22,7 @@ import {
   requiredNotificationPreferencesPatch,
   requiredNotificationTarget,
 } from '../shared/settings-input';
+import { shownOncePath } from '../shared/shown-once';
 import { phoneCallError } from './remote-protocol-scm';
 import type { NodeCall, PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 import { record } from './record-utils';
@@ -198,6 +199,9 @@ const calls: Record<string, NodeCall> = {
     const path = 'desktop.editor.markdownDefaultView';
     const saved = record(await request(host, 'config/value/write', { path, value: view, announce: 'desktop' }));
     return markdownDefaultViewSetting(Array.isArray(saved.values) ? saved.values[0] : view);
+  }),
+  noteShownOnce: call(async ([what, value], host) => {
+    await request(host, 'config/value/write', { path: shownOncePath(what), value });
   }),
 
   // ── this PC's window (hostWindowRemoteMethods, :1053-1084) ──

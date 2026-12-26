@@ -352,7 +352,7 @@ html[data-mixdog-mobile-tabs] .is-question > .mx-dialog-head > .mx-dialog-close:
   height: var(--mx-touch);
   margin-block: -6px;
 }
-/* A sheet at the foot of the screen. A low one scrolls, and the finger is the scroll's. */
+/* A sheet at the foot of the screen. Up and down the finger scrolls it, or pulls it away (pull-away.ts). */
 html[data-mixdog-mobile-tabs] .mx-dialog-room[data-poster]:not(#_) {
   place-items: end stretch;
   padding: 0;
@@ -365,7 +365,7 @@ html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
   border: 0;
   border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
   box-shadow: 0 -8px 28px rgb(0 0 0 / 32%);
-  touch-action: none;
+  touch-action: pan-y;
   animation: mx-sheet-in var(--mx-motion-slow) var(--mx-ease-emphasized);
   transition: translate var(--mx-motion-slow) var(--mx-ease-emphasized);
 }
@@ -375,17 +375,13 @@ html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster[data-pulled] {
 html[data-mixdog-mobile-tabs] .mx-dialog-room[data-leaving] > .mx-dialog-card.is-poster {
   animation: mx-dialog-sink 180ms var(--mx-ease-exit) both;
 }
-/* What scrolls gives the finger to the browser again, whatever the card around it says. */
+/* What scrolls gives the finger to the browser every way again, whatever the card around it says. */
 .is-poster > .mx-dialog-main {
   touch-action: inherit;
+  overscroll-behavior: contain;
 }
 @keyframes mx-dialog-sink {
   to {
     transform: translateY(100%);
-  }
-}
-@media (max-height: 540px) {
-  html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
-    touch-action: pan-y;
   }
 }

@@ -60,6 +60,8 @@ export function ReleasePopup({
   const go = useRef<HTMLButtonElement>(null);
   const pages = useRef<ReturnType<typeof turnPages>>(null);
   const [shown, setShown] = useState(0);
+  /** The page a turn led to, read out: nothing before the first. */
+  const [told, setTold] = useState<number | null>(null);
   /** The pages whose picture has played its act: the one shown, and the one still gliding out of sight. */
   const [played, setPlayed] = useState<readonly number[]>([0]);
   useEffect(() => {
@@ -69,6 +71,7 @@ export function ReleasePopup({
     const turning = turnPages(card, strip.current, items.length, (page) => {
       setPlayed([at, page]);
       setShown(page);
+      setTold(page);
       at = page;
     });
     pages.current = turning;
@@ -112,7 +115,10 @@ export function ReleasePopup({
       onClose={onClose}
     >
       <div className="release-news">
-        <div className="release-pages" aria-live="polite">
+        <p className="sr-only" aria-live="polite">
+          {told !== null && `${told + 1}/${items.length} ${items[told].title}. ${items[told].text}`}
+        </p>
+        <div className="release-pages">
           <div
             ref={strip}
             className="release-strip"

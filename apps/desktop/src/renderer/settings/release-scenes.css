@@ -208,6 +208,12 @@ html[data-mixdog-theme="light"] .art-composer {
     0 0 0 0.5px var(--mx-border),
     0 2px 6px rgb(var(--cast) / 8%);
 }
+/* The words that are in the reader's language stay whole: the model's name gives way. */
+.art-composer > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .art-composer > svg {
   color: var(--mx-icon-muted);
 }
