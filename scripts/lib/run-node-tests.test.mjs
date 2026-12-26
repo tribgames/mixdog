@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { durationOrder, planBatches, shouldStartBrowserPool } from './run-node-tests.mjs';
+import { durationOrder, planBatches, planPlaces, shouldStartBrowserPool } from './run-node-tests.mjs';
 
 const RUNNER_URL = new URL('./run-node-tests.mjs', import.meta.url).href;
 test('files are ordered heaviest-first by recorded time', () => {
@@ -210,4 +210,24 @@ test('always fails', () => {
   assert.equal(result.code, 130, `expected exit 130 on rerun SIGINT: ${result.stderr}`);
   const runs = (await readFile(runsLog, 'utf8')).trim().split('\n');
   assert.equal(runs.length, 2, `expected initial run + rerun 1 only, got ${runs.length} runs`);
+});
+test('on a shared PC every heavy file is a batch of its own and fast files go in small groups, one file at a time', () => {
+  const fast = Array.from({ length: 200 }, (_, index) => `src/${index}.test.mjs`);
+  const heavy = ['src/a.slow.test.mjs', 'src/b.slow.test.mjs', 'src/c.slow.test.mjs'];
+  const options = { limits: { heavy: 2, fast: 8 }, durations: { [heavy[0]]: 5, [heavy[1]]: 10, [heavy[2]]: 900 } };
+  const [groups, single] = planPlaces(['--test'], [...heavy, ...fast], options, 'full.log');
+  assert.deepEqual(groups.batches.flat(), fast);
+  assert.ok(groups.batches.every((batch) => batch.length <= 16));
+  assert.equal(groups.kind, 'fast');
+  assert.ok(groups.slots <= 8);
+  assert.deepEqual(single.batches, [[heavy[2]], [heavy[1]], [heavy[0]]]);
+  assert.equal(single.kind, 'heavy');
+  assert.ok(single.slots <= 2);
+  assert.ok(single.batchRunArgs().includes('--test-concurrency=1'));
+
+  const [one] = planPlaces(['--test', '--test-concurrency=1'], heavy, options, 'full.log');
+  assert.equal(one.slots, 1, 'a run may ask for less than the shared number');
+  const unsplit = ['--test-concurrency=9', '-x', ...heavy];
+  const [whole] = planPlaces(['--test'], unsplit, { ...options, whole: true }, 'full.log');
+  assert.deepEqual(whole.batches, [['-x', ...heavy]]);
 });
