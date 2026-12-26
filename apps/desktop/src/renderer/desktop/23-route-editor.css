@@ -53,11 +53,14 @@
 .persistent-option > .route-selection-check {
   margin-left: auto;
 }
-/* The effort row naming Persistent keeps the whole name at the sheet's narrowest (224px): the tighter gap leaves
-   its title whole there too, and the title gives way first when a longer translation needs it. */
+/* The effort row naming Persistent keeps the whole name at the sheet's narrowest (224px): the title takes the row's
+   room, reaches into the gap before the name so it stays whole there too, and gives way first when a longer
+   translation needs it. */
 .route-sheet-row:has(> .route-sheet-value > .persistent-label) {
-  grid-template-columns: minmax(0, max-content) max-content 14px;
-  column-gap: 6px;
+  grid-template-columns: minmax(0, 1fr) max-content 14px;
+}
+.route-sheet-label:has(+ .route-sheet-value > .persistent-label) {
+  margin-right: -4px;
 }
 .route-editor > .model-trigger > svg {
   flex: 0 0 auto;
