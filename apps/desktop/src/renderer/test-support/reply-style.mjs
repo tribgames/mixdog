@@ -7,7 +7,12 @@ export async function pageHearsReplyStyle(page, style = 'full') {
     try {
       if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, heard);
     } catch {
-      const value = { getItem: (name) => (name === key ? heard : null), setItem() {}, removeItem() {} };
+      const kept = new Map([[key, heard]]);
+      const value = {
+        getItem: (name) => kept.get(name) ?? null,
+        setItem: (name, text) => void kept.set(name, String(text)),
+        removeItem: (name) => void kept.delete(name),
+      };
       Object.defineProperty(window, 'localStorage', { configurable: true, value });
     }
   };
