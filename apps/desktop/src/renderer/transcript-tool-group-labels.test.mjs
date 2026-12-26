@@ -97,7 +97,7 @@ const CASES = [
       stopped('agent', { type: 'result', tag: 'c', status: 'cancelled' }, 'r3'),
     ],
     '3 agent replies',
-    '에이전트 응답 3회',
+    '에이전트 응답 3개',
   ],
   [
     'looking after agents is no call to one',

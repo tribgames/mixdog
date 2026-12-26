@@ -5,12 +5,15 @@ import React, { act } from 'react';
 
 import { drawnMenuRow } from '../test-support/menu-rows.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
-import { setCachedConnectionInfo } from './connection-info.ts';
-import { ConnectionPanel } from './connection-panel.tsx';
-import { NotificationsPanel } from './notification-panel.tsx';
-import { SETTINGS_CATEGORIES, settingsCategoriesForSurface } from './settings-items.ts';
 
 const DOM = { rootId: 'root', expose: ['HTMLElement', 'Node', 'KeyboardEvent', 'Event', 'CustomEvent'] };
+// React asks the page what its inputs can do as it loads: the panels, which bring it, load while there is one.
+const { restore } = installTestDom(null, DOM);
+const { setCachedConnectionInfo } = await import('./connection-info.ts');
+const { ConnectionPanel } = await import('./connection-panel.tsx');
+const { NotificationsPanel } = await import('./notification-panel.tsx');
+const { SETTINGS_CATEGORIES, settingsCategoriesForSurface } = await import('./settings-items.ts');
+restore();
 const realSetTimeout = setTimeout;
 const settle = () => act(async () => new Promise((done) => realSetTimeout(done, 0)));
 const flat = (text) => text.replace(/\s/g, ' ');
