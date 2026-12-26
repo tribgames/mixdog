@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { DesktopPromptContent } from '../shared/contract';
 import { isBuiltInSkill, skillDisplayDescription } from './skill-presentation';
 import { t } from './i18n';
-import { skillSelectionHeader } from '../shared/core-src/runtime/shared/skill-selection.mjs';
+import { selectedSkillName, skillSelectionHeader } from '../shared/core-src/runtime/shared/skill-selection.mjs';
 
 export type ComposerSkill = { name: string; description: string };
 // Thunks, not literals: the key must be a static t() argument for extraction
@@ -90,6 +90,13 @@ export function withSelectedSkill(content: DesktopPromptContent, name: string): 
   return typeof content === 'string' ? instruction + content : [{ type: 'text', text: instruction }, ...content];
 }
 
+/** What the person wrote of a prompt the core hands back, and the skill it was sent with (`withSelectedSkill`). */
+export function sentSkill(text: string): { text: string; skill?: string } {
+  const skill = selectedSkillName(text);
+  const header = skill ? skillSelectionHeader(skill) : '';
+  return skill && text.startsWith(header) ? { text: text.slice(header.length), skill } : { text };
+}
+
 const selections = new Map<string, string>();
 const listeners = new Set<() => void>();
 function readSelection(scope: string) {
@@ -119,6 +126,10 @@ function writeSelection(scope: string, name: string) {
 /** The skill picked for the next message, for the window the conversation moves to. */
 export const composerSkillOf = readSelection;
 export const adoptComposerSkill = writeSelection;
+/** The skill of a prompt handed back is picked again, unless another one is. */
+export function reselectComposerSkill(scope: string, skill: unknown): void {
+  if (typeof skill === 'string' && skill && !readSelection(scope)) writeSelection(scope, skill);
+}
 /** A deleted session's (or discarded draft's) selected skill. */
 export function releaseComposerSkill(scope: string): void {
   selections.delete(scope);

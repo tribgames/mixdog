@@ -48,6 +48,7 @@ import { foldAttachmentTokens, restoreAttachmentsFromRecord } from './composer-a
 import { markdownPlainText } from './markdown-plain-text';
 import { addReplyQuote, focusQuotedComposer } from './reply-quotes';
 import { stashComposerAttachments, stashComposerDraft } from './composer-draft';
+import { reselectComposerSkill, sentSkill } from './composer-skill';
 import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from './import-conversation-events';
 
 type UndoTarget = { position: string; text: string };
@@ -340,10 +341,10 @@ export function undoCutText(receipt: DesktopUndoResult): string {
   return `${t('Undone to here')} · ${turns}, ${files}`;
 }
 
-/** A handed-back prompt as the composer restores one: text, pasted texts and images, and its file parts. */
+/** A handed-back prompt as the composer restores one: text and skill, pasted texts and images, and its file parts. */
 function offerRecord(offer: DesktopUndoPromptOffer): RecordValue {
   return {
-    text: offer.text,
+    ...sentSkill(offer.text),
     pastedTexts: offer.pastedTexts,
     pastedImages: offer.pastedImages,
     content: offer.attachments,
@@ -518,10 +519,12 @@ function offerPrompt(sessionId: string, offer: DesktopUndoPromptOffer, handlers:
 /** The prompt a new session was forked ahead of, into that session's composer before it opens. */
 function stashForkedPrompt(sessionId: string, record: RecordValue): void {
   const ids = { reservedIds: new Set<number>(), sequence: { current: 1 } };
-  const restored = restoreAttachmentsFromRecord(record, String(record.text || ''), ids);
+  const { text, skill } = sentSkill(String(record.text || ''));
+  const restored = restoreAttachmentsFromRecord(record, text, ids);
   const prompt = foldAttachmentTokens(restored.text, restored.attachments);
   stashComposerDraft(sessionId, prompt.text);
   stashComposerAttachments(sessionId, prompt.attachments);
+  reselectComposerSkill(sessionId, skill);
   if (typeof record.notice === 'string')
     updateSessionUndo(sessionId, { failure: { tone: 'info', line: record.notice } });
 }

@@ -1,6 +1,7 @@
 import { type Dispatch, type SetStateAction, useContext, useEffect } from 'react';
 import { SteerContext } from './steer-actions';
 import { restoreDraftHandoff } from './composer-attachment-restore';
+import { reselectComposerSkill } from './composer-skill';
 import { leavePromptHistory } from './use-composer-history';
 import type { useComposerAttachments } from './use-composer-attachments';
 
@@ -54,6 +55,7 @@ export function useComposerSteerHandoff({
           )
         )
           return false;
+        reselectComposerSkill(activeIdentityScope.current, value.skill);
         // Only a draft that is that message alone resends it; one joined to typed text is a new message.
         if (submissionId && (holdsNothing || replace)) keepSubmissionId(submissionId);
         leavePromptHistory(historyNavigation, attachmentsRef.current);
