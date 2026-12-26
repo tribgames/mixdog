@@ -2,21 +2,25 @@
 // the deletion that runs; every window and phone of it hears the same.
 import { useSyncExternalStore } from 'react';
 import type { StorageCleanRun, StorageKind, StorageSummary } from '../../../../../packages/protocol/src/index.ts';
+import { confirmAction } from '../app-confirm';
+import { t } from '../i18n';
 import { storageLink } from '../storage-link';
+import { WordedError } from '../worded-error';
+import { type Loss, lossQuestion } from './storage-model';
 
-/** The row a deletion was started from. */
+/** The row a deletion was started from: the first card, or a kind's. */
 export type StoragePlace = 'all' | StorageKind;
 
 export interface StorageState {
   readonly summary: StorageSummary | null;
   /** The deletion that runs, or the last one. */
   readonly run: StorageCleanRun | null;
-  /** The row this window started a run from; a run of another device shows on the first card. */
-  readonly started: { readonly runId: string; readonly place: StoragePlace } | null;
+  /** Of a choice larger than one run takes: how many more could go where run `runId` was started. */
+  readonly left: { readonly runId: string; readonly count: number } | null;
   readonly error: unknown;
 }
 
-let state: StorageState = { summary: null, run: null, started: null, error: null };
+let state: StorageState = { summary: null, run: null, left: null, error: null };
 const listeners = new Set<() => void>();
 let stop: (() => void) | null = null;
 
@@ -83,11 +87,30 @@ export function useStorage(active: boolean): StorageState {
 export const isCleaning = (run: StorageCleanRun | null): boolean =>
   run?.state === 'running' || run?.state === 'stopping';
 
-/** Starts the deletion of `ids`; false when another one is at work, which then shows instead. */
-export async function cleanStorage(ids: string[], place: StoragePlace): Promise<boolean> {
-  const { started, run } = await storageLink().call('storage/cleanStorage', { input: { ids } });
-  put({ run: laterRun(run), ...(started ? { started: { runId: run.runId, place } } : {}) });
-  return started;
+/** Starts the deletion of `ids`, asking once more about its `losses`; false when the answer was no. `beyond`: the choice
+ *  holds more than one run takes. */
+export async function cleanStorage(
+  ids: string[],
+  place: StoragePlace,
+  losses: readonly Loss[],
+  beyond = false
+): Promise<boolean> {
+  if (losses.length) {
+    const preview = await storageLink().call('storage/previewStorageClean', { input: { ids } });
+    if (!preview.count) throw new WordedError(t('Nothing to clean up.'));
+    if (!(await confirmAction(lossQuestion(losses, preview), { danger: true, confirmLabel: t('Delete') })))
+      return false;
+  }
+  const { started, run, left } = await storageLink().call('storage/cleanStorage', {
+    input: {
+      ids,
+      ...(place === 'all' ? {} : { kind: place }),
+      ...(losses.some(({ force }) => force) ? { force: true } : {}),
+    },
+  });
+  put({ run: laterRun(run), ...(started ? { left: beyond ? { runId: run.runId, count: left } : null } : {}) });
+  if (!started) throw new WordedError(t('Another cleanup is running.'));
+  return true;
 }
 
 export async function cancelStorageClean(runId: string): Promise<void> {

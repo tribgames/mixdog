@@ -1,4 +1,10 @@
-import type { StorageItem, StorageKind, StorageRefusal } from '../../../../../packages/protocol/src/index.ts';
+import type {
+  StorageCleanFailure,
+  StorageCleanPreview,
+  StorageItem,
+  StorageKind,
+  StorageRefusal,
+} from '../../../../../packages/protocol/src/index.ts';
 import { t } from '../i18n';
 import { formatByteSize } from '../worktree-branch-model';
 import { relativeWhen } from './relative-when';
@@ -25,7 +31,7 @@ export function storageKindLabel(kind: StorageKind): string {
   }
 }
 
-/** Kinds of which nothing comes back once deleted. The app never picks one by itself. */
+/** Kinds only the person picks, and is asked about once more. */
 const LOST_KINDS: ReadonlySet<StorageKind> = new Set(['conversations', 'media', 'attachments']);
 export const isLostKind = (kind: StorageKind): boolean => LOST_KINDS.has(kind);
 
@@ -61,13 +67,17 @@ export function refusalText(reason: StorageRefusal): string {
     case 'refused':
       return t('Refused');
     case 'kept':
-      return t('Required');
+      return t('Kept by the app');
   }
 }
 
 /** The quiet fact beside an item's name. */
 export function itemNote({ kind, detail }: StorageItem): string {
-  if (kind === 'worktrees' && detail.merged) return t('Merged');
+  if (kind === 'worktrees') {
+    if (detail.uncommitted) return t('Uncommitted');
+    if (detail.merged !== undefined) return detail.merged ? t('Merged') : t('Not merged');
+  }
+  if (detail.setAside) return t('Set-aside files');
   if (kind === 'temporary' && detail.owner) {
     switch (detail.owner) {
       case 'conversation':
@@ -96,38 +106,64 @@ export function itemTitle(item: StorageItem): string {
 /** What goes before the person says otherwise: the disposable items, all that can go, or nothing. */
 export type PickBase = 'safe' | 'all' | 'none';
 
-/** The checked items: `base`, with the ones the person set by hand. */
+/** The checked items: `base`, with the ones the person set by hand. `beyond`: those one run does not take. */
 export function pickedItems(
   items: Iterable<StorageItem>,
   base: PickBase,
   chosen: ReadonlyMap<string, boolean>
-): Map<string, StorageItem> {
+): { picked: Map<string, StorageItem>; beyond: number } {
   const picked = new Map<string, StorageItem>();
+  let beyond = 0;
   for (const item of items) {
-    if (picked.size === MAX_CLEANED) break;
-    if (item.inUse) continue;
-    if (chosen.get(item.id) ?? (base === 'safe' ? item.safe : base === 'all')) picked.set(item.id, item);
+    if (item.inUse || !(chosen.get(item.id) ?? (base === 'safe' ? item.safe : base === 'all'))) continue;
+    if (picked.size < MAX_CLEANED) picked.set(item.id, item);
+    else beyond += 1;
   }
-  return picked;
+  return { picked, beyond };
 }
 
-/** The second question over checked items that do not come back; null when all of them can go at once. */
-export function lossQuestion(picked: ReadonlyMap<string, StorageItem>): string | null {
-  const counts = new Map<StorageKind, number>();
-  const shown: number[] = [];
-  for (const { kind, detail } of picked.values()) {
-    if (!isLostKind(kind)) continue;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    if (detail.conversations) shown.push(detail.conversations);
-  }
-  if (!counts.size) return null;
-  const lines = [
-    t('Delete {{count}} items · {{size}}', { count: picked.size, size: storageSize(bytesOf(picked.values())) }),
-    t("Items that can't be restored"),
-    ...[...counts].map(([kind, total]) => t('{{kind}}: {{total}}', { kind: storageKindLabel(kind), total })),
-  ];
-  // Several items may be shown in the same conversation: only a single one's number is the number of conversations.
-  if (shown.length === 1) lines.push(t('No longer shown in {{count}} conversations', { count: shown[0] }));
-  else if (shown.length > 1) lines.push(t('{{count}} items shown in conversations', { count: shown.length }));
-  return lines.join('\n');
+/** What is asked about once more before it goes. */
+export interface Loss {
+  readonly label: string;
+  /** It does not come back. The commits of a deleted worktree stay in git, an attached file in its conversations. */
+  readonly gone: boolean;
+  /** Its conversations no longer show it. */
+  readonly shown?: boolean;
+  /** Its owner deletes it only when told to all the same. */
+  readonly force: boolean;
+}
+
+const uncommitted = (): Loss => ({ label: t('Uncommitted'), gone: true, force: true });
+const unmerged = (): Loss => ({ label: t('Not merged'), gone: false, force: true });
+
+export function lossOfItem({ kind, detail }: StorageItem): Loss | null {
+  if (isLostKind(kind))
+    return { label: storageKindLabel(kind), gone: kind !== 'attachments', shown: kind === 'media', force: false };
+  if (kind !== 'worktrees') return null;
+  if (detail.uncommitted) return uncommitted();
+  return detail.merged === false ? unmerged() : null;
+}
+
+/** Of an item that stayed: the choice itself was asked about when it was made. */
+export function lossOfFailure({ reason }: StorageCleanFailure): Loss | null {
+  if (reason === 'uncommitted') return uncommitted();
+  return reason === 'unmerged' ? unmerged() : null;
+}
+
+/** The second question, over what the core says the choice comes to. */
+export function lossQuestion(losses: readonly Loss[], { count, bytes, conversations }: StorageCleanPreview): string {
+  const totals = (gone: boolean) => {
+    const byLabel = new Map<string, number>();
+    for (const loss of losses) if (loss.gone === gone) byLabel.set(loss.label, (byLabel.get(loss.label) ?? 0) + 1);
+    return [...byLabel].map(([kind, total]) => t('{{kind}}: {{total}}', { kind, total }));
+  };
+  const gone = totals(true);
+  return [
+    t('Delete {{count}} items · {{size}}', { count, size: storageSize(bytes) }),
+    ...totals(false),
+    ...(gone.length ? [t("Items that can't be restored"), ...gone] : []),
+    ...(conversations && losses.some(({ shown }) => shown)
+      ? [t('No longer shown in {{count}} conversations', { count: conversations })]
+      : []),
+  ].join('\n');
 }

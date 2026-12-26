@@ -10,7 +10,7 @@ import { SlotProgress } from './built-in-install-progress';
 import { ActionButton, Group, SettingsPanelPlaceholder } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { StorageCleanDialog } from './storage-clean-dialog';
-import { itemName, refusalText, storageKindLabel, storageSize } from './storage-model';
+import { itemName, lossOfFailure, refusalText, storageKindLabel, storageSize } from './storage-model';
 import {
   cancelStorageClean,
   cleanStorage,
@@ -51,22 +51,28 @@ function useShownRun(run: StorageCleanRun | null): StorageCleanRun | null {
 
 function StorageFailures({ run, busy, place }: { run: StorageCleanRun; busy: boolean; place: StoragePlace }) {
   const [asking, setAsking] = useState(false);
+  // One that changed is another item now, for a new choice from the list.
+  const again = run.failures.filter(({ reason }) => reason !== 'changed' && reason !== 'kept');
   const retry = () => {
     setAsking(true);
     cleanStorage(
-      run.failures.map(({ id }) => id),
-      place
+      again.map(({ id }) => id),
+      place,
+      again.flatMap((failure) => lossOfFailure(failure) ?? [])
     )
       .catch(failed)
       .finally(() => setAsking(false));
   };
+  const unnamed = run.failed - run.failures.length;
   return (
     <div className="storage-failures" role="status">
       <div>
-        <strong>{t('{{count}} items left', { count: run.failures.length })}</strong>
-        <ActionButton disabled={busy || asking} onClick={retry}>
-          {t('Retry')}
-        </ActionButton>
+        <strong>{t('{{count}} items left', { count: run.failed })}</strong>
+        {again.length > 0 && (
+          <ActionButton disabled={busy || asking} onClick={retry}>
+            {t('Retry')}
+          </ActionButton>
+        )}
       </div>
       <ul>
         {run.failures.map(({ id, name, kind, reason, message }) => (
@@ -75,6 +81,7 @@ function StorageFailures({ run, busy, place }: { run: StorageCleanRun; busy: boo
             <small>{refusalText(reason)}</small>
           </li>
         ))}
+        {unnamed > 0 && <li>+{unnamed}</li>}
       </ul>
     </div>
   );
@@ -88,6 +95,7 @@ function StorageRow({
   cleanable,
   primary,
   shown,
+  left,
   running,
   children,
   onClean,
@@ -101,6 +109,8 @@ function StorageRow({
   primary?: boolean;
   /** The run this row shows. */
   shown: StorageCleanRun | null;
+  /** What more could go after it, where the choice was larger than one run takes. */
+  left: number;
   /** A run is at work, here or on another row. */
   running: boolean;
   children: ReactNode;
@@ -130,6 +140,7 @@ function StorageRow({
               <Check size={16} aria-hidden="true" />
             )}
             {ended.freedBytes > 0 && <span>{t('{{size}} freed', { size: storageSize(ended.freedBytes) })}</span>}
+            {left > 0 && <small>{t('{{count}} more items', { count: left })}</small>}
           </span>
         )}
         {/* One button through a run: the focus that started it stays on what ends it. */}
@@ -142,7 +153,7 @@ function StorageRow({
           {active ? t('Cancel') : children}
         </ActionButton>
       </div>
-      {ended && ended.failures.length > 0 && <StorageFailures run={ended} busy={running} place={place} />}
+      {ended && ended.failed > 0 && <StorageFailures run={ended} busy={running} place={place} />}
     </div>
   );
 }
@@ -150,18 +161,19 @@ function StorageRow({
 function StorageRows({
   summary,
   run,
-  started,
+  left,
 }: {
   summary: NonNullable<StorageState['summary']>;
-} & Pick<StorageState, 'run' | 'started'>) {
+} & Pick<StorageState, 'run' | 'left'>) {
   const shownRun = useShownRun(run);
   const running = isCleaning(run);
   const [asked, setAsked] = useState<{ place: StoragePlace; open: boolean } | null>(null);
-  const shownAt = started && started.runId === shownRun?.runId ? started.place : 'all';
+  const shownAt: StoragePlace = shownRun?.kind ?? 'all';
   const rowOf = (place: StoragePlace, measuring: boolean) => ({
     place,
     working: asked?.place === place && !asked.open ? t('Loading…') : measuring ? t('Measuring…') : '',
     shown: shownAt === place ? shownRun : null,
+    left: left && left.runId === shownRun?.runId ? left.count : 0,
     running,
     onClean: () => setAsked({ place, open: false }),
   });
@@ -204,8 +216,8 @@ function StorageRows({
 }
 
 export function StoragePanel({ active = true }: Partial<Pick<PanelContext, 'active'>>) {
-  const { summary, run, started, error } = useStorage(active);
-  if (summary) return <StorageRows summary={summary} run={run} started={started} />;
+  const { summary, run, left, error } = useStorage(active);
+  if (summary) return <StorageRows summary={summary} run={run} left={left} />;
   if (error)
     return <ErrorNotice failed={t("Couldn't load storage.")} error={error} onRetry={() => void readStorage()} alone />;
   return <SettingsPanelPlaceholder label={t('Loading…')} />;

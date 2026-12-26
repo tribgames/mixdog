@@ -20,6 +20,8 @@ export function fakeStorageCore(items = []) {
   const announced = new Set();
   const reconnected = new Set();
   const calls = [];
+  /** The conversations that show an item, by its id. */
+  const shownIn = new Map();
   let run;
   let measuring = false;
   const bytesOf = (list) => list.reduce((sum, { bytes }) => sum + bytes, 0);
@@ -42,7 +44,8 @@ export function fakeStorageCore(items = []) {
     for (const listener of [...announced]) listener({ method, params });
   };
   const step = (change) => {
-    run = { ...run, ...change, seq: run.seq + 1 };
+    const failed = change.failures ? { failed: change.failures.length } : {};
+    run = { ...run, ...failed, ...change, seq: run.seq + 1 };
     tell('storage/clean/updated', { run });
   };
   const answers = {
@@ -61,25 +64,35 @@ export function fakeStorageCore(items = []) {
         measuring,
       };
     },
-    'storage/cleanStorage': ({ input: { ids } }) => {
-      if (run?.state === 'running' || run?.state === 'stopping') return { started: false, run };
+    'storage/previewStorageClean': ({ input: { ids } }) => {
+      const chosen = [...held.values()].filter((item) => ids.includes(item.id) && !item.inUse);
+      const conversations = new Set(chosen.flatMap(({ id }) => shownIn.get(id) ?? [])).size;
+      return { count: chosen.length, bytes: bytesOf(chosen), conversations };
+    },
+    'storage/cleanStorage': ({ input: { ids, kind } }) => {
+      const chosen = new Set(ids);
+      const others = [...held.values()].filter((item) => (kind ? item.kind === kind && !item.inUse : item.safe));
+      const left = others.filter(({ id }) => !chosen.has(id)).length;
+      if (run?.state === 'running' || run?.state === 'stopping') return { started: false, run, left };
       runs += 1;
       const startedAt = 1_700_000_000_000 + runs;
       run = {
         runId: `run-${runs}`,
+        ...(kind ? { kind } : {}),
         seq: 1,
         state: 'running',
         total: ids.length,
         done: 0,
         freedBytes: 0,
+        failed: 0,
         failures: [],
         startedAt,
       };
-      return { started: true, run };
+      return { started: true, run, left };
     },
     'storage/cancelStorageClean': () => {
       step({ state: 'stopping' });
-      return { run };
+      return { cancelled: true };
     },
   };
   const listen = (listeners, listener) => {
@@ -89,6 +102,7 @@ export function fakeStorageCore(items = []) {
   return {
     calls,
     held,
+    shownIn,
     answers,
     link: {
       call: async (method, params) => {
@@ -101,7 +115,7 @@ export function fakeStorageCore(items = []) {
     /** Moves the deletion on; one that another device started when `run` names it. */
     step(change) {
       if (!run || (change.runId && change.runId !== run.runId))
-        run = { seq: 0, failures: [], freedBytes: 0, ...change };
+        run = { seq: 0, failed: 0, failures: [], freedBytes: 0, ...change };
       step(change);
     },
     measure(now) {

@@ -3,7 +3,6 @@
 import { type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { StorageItem, StorageKind } from '../../../../../packages/protocol/src/index.ts';
-import { confirmAction } from '../app-confirm';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
@@ -13,7 +12,6 @@ import { acquireTitleBarDim } from '../titlebar-dim';
 import { Checkbox } from '../ui/checkbox';
 import { DialogCloseGlyphs } from '../ui/primitives';
 import { type MeasureItem, WindowedResults } from '../windowed-results';
-import { WordedError } from '../worded-error';
 import { ListEmpty } from './capability-controls';
 import { openModal } from './dialog-modality';
 import {
@@ -22,7 +20,7 @@ import {
   itemName,
   itemNote,
   itemTitle,
-  lossQuestion,
+  lossOfItem,
   type PickBase,
   pickedItems,
   refusalText,
@@ -88,7 +86,10 @@ const CleanItem = memo(function CleanItem({
         }}
       />
       <span className="clean-item-name">{itemName(item)}</span>
-      <span className="clean-item-note" data-merged={locked === undefined && item.detail.merged ? '' : undefined}>
+      <span
+        className="clean-item-note"
+        data-merged={locked === undefined && item.detail.merged && !item.detail.uncommitted ? '' : undefined}
+      >
         {locked ?? itemNote(item)}
       </span>
       <span className="clean-item-size">{storageSize(item.bytes)}</span>
@@ -161,7 +162,7 @@ export function StorageCleanDialog({
     if (kind) for (const item of safe.items) if (item.kind === kind && !items.has(item.id)) items.set(item.id, item);
     return items;
   }, [kind, list.items, safe.items]);
-  const picked = useMemo(() => pickedItems(known.values(), base, chosen), [known, base, chosen]);
+  const { picked, beyond } = useMemo(() => pickedItems(known.values(), base, chosen), [known, base, chosen]);
   const settling = (safe.more && !safe.error) || (base === 'all' && listed.more && !listed.error);
   const error = failure ?? safe.error ?? listed.error;
 
@@ -242,7 +243,7 @@ export function StorageCleanDialog({
       );
     }
     const mine = pickedByKind.get(row.kind) ?? [];
-    const whole = mine.length === row.items.length;
+    const whole = mine.length > 0 && mine.length === row.items.filter((item) => !item.inUse).length;
     return (
       <CleanGroup
         key={key}
@@ -270,13 +271,12 @@ export function StorageCleanDialog({
   };
 
   const submit = async () => {
-    const question = lossQuestion(picked);
-    if (question && !(await confirmAction(question, { danger: true, confirmLabel: t('Delete') }))) return;
+    if (starting) return;
     setStarting(true);
     setFailure(null);
     try {
-      if (await cleanStorage([...picked.keys()], place)) onClose();
-      else setFailure(new WordedError(t('Another cleanup is running.')));
+      const losses = [...picked.values()].flatMap((item) => lossOfItem(item) ?? []);
+      if (await cleanStorage([...picked.keys()], place, losses, beyond > 0)) onClose();
     } catch (reason) {
       setFailure(reason);
     } finally {
@@ -301,7 +301,8 @@ export function StorageCleanDialog({
         <header>
           <h3 id={titleId} aria-live="polite">
             {t('Clean up {{count}} items · {{size}}', { count, size: storageSize(bytesOf(picked.values())) })}
-            {settling && <ProgressSpinner size={14} aria-hidden="true" />}
+            {beyond > 0 && <small>{t('{{count}} more items', { count: beyond })}</small>}
+            {(settling || starting) && <ProgressSpinner size={14} aria-hidden="true" />}
           </h3>
           <button type="button" aria-label={t('Close')} data-settings-nested-close onClick={onClose}>
             <DialogCloseGlyphs />
@@ -363,7 +364,8 @@ export function StorageCleanDialog({
           <button
             type="button"
             className="primary"
-            disabled={!count || settling || starting}
+            disabled={!count || settling}
+            aria-busy={starting}
             onClick={() => void submit()}
           >
             {t('Clean up')}

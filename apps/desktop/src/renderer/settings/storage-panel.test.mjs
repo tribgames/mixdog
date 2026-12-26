@@ -9,8 +9,8 @@ const GB = 1024 ** 3;
 
 const disk = () => [
   storageItem('w1', 'worktrees', 3 * GB, { detail: { merged: true } }),
-  storageItem('w2', 'worktrees', 5 * GB, { inUse: 'uncommitted' }),
-  storageItem('w3', 'worktrees', 1 * GB, { safe: false }),
+  storageItem('w2', 'worktrees', 5 * GB, { inUse: 'running' }),
+  storageItem('w3', 'worktrees', 1 * GB, { safe: false, detail: { uncommitted: 2, merged: false } }),
   storageItem('t1', 'temporary', 512 * MB, { detail: { owner: 'orphan' } }),
   storageItem('c1', 'conversations', 40 * MB),
   storageItem('m1', 'media', 30 * MB, { detail: { conversations: 3 } }),
@@ -134,13 +134,19 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
   await page.click(button(total));
   assert.equal(core.calls.at(-1)[0], 'storage/cancelStorageClean');
   assert.equal(button(total).disabled, true, 'a cancel is asked once');
-  const failures = [{ id: 't1', kind: 'temporary', name: 't1', reason: 'locked' }];
-  await page.tell(() => core.step({ state: 'cancelled', done: 2, failures, finishedAt: 1 }));
+  const failures = [
+    { id: 't1', kind: 'temporary', name: 't1', reason: 'locked' },
+    { id: 'w1', kind: 'worktrees', name: 'w1', reason: 'changed' },
+  ];
+  await page.tell(() => core.step({ state: 'cancelled', done: 2, failures, failed: 205, finishedAt: 1 }));
   assert.equal(total.querySelector('.storage-freed').textContent, '3 GB freed');
-  assert.equal(total.querySelector('strong').textContent, '1 item left');
-  assert.equal(total.querySelector('li').textContent, 't1Open in another program');
+  assert.equal(total.querySelector('strong').textContent, '205 items left');
+  assert.deepEqual(
+    [...total.querySelectorAll('li')].map((left) => left.textContent),
+    ['t1Open in another program', 'w1Changed since', '+203']
+  );
   await page.click([...total.querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
-  assert.deepEqual(cleaned(core).at(-1), ['t1']);
+  assert.deepEqual(cleaned(core).at(-1), ['t1'], 'what changed is chosen anew from the list');
 });
 
 test('a kind lists its largest first, disposable ones checked; what is in use says why and stays', async (t) => {
@@ -155,7 +161,7 @@ test('a kind lists its largest first, disposable ones checked; what is in use sa
   const all = page.item('Select all').querySelector('input');
   assert.deepEqual([all.checked, all.indeterminate], [false, true]);
   const locked = page.item('w2');
-  assert.equal(locked.querySelector('.clean-item-note').textContent, 'Uncommitted');
+  assert.equal(locked.querySelector('.clean-item-note').textContent, 'In use');
   assert.equal(locked.querySelector('input').getAttribute('aria-disabled'), 'true');
   await page.click(locked);
   assert.equal(checked(locked), false);
@@ -165,14 +171,16 @@ test('a kind lists its largest first, disposable ones checked; what is in use sa
   assert.deepEqual([all.checked, all.indeterminate, checked(page.item('w2'))], [true, false, false]);
   await page.click(all);
   assert.equal(page.submit().disabled, true);
-  await page.click(page.item('w3').querySelector('input'));
+  await page.click(page.item('w1').querySelector('input'));
   await page.click(page.submit());
-  assert.deepEqual(cleaned(core), [['w3']]);
+  assert.deepEqual(core.calls.at(-1)[1], { input: { ids: ['w1'], kind: 'worktrees' } });
+  assert.deepEqual(page.questions, []);
   assert.equal(button(page.row('Worktrees')).textContent, 'Cancel', 'the run shows on the row it was started from');
 });
 
 test('irreplaceable items are never checked by the app, and a press on them asks once more', async (t) => {
   const core = fakeStorageCore(disk());
+  core.shownIn.set('m1', ['a', 'b', 'c']).set('m2', ['c', 'd']);
   const page = await open(t, core);
   await page.click(button(page.row('Images and video')));
   assert.equal(page.submit().disabled, true);
@@ -190,7 +198,24 @@ test('irreplaceable items are never checked by the app, and a press on them asks
   assert.notEqual(page.dialog(), null, 'the choice stays after a no');
   await page.click(page.item('Select all').querySelector('input'));
   await page.click(page.submit());
-  assert.equal(page.questions[1].split('\n').at(-1), '2 items shown in conversations');
+  assert.equal(page.questions[1].split('\n').at(-1), 'No longer shown in 4 conversations', 'each conversation once');
+});
+
+test('work a worktree alone has is asked about before it goes all the same', async (t) => {
+  const core = fakeStorageCore(disk());
+  const page = await open(t, core);
+  await page.click(button(page.row('Worktrees')));
+  const note = (name) => page.item(name).querySelector('.clean-item-note');
+  assert.deepEqual([note('w3').textContent, note('w3').dataset.merged], ['Uncommitted', undefined]);
+  assert.deepEqual([note('w1').textContent, note('w1').dataset.merged], ['Merged', '']);
+  await page.click(page.item('w3').querySelector('input'));
+  await page.click(page.submit());
+  assert.deepEqual(page.questions[0].split('\n'), [
+    'Delete 2 items · 4 GB',
+    "Items that can't be restored",
+    'Uncommitted: 1',
+  ]);
+  assert.deepEqual(core.calls.at(-1)[1], { input: { ids: ['w1', 'w3'], kind: 'worktrees', force: true } });
 });
 
 test('Shift checks the range between two presses, the arrows walk, Ctrl+A checks everything', async (t) => {
@@ -218,8 +243,8 @@ test('Shift checks the range between two presses, the arrows walk, Ctrl+A checks
   assert.equal(page.title(), 'Clean up 6 items · 39 MB');
 });
 
-test('a list of thousands mounts the rows in view, and "Select all" reads the rest', async (t) => {
-  const items = Array.from({ length: 3000 }, (_, at) => storageItem(`c${at}`, 'conversations', 3000 - at));
+test('a list of thousands mounts the rows in view, and "Select all" takes as many as one run does and tells the rest', async (t) => {
+  const items = Array.from({ length: 5200 }, (_, at) => storageItem(`c${at}`, 'conversations', 5200 - at));
   const core = fakeStorageCore(items);
   const page = await open(t, core);
   Object.defineProperty(page.window.HTMLElement.prototype, 'offsetHeight', {
@@ -231,25 +256,29 @@ test('a list of thousands mounts the rows in view, and "Select all" reads the re
   const lists = () => core.calls.filter(([method]) => method === 'storage/listStorageItems').length;
   assert.equal(lists(), 1);
   await page.click(page.item('Select all').querySelector('input'));
-  assert.equal(lists(), 7, 'the other 2900, 500 at a time');
-  assert.match(page.title(), /^Clean up 3000 items/);
+  assert.equal(lists(), 12, 'the other 5100, 500 at a time');
+  assert.match(page.title(), /^Clean up 5000 items .*200 more items$/);
   assert.ok(page.dialog().querySelectorAll('.clean-item').length < 100);
   assert.equal(page.submit().disabled, false);
   await page.click(page.submit());
-  assert.equal(cleaned(core)[0].length, 3000);
+  assert.equal(cleaned(core)[0].length, 5000);
+  await page.tell(() => core.step({ state: 'completed', done: 5000, freedBytes: MB }));
+  assert.match(page.row('Conversation history').querySelector('.storage-freed').textContent, /200 more items$/);
 });
 
-test("another device's deletion shows on the first card, and its end is told once", async (t) => {
+test("another device's deletion shows in the row of its kind, and its end is told once", async (t) => {
   const core = fakeStorageCore(disk());
   const page = await open(t, core);
-  const run = { runId: 'elsewhere', total: 4, done: 1, startedAt: 1_800_000_000_000 };
+  const run = { runId: 'elsewhere', kind: 'media', total: 4, done: 1, startedAt: 1_800_000_000_000 };
   await page.tell(() => core.step({ ...run, state: 'running' }));
-  assert.equal(page.row('Total').querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '25');
+  const pictures = () => page.row('Images and video');
+  assert.equal(pictures().querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '25');
+  assert.equal(button(page.row('Total')).disabled, true);
   await page.tell(() => core.step({ state: 'completed', done: 4, freedBytes: GB }));
-  assert.equal(page.row('Total').querySelector('.storage-freed').textContent, '1 GB freed');
+  assert.equal(pictures().querySelector('.storage-freed').textContent, '1 GB freed');
   await page.leave();
   await page.mount();
-  assert.equal(page.row('Total').querySelector('.storage-freed'), null);
+  assert.equal(pictures().querySelector('.storage-freed'), null);
 });
 
 test('a run already at work elsewhere is not joined by a second one; the popup says so', async (t) => {

@@ -8,6 +8,7 @@ const METHODS = [
   'storage/getStorageSummary',
   'storage/listStorageItems',
   'storage/previewStorageClean',
+  'storage/previewStorageClean',
   'storage/cleanStorage',
   'storage/cancelStorageClean',
 ] as const satisfies readonly (keyof ClientMethods)[];

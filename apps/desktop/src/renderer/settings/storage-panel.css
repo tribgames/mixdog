@@ -54,6 +54,12 @@
   color: var(--mx-text);
   font-variant-numeric: tabular-nums;
 }
+.storage-freed > small,
+.settings-confirm-dialog.clean-dialog > header h3 > small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-normal, 400);
+}
 .storage-freed > svg {
   flex: none;
   color: var(--mx-success);
