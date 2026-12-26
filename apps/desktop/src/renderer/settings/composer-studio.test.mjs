@@ -541,6 +541,21 @@ test('a press on usage opens its settings in place of the tray: what is picked i
   assert.equal(document.activeElement, inPreview('usage'));
 });
 
+test('usage whose reset has passed is told as unknown until it is read again, never as 0%', async (t) => {
+  const stale = { ...HOST_ROWS[1], windows: [{ label: '7D', usedPct: 30, resetAt: Date.now() - DAY }] };
+  await renderStudio(t, {
+    usage: [stale],
+    layout: three,
+    watch: (window) => {
+      window.mixdogDesktop.readCapabilities = () => new Promise(() => undefined);
+    },
+  });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.match(inTray('usage').textContent, /—$/);
+  await act(async () => void publishUsageDashboard({ rows: HOST_ROWS }));
+  assert.match(inTray('usage:codex').textContent, /30%$/);
+});
+
 test('context has settings too, and only providers that report limits are offered', async (t) => {
   await renderStudio(t, { layout: (start) => moveItem(three(start), 'context', { place: 'below-right', beside: 0 }) });
   assert.equal(find('.composer-studio-tray [data-studio-id^="usage"]'), null);

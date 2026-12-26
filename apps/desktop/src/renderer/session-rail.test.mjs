@@ -7149,7 +7149,9 @@ test("a New Task's panel holds its Info alone, each row the draft's own; its com
     ['info'],
     'Info alone: no Context, Goal, To-do, Agents, Shells, Changes or Git'
   );
-  assertUsageIconOnly(rail);
+  const usage = rail.querySelector('[data-category="info"] .session-rail-usage');
+  assert.equal(usage.tagName, 'DIV');
+  assert.equal(usage.querySelector('.session-rail-cut').textContent, 'Usage —', 'said beside the icon');
   const row = (title) => rail.querySelector(`button.session-rail-row.session-rail-pick[title="${title}"]`);
   for (const title of ['Branch and worktree', 'Workflow', 'Delegation mode']) {
     assert.ok(row(title), `the ${title} row`);

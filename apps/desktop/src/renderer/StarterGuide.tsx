@@ -205,11 +205,13 @@ export function starterTours(): Record<StepId, TourStop[]> {
       },
       // Adding a folder is only half of it: each task then runs in the
       // project picked here, and that choice is what loads its instructions.
+      // The session panel's Info has the picker while it shows.
       {
-        target: '.composer-project-context',
+        target: ':is(.composer-project-context, .session-rail .session-rail-select)',
         title: t('Choose the task project'),
-        body: t('Pick the project to work in from the composer.'),
+        body: t('Pick the project to work in.'),
         action: true,
+        standing: true,
       },
     ],
     workflow: [
@@ -223,12 +225,12 @@ export function starterTours(): Record<StepId, TourStop[]> {
         title: t('Agents'),
         body: t("Turn on the agents you'll use and pick their models."),
       },
-      // A New Task picks it in its context bar; a session tab shows it in the
-      // route label and sets it from the model menu (the "simple" composer
-      // style shows no label).
+      // A New Task picks it in its context bar or, beside the session panel, in
+      // the panel's Info; a session tab shows it in the route label and sets it
+      // from the model menu (the "simple" composer style shows no label).
       {
         target: [
-          '.orchestration-mode-select',
+          ':is(.orchestration-mode-select, .session-rail [data-route-choice="orchestration-mode"])',
           '.composer-route-label',
           ':is(.composer-item, .composer-model-line-controls) .model-trigger',
         ],
@@ -236,6 +238,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
         body: t(
           'How the Lead delegates work to agents. Solo does it all, Assisted hands off side tasks, Collaborative splits by feature, and Swarm gives each scope its own agent.'
         ),
+        standing: true,
       },
       {
         target: '[data-agent-id="maintainer"]',

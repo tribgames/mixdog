@@ -41,7 +41,7 @@ function JudgeModel({
   // A route without an effort runs at Low.
   const value = { ...route, effectiveEffort: route.effort || 'low' } as unknown as DesktopModelSelection;
   return (
-    <span className="auto-effort-judge-route">
+    <span className="auto-effort-judge-field">
       <ModelRouteEditor
         dropdown
         ariaLabel={t('Model')}

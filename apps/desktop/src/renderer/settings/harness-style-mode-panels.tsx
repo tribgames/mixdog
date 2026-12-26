@@ -20,13 +20,13 @@ type OutputStyleId = (typeof OUTPUT_STYLE_IDS)[number];
 function outputStyleLabel(id: OutputStyleId): string {
   switch (id) {
     case 'detailed':
-      return 'Detailed';
+      return t('Detailed');
     case 'simple':
-      return 'Simple';
+      return t('Simple');
     case 'minimal':
-      return 'Minimal';
+      return t('Minimal');
     case 'extreme-minimal':
-      return 'Extreme Minimal';
+      return t('Extreme Minimal');
   }
 }
 
