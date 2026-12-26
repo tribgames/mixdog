@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import puppeteer from 'puppeteer-core';
 
-test('composer palette and provider buttons retain their final cascade in every interaction state', async (t) => {
+test('the composer palette retains its final cascade', async (t) => {
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -26,7 +26,6 @@ test('composer palette and provider buttons retain their final cascade in every 
       }
     </style>
     <div class="slash-palette">Commands</div>
-    <button class="model-provider-add">Add</button>
   `);
   await page.addStyleTag({
     content: await readFile(new URL('./desktop/15-composer.css', import.meta.url), 'utf8'),
@@ -51,12 +50,4 @@ test('composer palette and provider buttons retain their final cascade in every 
       boxShadow: 'rgb(41, 42, 43) 0px 1px 2px 0px',
     }
   );
-  const buttonStyle = () => computed('.model-provider-add', ['backgroundColor', 'boxShadow']);
-  assert.deepEqual(await buttonStyle(), { backgroundColor: 'rgba(0, 0, 0, 0)', boxShadow: 'none' });
-  await page.hover('.model-provider-add');
-  assert.deepEqual(await buttonStyle(), { backgroundColor: 'rgb(61, 62, 63)', boxShadow: 'none' });
-  await page.mouse.move(700, 500);
-  await page.keyboard.press('Tab');
-  assert.equal(await page.$eval('.model-provider-add', (node) => node.matches(':focus-visible')), true);
-  assert.deepEqual(await buttonStyle(), { backgroundColor: 'rgb(61, 62, 63)', boxShadow: 'none' });
 });

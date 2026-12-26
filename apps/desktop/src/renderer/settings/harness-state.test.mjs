@@ -304,7 +304,7 @@ test('Preview and Back preserve the expanded editor and its unsaved draft even a
   fail = false;
   await click('.harness-preview .error-notice-actions button:last-child');
   assert.equal(host.querySelector('.harness-preview-code').textContent, 'assembled');
-  await click('.harness-system-preview-back');
+  await click('.harness-preview button[aria-label="Back"]');
 });
 
 test('useHarnessController batches rapid toggles against the latest state without wiping earlier clicks', async (t) => {

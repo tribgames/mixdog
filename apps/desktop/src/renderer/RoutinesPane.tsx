@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useId, useState } from 'react';
+import { type KeyboardEvent, useId, useState } from 'react';
 
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import type { DesktopApi } from '../shared/contract';
@@ -18,7 +18,7 @@ import { RoutineItem, type RowControls, relativeTime } from './routine-list-item
 import { useSidebarReferences } from './sidebar-reference-cache';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { emptyStateHost } from './empty-state-host';
-import './settings/settings.css';
+import { Group } from './ui/group';
 import './routines.css';
 
 type RoutinesApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
@@ -64,22 +64,6 @@ function WebhookItem({ row, ...controls }: RowControls & { row: WebhookRoutineRo
     />
   );
 }
-
-/** One kind's rows; the caller leaves out a kind with none. */
-function RoutineSection({ title, count, children }: { title: string; count: number; children: ReactNode }) {
-  return (
-    <section className="conn-group">
-      <div className="conn-group-head">
-        <h4>
-          {title}
-          <span>{count}</span>
-        </h4>
-      </div>
-      <div className="conn-list">{children}</div>
-    </section>
-  );
-}
-
 /** A home thread's agent panel: Profile · Routines tabs over the profile
  *  (AgentProfilePane.tsx) and the routines below. The tab is remembered. */
 export function AgentPanel({
@@ -193,7 +177,7 @@ export function RoutinesPane({
       ) : (
         <>
           {schedules.length > 0 && (
-            <RoutineSection title={t('Schedules')} count={schedules.length}>
+            <Group title={`${t('Schedules')} ${schedules.length}`}>
               {schedules.map((row) => (
                 <ScheduleItem
                   key={row.name}
@@ -206,10 +190,10 @@ export function RoutinesPane({
                   onDelete={() => void run('deleteSchedule', [row.name], 'toast')}
                 />
               ))}
-            </RoutineSection>
+            </Group>
           )}
           {webhooks.length > 0 && (
-            <RoutineSection title={t('Webhooks')} count={webhooks.length}>
+            <Group title={`${t('Webhooks')} ${webhooks.length}`}>
               {webhooks.map((row) => (
                 <WebhookItem
                   key={row.name}
@@ -222,7 +206,7 @@ export function RoutinesPane({
                   onDelete={() => void run('deleteWebhook', [row.name], 'toast')}
                 />
               ))}
-            </RoutineSection>
+            </Group>
           )}
         </>
       )}

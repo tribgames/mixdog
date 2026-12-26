@@ -202,7 +202,8 @@ test('the profile lists allows and "Ask again" revokes one, leaving the rest', a
   const { container, root, unmount } = mountInFreshHost();
   try {
     await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'marketer' })));
-    const names = () => [...container.querySelectorAll('.connector-switch-name')].map((node) => node.textContent);
+    const names = () =>
+      [...container.querySelectorAll('[data-always-allowed] .mx-row-title')].map((node) => node.textContent);
     assert.deepEqual(names(), [
       'Send an email',
       'Submit a form in the browser',
@@ -212,7 +213,7 @@ test('the profile lists allows and "Ask again" revokes one, leaving the rest', a
     const revoke = (index) =>
       act(async () =>
         container
-          .querySelectorAll('.connector-switches-link')
+          .querySelectorAll('[data-always-allowed] button')
           [index].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
       );
     await revoke(1);
@@ -245,7 +246,7 @@ function slowPermissionsHost() {
 const allow = (...actions) => ({ value: actions.map((action) => ({ action, mode: 'allow', rememberable: true })) });
 const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
 const listed = (container = dom.window.document) =>
-  [...container.querySelectorAll('.connector-switch-name')].map((node) => node.textContent);
+  [...container.querySelectorAll('[data-always-allowed] .mx-row-title')].map((node) => node.textContent);
 
 test("a warm-up's read in flight is the mounted list's read: the host is asked once", async () => {
   const { api, reads } = slowPermissionsHost();

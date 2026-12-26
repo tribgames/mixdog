@@ -12,6 +12,7 @@ import {
 } from './mixy-identity';
 import type { RecordValue } from './desktop-types';
 import { emptyStateHost } from './empty-state-host';
+import { Button } from './ui/primitives';
 import './mixy-first.css';
 
 export { MIXY_AGENT_ID, MIXY_AVATAR, MIXY_DEFAULT_NAME };
@@ -70,9 +71,9 @@ export function MixyEmptyState({ onCreate }: { onCreate(): void }) {
   return (
     <div className="utility-dock-empty mixy-empty mx-empty-state" ref={emptyStateHost}>
       <p>{t('No bots.')}</p>
-      <button type="button" className="mixy-empty-create" onClick={onCreate}>
+      <Button variant="primary" data-mixy-create onClick={onCreate}>
         {t('Create representative bot')}
-      </button>
+      </Button>
     </div>
   );
 }

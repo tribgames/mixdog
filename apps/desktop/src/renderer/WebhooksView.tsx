@@ -1,5 +1,5 @@
-import { Check, Copy, Plus, Search } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Check, Copy, Plus } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { t } from './i18n';
@@ -22,7 +22,6 @@ import {
 import { RoomMemberFace } from './agent-room-parts';
 import { ChangedElsewhere } from './changed-elsewhere';
 import { showDesktopToast, showLocalizedErrorToast } from './notifications';
-import { OpenSelect } from './OpenSelect';
 import { record, rows } from './record-utils';
 import { RoutineItem, relativeTime } from './routine-list-item';
 import { WEBHOOK_SORTS, type WebhookSort, routinePaused, useSortChoice, webhookGroups } from './routine-sideview-model';
@@ -37,13 +36,16 @@ import {
 } from './automation-attachments';
 import { automationEditorCwd, automationProjectOptions, useTaskWorkspace } from './automation-editor-support';
 import { SidebarPanelAction } from './session-sidebar-sections';
-import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
-import { DialogCloseGlyphs } from './ui/primitives';
+import { Dialog } from './ui/dialog';
+import { SearchField, TextArea, TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
+import { Button, IconButton } from './ui/primitives';
+import { Select } from './ui/select';
+import { Switch } from './ui/switch';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import { AUTOMATION_FILES_BY_REFERENCE, useSidebarReferences } from './sidebar-reference-cache';
 import { copyTextToClipboard } from './text-format';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
-import { CompactSwitch } from './settings/capability-controls';
 import type { RecordValue } from './desktop-types';
 import { emptyStateHost } from './empty-state-host';
 
@@ -134,8 +136,7 @@ function generateSigningSecret(): string {
   return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
 }
 
-// Value row of the connection card: title (+ optional note) with an icon-only
-// copy on the right, the value in a full-width box underneath.
+/** A line of the connection's: its value to copy, whole, in a field that takes no typing. */
 function ConnectionRow({
   label,
   note,
@@ -152,26 +153,24 @@ function ConnectionRow({
   onCopy(): void;
 }) {
   return (
-    <div className="schedules-field webhook-connection-row">
-      <span>{label}</span>
-      {note && <small>{note}</small>}
-      <button
-        type="button"
-        className="icon-button webhook-connection-copy"
-        disabled={!value}
-        onClick={onCopy}
-        aria-label={t('Copy {{name}}', { name: label })}
-        data-tooltip={t('Copy {{name}}', { name: label })}
-      >
-        {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-      </button>
-      <div className="webhook-connection-value">
-        <code>{value || placeholder}</code>
-      </div>
-    </div>
+    <Row
+      title={label}
+      description={note}
+      layout="wide"
+      side={
+        <IconButton
+          size="sm"
+          icon={copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          label={t('Copy {{name}}', { name: label })}
+          disabled={!value}
+          onClick={onCopy}
+        />
+      }
+    >
+      <TextField mono readOnly value={value} placeholder={placeholder} />
+    </Row>
   );
 }
-
 interface WebhookTestResult {
   ok: boolean;
   status: number;
@@ -230,37 +229,26 @@ function WebhookTestRow({
       setTesting(false);
     }
   };
+  const told = blockedNote ? null : result;
   return (
-    <div className="schedules-field webhook-connection-row is-action">
-      <span>{t('Test delivery')}</span>
-      {/* The latest result takes the note's place (status line under the title). */}
-      {result && !blockedNote ? (
-        <small
-          className="webhook-test-result"
-          role="status"
-          data-ok={String(result.ok)}
-          title={!result.ok && result.error ? errorMessageText(result.error) : undefined}
-        >
-          {webhookTestMessage(result)}
-        </small>
-      ) : (
-        <small>{blockedNote || t('Sends a signed test request to the endpoint URL. No task is run.')}</small>
-      )}
-      <div className="webhook-connection-value">
-        <button
-          type="button"
-          className="settings-action"
-          disabled={testing || disabled || Boolean(blockedNote)}
-          aria-busy={testing || undefined}
-          onClick={() => void sendTest()}
-        >
-          {testing ? t('Sending…') : t('Send test')}
-        </button>
-      </div>
-    </div>
+    <Row
+      title={t('Test delivery')}
+      layout="auto"
+      error={told && !told.ok ? { summary: webhookTestMessage(told), error: told.error } : undefined}
+      description={
+        told?.ok ? (
+          <span role="status">{webhookTestMessage(told)}</span>
+        ) : (
+          blockedNote || t('Sends a signed test request to the endpoint URL. No task is run.')
+        )
+      }
+    >
+      <Button busy={testing} disabled={disabled || Boolean(blockedNote)} onClick={() => void sendTest()}>
+        {testing ? t('Sending…') : t('Send test')}
+      </Button>
+    </Row>
   );
 }
-
 /** The field whose value was just copied, cleared 1.6s after the last copy. */
 function useCopiedField(): [string, (field: string, value: string) => void] {
   const [copiedField, setCopiedField] = useState('');
@@ -341,220 +329,193 @@ function WebhookEditor({
   const [formError, setFormError] = useState<ScreenNotice>('');
   const projectOptions = automationProjectOptions(projects, shownCwd);
   return (
-    <SidebarDialogLayer onClose={onCancel}>
-      <section
-        className="schedules-dialog webhooks-editor-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="webhooks-dialog-title"
-      >
-        <header>
-          <h2 id="webhooks-dialog-title">{saved ? t('Edit webhook') : t('Create webhook')}</h2>
-          <div className="schedules-dialog-header-actions">
-            <CompactSwitch
-              label={t('Enabled')}
-              checked={enabled}
-              disabled={busy}
-              onChange={(next) => {
-                setEnabled(next);
-                if (!editing || !onToggle) return;
-                // A refused toggle left the stored value, so Save must not write the flipped one.
-                void onToggle(next).then((applied) => {
-                  if (!applied) setEnabled(!next);
-                });
-              }}
-            />
-            <button type="button" aria-label={t('Close webhook editor')} onClick={onCancel}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form
-          onSubmit={(event: FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const text = (name: string) => String(data.get(name) || '').trim();
-            // The stored secret went with the webhook; one made again needs its own.
-            if (saved && !editing && !rotated) {
-              setFormError(t('This webhook has no signing secret. Regenerate one and save.'));
-              return;
+    <Dialog
+      size="middle"
+      title={saved ? t('Edit webhook') : t('Create webhook')}
+      closeLabel={t('Close webhook editor')}
+      onClose={onCancel}
+      onSubmit={(form) => {
+        const data = new FormData(form);
+        const text = (name: string) => String(data.get(name) || '').trim();
+        // The stored secret went with the webhook; one made again needs its own.
+        if (saved && !editing && !rotated) {
+          setFormError(t('This webhook has no signing secret. Regenerate one and save.'));
+          return;
+        }
+        setFormError('');
+        // A NEW webhook persists the displayed pre-minted secret; an EDIT
+        // sends a secret only after an explicit Regenerate (the store
+        // preserves the existing secret on plain overwrite).
+        const effectiveSecret = saved ? rotated : secret;
+        onSave({
+          name: editing ? draft.name : text('webhook-name'),
+          description: draft.description,
+          parser,
+          // Session-only delivery (user decision, schedules parity): every
+          // webhook fire runs as a fresh New-task session — no channel
+          // target, so saving a legacy channel webhook converts it.
+          ...automationRunFields(agent),
+          ...executorRunFields(executor),
+          ...(cwd ? { cwd } : {}),
+          ...(attachments.length ? { attachments } : {}),
+          ...(effectiveSecret ? { secret: effectiveSecret } : {}),
+          instructions: text('webhook-instructions'),
+          enabled,
+          ...(editing ? { overwrite: true } : {}),
+        });
+      }}
+      main={{ label: t('Save'), disabled: busy }}
+      del={
+        editing && onDelete
+          ? {
+              title: t('Delete this webhook?'),
+              text: t('"{{name}}" is deleted from this PC. This cannot be undone.', { name: draft.name }),
+              onDelete,
+              disabled: busy,
             }
-            setFormError('');
-            // A NEW webhook persists the displayed pre-minted secret; an EDIT
-            // sends a secret only after an explicit Regenerate (the store
-            // preserves the existing secret on plain overwrite).
-            const effectiveSecret = saved ? rotated : secret;
-            onSave({
-              name: editing ? draft.name : text('webhook-name'),
-              description: draft.description,
-              parser,
-              // Session-only delivery (user decision, schedules parity): every
-              // webhook fire runs as a fresh New-task session — no channel
-              // target, so saving a legacy channel webhook converts it.
-              ...automationRunFields(agent),
-              ...executorRunFields(executor),
-              ...(cwd ? { cwd } : {}),
-              ...(attachments.length ? { attachments } : {}),
-              ...(effectiveSecret ? { secret: effectiveSecret } : {}),
-              instructions: text('webhook-instructions'),
-              enabled,
-              ...(editing ? { overwrite: true } : {}),
-            });
-          }}
-        >
-          <label className="schedules-field">
-            <span>{t('Name')}</span>
-            <input
-              name="webhook-name"
-              defaultValue={draft.name}
-              placeholder="github-issues"
-              required
-              // biome-ignore lint/a11y/noAutofocus: focuses the first field of the dialog on open
-              autoFocus
-              disabled={busy || editing}
-              maxLength={64}
-              onChange={(event) => setUrlName(event.currentTarget.value)}
-            />
-          </label>
-          <div className="schedules-composer">
-            <textarea
-              name="webhook-instructions"
-              defaultValue={draft.instructions}
-              required
-              disabled={busy}
-              placeholder={t('What should happen when this webhook fires?')}
-              aria-label={t('Webhook instructions')}
-            />
-            <AutomationAttachmentChips attachments={attachments} disabled={busy} onChange={setAttachments} />
-            <div className="composer-footer schedules-composer-footer">
-              <AutomationAttachButton
-                attachments={attachments}
-                disabled={busy}
-                ariaLabel={t('Attach files to this webhook')}
-                onChange={setAttachments}
-                onError={setFormError}
-              />
-              <AutomationAgentPicker
-                api={api}
-                value={agent}
-                disabled={busy}
-                ariaLabel={t('Webhook bot')}
-                onChange={(next) => {
-                  setAgent(next);
-                  setFormError('');
-                }}
-              />
-            </div>
-          </div>
-          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
-          <div className="schedules-field">
-            <span>{t('Project')}</span>
-            <div className="schedules-frequency">
-              <OpenSelect
-                ariaLabel={t('Webhook project')}
-                value={shownCwd || '__none__'}
-                disabled={busy}
-                options={projectOptions}
-                onChange={(next) => setCwdEdit(next === '__none__' ? '' : next)}
-              />
-            </div>
-          </div>
-          <div className="schedules-field">
-            <span>{t('Executor')}</span>
-            <div className="schedules-frequency">
-              <ExecutorAgentPicker
-                api={api}
-                value={executor}
-                disabled={busy}
-                ariaLabel={t('Webhook executor')}
-                onChange={(next) => {
-                  setExecutor(next);
-                  setFormError('');
-                }}
-              />
-            </div>
-          </div>
-          <div className="schedules-field">
-            <span>{t('Payload format')}</span>
-            <div className="schedules-frequency">
-              <OpenSelect
-                ariaLabel={t('Webhook payload format')}
-                value={parser}
-                disabled={busy}
-                options={parserOptions()}
-                onChange={setParser}
-              />
-            </div>
-          </div>
-          {/* Connection details (user decision): the endpoint URL stays
-            visible; the signing secret shows only when freshly minted —
-            create pre-mints it, edit offers Regenerate instead. */}
-          <div className="schedules-field">
-            <span>{t('Connection')}</span>
-            <small>{t('Register these with the external service.')}</small>
-            {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: labels the plain details container for assistive tech; adding a role would change semantics */}
-            <div className="webhook-connection" aria-label={t('Connection details')}>
-              <ConnectionRow
-                label={t('Endpoint URL')}
-                value={shownUrl}
-                placeholder={
-                  publicBase
-                    ? t('Type a name to preview the endpoint URL')
-                    : t('URL appears once the runtime connects to the relay')
-                }
-                copied={copiedField === 'url'}
-                onCopy={() => copyField('url', shownUrl)}
-              />
-              {saved && !rotated && (
-                <div className="schedules-field webhook-connection-row is-action">
-                  <span>{t('Signing secret')}</span>
-                  <small>{t('The saved secret stays hidden. Regenerate it to create a new one.')}</small>
-                  <div className="webhook-connection-value">
-                    <button
-                      type="button"
-                      className="settings-action"
-                      disabled={busy}
-                      onClick={() => {
-                        try {
-                          setRotated(generateSigningSecret());
-                        } catch (reason) {
-                          setFormError({ failed: t("Couldn't create a new secret."), error: reason });
-                        }
-                      }}
-                    >
-                      {t('Regenerate secret')}
-                    </button>
-                  </div>
-                </div>
-              )}
-              {!(saved && !rotated) && (
-                <ConnectionRow
-                  label={t('Signing secret')}
-                  note={t('Sign requests with this secret — copy it now.')}
-                  value={saved ? rotated : secret}
-                  placeholder={t('Secret unavailable')}
-                  copied={copiedField === 'secret'}
-                  onCopy={() => copyField('secret', saved ? rotated : secret)}
-                />
-              )}
-              {editing && onTest && (
-                <WebhookTestRow disabled={busy || !shownUrl} blockedNote={unsavedSigning()} onTest={onTest} />
-              )}
-            </div>
-          </div>
-          <EditorDialogFooter
-            error={formError || error}
-            notice={notice}
-            busy={busy}
-            onCancel={onCancel}
-            onDelete={editing ? onDelete : undefined}
+          : undefined
+      }
+      notice={notice}
+      error={formError || error}
+    >
+      <Group>
+        <Row title={t('Name')}>
+          <TextField
+            name="webhook-name"
+            defaultValue={draft.name}
+            placeholder="github-issues"
+            required
+            disabled={busy || editing}
+            maxLength={64}
+            onChange={setUrlName}
           />
-        </form>
-      </section>
-    </SidebarDialogLayer>
+        </Row>
+        <Row title={t('Use')} layout="auto">
+          <Switch
+            checked={enabled}
+            disabled={busy}
+            onChange={(next) => {
+              setEnabled(next);
+              if (!editing || !onToggle) return;
+              // A refused toggle left the stored value, so Save must not write the flipped one.
+              void onToggle(next).then((applied) => {
+                if (!applied) setEnabled(!next);
+              });
+            }}
+          />
+        </Row>
+        <Row title={t('Payload format')}>
+          <Select value={parser} disabled={busy} options={parserOptions()} onChange={setParser} />
+        </Row>
+      </Group>
+      <Group title={t('What to do')}>
+        <Row title={t('Webhook instructions')} titleHidden layout="wide">
+          <TextArea
+            name="webhook-instructions"
+            defaultValue={draft.instructions}
+            rows={7}
+            required
+            disabled={busy}
+            placeholder={t('What should happen when this webhook fires?')}
+          />
+        </Row>
+        <Row
+          title={t('Attachments')}
+          layout="wide"
+          side={
+            <AutomationAttachButton
+              attachments={attachments}
+              disabled={busy}
+              onChange={setAttachments}
+              onError={setFormError}
+            />
+          }
+        >
+          <AutomationAttachmentChips attachments={attachments} disabled={busy} onChange={setAttachments} />
+          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
+        </Row>
+        <Row title={t('Bot')}>
+          <AutomationAgentPicker
+            api={api}
+            value={agent}
+            disabled={busy}
+            onChange={(next) => {
+              setAgent(next);
+              setFormError('');
+            }}
+          />
+        </Row>
+        <Row title={t('Project')}>
+          <Select
+            value={shownCwd || '__none__'}
+            disabled={busy}
+            options={projectOptions}
+            onChange={(next) => setCwdEdit(next === '__none__' ? '' : next)}
+          />
+        </Row>
+        <Row title={t('Executor')}>
+          <ExecutorAgentPicker
+            api={api}
+            value={executor}
+            disabled={busy}
+            onChange={(next) => {
+              setExecutor(next);
+              setFormError('');
+            }}
+          />
+        </Row>
+      </Group>
+      {/* Connection details (user decision): the endpoint URL stays
+          visible; the signing secret shows only when freshly minted —
+          create pre-mints it, edit offers Regenerate instead. */}
+      <Group title={t('Connection')} description={t('Register these with the external service.')}>
+        <ConnectionRow
+          label={t('Endpoint URL')}
+          value={shownUrl}
+          placeholder={
+            publicBase
+              ? t('Type a name to preview the endpoint URL')
+              : t('URL appears once the runtime connects to the relay')
+          }
+          copied={copiedField === 'url'}
+          onCopy={() => copyField('url', shownUrl)}
+        />
+        {saved && !rotated ? (
+          <Row
+            title={t('Signing secret')}
+            description={t('The saved secret stays hidden. Regenerate it to create a new one.')}
+            layout="auto"
+          >
+            <Button
+              disabled={busy}
+              onClick={() => {
+                try {
+                  setRotated(generateSigningSecret());
+                } catch (reason) {
+                  setFormError({ failed: t("Couldn't create a new secret."), error: reason });
+                }
+              }}
+            >
+              {t('Regenerate secret')}
+            </Button>
+          </Row>
+        ) : (
+          <ConnectionRow
+            label={t('Signing secret')}
+            note={t('Sign requests with this secret — copy it now.')}
+            value={saved ? rotated : secret}
+            placeholder={t('Secret unavailable')}
+            copied={copiedField === 'secret'}
+            onCopy={() => copyField('secret', saved ? rotated : secret)}
+          />
+        )}
+        {editing && onTest && (
+          <WebhookTestRow disabled={busy || !shownUrl} blockedNote={unsavedSigning()} onTest={onTest} />
+        )}
+      </Group>
+    </Dialog>
   );
 }
-
 // Projects can arrive on a later push. They don't gate the webhook list or saves.
 const WEBHOOK_REFERENCE_KEYS = ['channelSetup'] as const;
 const PROJECT_REFERENCE_KEYS = ['projects'] as const;
@@ -703,20 +664,18 @@ export function WebhooksPane({
           />
         )}
         <div className="schedules-search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            aria-label={t('Search webhooks')}
+          <SearchField
+            size="sm"
+            label={t('Search webhooks')}
             placeholder={t('Search webhooks…')}
             value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
+            onChange={setQuery}
           />
         </div>
         {active && editor && editorBlocked && (
-          <SidebarDialogLayer onClose={() => setEditor(null)}>
-            <section className="schedules-dialog" role="dialog" aria-modal="true" aria-label={t('New webhook')}>
-              <RoutineNeedsBot />
-            </section>
-          </SidebarDialogLayer>
+          <Dialog size="small" title={t('New webhook')} onClose={() => setEditor(null)}>
+            <RoutineNeedsBot />
+          </Dialog>
         )}
         {active && editor && !editorBlocked && (
           <WebhookEditor

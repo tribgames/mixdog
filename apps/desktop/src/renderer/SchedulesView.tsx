@@ -1,4 +1,4 @@
-import { Plus, Search } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
@@ -51,7 +51,7 @@ import {
 import { automationEditorCwd, automationProjectOptions, useTaskWorkspace } from './automation-editor-support';
 import { SidebarPanelAction } from './session-sidebar-sections';
 import { Dialog } from './ui/dialog';
-import { NumberField, TextArea, TextField } from './ui/fields';
+import { NumberField, SearchField, TextArea, TextField } from './ui/fields';
 import { Group, Row } from './ui/group';
 import { Button } from './ui/primitives';
 import { Select } from './ui/select';
@@ -732,12 +732,12 @@ export function SchedulesPane({
           />
         )}
         <div className="schedules-search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            aria-label={t('Search schedules')}
+          <SearchField
+            size="sm"
+            label={t('Search schedules')}
             placeholder={t('Search schedules…')}
             value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
+            onChange={setQuery}
           />
         </div>
         {active && editor && editorBlocked && (

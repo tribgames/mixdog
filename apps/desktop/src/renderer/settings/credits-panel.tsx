@@ -2,10 +2,11 @@ import { ChevronLeft, ChevronRight, User } from 'lucide-react';
 import { useState } from 'react';
 
 import { t } from '../i18n';
-import { ActionButton, Group } from './capability-controls';
 import credits from './credits.json';
 import { desktopBridge } from './desktop-bridge';
 import './credits-panel.css';
+import { Group } from '../ui/group';
+import { Button, IconButton } from '../ui/primitives';
 
 export const SPONSOR_URL = 'https://github.com/sponsors/JYP8877';
 const CONTRIBUTING_URL = 'https://github.com/tribgames/mixdog/blob/main/CONTRIBUTING.md';
@@ -63,31 +64,25 @@ function PeopleGroup({
         <>
           {pageCount > 1 && (
             <nav className="credits-pager" aria-label={title}>
-              <button
-                type="button"
-                className="mx-icon-button is-xs"
-                aria-label={t('Previous page')}
-                title={t('Previous page')}
+              <IconButton
+                size="xs"
+                icon={<ChevronLeft size={16} aria-hidden="true" />}
+                label={t('Previous page')}
                 disabled={page === 0}
                 onClick={() => setPage(page - 1)}
-              >
-                <ChevronLeft size={16} aria-hidden="true" />
-              </button>
+              />
               <span>{`${page + 1} / ${pageCount}`}</span>
-              <button
-                type="button"
-                className="mx-icon-button is-xs"
-                aria-label={t('Next page')}
-                title={t('Next page')}
+              <IconButton
+                size="xs"
+                icon={<ChevronRight size={16} aria-hidden="true" />}
+                label={t('Next page')}
                 disabled={page === pageCount - 1}
                 onClick={() => setPage(page + 1)}
-              >
-                <ChevronRight size={16} aria-hidden="true" />
-              </button>
+              />
             </nav>
           )}
           <div className="credits-action">
-            <ActionButton onClick={() => open(actionUrl)}>{action}</ActionButton>
+            <Button onClick={() => open(actionUrl)}>{action}</Button>
           </div>
         </>
       }

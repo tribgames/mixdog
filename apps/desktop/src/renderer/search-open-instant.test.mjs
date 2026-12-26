@@ -84,7 +84,7 @@ test('typing a query keeps the tree, then the previous list, up until the next r
     React.createElement(SearchPane, { projectPath: 'C:/demo', gitStatus: null, active: true, headerActionSlot: null })
   );
   const explorer = () => view.host.querySelector('.workbench-explorer');
-  const input = view.host.querySelector('.workbench-search-input input');
+  const input = view.host.querySelector('.workbench-explorer-search input');
   const empties = () => [...view.host.querySelectorAll('.utility-dock-empty')].map((node) => node.textContent);
   assert.ok(view.host.querySelector('[role="treeitem"]'), 'idle: the file tree');
 
@@ -308,9 +308,9 @@ test('leaving Search drops its results and resets the mode: Contents rows never 
   const pane = (active) =>
     React.createElement(SearchPane, { projectPath: 'C:/demo', gitStatus: null, active, headerActionSlot: null });
   await view.render(pane(true));
-  const tabs = () => [...view.host.querySelectorAll('[role="tab"]')];
+  const tabs = () => [...view.host.querySelectorAll('.workbench-search-mode-row [role="radio"]')];
   await act(async () => tabs()[1].click());
-  await type(view.host.querySelector('.workbench-search-input input'), 'export');
+  await type(view.host.querySelector('.workbench-explorer-search input'), 'export');
   await pastDebounce();
   await act(async () =>
     searches[0].read.resolve({
@@ -326,12 +326,12 @@ test('leaving Search drops its results and resets the mode: Contents rows never 
 
   await view.render(pane(false));
   assert.equal(view.host.querySelector('.workbench-search-file'), null, 'closing drops the results');
-  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true', 'closing resets the mode to Names');
-  assert.equal(view.host.querySelector('.workbench-search-input input').value, 'export', 'the query stays');
+  assert.equal(tabs()[0].getAttribute('aria-checked'), 'true', 'closing resets the mode to Names');
+  assert.equal(view.host.querySelector('.workbench-explorer-search input').value, 'export', 'the query stays');
 
   await view.render(pane(true));
   assert.equal(view.host.querySelector('.workbench-search-file'), null, 'coming back never shows Contents rows');
-  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true');
+  assert.equal(tabs()[0].getAttribute('aria-checked'), 'true');
   await pastDebounce();
   assert.equal(searches.at(-1).kind, 'names', 'the query is read again, in Names mode');
   assert.equal(view.host.querySelector('.workbench-search-file'), null);
@@ -360,7 +360,7 @@ test('while a new query is read the previous rows stay put but cannot be opened;
       onOpenFile: (project, rel) => opened.push(`${project}:${rel}`),
     })
   );
-  const input = view.host.querySelector('.workbench-search-input input');
+  const input = view.host.querySelector('.workbench-explorer-search input');
   const list = () => view.host.querySelector('.workbench-search-results');
   const row = () => view.host.querySelector('.workbench-search-name-row');
   await type(input, 'set');
@@ -424,7 +424,7 @@ test('a long result list mounts the rows near its viewport, not every result', a
       onOpenFile: (project, rel) => opened.push(`${project}:${rel}`),
     })
   );
-  await type(view.host.querySelector('.workbench-search-input input'), 'file');
+  await type(view.host.querySelector('.workbench-explorer-search input'), 'file');
   await pastDebounce();
   t.mock.timers.reset();
   const paths = Array.from({ length: 199 }, (_, index) => `src/file-${index}.ts`);
@@ -548,7 +548,7 @@ test('Names results are dropped on leaving Search and read again, in Names, on r
     React.createElement(SearchPane, { projectPath: 'C:/demo', gitStatus: null, active, headerActionSlot: null });
   const busy = () => view.host.querySelector('.workbench-explorer').hasAttribute('aria-busy');
   await view.render(pane(true));
-  await type(view.host.querySelector('.workbench-search-input input'), 'set');
+  await type(view.host.querySelector('.workbench-explorer-search input'), 'set');
   await pastDebounce();
   await act(async () => searches[0].read.resolve(['src/a.ts']));
   assert.ok(view.host.querySelector('.workbench-search-name-row'));
@@ -588,9 +588,9 @@ test('switching Contents to Names while Search stays open never shows Contents r
   await view.render(
     React.createElement(SearchPane, { projectPath: 'C:/demo', gitStatus: null, active: true, headerActionSlot: null })
   );
-  const tabs = () => [...view.host.querySelectorAll('[role="tab"]')];
+  const tabs = () => [...view.host.querySelectorAll('.workbench-search-mode-row [role="radio"]')];
   await act(async () => tabs()[1].click());
-  await type(view.host.querySelector('.workbench-search-input input'), 'export');
+  await type(view.host.querySelector('.workbench-explorer-search input'), 'export');
   await pastDebounce();
   await act(async () =>
     searches[0].read.resolve({
@@ -604,7 +604,7 @@ test('switching Contents to Names while Search stays open never shows Contents r
   assert.ok(view.host.querySelector('.workbench-search-file'), 'Contents rows under Contents');
 
   await act(async () => tabs()[0].click());
-  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true');
+  assert.equal(tabs()[0].getAttribute('aria-checked'), 'true');
   assert.equal(view.host.querySelector('.workbench-search-file'), null, 'no Contents rows under Names');
   await pastDebounce();
   assert.equal(searches.at(-1).kind, 'names');

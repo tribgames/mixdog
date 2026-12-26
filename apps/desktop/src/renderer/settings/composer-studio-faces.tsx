@@ -29,14 +29,16 @@ import {
   UsageResetPart,
 } from '../composer-usage-face';
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
 import { usePointerReorder } from '../pointer-reorder';
 import { ProviderIcon } from '../provider-display';
 import { usageCompact } from '../usage-format';
 import { displayUsagePercent } from '../usage-percent';
 import type { ProviderUsage } from '../use-provider-usage';
-import { ActionButton, CompactSwitch } from './capability-controls';
 import { elementName, gripOf, type StudioData, usageOf } from './composer-studio-elements';
+import { Button, IconButton } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
+import { Select } from '../ui/select';
+import { Switch } from '../ui/switch';
 
 type Part = UsagePart | ContextPart;
 
@@ -148,9 +150,9 @@ function PartSelect({
 }) {
   const chosen = choices.find((choice) => choice.value === value);
   return (
-    <OpenSelect
-      className="settings-select composer-studio-select"
-      ariaLabel={PART_NAMES[part]}
+    <Select
+      width={222}
+      label={PART_NAMES[part]}
       tiles={part === 'graph' ? 3 : undefined}
       value={value ?? NONE}
       leading={chosen?.face && <Way choice={chosen} />}
@@ -190,9 +192,9 @@ function LimitsRow({
   return (
     <div className="composer-studio-part">
       <span className="composer-studio-part-name">{t('Limits')}</span>
-      <OpenSelect
-        className="settings-select composer-studio-select"
-        ariaLabel={t('Limits')}
+      <Select
+        width={222}
+        label={t('Limits')}
         multiple
         value={own[0] ?? mode}
         values={own.length ? own : [mode]}
@@ -289,7 +291,7 @@ export function StudioFaces({
           onOrder={(order, moved) => edit({ order }, focusOf(moved))}
           control={(part) =>
             part === 'logo' ? (
-              <CompactSwitch label={PART_NAMES.logo} checked={face.logo} onChange={(logo) => edit({ logo })} />
+              <Switch label={PART_NAMES.logo} checked={face.logo} onChange={(logo) => edit({ logo })} />
             ) : (
               <PartSelect
                 part={part}
@@ -325,28 +327,21 @@ export function StudioFaces({
   return (
     <section className="composer-studio-faces" aria-labelledby={title}>
       <header>
-        <button type="button" className="composer-studio-back" aria-label={t('Back')} onClick={onBack}>
-          <ArrowLeft size={16} aria-hidden="true" />
-        </button>
+        <IconButton icon={<ArrowLeft size={16} aria-hidden="true" />} label={t('Back')} onClick={onBack} />
         <h3 id={title}>{elementName(id, data)}</h3>
-        {phone && <ActionButton onClick={onRemove}>{t('Remove')}</ActionButton>}
+        {phone && <Button onClick={onRemove}>{t('Remove')}</Button>}
         {id === 'usage' && (
-          // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
-          <div className="skin-seg" role="group" aria-label={t('Provider')}>
-            {data.usages.map(({ subscription, provider, label }) => (
-              <button
-                key={subscription}
-                type="button"
-                aria-pressed={subscription === usage?.subscription}
-                aria-label={label}
-                data-tooltip={label}
-                onClick={() => onProvider(subscription)}
-              >
-                <ProviderIcon provider={provider} width={14} height={14} />
-                {subscription === usage?.subscription && label}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            size="sm"
+            label={t('Provider')}
+            value={usage?.subscription ?? ''}
+            options={data.usages.map(({ subscription, provider, label }) => ({
+              value: subscription,
+              label,
+              icon: <ProviderIcon provider={provider} width={14} height={14} />,
+            }))}
+            onChange={onProvider}
+          />
         )}
       </header>
       {rows}

@@ -196,7 +196,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
         // The picker below needs a folder to offer, so the tour steps aside
         // for the add form and carries on once it closes — added or not.
         action: true,
-        resume: '.projects-add-dialog',
+        resume: 'input[name="project-name"]',
       },
       // Adding a folder is only half of it: each task then runs in the
       // project picked here, and that choice is what loads its instructions.
@@ -246,7 +246,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
       // Pairing starts from Connect a device (QR, browser or code), so the
       // tour ends on that live control and hands over to its dialog.
       {
-        target: ['.conn-connect-device', '.mixdog-settings__body'],
+        target: ['[data-connect-device]', '.mixdog-settings__body'],
         title: t('Connect a device'),
         body: t('Click Connect a device to pair with a QR code, browser, or pairing code.'),
         action: true,
@@ -276,7 +276,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
     // button and hands over when it is clicked.
     mixy: [
       {
-        target: '.mixy-empty-create',
+        target: '[data-mixy-create]',
         title: t('Create representative bot'),
         body: t(
           'The representative bot handles automations like schedules and webhooks. Click to set its name and model.'

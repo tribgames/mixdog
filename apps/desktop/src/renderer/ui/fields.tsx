@@ -331,6 +331,7 @@ export function TextArea({
 /** The path of a file or a folder: typed, picked with the button, or dropped on it. */
 export function PathField({
   kind,
+  picked = false,
   onBrowse,
   browseLabel,
   onDropFiles,
@@ -339,6 +340,8 @@ export function PathField({
   ...props
 }: TextFieldProps & {
   kind: 'file' | 'folder';
+  /** It cannot be typed: the field only shows what the button picked. */
+  picked?: boolean;
   onBrowse(): void;
   browseLabel?: string;
   onDropFiles?(files: File[]): void;
@@ -354,11 +357,12 @@ export function PathField({
         autoComplete="off"
         spellCheck={false}
         {...props}
+        readOnly={props.readOnly || picked}
         ref={input}
         type="text"
         placeholder={placeholder || ' '}
         leading={<Glyph size={14} aria-hidden="true" />}
-        trailing={<ClearButton input={input} disabled={off} />}
+        trailing={<ClearButton input={input} disabled={off || picked} />}
         drop={
           onDropFiles && !off
             ? {

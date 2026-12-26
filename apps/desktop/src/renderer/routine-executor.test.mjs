@@ -149,8 +149,8 @@ test('a webhook sets its executor from the editor', async (t) => {
   const saves = await mount(t, WebhooksPane, hookSetup(HOOK), 'saveWebhook');
   assert.doesNotMatch(document.querySelector('.routines-sub').textContent, /Worker/);
   await act(async () => document.querySelector('.routines-open').click());
-  assert.equal(shown('Webhook executor'), NONE);
-  await act(async () => picker('Webhook executor').click());
+  assert.equal(shown('Executor'), NONE);
+  await act(async () => picker('Executor').click());
   assert.deepEqual(options(), [NONE, 'Worker']);
   await act(async () => document.querySelector('[role="option"]:nth-child(2)').click());
   await save();
@@ -161,8 +161,8 @@ test('a webhook lists its executor and clears it by picking None', async (t) => 
   const saves = await mount(t, WebhooksPane, hookSetup({ ...HOOK, executorAgentId: 'worker' }), 'saveWebhook');
   assert.match(document.querySelector('.routines-sub').textContent, /\bWorker\b/);
   await act(async () => document.querySelector('.routines-open').click());
-  assert.equal(shown('Webhook executor'), 'Worker');
-  await pick('Webhook executor', NONE);
+  assert.equal(shown('Executor'), 'Worker');
+  await pick('Executor', NONE);
   await save();
   assert.equal(saves[0].executorAgentId, null);
 });

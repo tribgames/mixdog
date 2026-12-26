@@ -114,16 +114,13 @@ async function mount(t, value, handlers) {
 /** The Antigravity ACP section among the providers. */
 const dialog = () => document.querySelector('[data-acp-agents]');
 const agentRow = (id = 'antigravity') => dialog().querySelector(`[data-acp-agent="${id}"]`);
-const words = (row) => [
-  row.querySelector('.extensions-item-status').textContent,
-  row.querySelector('small').textContent,
-];
+const words = (row) => [row.querySelector('.mx-chip').textContent, row.querySelector('small').textContent];
 /** A signed-in agent's row: the provider account card, with its one account's name, marks, usage rows and actions. */
 const card = (row) => ({
   title: row.querySelector('.provider-accounts-heading b')?.textContent ?? null,
   account: row.querySelector('.provider-account-name b')?.textContent ?? null,
   renamed: Boolean(row.querySelector('button.provider-account-name')),
-  marks: [...row.querySelectorAll('.provider-account-title .settings-status')].map((node) => node.textContent),
+  marks: [...row.querySelectorAll('.provider-account-title .mx-chip')].map((node) => node.textContent),
   usage: [...row.querySelectorAll('.provider-account-usage > span')].map((node) => [
     node.querySelector('small').textContent,
     node.querySelector('b').textContent,
@@ -1195,8 +1192,8 @@ test('Disconnect asks first, then has the core sign the agent out; the row follo
       })
     )
   );
-  const dialogShown = shown.querySelector('[role="alertdialog"]');
-  assert.equal(dialogShown.querySelector('h3').textContent, 'Disconnect account?');
+  const dialogShown = document.querySelector('[role="alertdialog"]');
+  assert.equal(dialogShown.querySelector('h2').textContent, 'Disconnect account?');
   // What else the sign-out does: the agent's running sessions end, and the CLI outside Mixdog shares the sign-in.
   assert.equal(
     dialogShown.querySelector('p').textContent,
@@ -1286,7 +1283,7 @@ test('the + of a signed-in agent runs its sign-in again, which replaces the one 
   };
   await mount(t, acpAgents(true, agent('ready', { version: '1.5.15', canSignIn: true })), { run });
   const add = () => agentRow().querySelector('button[aria-label="Sign in with another account"]');
-  assert.match(add().getAttribute('title'), /replaces this one/);
+  assert.match(add().dataset.tooltip, /replaces this one/);
   await act(async () => add().click());
   assert.deepEqual(calls.at(-1), ['beginOAuthProviderLogin', ['acp-antigravity']]);
   assert.equal(agentRow().getAttribute('data-acp-state'), 'signingIn');

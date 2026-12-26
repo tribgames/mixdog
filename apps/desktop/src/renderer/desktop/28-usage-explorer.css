@@ -46,27 +46,6 @@
 .usage-table tbody tr:last-child td {
   border-bottom: 0;
 }
-.usage-provider-cell {
-  min-width: 0;
-}
-.usage-provider-cell b,
-.usage-provider-cell span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.usage-provider-cell b {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-minor);
-}
-.usage-provider-cell span {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
 /* A small tag, not a pill: the plan (OAuth / API) and a window in progress. */
 .usage-plan {
   display: inline-flex;
@@ -108,14 +87,6 @@
   border-radius: var(--mx-radius-pill);
   background: var(--mx-bg-layer-2);
   animation: usage-skeleton-breathe 1.4s ease-in-out infinite;
-}
-.usage-provider-cell .usage-skeleton {
-  display: block;
-}
-.usage-provider-cell .usage-skeleton + .usage-skeleton {
-  margin-top: 6px;
-  height: 8px;
-  opacity: var(--mx-op-dim);
 }
 @keyframes usage-skeleton-breathe {
   0%,

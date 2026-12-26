@@ -1,18 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 
 import { t } from '../i18n';
-import { scrimDismiss } from '../scrim-dismiss';
-import { OpenSelect } from '../OpenSelect';
-import { ActionButton, CompactSwitch, ListEmpty, ResourceRow } from './capability-controls';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { ListEmpty, ResourceRow } from './capability-controls';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button, IconButton } from '../ui/primitives';
 import { providerLabel, type PanelContext, type RecordValue } from './capability-data';
 import { record, rows } from '../record-utils';
-import { useMobileBack } from '../mobile-back';
 import { useProviderReorder } from '../provider-reorder';
-import { acquireTitleBarDim } from '../titlebar-dim';
 import { CustomModelEditor } from './custom-model-editor';
-import { ExtensionAction } from './extension-detail';
 import { blockedAuthHeader, blockedHeaderMessage, CustomProviderHeaders } from './custom-provider-headers';
 import {
   CustomProviderExtraKeys,
@@ -34,6 +32,8 @@ import {
   WordedError,
 } from '../ErrorNotice';
 import { requestOpenNetworkProxy } from './network-proxy-settings';
+import { Switch } from '../ui/switch';
+import { Select } from '../ui/select';
 
 export const CUSTOM_PROTOCOLS = [
   { value: 'openai-chat', label: 'OpenAI Chat Completions' },
@@ -449,8 +449,9 @@ function useCustomProviderConnection({
   };
 }
 
-/** What the form's last connection attempt came to: the wait notice, then the discovery, test and save results. */
-function CustomProviderOutcome({
+/** What the form's last connection attempt came to: the wait notice, then the discovery, test and save results; null
+ *  when there is none. */
+function customProviderOutcome({
   working,
   discoveryError,
   testResult,
@@ -467,31 +468,26 @@ function CustomProviderOutcome({
   proxyHint: boolean;
 }) {
   const failed = Boolean(discoveryError || saveError || (testResult && !testResult.ok));
+  if (!working && !failed && !testResult) return null;
   return (
-    <>
+    <div className="settings-form-outcome" aria-live="polite">
       {working && (
         <p role="status">
           {t('Waiting for the service to list its models. This can take up to a minute; you can stop waiting.')}
         </p>
       )}
       {discoveryError && <ErrorNotice {...screenNoticeProps(discoveryError)} />}
-      <div aria-live="polite">
-        {testResult &&
-          (testResult.ok ? (
-            <p className="settings-success" role="status">
-              {typeof testResult.message === 'string' ? testResult.message : ''}
-            </p>
-          ) : (
-            <ErrorNotice {...screenNoticeProps(testResult.message)} />
-          ))}
-        {saveError && <ErrorNotice {...screenNoticeProps(saveError)} />}
-        {failed && proxyHint && (
-          <button type="button" className="network-proxy-link" onClick={onOpenProxy}>
-            {t('Proxy settings')}
-          </button>
-        )}
-      </div>
-    </>
+      {testResult &&
+        (testResult.ok ? (
+          <p className="settings-success" role="status">
+            {typeof testResult.message === 'string' ? testResult.message : ''}
+          </p>
+        ) : (
+          <ErrorNotice {...screenNoticeProps(testResult.message)} />
+        ))}
+      {saveError && <ErrorNotice {...screenNoticeProps(saveError)} />}
+      {failed && proxyHint && <Button onClick={onOpenProxy}>{t('Proxy settings')}</Button>}
+    </div>
   );
 }
 
@@ -580,11 +576,6 @@ function CustomProviderForm({
   const { working, proxyHint, testResult, saveError, discoveryError, refreshModels, test, stopWaiting } = connection;
   const changed = connection.clearOutcome;
   const disabled = busy || working !== '';
-  const close = () => {
-    if (!disabled) onClose();
-  };
-  useMobileBack(true, close);
-  useEffect(() => acquireTitleBarDim(), []);
   const connectionReady = baseURL.trim() !== '';
   // A saved key (stored or from the environment) is kept only when this provider already has one.
   const needsKey = !provider || provider.auth === 'none' || savedEnv !== '';
@@ -596,9 +587,7 @@ function CustomProviderForm({
     changed();
   };
 
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (requestError) return;
+  const save = async () => {
     const problem = nameError(name);
     setNameProblem(problem);
     if (problem) return;
@@ -612,86 +601,85 @@ function CustomProviderForm({
     });
   };
 
-  const nameId = `${uid}-name`;
-  const urlId = `${uid}-url`;
-  const keyId = `${uid}-key`;
-  const formId = `${uid}-form`;
   return (
-    // Scrim click-to-dismiss; keyboard dismissal is the dialog's close button and Escape.
-    <div className="settings-oauth-layer" {...scrimDismiss(close)}>
-      <section
-        className="settings-oauth-dialog settings-custom-provider-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${uid}-title`}
-        data-settings-nested-dialog
+    <>
+      <Dialog
+        size="middle"
+        title={provider ? t('Edit custom provider') : t('Add custom provider')}
+        locked={disabled}
+        onClose={onClose}
+        onSubmit={() => void save()}
+        main={{ label: t('Save'), disabled: requestError !== '' }}
+        left={
+          <>
+            <Button
+              variant="quiet"
+              busy={working === 'test'}
+              disabled={disabled || !connectionReady}
+              onClick={() => void test()}
+            >
+              {working === 'test' ? t('Testing…') : t('Test connection')}
+            </Button>
+            {working !== '' && (
+              <Button variant="quiet" onClick={stopWaiting}>
+                {t('Stop waiting')}
+              </Button>
+            )}
+          </>
+        }
+        notice={customProviderOutcome({
+          working: working !== '',
+          discoveryError,
+          testResult,
+          saveError,
+          proxyHint,
+          onOpenProxy: () => {
+            onClose();
+            requestOpenNetworkProxy();
+          },
+        })}
       >
-        <header>
-          <div>
-            <h3 id={`${uid}-title`}>{provider ? t('Edit custom provider') : t('Add custom provider')}</h3>
-          </div>
-          <button type="button" aria-label={t('Close')} data-settings-nested-close disabled={disabled} onClick={close}>
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        <form
-          id={formId}
-          className="settings-custom-provider-form"
-          aria-label={provider ? t('Edit custom provider') : t('Add custom provider')}
-          onSubmit={(event) => void save(event)}
-        >
-          <label htmlFor={nameId}>{t('Display name')}</label>
-          <input
-            id={nameId}
-            value={name}
-            disabled={disabled}
-            required
-            // biome-ignore lint/a11y/noAutofocus: the dialog's first field takes focus on open.
-            autoFocus
-            autoComplete="off"
-            maxLength={CUSTOM_NAME_MAX}
-            aria-invalid={nameProblem !== ''}
-            aria-describedby={nameProblem ? `${nameId}-error` : undefined}
-            onChange={(event) => {
-              setName(event.target.value);
-              setNameProblem('');
-              connection.clearSaveError();
-            }}
-          />
-          {nameProblem && (
-            <p id={`${nameId}-error`} className="settings-error" role="alert">
-              {nameProblem}
-            </p>
-          )}
-          {/* biome-ignore lint/a11y/noLabelWithoutControl: labels the custom OpenSelect, which carries its own aria-label. */}
-          <label>{t('API format')}</label>
-          <OpenSelect
-            className="settings-select"
-            ariaLabel={t('API format')}
-            value={protocol}
-            disabled={disabled}
-            options={CUSTOM_PROTOCOLS}
-            onChange={(value) => {
-              setProtocol(value as Protocol);
-              changed();
-            }}
-          />
-          <label htmlFor={urlId}>{t('Base URL')}</label>
-          <input
-            id={urlId}
-            type="url"
-            value={baseURL}
-            disabled={disabled}
-            required
-            autoComplete="off"
-            placeholder="https://api.example.com/v1"
-            onChange={(event) => {
-              setBaseURL(event.target.value);
-              changed();
-            }}
-          />
+        <Group>
+          <Row title={t('Display name')} error={nameProblem || undefined}>
+            <TextField
+              value={name}
+              disabled={disabled}
+              required
+              autoComplete="off"
+              maxLength={CUSTOM_NAME_MAX}
+              onChange={(value) => {
+                setName(value);
+                setNameProblem('');
+                connection.clearSaveError();
+              }}
+            />
+          </Row>
+          <Row title={t('API format')}>
+            <Select
+              value={protocol}
+              disabled={disabled}
+              options={CUSTOM_PROTOCOLS}
+              onChange={(value) => {
+                setProtocol(value as Protocol);
+                changed();
+              }}
+            />
+          </Row>
+          <Row title={t('Base URL')} layout="wide">
+            <TextField
+              type="url"
+              value={baseURL}
+              disabled={disabled}
+              required
+              autoComplete="off"
+              placeholder="https://api.example.com/v1"
+              onChange={(value) => {
+                setBaseURL(value);
+                changed();
+              }}
+            />
+          </Row>
           <CustomProviderKeyFields
-            keyId={keyId}
             envMode={envMode}
             envName={envName}
             envValid={envValid}
@@ -724,10 +712,8 @@ function CustomProviderForm({
               }}
             />
           )}
-          <div className="settings-model-check">
-            <span>{t('No authentication (local server)')}</span>
-            <CompactSwitch
-              label={t('No authentication (local server)')}
+          <Row title={t('No authentication (local server)')} layout="auto">
+            <Switch
               checked={keyless}
               disabled={disabled}
               optimistic={false}
@@ -736,80 +722,51 @@ function CustomProviderForm({
                 changed();
               }}
             />
-          </div>
-          <CustomProviderModelsList
-            open={manualOpen}
-            editable={Boolean(provider)}
-            rows={modelRows}
-            models={models}
-            modelDraft={modelDraft}
+          </Row>
+        </Group>
+        <CustomProviderModelsList
+          open={manualOpen}
+          editable={Boolean(provider)}
+          rows={modelRows}
+          models={models}
+          modelDraft={modelDraft}
+          disabled={disabled}
+          onToggle={setManualOpen}
+          onDraftChange={(draft) => {
+            setModelDraft(draft);
+            changed();
+          }}
+          onAdd={addModel}
+          onEdit={setEditingModel}
+          onRemove={(explicit) => {
+            setModels(models.filter((item) => item !== explicit));
+            changed();
+          }}
+          onRefresh={() => void refreshModels()}
+        />
+        <CustomProviderHeaders
+          open={headersOpen}
+          rows={headers}
+          disabled={disabled}
+          onToggle={setHeadersOpen}
+          onChange={(next) => {
+            setHeaders(next);
+            changed();
+          }}
+        />
+        <RequestOptionsSection hasValue={requestText.trim() !== ''} hasError={requestError !== ''}>
+          <RequestBodyField
+            text={requestText}
             disabled={disabled}
-            onToggle={setManualOpen}
-            onDraftChange={(draft) => {
-              setModelDraft(draft);
-              changed();
-            }}
-            onAdd={addModel}
-            onEdit={setEditingModel}
-            onRemove={(explicit) => {
-              setModels(models.filter((item) => item !== explicit));
-              changed();
-            }}
-            onRefresh={() => void refreshModels()}
-          />
-          <CustomProviderHeaders
-            open={headersOpen}
-            rows={headers}
-            disabled={disabled}
-            onToggle={setHeadersOpen}
+            error={requestError}
+            hint={t('JSON merged into provider requests; model setting wins.')}
             onChange={(next) => {
-              setHeaders(next);
+              setRequestText(next);
               changed();
             }}
           />
-          <RequestOptionsSection hasValue={requestText.trim() !== ''} hasError={requestError !== ''}>
-            <RequestBodyField
-              id={`${uid}-request`}
-              text={requestText}
-              disabled={disabled}
-              error={requestError}
-              hint={t('JSON merged into provider requests; model setting wins.')}
-              onChange={(next) => {
-                setRequestText(next);
-                changed();
-              }}
-            />
-          </RequestOptionsSection>
-          <CustomProviderOutcome
-            working={working !== ''}
-            discoveryError={discoveryError}
-            testResult={testResult}
-            saveError={saveError}
-            proxyHint={proxyHint}
-            onOpenProxy={() => {
-              onClose();
-              requestOpenNetworkProxy();
-            }}
-          />
-        </form>
-        <footer>
-          <button type="button" disabled={disabled || !connectionReady} onClick={() => void test()}>
-            {t(working === 'test' ? 'Testing…' : 'Test connection')}
-          </button>
-          {working === '' ? (
-            <button type="button" className="secondary" disabled={disabled} onClick={close}>
-              {t('Cancel')}
-            </button>
-          ) : (
-            <button type="button" className="secondary" onClick={stopWaiting}>
-              {t('Stop waiting')}
-            </button>
-          )}
-          <button type="submit" form={formId} disabled={disabled || requestError !== ''}>
-            {t('Save')}
-          </button>
-        </footer>
-      </section>
+        </RequestOptionsSection>
+      </Dialog>
       {provider && editingModel !== null && modelRows.some((row) => row.id === editingModel) && (
         <CustomModelEditor
           providerId={String(provider.id)}
@@ -826,7 +783,7 @@ function CustomProviderForm({
           onClose={() => setEditingModel(null)}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -845,18 +802,13 @@ export function CustomProvidersSection({
 }) {
   const reorder = useProviderReorder<HTMLElement>(providers.map((provider) => String(provider.id)));
   const [editing, setEditing] = useState<string | 'new' | null>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
   // The provider as it was when its editor opened: deleted elsewhere meanwhile,
   // the form still edits it (Save sends its id) instead of turning into an add.
   const openedRef = useRef<RecordValue | undefined>(undefined);
   const openEditor = (id: string) => {
-    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     openedRef.current = providers.find((provider) => String(provider.id) === id);
     setEditing(id);
   };
-  useEffect(() => {
-    if (editing === null) triggerRef.current?.focus();
-  }, [editing]);
   const status = (provider: RecordValue) => {
     // Raw status words: ResourceRow classifies them, then translates the label.
     if (provider.configError) return 'Failed';
@@ -869,14 +821,12 @@ export function CustomProvidersSection({
       <header>
         <div className="settings-group-head">
           <h3>{t('Custom providers')}</h3>
-          <ExtensionAction
-            ariaLabel={t('Add custom provider')}
-            tooltip={t('Add custom provider')}
+          <IconButton
+            icon={<Plus size={16} aria-hidden="true" />}
+            label={t('Add custom provider')}
             disabled={busy || loading || editing !== null}
             onClick={() => openEditor('new')}
-          >
-            <Plus size={14} aria-hidden="true" />
-          </ExtensionAction>
+          />
         </div>
       </header>
       {providers.length === 0 && (
@@ -897,11 +847,11 @@ export function CustomProvidersSection({
               meta={provider.configError ? String(provider.configError) : undefined}
               actions={
                 <>
-                  <ActionButton disabled={busy || editing !== null} onClick={() => openEditor(id)}>
+                  <Button disabled={busy || editing !== null} onClick={() => openEditor(id)}>
                     {t('Edit')}
-                  </ActionButton>
-                  <ActionButton
-                    danger
+                  </Button>
+                  <Button
+                    variant="quiet-danger"
                     disabled={busy}
                     onClick={() =>
                       confirm({
@@ -919,7 +869,7 @@ export function CustomProvidersSection({
                     }
                   >
                     {t('Delete')}
-                  </ActionButton>
+                  </Button>
                 </>
               }
             />

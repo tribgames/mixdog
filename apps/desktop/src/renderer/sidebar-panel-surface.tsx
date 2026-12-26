@@ -1,6 +1,7 @@
 import { Component, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { t } from './i18n';
 import { emptyStateHost } from './empty-state-host';
+import { Button } from './ui/primitives';
 
 /**
  * Shared lifecycle helpers for the rail destinations hosted in the session
@@ -71,9 +72,9 @@ export class SidebarPanelBoundary extends Component<
         <div className="schedules-page">
           <div className="schedules-empty mx-empty-state" ref={emptyStateHost} role="status">
             <p>{t('{{label}} could not be loaded.', { label: t(label) })}</p>
-            <button type="button" className="sidebar-panel-retry" onClick={this.retry}>
+            <Button size="sm" onClick={this.retry}>
               {t('Retry')}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

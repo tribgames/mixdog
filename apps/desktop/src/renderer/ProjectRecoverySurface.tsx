@@ -9,6 +9,7 @@ import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { subscribeProjectFileChanges } from './project-file-changes';
 import { recoveryFailureCode } from '../shared/project-recovery';
+import { Button } from './ui/primitives';
 
 export function ProjectRecoverySurface({
   projectPath,
@@ -182,9 +183,9 @@ export function ProjectRecoverySurface({
       {unavailable && <p role="status">{labels.failures?.[recoveryFailureCode(failure)!] ?? labels.failure}</p>}
       {open && refreshing && <p role="status">{labels.busy}</p>}
       {open && unavailable && !refreshing && (
-        <button type="button" onClick={() => refreshDiscovery.current?.()}>
+        <Button size="sm" onClick={() => refreshDiscovery.current?.()}>
           {labels.refresh}
-        </button>
+        </Button>
       )}
       {needsReview && (
         <p role="status">{t('File recovery records need review. No files are restored automatically.')}</p>

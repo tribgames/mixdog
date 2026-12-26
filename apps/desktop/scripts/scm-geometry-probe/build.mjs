@@ -30,5 +30,5 @@ await build({
   logLevel: 'info',
   plugins: [workerStub],
   define: { 'process.env.NODE_ENV': '"production"' },
-  loader: { '.css': 'empty', '.svg': 'empty', '.png': 'empty', '.woff2': 'empty' },
+  loader: { '.svg': 'empty', '.png': 'empty', '.jpg': 'empty', '.webm': 'empty', '.ttf': 'empty', '.woff2': 'empty' },
 });

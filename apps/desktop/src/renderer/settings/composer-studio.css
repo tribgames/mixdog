@@ -483,40 +483,8 @@
   gap: 10px;
   min-height: 48px;
 }
-.composer-studio-back {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  color: var(--mx-text-soft);
-  background: var(--mx-island-frame);
-  box-shadow: var(--studio-frame);
-}
-.composer-studio-back:is(:hover, :focus-visible) {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-}
-.composer-studio-back:focus-visible {
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 1px;
-}
-.composer-studio-faces .skin-seg {
-  margin-left: auto;
-}
-.composer-studio-faces .skin-seg > button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  padding: 0 9px;
-  font-size: var(--mx-font-meta);
-}
-.composer-studio-faces .skin-seg > button[aria-pressed="false"]:not(:hover) > svg {
-  opacity: 0.6;
+.composer-studio-faces > header > .mx-segments {
+  margin-inline-start: auto;
 }
 .composer-studio-part {
   display: flex;
@@ -560,20 +528,6 @@ span.composer-studio-part-name {
   outline: 2px solid var(--mx-focus);
   outline-offset: -2px;
 }
-.composer-studio-select.settings-select.mx-select-root {
-  flex: 0 1 222px;
-  width: 222px;
-  max-width: none;
-}
-.composer-studio-select .mx-select-leading {
-  display: flex;
-  flex: none;
-  max-width: 100%;
-}
-.composer-studio-select .mx-select-trigger {
-  font-size: var(--mx-font-meta);
-  font-variant-numeric: tabular-nums;
-}
 
 /* A choice is drawn as the part it makes. Its words stand beside the drawing only where that needs telling. */
 .composer-studio-way {
@@ -590,9 +544,21 @@ span.composer-studio-part-name {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-micro);
 }
+/* The box's own rule for its chevron stops at the drawing, which fills the value's room. */
+.mx-pick .composer-studio-way > [data-part] > svg {
+  color: inherit;
+  transform: none;
+}
+.mx-pick:not(#_) > button > .mx-select-leading:has(> .composer-studio-way > [data-part]:not([data-graph])) {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: inherit;
+}
 .mx-menu-item > .mx-select-leading:has(> .composer-studio-way[data-plain]) + span,
-.composer-studio-select
-  .mx-select-leading:has(> .composer-studio-way > [data-part]:not([data-graph]))
+.mx-pick:not(#_)
+  > button
+  > .mx-select-leading:has(> .composer-studio-way > [data-part]:not([data-graph]))
   + .mx-select-value {
   position: absolute;
   width: 1px;
@@ -600,21 +566,6 @@ span.composer-studio-part-name {
   flex: none;
   overflow: hidden;
   clip-path: inset(50%);
-}
-/* The box's own rule for its chevron stops at the drawing. */
-.composer-studio-select.mx-select-root .composer-studio-way > [data-part] > svg {
-  width: 15px;
-  height: 15px;
-  color: inherit;
-  transform: none;
-}
-.composer-studio-select.mx-select-root .composer-studio-way > [data-graph="half"] > svg {
-  width: 20px;
-  height: 12px;
-}
-.composer-studio-select.mx-select-root .composer-studio-way > [data-part="reset"] > svg {
-  width: 12px;
-  height: 12px;
 }
 
 /* ── The basic looks. ── */
@@ -760,9 +711,6 @@ html[data-mixdog-mobile-tabs] .composer-studio-stage > .mx-segments {
   position: static;
   margin: 12px 0 auto;
 }
-html[data-mixdog-mobile-tabs] .composer-studio .skin-seg > button {
-  min-height: 40px;
-}
 html[data-mixdog-mobile-tabs] .composer-studio-talk {
   display: none;
 }
@@ -824,13 +772,9 @@ html[data-mixdog-mobile-tabs] .composer-studio-faces > header {
 html[data-mixdog-mobile-tabs] .composer-studio-faces > header > h3 {
   flex: 1;
 }
-html[data-mixdog-mobile-tabs] .composer-studio-faces .skin-seg {
+html[data-mixdog-mobile-tabs] .composer-studio-faces > header > .mx-segments {
   order: 1;
   margin: 0 0 10px;
-}
-html[data-mixdog-mobile-tabs] .composer-studio-back {
-  width: var(--mx-touch);
-  height: var(--mx-touch);
 }
 html[data-mixdog-mobile-tabs] .composer-studio-part {
   height: 52px;

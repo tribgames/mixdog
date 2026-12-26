@@ -97,7 +97,7 @@ async function openMenu(t, props) {
   await act(async () =>
     root.render(React.createElement(ModelRouteEditor, { models, onChange: (next) => changes.push(next), ...props }))
   );
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.mx-pick-room button').click());
   return changes;
 }
 

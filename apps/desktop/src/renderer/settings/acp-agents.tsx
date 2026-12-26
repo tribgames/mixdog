@@ -15,10 +15,10 @@ import {
   refreshUsageDashboardAfterAuth,
 } from '../usage-dashboard-store';
 import { SlotProgress } from './built-in-install-progress';
-import { ActionButton, CompactSwitch, ListEmpty } from './capability-controls';
+import { ListEmpty } from './capability-controls';
 import { invalidateCapabilitySettings, type PanelContext, type RecordValue } from './capability-data';
 import { openExternalUrl } from './desktop-bridge';
-import { ExtensionAction, ExtensionItemRow, ExtensionNote, type ExtensionItemTone } from './extension-detail';
+import { ExtensionItemRow, ExtensionNote, type ExtensionItemTone } from './extension-detail';
 import {
   failureReasonSummary,
   OAuthLoginDialog,
@@ -26,6 +26,8 @@ import {
   pasteErrorNotice,
   useOAuthLoginFlow,
 } from './oauth-login-flow';
+import { Button, IconButton } from '../ui/primitives';
+import { Switch } from '../ui/switch';
 
 /** A check, install or update the core is running for the agent. */
 const running = (agent: AcpAgentStatus) =>
@@ -276,24 +278,21 @@ function AgentAccountCard({
         source={accounts}
         renderActions={() =>
           agent.canSignOut && (
-            <ActionButton danger disabled={disabled} onClick={onDisconnect}>
+            <Button variant="quiet-danger" disabled={disabled} onClick={onDisconnect}>
               {t('Disconnect')}
-            </ActionButton>
+            </Button>
           )
         }
         headerAction={
           agent.canSignIn && (
-            <button
-              type="button"
-              className="provider-account-add-button"
+            <IconButton
+              icon={<Plus size={16} aria-hidden="true" />}
               disabled={disabled}
               // The agent keeps one account: its own sign-in, run again, puts another in this one's place.
-              aria-label={t('Sign in with another account')}
-              title={t('Sign in with another account. It replaces this one: {{name}} keeps one account.', name)}
+              label={t('Sign in with another account')}
+              data-tooltip={t('Sign in with another account. It replaces this one: {{name}} keeps one account.', name)}
               onClick={onSignIn}
-            >
-              <Plus size={16} aria-hidden="true" />
-            </button>
+            />
           )
         }
       />
@@ -511,37 +510,37 @@ function AcpAgentRow({
     }
     if (rowSigningIn || running(shown) || shown.state === 'unsupported') return null;
     const leaveAction = shown.canSignOut ? (
-      <ExtensionAction disabled={blocked} onClick={leave}>
+      <Button disabled={blocked} onClick={leave}>
         {t('Disconnect')}
-      </ExtensionAction>
+      </Button>
     ) : null;
     // Refused by the agent, the account is still signed in: leaving it is the way to another.
     if (shown.state === 'failed' && group.telling.canSignOut && leaveAction) return leaveAction;
     let primary: ReactNode;
     if (shown.canInstall && shown.state === 'notInstalled') {
       primary = (
-        <ExtensionAction disabled={blocked} ariaLabel={t('Install {{name}}', own)} onClick={onInstall}>
+        <Button disabled={blocked} aria-label={t('Install {{name}}', own)} onClick={onInstall}>
           {shown.lastError?.action === 'install' ? t('Retry') : t('Install')}
-        </ExtensionAction>
+        </Button>
       );
     } else if (shown.canInstall && (shown.state === 'versionTooOld' || shown.state === 'versionUnknown')) {
       primary = (
-        <ExtensionAction disabled={blocked} ariaLabel={t('Update {{name}}', own)} onClick={onInstall}>
+        <Button disabled={blocked} aria-label={t('Update {{name}}', own)} onClick={onInstall}>
           {shown.lastError?.action === 'update' ? t('Retry') : t('Update')}
-        </ExtensionAction>
+        </Button>
       );
     } else if (shown.canSignIn && shown.state === 'signedOut') {
       primary = (
-        <ExtensionAction disabled={blocked} ariaLabel={t('Connect {{name}}', own)} onClick={connect}>
+        <Button disabled={blocked} aria-label={t('Connect {{name}}', own)} onClick={connect}>
           {stepFault ? t('Retry') : t('Connect')}
-        </ExtensionAction>
+        </Button>
       );
     } else {
       // A row with no action of its own goes on by the core looking again, as its words say; a failed check is retried so.
       primary = (
-        <ExtensionAction disabled={checkBlocked} onClick={onCheckAgain}>
+        <Button disabled={checkBlocked} onClick={onCheckAgain}>
           {shown.state === 'failed' ? t('Retry') : t('Check again')}
-        </ExtensionAction>
+        </Button>
       );
     }
     return leaveAction ? (
@@ -746,17 +745,15 @@ export function AcpProviders({
           <h3>{t('Antigravity ACP')}</h3>
           <div className="settings-acp-head-actions">
             {enabled && refreshShown && (
-              <ExtensionAction
-                ariaLabel={t('Check again')}
-                tooltip={t('Check again')}
+              <IconButton
+                icon={<RefreshCw size={16} aria-hidden="true" />}
+                label={t('Check again')}
                 disabled={checkBlocked}
                 onClick={onCheckAgain}
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-              </ExtensionAction>
+              />
             )}
             {/* Switching off ends an install under way, so the switch is not held behind it. */}
-            <CompactSwitch
+            <Switch
               label={t('Antigravity ACP')}
               checked={enabled}
               disabled={busy}

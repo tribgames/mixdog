@@ -123,9 +123,9 @@ test("an agent's model is marked, recent and searched like a provider's, and cho
     ['GPT-OSS 120B']
   );
 
-  const search = document.querySelector('.model-search input');
+  const search = document.querySelector('input[aria-label="Search models"]');
   await act(async () => {
-    search.value = 'claude';
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, 'claude');
     search.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
   assert.deepEqual(groups(), [['Antigravity ACP', ['Claude Opus 5.5']]]);

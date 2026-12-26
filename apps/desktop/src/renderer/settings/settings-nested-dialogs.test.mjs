@@ -57,7 +57,7 @@ test('Escape and Tab stay with a dialog portaled out of Settings and with a Conn
   const { createRoot } = await import('react-dom/client');
   const { SettingsView } = await import('./SettingsView');
   const { AuthPanel } = await import('./auth-panel');
-  const { ConfirmDialog } = await import('./connection-dialogs');
+  const { RenameDialog } = await import('./connection-dialogs');
   const { Dialog } = await import('../ui/dialog');
   let settingsClosed = 0;
   await act(async () =>
@@ -103,28 +103,28 @@ test('Escape and Tab stay with a dialog portaled out of Settings and with a Conn
   // 로그인 추가 is portaled to document.body, outside the Settings dialog.
   const add = [...document.querySelectorAll('.auth-tools button')].find((node) => node.textContent.trim() === 'Add');
   await act(async () => add.click());
-  const login = document.querySelector('body > .settings-oauth-layer [role="dialog"]');
+  const login = document.querySelector('body > .mx-dialog-layer [role="dialog"]');
   assert.ok(login);
   assert.equal(settings.contains(login), false);
   login.querySelector('input').focus();
   await press('Tab');
   assert.ok(login.contains(document.activeElement), 'Tab stays in the login dialog');
   await press('Escape');
-  assert.equal(document.querySelector('.settings-oauth-layer'), null, 'Escape closes the login dialog');
+  assert.equal(document.querySelector('.mx-dialog-layer'), null, 'Escape closes the login dialog');
 
   const clear = [...document.querySelectorAll('button')].find((node) => node.textContent === 'Clear all saved logins');
   await act(async () => clear.click());
-  assert.ok(document.querySelector('body > .settings-confirm-layer [data-settings-nested-dialog]'));
+  assert.ok(document.querySelector('body > .mx-dialog-layer [data-settings-nested-dialog]'));
   await press('Escape');
-  assert.equal(document.querySelector('.settings-confirm-layer'), null, 'Escape closes the clear-all confirmation');
+  assert.equal(document.querySelector('.mx-dialog-layer'), null, 'Escape closes the clear-all confirmation');
 
   let connectionClosed = 0;
   await slot(
-    React.createElement(ConfirmDialog, {
-      title: 'Disconnect?',
-      description: 'The device is signed out.',
-      confirmLabel: 'Disconnect',
-      onConfirm() {},
+    React.createElement(RenameDialog, {
+      title: 'Rename device',
+      initial: 'Fold',
+      allowEmpty: true,
+      onSave: async () => {},
       onClose() {
         connectionClosed += 1;
       },

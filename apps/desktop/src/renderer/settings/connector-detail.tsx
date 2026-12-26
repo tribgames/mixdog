@@ -18,13 +18,16 @@ import { ConnectorStep } from '../connector-step';
 import { errorMessageText, NoticeDetailDisclosure } from '../ErrorNotice';
 import { t } from '../i18n';
 import { record } from '../record-utils';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
+import { Button } from '../ui/primitives';
 import {
-  ExtensionAction,
-  ExtensionDetailDialog,
+  ExtensionBody,
   ExtensionItemList,
   ExtensionItemRow,
   ExtensionNote,
   ExtensionSection,
+  ExtensionStatus,
 } from './extension-detail';
 import { mcpRowDescription, mcpStatus } from './mcp-editor-dialog';
 import { text, type PanelContext, type RecordValue as Row } from './capability-data';
@@ -136,11 +139,11 @@ function AccountRow({
       control={
         <>
           {fix && (
-            <ExtensionAction disabled={busy || locked} onClick={fix}>
+            <Button disabled={busy || locked} onClick={fix}>
               {fixLabel}
-            </ExtensionAction>
+            </Button>
           )}
-          {server.inUse === true && <span className="connectors-in-use">{t('In use')}</span>}
+          {server.inUse === true && <Chip>{t('In use')}</Chip>}
           <RowOverflowMenu label={identity} items={items} />
         </>
       }
@@ -228,26 +231,26 @@ export function ConnectorDetail({
         : '';
   const retry = retryOf(view, { ...actions, connect: onConnect ?? actions.connect }, switchAccount);
   const headerAction = pending ? (
-    <ExtensionAction onClick={() => cancelConnectorLogin(name, entry?.id ?? '')}>{t('Cancel')}</ExtensionAction>
+    <Button onClick={() => cancelConnectorLogin(name, entry?.id ?? '')}>{t('Cancel')}</Button>
   ) : view.status === 'failed' ? (
     retry && (
-      <ExtensionAction disabled={busy || locked} onClick={retry}>
+      <Button disabled={busy || locked} onClick={retry}>
         {t('Try again')}
-      </ExtensionAction>
+      </Button>
     )
   ) : view.status === 'disabled' && actions.reenable ? (
-    <ExtensionAction disabled={busy || locked} onClick={actions.reenable}>
+    <Button disabled={busy || locked} onClick={actions.reenable}>
       {t('Turn back on')}
-    </ExtensionAction>
+    </Button>
   ) : view.status === 'needs-reauth' && actions.reauth ? (
-    <ExtensionAction disabled={busy || locked} onClick={actions.reauth}>
+    <Button disabled={busy || locked} onClick={actions.reauth}>
       {t('Re-authenticate')}
-    </ExtensionAction>
+    </Button>
   ) : !connected && onConnect && !(framed && framedAccounts.length > 0) ? (
     // A connector with accounts connects each from its own row below.
-    <ExtensionAction disabled={busy || locked} onClick={onConnect}>
+    <Button disabled={busy || locked} onClick={onConnect}>
       {t('Connect')}
-    </ExtensionAction>
+    </Button>
   ) : null;
   const foldTools =
     connected && tools.length > 0 ? (
@@ -262,146 +265,143 @@ export function ConnectorDetail({
       </button>
     ) : null;
   return (
-    <ExtensionDetailDialog
-      width={connected ? 'detail' : 'compact'}
-      className="connectors-detail-dialog"
-      titleId="connectors-detail-title"
-      icon={
-        entry ? (
-          <ConnectorIcon id={entry.id} name={entry.name} className="connector-tile-dialog" />
-        ) : (
-          <Plug size={16} aria-hidden="true" />
-        )
-      }
+    <Dialog
+      size={connected ? 'middle' : 'small'}
+      data-extension-dialog="connector"
+      icon={entry ? <ConnectorIcon id={entry.id} name={entry.name} /> : <Plug size={16} aria-hidden="true" />}
       title={title}
-      titleStatus={
-        connected
-          ? { label: t('Connected'), tone: 'ok' }
-          : pending
-            ? undefined
-            : view.status === 'failed'
-              ? { label: t("Couldn't connect"), tone: 'danger' }
-              : status && server?.enabled !== false && view.status !== 'needs-connect'
-                ? { label: status.label, tone: status.tone }
-                : { label: t('Not connected yet'), tone: 'muted' }
+      badge={
+        <ExtensionStatus
+          status={
+            connected
+              ? { label: t('Connected'), tone: 'ok' }
+              : pending
+                ? undefined
+                : view.status === 'failed'
+                  ? { label: t("Couldn't connect"), tone: 'danger' }
+                  : status && server?.enabled !== false && view.status !== 'needs-connect'
+                    ? { label: status.label, tone: status.tone }
+                    : { label: t('Not connected yet'), tone: 'muted' }
+          }
+        />
       }
-      headerControl={headerAction || null}
-      footer={
-        disconnectable || onRemovePlugin || onAdvanced ? (
-          <>
-            {onAdvanced && (
-              <button type="button" className="connectors-footer-advanced" onClick={onAdvanced}>
-                {t('Advanced settings')}
-              </button>
-            )}
-            {disconnectable && (
-              <button type="button" className="danger" disabled={busy || locked} onClick={onDisconnect}>
-                {t('Disconnect')}
-              </button>
-            )}
-            {onRemovePlugin && (
-              <button type="button" className="secondary" disabled={busy || locked} onClick={onRemovePlugin}>
-                {t('Remove plugin…')}
-              </button>
-            )}
-            <button type="button" className="secondary" onClick={onClose}>
-              {t('Close')}
-            </button>
-          </>
-        ) : undefined
+      tools={headerAction}
+      left={
+        <>
+          {disconnectable && (
+            <Button variant="quiet-danger" disabled={busy || locked} onClick={onDisconnect}>
+              {t('Disconnect')}
+            </Button>
+          )}
+          {onRemovePlugin && (
+            <Button variant="quiet-danger" disabled={busy || locked} onClick={onRemovePlugin}>
+              {t('Remove plugin…')}
+            </Button>
+          )}
+          {onAdvanced && (
+            <Button variant="quiet" onClick={onAdvanced}>
+              {t('Advanced settings')}
+            </Button>
+          )}
+        </>
       }
+      cancel={disconnectable || onRemovePlugin || onAdvanced ? t('Close') : false}
       onClose={onClose}
     >
-      {pending && (
-        <ExtensionNote>
-          <ConnectorStep view={view} connector={entry?.id ?? ''} />
-        </ExtensionNote>
-      )}
-      {reason && (
-        <>
-          <ExtensionNote tone="danger" title={rawReason && rawReason !== reason ? rawReason : undefined}>
-            {reason}
+      <ExtensionBody>
+        {pending && (
+          <ExtensionNote>
+            <ConnectorStep view={view} connector={entry?.id ?? ''} />
           </ExtensionNote>
-          {rawReason && rawReason !== reason && <NoticeDetailDisclosure details={[rawReason]} />}
-        </>
-      )}
-      {ownClientNote && !connected && !pending && <ExtensionNote>{ownClientNote}</ExtensionNote>}
-      {framed && entry && framedAccounts.length > 0 && (
-        <ExtensionSection
-          title={t('Account')}
-          action={
-            addAccount ? (
-              <ExtensionAction disabled={busy || locked || pending} onClick={addAccount}>
-                + {t('Add account')}
-              </ExtensionAction>
-            ) : undefined
-          }
-        >
-          <ExtensionItemList>
-            {framedAccounts.map((account) => {
-              const accountName = String(account.name);
-              const accountSignedIn = record(account.oauth).signedIn === true;
-              return (
-                <AccountRow
-                  key={accountName}
-                  entry={entry}
-                  server={account}
-                  busy={busy}
-                  locked={locked}
-                  // Gmail connects an account by its app password, the others by sign-in.
-                  onConnect={
-                    gmail
-                      ? onAppPassword
-                        ? () => onAppPassword(account)
+        )}
+        {reason && (
+          <>
+            <ExtensionNote tone="danger" title={rawReason && rawReason !== reason ? rawReason : undefined}>
+              {reason}
+            </ExtensionNote>
+            {rawReason && rawReason !== reason && <NoticeDetailDisclosure details={[rawReason]} />}
+          </>
+        )}
+        {ownClientNote && !connected && !pending && <ExtensionNote>{ownClientNote}</ExtensionNote>}
+        {framed && entry && framedAccounts.length > 0 && (
+          <ExtensionSection
+            title={t('Account')}
+            action={
+              addAccount ? (
+                <Button disabled={busy || locked || pending} onClick={addAccount}>
+                  + {t('Add account')}
+                </Button>
+              ) : undefined
+            }
+          >
+            <ExtensionItemList>
+              {framedAccounts.map((account) => {
+                const accountName = String(account.name);
+                const accountSignedIn = record(account.oauth).signedIn === true;
+                return (
+                  <AccountRow
+                    key={accountName}
+                    entry={entry}
+                    server={account}
+                    busy={busy}
+                    locked={locked}
+                    // Gmail connects an account by its app password, the others by sign-in.
+                    onConnect={
+                      gmail
+                        ? onAppPassword
+                          ? () => onAppPassword(account)
+                          : null
+                        : serverActions(account, title, entry.id).connect
+                    }
+                    onDisconnect={() => onDisconnectAccount?.(account)}
+                    onChangePassword={
+                      onAppPassword && appPasswordAccount(account) ? () => onAppPassword(account) : null
+                    }
+                    onSwitch={
+                      accountSignedIn
+                        ? () => void startConnectorLogin(accountName, title, { mode: 'switch', connector: entry.id })
                         : null
-                      : serverActions(account, title, entry.id).connect
-                  }
-                  onDisconnect={() => onDisconnectAccount?.(account)}
-                  onChangePassword={onAppPassword && appPasswordAccount(account) ? () => onAppPassword(account) : null}
-                  onSwitch={
-                    accountSignedIn
-                      ? () => void startConnectorLogin(accountName, title, { mode: 'switch', connector: entry.id })
-                      : null
-                  }
-                  onSignOut={
-                    // Signing out forgets the sign-in; it never switches the server off.
-                    accountSignedIn
-                      ? () =>
-                          void run('signOutMcpServer', [accountName], `mcp-oauth-signout-${accountName}`).then(
-                            announceConnectorsChanged
-                          )
-                      : null
-                  }
+                    }
+                    onSignOut={
+                      // Signing out forgets the sign-in; it never switches the server off.
+                      accountSignedIn
+                        ? () =>
+                            void run('signOutMcpServer', [accountName], `mcp-oauth-signout-${accountName}`).then(
+                              announceConnectorsChanged
+                            )
+                        : null
+                    }
+                  />
+                );
+              })}
+            </ExtensionItemList>
+          </ExtensionSection>
+        )}
+        {canDo.length > 0 && (
+          <ExtensionSection title={t('What it can do')}>
+            <ul className="connectors-can-do">
+              {canDo.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            {framed && foldTools}
+          </ExtensionSection>
+        )}
+        {!(framed && canDo.length > 0) && foldTools}
+        {more && connected && (
+          <ExtensionSection title={t('Tools')} count={tools.length} description={toolSummary(tools)}>
+            <ExtensionItemList>
+              {tools.map((tool) => (
+                <ExtensionItemRow
+                  key={String(tool.name)}
+                  title={String(tool.name)}
+                  description={text(tool.description).split('\n')[0]}
                 />
-              );
-            })}
-          </ExtensionItemList>
-        </ExtensionSection>
-      )}
-      {canDo.length > 0 && (
-        <ExtensionSection title={t('What it can do')}>
-          <ul className="connectors-can-do">
-            {canDo.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-          {framed && foldTools}
-        </ExtensionSection>
-      )}
-      {!(framed && canDo.length > 0) && foldTools}
-      {more && connected && (
-        <ExtensionSection title={t('Tools')} count={tools.length} description={toolSummary(tools)}>
-          <ExtensionItemList>
-            {tools.map((tool) => (
-              <ExtensionItemRow
-                key={String(tool.name)}
-                title={String(tool.name)}
-                description={text(tool.description).split('\n')[0]}
-              />
-            ))}
-          </ExtensionItemList>
-        </ExtensionSection>
-      )}
-    </ExtensionDetailDialog>
+              ))}
+            </ExtensionItemList>
+          </ExtensionSection>
+        )}
+      </ExtensionBody>
+    </Dialog>
   );
 }

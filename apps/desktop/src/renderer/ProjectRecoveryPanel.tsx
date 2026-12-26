@@ -10,6 +10,7 @@ import type {
   ProjectRecoverySummary,
 } from '../shared/project-recovery';
 import { emptyStateHost } from './empty-state-host';
+import { Button } from './ui/primitives';
 
 // The owning surface supplies localized labels and its normal confirmation
 // dialog. This component does not grant access, parse error messages, or write
@@ -151,9 +152,9 @@ export function ProjectRecoveryPanel({
     <section aria-label={labels.title} aria-busy={pending}>
       <header>
         <h3>{labels.title}</h3>
-        <button type="button" disabled={pending} onClick={() => void invoke({ action: 'list' })}>
+        <Button size="sm" disabled={pending} onClick={() => void invoke({ action: 'list' })}>
           {labels.refresh}
-        </button>
+        </Button>
       </header>
       {pending && (
         <p
@@ -181,13 +182,13 @@ export function ProjectRecoveryPanel({
                 {new Date(record.createdAt).toLocaleString(uiFormatLocale(), timeFormatOptions())}
               </time>
             )}{' '}
-            <button
-              type="button"
+            <Button
+              size="sm"
               disabled={pending || record.phase === 'active'}
               onClick={() => void invoke({ action: 'inspect', id: record.id })}
             >
               {labels.inspect}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
@@ -201,26 +202,27 @@ export function ProjectRecoveryPanel({
                 <code style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{file.relPath}</code>{' '}
                 <strong>{labels.statuses[file.status]}</strong>{' '}
                 {file.reason && <span style={{ overflowWrap: 'anywhere' }}>{file.reason}</span>}{' '}
-                <button
-                  type="button"
+                <Button
+                  size="sm"
                   disabled={pending || file.status === 'missing' || file.status === 'unavailable'}
                   onClick={() => openFile(projectPath, file.relPath)}
                 >
                   {labels.openFile}
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
-          <button
-            type="button"
-            disabled={pending || !recoveryMayRestore(detail)}
-            onClick={() => void mutate('restore')}
-          >
+          <Button size="sm" disabled={pending || !recoveryMayRestore(detail)} onClick={() => void mutate('restore')}>
             {labels.restore}
-          </button>{' '}
-          <button type="button" disabled={pending || detail.active} onClick={() => void mutate('discard')}>
+          </Button>{' '}
+          <Button
+            variant="quiet-danger"
+            size="sm"
+            disabled={pending || detail.active}
+            onClick={() => void mutate('discard')}
+          >
             {labels.discard}
-          </button>
+          </Button>
         </div>
       )}
     </section>

@@ -45,20 +45,17 @@
     overflow: hidden;
   }
   .mixdog-settings__row,
-  .settings-form-row,
   .settings-resource {
     width: 100%;
     display: flex;
     align-items: center;
   }
-  .mixdog-settings__copy,
-  .settings-form-row > div:first-child {
+  .mixdog-settings__copy {
     min-width: 0;
     flex: 1;
     display: grid;
   }
-  .settings-resource-title,
-  .settings-form-row > div.settings-resource-title {
+  .settings-resource-title {
     min-width: 0;
     display: flex;
     align-items: center;
@@ -89,25 +86,11 @@
   .onboarding-ready-content {
     min-width: 0;
   }
-  .settings-form-controls,
-  .settings-resource-actions,
-  .settings-provider-secret,
-  .settings-oauth-dialog > footer {
+  .settings-resource-actions {
     min-width: 0;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-  }
-  .settings-form-controls {
-    justify-content: flex-end;
-  }
-  .settings-form-controls {
-    flex: 1.2;
-  }
-  .settings-form-controls input,
-  .settings-form-controls select {
-    min-width: 100px;
-    flex: 1;
   }
   .settings-resource > div:first-child {
     min-width: 0;
@@ -120,101 +103,12 @@
   .settings-resource-actions {
     flex: 0 0 auto;
   }
-  .settings-provider-secret {
-    gap: 8px;
-  }
-  .settings-provider-secret input {
-    min-width: 0;
-    width: 150px;
-  }
-  .settings-custom-provider-form {
-    display: grid;
-    gap: 8px;
-    min-width: 0;
-    padding: 16px 20px;
-  }
-  .settings-custom-provider-form > input,
-  .settings-custom-provider-form > .mx-select-root {
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .settings-custom-models {
-    margin-top: 6px;
-    font-size: var(--mx-font-ui);
-    color: var(--mx-text);
-  }
-  .settings-custom-models > p {
-    margin: 6px 0 8px;
-    color: var(--mx-text-muted);
-    font-size: var(--mx-font-meta);
-    line-height: var(--mx-line-meta);
-  }
-  .settings-custom-models-add {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .settings-custom-models-add input {
-    flex: 1;
-    min-width: 0;
-  }
-  .settings-custom-models ul {
-    display: grid;
-    gap: 6px;
-    margin: 8px 0 0;
-    padding: 0;
-    list-style: none;
-  }
-  .settings-custom-models li {
-    align-items: center;
-    min-width: 0;
-  }
-  .settings-custom-models li span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .settings-custom-headers .extensions-mcp-list-add {
-    margin-top: 6px;
-  }
-  .settings-custom-provider-dialog > form {
-    min-height: 0;
-    overflow-y: auto;
-  }
   .settings-resource-control {
     min-width: 0;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 10px;
-  }
-  .core-memory-list,
-  .core-memory-edit {
-    display: grid;
-  }
-  .core-memory-edit input {
-    min-width: 0;
-  }
-  .settings-oauth-layer,
-  .settings-confirm-layer {
-    position: fixed;
-    inset: 0;
-    display: grid;
-    place-items: center;
-  }
-  .settings-oauth-dialog > header {
-    display: flex;
-    align-items: flex-start;
-  }
-  .settings-oauth-dialog > header > div {
-    min-width: 0;
-    flex: 1;
-    display: grid;
-  }
-  .settings-oauth-dialog > footer {
-    justify-content: flex-end;
   }
 
   .onboarding-layer {
@@ -273,18 +167,8 @@
     flex: 1;
     display: grid;
   }
-  .onboarding-provider-list form > input {
-    flex: 0 1 260px;
-  }
 
   @media (max-width: 860px) {
-    .settings-form-row {
-      align-items: stretch;
-      flex-direction: column;
-    }
-    .settings-form-controls {
-      justify-content: flex-start;
-    }
     .settings-resource {
       align-items: flex-start;
       flex-wrap: wrap;
@@ -299,10 +183,6 @@
     .onboarding-provider-row {
       align-items: stretch;
       flex-direction: column;
-    }
-    .onboarding-provider-list form > input,
-    .onboarding-provider-list input {
-      width: 100%;
     }
   }
 }
@@ -525,9 +405,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mixdog-settings-v2 .settings-resource-title > .settings-status {
-  flex: none;
-}
 .settings-empty-list {
   min-height: 56px;
 }
@@ -693,7 +570,6 @@
     padding-inline: 14px;
   }
   .mixdog-settings-v2 .mixdog-settings__row,
-  .mixdog-settings-v2 .settings-form-row,
   .mixdog-settings-v2 .settings-resource {
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--settings-narrow-value-column);
@@ -708,45 +584,18 @@
     white-space: nowrap;
   }
   .mixdog-settings__copy,
-  .settings-form-row > div:first-child,
   .settings-resource > div:first-child {
     width: 100%;
     min-width: 0;
     justify-self: start;
   }
   .settings-row-control,
-  .settings-form-controls,
   .settings-resource-control {
     width: 100%;
     max-width: none;
     min-width: 0;
     justify-self: stretch;
     justify-content: flex-end;
-  }
-  .settings-form-controls {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: center;
-  }
-  .settings-form-controls > input:not([type="checkbox"]),
-  .settings-form-controls .mx-select-root,
-  .settings-provider-secret input {
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .settings-form-controls > button,
-  .settings-form-controls > .settings-action {
-    justify-self: end;
-  }
-  .settings-provider-secret {
-    width: 100%;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .settings-provider-secret button {
-    justify-self: end;
   }
   .settings-resource-actions {
     width: 100%;
@@ -771,60 +620,26 @@
     white-space: normal;
     text-align: right;
   }
-  .core-memory-list {
-    padding-inline: 14px;
-  }
-  .core-memory-edit {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .core-memory-edit input,
-  .core-memory-actions {
-    grid-column: 1;
-  }
-  .core-memory-actions {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-  }
   /* A narrow phone gives a picker row and the proxy rows their own lines: the
      label and its description over the full width, the control under them. */
   html[data-mixdog-mobile-tabs]
     .mixdog-settings-v2
-    .mixdog-settings__row:is(:has(> .settings-row-control :is(.mx-select-root, select)), .network-proxy-row) {
+    .mixdog-settings__row:is(:has(> .settings-row-control :is(.mx-select-root, select))) {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 8px;
   }
   html[data-mixdog-mobile-tabs]
     .mixdog-settings-v2
-    .mixdog-settings__row:is(:has(> .settings-row-control :is(.mx-select-root, select)), .network-proxy-row)
+    .mixdog-settings__row:is(:has(> .settings-row-control :is(.mx-select-root, select)))
     > .settings-row-control {
     justify-content: flex-start;
   }
   html[data-mixdog-mobile-tabs]
     .mixdog-settings-v2
     .mixdog-settings__row:has(> .settings-row-control :is(.mx-select-root, select))
-    :is(.mx-select-root, .network-proxy-select) {
+    :is(.mx-select-root) {
     width: 100%;
   }
-  /* So does an entry with buttons of its own: the field and its buttons share
-     the line under the label instead of stacking beside it, at the field's
-     height. */
-  html[data-mixdog-mobile-tabs]
-    .mixdog-settings-v2
-    .settings-form-row:has(> .settings-form-controls > .settings-action) {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 8px;
-  }
-  html[data-mixdog-mobile-tabs]
-    .mixdog-settings-v2
-    .settings-form-row:has(> .settings-form-controls > .settings-action)
-    > .settings-form-controls {
-    grid-auto-columns: max-content;
-    grid-auto-flow: column;
-    align-items: stretch;
-  }
-}
-html[data-mixdog-mobile-tabs] :is(.network-proxy-select, .network-proxy-button) {
-  height: var(--mx-touch);
 }
 /* Phone Settings sheet: the page clears the notch on both sides in landscape.
    One screen at a time (SettingsView: data-settings-view): the header over the
@@ -1091,9 +906,6 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   font-weight: var(--mx-weight-medium);
   color: var(--mx-text-muted);
 }
-.conn-status--on {
-  color: var(--mx-success);
-}
 .conn-row-meta {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1155,59 +967,6 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
-.conn-btn {
-  height: var(--mx-btn-height);
-  padding: 0 var(--mx-btn-pad);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border: 0;
-  border-radius: var(--mx-btn-radius);
-  color: var(--mx-btn-fg);
-  background: var(--mx-btn-bg);
-  box-shadow: var(--mx-btn-ring);
-  font: inherit;
-  font-size: var(--mx-btn-font-size);
-  font-weight: var(--mx-btn-weight);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.conn-btn:hover:not(:disabled) {
-  background: var(--mx-btn-bg-hover);
-}
-.conn-btn:active:not(:disabled) {
-  background: var(--mx-btn-bg-press);
-}
-.conn-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.conn-btn.conn-btn--primary {
-  color: var(--mx-btn-primary-fg);
-  background: var(--mx-btn-primary-bg);
-  box-shadow: none;
-  font-weight: var(--mx-btn-primary-weight);
-}
-.conn-btn.conn-btn--primary:hover:not(:disabled) {
-  background: var(--mx-btn-primary-bg-hover);
-}
-.conn-btn.conn-btn--primary:active:not(:disabled) {
-  background: var(--mx-btn-primary-bg-press);
-}
-.conn-btn.conn-btn--danger {
-  color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 16%, transparent);
-  box-shadow: none;
-}
-.conn-btn.conn-btn--danger:hover:not(:disabled),
-.conn-btn.conn-btn--danger:active:not(:disabled) {
-  background: color-mix(in srgb, var(--mx-danger) 24%, transparent);
-}
-.conn-btn--sm {
-  height: var(--mx-btn-height-compact);
-  padding: 0 10px;
-}
 .conn-link {
   padding: 0;
   border: 0;
@@ -1224,55 +983,6 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
 .conn-link:disabled {
   opacity: 0.4;
   cursor: default;
-}
-.conn-link--danger {
-  color: var(--mx-danger);
-}
-.conn-dialog {
-  box-sizing: border-box;
-  /* A fixed width would size the layer's auto track and keep the card wider than a narrow window. */
-  width: min(480px, 100%);
-  max-height: 100%;
-  display: grid;
-  gap: 20px;
-  padding: 24px;
-  overflow: auto;
-  border-radius: var(--mx-radius-xl, 12px);
-  color: var(--mx-text);
-  background: var(--mx-popup-bg);
-  box-shadow: var(--mx-popup-shadow), var(--mx-card-outline);
-  animation: mx-dialog-in var(--mx-motion-chrome);
-}
-/* Title and description lead; the close button holds the title's first line. */
-.conn-dialog > header {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.conn-dialog > header > div {
-  flex: 1;
-  min-width: 0;
-}
-.conn-dialog header h3 {
-  margin: 0;
-  font-size: var(--mx-font-body);
-  line-height: 24px;
-  font-weight: var(--mx-weight-semibold);
-}
-.conn-dialog header p {
-  margin: 4px 0 0;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: 20px;
-}
-.conn-dialog footer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-}
-.conn-grow {
-  flex: 1;
 }
 .conn-footnote {
   color: var(--mx-text-muted);
@@ -1291,30 +1001,6 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   display: grid;
   align-content: center;
   gap: 16px;
-}
-.conn-seg {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  height: 32px;
-  padding: 2px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-bg-deep);
-  box-shadow: var(--mx-card-outline);
-}
-.conn-seg button {
-  border: 0;
-  border-radius: 4px;
-  color: var(--mx-text-muted);
-  background: transparent;
-  font: inherit;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-semibold);
-  cursor: pointer;
-}
-.conn-seg button[aria-selected="true"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-card-outline);
 }
 .conn-steps {
   margin: 0;
@@ -1519,26 +1205,6 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
 .conn-field-msg--error {
   color: var(--mx-danger);
 }
-.conn-input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 40px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-deep);
-  box-shadow: var(--mx-card-outline);
-  font: inherit;
-  font-size: var(--mx-font-ui);
-}
-.conn-input:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1.5px var(--mx-text);
-}
-.conn-input[aria-invalid="true"] {
-  box-shadow: inset 0 0 0 1px var(--mx-danger);
-}
 /* SSH connect: progress states on conn-steps, and the ~/.ssh/config
    suggestions (mx-menu) attached under the address field. */
 .conn-steps li[data-state="done"]::before {
@@ -1570,22 +1236,26 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
   position: relative;
 }
 /* `.mx-menu` (desktop layer, loaded after this sheet) is position: fixed with
-   no coordinates; the extra class makes the anchoring win. The dialog scrolls
-   (overflow: auto), which would clip an absolute child, so it is released while
-   the list is open. */
-.conn-dialog:has(.ssh-suggest) {
-  overflow: visible;
-}
+   no coordinates; the extra class makes the anchoring win. The dialog's page
+   scrolls, which would clip an absolute child, so it is released while the
+   list is open. */
 .ssh-field-wrap .ssh-suggest {
   position: absolute;
   left: 0;
   right: 0;
-  top: 44px; /* 40px input + 4px gap */
+  top: calc(100% + 4px);
   z-index: 10;
   width: auto;
   max-width: none;
   max-height: 240px;
   overflow-y: auto;
+}
+.mx-dialog-card:has(.ssh-suggest),
+.mx-dialog-card:has(.ssh-suggest) > .mx-dialog-main:not(.is-flush) {
+  overflow: visible;
+}
+.mx-dialog-card:has(.ssh-suggest) > .mx-dialog-main:not(.is-flush) {
+  padding-inline-end: var(--edge);
 }
 .ssh-field-wrap .ssh-suggest .mx-menu-item {
   display: flex;
@@ -1648,24 +1318,16 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
 @media (prefers-reduced-motion: reduce) {
   .conn-qr--loading,
   .conn-code-tile--loading,
-  .conn-spinner,
-  .conn-dialog {
+  .conn-spinner {
     animation: none;
   }
 }
 
-/* Phone: touch-size connection controls, 16px dialog inset, stacked QR. */
-html[data-mixdog-mobile-tabs] .conn-btn {
-  height: auto;
-  min-height: var(--mx-touch);
-}
+/* Phone: touch-size connection controls, stacked QR. */
 html[data-mixdog-mobile-tabs] :is(.conn-code-meta, .conn-address, .conn-row-actions) > .mx-icon-button {
   width: var(--mx-touch);
   min-width: var(--mx-touch);
   height: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .conn-dialog {
-  padding: var(--mx-dialog-inset);
 }
 html[data-mixdog-mobile-tabs] .conn-body {
   height: auto;
@@ -1674,24 +1336,6 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 16px;
-}
-
-.settings-model-form {
-  overflow-y: auto;
-  min-height: 0;
-}
-.settings-model-check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.settings-model-check > span:first-child {
-  flex: 1;
-  min-width: 0;
-}
-.settings-model-hidden span {
-  opacity: 0.55;
-  text-decoration: line-through;
 }
 .ssh-hops {
   list-style: none;
@@ -1716,29 +1360,6 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
 .ssh-hops li[data-status="revoked"] b {
   color: var(--mx-danger);
 }
-.ssh-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.ssh-check > span:first-child {
-  flex: 1;
-  min-width: 0;
-}
-.ssh-settings .conn-field > span {
-  color: var(--mx-text-muted);
-}
-.ssh-providers {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.ssh-providers legend {
-  padding: 0 0 6px;
-  color: var(--mx-text-muted);
-}
 /* Vertex AI: its open key form is wider than the value column, so it takes the
    whole row under the label: the sign-in method dropdown, then that method's
    fields, with Cancel beside Save. */
@@ -1760,71 +1381,60 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
   gap: 8px;
   min-width: 0;
 }
+/* A key's form: its fields and buttons on one line while there is room, wider
+   than a row's value. */
+@media (min-width: 641px) {
+  .mixdog-settings-v2 .settings-resource:has(.settings-provider-secret) {
+    grid-template-columns: minmax(min-content, 1fr) fit-content(70%);
+  }
+  .settings-resource-actions > .settings-provider-secret {
+    flex: 1 1 280px;
+    min-width: 280px;
+  }
+}
+.settings-provider-secret {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.settings-provider-secret > .mx-field {
+  flex: 1 1 150px;
+}
+html[data-mixdog-mobile-tabs] .settings-resource-actions > .settings-provider-secret {
+  flex-basis: 100%;
+}
 .settings-vertex-key > .settings-provider-secret {
   justify-self: stretch;
-  justify-content: flex-start;
 }
-html[data-mixdog-mobile-tabs] .settings-vertex-key {
-  justify-items: stretch;
-}
-html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-root {
-  justify-self: start;
-}
-.ssh-providers-select.settings-select.mx-select-root {
-  width: min(260px, 100%);
-  max-width: 100%;
-}
-/* Model login: two cards as one radio group, the chosen one's options under it. */
-.ssh-login-choice {
+/* What a key's test or a provider's save came to. */
+.settings-form-outcome {
   display: grid;
   gap: 8px;
+}
+.settings-form-outcome > p {
   margin: 0;
-  padding: 0;
-  border: 0;
 }
-.ssh-login-choice > legend {
-  padding: 0 0 6px;
-  color: var(--mx-text-muted);
+.settings-form-outcome:empty {
+  display: none;
 }
-.ssh-choice {
-  display: grid;
-  grid-template-columns: 21px minmax(0, 1fr);
-  gap: 2px 10px;
-  padding: 12px;
-  border-radius: var(--mx-radius-lg, 8px);
-  box-shadow: var(--mx-card-outline);
-  cursor: pointer;
-}
-.ssh-choice:has(input:checked) {
-  box-shadow: inset 0 0 0 1.5px var(--mx-text);
-}
-.ssh-choice:has(input:focus-visible) {
-  outline: 2px solid var(--mx-text);
-  outline-offset: 2px;
-}
-.ssh-choice input {
-  grid-row: span 2;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--mx-text);
-  cursor: pointer;
-}
-.ssh-choice input:focus-visible {
-  outline: none;
-}
-.ssh-choice b {
-  font-weight: var(--mx-weight-semibold);
-}
-.ssh-choice small {
-  grid-column: 2;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.ssh-choice-sub {
-  display: grid;
+.auth-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  padding-left: 28px;
+  padding: 12px 0;
+}
+.auth-filter > .mx-field {
+  flex: 1 1 200px;
+}
+.notification-volume {
+  min-width: 0;
+  width: 200px;
+  display: flex;
 }
 .ssh-warn {
   margin: 0;
@@ -1837,23 +1447,6 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
   color: var(--mx-warning, #e0b34a);
   font-weight: var(--mx-weight-semibold);
 }
-/* Server logins: one row per provider, then the steps of a pending login. */
-.ssh-login-list {
-  max-height: 264px;
-  overflow-y: auto;
-  border-radius: var(--mx-radius-lg, 8px);
-  box-shadow: var(--mx-card-outline);
-}
-.ssh-login-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 10px 12px;
-}
-.ssh-login-row + .ssh-login-row {
-  box-shadow: inset 0 1px 0 var(--mx-border-muted);
-}
 .ssh-login-dot {
   flex: none;
   width: 8px;
@@ -1865,18 +1458,6 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
 .ssh-login-dot[data-on] {
   background: var(--mx-success);
   opacity: 1;
-}
-.ssh-login-who {
-  flex: 1;
-  min-width: 0;
-}
-.ssh-login-who b {
-  display: block;
-  font-weight: var(--mx-weight-semibold);
-}
-.ssh-login-who small {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
 }
 .ssh-login-codebox {
   display: grid;
@@ -1942,50 +1523,6 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
   user-select: text;
 }
 
-/* Connect dialog: collapsed "Advanced options" and the key file row. */
-.ssh-advanced > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  color: var(--mx-text-muted);
-  font-size: 12px;
-  cursor: pointer;
-  list-style: none;
-}
-.ssh-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-.ssh-advanced > summary::before {
-  content: "›";
-  display: inline-block;
-  transition: transform 0.12s;
-}
-.ssh-advanced[open] > summary::before {
-  transform: rotate(90deg);
-}
-.ssh-advanced > summary:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 1.5px var(--mx-text);
-  border-radius: 4px;
-}
-.ssh-advanced > .conn-stack {
-  margin-top: 12px;
-  gap: 12px;
-}
-.ssh-key-row {
-  display: flex;
-  gap: 8px;
-}
-.ssh-key-row > .conn-input {
-  flex: 1;
-  min-width: 0;
-}
-.ssh-key-row > .conn-btn {
-  flex: none;
-  height: 40px;
-}
-
 /* Shortcut keys: each key its own chip; alternatives joined by a muted "or". */
 .settings-shortcut-row .settings-shortcut-keys {
   display: inline-flex;
@@ -2039,10 +1576,6 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
   justify-content: flex-end;
   gap: 8px;
 }
-.browser-permission-sites > li .settings-row-control > .settings-select.mx-select-root {
-  width: auto;
-  min-width: 112px;
-}
 @media (max-width: 640px) {
   .browser-permission-sites > li {
     grid-template-columns: minmax(0, 1fr);
@@ -2057,96 +1590,6 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
-}
-.notif-device-pick {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 18px;
-}
-.notif-device-label {
-  color: var(--mx-text-muted);
-}
-.notif-device-root {
-  position: relative;
-  max-width: 100%;
-}
-.notif-device-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  max-width: 100%;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  color: var(--mx-text);
-  background: var(--mx-chip-bg);
-  box-shadow: inset 0 0 0 1px var(--mx-border);
-  font: inherit;
-  cursor: pointer;
-}
-.notif-device-button span {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.notif-device-list {
-  position: absolute;
-  z-index: 5;
-  top: calc(100% + 6px);
-  left: 0;
-  width: 320px;
-  max-width: calc(100vw - 48px);
-  padding: 4px;
-  border-radius: var(--mx-popup-radius);
-  border: var(--mx-popup-border);
-  background: var(--mx-popup-bg);
-  box-shadow: var(--mx-popup-shadow);
-}
-.notif-device-option {
-  display: grid;
-  grid-template-columns: 20px auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.notif-device-option:hover:not([aria-disabled="true"]),
-.notif-device-option[aria-selected="true"] {
-  background: var(--mx-hover, rgb(255 255 255 / 8%));
-}
-.notif-device-option[aria-selected="true"] {
-  font-weight: var(--mx-weight-semibold);
-}
-.notif-device-option[aria-disabled="true"] {
-  color: var(--mx-text-muted);
-  cursor: default;
-}
-.notif-device-option small {
-  justify-self: end;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--mx-text-muted);
-}
-.notif-device-head,
-.notif-device-foot {
-  margin-top: 4px;
-  padding: 8px 10px 4px;
-  border-top: 1px solid var(--mx-border);
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.notif-times {
-  display: inline-flex;
-  flex-wrap: wrap;
-  max-width: 100%;
-  align-items: center;
-  gap: 6px;
 }
 
 /* Instruction control: the edit sub-page (back arrow + title, override path,
@@ -2166,21 +1609,6 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
 .instruction-subhead h2 span {
   color: var(--mx-text-muted);
   font-weight: var(--mx-weight-regular, 400);
-}
-.instruction-back {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin-left: -8px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-text-muted);
-}
-.instruction-back:hover {
-  background: var(--mx-hover);
-  color: var(--mx-text);
 }
 .instruction-meta {
   display: flex;

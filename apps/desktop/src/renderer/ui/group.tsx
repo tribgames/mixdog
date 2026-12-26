@@ -1,3 +1,4 @@
+import { ChevronDown } from 'lucide-react';
 import { type ReactNode, type Ref, useId } from 'react';
 
 import type { ScreenNotice } from '../ErrorNotice';
@@ -43,6 +44,51 @@ export function Group({
         {children}
       </div>
     </section>
+  );
+}
+
+/** A `Group` that stays shut until it is asked for ("Advanced"). */
+export function Fold({
+  title,
+  note,
+  description,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  /** Beside the title, muted: how many it holds. */
+  note?: ReactNode;
+  description?: string;
+  /** With `onToggle` it stands as `open` says, whatever is pressed. */
+  open?: boolean;
+  onToggle?(open: boolean): void;
+  children: ReactNode;
+}) {
+  const turn = open === undefined ? undefined : onToggle;
+  return (
+    <details
+      className="mx-fold"
+      open={open}
+      onToggle={onToggle && ((event) => event.target === event.currentTarget && onToggle(event.currentTarget.open))}
+    >
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: summary is the native disclosure control */}
+      <summary
+        onClick={
+          turn &&
+          ((event) => {
+            event.preventDefault();
+            turn(!open);
+          })
+        }
+      >
+        <span>{title}</span>
+        {note && <small>{note}</small>}
+        <ChevronDown size={14} aria-hidden="true" />
+      </summary>
+      {description && <p>{description}</p>}
+      <div className="settings-group-body">{children}</div>
+    </details>
   );
 }
 

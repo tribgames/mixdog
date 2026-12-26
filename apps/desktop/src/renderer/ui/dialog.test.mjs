@@ -89,6 +89,29 @@ test('Escape, a press beside the card and Cancel close it, unless it is locked',
   assert.ok(button('Cancel').disabled && button('Close').disabled);
 });
 
+test('one that closing answers starts on Cancel and takes no stray press', async (t) => {
+  const { calls } = await open(t, { mustAnswer: true, main: { label: 'Allow', onClick() {} }, cancel: 'Deny' });
+  const layer = card().parentElement;
+  assert.equal(card().getAttribute('role'), 'alertdialog');
+  assert.equal(document.activeElement, button('Deny'));
+  assert.equal(button('Close'), undefined);
+  await act(async () => {
+    layer.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+    layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  });
+  assert.deepEqual(calls, []);
+  await press('Escape');
+  assert.deepEqual(calls, ['close']);
+});
+
+test('one that takes the place of another gives the focus back to what opened the first', async (t) => {
+  const { render, close } = await open(t, { key: 'first', children: field });
+  await render({ key: 'second', title: 'Next' });
+  assert.equal(document.activeElement.name, 'name');
+  await close();
+  assert.equal(document.activeElement, opener);
+});
+
 test('Escape closes an open list first and leaves the dialog', async (t) => {
   const { calls } = await open(t, {
     children: h(

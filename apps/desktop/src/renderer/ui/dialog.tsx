@@ -48,7 +48,7 @@ interface MainButton {
   danger?: boolean;
 }
 
-type DialogProps = DialogFrame &
+export type DialogProps = DialogFrame &
   (
     | {
         /** The card is a form, and `main` or Enter in a field submits it. */
@@ -62,6 +62,8 @@ type DialogProps = DialogFrame &
 interface DialogFrame {
   size: DialogSize;
   title: string;
+  /** Before the title: the sign of what is opened, 18 px. */
+  icon?: ReactNode;
   /** Beside the title: a face, a `Chip`. */
   badge?: ReactNode;
   /** `large` only: its pages, a `Segmented`. On a phone they take the title's place. */
@@ -76,6 +78,9 @@ interface DialogFrame {
   closeLabel?: string;
   /** Nothing closes it, and neither `main` nor Delete takes a press, while its work runs. */
   locked?: boolean;
+  /** Closing it is an answer (a request is declined, a run is stopped): a press beside the card does nothing, and Cancel
+   *  stands for the close button and has the focus first. */
+  mustAnswer?: boolean;
 
   /** A sentence over the rest: what a question asks about, what is about to happen. */
   text?: ReactNode;
@@ -99,12 +104,17 @@ interface DialogFrame {
 
   /** An element in the pane that asked: the dialog covers that pane alone. */
   pane?: RefObject<Element | null>;
+  /** Where the focus goes back; to what had it as the dialog opened when left out. */
+  opener?: Element | null;
+  /** What the card holds, on the card itself. */
+  [mark: `data-${string}`]: string | undefined;
 }
 
 const NOT_TYPED = ['hidden', 'file', 'checkbox', 'radio', 'range', 'color', 'button', 'submit', 'reset', 'image']
   .map((type) => `[type="${type}"]`)
   .join();
-const TYPED = `:is(textarea, input:not(${NOT_TYPED})):not(:disabled, [readonly], [tabindex="-1"])`;
+/** `data-not-first`: the field opens a list as soon as it has the focus. */
+const TYPED = `:is(textarea, input:not(${NOT_TYPED})):not(:disabled, [readonly], [tabindex="-1"], [data-not-first])`;
 
 const controlsOf = (card: HTMLElement) => Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 
@@ -157,6 +167,7 @@ function useMoreBelow(card: RefObject<HTMLElement | null>, body: RefObject<HTMLE
 export function Dialog({
   size,
   title,
+  icon,
   badge,
   tabs,
   tools,
@@ -164,6 +175,7 @@ export function Dialog({
   onClose,
   closeLabel,
   locked = false,
+  mustAnswer = false,
   text,
   children,
   flush = false,
@@ -176,12 +188,15 @@ export function Dialog({
   notice,
   error,
   pane: anchor,
+  opener: given,
+  ...marks
 }: DialogProps) {
   const id = useId();
   const layer = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
+  const [asked] = useState(() => given ?? (typeof document === 'undefined' ? null : document.activeElement));
+  const opener = useRef(asked);
   const [pane] = useState(() =>
     isPhoneSurfaceMarked() ? null : (anchor?.current?.closest<HTMLElement>('.pane-cell') ?? null)
   );
@@ -218,10 +233,13 @@ export function Dialog({
     const frame = card.current;
     if (!root || !frame) return undefined;
     const release = openModal(root, pane ?? undefined);
+    // It took the place of another dialog, which has just given the focus back.
+    if (!opener.current?.isConnected && !frame.contains(document.activeElement))
+      opener.current = document.activeElement;
     if (!frame.contains(document.activeElement)) {
       const typed = isPhoneSurfaceMarked() ? [] : (body.current?.querySelectorAll<HTMLElement>(TYPED) ?? []);
       const field = Array.from(typed).find((control) => isTabbableControl(control, frame));
-      const first = size === 'question' && frame.querySelector<HTMLElement>('[data-first]');
+      const first = (size === 'question' || mustAnswer) && frame.querySelector<HTMLElement>('[data-first]');
       (field ?? (first || frame)).focus();
     }
     const ask = (event: globalThis.KeyboardEvent) => {
@@ -237,7 +255,7 @@ export function Dialog({
       window.removeEventListener('keydown', ask, true);
       document.removeEventListener('keydown', onPageKey);
       release();
-      refocusAfterModal(opener);
+      refocusAfterModal(opener.current);
     };
   }, []);
 
@@ -248,6 +266,7 @@ export function Dialog({
 
   const question = size === 'question';
   const cancelLabel = cancel ?? (main && t('Cancel'));
+  const cancelFirst = Boolean(cancelLabel) && (main?.danger || mustAnswer);
   const closeButton = (
     <button
       type="button"
@@ -266,12 +285,13 @@ export function Dialog({
       ref={layer}
       className={pane ? 'pane-dialog-layer mx-dialog-room' : 'mx-dialog-layer mx-dialog-room'}
       data-fill={fill ? '' : undefined}
-      {...sealed({ ...scrimDismiss(close), onKeyDown })}
+      {...sealed({ ...(mustAnswer ? {} : scrimDismiss(close)), onKeyDown })}
     >
       <Card
+        {...marks}
         ref={card as RefObject<HTMLFormElement | null>}
         className={classes('mx-dialog-card', `is-${size}`, tall && 'is-tall', Boolean(rail) && !fill && 'has-rail')}
-        role={question ? 'alertdialog' : 'dialog'}
+        role={question || mustAnswer ? 'alertdialog' : 'dialog'}
         aria-modal={pane ? undefined : 'true'}
         aria-labelledby={`${id}-title`}
         aria-describedby={text ? `${id}-text` : undefined}
@@ -291,12 +311,17 @@ export function Dialog({
         <header className="mx-dialog-head">
           {fill && closeButton}
           <div className={classes('mx-dialog-name', Boolean(tabs) && 'has-tabs')}>
+            {icon && (
+              <span className="mx-dialog-icon" aria-hidden="true">
+                {icon}
+              </span>
+            )}
             <h2 id={`${id}-title`}>{title}</h2>
             {badge}
             {tabs}
           </div>
           {tools && <div className="mx-dialog-tools">{tools}</div>}
-          {!fill && closeButton}
+          {!fill && !mustAnswer && closeButton}
         </header>
         <div ref={body} className={classes('mx-dialog-main', flush && 'is-flush')}>
           {flush ? (
@@ -328,7 +353,7 @@ export function Dialog({
             {left}
             <span className="mx-dialog-gap" />
             {cancelLabel && (
-              <Button variant="quiet" disabled={locked} data-first={main?.danger ? '' : undefined} onClick={close}>
+              <Button variant="quiet" disabled={locked} data-first={cancelFirst ? '' : undefined} onClick={close}>
                 {cancelLabel}
               </Button>
             )}
@@ -338,7 +363,7 @@ export function Dialog({
                 type={main.onClick ? 'button' : 'submit'}
                 busy={main.busy}
                 disabled={main.disabled || locked}
-                data-first={main.danger && cancelLabel ? undefined : ''}
+                data-first={cancelFirst ? undefined : ''}
                 onClick={main.onClick}
               >
                 {main.label}

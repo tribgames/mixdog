@@ -8,6 +8,7 @@ import {
   type GithubRecord,
   type GithubSection,
 } from './github-model';
+import { Button } from '../ui/primitives';
 
 export function GithubDetail({
   section,
@@ -32,20 +33,25 @@ export function GithubDetail({
   const id = Number(item.id);
   const url = githubItemUrl(item);
   const action = (label: string, input: Parameters<typeof onAction>[0], danger = false) => (
-    <button type="button" disabled={busy} onClick={() => onAction(input, t(label), danger)}>
+    <Button
+      variant={danger ? 'quiet-danger' : 'secondary'}
+      size="sm"
+      disabled={busy}
+      onClick={() => onAction(input, t(label), danger)}
+    >
       {t(label)}
-    </button>
+    </Button>
   );
   return (
     <article className="github-detail">
       <div className="github-actions">
-        <button type="button" onClick={onClose}>
+        <Button variant="quiet" size="sm" onClick={onClose}>
           {t('Back')}
-        </button>
+        </Button>
         {url && (
-          <button type="button" onClick={() => void window.mixdogDesktop.openExternal?.(url)}>
+          <Button size="sm" onClick={() => void window.mixdogDesktop.openExternal?.(url)}>
             {t('Open on GitHub')}
-          </button>
+          </Button>
         )}
       </div>
       <h3>{githubItemTitle(item)}</h3>
@@ -56,26 +62,26 @@ export function GithubDetail({
       <div className="github-actions">
         {section === 'repositories' && (
           <>
-            <button
-              type="button"
+            <Button
+              size="sm"
               disabled={busy}
               onClick={() => onForm({ action: 'repo.clone', repo: String(item.full_name) })}
             >
               {t('Clone repository')}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
               disabled={busy}
               onClick={() => onForm({ action: 'repo.fork', repo: String(item.full_name) })}
             >
               {t('Fork repository')}
-            </button>
+            </Button>
           </>
         )}
         {section === 'issues' && (
           <>
-            <button
-              type="button"
+            <Button
+              size="sm"
               disabled={busy}
               onClick={() =>
                 onForm({
@@ -93,10 +99,10 @@ export function GithubDetail({
               }
             >
               {t('Edit issue')}
-            </button>
-            <button type="button" disabled={busy} onClick={() => onForm({ action: 'issue.comment', number })}>
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => onForm({ action: 'issue.comment', number })}>
               {t('Add comment')}
-            </button>
+            </Button>
             {item.state === 'closed'
               ? action('Reopen issue', { action: 'issue.reopen', number })
               : action('Close issue', { action: 'issue.close', number }, true)}
@@ -104,26 +110,22 @@ export function GithubDetail({
         )}
         {section === 'actions' && (
           <>
-            <button type="button" disabled={busy} onClick={onLogs}>
+            <Button size="sm" disabled={busy} onClick={onLogs}>
               {t('View logs')}
-            </button>
+            </Button>
             {action('Re-run all jobs', { action: 'run.rerun', id })}
             {action('Re-run failed jobs', { action: 'run.rerun', id, failed: true })}
             {item.status !== 'completed' && action('Cancel run', { action: 'run.cancel', id }, true)}
           </>
         )}
         {section === 'workflows' && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onForm({ action: 'workflow.run', workflow: String(id) })}
-          >
+          <Button size="sm" disabled={busy} onClick={() => onForm({ action: 'workflow.run', workflow: String(id) })}>
             {t('Run workflow')}
-          </button>
+          </Button>
         )}
         {section === 'releases' && (
-          <button
-            type="button"
+          <Button
+            size="sm"
             disabled={busy}
             onClick={() =>
               onForm({
@@ -137,7 +139,7 @@ export function GithubDetail({
             }
           >
             {t('Edit release')}
-          </button>
+          </Button>
         )}
         {section === 'notifications' && action('Mark as read', { action: 'notification.read', id })}
       </div>

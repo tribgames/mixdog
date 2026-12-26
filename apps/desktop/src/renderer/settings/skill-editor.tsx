@@ -1,14 +1,18 @@
-import { Plus, X } from 'lucide-react';
 import { CapabilityIcon } from '../CapabilityIcon';
 import { skillDisplayDescription } from '../skill-presentation';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { ErrorNotice } from '../ErrorNotice';
 import { record } from '../record-utils';
-import { CompactSwitch } from './capability-controls';
 import type { RecordValue } from './capability-data';
-import { ExtensionDetailDialog, ExtensionField, ExtensionNote } from './extension-detail';
 import { ToolNameInput } from './tool-name-input';
+import { Dialog } from '../ui/dialog';
+import { Entries, Entry } from '../ui/entries';
+import { TextArea, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
+import { Switch } from '../ui/switch';
 
 type Dependency = { type: string; value: string; [key: string]: unknown };
 const dependenciesOf = (value: unknown): Dependency[] =>
@@ -28,25 +32,35 @@ function DependencyRows({
   onChange(next: Dependency[]): void;
 }) {
   return (
-    <div className="extensions-mcp-list-rows">
+    <Entries
+      addLabel={t('Add')}
+      disabled={busy || dependencies.length >= 128}
+      onAdd={() => onChange([...dependencies, { type: 'tool', value: '' }])}
+    >
       {dependencies.map((entry, index) => {
         const updateRow = (patch: Partial<Dependency>) =>
           onChange(dependencies.map((row, i) => (i === index ? { ...row, ...patch } : row)));
         const updateValue = (value: string) => updateRow({ value });
-        const placeholder = entry.type === 'mcp' ? 'figma' : 'office';
         return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: dependency rows have no id, are edited by position and never reorder.
-          <div className="extensions-mcp-list-row extensions-mcp-pair-row" key={index}>
-            <select
-              aria-label={t('Dependency type')}
+          <Entry
+            // biome-ignore lint/suspicious/noArrayIndexKey: dependency rows have no id, are edited by position and never reorder.
+            key={index}
+            removeLabel={t('Remove')}
+            disabled={busy}
+            onRemove={() => onChange(dependencies.filter((_, i) => i !== index))}
+          >
+            <Select
+              label={t('Dependency type')}
+              width={140}
               value={entry.type}
               disabled={busy}
-              onChange={(event) => updateRow({ type: event.target.value })}
-            >
-              <option value="tool">{t('Tool')}</option>
-              <option value="mcp">{t('MCP server')}</option>
-              {!['tool', 'mcp'].includes(entry.type) && <option value={entry.type}>{entry.type}</option>}
-            </select>
+              options={[
+                { value: 'tool', label: t('Tool') },
+                { value: 'mcp', label: t('MCP server') },
+                ...(['tool', 'mcp'].includes(entry.type) ? [] : [{ value: entry.type, label: entry.type }]),
+              ]}
+              onChange={(type) => updateRow({ type })}
+            />
             {entry.type === 'tool' ? (
               <ToolNameInput
                 ariaLabel={t('Required tool')}
@@ -57,27 +71,19 @@ function DependencyRows({
                 onChange={updateValue}
               />
             ) : (
-              <input
-                aria-label={t('Required tool')}
+              <TextField
+                label={t('Required tool')}
                 value={entry.value}
                 disabled={busy}
                 spellCheck={false}
-                placeholder={placeholder}
-                onChange={(event) => updateValue(event.target.value)}
+                placeholder={entry.type === 'mcp' ? 'figma' : 'office'}
+                onChange={updateValue}
               />
             )}
-            <button
-              type="button"
-              aria-label={t('Remove')}
-              disabled={busy}
-              onClick={() => onChange(dependencies.filter((_, i) => i !== index))}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
+          </Entry>
         );
       })}
-    </div>
+    </Entries>
   );
 }
 
@@ -164,27 +170,26 @@ export function SkillEditorDialog({
     description: String(tool.description || ''),
   }));
   return (
-    <ExtensionDetailDialog
-      width="editor"
-      className="extensions-skill-dialog"
-      titleId="extensions-skill-dialog-title"
+    <Dialog
+      size="middle"
+      data-extension-dialog="skill"
       icon={<CapabilityIcon name={name} />}
       title={editing ? name : t('Add skill')}
       onClose={onClose}
-      headerControl={
-        editing && onToggle ? (
-          <CompactSwitch
+      tools={
+        editing &&
+        onToggle && (
+          <Switch
             label={`${name} · ${t('Enabled')}`}
             checked={!disabled}
             optimistic={false}
             disabled={busy}
             onChange={() => onToggle()}
           />
-        ) : null
+        )
       }
-      onSubmit={(event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        const built = buildSkillPayload(new FormData(event.currentTarget), {
+      onSubmit={(form) => {
+        const built = buildSkillPayload(new FormData(form), {
           editing,
           readOnly,
           original: String(skill?.key || ''),
@@ -199,112 +204,102 @@ export function SkillEditorDialog({
         setFormError('');
         onSave(built.payload);
       }}
-      footer={
-        <>
-          {notice}
-          {formError && <ErrorNotice summary={formError} />}
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t(readOnly ? 'Close' : 'Cancel')}
-          </button>
-          <button type="submit" disabled={busy || (readOnly && dependencyChange === 'none')}>
-            {t('Save')}
-          </button>
-        </>
-      }
+      notice={notice}
+      error={formError}
+      cancel={t(readOnly ? 'Close' : 'Cancel')}
+      main={{ label: t('Save'), disabled: busy || (readOnly && dependencyChange === 'none') }}
     >
-      {editing ? scopeField : null}
-      {editing && onUserOnly ? (
-        <ExtensionField
-          className="extensions-user-only-field"
-          label={t('Only when I ask')}
-          note={t('Hidden from the model; loads only when you pick it with /skills or $name.')}
-        >
-          <input
-            type="checkbox"
-            className="settings-check"
-            checked={userOnly}
-            disabled={busy}
-            onChange={(event) => onUserOnly(event.currentTarget.checked)}
+      {editing && (scopeField || onUserOnly) && (
+        <Group>
+          {scopeField}
+          {onUserOnly && (
+            <Row
+              title={t('Only when I ask')}
+              description={t('Hidden from the model; loads only when you pick it with /skills or $name.')}
+              layout="auto"
+            >
+              <Switch checked={userOnly} optimistic={false} disabled={busy} onChange={onUserOnly} />
+            </Row>
+          )}
+        </Group>
+      )}
+      <Group>
+        <Row title={t('Name')} layout="wide">
+          <TextField
+            name="skill-name"
+            defaultValue={name}
+            required
+            disabled={busy || readOnly}
+            maxLength={64}
+            pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
           />
-        </ExtensionField>
-      ) : null}
-      <ExtensionField label={t('Name')}>
-        <input
-          name="skill-name"
-          defaultValue={name}
-          required
-          // biome-ignore lint/a11y/noAutofocus: the dialog's first field takes focus when creating.
-          autoFocus={!editing}
-          disabled={busy || readOnly}
-          maxLength={64}
-          pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
-        />
-      </ExtensionField>
-      <ExtensionField label={t('Description')} note={t('Say what it does in one sentence.')}>
-        <input
-          name="skill-description"
-          defaultValue={readOnly ? skillDisplayDescription(skill || {}) : String(skill?.description || '')}
-          required
-          disabled={busy || readOnly}
-          maxLength={1024}
-        />
-      </ExtensionField>
-      <ExtensionField
-        className="workflows-md-field extensions-trigger-field"
-        label={t('Trigger')}
-        note={t('Phrases and situations that should call this skill, and what it should leave to others.')}
-      >
-        <textarea
-          name="skill-trigger"
-          defaultValue={String(skill?.whenToUse || '')}
-          disabled={busy || readOnly}
-          maxLength={1024}
-        />
-      </ExtensionField>
-      <ExtensionField
-        label={t('Required tools')}
-        note={t('Load these tool schemas with this skill. Permissions and enabled settings stay unchanged.')}
-      >
-        <DependencyRows
-          dependencies={dependencies}
-          busy={busy}
-          toolOptions={toolOptions}
-          onChange={changeDependencies}
-        />
-        <button
-          type="button"
-          className="extensions-mcp-list-add"
-          disabled={busy || dependencies.length >= 128}
-          onClick={() => changeDependencies([...dependencies, { type: 'tool', value: '' }])}
+        </Row>
+        <Row title={t('Description')} description={t('Say what it does in one sentence.')} layout="wide">
+          <TextField
+            name="skill-description"
+            defaultValue={readOnly ? skillDisplayDescription(skill || {}) : String(skill?.description || '')}
+            required
+            disabled={busy || readOnly}
+            maxLength={1024}
+          />
+        </Row>
+        <Row
+          title={t('Trigger')}
+          description={t('Phrases and situations that should call this skill, and what it should leave to others.')}
+          layout="wide"
         >
-          <Plus aria-hidden="true" size={16} />
-          {t('Add')}
-        </button>
-        {editing && (
-          <button
-            type="button"
-            className="extensions-mcp-list-add"
-            disabled={busy}
-            onClick={() => {
-              setDependencies(dependenciesOf(skill?.declaredToolDependencies));
-              setDependencyChange('restore');
-            }}
-          >
-            {t('Restore declared tools')}
-          </button>
-        )}
-        <ExtensionNote>{t('Tool links are saved locally without changing the imported skill.')}</ExtensionNote>
-        <ErrorNotice errors={Array.isArray(skill?.dependencyIssues) ? skill.dependencyIssues.map(String) : []} />
-      </ExtensionField>
-      <ExtensionField className="workflows-md-field extensions-instructions-field" label={t('Instructions')}>
-        <textarea
-          name="skill-instructions"
-          defaultValue={instructions || (editing ? '' : '# Instructions\n\nDescribe how to use this skill.')}
-          required
-          spellCheck={false}
-          disabled={busy || readOnly}
-        />
-      </ExtensionField>
-    </ExtensionDetailDialog>
+          <TextArea
+            name="skill-trigger"
+            defaultValue={String(skill?.whenToUse || '')}
+            disabled={busy || readOnly}
+            maxLength={1024}
+          />
+        </Row>
+        <Row
+          title={t('Required tools')}
+          description={
+            <>
+              {t('Load these tool schemas with this skill. Permissions and enabled settings stay unchanged.')}{' '}
+              {t('Tool links are saved locally without changing the imported skill.')}
+            </>
+          }
+          layout="wide"
+          side={
+            editing && (
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setDependencies(dependenciesOf(skill?.declaredToolDependencies));
+                  setDependencyChange('restore');
+                }}
+              >
+                {t('Restore declared tools')}
+              </Button>
+            )
+          }
+        >
+          <DependencyRows
+            dependencies={dependencies}
+            busy={busy}
+            toolOptions={toolOptions}
+            onChange={changeDependencies}
+          />
+          <ErrorNotice errors={Array.isArray(skill?.dependencyIssues) ? skill.dependencyIssues.map(String) : []} />
+        </Row>
+        <Row title={t('Instructions')} layout="wide">
+          <TextArea
+            name="skill-instructions"
+            mono
+            rows={16}
+            defaultValue={instructions || (editing ? '' : '# Instructions\n\nDescribe how to use this skill.')}
+            required
+            spellCheck={false}
+            disabled={busy || readOnly}
+          />
+        </Row>
+      </Group>
+    </Dialog>
   );
 }

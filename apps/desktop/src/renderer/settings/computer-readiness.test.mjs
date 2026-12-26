@@ -440,7 +440,7 @@ test('the section lists rows, runs actions, and disappears by itself on the next
   );
   const clipboard = section.querySelector('[data-readiness-row="clipboard"]');
   assert.equal(clipboard.getAttribute('data-tone'), 'muted');
-  assert.equal(clipboard.querySelector('.extensions-item-status').textContent, 'Optional add-on');
+  assert.equal(clipboard.querySelector('.mx-chip').textContent, 'Optional add-on');
 
   // A failed grant shows the message and the row stays.
   await act(async () => section.querySelector('[data-readiness-row="input"] button').click());

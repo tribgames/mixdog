@@ -3,6 +3,10 @@ import type { GithubRequest } from '../../shared/contract';
 import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
 import { ErrorNotice } from '../ErrorNotice';
+import { Field } from '../ui/field';
+import { TextArea } from '../ui/fields';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
 import { githubRecord, repositoryFromUrl } from './github-model';
 import './github.css';
 
@@ -86,33 +90,36 @@ export function GithubReviewForm({
       }}
     >
       <h3>{t('Submit review')}</h3>
-      <label>
-        <span>{t('Review')}</span>
-        <select
+      <Field label={t('Review')}>
+        <Select
+          size="sm"
           value={event}
           disabled={busy}
-          onChange={(change) => setEvent(change.currentTarget.value as typeof event)}
-        >
-          <option value="COMMENT">{t('Comment')}</option>
-          <option value="APPROVE">{t('Approve')}</option>
-          <option value="REQUEST_CHANGES">{t('Request changes')}</option>
-        </select>
-      </label>
-      <label>
-        <span>{t('Comment')}</span>
-        <textarea
+          options={[
+            { value: 'COMMENT', label: t('Comment') },
+            { value: 'APPROVE', label: t('Approve') },
+            { value: 'REQUEST_CHANGES', label: t('Request changes') },
+          ]}
+          onChange={(next) => setEvent(next)}
+        />
+      </Field>
+      <Field label={t('Comment')}>
+        <TextArea
+          size="sm"
           rows={4}
           value={body}
           maxLength={60000}
           required={event !== 'APPROVE'}
           disabled={busy}
-          onChange={(change) => setBody(change.currentTarget.value)}
+          onChange={setBody}
         />
-      </label>
+      </Field>
       {error && <ErrorNotice error={error} />}
-      <button type="submit" disabled={busy || !active || !target?.sha}>
-        {t(busy ? 'Working…' : 'Submit review')}
-      </button>
+      <div className="github-form-actions">
+        <Button variant="primary" size="sm" type="submit" disabled={busy || !active || !target?.sha}>
+          {t(busy ? 'Working…' : 'Submit review')}
+        </Button>
+      </div>
     </form>
   );
 }

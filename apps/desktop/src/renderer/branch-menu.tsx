@@ -1,11 +1,10 @@
-import { Check, ChevronDown, ChevronRight, FolderGit2, GitBranch, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FolderGit2, GitBranch, Plus } from 'lucide-react';
 import {
   type CSSProperties,
   type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,18 +15,14 @@ import { createPortal } from 'react-dom';
 import type { DesktopBranchMenu } from '../shared/contract';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
-import { scrimDismiss } from './scrim-dismiss';
 import { BranchRowActions } from './branch-row-actions';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { IslandPanelFoot, IslandPanelHead, TidyButton } from './IslandPanelFoot';
 import { ProgressSpinner } from './ProgressSpinner';
-import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
-import { DialogBackButton } from './ui/primitives';
 import { useSurfaceActive } from './surface-activity';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { clampOverlayIntoView } from './anchored-panel';
-import { acquireTitleBarDim } from './titlebar-dim';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useAnchoredPlacement } from './use-anchored-placement';
 import { useSessionTitle } from './session-glance-store';
@@ -50,6 +45,10 @@ import {
 } from './worktree-branch-model';
 import { clearBranchMenuReads } from './branch-menu-data';
 import { emptyStateHost } from './empty-state-host';
+import { Dialog } from './ui/dialog';
+import { SearchField, TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
+import { Button } from './ui/primitives';
 
 export { useBranchMenuData } from './branch-menu-data';
 
@@ -77,8 +76,7 @@ export type BranchMenuPending = { kind: 'worktree' | 'branch' | 'create'; name?:
  *  action's confirmation, the row menu): a press there is not outside it. */
 function menuDialog(target: Node | null): boolean {
   return (
-    (target as Element | null)?.closest?.('.worktree-carry-dialog, .settings-confirm-layer, .dock-scm-context-menu') !=
-    null
+    (target as Element | null)?.closest?.('.mx-dialog-layer, .settings-confirm-layer, .dock-scm-context-menu') != null
   );
 }
 
@@ -416,73 +414,36 @@ export function BranchNameDialog({
   onCreate(): void;
   onClose(): void;
 }) {
-  const titleId = useId();
   const input = useRef<HTMLInputElement>(null);
+  // The field is off while a name is tried: a refused one is typed again.
   useEffect(() => {
     if (!busy) input.current?.focus();
   }, [busy]);
-  useEffect(() => () => anchor.current?.focus(), [anchor]);
-  const close = () => {
-    if (!busy) onClose();
-  };
   return (
-    <PaneDialogLayer anchor={anchor} onClose={close}>
-      <section
-        id={panelId}
-        className="schedules-dialog branch-name-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-busy={busy || undefined}
-        style={{ '--mx-editor-width': '420px' } as CSSProperties}
-        onKeyDown={containDialogTab}
-      >
-        <header>
-          <DialogBackButton onClick={close} disabled={busy} />
-          <h2 id={titleId}>{t('New branch')}</h2>
-        </header>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy && name.trim()) onCreate();
-          }}
-        >
-          <label className="schedules-field">
-            <span>{t('New branch name')}</span>
-            <input
-              ref={input}
-              type="text"
-              required
-              value={name}
-              disabled={busy}
-              onChange={(event) => onName(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (!event.nativeEvent.isComposing) event.currentTarget.form?.requestSubmit();
-              }}
-            />
-          </label>
-          {notice && <p role="alert">{notice}</p>}
-          <footer>
-            <button type="button" className="secondary" disabled={busy} onClick={close}>
-              {t('Cancel')}
-            </button>
-            <button type="submit" disabled={busy || !name.trim()}>
-              {t('New branch')}
-            </button>
-          </footer>
-        </form>
-      </section>
-    </PaneDialogLayer>
+    <Dialog
+      size="small"
+      title={t('New branch')}
+      pane={anchor}
+      opener={anchor.current}
+      onClose={onClose}
+      locked={busy}
+      onSubmit={onCreate}
+      main={{ label: t('New branch'), busy, disabled: !name.trim() }}
+      error={notice}
+    >
+      <div id={panelId}>
+        <Group>
+          <Row title={t('New branch name')} layout="wide">
+            <TextField ref={input} required value={name} disabled={busy} onChange={onName} />
+          </Row>
+        </Group>
+      </div>
+    </Dialog>
   );
 }
 
 /** "Worktree" with uncommitted project-folder files: leave them there (the
- *  default), carry them into the worktree, or cancel. The settings-confirm
- *  skin as a modal over the menu. */
+ *  default), carry them into the worktree, or cancel. */
 export function WorktreeCarryDialog({
   count,
   paths = [],
@@ -493,14 +454,6 @@ export function WorktreeCarryDialog({
   paths?: string[];
   onChoose(choice: CarryChoice | null): void;
 }) {
-  const leaveRef = useRef<HTMLButtonElement>(null);
-  const chooseRef = useRef(onChoose);
-  chooseRef.current = onChoose;
-  useEffect(() => {
-    leaveRef.current?.focus();
-  }, []);
-  useEffect(() => acquireTitleBarDim(), []);
-  useMobileBack(true, () => chooseRef.current(null));
   const choices: { id: CarryChoice; label: string; description: string }[] = [
     {
       id: 'leave',
@@ -515,68 +468,38 @@ export function WorktreeCarryDialog({
       description: t('Changes move to the worktree and are removed from the project folder.'),
     },
   ];
-  return createPortal(
-    // biome-ignore lint/a11y/noStaticElementInteractions: scrim click-to-dismiss; Escape is handled on the layer.
-    <div
-      className="settings-confirm-layer"
-      {...scrimDismiss(() => onChoose(null))}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopPropagation();
-        onChoose(null);
-      }}
+  return (
+    <Dialog
+      size="question"
+      title={t('Uncommitted files in the project folder: {{count}}', { count })}
+      closeLabel={t('Close confirmation')}
+      onClose={() => onChoose(null)}
+      left={
+        <Button variant="quiet" onClick={() => onChoose('carry')}>
+          {t('Bring changes')}
+        </Button>
+      }
+      main={{ label: t('Leave changes and move'), onClick: () => onChoose('leave') }}
     >
-      <section
-        className="settings-confirm-dialog worktree-carry-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="worktree-carry-title"
-      >
-        <header>
-          <h3 id="worktree-carry-title">{t('Uncommitted files in the project folder: {{count}}', { count })}</h3>
-          <button type="button" aria-label={t('Close confirmation')} onClick={() => onChoose(null)}>
-            <X aria-hidden="true" size={16} />
-          </button>
-        </header>
-        {paths.length > 0 && (
-          <ul className="worktree-carry-paths" aria-label={t('Uncommitted files')}>
-            {paths.map((path) => (
-              <li key={path} title={path}>
-                {path}
-              </li>
-            ))}
-            {count > paths.length && <li data-more>…</li>}
-          </ul>
-        )}
-        <ul className="worktree-carry-choices">
-          {choices.map((choice) => (
-            <li key={choice.id} data-choice={choice.id}>
-              <b>{choice.label}</b>
-              <span>{choice.description}</span>
+      {paths.length > 0 && (
+        <ul className="worktree-carry-paths" aria-label={t('Uncommitted files')}>
+          {paths.map((path) => (
+            <li key={path} title={path}>
+              {path}
             </li>
           ))}
+          {count > paths.length && <li data-more>…</li>}
         </ul>
-        <footer>
-          <button type="button" data-choice="cancel" onClick={() => onChoose(null)}>
-            {t('Cancel')}
-          </button>
-          <button type="button" data-choice="carry" onClick={() => onChoose('carry')}>
-            {t('Bring changes')}
-          </button>
-          <button
-            ref={leaveRef}
-            type="button"
-            className="primary"
-            data-choice="leave"
-            onClick={() => onChoose('leave')}
-          >
-            {t('Leave changes and move')}
-          </button>
-        </footer>
-      </section>
-    </div>,
-    document.body
+      )}
+      <ul className="worktree-carry-choices">
+        {choices.map((choice) => (
+          <li key={choice.id} data-choice={choice.id}>
+            <b>{choice.label}</b>
+            <span>{choice.description}</span>
+          </li>
+        ))}
+      </ul>
+    </Dialog>
   );
 }
 
@@ -653,17 +576,14 @@ function BranchMenuContents({
   const newName = onCreateFromSearch ? searchedNewBranch(rows, query) : '';
   return (
     <>
-      <div className="schedules-search branch-menu-search-frame">
-        <Search size={14} aria-hidden="true" />
-        <input
-          type="search"
-          className="branch-menu-search"
+      <div className="branch-menu-search-frame">
+        <SearchField
+          size="sm"
           value={query}
-          // biome-ignore lint/a11y/noAutofocus: the search field is the point of the opened menu; touch devices are excluded
           autoFocus={autoFocusSearch}
-          aria-label={t('Search branches')}
+          label={t('Search branches')}
           placeholder={t('Search branches')}
-          onChange={(event) => onQuery(event.currentTarget.value)}
+          onChange={onQuery}
         />
       </div>
       {notice && (

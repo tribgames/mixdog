@@ -71,11 +71,10 @@ test('Feedback row replaces email support and opens an accessible popup without 
   assert.equal(document.getElementById(d.getAttribute('aria-labelledby')).textContent, 'Feedback');
   assert.equal(d.getAttribute('aria-describedby'), null);
   assert.doesNotMatch(d.textContent, /optional|sent to the Mixdog server|MB total/);
-  assert.ok(d.closest('.settings-confirm-layer'));
   assert.ok(field('[data-settings-nested-close]'));
   assert.equal(document.activeElement, field('textarea'));
   assert.deepEqual(
-    [...d.querySelectorAll('input[type=radio]')].map((r) => r.value),
+    [...d.querySelectorAll('[role=radio]')].map((r) => r.dataset.value),
     ['bug', 'suggestion', 'other']
   );
   assert.equal(calls.length, 0);
@@ -96,14 +95,14 @@ test('validation blocks empty, oversized and malformed input', async (t) => {
   await act(async () => button('Send feedback').click());
   assert.match(dialog().textContent, /8000 characters or fewer/);
   await type(field('textarea'), 'ok');
-  await type(field('input[type=email]'), 'not-an-email');
+  await type(field('input[name=email]'), 'not-an-email');
   await act(async () => button('Send feedback').click());
   assert.match(dialog().textContent, /valid email address/);
-  assert.equal(field('input[type=email]').getAttribute('aria-invalid'), 'true');
-  await type(field('input[type=email]'), `${'a'.repeat(250)}@b.co`);
+  assert.equal(field('input[name=email]').getAttribute('aria-invalid'), 'true');
+  await type(field('input[name=email]'), `${'a'.repeat(250)}@b.co`);
   await act(async () => button('Send feedback').click());
   assert.match(dialog().textContent, /valid email address/);
-  await type(field('input[type=email]'), 'a,b@example.com');
+  await type(field('input[name=email]'), 'a,b@example.com');
   await act(async () => button('Send feedback').click());
   assert.match(dialog().textContent, /valid email address/);
   assert.equal(calls.length, 0);
@@ -117,10 +116,10 @@ test('submit sends a normalized payload, blocks duplicates while pending, and re
     return pending.promise;
   });
   await openDialog(opener);
-  await act(async () => field('input[value=suggestion]').click());
+  await act(async () => field('[data-value=suggestion]').click());
   await type(field('textarea'), '  Add a dark mode  ');
-  await type(field('input[type=email]'), ' me@example.com ');
-  const form = field('form');
+  await type(field('input[name=email]'), ' me@example.com ');
+  const form = dialog();
   await act(async () => {
     form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
@@ -140,7 +139,7 @@ test('submit sends a normalized payload, blocks duplicates while pending, and re
   assert.equal(field('[data-settings-nested-close]').disabled, true);
   await act(async () => pending.resolve({ id: calls[0].id, status: 'accepted' }));
   assert.match(dialog().textContent, /Feedback received/);
-  assert.match(document.getElementById(dialog().getAttribute('aria-describedby')).textContent, /Feedback received/);
+  assert.match(field('[role="status"]').textContent, /Feedback received/);
   assert.doesNotMatch(dialog().textContent, /delivered|emailed/i);
   await act(async () => button('Close').click());
   assert.equal(dialog(), null);
@@ -155,11 +154,11 @@ test('blank reply email blocks submission', async (t) => {
   });
   await openDialog(opener);
   await type(field('textarea'), 'Crash on start');
-  await type(field('input[type=email]'), '   ');
+  await type(field('input[name=email]'), '   ');
   await act(async () => button('Send feedback').click());
   assert.match(dialog().textContent, /Enter an email address so we can reply\./);
-  assert.equal(field('input[type=email]').getAttribute('aria-invalid'), 'true');
-  assert.equal(field('input[type=email]').required, true);
+  assert.equal(field('input[name=email]').getAttribute('aria-invalid'), 'true');
+  assert.equal(field('input[name=email]').getAttribute('aria-required'), 'true');
   assert.equal(calls.length, 0);
 });
 
@@ -173,12 +172,12 @@ test('failure keeps the draft and id for retry; an edit gets a new id; success r
   });
   await openDialog(opener);
   await type(field('textarea'), 'Something broke');
-  await type(field('input[type=email]'), 'me@example.com');
+  await type(field('input[name=email]'), 'me@example.com');
   await act(async () => button('Send feedback').click());
   assert.match(dialog().textContent, /could not be sent/);
   assert.doesNotMatch(dialog().textContent, /secret server detail/);
   assert.equal(field('textarea').value, 'Something broke');
-  assert.equal(field('input[type=email]').value, 'me@example.com');
+  assert.equal(field('input[name=email]').value, 'me@example.com');
   await act(async () => button('Send feedback').click());
   assert.equal(calls[1].id, calls[0].id);
   await type(field('textarea'), 'Something broke badly');
@@ -209,7 +208,7 @@ test('Cancel and the close control dismiss without sending and return focus', as
   });
   assert.ok(dialog(), 'a press inside the card keeps it open');
   await act(async () => {
-    const layer = dialog().closest('.settings-confirm-layer');
+    const layer = dialog().closest('.mx-dialog-room');
     layer.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
     layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   });
@@ -290,7 +289,7 @@ async function choose(files) {
     input.dispatchEvent(new window.Event('change', { bubbles: true }));
   });
 }
-const names = () => [...dialog().querySelectorAll('.settings-feedback-attachment-name')].map((n) => n.textContent);
+const names = () => [...dialog().querySelectorAll('.settings-feedback-image-name')].map((n) => n.textContent);
 
 test('images: select, preview, remove, and send with the payload', async (t) => {
   const reader = controlReader(t);
@@ -305,11 +304,11 @@ test('images: select, preview, remove, and send with the payload', async (t) => 
   assert.equal(reader.pending, 2);
   await reader.finish();
   assert.deepEqual(names(), ['a.png', 'b.png']);
-  assert.equal(dialog().querySelectorAll('.settings-feedback-attachments img').length, 2);
+  assert.equal(dialog().querySelectorAll('.settings-feedback-image').length, 2);
   await act(async () => field('button[aria-label="Remove a.png"]').click());
   assert.deepEqual(names(), ['b.png']);
   await type(field('textarea'), 'with image');
-  await type(field('input[type=email]'), 'me@example.com');
+  await type(field('input[name=email]'), 'me@example.com');
   await act(async () => button('Send feedback').click());
   assert.deepEqual(calls[0].attachments, [
     { name: 'b.png', mimeType: 'image/png', data: Buffer.from(PNG).toString('base64') },
@@ -349,7 +348,7 @@ test('images: send, add and remove are blocked until a pending read completes', 
   assert.equal(button('Send feedback').disabled, true);
   assert.equal(button('Reading images…').disabled, true);
   await act(async () => {
-    field('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    dialog().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   });
   assert.equal(calls.length, 0);
   await reader.finish();
@@ -381,7 +380,7 @@ test('images: draft survives failure, retry keeps id, image edits rotate it, sen
   });
   await openDialog(opener);
   await type(field('textarea'), 'msg');
-  await type(field('input[type=email]'), 'me@example.com');
+  await type(field('input[name=email]'), 'me@example.com');
   await choose([png('a.png')]);
   await reader.finish();
   await act(async () => button('Send feedback').click());

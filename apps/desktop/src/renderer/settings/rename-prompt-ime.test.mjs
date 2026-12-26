@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { enter } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 installTestDom(null, {
@@ -37,7 +38,7 @@ async function open() {
       })
     )
   );
-  const input = document.querySelector('.settings-confirm-layer input');
+  const input = document.querySelector('.mx-dialog-card input');
   return {
     input,
     calls,
@@ -72,7 +73,7 @@ test('Escape during IME composition does not dismiss the prompt', async () => {
 
 test('plain Enter confirms and plain Escape dismisses', async () => {
   const view = await open();
-  await view.key('Enter');
+  await act(async () => enter(view.input));
   assert.deepEqual(view.calls.confirmed, ['old']);
   assert.equal(view.calls.closed, 1);
   await view.key('Escape');

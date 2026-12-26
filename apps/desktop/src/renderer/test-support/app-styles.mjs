@@ -27,6 +27,9 @@ export async function appStyles() {
     'ui/chip.css',
     'ui/group.css',
     'ui/dialog.css',
+    'ui/segments.css',
+    'ui/select.css',
+    'ui/slider.css',
     'ui/table.css',
   ];
   const result = await build({

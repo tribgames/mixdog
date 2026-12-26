@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
+import { dialogTitled, rowTitled } from './test-support/parts.mjs';
 
 const DOM_GLOBALS = ['window', 'document', 'navigator', 'Node', 'HTMLElement', 'Event', 'FormData', 'localStorage'];
 const savedGlobals = DOM_GLOBALS.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
@@ -62,7 +63,7 @@ test('a legacy webhook without a stored parser lists and opens as the same parse
   const row = host.querySelector('.routines-open');
   assert.ok(row);
   await act(async () => row.click());
-  const edited = document.querySelector('[aria-label="Webhook payload format"] .mx-select-value').textContent;
+  const edited = document.querySelector('[aria-label="Payload format"] .mx-select-value').textContent;
   assert.equal(edited, 'GitHub');
 });
 
@@ -132,22 +133,22 @@ async function mountWithAgents(t, webhooks) {
   await act(async () => root.render(React.createElement(WebhooksPane, { api, active: true })));
   return { host, calls };
 }
-const pickerValue = () => document.querySelector('[aria-label="Webhook bot"] .mx-select-value').textContent;
+const pickerValue = () => document.querySelector('[aria-label="Bot"] .mx-select-value').textContent;
 const optionLabels = () => [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent.trim());
 
 test('a new webhook picks its agent, Mixy by default, and saves as an agent run', async (t) => {
   const { calls } = await mountWithAgents(t, []);
   await act(async () => document.querySelector('.webhooks-add').click());
-  assert.equal(document.querySelector('[aria-label="Webhook model"]'), null, 'no model picker');
+  assert.equal(document.querySelector('[aria-label="Webhook model"], [aria-label="Model"]'), null, 'no model picker');
   assert.equal(pickerValue(), 'Mixy');
-  await act(async () => document.querySelector('[aria-label="Webhook bot"]').click());
+  await act(async () => document.querySelector('[aria-label="Bot"]').click());
   const labels = optionLabels();
   assert.deepEqual(labels, ['Mixy', 'GitHub Watcher']);
   assert.ok(document.querySelector('[role="option"] .automation-agent-face'), 'options show the agent face');
   const name = document.querySelector('input[name="webhook-name"]');
   name.value = 'issues';
   document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
-  await act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  await act(async () => dialogTitled('Create webhook').requestSubmit());
   const save = calls.find((call) => call.capability === 'saveWebhook');
   assert.equal(save.args[0].owner, 'lead');
   assert.equal(Object.hasOwn(save.args[0], 'model'), false);
@@ -160,13 +161,13 @@ test("a model-only webhook from before opens as Mixy's and saves with no model",
   ]);
   await act(async () => host.querySelector('.routines-open').click());
   assert.equal(pickerValue(), 'Mixy');
-  await act(async () => document.querySelector('[aria-label="Webhook bot"]').click());
+  await act(async () => document.querySelector('[aria-label="Bot"]').click());
   assert.deepEqual(optionLabels(), ['Mixy', 'GitHub Watcher'], 'no stored-model choice');
   const watcher = [...document.querySelectorAll('[role="option"]')].find(
     (o) => o.textContent.trim() === 'GitHub Watcher'
   );
   await act(async () => watcher.click());
-  await act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  await act(async () => dialogTitled('Edit webhook').requestSubmit());
   const moved = calls.findLast((call) => call.capability === 'saveWebhook').args[0];
   assert.deepEqual([moved.owner, Object.hasOwn(moved, 'model')], ['github-watcher', false]);
 });
@@ -178,8 +179,8 @@ test('a file the PC keeps goes back in a webhook save by its reference', async (
     { name: 'issues', instructions: 'Triage', enabled: true, secretSet: true, attachments: [file] },
   ]);
   await act(async () => host.querySelector('.routines-open').click());
-  assert.match(document.querySelector('.webhooks-editor-dialog .attachment-card').textContent, /spec\.pdf/);
-  await act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  assert.match(dialogTitled('Edit webhook').querySelector('.attachment-card').textContent, /spec\.pdf/);
+  await act(async () => dialogTitled('Edit webhook').requestSubmit());
   const [entry, options] = calls.findLast((call) => call.capability === 'saveWebhook').args;
   assert.deepEqual(entry.attachments, [file]);
   assert.deepEqual(options, { attachments: 'reference' });
@@ -190,9 +191,9 @@ test('a webhook open here that another client changed or deleted keeps its edits
   const { host, calls } = await mountWithAgents(t, [stored]);
   const tell = (webhooks) => act(async () => updateSidebarReference('channelSetup', { webhooks }));
   const text = () => document.querySelector('textarea[name="webhook-instructions"]');
-  const notice = () => document.querySelector('.webhooks-editor-dialog .changed-elsewhere');
+  const notice = () => dialogTitled('Edit webhook').querySelector('.changed-elsewhere');
   const saves = () => calls.filter((call) => call.capability === 'saveWebhook');
-  const submit = () => act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  const submit = () => act(async () => dialogTitled('Edit webhook').requestSubmit());
   await act(async () => host.querySelector('.routines-open').click());
   text().value = 'Typed here';
   await tell([{ ...stored, instructions: 'Theirs' }]);
@@ -202,7 +203,7 @@ test('a webhook open here that another client changed or deleted keeps its edits
   assert.equal(notice().textContent, 'Changed elsewhere');
   await submit();
   assert.equal(saves().length, 0, 'the secret went with the webhook');
-  assert.match(document.querySelector('.webhooks-editor-dialog footer').textContent, /no signing secret/);
+  assert.match(dialogTitled('Edit webhook').textContent, /no signing secret/);
   const regenerate = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Regenerate secret');
   await act(async () => regenerate.click());
   await submit();
@@ -231,15 +232,15 @@ const HOOKS = [
 ];
 const rowNames = (host) => [...host.querySelectorAll('.routines-row b')].map((b) => b.textContent);
 const chip = (host, label) =>
-  [...host.querySelectorAll('.routine-sort-chips > button')].find((b) => b.textContent === label);
+  [...host.querySelectorAll('.routine-sort-chips [role="radio"]')].find((b) => b.textContent === label);
 
 test('최근 이벤트 (default): latest event first, each row with its bot face, status and 실패 tag', async (t) => {
   localStorage.removeItem('mixdog.sidebar-sort.webhooks.v1');
   const { host } = await mountWithAgents(t, HOOKS);
   assert.deepEqual(
-    [...host.querySelectorAll('.routine-sort-chips > button')].map((b) => [
+    [...host.querySelectorAll('.routine-sort-chips [role="radio"]')].map((b) => [
       b.textContent,
-      b.getAttribute('aria-selected'),
+      b.getAttribute('aria-checked'),
     ]),
     [
       ['Latest event', 'true'],
@@ -326,7 +327,7 @@ test('with no bot at all: no chips, no "+", one line and the representative bot 
 test('the remembered chip applies on the next mount', async (t) => {
   localStorage.setItem('mixdog.sidebar-sort.webhooks.v1', 'bot');
   const { host } = await mountWithAgents(t, HOOKS);
-  assert.equal(chip(host, 'By bot').getAttribute('aria-selected'), 'true');
+  assert.equal(chip(host, 'By bot').getAttribute('aria-checked'), 'true');
   localStorage.removeItem('mixdog.sidebar-sort.webhooks.v1');
 });
 
@@ -344,11 +345,9 @@ test('without a cryptographic random source, regenerating a signing secret repor
   assert.ok(regenerate);
   await act(async () => regenerate.click());
 
-  const secrets = [...document.querySelectorAll('.webhook-connection-value code')].filter((code) =>
-    /^[0-9a-f]{48}$/.test(code.textContent)
-  );
+  const secrets = [...document.querySelectorAll('input')].filter((field) => /^[0-9a-f]{48}$/.test(field.value));
   assert.deepEqual(secrets, []);
-  assert.ok(document.querySelector('.schedules-dialog .error-notice'));
+  assert.ok(dialogTitled('Edit webhook').querySelector('.error-notice'));
 });
 
 /** Mount the pane with an api that records testWebhook calls and answers with `reply`; `answer` serves the rest. */
@@ -383,11 +382,13 @@ async function mountForTest(t, reply, answer = () => ({ value: undefined })) {
   return { host, calls };
 }
 const buttonByText = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent === text);
+const testResult = () =>
+  rowTitled('Test delivery').querySelector('.error-notice-copy, [role="status"]').textContent.trim();
 
 test('Send test is absent when creating a webhook', async (t) => {
   await mountForTest(t, { ok: true, status: 200 });
   await act(async () => document.querySelector('.webhooks-add').click());
-  assert.ok(document.querySelector('.webhooks-editor-dialog'));
+  assert.ok(dialogTitled('Create webhook'));
   assert.equal(buttonByText('Send test'), undefined);
 });
 
@@ -399,24 +400,21 @@ test('Send test invokes testWebhook with the name and shows success', async (t) 
     calls.find((c) => c.capability === 'testWebhook'),
     { capability: 'testWebhook', args: ['legacy'] }
   );
-  assert.match(
-    document.querySelector('.webhook-test-result').textContent,
-    /Verified — the endpoint accepted the signature\./
-  );
+  assert.match(testResult(), /Verified — the endpoint accepted the signature\./);
 });
 
 test('Send test renders HTTP and transport failures', async (t) => {
   const { host } = await mountForTest(t, { ok: false, status: 401, error: 'bad signature' });
   await act(async () => host.querySelector('.routines-open').click());
   await act(async () => buttonByText('Send test').click());
-  assert.equal(document.querySelector('.webhook-test-result').textContent, 'Test failed (HTTP 401): bad signature');
+  assert.equal(testResult(), 'Test failed (HTTP 401): bad signature');
 });
 
 test('Send test renders a status-0 failure without an HTTP code', async (t) => {
   const { host } = await mountForTest(t, { ok: false, status: 0, error: 'connect refused' });
   await act(async () => host.querySelector('.routines-open').click());
   await act(async () => buttonByText('Send test').click());
-  assert.equal(document.querySelector('.webhook-test-result').textContent, 'Test failed: connect refused');
+  assert.equal(testResult(), 'Test failed: connect refused');
 });
 
 // One mounted pane per test: the sidebar reference cache is shared.
@@ -441,9 +439,9 @@ for (const [label, reply, text] of [
     const { host } = await mountForTest(t, reply);
     await act(async () => host.querySelector('.routines-open').click());
     await act(async () => buttonByText('Send test').click());
-    const result = document.querySelector('.webhook-test-result');
-    assert.equal(result.textContent, text);
-    assert.equal(result.title, reply.error, 'the raw cause stays on the line');
+    assert.equal(testResult(), text);
+    await act(async () => buttonByText('Show details').click());
+    assert.ok(rowTitled('Test delivery').textContent.includes(reply.error), 'the raw cause stays on the line');
   });
 }
 
@@ -462,15 +460,11 @@ test('Send test shows Sending… while the request is in flight', async (t) => {
 test('Send test is disabled while the payload format has unsaved changes', async (t) => {
   const { host } = await mountForTest(t, { ok: true, status: 200 });
   await act(async () => host.querySelector('.routines-open').click());
-  await act(async () => document.querySelector('[aria-label="Webhook payload format"]').click());
+  await act(async () => document.querySelector('[aria-label="Payload format"]').click());
   const stripe = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'Stripe');
   await act(async () => stripe.click());
   assert.equal(buttonByText('Send test').disabled, true);
-  assert.ok(
-    [...document.querySelectorAll('.webhook-connection small')].some(
-      (s) => s.textContent === 'Save first to test the new payload format.'
-    )
-  );
+  assert.match(rowTitled('Test delivery').textContent, /Save first to test the new payload format\./);
 });
 
 test('Send test is disabled once a secret has been regenerated', async (t) => {
@@ -479,11 +473,7 @@ test('Send test is disabled once a secret has been regenerated', async (t) => {
   assert.equal(buttonByText('Send test').disabled, false);
   await act(async () => buttonByText('Regenerate secret').click());
   assert.equal(buttonByText('Send test').disabled, true);
-  assert.ok(
-    [...document.querySelectorAll('.webhook-connection small')].some(
-      (s) => s.textContent === 'Save first to test the new secret.'
-    )
-  );
+  assert.match(rowTitled('Test delivery').textContent, /Save first to test the new secret\./);
 });
 
 test('a refused Enabled switch in the editor flips back, so Save keeps the stored value', async (t) => {
@@ -492,12 +482,12 @@ test('a refused Enabled switch in the editor flips back, so Save keeps the store
     return { value: undefined };
   });
   await act(async () => host.querySelector('.routines-open').click());
-  const enabled = document.querySelector('.webhooks-editor-dialog [aria-label="Enabled"]');
+  const enabled = rowTitled('Use', dialogTitled('Edit webhook')).querySelector('input');
   await act(async () => enabled.click());
   assert.deepEqual(calls.find((call) => call.capability === 'setWebhookEnabled').args, ['legacy', false]);
   assert.equal(enabled.checked, true);
   document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
-  await act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  await act(async () => dialogTitled('Edit webhook').requestSubmit());
   assert.equal(calls.findLast((call) => call.capability === 'saveWebhook').args[0].enabled, true);
 });
 
@@ -513,9 +503,9 @@ test('a save that fails after its editor closed is reported as a toast', async (
   t.after(() => window.removeEventListener(DESKTOP_TOAST_EVENT, receive));
   await act(async () => host.querySelector('.routines-open').click());
   document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
-  await act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  await act(async () => dialogTitled('Edit webhook').requestSubmit());
   await act(async () => document.querySelector('[aria-label="Close webhook editor"]').click());
-  assert.equal(document.querySelector('.webhooks-editor-dialog'), null);
+  assert.equal(dialogTitled('Edit webhook'), null);
   await act(async () => write.reject(new Error('save refused')));
   // The save that failed heads the toast; the host's own error is its details.
   assert.deepEqual(
@@ -564,8 +554,8 @@ async function mountEditorBeforeWorkspace(t) {
   await act(async () => host.querySelector('.routines-open').click());
   return {
     resolveWorkspace: () => act(async () => resolveWorkspace()),
-    shown: () => document.querySelector('[aria-label="Webhook project"] .mx-select-value').textContent,
-    submit: () => act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit()),
+    shown: () => document.querySelector('[aria-label="Project"] .mx-select-value').textContent,
+    submit: () => act(async () => dialogTitled('Edit webhook').requestSubmit()),
     lastSave: () => calls.findLast((call) => call.capability === 'saveWebhook').args[0],
   };
 }
@@ -587,7 +577,7 @@ test('an untouched save writes the webhook’s cwd back unchanged', async (t) =>
 test('picking a project in the editor saves that project as the cwd', async (t) => {
   const editor = await mountEditorBeforeWorkspace(t);
   await editor.resolveWorkspace();
-  await act(async () => document.querySelector('[aria-label="Webhook project"]').click());
+  await act(async () => document.querySelector('[aria-label="Project"]').click());
   const alpha = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'alpha');
   await act(async () => alpha.click());
   assert.equal(editor.shown(), 'alpha');

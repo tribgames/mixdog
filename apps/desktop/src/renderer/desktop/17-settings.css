@@ -181,7 +181,6 @@
   box-shadow: var(--mx-card-outline);
 }
 .mixdog-settings__row,
-.settings-form-row,
 .settings-resource {
   min-height: 0;
   padding: 20px 0;
@@ -201,25 +200,6 @@
   align-items: center;
   justify-content: flex-end;
 }
-.notification-volume-control {
-  gap: 10px;
-}
-.notification-volume-control input[type="range"] {
-  flex: 1;
-  min-width: 80px;
-  max-width: 220px;
-}
-.notification-volume-control output {
-  min-width: 4ch;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.settings-row-control > .settings-select.mx-select-root {
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-}
-.mixdog-settings-v2 .settings-form-row,
 .mixdog-settings-v2 .settings-resource {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(140px, 220px);
@@ -227,7 +207,6 @@
   min-height: 56px;
   padding: 12px 0;
 }
-.mixdog-settings-v2 .settings-form-row > div:first-child,
 .mixdog-settings-v2 .settings-resource > div:first-child {
   flex: none;
 }
@@ -235,45 +214,16 @@
    settings.css and took the whole row, squeezing every label to 0px. Restore
    the narrow layout's 45% value column so the label keeps the rest. */
 @media (max-width: 640px) {
-  .mixdog-settings-v2 :is(.mixdog-settings__row, .settings-form-row, .settings-resource) {
+  .mixdog-settings-v2 :is(.mixdog-settings__row, .settings-resource) {
     grid-template-columns: minmax(0, 1fr) var(--settings-narrow-value-column);
   }
-  /* Two time pickers, or the volume slider with its figure and test button,
-     outgrow that column: they take the line under the label. */
-  .mixdog-settings-v2
-    .mixdog-settings__row:has(> .notification-volume-control, > .settings-row-control > .notif-times) {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 8px;
-  }
-  .mixdog-settings-v2 .notification-volume-control {
-    justify-content: flex-start;
-  }
-  .mixdog-settings-v2 .notification-volume-control > :is(output, .settings-action) {
-    flex: none;
-    white-space: nowrap;
-  }
-  .mixdog-settings-v2 .notif-times {
-    display: flex;
-    width: 100%;
-  }
-  .mixdog-settings-v2 .notif-times > .settings-select.mx-select-root {
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: none;
-  }
 }
-.mixdog-settings-v2 .settings-form-controls,
 .mixdog-settings-v2 .settings-resource-control {
   width: 100%;
   min-width: 0;
   flex: none;
   justify-content: flex-end;
   gap: 8px;
-}
-.mixdog-settings-v2 .settings-form-controls input,
-.mixdog-settings-v2 .settings-form-controls .mx-select-root {
-  min-width: 0;
-  flex: 1 1 130px;
 }
 .mixdog-settings-v2 .settings-resource-meta {
   display: block;
@@ -290,52 +240,11 @@
 .settings-resource-title {
   gap: 8px;
 }
-.settings-status {
-  min-width: 0;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 6px;
-  /* Badges are tinted fills only, like chips: no outline. */
-  border: var(--mx-hairline) solid transparent;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: 1;
-  white-space: nowrap;
-}
-.settings-status i {
-  width: 5px;
-  height: 5px;
-  flex: 0 0 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-/* Healthy is the resting state: a neutral pill whose dot alone carries the
-   green — one green pill per account made the providers page read as a wall
-   of badges. Warning and danger keep their full tint because
-   they ask for action. */
-.settings-status--positive i {
-  background: var(--mx-success);
-}
-.settings-status--warning {
-  color: var(--mx-warning);
-  background: color-mix(in srgb, var(--mx-warning) 10%, transparent);
-}
-.settings-status--danger {
-  color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 10%, transparent);
-}
 .mixdog-settings__row:last-child,
-.settings-form-row:last-child,
 .settings-resource:last-child {
   border-bottom: 0;
 }
 .mixdog-settings__row-title,
-.settings-form-row b,
 .settings-resource b {
   color: var(--mx-text);
   font-size: var(--mx-font-ui);
@@ -345,11 +254,9 @@
   line-height: var(--mx-line-ui);
   letter-spacing: 0;
 }
-.mixdog-settings__copy,
-.settings-form-row > div:first-child {
+.mixdog-settings__copy {
   gap: 8px;
 }
-.settings-form-row small,
 .settings-resource p {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
@@ -421,296 +328,8 @@
   outline: 2px solid var(--mx-focus);
   outline-offset: 2px;
 }
-.settings-select.mx-select-root {
-  width: min(220px, 100%);
-  min-width: 140px;
-  max-width: min(260px, 42vw);
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
 .settings-row-control .mixdog-settings__switch {
   justify-self: end;
-}
-.settings-form-controls .mx-select-root {
-  min-width: 100px;
-  flex: 1;
-}
-.settings-form-controls input,
-.core-memory-edit input,
-.settings-provider-secret input,
-.settings-custom-provider-form input:not([type="checkbox"]),
-.settings-custom-provider-form select {
-  box-sizing: border-box;
-  min-width: 100px;
-  height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  color: var(--mx-text);
-  background: linear-gradient(180deg, var(--mx-alpha-light-2), transparent), var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  line-height: 1;
-}
-.settings-custom-provider-form > label,
-.settings-custom-provider-form > .settings-model-label {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
-.settings-custom-provider-key-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.settings-custom-provider-key-row:not(:first-child) {
-  margin-top: 6px;
-}
-.settings-custom-provider-key-row > label {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
-.settings-custom-provider-form > input.settings-custom-provider-env {
-  font-family: var(--mx-font-mono);
-  font-size: 13px;
-}
-.settings-custom-provider-form > input.settings-custom-provider-env[aria-invalid="true"] {
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.settings-custom-provider-hint,
-.settings-custom-provider-note {
-  margin: 0;
-  color: var(--mx-text-muted);
-  font-size: 13px;
-  line-height: 18px;
-}
-.settings-custom-provider-hint.ok {
-  color: var(--mx-success);
-}
-.settings-custom-provider-hint.warn {
-  color: var(--mx-warning);
-}
-.settings-custom-provider-hint code {
-  font-family: var(--mx-font-mono);
-  font-size: 12px;
-}
-.settings-custom-headers-count {
-  color: var(--mx-text-muted);
-}
-.settings-custom-provider-form .settings-custom-headers input {
-  font-family: var(--mx-font-mono);
-  font-size: 13px;
-}
-.settings-custom-provider-form .settings-custom-headers input[aria-invalid="true"] {
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.settings-custom-provider-form textarea {
-  font-family: var(--mx-font-mono);
-  font-size: 13px;
-}
-.settings-custom-provider-form textarea::placeholder {
-  color: var(--mx-text-faint);
-  opacity: 1;
-}
-.settings-custom-provider-form textarea[aria-invalid="true"] {
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.settings-custom-headers .settings-custom-headers-error,
-.settings-request-options .settings-custom-headers-error {
-  margin: 6px 0 0;
-  color: var(--mx-danger);
-  font-size: 13px;
-  line-height: 18px;
-}
-/* "Advanced" disclosure: the head is the shared folded-section head; the body
-   stacks its fields on the dialog's 8px rhythm. */
-.settings-request-options-body {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
-}
-.settings-request-options-body > label,
-.settings-request-options-body > .settings-model-label {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
-.settings-request-options-body textarea {
-  width: 100%;
-}
-.settings-request-options input {
-  font-family: var(--mx-font-mono);
-  font-size: 13px;
-}
-.settings-request-options input[aria-invalid="true"] {
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-/* Model editor: each field is a title row (label left, control and reset
-   right) over its input; a reset exists only while the field is overridden. */
-.settings-custom-provider-key-row > .settings-model-label {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
-.settings-model-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.settings-model-reset {
-  min-height: 24px;
-  padding: 0 8px;
-  font-size: var(--mx-font-meta);
-}
-.settings-model-form .mx-segmented {
-  flex-wrap: wrap;
-  align-self: start;
-}
-.settings-model-form .settings-custom-provider-key-row > input {
-  flex: 0 1 240px;
-  min-width: 0;
-}
-/* Provider dialog model list: name, Edit, remove on one row; Refresh models below. */
-.settings-custom-models li.extensions-mcp-list-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.settings-custom-models li.extensions-mcp-list-row > span {
-  flex: 1;
-}
-.settings-custom-models li.extensions-mcp-list-row > button.settings-action {
-  width: auto;
-  height: auto;
-  min-height: 28px;
-  padding: 0 11px;
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
-}
-.settings-custom-models li.extensions-mcp-list-row > button.settings-action:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
-}
-.settings-custom-models-refresh {
-  margin-top: 8px;
-}
-.settings-oauth-dialog.settings-custom-provider-dialog {
-  width: min(520px, calc(100vw - 32px));
-}
-.settings-custom-provider-form > label:not(:first-child),
-.settings-custom-provider-form > .settings-model-label {
-  margin-top: 6px;
-}
-.settings-custom-provider-form > .settings-model-label {
-  display: block;
-}
-.settings-form-controls input:hover,
-.settings-provider-secret input:hover {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
-}
-.settings-form-controls input:focus,
-.core-memory-edit input:focus,
-.settings-custom-provider-form input:not([type="checkbox"]):focus,
-.settings-provider-secret input:focus {
-  outline-color: var(--mx-focus);
-  box-shadow: none;
-}
-.settings-form-controls button,
-.settings-action,
-.settings-provider-secret button,
-.core-memory-edit button {
-  min-height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-}
-.settings-form-controls button:hover:not(:disabled),
-.settings-action:hover:not(:disabled),
-.settings-provider-secret button:hover:not(:disabled),
-.core-memory-edit button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
-}
-/* Destructive actions rest neutral and turn red on intent: a red label on
-   every account row put five alarms on one page. The
-   confirmation dialog still states the danger in full. */
-.settings-action.danger:hover:not(:disabled),
-.settings-action.danger:focus-visible {
-  color: var(--mx-danger);
-}
-.settings-action:active:not(:disabled) {
-  color: var(--mx-text);
-  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
-}
-/* The pressed danger plate carries the read on its own — drop the ring. */
-.settings-action.danger:active:not(:disabled) {
-  color: var(--mx-danger);
-  background: var(--mx-flat-press-danger);
-  box-shadow: none;
-}
-.settings-action:disabled,
-.settings-provider-secret button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.core-memory-list {
-  min-width: 0;
-  padding: 14px 20px;
-  border: 0;
-  /* Same card as .settings-group-body above. */
-  border-radius: var(--mx-radius-lg);
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-card-outline);
-}
-.core-memory-edit {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(72px, 112px) max-content;
-  align-items: center;
-  gap: 16px;
-  min-height: 56px;
-  padding: 12px 0;
-  border-bottom: var(--mx-hairline) solid var(--mx-border);
-}
-.core-memory-list > :last-child {
-  border-bottom: 0;
-}
-.core-memory-edit input {
-  min-width: 0;
-  grid-column: 1;
-}
-.core-memory-actions {
-  display: flex;
-  grid-column: 3;
-  align-self: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-/* Edit/Delete and Save/Cancel share one column width so entering edit mode
-   never shifts the action column. */
-.core-memory-actions button {
-  min-width: 64px;
-}
-@media (max-width: 640px) {
-  .core-memory-edit {
-    grid-template-columns: minmax(0, 1fr) max-content;
-    gap: 8px 12px;
-  }
-  .core-memory-edit input {
-    grid-column: 1 / -1;
-  }
-  .core-memory-actions {
-    grid-column: 2;
-  }
 }
 /* Shortcuts reference rows: label left, keybind chip right (matching
    the keybind chip language). */
@@ -744,10 +363,6 @@
 }
 .settings-resource-actions {
   gap: 8px;
-}
-.settings-resource-actions .settings-action {
-  min-height: 28px;
-  padding-inline: 11px;
 }
 /* Scheduled-tasks page (sidebar → Schedules): full main-pane list. */
 .schedules-pane {
@@ -900,22 +515,6 @@ html[data-mixdog-mobile-tabs] .desktop-loading-cancel {
 .model-mgmt-provider > svg {
   color: var(--mx-text-muted);
 }
-.settings-oauth-dialog.model-mgmt-dialog {
-  width: min(560px, calc(100vw - 32px));
-  --mx-dialog-max-height: 860px;
-}
-.model-mgmt-dialog-body {
-  min-height: 0;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  padding: 4px 20px 12px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
-  padding-inline: var(--mx-dialog-inset);
-}
 .model-mgmt-head {
   display: grid;
   gap: 6px;
@@ -945,33 +544,8 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   align-items: center;
   gap: 8px;
 }
-.model-mgmt-tools .settings-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.model-mgmt-search {
-  position: relative;
-  min-width: 0;
+.model-mgmt-tools-top > .mx-field {
   flex: 1 1 200px;
-  display: block;
-}
-.model-mgmt-search > svg {
-  position: absolute;
-  top: 6px;
-  left: 8px;
-  color: var(--mx-text-muted);
-  pointer-events: none;
-}
-.settings-oauth-dialog .model-mgmt-search > input {
-  box-sizing: border-box;
-  width: 100%;
-  padding-left: 30px;
-}
-.model-mgmt-filter.settings-select.mx-select-root {
-  flex: none;
-  width: 120px;
-  min-width: 120px;
 }
 .model-mgmt-bulk > span {
   flex: 1 1 120px;
@@ -995,42 +569,8 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
 .model-mgmt-row:last-child {
   border-bottom: 0;
 }
-.settings-check-row {
-  cursor: pointer;
-}
-.settings-row-control > .settings-check {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-}
-.model-mgmt-row > input[type="checkbox"] {
+.model-mgmt-row > :first-child {
   justify-self: center;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--mx-accent-bg);
-}
-.model-mgmt-star {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-text-muted);
-  cursor: pointer;
-}
-.model-mgmt-star:hover:not(:disabled) {
-  background: var(--mx-hover);
-  color: var(--mx-text);
-}
-.model-mgmt-star[aria-pressed="true"] {
-  color: var(--mx-yellow-500);
-}
-.model-mgmt-star[aria-pressed="true"] svg {
-  fill: currentColor;
 }
 .model-mgmt-main {
   min-width: 0;
@@ -1055,25 +595,6 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   justify-content: flex-end;
   align-items: center;
   gap: 6px;
-}
-.model-mgmt-badge {
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 7px;
-  border-radius: var(--mx-radius-pill, 999px);
-  background: var(--mx-hover);
-  color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-}
-.model-mgmt-badge > i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--mx-success);
 }
 .model-mgmt-empty b {
   font-size: 15px;
@@ -1113,14 +634,6 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
     grid-column: 2;
     justify-content: flex-start;
   }
-  .model-mgmt-star {
-    grid-column: 3;
-    grid-row: 1;
-  }
-  .model-mgmt-star {
-    width: 44px;
-    height: 44px;
-  }
 }
 
 /* 설정 › 인증 관리 (auth-panel.tsx): the login list with its search, filter
@@ -1129,115 +642,6 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-/* Save/Cancel footers wear the shared text-button spec (--mx-btn-*,
-   ui/tokens.css). A destructive action keeps its neutral-until-intent plate. */
-.harness-editor-foot .settings-action,
-.settings-action.primary {
-  min-height: var(--mx-btn-height);
-  padding: 0 var(--mx-btn-pad);
-}
-.harness-editor-foot .settings-action:not(.primary, .danger) {
-  background: var(--mx-btn-bg);
-  box-shadow: var(--mx-btn-ring);
-}
-.harness-editor-foot .settings-action:not(.primary, .danger):hover:not(:disabled) {
-  background: var(--mx-btn-bg-hover);
-}
-.harness-editor-foot .settings-action:not(.primary, .danger):active:not(:disabled) {
-  background: var(--mx-btn-bg-press);
-  box-shadow: var(--mx-btn-ring);
-}
-.settings-action.primary {
-  color: var(--mx-btn-primary-fg);
-  background: var(--mx-btn-primary-bg);
-  box-shadow: none;
-  font-weight: var(--mx-btn-primary-weight);
-}
-.settings-action.primary:hover:not(:disabled) {
-  color: var(--mx-btn-primary-fg);
-  background: var(--mx-btn-primary-bg-hover);
-}
-.settings-action.primary:active:not(:disabled) {
-  color: var(--mx-btn-primary-fg);
-  background: var(--mx-btn-primary-bg-press);
-  box-shadow: none;
-}
-.auth-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  margin: 0 0 6px;
-}
-.auth-clear-all {
-  align-self: flex-start;
-  margin: 12px 0 0;
-  padding: 0 2px;
-  border: 0;
-  color: var(--mx-danger);
-  background: none;
-  font-size: var(--mx-font-ui);
-  cursor: pointer;
-}
-.auth-clear-all:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.auth-clear-all:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 2px;
-}
-.auth-search > svg {
-  position: absolute;
-  left: 8px;
-  color: var(--mx-text-muted);
-  pointer-events: none;
-}
-.auth-search > input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 28px;
-  padding: 0 8px 0 28px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  color: var(--mx-text);
-  background: linear-gradient(180deg, var(--mx-alpha-light-2), transparent), var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-size: var(--mx-font-ui);
-}
-.auth-search > input:focus {
-  outline-color: var(--mx-focus);
-}
-/* The switch, search and list sit inside the group's frame: the frame's own
-   rows bring their padding, these controls need the inset spelled out. */
-.settings-group-body:has(> .auth-seg) {
-  padding-block: 12px 4px;
-}
-.auth-seg {
-  display: flex;
-  gap: 4px;
-  margin: 0 0 8px;
-  padding: 3px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-hover);
-}
-.auth-seg > button {
-  flex: 1;
-  height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.auth-seg > button[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  font-weight: var(--mx-weight-label);
 }
 .auth-list {
   margin: 0;
@@ -1287,56 +691,6 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.auth-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  font-size: var(--mx-font-meta);
-  white-space: nowrap;
-}
-.auth-pill-key {
-  color: var(--mx-accent);
-  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
-}
-.auth-pill-off {
-  color: var(--mx-warning);
-  background: color-mix(in srgb, var(--mx-warning) 12%, transparent);
-}
-/* A linked sign-in's provider (Google / GitHub): the name, in the row's text color. */
-.auth-pill-linked {
-  color: var(--mx-text);
-}
-.auth-row-menu {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.auth-row-menu:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-.auth-more {
-  width: 100%;
-  padding: 10px 0;
-  border: 0;
-  background: transparent;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.auth-more:hover {
-  color: var(--mx-text);
-}
 .auth-dialog-help {
   display: flex;
   align-items: center;
@@ -1351,11 +705,4 @@ html[data-mixdog-mobile-tabs] .model-mgmt-dialog-body {
   margin-top: 2px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
-}
-button.auth-field-note {
-  align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
 }

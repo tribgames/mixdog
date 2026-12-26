@@ -195,11 +195,11 @@ test('PR approval submits the displayed repository and commit, then refreshes on
     })
   );
   try {
-    const select = rendered.host.querySelector('select');
-    await act(async () => {
-      select.value = 'APPROVE';
-      select.dispatchEvent(new window.Event('change', { bubbles: true }));
-    });
+    await act(async () => rendered.host.querySelector('[aria-label="Review"]').click());
+    const approve = [...document.querySelectorAll('[role="option"]')].find(
+      (option) => option.textContent === 'Approve'
+    );
+    await act(async () => approve.click());
     await act(async () =>
       rendered.host.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
     );

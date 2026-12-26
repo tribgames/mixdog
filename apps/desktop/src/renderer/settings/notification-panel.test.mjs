@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 
-import { drawnMenuRow } from '../test-support/menu-rows.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { setCachedConnectionInfo } from './connection-info.ts';
 import { ConnectionPanel } from './connection-panel.tsx';
@@ -80,6 +79,9 @@ async function mountPanel(t, made, props = {}, { globals, prepare } = {}) {
 
 const checkbox = (document, label) => document.querySelector(`input[aria-label="${label}"]`);
 const combo = (document, label) => document.querySelector(`button[role="combobox"][aria-label="${label}"]`);
+const chosenDevice = (document) => combo(document, 'Device to set up').textContent.split(' · ')[0];
+const deviceOption = (document, name) =>
+  [...document.querySelectorAll('[role="listbox"] [role="option"]')].find((o) => o.textContent.startsWith(name));
 const clickEl = (element) => act(async () => element.click());
 async function choose(document, label, option) {
   await clickEl(combo(document, label));
@@ -105,45 +107,32 @@ test('Notifications sits right after Bots in Basics and shows on this PC and on 
 test('the panel starts on this PC with every group, and the device picker lists the others', async (t) => {
   const { document } = await mountPanel(t, makeApi());
   assert.deepEqual(groupTitles(document), ['Conversations to notify', 'What to notify', 'Quiet hours', 'On this PC']);
-  assert.equal(document.querySelector('.notif-device-button b').textContent, 'This PC');
-  await clickEl(document.querySelector('.notif-device-button'));
-  const options = [...document.querySelectorAll('.notif-device-list [role="option"]')];
+  assert.equal(chosenDevice(document), 'This PC');
+  await clickEl(combo(document, 'Device to set up'));
+  const options = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
   assert.deepEqual(
     options.map((option) => flat(option.textContent)),
     [
-      'This PCThis computer',
-      'Galaxy S24Phone app · Online',
-      'Office laptopWeb browser · Offline',
-      'iPadNotifications off — allow them on that device',
+      'This PC · This computer',
+      'Galaxy S24 · Phone app · Online',
+      'Office laptop · Web browser · Offline',
+      'iPad · Notifications off — allow them on that device',
     ]
   );
-  assert.equal(options[3].getAttribute('aria-disabled'), 'true');
-  assert.match(document.querySelector('.notif-device-head').textContent, /Connected devices/);
+  assert.equal(options[3].disabled, true);
+  assert.match(document.querySelector('.usage-menu-group').textContent, /Connected devices/);
   await clickEl(options[3]);
-  assert.equal(
-    document.querySelector('.notif-device-button b').textContent,
-    'This PC',
-    'a muted device is not selectable'
-  );
-  await clickEl(document.querySelector('.notif-device-list [data-device="c1"]'));
-  assert.equal(document.querySelector('.notif-device-button b').textContent, 'Galaxy S24');
+  assert.equal(chosenDevice(document), 'This PC', 'a muted device is not selectable');
+  await clickEl(deviceOption(document, 'Galaxy S24'));
+  assert.equal(chosenDevice(document), 'Galaxy S24');
   assert.deepEqual(groupTitles(document).slice(-1), ['On this device']);
   assert.equal(combo(document, 'Notification scope').textContent, 'Bot chats only');
 });
 
-test('the device picker marks the chosen device at the row’s end', async (t) => {
-  const { document } = await mountPanel(t, makeApi());
-  await clickEl(document.querySelector('.notif-device-button'));
-  const rows = [...document.querySelectorAll('.notif-device-list [role="option"]')].map(drawnMenuRow);
-  assert.deepEqual(rows[0], ['icon', 'This PC', 'This computer', 'check']);
-  assert.equal(rows[1].at(-1), 'slot', 'the other rows keep its room');
-});
-
-test('the footer link opens Settings › Connection', async (t) => {
+test('the picker’s line links to Settings › Connection', async (t) => {
   const opened = [];
   const { document } = await mountPanel(t, makeApi(), { openCategory: (category) => opened.push(category) });
-  await clickEl(document.querySelector('.notif-device-button'));
-  await clickEl(document.querySelector('.notif-device-foot button'));
+  await clickEl(document.querySelector('.conn-link'));
   assert.deepEqual(opened, ['connection']);
 });
 
@@ -159,7 +148,7 @@ test('a paired device starts on itself', async (t) => {
       },
     }
   );
-  assert.equal(own.document.querySelector('.notif-device-button b').textContent, 'Galaxy S24');
+  assert.equal(chosenDevice(own.document), 'Galaxy S24');
   await choose(own.document, 'Notification scope', 'Off');
   assert.deepEqual(made.calls, [['c1', { scope: 'off' }]]);
 });
@@ -481,16 +470,16 @@ test('the device you are on stays selectable while unregistered, and keeps its r
     }
   );
   const registration = () => checkbox(document, 'Allow notifications on this device');
-  assert.equal(document.querySelector('.notif-device-button b').textContent, 'iPad');
+  assert.equal(chosenDevice(document), 'iPad');
   assert.ok(registration());
-  await clickEl(document.querySelector('.notif-device-button'));
-  await clickEl(document.querySelector('.notif-device-list [data-device="pc"]'));
+  await clickEl(combo(document, 'Device to set up'));
+  await clickEl(deviceOption(document, 'This PC'));
   assert.equal(registration(), null);
-  await clickEl(document.querySelector('.notif-device-button'));
-  const own = document.querySelector('.notif-device-list [data-device="c3"]');
+  await clickEl(combo(document, 'Device to set up'));
+  const own = deviceOption(document, 'iPad');
   assert.equal(own.getAttribute('aria-disabled'), null);
   await clickEl(own);
-  assert.equal(document.querySelector('.notif-device-button b').textContent, 'iPad');
+  assert.equal(chosenDevice(document), 'iPad');
   assert.ok(registration());
 });
 
@@ -505,7 +494,7 @@ test('a rejected volume save puts the slider back on the saved volume', async (t
   await play();
   await settle();
   assert.equal(slider().value, '100');
-  assert.equal(document.querySelector('.notification-volume-control output').textContent, '100%');
+  assert.equal(document.querySelector('.notification-volume output').textContent, '100%');
 });
 
 test('the Connection tab lists devices without a notification line', async (t) => {

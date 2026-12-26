@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { DesktopRemoteHost } from '../../shared/contract';
 import { t } from '../i18n';
+import { Dialog } from '../ui/dialog';
 import type { CapabilityApi } from './capability-data';
-import { ConnDialog } from './connection-dialogs';
 import { followSettingsReadConnection, startSettingsReadRecovery } from './read-recovery';
 
 /** Accepts `482917`, `482 917`, `482·917`. */
@@ -97,49 +97,22 @@ export function OpenPcDialog({
     setPhase('input');
   };
   const focused = phase === 'input' ? Math.min(digits.length, 5) : -1;
-  let primary = (
-    <button
-      type="button"
-      className="conn-btn conn-btn--primary"
-      disabled={digits.length !== 6}
-      onClick={() => start(digits)}
-    >
-      {t('Connect')}
-    </button>
-  );
-  if (phase === 'waiting') {
-    primary = (
-      <button type="button" className="conn-btn conn-btn--primary" disabled>
-        {t('Connecting…')}
-      </button>
-    );
-  } else if (phase === 'error') {
-    primary = (
-      <button type="button" className="conn-btn conn-btn--primary" onClick={retry}>
-        {t('Enter again')}
-      </button>
-    );
-  }
+  let main = { label: t('Connect'), disabled: digits.length !== 6, busy: false };
+  if (phase === 'waiting') main = { label: t('Connecting…'), disabled: false, busy: true };
+  else if (phase === 'error') main = { label: t('Enter again'), disabled: false, busy: false };
   const box = (index: number) => (
     <span key={index} className={phase === 'error' ? 'is-error' : index === focused ? 'is-focus' : undefined}>
       {digits[index] ?? ''}
     </span>
   );
   return (
-    <ConnDialog
+    <Dialog
+      size="small"
       title={t('Open another PC')}
-      description={t('On that PC, open Connect a device → Other PC and enter the code shown there.')}
-      viewKey={phase}
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          {primary}
-        </>
-      }
+      text={t('On that PC, open Connect a device → Other PC and enter the code shown there.')}
+      onClose={onClose}
+      onSubmit={() => (phase === 'error' ? retry() : start(digits))}
+      main={main}
     >
       <div className="conn-field">
         <div className="conn-otp">
@@ -150,7 +123,6 @@ export function OpenPcDialog({
             ref={input}
             type="text"
             name="code"
-            data-autofocus
             value={digits}
             inputMode="numeric"
             autoComplete="off"
@@ -177,6 +149,6 @@ export function OpenPcDialog({
         )}
         {phase === 'input' && <div className="conn-field-msg">{'\u00a0'}</div>}
       </div>
-    </ConnDialog>
+    </Dialog>
   );
 }

@@ -1,5 +1,5 @@
 import { Star } from 'lucide-react';
-import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopModelOption, DesktopModelSelection } from '../shared/contract';
 import type { AgentAvatarState } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
 import { BOT_AGENT_KIND } from '../shared/core-src/runtime/shared/agent-route-config.mjs';
@@ -23,14 +23,15 @@ import { MIXY_AGENT_ID, MIXY_AVATAR, MIXY_DEFAULT_NAME, createMixy, useMixyCreat
 import { ChangedElsewhere } from './changed-elsewhere';
 import { mixyGreetingFacts } from './setup-facts';
 import { AgentInstructionEditors } from './agent-instruction-editors';
-import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { ModelRouteEditor } from './ModelRouteEditor';
 import { customProviderDisplayNames, filterConfiguredModels } from './model-catalog';
 import { showLocalizedErrorToast } from './notifications';
 import { normalizeModelOptions } from './provider-display';
-import { SidebarDialogLayer } from './sidebar-dialog';
-import { DialogCloseGlyphs } from './ui/primitives';
+import { Dialog } from './ui/dialog';
+import { TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
 import { useSidebarReferences, WORKFLOW_REFERENCE_KEYS } from './sidebar-reference-cache';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { agentBodyFromBrief } from './workflow-dialogs';
@@ -120,7 +121,6 @@ export function AgentCreateForm({
   onCancel(): void;
   onSave(payload: RecordValue): void;
 }) {
-  const titleId = useId();
   const [avatar, setAvatar] = useState<MascotAvatarValue>(representative ? MIXY_AVATAR : NEW_AGENT_AVATAR);
   // The one literal "Mixy": the representative's default name.
   const [name, setName] = useState(representative ? MIXY_DEFAULT_NAME : '');
@@ -144,9 +144,7 @@ export function AgentCreateForm({
   const modelChosen = Boolean(route.provider && route.model);
   const bodyDisabled = bodyLoading || (representative && initialBody === null);
   const ready = Boolean(name.trim() && (!custom || draft.idle) && (modelChosen || models.length === 0) && !bodyLoading);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!ready || busy) return;
+  const submit = () => {
     onSave(
       createPayload({
         representative,
@@ -163,123 +161,96 @@ export function AgentCreateForm({
     );
   };
   return (
-    <SidebarDialogLayer onClose={onCancel}>
-      <section
-        className="schedules-dialog agent-create-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        <header>
-          <h2 id={titleId}>{representative ? t('Create representative bot') : t('New bot')}</h2>
-          <div className="schedules-dialog-header-actions">
-            <button type="button" aria-label={t('Close')} onClick={onCancel}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form onSubmit={submit}>
-          <div className="agent-create-body">
-            <div className="agent-create-hero">
-              <span className="mixy-create-face">
-                {custom && draft.idle ? (
-                  <AvatarDraftPreview
-                    draft={draft}
-                    images={NO_IMAGES}
-                    state={previewState}
-                    className="agent-create-preview"
-                  />
-                ) : (
-                  <MascotAvatar avatar={avatar} className="agent-create-preview" />
-                )}
-                {representative && (
-                  <span className="agent-contact-badge" title={t('Representative bot')}>
-                    <Star size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
-                  </span>
-                )}
-              </span>
-              <input
-                className="agent-create-name"
-                name="agent-name"
-                value={name}
-                placeholder={t('Enter a name')}
-                aria-label={t('Bot name')}
-                // biome-ignore lint/a11y/noAutofocus: the name is the one required field of a new agent
-                autoFocus
-                maxLength={64}
-                disabled={busy}
-                onChange={(event) => setName(event.currentTarget.value)}
-              />
-              <AgentAvatarSegments custom={custom} disabled={busy} onKind={setAvatarKind} />
-            </div>
-            <AgentAvatarChooser
-              custom={custom}
-              avatar={avatar}
-              signature={representative ? MIXY_AVATAR : undefined}
-              disabled={busy}
-              prepare={prepareImage}
+    <Dialog
+      size="middle"
+      title={representative ? t('Create representative bot') : t('New bot')}
+      onClose={onCancel}
+      onSubmit={submit}
+      main={{ label: t('Create'), disabled: busy || !ready }}
+      notice={createdElsewhere && <ChangedElsewhere />}
+      error={error}
+    >
+      <div className="agent-create-look">
+        <span className="mixy-create-face">
+          {custom && draft.idle ? (
+            <AvatarDraftPreview
               draft={draft}
-              previewState={previewState}
-              onPreviewState={setPreviewState}
-              onAvatar={setAvatar}
-              onDraft={setDraft}
-              onKind={setAvatarKind}
+              images={NO_IMAGES}
+              state={previewState}
+              className="agent-create-preview"
             />
-            <section className="agent-create-section">
-              <div className="agent-create-field">
-                <span>{t('Model')}</span>
-                <ModelRouteEditor
-                  ariaLabel={t('Model')}
-                  models={models}
-                  providerNames={providerNames}
-                  value={route}
-                  disabled={busy}
-                  composerParity
-                  onChange={setRoute}
-                />
-              </div>
-              <label className="agent-create-field">
-                <span>{t('What it does')}</span>
-                <input
-                  name="agent-description"
-                  value={description}
-                  placeholder={t('e.g. Sum up new issues and PRs every morning')}
-                  maxLength={160}
-                  disabled={busy}
-                  onChange={(event) => setDescription(event.currentTarget.value)}
-                />
-              </label>
-            </section>
-            <section className="agent-create-section">
-              <span className="agent-avatar-row-label">{t('Instruction settings')}</span>
-              <AgentInstructionEditors
-                persona={persona}
-                body={body}
-                disabled={busy}
-                bodyDisabled={bodyDisabled}
-                mixy={representative}
-                onPersona={setPersona}
-                onBody={(next) => {
-                  if (bodyDisabled) return;
-                  bodyEdited.current = true;
-                  setBody(next);
-                }}
-              />
-            </section>
-          </div>
-          <footer>
-            {createdElsewhere && <ChangedElsewhere />}
-            {error && <ErrorNotice {...screenNoticeProps(error)} />}
-            <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
-              {t('Cancel')}
-            </button>
-            <button type="submit" disabled={busy || !ready}>
-              {t('Create')}
-            </button>
-          </footer>
-        </form>
-      </section>
-    </SidebarDialogLayer>
+          ) : (
+            <MascotAvatar avatar={avatar} className="agent-create-preview" />
+          )}
+          {representative && (
+            <span className="agent-contact-badge" title={t('Representative bot')}>
+              <Star size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+            </span>
+          )}
+        </span>
+        <AgentAvatarSegments custom={custom} disabled={busy} onKind={setAvatarKind} />
+        <AgentAvatarChooser
+          custom={custom}
+          avatar={avatar}
+          signature={representative ? MIXY_AVATAR : undefined}
+          disabled={busy}
+          prepare={prepareImage}
+          draft={draft}
+          previewState={previewState}
+          onPreviewState={setPreviewState}
+          onAvatar={setAvatar}
+          onDraft={setDraft}
+          onKind={setAvatarKind}
+        />
+      </div>
+      <Group>
+        <Row title={t('Name')}>
+          <TextField
+            name="agent-name"
+            value={name}
+            placeholder={t('Enter a name')}
+            maxLength={64}
+            disabled={busy}
+            onChange={setName}
+          />
+        </Row>
+        <Row title={t('Model')} layout="wide">
+          <ModelRouteEditor
+            models={models}
+            providerNames={providerNames}
+            value={route}
+            disabled={busy}
+            composerParity
+            onChange={setRoute}
+          />
+        </Row>
+        <Row title={t('What it does')} layout="wide">
+          <TextField
+            name="agent-description"
+            value={description}
+            placeholder={t('e.g. Sum up new issues and PRs every morning')}
+            maxLength={160}
+            disabled={busy}
+            onChange={setDescription}
+          />
+        </Row>
+      </Group>
+      <Group title={t('Instruction settings')}>
+        <AgentInstructionEditors
+          persona={persona}
+          body={body}
+          disabled={busy}
+          bodyDisabled={bodyDisabled}
+          mixy={representative}
+          onPersona={setPersona}
+          onBody={(next) => {
+            if (bodyDisabled) return;
+            bodyEdited.current = true;
+            setBody(next);
+          }}
+        />
+      </Group>
+    </Dialog>
   );
 }
 

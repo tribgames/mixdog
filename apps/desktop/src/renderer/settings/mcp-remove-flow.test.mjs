@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { dialogTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 installTestDom(null, {
@@ -94,15 +95,12 @@ test('a sidebar confirmation renders outside its host so the sidebar cannot clip
       onClose: () => {
         closed += 1;
       },
-      portal: true,
     }),
     sidebar
   );
   try {
-    const layer = document.querySelector('.settings-confirm-layer');
-    assert.ok(layer);
-    assert.equal(layer.parentElement, document.body);
-    assert.equal(sidebar.querySelector('.settings-confirm-layer'), null);
+    assert.equal(dialogTitled('Remove MCP server?').parentElement.parentElement, document.body);
+    assert.equal(sidebar.childElementCount, 0);
     await act(async () => {
       document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });

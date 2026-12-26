@@ -1,5 +1,5 @@
 import { Blocks, ChevronDown, ChevronRight, Plug } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { CapabilityIcon } from '../CapabilityIcon';
 import { ChangedElsewhere } from '../changed-elsewhere';
@@ -32,13 +32,12 @@ import {
 import { BuiltInFeaturesPanel } from './built-in-features-panel';
 import { PluginInfo } from './plugin-info';
 import { SkillEditorDialog } from './skill-editor';
-import { CompactSwitch, Group, ListEmpty } from './capability-controls';
+import { ListEmpty } from './capability-controls';
 import { label, rows, sectionLoaded, type PanelContext, type RecordValue } from './capability-data';
 import { connectorAccountOwners, isConnectorPlugin } from '../connectors-model';
 import {
   currentProjectPath,
-  ExtensionDetailDialog,
-  ExtensionField,
+  ExtensionBody,
   ExtensionItemList,
   ExtensionItemRow,
   ExtensionNote,
@@ -57,6 +56,12 @@ import {
 } from './mcp-editor-dialog';
 import { useMcpOAuthLogin } from './mcp-oauth-login';
 import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability-guard';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
+import { Switch } from '../ui/switch';
 
 function PluginInstallDialog({
   busy,
@@ -68,42 +73,31 @@ function PluginInstallDialog({
   onSubmit(source: string): void;
 }) {
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="extensions-plugin-dialog"
-      titleId="extensions-plugin-dialog-title"
+    <Dialog
+      size="small"
       icon={<Blocks size={16} aria-hidden="true" />}
       title={t('Install plugin')}
       onClose={onClose}
-      onSubmit={(event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        const source = String(new FormData(event.currentTarget).get('source') || '').trim();
+      onSubmit={(form) => {
+        const source = String(new FormData(form).get('source') || '').trim();
         if (!source) return;
         onSubmit(source);
         onClose();
       }}
-      footer={
-        <>
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={busy}>
-            {t('Install')}
-          </button>
-        </>
-      }
+      main={{ label: t('Install'), disabled: busy }}
     >
-      <ExtensionField label={t('Source')}>
-        <input
-          name="source"
-          placeholder="https://github.com/org/plugin or C:\path"
-          required
-          // biome-ignore lint/a11y/noAutofocus: the dialog's only field takes focus on open.
-          autoFocus
-          disabled={busy}
-        />
-      </ExtensionField>
-    </ExtensionDetailDialog>
+      <Group>
+        <Row title={t('Source')} layout="wide">
+          <TextField
+            name="source"
+            placeholder="https://github.com/org/plugin or C:\path"
+            required
+            spellCheck={false}
+            disabled={busy}
+          />
+        </Row>
+      </Group>
+    </Dialog>
   );
 }
 
@@ -364,7 +358,7 @@ function SkillSourceRowView({
           {status.note ? <small className="skills-row-note">{status.note}</small> : null}
         </span>
       </button>
-      <CompactSwitch
+      <Switch
         label={`${row.name} · ${sourceLabel} · ${t('Enabled')}`}
         checked={on}
         optimistic={false}
@@ -548,14 +542,17 @@ export function SkillsPanel({
       ) : (
         <>
           {shared.size > 0 && (
-            // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
-            <div className="skills-filter" role="group" aria-label={t('Skill filter')}>
-              <button type="button" aria-pressed={!filtering} onClick={() => setSameNamesOnly(false)}>
-                {t('All')}
-              </button>
-              <button type="button" aria-pressed={filtering} onClick={() => setSameNamesOnly(true)}>
-                {t('Same names only')}
-              </button>
+            <div className="skills-filter">
+              <Segmented
+                size="sm"
+                label={t('Skill filter')}
+                value={filtering ? 'same' : 'all'}
+                options={[
+                  { value: 'all', label: t('All') },
+                  { value: 'same', label: t('Same names only') },
+                ]}
+                onChange={(next) => setSameNamesOnly(next === 'same')}
+              />
             </div>
           )}
           {categories.map((category) => {
@@ -721,98 +718,105 @@ function PluginDetailDialog({
   const pluginOn = open.enabled !== false;
   const contents = servers.length;
   return (
-    <ExtensionDetailDialog
-      className="extensions-plugin-detail-dialog"
+    <Dialog
+      size="middle"
+      data-extension-dialog="plugin"
       title={label(open)}
       icon={<Blocks size={16} aria-hidden="true" />}
-      tagline={
+      text={
         String(open.description || '').trim() ||
         [String(open.version || '').trim(), String(open.sourceType || '').trim()].filter(Boolean).join(' · ')
       }
-      enabled={pluginOn}
-      busy={busy}
-      onToggle={(next) => run('setPluginEnabled', [open, next])}
-      footer={
+      tools={
+        <Switch
+          label={`${label(open)} · ${t('Enabled')}`}
+          checked={pluginOn}
+          disabled={busy}
+          onChange={(next) => run('setPluginEnabled', [open, next])}
+        />
+      }
+      left={
         <>
-          <button
-            type="button"
-            className="danger"
+          <Button
+            variant="quiet-danger"
             disabled={busy}
             onClick={() => confirmPluginRemoval({ confirm, run }, open, onClose)}
           >
             {t('Remove')}
-          </button>
-          <button type="button" disabled={busy} onClick={() => void run('updatePlugin', [open])}>
+          </Button>
+          <Button disabled={busy} onClick={() => void run('updatePlugin', [open])}>
             {open.sourceType === 'local' ? t('Update metadata') : t('Update plugin')}
-          </button>
-          <button type="button" className="secondary" onClick={onClose}>
-            {t('Close')}
-          </button>
+          </Button>
         </>
       }
+      cancel={t('Close')}
       onClose={onClose}
     >
-      <ExtensionScopeField
-        api={api}
-        run={run}
-        kind="plugins"
-        name={id}
-        {...scopeOf(open)}
-        currentPath={currentProjectPath(data)}
-        busy={busy}
-      />
-      {Boolean(open.warning) && (
-        <ExtensionNote tone="danger">
-          {t('No skills or MCP server found. Searched: {{paths}}', {
-            paths: (Array.isArray(open.searchedSkillRoots) ? open.searchedSkillRoots : []).map(String).join(', '),
-          })}
-        </ExtensionNote>
-      )}
-      {mcpProblems.map((problem) => {
-        const summary = mcpErrorSummary(problem);
-        return (
-          <ExtensionNote key={problem} tone="danger" title={problem !== summary ? problem : undefined}>
-            {t('MCP problem: {{message}}', { message: summary })}
-          </ExtensionNote>
-        );
-      })}
-      <ExtensionSection title={t('Contents')} count={contents}>
-        {!pluginOn && servers.length > 0 && (
-          <ExtensionNote>{t('Turn the plugin on to connect its MCP servers.')}</ExtensionNote>
-        )}
-        {contents > 0 && (
-          <ExtensionItemList>
-            {servers.map((server) => {
-              const name = String(server.name);
-              // The switch is the server's own intent; the plugin toggle above
-              // still gates whether it runs.
-              const serverOn = server.serverEnabled !== false;
-              const status = mcpStatus(server);
-              return (
-                <ExtensionItemRow
-                  key={`mcp:${name}`}
-                  icon={<Plug size={16} aria-hidden="true" />}
-                  title={name}
-                  description={mcpRowDescription(server)}
-                  status={status.label}
-                  tone={status.tone}
-                  control={
-                    <CompactSwitch
-                      label={`${name} · ${t('Enabled')}`}
-                      checked={serverOn}
-                      disabled={busy}
-                      onChange={(next) => run('setMcpServerEnabled', [name, next])}
-                    />
-                  }
-                />
-              );
+      <ExtensionBody>
+        <Group>
+          <ExtensionScopeField
+            api={api}
+            run={run}
+            kind="plugins"
+            name={id}
+            {...scopeOf(open)}
+            currentPath={currentProjectPath(data)}
+            busy={busy}
+          />
+        </Group>
+        {Boolean(open.warning) && (
+          <ExtensionNote tone="danger">
+            {t('No skills or MCP server found. Searched: {{paths}}', {
+              paths: (Array.isArray(open.searchedSkillRoots) ? open.searchedSkillRoots : []).map(String).join(', '),
             })}
-          </ExtensionItemList>
+          </ExtensionNote>
         )}
-        {!contents && <ExtensionNote>{t('Nothing installed by this plugin yet.')}</ExtensionNote>}
-      </ExtensionSection>
-      <PluginInfo plugin={open} />
-    </ExtensionDetailDialog>
+        {mcpProblems.map((problem) => {
+          const summary = mcpErrorSummary(problem);
+          return (
+            <ExtensionNote key={problem} tone="danger" title={problem !== summary ? problem : undefined}>
+              {t('MCP problem: {{message}}', { message: summary })}
+            </ExtensionNote>
+          );
+        })}
+        <ExtensionSection title={t('Contents')} count={contents}>
+          {!pluginOn && servers.length > 0 && (
+            <ExtensionNote>{t('Turn the plugin on to connect its MCP servers.')}</ExtensionNote>
+          )}
+          {contents > 0 && (
+            <ExtensionItemList>
+              {servers.map((server) => {
+                const name = String(server.name);
+                // The switch is the server's own intent; the plugin toggle above
+                // still gates whether it runs.
+                const serverOn = server.serverEnabled !== false;
+                const status = mcpStatus(server);
+                return (
+                  <ExtensionItemRow
+                    key={`mcp:${name}`}
+                    icon={<Plug size={16} aria-hidden="true" />}
+                    title={name}
+                    description={mcpRowDescription(server)}
+                    status={status.label}
+                    tone={status.tone}
+                    control={
+                      <Switch
+                        label={`${name} · ${t('Enabled')}`}
+                        checked={serverOn}
+                        disabled={busy}
+                        onChange={(next) => run('setMcpServerEnabled', [name, next])}
+                      />
+                    }
+                  />
+                );
+              })}
+            </ExtensionItemList>
+          )}
+          {!contents && <ExtensionNote>{t('Nothing installed by this plugin yet.')}</ExtensionNote>}
+        </ExtensionSection>
+        <PluginInfo plugin={open} />
+      </ExtensionBody>
+    </Dialog>
   );
 }
 
@@ -879,13 +883,15 @@ function PluginsPanel({ api, data, pending, run, confirm, refreshExtensions, cre
             .filter(Boolean)
             .join(' · ') ||
           t('Installed plugin');
+        const status = pluginRowStatus(enabled, Boolean(plugin.warning));
         return (
           <ExtensionRow
             key={id}
             icon={<Blocks size={16} aria-hidden="true" />}
             title={label(plugin)}
             description={description}
-            status={pluginRowStatus(enabled, Boolean(plugin.warning))}
+            status={status}
+            used={status ? undefined : true}
             enabled={enabled}
             busy={busy}
             onOpen={() => setOpenId(id)}

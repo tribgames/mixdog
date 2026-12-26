@@ -19,9 +19,9 @@ import {
   worktreeFailureText,
 } from '../worktree-branch-model';
 import { requestNewTaskInWorktree, requestOpenSession } from '../worktree-session-events';
-import { ActionButton, ListEmpty } from './capability-controls';
-import { ExtensionAction } from './extension-detail';
 import { peekConfirmedWorktreeSettings, subscribeConfirmedWorktreeSettings } from './worktree-settings-store';
+import { Button, IconButton } from '../ui/primitives';
+import { Table, type TableColumn } from '../ui/table';
 
 type RowState = { kind: 'dirty' | 'busy' | 'unmerged' | 'ok' | 'unknown'; text: string };
 
@@ -259,128 +259,118 @@ export function WorktreeList({ active = true }: { active?: boolean }) {
     projects.length === 1
       ? t('Worktree list · {{project}}', { project: projectName(projects[0]) })
       : t('Worktree list');
+  const lines = projects.flatMap((project): WorktreeLine[] => [
+    ...(projects.length > 1 ? [{ project }] : []),
+    ...(rows ?? []).filter((row) => row.projectPath === project).map((row) => ({ project, row })),
+  ]);
+  const columns: TableColumn<WorktreeLine>[] = [
+    {
+      id: 'branch',
+      kind: 'name',
+      label: t('Branch'),
+      title: ({ project, row }) => row?.path ?? project,
+      value: ({ project, row }) => (row ? row.branch || row.id : projectName(project)),
+    },
+    {
+      id: 'session',
+      kind: 'text',
+      label: t('Session'),
+      width: '20%',
+      value: ({ row }) => (row ? <WorktreeSession row={row} /> : ''),
+    },
+    {
+      id: 'state',
+      kind: 'status',
+      label: t('State'),
+      value: ({ row }) => (row ? worktreeRowState(row, settings).text : ''),
+      tone: ({ row }) => row && STATE_TONES[worktreeRowState(row, settings).kind],
+    },
+    { id: 'size', kind: 'figure', label: t('Size'), value: ({ row }) => (row ? worktreeSize(row) : '') },
+    {
+      id: 'actions',
+      kind: 'action',
+      label: t('Actions'),
+      under: true,
+      value: ({ row }) =>
+        row && (
+          <span className="worktree-actions">
+            <Button
+              size="sm"
+              disabled={busy || reading || readError !== null || row.state !== 'ready' || !row.branch}
+              onClick={() => requestNewTaskInWorktree({ projectPath: row.projectPath, branch: row.branch })}
+            >
+              {t('Open new session here')}
+            </Button>
+            <Button
+              variant="quiet-danger"
+              size="sm"
+              disabled={destructiveDisabled || row.ownerLive}
+              onClick={() => void remove(row)}
+            >
+              {t('Delete')}
+            </Button>
+          </span>
+        ),
+    },
+  ];
   return (
     <section className="settings-group worktree-list">
       <header>
         <div className="settings-group-head">
           <h3>{title}</h3>
           <div className="worktree-list-actions">
-            <ExtensionAction
-              ariaLabel={t('Refresh')}
-              tooltip={t('Refresh')}
+            <IconButton
+              icon={<RefreshCw size={14} aria-hidden="true" />}
+              label={t('Refresh')}
               disabled={busy || reading}
               onClick={refresh}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-            </ExtensionAction>
-            <ActionButton disabled={destructiveDisabled} onClick={() => void prune()}>
+            />
+            <Button disabled={destructiveDisabled} onClick={() => void prune()}>
               {t('Clean up now')}
-            </ActionButton>
+            </Button>
           </div>
         </div>
       </header>
-      <div className="settings-group-body">
-        {readError !== null && <WorktreeReadError reason={readError} />}
-        {notice && (
-          <p className="worktree-list-notice" role="status">
-            {notice}
-          </p>
-        )}
-        {rows === null ? (
-          readError === null && <ListEmpty loading text={t('Loading worktrees…')} />
-        ) : rows.length === 0 ? (
-          readError === null && <ListEmpty text={t('No worktrees.')} />
-        ) : (
-          <table className="worktree-table" aria-label={title}>
-            <thead>
-              <tr>
-                <th>{t('Branch')}</th>
-                <th>{t('Session')}</th>
-                <th>{t('State')}</th>
-                <th className="num">{t('Size')}</th>
-                <th className="num">{t('Actions')}</th>
-              </tr>
-            </thead>
-            {projects.map((project) => (
-              <tbody key={project}>
-                {projects.length > 1 && (
-                  <tr className="worktree-table-project">
-                    <th colSpan={5} scope="rowgroup" title={project}>
-                      {projectName(project)}
-                    </th>
-                  </tr>
-                )}
-                {rows
-                  .filter((row) => row.projectPath === project)
-                  .map((row) => (
-                    <WorktreeRow
-                      key={row.id}
-                      row={row}
-                      settings={settings}
-                      busy={busy || reading || readError !== null}
-                      deleteDisabled={destructiveDisabled}
-                      onDelete={() => void remove(row)}
-                    />
-                  ))}
-              </tbody>
-            ))}
-          </table>
-        )}
-      </div>
+      {readError !== null && <WorktreeReadError reason={readError} />}
+      {notice && (
+        <p className="worktree-list-notice" role="status">
+          {notice}
+        </p>
+      )}
+      {(readError === null || lines.length > 0) && (
+        <Table
+          label={title}
+          columns={columns}
+          rows={lines}
+          rowKey={({ project, row }) => row?.id ?? `project:${project}`}
+          heading={({ row }) => !row}
+          loading={rows === null}
+          empty={t('No worktrees.')}
+        />
+      )}
     </section>
   );
 }
 
-function WorktreeRow({
-  row,
-  settings,
-  busy,
-  deleteDisabled,
-  onDelete,
-}: {
-  row: DesktopManagedWorktreeRow;
-  settings: DesktopWorktreeSettings | null;
-  busy: boolean;
-  deleteDisabled: boolean;
-  onDelete(): void;
-}) {
-  const state = worktreeRowState(row, settings);
-  const size =
-    typeof row.sizeBytes === 'number'
-      ? `${row.sizeComplete === false ? '≥ ' : ''}${formatByteSize(row.sizeBytes) || '0 B'}`
-      : '—';
+/** One worktree, or the project over its worktrees. */
+type WorktreeLine = { project: string; row?: DesktopManagedWorktreeRow };
+
+const STATE_TONES = { dirty: 'warn', unmerged: 'warn', ok: 'ok', busy: undefined, unknown: undefined } as const;
+
+function worktreeSize(row: DesktopManagedWorktreeRow): string {
+  return typeof row.sizeBytes === 'number'
+    ? `${row.sizeComplete === false ? '≥ ' : ''}${formatByteSize(row.sizeBytes) || '0 B'}`
+    : '—';
+}
+
+function WorktreeSession({ row }: { row: DesktopManagedWorktreeRow }) {
   const owner = row.retained ? row.ownerSessionId : null;
+  if (!owner || row.ownerArchived) {
+    return <span className="worktree-session-other">{owner ? t('Archived') : t('Ended session')}</span>;
+  }
   return (
-    <tr>
-      <td className="worktree-branch" title={row.path}>
-        {row.branch || row.id}
-      </td>
-      <td>
-        {owner && row.ownerArchived ? (
-          <span className="worktree-session-other">{t('Archived')}</span>
-        ) : owner ? (
-          <button type="button" className="worktree-session-link" onClick={() => requestOpenSession(owner)}>
-            {row.ownerTitle || t('Untitled session')}
-          </button>
-        ) : (
-          <span className="worktree-session-other">{t('Ended session')}</span>
-        )}
-      </td>
-      <td className={`worktree-state is-${state.kind}`}>{state.text}</td>
-      <td className="num">{size}</td>
-      <td>
-        <div className="worktree-actions">
-          <ActionButton
-            disabled={busy || row.state !== 'ready' || !row.branch}
-            onClick={() => requestNewTaskInWorktree({ projectPath: row.projectPath, branch: row.branch })}
-          >
-            {t('Open new session here')}
-          </ActionButton>
-          <ActionButton danger disabled={deleteDisabled || row.ownerLive} onClick={onDelete}>
-            {t('Delete')}
-          </ActionButton>
-        </div>
-      </td>
-    </tr>
+    <button type="button" className="worktree-session-link" onClick={() => requestOpenSession(owner)}>
+      {row.ownerTitle || t('Untitled session')}
+    </button>
   );
 }

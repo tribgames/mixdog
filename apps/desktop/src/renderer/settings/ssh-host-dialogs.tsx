@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type {
   DesktopSshCleanupProgress,
@@ -16,36 +16,24 @@ import {
   subscribeSshCleanupProgress,
 } from '../connections-core-api';
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
 import { record } from '../record-utils';
 import { providerLabel, rows, type CapabilityApi } from './capability-data';
-import { CompactSwitch } from './capability-controls';
-import { ConfirmDialog, ConnDialog } from './connection-dialogs';
 import { SshAskpassPrompt, useSshAskpass } from './ssh-askpass-prompt';
 import { sshErrorText } from './ssh-error-text';
 import { sshMessageText } from './ssh-message-text';
 import { readOrHeld } from '../section-capabilities';
 import { guidance, toGuidance } from './ssh-guidance';
 import { SshServerLoginsDialog, useServerLogins } from './ssh-server-logins-dialog';
+import { Checkbox } from '../ui/checkbox';
+import { Choice, RadioGroup } from '../ui/choice';
+import { Dialog } from '../ui/dialog';
+import { NumberField, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
+import { Switch } from '../ui/switch';
 
 const KEY_FILE_EXAMPLE = '~/.ssh/id_ed25519';
-
-function CheckRow({
-  checked,
-  onChange,
-  children,
-}: {
-  checked: boolean;
-  onChange(checked: boolean): void;
-  children: ReactNode;
-}) {
-  return (
-    <label className="ssh-check">
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.currentTarget.checked)} />
-      <span>{children}</span>
-    </label>
-  );
-}
 
 type Provider = { id: string; label: string };
 
@@ -100,23 +88,26 @@ function accessSummary(access: ModelAccess): string {
   return `${chosen[0].label} ${t('and {{n}} more', { n: chosen.length - 1 })}`;
 }
 
-function ProviderNote({ access }: { access: ModelAccess }) {
-  const { providers } = access;
-  if (access.allowAll) return null;
-  if (providers === null) return <p className="conn-note">{t('Loading providers…')}</p>;
-  if (providers.length === 0) return <p className="conn-note">{t('No provider is enabled on this PC.')}</p>;
-  return null;
+function providersNote(access: ModelAccess): string {
+  if (access.allowAll) return '';
+  if (access.providers === null) return t('Loading providers…');
+  return access.providers.length === 0 ? t('No provider is enabled on this PC.') : '';
 }
 
-function ModelAccessFieldset({ access }: { access: ModelAccess }) {
-  const legend = t('Models this server can use');
+function ModelAccessRow({ access }: { access: ModelAccess }) {
   const providers = access.providers ?? [];
   return (
-    <fieldset className="ssh-providers">
-      <legend>{legend}</legend>
-      <OpenSelect
-        className="settings-select ssh-providers-select"
-        ariaLabel={legend}
+    <Row
+      title={t('Models this server can use')}
+      description={[
+        providersNote(access),
+        t('The server uses your accounts through this PC only while it is connected.'),
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      layout="wide"
+    >
+      <Select
         multiple
         values={access.allowAll ? [ALL_PROVIDERS] : [...access.allowed]}
         displayValue={accessSummary(access)}
@@ -139,9 +130,7 @@ function ModelAccessFieldset({ access }: { access: ModelAccess }) {
           }
         }}
       />
-      <ProviderNote access={access} />
-      <p className="conn-note">{t('The server uses your accounts through this PC only while it is connected.')}</p>
-    </fieldset>
+    </Row>
   );
 }
 
@@ -163,7 +152,7 @@ function serverLoginsNote(host: DesktopSshHost, logins: DesktopSshServerLogins |
 
 /** "Model login": this PC's accounts (the default, with the provider list
  *  this server may use) or the accounts signed in on the server. */
-function ModelLoginFieldset({
+function ModelLoginGroup({
   host,
   value,
   onChange,
@@ -178,44 +167,38 @@ function ModelLoginFieldset({
   logins: DesktopSshServerLogins | null;
   onManage(): void;
 }) {
-  const name = `ssh-model-login-${host.id}`;
   return (
-    <fieldset className="ssh-login-choice">
-      <legend>{t('Model login')}</legend>
-      <label className="ssh-choice">
-        <input type="radio" name={name} value="pc" checked={value === 'pc'} onChange={() => onChange('pc')} />
-        <b>{t('This PC’s accounts')}</b>
-        <small>{t('Model requests go out through this PC. They work only while it is connected.')}</small>
-      </label>
-      {value === 'pc' && (
-        <div className="ssh-choice-sub">
-          <ModelAccessFieldset access={access} />
-        </div>
-      )}
-      <label className="ssh-choice">
-        <input
-          type="radio"
-          name={name}
-          value="server"
-          checked={value === 'server'}
-          onChange={() => onChange('server')}
+    <Group title={t('Model login')}>
+      <Row title={t('Model login')} titleHidden layout="wide">
+        <RadioGroup
+          value={value}
+          options={[
+            {
+              value: 'pc',
+              label: t('This PC’s accounts'),
+              description: t('Model requests go out through this PC. They work only while it is connected.'),
+            },
+            {
+              value: 'server',
+              label: t('Server accounts'),
+              description: t(
+                'Requests go straight out with the accounts signed in on the server. This PC needs no account.'
+              ),
+            },
+          ]}
+          onChange={onChange}
         />
-        <b>{t('Server accounts')}</b>
-        <small>
-          {t('Requests go straight out with the accounts signed in on the server. This PC needs no account.')}
-        </small>
-      </label>
-      {value === 'server' && (
-        <div className="ssh-choice-sub">
-          <p className="conn-note">{serverLoginsNote(host, logins)}</p>
-          <div>
-            <button type="button" className="conn-btn conn-btn--sm" disabled={!logins?.providers} onClick={onManage}>
-              {t('Manage server logins')}
-            </button>
-          </div>
-        </div>
+      </Row>
+      {value === 'pc' ? (
+        <ModelAccessRow access={access} />
+      ) : (
+        <Row title={t('Server accounts')} description={serverLoginsNote(host, logins)} layout="auto">
+          <Button size="sm" disabled={!logins?.providers} onClick={onManage}>
+            {t('Manage server logins')}
+          </Button>
+        </Row>
       )}
-    </fieldset>
+    </Group>
   );
 }
 
@@ -239,32 +222,21 @@ function ModelLoginSwitchDialog({
       ? t('The app on the server restarts, and {{count}} running sessions stop.', { count: busySessions })
       : t('The app on the server restarts, and any running sessions stop.');
   return (
-    <ConnDialog
+    <Dialog
+      size="question"
       title={to === 'server' ? t('Switch to server accounts?') : t('Switch to this PC’s accounts?')}
-      description={
+      text={
         to === 'server'
           ? t('Sessions on {{name}} use the accounts signed in on the server for models.', { name: host.name })
           : t('Sessions on {{name}} use this PC’s accounts for models.', { name: host.name })
       }
-      viewKey="model-login-switch"
-      role="alertdialog"
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onConfirm}>
-            {t('Change')}
-          </button>
-        </>
-      }
+      onClose={onClose}
+      main={{ label: t('Change'), onClick: onConfirm }}
     >
       <p className="ssh-warn">
         <b>{t('Running work stops.')}</b> {consequence}
       </p>
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -346,83 +318,51 @@ export function SshHostSettingsDialog({
     );
   }
   return (
-    <ConnDialog
+    <Dialog
+      size="small"
       title={t('{{name}} settings', { name: host.name })}
-      description={t('Model logins apply when you save; other changes apply from the next connection.')}
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="button" className="conn-btn conn-btn--primary" disabled={saving} onClick={requestSave}>
-            {t('Save')}
-          </button>
-        </>
-      }
+      text={t('Model logins apply when you save; other changes apply from the next connection.')}
+      onClose={onClose}
+      main={{ label: t('Save'), busy: saving, onClick: requestSave }}
+      error={error}
     >
-      <div className="conn-stack ssh-settings">
-        <label className="conn-field">
-          <span>{t('Default server folder')}</span>
-          <input
-            type="text"
-            className="conn-input"
-            data-autofocus
-            placeholder="~"
-            autoComplete="off"
-            spellCheck={false}
-            value={remoteCwd}
-            onChange={(event) => setRemoteCwd(event.currentTarget.value)}
-          />
-        </label>
-        <label className="conn-field">
-          <span>{t('Login key file')}</span>
-          <input
-            type="text"
-            className="conn-input"
+      <Group>
+        <Row title={t('Default server folder')} layout="wide">
+          <TextField placeholder="~" autoComplete="off" spellCheck={false} value={remoteCwd} onChange={setRemoteCwd} />
+        </Row>
+        <Row title={t('Login key file')} layout="wide">
+          <TextField
             placeholder={KEY_FILE_EXAMPLE}
             autoComplete="off"
             spellCheck={false}
             value={identityFile}
-            onChange={(event) => setIdentityFile(event.currentTarget.value)}
+            onChange={setIdentityFile}
           />
-        </label>
-        <div className="ssh-check">
-          <span>{t('Reconnect automatically when the connection drops')}</span>
-          <CompactSwitch
-            label={t('Reconnect automatically when the connection drops')}
-            checked={autoReconnect}
-            optimistic={false}
-            onChange={setAutoReconnect}
-          />
-        </div>
-        <label className="conn-field">
-          <span>{t('Keep the server’s work after the connection drops (minutes)')}</span>
-          <input
-            type="number"
-            className="conn-input"
+        </Row>
+        <Row title={t('Reconnect automatically when the connection drops')} layout="auto">
+          <Switch checked={autoReconnect} optimistic={false} onChange={setAutoReconnect} />
+        </Row>
+        <Row title={t('Keep the server’s work after the connection drops (minutes)')} layout="auto">
+          <NumberField
+            width={104}
             min={1}
             max={10080}
             step={1}
             inputMode="numeric"
             value={graceMinutes}
-            onChange={(event) => setGraceMinutes(event.currentTarget.value)}
+            onChange={setGraceMinutes}
           />
-        </label>
-        <ModelLoginFieldset
-          host={host}
-          value={modelLogin}
-          onChange={setModelLogin}
-          access={access}
-          logins={logins}
-          onManage={() => setView('logins')}
-        />
-        <div className="conn-field-msg conn-field-msg--error" role={error ? 'alert' : undefined}>
-          {error || '\u00a0'}
-        </div>
-      </div>
-    </ConnDialog>
+        </Row>
+      </Group>
+      <ModelLoginGroup
+        host={host}
+        value={modelLogin}
+        onChange={setModelLogin}
+        access={access}
+        logins={logins}
+        onManage={() => setView('logins')}
+      />
+    </Dialog>
   );
 }
 
@@ -445,21 +385,14 @@ type CleanupPhase = 'confirm' | 'running' | 'done' | { failure: DesktopSshFailur
 function CleanupRunningDialog({ host, step }: { host: DesktopSshHost; step: DesktopSshCleanupProgress['phase'] }) {
   const at = step === 'done' ? CLEANUP_STEPS.length : CLEANUP_STEPS.indexOf(step);
   return (
-    <ConnDialog
+    <Dialog
+      size="small"
       title={t('Cleaning up {{name}}', { name: host.name })}
-      description={host.target}
-      viewKey="cleanup-running"
-      scrimCloses={false}
-      closeDisabled
-      onEscape={() => undefined}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn conn-btn--primary" disabled>
-            {t('Cleaning up…')}
-          </button>
-        </>
-      }
+      text={host.target}
+      locked
+      onClose={() => undefined}
+      cancel={false}
+      main={{ label: t('Cleaning up…'), busy: true, onClick() {} }}
     >
       <ol className="conn-steps">
         {CLEANUP_STEPS.map((key, index) => (
@@ -472,7 +405,7 @@ function CleanupRunningDialog({ host, step }: { host: DesktopSshHost; step: Desk
         <span className="conn-spinner" aria-hidden="true" />
         {t('Removing the app from the server.')}
       </div>
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -506,23 +439,17 @@ function CleanupDoneDialog({
 }) {
   const { description, note } = forgetNote(forget, local);
   return (
-    <ConnDialog
+    <Dialog
+      size="small"
       title={t('Cleaned up {{name}}', { name: host.name })}
-      description={description}
-      viewKey="cleanup-done"
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onClose}>
-            {t('Close')}
-          </button>
-        </>
-      }
+      text={description}
+      onClose={onClose}
+      cancel={false}
+      main={{ label: t('Close'), onClick: onClose }}
     >
       {note && <p className="conn-note">{note}</p>}
       {detail && <p className="conn-note conn-note--raw">{detail}</p>}
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -539,25 +466,16 @@ function CleanupFailedDialog({
 }) {
   const { title, description, body } = guidance(toGuidance(failure), name);
   return (
-    <ConnDialog
+    <Dialog
+      size="small"
       title={title}
-      description={description}
-      viewKey="cleanup-failed"
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Close')}
-          </button>
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onRetry}>
-            {t('Try again')}
-          </button>
-        </>
-      }
+      text={description}
+      onClose={onClose}
+      cancel={t('Close')}
+      main={{ label: t('Try again'), onClick: onRetry }}
     >
       {body}
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -589,12 +507,8 @@ export function SshCleanupDialog({
     });
     return unsubscribe;
   }, []);
-  // ConfirmDialog closes before it confirms, in the same click: leaving waits one tick.
-  const phaseRef = useRef<CleanupPhase>('confirm');
-  phaseRef.current = phase;
 
   const start = (): void => {
-    phaseRef.current = 'running';
     setStep('connect');
     setPhase('running');
     const request = { operationId: operationId.current, removeUserData, forget };
@@ -617,30 +531,26 @@ export function SshCleanupDialog({
 
   if (phase === 'confirm') {
     return (
-      <ConfirmDialog
+      <Dialog
+        size="question"
         title={t('Clean up {{name}}', { name: host.name })}
-        description={t(
+        text={t(
           'The app and its files are removed from the server. The server window closes first, and the work running in it stops.'
         )}
-        confirmLabel={t('Clean up')}
-        onConfirm={start}
-        onClose={() =>
-          queueMicrotask(() => {
-            if (phaseRef.current === 'confirm') onClose();
-          })
-        }
+        onClose={onClose}
+        main={{ label: t('Clean up'), danger: true, onClick: start }}
       >
-        <div className="conn-stack">
-          <CheckRow checked={removeUserData} onChange={setRemoveUserData}>
+        <div>
+          <Choice control={<Checkbox checked={removeUserData} onChange={setRemoveUserData} />}>
             {t('Delete the work history too')}
-          </CheckRow>
+          </Choice>
           {!unsavedTarget && (
-            <CheckRow checked={forget} onChange={setForget}>
+            <Choice control={<Checkbox checked={forget} onChange={setForget} />}>
               {t('Remove this server from the list afterwards')}
-            </CheckRow>
+            </Choice>
           )}
         </div>
-      </ConfirmDialog>
+      </Dialog>
     );
   }
   if (phase === 'running') {

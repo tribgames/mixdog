@@ -14,9 +14,12 @@ import { errorMessageText } from '../ErrorNotice';
 import { t } from '../i18n';
 import { subscribeSetupChanges } from '../setup-change-refresh';
 import { useLeadMainRoute } from '../workflows-main-route';
-import { Group } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import './network-proxy-settings.css';
+import { TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
 
 const EXCEPTIONS_PLACEHOLDER = ['localhost', '*.company.local'].join(', ');
 const OPEN_EVENT = 'mixdog:open-network-proxy';
@@ -125,58 +128,28 @@ function CheckOutcome({ check }: { check: DesktopNetworkProxyCheck }) {
   );
 }
 
-function ProxyRow({
-  title,
-  description,
-  error,
-  children,
-  rowRef,
-}: {
-  title: string;
-  description: ReactNode;
-  error?: boolean;
-  children: ReactNode;
-  rowRef?: React.Ref<HTMLDivElement>;
-}) {
-  return (
-    <div className="mixdog-settings__row network-proxy-row" ref={rowRef}>
-      <div className="mixdog-settings__copy">
-        <span className="mixdog-settings__row-title">{title}</span>
-        <span className={`mixdog-settings__row-desc${error ? ' network-proxy-error' : ''}`}>{description}</span>
-      </div>
-      <div className="settings-row-control">{children}</div>
-    </div>
-  );
-}
-
-/** A text field that saves on blur or Enter, restores on Escape, and shows `invalid` as a red outline. */
+/** A text field that saves on blur or Enter and restores on Escape. */
 function ProxyInput({
-  label,
   value,
   placeholder,
-  invalid,
   disabled,
   onSave,
 }: {
-  label: string;
   value: string;
   placeholder: string;
-  invalid: boolean;
   disabled: boolean;
   onSave(value: string): void;
 }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   return (
-    <input
-      className="network-proxy-input"
-      aria-label={label}
-      aria-invalid={invalid || undefined}
+    <TextField
+      width={260}
       disabled={disabled}
       value={text}
       placeholder={placeholder}
       spellCheck={false}
-      onChange={(event) => setText(event.currentTarget.value)}
+      onChange={setText}
       onBlur={() => {
         if (text.trim() !== value) onSave(text.trim());
       }}
@@ -310,11 +283,9 @@ export function NetworkProxyGroup({ active }: Pick<PanelContext, 'active'>) {
     return loadFailed ? (
       <div ref={groupRef}>
         <Group title={t('Network proxy')}>
-          <ProxyRow title={t('Proxy')} description={t('Could not read the proxy settings.')} error>
-            <button type="button" className="network-proxy-button" onClick={load}>
-              {t('Try again')}
-            </button>
-          </ProxyRow>
+          <Row title={t('Proxy')} error={t('Could not read the proxy settings.')} layout="auto">
+            <Button onClick={load}>{t('Try again')}</Button>
+          </Row>
         </Group>
       </div>
     ) : null;
@@ -348,43 +319,37 @@ export function NetworkProxyGroup({ active }: Pick<PanelContext, 'active'>) {
   return (
     <div ref={groupRef}>
       <Group title={t('Network proxy')} description={t('Proxy for AI services (provider setup, sign-in, and chats).')}>
-        <ProxyRow
+        <Row
           title={t('Proxy')}
-          description={
-            modeError ||
-            (loadFailed
-              ? t('Could not refresh the proxy settings.')
-              : withCode(
-                  routeDescription(mode, draftManual ? { ...settings.route, error: 'no-address' } : settings.route)
-                ))
-          }
-          error={Boolean(modeError) || loadFailed}
+          description={withCode(
+            routeDescription(mode, draftManual ? { ...settings.route, error: 'no-address' } : settings.route)
+          )}
+          error={modeError || (loadFailed ? t('Could not refresh the proxy settings.') : undefined)}
         >
-          <select
-            className="network-proxy-select"
-            aria-label={t('How the proxy is used')}
+          <Select
+            label={t('How the proxy is used')}
             value={mode}
             disabled={saving}
-            onChange={(event) => choose(event.currentTarget.value as NetworkProxyMode)}
-          >
-            <option value="system">{t('Use system settings')}</option>
-            <option value="manual">{t('Manual')}</option>
-            <option value="off">{t('Off')}</option>
-          </select>
-        </ProxyRow>
+            options={[
+              { value: 'system', label: t('Use system settings') },
+              { value: 'manual', label: t('Manual') },
+              { value: 'off', label: t('Off') },
+            ]}
+            onChange={(next) => choose(next as NetworkProxyMode)}
+          />
+        </Row>
         {mode === 'manual' && (
           <>
-            <ProxyRow
+            <Row
               title={t('Proxy address')}
-              description={errors.url ?? t('You can use an http, https or socks5 address.')}
-              error={Boolean(errors.url)}
+              description={t('You can use an http, https or socks5 address.')}
+              error={errors.url}
+              layout="auto"
             >
               <ProxyInput
-                label={t('Proxy address')}
                 value={settings.url}
                 disabled={saving}
                 placeholder="http://proxy.company.com:8080"
-                invalid={Boolean(errors.url)}
                 onSave={(url) => {
                   if (!url) {
                     setErrors({ url: t('Enter the proxy address.') });
@@ -393,45 +358,38 @@ export function NetworkProxyGroup({ active }: Pick<PanelContext, 'active'>) {
                   void save({ mode: 'manual', url }, 'url');
                 }}
               />
-            </ProxyRow>
-            <ProxyRow
+            </Row>
+            <Row
               title={t('Exceptions')}
-              description={errors.exceptions ?? t('Comma-separated addresses bypassing the proxy.')}
-              error={Boolean(errors.exceptions)}
+              description={t('Comma-separated addresses bypassing the proxy.')}
+              error={errors.exceptions}
+              layout="auto"
             >
               <ProxyInput
-                label={t('Exceptions')}
                 value={settings.exceptions}
                 disabled={saving}
                 placeholder={EXCEPTIONS_PLACEHOLDER}
-                invalid={Boolean(errors.exceptions)}
                 onSave={(exceptions) => void save({ exceptions }, 'exceptions')}
               />
-            </ProxyRow>
+            </Row>
           </>
         )}
-        <ProxyRow
+        <Row
           title={t('Check connection')}
-          error={check === 'failed'}
+          layout="auto"
+          error={check === 'failed' ? t('Could not run the connection check. Try again.') : undefined}
           description={
-            check === 'failed' ? (
-              t('Could not run the connection check. Try again.')
-            ) : check === null || check === 'running' ? (
+            check === 'failed' || check === null || check === 'running' ? (
               t('Tries to connect to {{host}} with the current settings.', { host })
             ) : (
               <CheckOutcome check={check} />
             )
           }
         >
-          <button
-            type="button"
-            className="network-proxy-button"
-            disabled={checking || draftManual || saving}
-            onClick={runCheck}
-          >
+          <Button busy={checking} disabled={draftManual || saving} onClick={runCheck}>
             {checking ? t('Checking…') : check === 'failed' || (check && !check.ok) ? t('Check again') : t('Check')}
-          </button>
-        </ProxyRow>
+          </Button>
+        </Row>
       </Group>
     </div>
   );

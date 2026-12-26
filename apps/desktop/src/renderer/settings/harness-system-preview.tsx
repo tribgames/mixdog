@@ -7,10 +7,11 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
 import { registerMobileBack } from '../mobile-back';
 import { copyTextToClipboard } from '../text-format';
-import { ActionButton } from './capability-controls';
 import { count as formatCount } from './capability-data';
 import { buildPreviewStages, renderHighlightedPrompt } from './harness-shared';
 import type { HarnessPreviewOptions, HarnessPreviewResult, HarnessPreviewTool } from './harness-types';
+import { TextArea } from '../ui/fields';
+import { Button, IconButton } from '../ui/primitives';
 
 const PART_SEPARATOR = '\n\n---\n\n';
 
@@ -109,9 +110,7 @@ export function HarnessSystemPreview({ fetchPreview, onBack }: HarnessSystemPrev
   return (
     <section className="harness-preview harness-system-preview" aria-label={t('Preview')}>
       <div className="harness-preview-head harness-system-preview-head">
-        <button type="button" className="harness-system-preview-back" aria-label={t('Back')} onClick={onBack}>
-          <ArrowLeft aria-hidden="true" size={16} />
-        </button>
+        <IconButton icon={<ArrowLeft aria-hidden="true" size={16} />} label={t('Back')} onClick={onBack} />
         <h2 ref={headingRef} className="harness-system-preview-title" tabIndex={-1}>
           {t('Preview')}
         </h2>
@@ -121,16 +120,17 @@ export function HarnessSystemPreview({ fetchPreview, onBack }: HarnessSystemPrev
           {!error && preview && (
             <p className="harness-preview-meta">{t('{{count}} chars', { count: formatCount(charCount) })}</p>
           )}
-          <ActionButton disabled={loading || !activeText} onClick={() => void handleCopy()}>
+          <Button disabled={loading || !activeText} onClick={() => void handleCopy()}>
             {copied ? t('Copied') : t('Copy')}
-          </ActionButton>
+          </Button>
         </div>
       </div>
       {manualCopyVisible && activeText && (
-        <textarea
+        <TextArea
           ref={fallbackCopyRef}
-          className="harness-textarea harness-preview-copy-fallback"
-          aria-label={t('Prompt text for manual copy')}
+          mono
+          rows={8}
+          label={t('Prompt text for manual copy')}
           value={activeText}
           readOnly
         />
@@ -147,7 +147,7 @@ export function HarnessSystemPreview({ fetchPreview, onBack }: HarnessSystemPrev
         <div className="mx-empty-state" ref={emptyStateHost}>
           <div className="harness-preview-empty">
             <p>{t('The assembled prompt is empty.')}</p>
-            <ActionButton onClick={onBack}>{t('Back to editing')}</ActionButton>
+            <Button onClick={onBack}>{t('Back to editing')}</Button>
           </div>
         </div>
       )}

@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
 
 import { t } from '../i18n';
 import type { PanelContext, RecordValue } from './capability-data';
 import { record, rows } from '../record-utils';
+import { Entries, Entry } from '../ui/entries';
+import { FieldNote } from '../ui/field';
+import { PasswordField, TextField } from '../ui/fields';
+import { Row } from '../ui/group';
+import { Segmented } from '../ui/segments';
 
 const ENV_CHECK_DEBOUNCE_MS = 300;
 // The primary key and its additional keys make provider-accounts.mjs MAX_ACCOUNTS (20).
@@ -37,51 +41,38 @@ export function CustomProviderExtraKeys({
   onChange(values: ExtraKeyRow[]): void;
 }) {
   return (
-    <>
-      {/* biome-ignore lint/a11y/noLabelWithoutControl: titles the key rows below, each with its own aria-label. */}
-      <label>{t('Additional keys')}</label>
-      <p className="settings-custom-provider-note">
-        {t('Additional keys are used in order when one hits its usage limit.')}
-      </p>
-      {values.length > 0 && (
-        <div className="extensions-mcp-list-rows">
-          {values.map((row, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: key rows are edited by position and never reorder.
-            <div className="extensions-mcp-list-row" key={index}>
-              <input
-                type="password"
-                value={row.apiKey}
-                disabled={disabled}
-                autoComplete="new-password"
-                aria-label={t('Additional key {{number}}', { number: String(index + 1) })}
-                placeholder={row.id ? t('Leave blank to keep the saved key') : t('API key')}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  onChange(values.map((entry, rowIndex) => (rowIndex === index ? { ...entry, apiKey: value } : entry)));
-                }}
-              />
-              <button
-                type="button"
-                aria-label={t('Remove additional key {{number}}', { number: String(index + 1) })}
-                disabled={disabled}
-                onClick={() => onChange(values.filter((_, rowIndex) => rowIndex !== index))}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-      <button
-        type="button"
-        className="extensions-mcp-list-add"
+    <Row
+      title={t('Additional keys')}
+      description={t('Additional keys are used in order when one hits its usage limit.')}
+      layout="wide"
+    >
+      <Entries
+        addLabel={t('Add key')}
         disabled={disabled || values.length >= MAX_EXTRA_KEYS}
-        onClick={() => onChange([...values, { apiKey: '' }])}
+        onAdd={() => onChange([...values, { apiKey: '' }])}
       >
-        <Plus aria-hidden="true" size={16} />
-        {t('Add key')}
-      </button>
-    </>
+        {values.map((row, index) => (
+          <Entry
+            // biome-ignore lint/suspicious/noArrayIndexKey: key rows are edited by position and never reorder.
+            key={index}
+            removeLabel={t('Remove additional key {{number}}', { number: String(index + 1) })}
+            disabled={disabled}
+            onRemove={() => onChange(values.filter((_, rowIndex) => rowIndex !== index))}
+          >
+            <PasswordField
+              label={t('Additional key {{number}}', { number: String(index + 1) })}
+              value={row.apiKey}
+              disabled={disabled}
+              autoComplete="new-password"
+              placeholder={row.id ? t('Leave blank to keep the saved key') : t('API key')}
+              onChange={(value) =>
+                onChange(values.map((entry, rowIndex) => (rowIndex === index ? { ...entry, apiKey: value } : entry)))
+              }
+            />
+          </Entry>
+        ))}
+      </Entries>
+    </Row>
   );
 }
 
@@ -116,7 +107,6 @@ export function useKeyEnvPresence(run: PanelContext['run'], uid: string, checked
 /** The API key source (typed in, or read from an environment variable), its
  *  field, and the variable's presence hint. */
 export function CustomProviderKeyFields({
-  keyId,
   envMode,
   envName,
   envValid,
@@ -130,7 +120,6 @@ export function CustomProviderKeyFields({
   onEnvName,
   onApiKey,
 }: {
-  keyId: string;
   envMode: boolean;
   envName: string;
   envValid: boolean;
@@ -150,58 +139,50 @@ export function CustomProviderKeyFields({
     ? t('Environment variable found. The key is read each time and is not stored.')
     : t('{{name}} was not found yet. If you just set it, restart the app to apply it.', { name: envName.trim() });
   return (
-    <>
-      <div className="settings-custom-provider-key-row">
-        <label htmlFor={keyId}>{envMode ? t('API key environment variable') : t('API key')}</label>
-        {/* biome-ignore lint/a11y/useSemanticElements: a div button group, same as the MCP transport picker. */}
-        <div className="mx-segmented mx-segmented-compact" role="group" aria-label={t('API key source')}>
-          {[
-            { env: false, label: t('Direct input') },
-            { env: true, label: t('Environment variable') },
-          ].map((option) => (
-            <button
-              key={option.label}
-              type="button"
-              aria-pressed={envMode === option.env}
-              disabled={disabled || keyless}
-              onClick={() => onEnvMode(option.env)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      </div>
+    <Row
+      title={envMode ? t('API key environment variable') : t('API key')}
+      layout="wide"
+      side={
+        <Segmented
+          size="sm"
+          label={t('API key source')}
+          value={envMode ? 'env' : 'typed'}
+          disabled={disabled || keyless}
+          options={[
+            { value: 'typed', label: t('Direct input') },
+            { value: 'env', label: t('Environment variable') },
+          ]}
+          onChange={(next) => onEnvMode(next === 'env')}
+        />
+      }
+    >
       {envMode ? (
-        <input
-          id={keyId}
-          type="text"
-          className="settings-custom-provider-env"
+        <TextField
+          mono
           value={envName}
           disabled={disabled || keyless}
           required={!keyless}
-          aria-invalid={envName.trim() !== '' && !envValid}
+          invalid={envName.trim() !== '' && !envValid}
           autoComplete="off"
           spellCheck={false}
           placeholder="MY_API_KEY"
-          onChange={(event) => onEnvName(event.target.value)}
+          onChange={onEnvName}
         />
       ) : (
-        <input
-          id={keyId}
-          type="password"
+        <PasswordField
           value={apiKey}
           disabled={disabled || keyless}
           required={!keyless && needsKey}
           autoComplete="new-password"
           placeholder={keyPlaceholder}
-          onChange={(event) => onApiKey(event.target.value)}
+          onChange={onApiKey}
         />
       )}
       {envMode && !keyless && envFound !== null && (
-        <p className={`settings-custom-provider-hint ${envFound ? 'ok' : 'warn'}`} role="status">
-          {envHint}
-        </p>
+        <div role="status">
+          <FieldNote>{envHint}</FieldNote>
+        </div>
       )}
-    </>
+    </Row>
   );
 }

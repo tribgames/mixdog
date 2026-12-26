@@ -361,7 +361,7 @@ test('search highlights matches and steps through them', async (t) => {
       new f.dom.window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })
     );
   });
-  const input = f.doc.querySelector('.rich-markdown-search-input');
+  const input = f.doc.querySelector('.rich-markdown-search input');
   assert.ok(input);
   const setter = Object.getOwnPropertyDescriptor(f.dom.window.HTMLInputElement.prototype, 'value').set;
   await act(async () => {

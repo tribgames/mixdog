@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { DesktopApi, DesktopBrowserImportProfile, DesktopCookieAutoImportStatus } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t, uiFormatLocale } from '../i18n';
-import { ActionButton, Group, SelectRow, ToggleRow } from './capability-controls';
+import { SelectRow, ToggleRow } from './capability-controls';
 import { watchSettingsRead } from './read-recovery';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 
 type CookieAutoImportApi = Partial<
   Pick<
@@ -174,9 +176,9 @@ export function CookieAutoImportGroup({
             <span className="mixdog-settings__row-desc">{t('Chrome key saved on this PC (encrypted).')}</span>
           </div>
           <div className="settings-row-control">
-            <ActionButton disabled={busy} onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}>
+            <Button disabled={busy} onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}>
               {t('Forget saved key')}
-            </ActionButton>
+            </Button>
           </div>
         </div>
       )}

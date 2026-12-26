@@ -1,10 +1,11 @@
 import { defaultRangeExtractor, observeElementRect, type Range, useVirtualizer } from '@tanstack/react-virtual';
-import { Search, X } from 'lucide-react';
 import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopGitStatus, DesktopWorkspaceTextFileResult } from '../shared/contract';
 import { ErrorNotice } from './ErrorNotice';
 import { FilesRootPane, SetiFileIcon } from './ExplorerTree';
 import { t } from './i18n';
+import { SearchField } from './ui/fields';
+import { Segmented } from './ui/segments';
 import { cancelEditorPanePrefetch, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { useWorkspaceSearch, type SearchContentResults, type SearchNameResults } from './use-workspace-search';
 import { emptyStateHost } from './empty-state-host';
@@ -452,30 +453,26 @@ export const SearchPane = memo(function SearchPane({
         {pending ? t('Searching…') : ''}
       </span>
       <div className="workbench-explorer-search">
-        <label className="workbench-search-input">
-          <Search size={14} aria-hidden="true" />
-          <input
-            ref={searchInputRef}
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={contentsMode ? t('Search text') : t('Search files')}
-            aria-label={contentsMode ? t('Search text in project files') : t('Search project files by name')}
-          />
-          {query && (
-            <button type="button" aria-label={t('Clear search')} onClick={() => setQuery('')}>
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </label>
+        <SearchField
+          ref={searchInputRef}
+          size="sm"
+          value={query}
+          onChange={setQuery}
+          placeholder={contentsMode ? t('Search text') : t('Search files')}
+          label={contentsMode ? t('Search text in project files') : t('Search project files by name')}
+        />
         <div className="workbench-search-mode-row">
-          <div className="workbench-search-mode" role="tablist" aria-label={t('Search mode')}>
-            <button type="button" role="tab" aria-selected={!contentsMode} onClick={() => setSearchMode('names')}>
-              {t('Names')}
-            </button>
-            <button type="button" role="tab" aria-selected={contentsMode} onClick={() => setSearchMode('contents')}>
-              {t('Contents')}
-            </button>
-          </div>
+          <Segmented
+            size="sm"
+            fill
+            label={t('Search mode')}
+            value={contentsMode ? 'contents' : 'names'}
+            options={[
+              { value: 'names', label: t('Names') },
+              { value: 'contents', label: t('Contents') },
+            ]}
+            onChange={(next) => setSearchMode(next)}
+          />
           {!headerActionSlot && <div className="workbench-explorer-actions" ref={setExplorerActions} />}
         </div>
       </div>

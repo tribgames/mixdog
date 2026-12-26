@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from 'react'
 import { MxIcon } from '../MxIcon';
 import { OpenSelect, type OpenSelectOption, type OpenSelectProps } from '../OpenSelect';
 import { classes } from './classes';
-import { type ControlNameProps, type ControlSize, useControlName } from './field';
+import { type ControlNameProps, type ControlSize, useControlName, useOwned } from './field';
 import './select.css';
 
 const pickClass = (size?: ControlSize) => classes('mx-field mx-pick', size === 'sm' && 'is-sm');
@@ -18,6 +18,7 @@ export function Select<T extends string = string>({
   id,
   size,
   width,
+  align,
   ...props
 }: ControlNameProps &
   Pick<
@@ -46,6 +47,7 @@ export function Select<T extends string = string>({
     width?: number;
   }) {
   const name = useControlName({ label, invalid, id });
+  const owned = useOwned();
   return (
     <span
       className={classes('mx-pick-room', Boolean(width) && 'is-own')}
@@ -53,6 +55,8 @@ export function Select<T extends string = string>({
     >
       <OpenSelect
         {...props}
+        // A row's select ends at the row's edge, so a wider list grows to the left.
+        align={align ?? (owned ? 'end' : 'start')}
         className={pickClass(size)}
         id={name.id}
         ariaLabel={name['aria-label']}

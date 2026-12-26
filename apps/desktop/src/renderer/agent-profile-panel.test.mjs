@@ -187,7 +187,7 @@ test('a save or delete that ends after the panel moved to another bot lands on t
   const hero = () => document.querySelector('.agent-profile-hero')?.textContent ?? '';
   await render(pane('sess_home_land-first'));
   await settle();
-  await type(document.querySelector('textarea[aria-label="PERSONA.md"]'), '첫 봇 편집');
+  await type(document.querySelector('textarea[aria-label="Personality"]'), '첫 봇 편집');
   await act(async () =>
     document
       .querySelector('.agent-profile-form')
@@ -250,7 +250,7 @@ test('switching to a bot not read yet holds the previous bot in every part: prof
     },
   };
   const pane = (sessionId) => React.createElement(AgentProfilePane, { sessionId, active: true, api, models });
-  const heartbeat = () => document.querySelector('[data-heartbeat-switch] input').checked;
+  const heartbeat = () => document.querySelector('.agent-profile-heartbeat input').checked;
   const switches = () => document.querySelectorAll('[data-connector-switches="agent"] input[type="checkbox"]').length;
   await render(pane('sess_home_held-first'));
   await settle();

@@ -1,6 +1,9 @@
 /* The avatar editor's "My image" list, wherever the editor shows: the bot
    create dialog (sidebar, no Routines sheet loaded) and the agent profile. */
 
+.agent-create-look > :is(.agent-avatar-picker, .agent-avatar-states) {
+  align-self: stretch;
+}
 /* My image: one row per motion state. */
 .agent-avatar-states {
   display: flex;
@@ -67,28 +70,12 @@
   font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-medium);
 }
-.agent-avatar-state-text > small,
-.agent-avatar-states > p {
+.agent-avatar-state-text > small {
   margin: 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
-.agent-avatar-state-actions > button {
-  flex: none;
-  min-height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-/* Phone: every target is 44dp. */
-html[data-mixdog-mobile-tabs] .agent-avatar-state-actions > button {
-  min-height: var(--mx-touch);
-}
+/* Phone: the picture is a 44dp target, as the buttons are. */
 html[data-mixdog-mobile-tabs] .agent-avatar-state-thumb {
   width: var(--mx-touch);
   height: var(--mx-touch);

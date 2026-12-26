@@ -103,8 +103,6 @@ test('the default look paints the destructive button and the drop label with the
   const buttons = (mode) => `:root[data-mixdog-theme="${mode}"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
   :is(
     .schedules-dialog footer button.danger,
-    .settings-confirm-dialog > footer button.danger,
-    .settings-oauth-dialog > footer button.danger,
     .onboarding-dialog > footer button.danger,
     .mx-dialog > footer button.danger,
     .mx-button:is(.is-danger, .is-quiet-danger)

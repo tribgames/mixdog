@@ -267,12 +267,12 @@ test('account rows show every usage window, the limit holding them and the switc
   assert.equal(row('expired').querySelector('.provider-account-meta').textContent, 'Shown after signing in again');
   assert.equal(row('expired').classList.contains('is-dim'), true);
   assert.equal(row('codex').classList.contains('is-dim'), false);
-  const pills = (id) => [...row(id).querySelectorAll('.settings-status')].map((pill) => pill.textContent);
+  const pills = (id) => [...row(id).querySelectorAll('.mx-chip')].map((pill) => pill.textContent);
   assert.deepEqual(pills('codex'), ['In use']);
   assert.deepEqual(pills('claude'), ['Fable limit']);
   assert.deepEqual(pills('spent'), ['Limit reached']);
   assert.deepEqual(pills('expired'), ['Reauth required']);
-  assert.ok(row('spent').querySelector('.provider-account-use'), 'a spent account can still be picked');
+  assert.ok(row('spent').querySelector('[data-account-use]'), 'a spent account can still be picked');
   // The usage block sits between the identity and the actions.
   assert.deepEqual(
     [...row('codex').querySelector('.provider-account-row').children].map((cell) => cell.className),
@@ -299,7 +299,7 @@ test('the switching policy menu shows the current policy, survives a programmati
     },
   };
   await render(React.createElement(ProviderAccountsList, { api, provider: 'anthropic-oauth', title: 'Anthropic' }));
-  const policy = () => document.querySelector('.provider-accounts-policy');
+  const policy = () => document.querySelector('.provider-accounts-heading-actions [aria-haspopup="menu"]');
   assert.equal(policy().textContent, 'SwitchSwitch at limit');
   assert.equal(document.querySelector('[role="menu"]'), null);
   await act(async () => policy().click());
@@ -325,7 +325,7 @@ test('the switching policy menu shows the current policy, survives a programmati
   assert.equal(document.querySelector('[role="menu"]'), null);
   assert.equal(policy().textContent, 'SwitchMost headroom first');
 
-  await act(async () => document.querySelector('.provider-accounts-refresh').click());
+  await act(async () => document.querySelector('[aria-label="Refresh usage"]').click());
   assert.deepEqual(writes.at(-1), { refreshUsage: true });
   assert.equal(writes.length, 2);
   assert.equal(document.querySelector('[role="alert"]'), null);
@@ -345,7 +345,7 @@ test('refreshing usage re-measures through the dashboard; a single account keeps
     },
   };
   await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
-  const button = document.querySelector('.provider-accounts-refresh');
+  const button = document.querySelector('[aria-label="Refresh usage"]');
   assert.ok(button, 'one account has a refresh action');
   dashboardArgs.length = 0;
   await act(async () => button.click());
@@ -384,7 +384,7 @@ test('refreshing usage also refreshes the rosters the sidebar and rail show unde
   );
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.equal(document.querySelector('[data-sidebar]').textContent, '10');
-  await act(async () => document.querySelector('.provider-accounts-refresh').click());
+  await act(async () => document.querySelector('[aria-label="Refresh usage"]').click());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.equal(document.querySelector('[data-sidebar]').textContent, '70');
 });
@@ -403,7 +403,10 @@ test('a roster saved before switching policies shows auto off as Manual', async 
     },
   };
   await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
-  assert.equal(document.querySelector('.provider-accounts-policy').textContent, 'SwitchManual');
+  assert.equal(
+    document.querySelector('.provider-accounts-heading-actions [aria-haspopup="menu"]').textContent,
+    'SwitchManual'
+  );
 });
 
 test('an account has one usage cap: one dropdown under its read-only meters sets it, no cap clears it, and the cap shows where reached', async (t) => {
@@ -455,7 +458,7 @@ test('an account has one usage cap: one dropdown under its read-only meters sets
   assert.equal(document.querySelector('.provider-accounts-cap-note').textContent.length > 0, true);
   // The capped account: a warning in place of the provider's limit, its window marked at the cap.
   assert.deepEqual(
-    [...row('b').querySelectorAll('.settings-status')].map((pill) => pill.textContent),
+    [...row('b').querySelectorAll('.mx-chip')].map((pill) => pill.textContent),
     ['Usage cap reached']
   );
   assert.ok(row('b').querySelector('.provider-account-usage > span[data-at-cap]'));

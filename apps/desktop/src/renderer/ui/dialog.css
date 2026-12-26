@@ -90,6 +90,16 @@
   font-size: calc(16px * var(--mx-content-scale, 1));
   line-height: calc(24px * var(--mx-content-scale, 1));
 }
+.mx-dialog-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--mx-icon-muted);
+}
+.mx-dialog-icon > svg {
+  width: 18px;
+  height: 18px;
+}
 .mx-dialog-tools {
   flex: 0 1 auto;
   min-width: 0;
@@ -165,6 +175,8 @@ html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
   margin: 0;
   color: var(--mx-text-muted);
   overflow-wrap: anywhere;
+  /* A text built as lines (a list of files) keeps them. */
+  white-space: pre-line;
 }
 .mx-dialog-text:lang(ko) {
   word-break: keep-all;

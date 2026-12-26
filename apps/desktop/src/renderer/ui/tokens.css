@@ -48,13 +48,12 @@
   --mx-icon-2xl: 24px;
 }
 
-/* THE text-button spec, shared by the dialog footers (30-dialogs.css), the
-   settings footer (.settings-action), the connection dialogs (.conn-btn) and
+/* THE text-button spec, shared by the dialog footers (30-dialogs.css) and
    the shared Button (.mx-button). Declared on the buttons, not :root, so each
    plate resolves against the button's own scope: a skin preview's accent or
    the danger guard's ink and plate. Secondary = the settings dropdown
    trigger's plate; primary = the accent fill. */
-:where(.mx-button, .settings-action, .conn-btn, footer button) {
+:where(.mx-button, footer button) {
   --mx-btn-height: var(--mx-control-md);
   --mx-btn-height-compact: var(--mx-control-sm);
   --mx-btn-pad: var(--mx-space-3);

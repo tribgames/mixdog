@@ -78,9 +78,6 @@ export interface CapabilitySettingsProps {
    *  it. Hosts that never pass these keep the list-only rendering. */
   createOpen?: boolean;
   onCreateOpenChange?: (open: boolean) => void;
-  /** Sidebar hosts: confirmations render into document.body, because the
-   *  sidebar clips fixed layers to itself. */
-  portalConfirm?: boolean;
 }
 
 export interface PanelContext {
@@ -96,6 +93,8 @@ export interface PanelContext {
     silent?: boolean,
     errorMode?: 'toast' | 'throw'
   ): Promise<T | undefined>;
+  /** `run` for a `Switch`: ends once `data` holds what was stored. */
+  save<T = unknown>(capability: DesktopCapability, args: unknown[]): Promise<T | undefined>;
   /** Re-read just the plugin/skill/MCP sections, without a full sweep. */
   refreshExtensions(): Promise<void>;
   /** Re-read just the instruction-file and harness-meta sections, without a full sweep. */

@@ -3,9 +3,11 @@ import { useState } from 'react';
 
 import type { DesktopSshConfigSummary, DesktopSshHopKey } from '../../shared/contract-ssh';
 import { t } from '../i18n';
-import { ConnDialog } from './connection-dialogs';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Button } from '../ui/primitives';
 import { AddressRow } from './pair-code';
-import { CancelButton, SummaryRows } from './ssh-connect-views';
+import { SummaryRows } from './ssh-connect-views';
 import type { View } from './ssh-connect-view';
 
 function hopStatusText(status: DesktopSshHopKey['status']): string {
@@ -48,25 +50,18 @@ function ReplaceKeyForm({ host, onReplace }: { host: string; onReplace(typedName
         {t('Replace the key only if you know why it changed. To confirm, type the server name {{host}}.', { host })}
       </p>
       <p className="conn-note">{t('Only the key saved for this address is replaced.')}</p>
-      <input
-        type="text"
-        className="conn-input"
-        aria-label={t('Server name')}
+      <TextField
+        label={t('Server name')}
         placeholder={host}
         autoComplete="off"
         spellCheck={false}
         value={typed}
-        onChange={(event) => setTyped(event.currentTarget.value)}
+        onChange={setTyped}
       />
       <div>
-        <button
-          type="button"
-          className="conn-btn conn-btn--danger"
-          disabled={!matches}
-          onClick={() => onReplace(typed.trim())}
-        >
+        <Button variant="danger" disabled={!matches} onClick={() => onReplace(typed.trim())}>
           {t('Replace key')}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -88,9 +83,9 @@ function ReplaceKey({
   } else if (replace.replaceable) {
     action = (
       <div>
-        <button type="button" className="conn-link" onClick={() => setOpen(true)}>
+        <Button variant="quiet" size="sm" onClick={() => setOpen(true)}>
           {t('Advanced · Replace the key')}
-        </button>
+        </Button>
       </div>
     );
   }
@@ -110,32 +105,21 @@ export function SshTrustDialog({
   summary,
   onConfirm,
   onCancel,
-  onClose,
 }: {
   view: Extract<View, { kind: 'trust' }>;
   shown: { target: string; name: string };
   summary: DesktopSshConfigSummary | null;
   onConfirm(): void;
   onCancel(): void;
-  onClose(): void;
 }) {
   return (
-    <ConnDialog
-      viewKey="trust"
-      onEscape={onClose}
+    <Dialog
+      size="small"
       title={t('First time connecting to this server')}
-      description={t('Connect only if this is a server you manage.')}
-      role="alertdialog"
-      scrimCloses={false}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <CancelButton onCancel={onCancel} />
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onConfirm}>
-            {t('Connect')}
-          </button>
-        </>
-      }
+      text={t('Connect only if this is a server you manage.')}
+      mustAnswer
+      onClose={onCancel}
+      main={{ label: t('Connect'), onClick: onConfirm }}
     >
       <div className="conn-claim">
         <div className="conn-device">
@@ -167,7 +151,7 @@ export function SshTrustDialog({
           )}
         </p>
       </div>
-    </ConnDialog>
+    </Dialog>
   );
 }
 
@@ -184,21 +168,14 @@ export function SshChangedDialog({
   onClose(): void;
 }) {
   return (
-    <ConnDialog
-      viewKey="changed"
-      onEscape={onClose}
+    <Dialog
+      size="small"
       title={t('The server’s fingerprint has changed')}
-      description={t('For your safety, the connection was not made.')}
-      role="alertdialog"
-      scrimCloses={false}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onClose}>
-            {t('Close')}
-          </button>
-        </>
-      }
+      text={t('For your safety, the connection was not made.')}
+      mustAnswer
+      onClose={onClose}
+      cancel={false}
+      main={{ label: t('Close'), onClick: onClose }}
     >
       <div className="conn-claim">
         {view.previous && view.current && (
@@ -222,6 +199,6 @@ export function SshChangedDialog({
         </p>
         {view.replace && <ReplaceKey replace={view.replace} onReplace={onReplace} />}
       </div>
-    </ConnDialog>
+    </Dialog>
   );
 }

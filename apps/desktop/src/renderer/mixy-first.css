@@ -16,29 +16,3 @@
   box-shadow: 0 0 0 2px var(--mx-bg-layer-1);
   color: var(--mx-chart-gold);
 }
-
-/* The Agents pane before Mixy exists: .mx-empty-state centres the line and
-   this button. */
-.mixy-empty-create {
-  min-height: 32px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-text);
-  color: var(--mx-bg-base);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.mixy-empty-create:hover {
-  background-image: linear-gradient(rgb(128 128 128 / 20%), rgb(128 128 128 / 20%));
-}
-.mixy-empty-create:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
-}
-@media (pointer: coarse) {
-  .mixy-empty-create {
-    min-height: 44px;
-  }
-}

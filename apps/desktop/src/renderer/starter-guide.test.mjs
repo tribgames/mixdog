@@ -182,7 +182,7 @@ test('the guide counts real provider and project state and lists the steps in gu
 /** The empty Agents pane's create button (MixyEmptyState), laid out. */
 function mixyCreateButton(t) {
   const create = document.createElement('button');
-  create.className = 'mixy-empty-create';
+  create.dataset.mixyCreate = '';
   create.getBoundingClientRect = () => ({ top: 120, left: 40, width: 180, height: 32, right: 220, bottom: 152 });
   document.body.append(create);
   t.after(() => create.remove());
@@ -576,8 +576,8 @@ async function projectAddStop(t) {
 
 test('the add-project stop steps aside for its form and carries on once it closes, added or not', async (t) => {
   const add = await projectAddStop(t);
-  const form = document.createElement('div');
-  form.className = 'projects-add-dialog';
+  const form = document.createElement('input');
+  form.name = 'project-name';
   add.addEventListener('click', () => document.body.append(form));
   await click(add);
   await settle();

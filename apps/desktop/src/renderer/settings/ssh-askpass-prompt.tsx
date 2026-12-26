@@ -1,9 +1,11 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { DesktopSshAskpass } from '../../shared/contract-ssh';
 import { t } from '../i18n';
 import { sshAskpassReply, subscribeSshAskpass } from '../connections-core-api';
-import { ConnDialog } from './connection-dialogs';
+import { Dialog } from '../ui/dialog';
+import { PasswordField, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
 
 type Question = DesktopSshAskpass & { kind: 'passphrase' | 'password' | 'otp' | 'other' };
 
@@ -48,7 +50,7 @@ function titleFor(kind: Question['kind']): string {
   return t('Verification code');
 }
 
-/** Asks for one secret in the connect dialog's frame. It is kept in memory for
+/** Asks for one secret in a dialog of its own. It is kept in memory for
  *  this connection only and never stored. Cancelling answers ssh with nothing. */
 export function SshAskpassPrompt({
   question,
@@ -60,59 +62,39 @@ export function SshAskpassPrompt({
   onAnswer(secret: string | null): void;
 }) {
   const [value, setValue] = useState('');
-  const submit = (event: FormEvent): void => {
-    event.preventDefault();
-    onAnswer(value);
-  };
   useEffect(() => {
     // The question expires in main with the same clock; the dialog follows it.
     const timer = window.setTimeout(() => onAnswer(null), question.timeoutMs);
     return () => window.clearTimeout(timer);
   }, [question, onAnswer]);
+  const Secret = question.kind === 'otp' ? TextField : PasswordField;
   return (
-    <ConnDialog
+    <Dialog
+      key={question.requestId}
+      size="small"
       title={titleFor(question.kind)}
-      description={t('{{name}} asks for it to sign in.', { name })}
-      viewKey={`askpass-${question.requestId}`}
-      role="alertdialog"
-      scrimCloses={false}
-      onEscape={() => onAnswer(null)}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={() => onAnswer(null)}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" form="ssh-askpass-form" className="conn-btn conn-btn--primary">
-            {t('Continue')}
-          </button>
-        </>
-      }
+      text={`${t('{{name}} asks for it to sign in.', { name })} ${t('It is used for this connection only and is not saved.')}`}
+      mustAnswer
+      onClose={() => onAnswer(null)}
+      onSubmit={() => onAnswer(value)}
+      main={{ label: t('Continue') }}
     >
-      <form id="ssh-askpass-form" className="conn-field" onSubmit={submit}>
+      <div className="conn-stack">
         {(question.kind === 'otp' || question.kind === 'other') && question.host && (
           <p className="conn-note">{t('Request from {{host}}:', { host: question.host })}</p>
         )}
         <p className="conn-note conn-note--raw">{question.prompt.trim()}</p>
-        <input
-          type={question.kind === 'otp' ? 'text' : 'password'}
-          className="conn-input"
-          data-autofocus
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={titleFor(question.kind)}
-          value={value}
-          onChange={(event) => setValue(event.currentTarget.value)}
-        />
-        <div
-          className={`conn-field-msg${question.retry ? ' conn-field-msg--error' : ''}`}
-          role={question.retry ? 'alert' : undefined}
+      </div>
+      <Group>
+        <Row
+          title={titleFor(question.kind)}
+          titleHidden
+          layout="wide"
+          error={question.retry ? t('The server did not accept it. Enter it again.') : ''}
         >
-          {question.retry
-            ? t('The server did not accept it. Enter it again.')
-            : t('It is used for this connection only and is not saved.')}
-        </div>
-      </form>
-    </ConnDialog>
+          <Secret autoComplete="off" spellCheck={false} value={value} onChange={setValue} />
+        </Row>
+      </Group>
+    </Dialog>
   );
 }

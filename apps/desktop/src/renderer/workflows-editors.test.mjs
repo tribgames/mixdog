@@ -342,11 +342,11 @@ test('a retry after PERSONA.md failed resends only PERSONA.md, without a revisio
     });
   };
   const submit = async () => {
-    await act(async () => document.querySelector('[role="dialog"] form').requestSubmit());
+    await act(async () => document.querySelector('form[role="dialog"]').requestSubmit());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   };
-  await type('AGENT.md', 'New rules');
-  await type('PERSONA.md', 'New tone');
+  await type('How it works', 'New rules');
+  await type('Personality', 'New tone');
   core.failOnce.add('explorer-persona');
   await submit();
   assert.equal(core.files.explorer.body, 'New rules');

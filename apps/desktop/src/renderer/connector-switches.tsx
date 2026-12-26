@@ -17,8 +17,8 @@ import { ErrorNotice, errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { createKeyedReadCache } from './keyed-read-cache';
 import { subscribeSetupChanges } from './setup-change-refresh';
-import { CompactSwitch } from './settings/capability-controls';
 import { emptyStateHost } from './empty-state-host';
+import { Switch } from './ui/switch';
 
 export type ConnectorSwitchApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
 interface ConnectorSwitch {
@@ -251,7 +251,7 @@ function ConnectorSwitchRow({
         ) : (
           <span className="connector-switch-name">{row.name}</span>
         )}
-        <CompactSwitch label={row.name} checked={row.enabled} disabled={busy} onChange={onToggle} />
+        <Switch label={row.name} checked={row.enabled} disabled={busy} onChange={onToggle} />
       </div>
       {expanded && (
         <ConnectorToolPermissions

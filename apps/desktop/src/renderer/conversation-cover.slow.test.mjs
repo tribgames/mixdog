@@ -228,7 +228,7 @@ const LAYERS = {
   settings: '.mixdog-settings-v2',
   doctor: '.command-surface',
   usage: '.command-surface',
-  editor: '.schedules-dialog-layer',
+  editor: '.mx-dialog-room',
   dialog: '.mx-dialog-room',
   search: '.workbench-quick-access-layer',
   screen: '.remote-screen-overlay',
@@ -325,7 +325,7 @@ test('a card over the conversation leaves it running', async (t) => {
   const page = await launch(t);
   const frames = await page.evaluate(() =>
     record(
-      '.settings-confirm-layer',
+      '.mx-dialog-room',
       () => show('confirm'),
       () => false,
       40

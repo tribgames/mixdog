@@ -133,7 +133,6 @@ export function OpenSelect({
   const selected = options.find((option) => option.value === current);
   const routeStyle = variant === 'route';
   const classNames = className.split(/\s+/);
-  const settingsStyle = classNames.includes('settings-select');
   const contextPillStyle =
     classNames.includes('context-pill-select') ||
     classNames.includes('project-context-select') ||
@@ -152,8 +151,7 @@ export function OpenSelect({
       : null;
     const anchorRect = contextPillAnchor || rect;
     // The shared placement (anchored-panel.ts): below, left edges aligned.
-    // A settings row's trailing select aligns right edges; the composer
-    // context pills sit at the bottom of the screen ON TOP of the input, so
+    // The composer context pills sit at the bottom of the screen ON TOP of the input, so
     // they open above (the whole pill is the anchor) and fall below only
     // when above cannot hold the menu.
     const groupCount = tiles ? 0 : options.reduce((sum, option) => sum + (option.groupLabel ? 1 : 0), 0);
@@ -166,13 +164,13 @@ export function OpenSelect({
       bounds: paneBounds(trigger.current),
       preferredWidth: rowWide ? anchorRect.width : Math.max(menuMinWidth, Math.min(368, anchorRect.width)),
       naturalHeight: estimatedHeight,
-      align: align ?? (settingsStyle ? 'end' : 'start'),
+      align,
       placement: contextPillStyle ? 'above' : 'below',
     });
     const style = anchoredPanelStyle(geometry, anchorRect);
     const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : 240, style.maxHeight) };
     return rowWide ? onAnchorEdges(placed, anchorRect) : placed;
-  }, [align, contextPillStyle, menuMinWidth, menuWidth, options, settingsStyle, tiles]);
+  }, [align, contextPillStyle, menuMinWidth, menuWidth, options, tiles]);
   const rememberPosition = useCallback(() => {
     const next = readPosition();
     if (next) preparedPosition.current = next;
@@ -402,12 +400,8 @@ export function OpenSelect({
     else moveActive(event.key === 'ArrowDown' ? 1 : -1);
   };
 
-  let triggerStyle = 'default';
-  if (routeStyle) triggerStyle = 'route';
-  else if (settingsStyle) triggerStyle = 'settings';
-  // Settings selects share the app's one chevron: an up/down grabber read as a
-  // native stepper.
-  const chevron = <MxIcon name="chevron-down" size={routeStyle || settingsStyle ? 14 : 16} />;
+  const triggerStyle = routeStyle ? 'route' : 'default';
+  const chevron = <MxIcon name="chevron-down" size={routeStyle ? 14 : 16} />;
 
   return (
     <div

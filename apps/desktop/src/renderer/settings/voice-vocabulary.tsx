@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { record } from '../record-utils';
+import { TextArea } from '../ui/fields';
 import { ExtensionSection } from './extension-detail';
 
 const DROPPED_SHOWN = 8;
@@ -98,23 +99,22 @@ export function VoiceVocabularySection({
       )}
       dataAttributes={{ 'data-voice-vocabulary': '' }}
     >
-      <div className="schedules-field voice-vocabulary-field">
-        <textarea
-          aria-label={t('Dictation vocabulary')}
-          placeholder={t('One term per line')}
-          spellCheck={false}
-          value={draft}
-          disabled={disabled}
-          onChange={(event) => {
-            sent.current = null;
-            setDraft(event.currentTarget.value);
-          }}
-          onBlur={() => {
-            saveDraft({ draft, savedText, sent, onSave });
-            setDraft(enteredTerms(draft).join('\n'));
-          }}
-        />
-      </div>
+      <TextArea
+        rows={6}
+        label={t('Dictation vocabulary')}
+        placeholder={t('One term per line')}
+        spellCheck={false}
+        value={draft}
+        disabled={disabled}
+        onChange={(text) => {
+          sent.current = null;
+          setDraft(text);
+        }}
+        onBlur={() => {
+          saveDraft({ draft, savedText, sent, onSave });
+          setDraft(enteredTerms(draft).join('\n'));
+        }}
+      />
       <div className="voice-vocabulary-status" role="status" aria-live="polite">
         {!total ? (
           <span>{t('When empty, dictation works as it does now.')}</span>

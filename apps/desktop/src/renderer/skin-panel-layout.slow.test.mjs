@@ -86,17 +86,18 @@ test('panel color segmented group never overlaps its description and drops below
     ['밝은 유리', '어두운 유리', '그림 색'].forEach((label, i) => {
       seg.children[i].textContent = label;
     });
-    seg.closest('.skin-row').querySelector('.skin-row-desc').textContent = '사이드바와 메시지 패널의 색상입니다.';
+    seg.closest('.mx-row').querySelector('.mixdog-settings__row-desc').textContent =
+      '사이드바와 메시지 패널의 색상입니다.';
   });
 
   const measure = () =>
     page.evaluate(async () => {
-      const row = document.querySelector('.mx-segments[aria-label="Panel color"]').closest('.skin-row');
+      const row = document.querySelector('.mx-segments[aria-label="Panel color"]').closest('.mx-row');
       // Pretendard loads its Hangul in unicode-range slices on first use.
       await document.fonts.load('14px "Pretendard Variable"', row.textContent);
       await document.fonts.ready;
       const seg = row.querySelector('.mx-segments').getBoundingClientRect();
-      const descNode = row.querySelector('.skin-row-desc');
+      const descNode = row.querySelector('.mixdog-settings__row-desc');
       const range = document.createRange();
       range.selectNodeContents(descNode);
       const text = [...range.getClientRects()].map((r) => ({

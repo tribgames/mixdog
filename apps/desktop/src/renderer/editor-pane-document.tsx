@@ -11,6 +11,7 @@ import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice
 import { ProgressSpinner } from './ProgressSpinner';
 import { ZoomFrame, type ZoomViewport } from './ZoomFrame';
 import { scaledSize } from './zoom-range';
+import { Button } from './ui/primitives';
 
 // Horizontal padding of `.editor-pane-document` (12px each side).
 const SCROLLER_PADDING = 24;
@@ -224,8 +225,8 @@ function DocumentPages({
               // shows as a compact overlay instead of replacing the page.
               <div className={`editor-pane-document-page-error${errorOverlay}`} role="alert">
                 <span>{pageError.message}</span>
-                <button
-                  type="button"
+                <Button
+                  size="sm"
                   onClick={() => {
                     const width = Math.max(targetWidth, DEFAULT_RENDER_WIDTH);
                     for (const retried of pageError.batch) requestedWidth.current.set(retried, width);
@@ -233,7 +234,7 @@ function DocumentPages({
                   }}
                 >
                   {t('Retry')}
-                </button>
+                </Button>
               </div>
             )}
             {!pageError && !image && <ProgressSpinner size={16} className="editor-pane-spinner" aria-hidden="true" />}

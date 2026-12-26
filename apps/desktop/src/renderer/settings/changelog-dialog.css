@@ -1,16 +1,12 @@
-/* Changelog popup: rides the shared settings-confirm layer/dialog skin; only
-   the release list is styled here. */
-.settings-changelog-dialog {
-  width: min(560px, 100%);
-  --mx-dialog-max-height: 720px;
-}
+/* The releases in the changelog and What's new. */
 .settings-changelog-list {
+  flex: 1 1 auto;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 4px;
-  padding: 4px var(--mx-dialog-inset) 20px;
+  padding: 4px var(--edge) 20px;
   overflow-y: auto;
   outline: none;
 }
@@ -62,12 +58,4 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
-}
-.settings-changelog-current {
-  padding: 0 6px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-accent);
-  box-shadow: inset 0 0 0 1px currentColor;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-medium);
 }

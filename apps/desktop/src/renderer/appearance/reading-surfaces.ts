@@ -286,21 +286,21 @@ const TOOL_ROW_HEADER = rule(
   'var(--mx-card-header-surface)'
 );
 const DANGER_BUTTON = rule(
-  'desktop/20-automation.css',
-  '.settings-confirm-dialog > footer button.danger',
-  'background',
+  'ui/tokens.css',
+  ':where(.mx-button, footer button)',
+  '--mx-btn-danger-bg',
   'var(--mx-danger-bg)'
 );
 const DANGER_BUTTON_HOVER = rule(
-  'desktop/20-automation.css',
-  '.settings-confirm-dialog > footer button.danger:hover:not(:disabled)',
-  'background',
+  'ui/tokens.css',
+  ':where(.mx-button, footer button)',
+  '--mx-btn-danger-bg-hover',
   'linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-danger-bg)'
 );
 const DANGER_BUTTON_PRESSED = rule(
-  'desktop/20-automation.css',
-  '.settings-confirm-dialog > footer button.danger:active:not(:disabled)',
-  'background',
+  'ui/tokens.css',
+  ':where(.mx-button, footer button)',
+  '--mx-btn-danger-bg-press',
   'var(--mx-flat-press-danger)'
 );
 const DROP_LABEL = rule('desktop/19-studio.css', '.studio-drag-say', 'background', 'var(--mx-danger-bg)');
@@ -385,7 +385,7 @@ export const INK_RULES: readonly CssRule[] = [
   rule('desktop/23-route-editor.css', '.model-route-label-ultra', 'color', INKS['route-ultra'].paint),
   // An expanded tool row's header, muted on its plate; a destructive confirmation; the Studio's drop label.
   rule('desktop/13-tool-cards.css', '.tool-header.tool-activity-item-header', 'color', 'var(--mx-text-muted)'),
-  rule('desktop/20-automation.css', '.settings-confirm-dialog > footer button.danger', 'color', 'var(--mx-danger)'),
+  rule('ui/tokens.css', ':where(.mx-button, footer button)', '--mx-btn-danger-fg', 'var(--mx-danger)'),
   rule('desktop/19-studio.css', '.studio-drag-say', 'color', 'var(--mx-danger)'),
 ];
 

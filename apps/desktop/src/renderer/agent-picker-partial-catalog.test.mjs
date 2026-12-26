@@ -113,7 +113,7 @@ async function openAgentPicker(t, { cached, answers, setups = [SETUP], panelSetu
   const openPicker = async () => {
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
-    await act(async () => dialog.querySelector('.model-trigger').click());
+    await act(async () => dialog.querySelector('.route-chain-row [aria-haspopup="menu"]').click());
     const modelRow = [...document.querySelectorAll('.route-sheet-row[role="menuitem"]')].find((node) =>
       node.textContent.includes('Model')
     );

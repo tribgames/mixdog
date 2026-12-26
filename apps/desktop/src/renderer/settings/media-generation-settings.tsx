@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CapabilityIcon } from '../CapabilityIcon';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
 import { providerDisplayName } from '../provider-display';
 import { record } from '../record-utils';
 import { studioNoProviderText } from '../studio-composer-notice';
@@ -21,13 +20,9 @@ import {
   type StudioApi,
 } from '../studio-support';
 import { errorMessage } from '../editor-pane-session-errors';
-import {
-  ExtensionAction,
-  ExtensionItemList,
-  ExtensionItemRow,
-  ExtensionNote,
-  ExtensionSection,
-} from './extension-detail';
+import { ExtensionItemList, ExtensionItemRow, ExtensionNote, ExtensionSection } from './extension-detail';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
 
 /** The user's default generator for one kind. An empty `model` is the lane's
  *  own default; an empty `account` follows the provider's selected account. */
@@ -284,9 +279,9 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
             }
           />
           {pin && showAccounts ? (
-            <OpenSelect
-              className="extensions-select"
-              ariaLabel={`${title} · ${t('Account')}`}
+            <Select
+              label={`${title} · ${t('Account')}`}
+              width={150}
               value={pin.account}
               displayValue={
                 missingAccount ? t('Account not found') : pin.account && !pinnedAccount ? pin.account : undefined
@@ -326,7 +321,7 @@ export function MediaGenerationSettings({ data }: { data: MediaGenerationData })
     <ExtensionSection
       title={t('Default generator')}
       dataAttributes={{ 'data-media-generation': '' }}
-      action={canRetry ? <ExtensionAction onClick={data.retry}>{t('Retry')}</ExtensionAction> : null}
+      action={canRetry ? <Button onClick={data.retry}>{t('Retry')}</Button> : null}
     >
       {kinds.length ? (
         <ExtensionItemList>

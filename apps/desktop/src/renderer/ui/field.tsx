@@ -80,6 +80,9 @@ export function useControlName(
   };
 }
 
+/** Whether a `Field` or a `Row` holds this control. */
+export const useOwned = () => useContext(FieldOwnerContext) !== null;
+
 /** Names the first control inside it; `note` is the id of the line that describes it. */
 export function FieldOwnerProvider({
   id,

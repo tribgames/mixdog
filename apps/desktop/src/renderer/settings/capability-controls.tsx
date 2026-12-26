@@ -1,24 +1,20 @@
-import { X } from 'lucide-react';
-import { type HTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { type HTMLAttributes, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 
-import { registerMobileBack } from '../mobile-back';
-import { OpenSelect } from '../OpenSelect';
 // The primitives render their string props literally. Call sites localize
 // app-authored copy with t(...); custom names and content stay untouched.
 import { t } from '../i18n';
 import { isImeKey } from '../question-card-keys';
-import { scrimDismiss } from '../scrim-dismiss';
-import { acquireTitleBarDim } from '../titlebar-dim';
 
 import type { SettingsConfirmation } from './capability-data';
-import { openModal, refocusAfterModal } from './dialog-modality';
 import { emptyStateHost } from '../empty-state-host';
-import { Group } from '../ui/group';
-import { Switch as CompactSwitch } from '../ui/switch';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Row } from '../ui/group';
+import { Select } from '../ui/select';
+import { Switch } from '../ui/switch';
 
-export { CompactSwitch, Group };
-
+/** A setting that is on or off. */
 export function ToggleRow({
   title,
   description,
@@ -39,59 +35,13 @@ export function ToggleRow({
   onChange(value: boolean): unknown;
 }) {
   return (
-    <div className="mixdog-settings__row">
-      <div className="mixdog-settings__copy">
-        <span className="mixdog-settings__row-title">{title}</span>
-        {showDescription && description && <span className="mixdog-settings__row-desc">{description}</span>}
-      </div>
-      <div className="settings-row-control">
-        <CompactSwitch
-          label={title}
-          checked={checked}
-          disabled={disabled}
-          optimistic={optimistic}
-          onChange={onChange}
-        />
-      </div>
-    </div>
+    <Row title={title} description={showDescription ? description : undefined} layout="auto">
+      <Switch checked={checked} disabled={disabled} optimistic={optimistic} onChange={onChange} />
+    </Row>
   );
 }
 
-/** One option of a multi-select: a ToggleRow's layout with a check box,
- *  the whole row its label. */
-export function CheckRow({
-  title,
-  description,
-  checked,
-  disabled,
-  onChange,
-}: {
-  title: string;
-  description?: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange(value: boolean): void;
-}) {
-  return (
-    <label className="mixdog-settings__row settings-check-row">
-      <span className="mixdog-settings__copy">
-        <span className="mixdog-settings__row-title">{title}</span>
-        {description && <span className="mixdog-settings__row-desc">{description}</span>}
-      </span>
-      <span className="settings-row-control">
-        <input
-          type="checkbox"
-          className="settings-check"
-          aria-label={title}
-          checked={checked}
-          disabled={disabled}
-          onChange={(event) => onChange(event.currentTarget.checked)}
-        />
-      </span>
-    </label>
-  );
-}
-
+/** A setting out of a list. */
 export function SelectRow({
   title,
   description,
@@ -114,25 +64,13 @@ export function SelectRow({
     ? options
     : [{ value, label: value || t('Select…') }, ...options];
   return (
-    <div className="mixdog-settings__row">
-      <div className="mixdog-settings__copy">
-        <span className="mixdog-settings__row-title">{title}</span>
-        {showDescription && description && <span className="mixdog-settings__row-desc">{description}</span>}
-      </div>
-      <div className="settings-row-control">
-        <OpenSelect
-          className="settings-select"
-          ariaLabel={title}
-          value={value}
-          disabled={disabled}
-          options={normalized}
-          onChange={onChange}
-        />
-      </div>
-    </div>
+    <Row title={title} description={showDescription ? description : undefined}>
+      <Select value={value} disabled={disabled} options={normalized} onChange={onChange} />
+    </Row>
   );
 }
 
+/** A typed setting, saved as the field is left or by Enter; Escape takes the edit back. */
 export function AutoSaveRow({
   title,
   value,
@@ -161,194 +99,83 @@ export function AutoSaveRow({
     onSave(input.value);
   };
   return (
-    <div className="settings-form-row">
-      <div>
-        <b>{title}</b>
-      </div>
-      <div className="settings-form-controls">
-        <input
-          key={value}
-          name={name}
-          aria-label={title}
-          defaultValue={value}
-          placeholder={placeholder}
-          required={required}
-          disabled={disabled}
-          onInput={onInput ? (event) => onInput(event.currentTarget.value) : undefined}
-          onBlur={(event) => commit(event.currentTarget)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              event.currentTarget.blur();
-            } else if (event.key === 'Escape') {
-              event.preventDefault();
-              event.currentTarget.value = value;
-              // A programmatic reset fires no input event: report the restored text.
-              onInput?.(value);
-              event.currentTarget.blur();
-            }
-          }}
-        />
-        {actions}
-      </div>
-    </div>
-  );
-}
-
-export function ActionButton({
-  children,
-  danger,
-  primary,
-  disabled,
-  onClick,
-}: {
-  children: ReactNode;
-  danger?: boolean;
-  primary?: boolean;
-  disabled?: boolean;
-  onClick(): void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`settings-action ${danger ? 'danger' : ''} ${primary ? 'primary' : ''}`}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {children}
-    </button>
+    <Row title={title} layout={actions ? 'auto' : 'value'}>
+      <TextField
+        key={value}
+        name={name}
+        width={actions ? 160 : undefined}
+        defaultValue={value}
+        placeholder={placeholder}
+        required={required}
+        disabled={disabled}
+        onChange={onInput}
+        onBlur={(event) => commit(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !isImeKey(event.nativeEvent)) {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.currentTarget.value = value;
+            // A programmatic reset fires no input event: report the restored text.
+            onInput?.(value);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+      {actions}
+    </Row>
   );
 }
 
 export function SettingsConfirmDialog({
   options,
   onClose,
-  portal = false,
   returnFocus,
 }: {
   options: SettingsConfirmation;
   /** Where focus goes on close; defaults to the element focused on open. */
   returnFocus?: Element | null;
   onClose(): void;
-  /** Render into document.body. A sidebar host must: the sidebar scroll's
-   *  fade mask and isolation clip a fixed layer to the sidebar, which left
-   *  only a dimmed sidebar with the dialog itself invisible. */
-  portal?: boolean;
 }) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const confirmRef = useRef<HTMLButtonElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState(options.input?.value ?? '');
-  const dialogRef = useRef<HTMLElement>(null);
-  const opener = useRef<Element | null>(
-    returnFocus ?? (typeof document === 'undefined' ? null : document.activeElement)
-  );
-  const id = useId();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  // Modal: focus moves in (Cancel for a destructive ask, else the primary
-  // action), the rest of the page is inert, and closing hands focus back.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only; the options at open decide the initial focus.
-  useEffect(() => {
-    const releaseModal = dialogRef.current ? openModal(dialogRef.current) : () => {};
-    if (inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    } else (options.danger || !options.onConfirm ? cancelRef : confirmRef).current?.focus();
-    const from = opener.current;
-    return () => {
-      releaseModal();
-      refocusAfterModal(from);
-    };
-  }, []);
-  // Fullscreen scrim: the native caption controls dim with it.
-  useEffect(() => acquireTitleBarDim(), []);
-  useEffect(() => registerMobileBack(() => onCloseRef.current()), []);
-  const accept = () => {
-    onClose();
-    void options.onConfirm?.(options.input ? text : undefined);
-  };
-  const layer = (
-    // biome-ignore lint/a11y/noStaticElementInteractions: scrim click-to-dismiss; Escape closes it here unless the settings dialog's capture handler already did.
-    <div
-      className="settings-confirm-layer"
-      {...scrimDismiss(onClose)}
-      onKeyDown={(event) => {
-        if (event.key === 'Tab') {
-          const stops = [
-            ...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []),
-          ];
-          const first = stops[0];
-          const last = stops[stops.length - 1];
-          const active = document.activeElement;
-          if (!stops.includes(active as HTMLElement) || (event.shiftKey ? active === first : active === last)) {
-            event.preventDefault();
-            (event.shiftKey ? last : first)?.focus();
-          }
-          return;
-        }
-        if (event.key !== 'Escape' || isImeKey(event.nativeEvent)) return;
-        event.preventDefault();
-        event.stopPropagation();
+  const { input, onConfirm } = options;
+  const [text, setText] = useState(input?.value ?? '');
+  const field = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => field.current?.select(), []);
+  return (
+    <Dialog
+      size="question"
+      title={options.title}
+      text={options.description}
+      closeLabel={t('Close confirmation')}
+      opener={returnFocus}
+      onClose={onClose}
+      cancel={onConfirm ? undefined : false}
+      main={
+        onConfirm ? { label: options.confirmLabel ?? t('Continue'), danger: options.danger } : { label: t('Close') }
+      }
+      onSubmit={() => {
         onClose();
+        void onConfirm?.(input ? text : undefined);
       }}
     >
-      <section
-        ref={dialogRef}
-        className="settings-confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={`${id}-title`}
-        aria-describedby={`${id}-description`}
-        data-settings-nested-dialog
-      >
-        <header>
-          <h3 id={`${id}-title`}>{options.title}</h3>
-          <button type="button" aria-label={t('Close confirmation')} data-settings-nested-close onClick={onClose}>
-            <X aria-hidden="true" size={16} />
-          </button>
-        </header>
-        <p id={`${id}-description`}>{options.description}</p>
-        {options.input && (
-          <input
-            ref={inputRef}
-            name="confirm-input"
-            className="settings-confirm-input"
-            aria-label={options.input.label}
-            value={text}
-            maxLength={options.input.maxLength}
-            onChange={(event) => setText(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !isImeKey(event.nativeEvent)) {
-                event.preventDefault();
-                accept();
-              }
-            }}
-          />
-        )}
-        <footer>
-          {options.onConfirm ? (
-            <>
-              <button ref={cancelRef} type="button" onClick={onClose}>
-                {t('Cancel')}
-              </button>
-              <button ref={confirmRef} type="button" className={options.danger ? 'danger' : 'primary'} onClick={accept}>
-                {options.confirmLabel ?? t('Continue')}
-              </button>
-            </>
-          ) : (
-            <button ref={cancelRef} type="button" className="primary" onClick={onClose}>
-              {t('Close')}
-            </button>
-          )}
-        </footer>
-      </section>
-    </div>
+      {input && (
+        <TextField
+          ref={field}
+          name="confirm-input"
+          label={input.label}
+          value={text}
+          maxLength={input.maxLength}
+          onChange={setText}
+        />
+      )}
+    </Dialog>
   );
-  return portal ? createPortal(layer, document.body) : layer;
 }
 
 type SettingsStatusTone = 'positive' | 'warning' | 'danger' | 'neutral';
+
+const CHIP_TONE = { positive: 'ok', warning: 'warn', danger: 'bad', neutral: undefined } as const;
 
 export function settingsStatus(value: string): { label: string; tone: SettingsStatusTone } {
   const text = value.replace(/[_-]+/g, ' ').trim();
@@ -403,10 +230,9 @@ export function ResourceRow({
             <span className={`settings-status-text settings-status-text--${state.tone}`}>{t(state.label)}</span>
           )}
           {state && !plainStatus && (
-            <span className={`settings-status settings-status--${state.tone}`}>
-              <i aria-hidden="true" />
+            <Chip tone={CHIP_TONE[state.tone]} dot>
               {t(state.label)}
-            </span>
+            </Chip>
           )}
           {badges}
         </div>

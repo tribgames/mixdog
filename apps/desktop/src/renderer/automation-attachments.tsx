@@ -24,7 +24,6 @@ import { fileLooksLikeText } from './file-content';
 import { claimedMediaFormat, type MediaKind } from '../shared/media-formats';
 import { canonicalDocumentMimeType, MAX_PROMPT_FILE_BASE64_TOTAL, PDF_MIME_TYPE } from '../shared/prompt-limits';
 import { t } from './i18n';
-import { MxIcon } from './MxIcon';
 import { record } from './record-utils';
 import { bytesFromBase64 } from './remote-file-range';
 import { byteSize } from './text-format';
@@ -234,38 +233,20 @@ export async function readAutomationFiles(
 export function AutomationAttachButton({
   attachments,
   disabled,
-  ariaLabel,
   onChange,
   onError,
 }: {
   attachments: AutomationAttachment[];
   disabled: boolean;
-  /** For a composer's "+" tool. Left out it is a form's button that says what it does. */
-  ariaLabel?: string;
   onChange(next: AutomationAttachment[]): void;
   onError(message: string): void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const choose = () => input.current?.click();
   return (
     <>
-      {ariaLabel === undefined ? (
-        <Button variant="quiet" icon="plus" disabled={disabled} onClick={choose}>
-          {t('Attach files')}
-        </Button>
-      ) : (
-        <button
-          type="button"
-          className="composer-tool"
-          disabled={disabled}
-          aria-label={ariaLabel}
-          data-tooltip={t('Attach files')}
-          data-tooltip-side="top"
-          onClick={choose}
-        >
-          <MxIcon name="plus" size={16} />
-        </button>
-      )}
+      <Button variant="quiet" icon="plus" disabled={disabled} onClick={() => input.current?.click()}>
+        {t('Attach files')}
+      </Button>
       <input
         ref={input}
         type="file"

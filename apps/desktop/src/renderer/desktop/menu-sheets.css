@@ -97,11 +97,6 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet]:has(~ [data-phone-sheet]) {
     opacity: 0;
   }
 }
-/* A confirmation raised from a sheet (a branch row's Delete) answers over the
-   sheet and its scrim, not under them. */
-html[data-mixdog-mobile-tabs] .settings-confirm-layer {
-  z-index: calc(var(--mx-menu-z-index) + 10);
-}
 
 /* The grip zone (20px, its 36x4 bar centred 8px down) over a 44px title or
    back row; it stays on top while the rows scroll and takes the drag. */
@@ -359,14 +354,13 @@ html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .mx-sheet-head > .r
   width: 18px;
   height: 18px;
 }
-/* The context pane: the share in large type over a full-width slider. */
+/* The context pane: the size in large type over a full-width slider. */
 html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-head {
   min-height: var(--mx-sheet-row);
-  align-items: center;
   gap: 10px;
   padding: 4px 20px 0;
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-head strong {
+html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-tokens {
   font-size: 28px;
   font-weight: var(--mx-weight-strong);
 }
@@ -382,10 +376,6 @@ html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-rese
 }
 html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-slider {
   padding: 0 20px 8px;
-}
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-slider input {
-  height: var(--mx-sheet-row);
-  accent-color: var(--mx-text-accent);
 }
 /* The model list in its tall sheet: the search field and its two actions,
    then each group's name over full-width rows. */
@@ -405,15 +395,6 @@ html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search {
 }
 html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search input {
   font-size: var(--mx-font-body);
-}
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-provider-add {
-  width: var(--mx-touch);
-  height: var(--mx-touch);
-  flex: 0 0 var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-provider-add svg {
-  width: 20px;
-  height: 20px;
 }
 html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] :is(.model-list, .model-group, .model-items) {
   gap: 0;
@@ -475,21 +456,7 @@ html[data-mixdog-mobile-tabs] .branch-tab-host[data-phone-sheet] .composer-islan
   padding: 0;
 }
 html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-search-frame {
-  flex: 0 0 auto;
-  height: var(--mx-touch);
-  gap: 8px;
   margin: 2px 16px 8px;
-  padding: 0 12px;
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-bg-layer-1);
-}
-html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-search-frame > svg {
-  width: 18px;
-  height: 18px;
-  flex-basis: 18px;
-}
-html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-search {
-  font-size: var(--mx-font-body);
 }
 html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-list {
   max-height: none;
@@ -738,52 +705,4 @@ html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] .composer-add
 }
 html[data-mixdog-mobile-tabs] .composer-add-menu[data-phone-sheet] :is(.mx-empty-state, .composer-add-error) {
   padding: 12px 20px;
-}
-
-/* The notification device picker (settings/notification-panel.tsx): a
-   device's name over its kind and state, the check at the row's end. */
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option {
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  grid-template-areas:
-    "icon name check"
-    "icon meta check";
-  column-gap: 14px;
-  row-gap: 2px;
-  min-height: 64px;
-  padding: 10px 20px;
-  border-radius: 0;
-  font-size: var(--mx-font-body);
-  line-height: var(--mx-line-body);
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option[aria-selected="true"] {
-  background: transparent;
-  font-weight: var(--mx-weight-regular);
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > svg:first-child {
-  grid-area: icon;
-  width: 20px;
-  height: 20px;
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > span {
-  grid-area: name;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > small {
-  grid-area: meta;
-  justify-self: start;
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-option > .mx-menu-check {
-  grid-area: check;
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] :is(.notif-device-head, .notif-device-foot) {
-  margin-top: 6px;
-  padding: 12px 20px 4px;
-}
-html[data-mixdog-mobile-tabs] .notif-device-list[data-phone-sheet] .notif-device-foot {
-  padding-bottom: 12px;
 }

@@ -4,10 +4,11 @@ import { useRef, useState } from 'react';
 
 import type { DesktopApi } from '../../shared/contract';
 import { t } from '../i18n';
-import { Group, ToggleRow } from './capability-controls';
+import { ToggleRow } from './capability-controls';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { useDesktopStatus } from './use-desktop-status';
 import { desktopBridge } from './desktop-bridge';
+import { Group } from '../ui/group';
 
 const desktopApi = () => desktopBridge<Partial<DesktopApi>>();
 

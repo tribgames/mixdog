@@ -188,7 +188,6 @@ test('a switch shows what is stored: a refused change never stays shown', async 
 });
 
 test('a switch given the save shows the press while it runs, takes no other, and goes back when it is refused', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   let save;
   const { box, heard, press, render } = await switched(t, (heard) => ({
     checked: false,
@@ -204,32 +203,30 @@ test('a switch given the save shows the press while it runs, takes no other, and
       save[how](value);
     });
   await press();
-  assert.deepEqual([box.checked, box.getAttribute('aria-disabled')], [true, 'true']);
   await render({ disabled: true });
+  assert.deepEqual([box.checked, box.disabled, box.getAttribute('aria-disabled')], [true, false, 'true']);
   await press();
-  assert.deepEqual([heard, box.checked, box.disabled], [[true], true, false], 'the focus stays on it');
-  await settle('resolve', false);
-  assert.deepEqual([box.checked, box.disabled], [false, true]);
+  assert.deepEqual([heard, box.checked], [[true], true]);
+  await settle('resolve', { ok: true });
+  assert.deepEqual([box.checked, box.disabled], [false, true], 'a save that changed nothing is not shown');
   await press();
   assert.deepEqual(heard, [true]);
 
   await render({ disabled: false });
   await press();
-  await settle('resolve', undefined);
-  assert.equal(box.checked, false, 'a save that answers nothing failed');
+  const first = save;
   await press();
-  await settle('resolve', { ok: true });
-  assert.equal(box.checked, true, 'kept until the stored value follows');
+  await act(async () => first.resolve());
+  assert.deepEqual([heard, box.checked], [[true, true, false], false], 'the last press is the one shown');
   await render({ checked: true });
-  await act(async () => t.mock.timers.tick(0));
+  await settle('resolve', undefined);
   assert.equal(box.checked, true);
-  await render({ checked: false });
-  assert.equal(box.checked, false, 'and no longer');
-
   await press();
-  await settle('resolve', { ok: true });
-  await act(async () => t.mock.timers.tick(5_000));
-  assert.equal(box.checked, false, 'a stored value that never follows is shown as it is');
+  await render({ onChange() {} });
+  await press();
+  assert.equal(box.checked, true, 'a press without a save shows what is stored');
+  await render({ checked: false, onChange: () => save.promise });
+  save = Promise.withResolvers();
 
   const reported = [];
   const listeners = process.listeners('unhandledRejection');

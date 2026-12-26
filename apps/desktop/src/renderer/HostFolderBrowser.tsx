@@ -1,6 +1,9 @@
 import { ArrowUp, Folder } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { t } from './i18n';
+import { FieldNote } from './ui/field';
+import { TextField } from './ui/fields';
+import { Button } from './ui/primitives';
 
 /** Parent of an absolute host path (either separator); null at a root. */
 export function parentHostPath(path: string): string | null {
@@ -81,39 +84,43 @@ export function HostFolderBrowser({
   };
   return (
     <div className="host-folder-browser">
-      <div className="projects-folder-row">
-        <input
-          aria-label={t('Folder on the host computer')}
+      <div className="host-folder-path">
+        <TextField
+          label={t('Folder on the host computer')}
           value={draft}
           placeholder={t('Type a folder path on the host computer')}
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={setDraft}
           onKeyDown={(event) => {
             if (event.key !== 'Enter') return;
             event.preventDefault();
             go(draft.trim());
           }}
         />
-        <button type="button" className="extensions-action" disabled={!parent} onClick={() => parent && go(parent)}>
-          <ArrowUp size={14} aria-hidden="true" /> {t('Up')}
-        </button>
+        <Button icon={<ArrowUp size={14} aria-hidden="true" />} disabled={!parent} onClick={() => parent && go(parent)}>
+          {t('Up')}
+        </Button>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <FieldNote error>{error}</FieldNote>}
       <ul className="host-folder-list" aria-label={t('Folders')}>
         {folders.map((name) => (
           <li key={name}>
-            <button type="button" className="extensions-action" onClick={() => go(joinHostPath(here, name))}>
-              <Folder size={14} aria-hidden="true" /> {name}
-            </button>
+            <Button
+              variant="quiet"
+              icon={<Folder size={14} aria-hidden="true" />}
+              onClick={() => go(joinHostPath(here, name))}
+            >
+              {name}
+            </Button>
           </li>
         ))}
       </ul>
-      <div className="projects-folder-row host-folder-actions">
-        <button type="button" className="extensions-action" onClick={onCancel}>
+      <div className="host-folder-actions">
+        <Button variant="quiet" onClick={onCancel}>
           {t('Cancel')}
-        </button>
-        <button type="button" className="extensions-action" disabled={!here} onClick={() => onSelect(here)}>
+        </Button>
+        <Button disabled={!here} onClick={() => onSelect(here)}>
           {t('Select this folder')}
-        </button>
+        </Button>
       </div>
     </div>
   );

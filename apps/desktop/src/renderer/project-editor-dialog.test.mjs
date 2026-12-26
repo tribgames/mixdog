@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -73,9 +74,9 @@ test('opening project settings by path shows the dialog while no Projects panel 
       )
     )
   );
-  assert.equal(document.querySelector('.projects-edit-dialog'), null);
+  assert.equal(dialogTitled(), null);
   await act(async () => ref.current.open('/work/alpha'));
-  assert.ok(document.querySelector('.projects-edit-dialog'), 'dialog shows for the opened project');
+  assert.ok(dialogTitled('alpha'), 'dialog shows for the opened project');
   assert.equal(document.querySelector('input[name="project-alias"]').value, 'alpha');
 });
 
@@ -87,7 +88,7 @@ test('a project renamed or removed by another client while its settings are open
       root.render(React.createElement(ProjectEditorDialog, { ref, projects: stored, onRename() {}, onRemove() {} }))
     );
   const input = () => document.querySelector('input[name="project-alias"]');
-  const notice = () => document.querySelector('.projects-edit-dialog .changed-elsewhere');
+  const notice = () => document.querySelector('.mx-dialog-notes .changed-elsewhere');
   await show(projects);
   await act(async () => ref.current.open('/work/alpha'));
   assert.equal(notice(), null);
@@ -320,7 +321,7 @@ function undoSnapshotFixture(t, initial = null, initialError = null) {
 }
 
 const undoSnapshotSection = () =>
-  [...document.querySelectorAll('.projects-edit-dialog .extensions-section')].find(
+  [...document.querySelectorAll('.mx-dialog-card .mx-group')].find(
     (section) => section.querySelector('h3')?.textContent === 'Checkpoints'
   ) ?? null;
 
@@ -359,7 +360,7 @@ test('project settings show Undo snapshots for registered projects only and conf
 
   await act(async () => ref.current.open(null));
   await flush();
-  assert.ok(document.querySelector('.projects-edit-dialog'));
+  assert.ok(dialogTitled('Common Memory'));
   assert.equal(undoSnapshotSection(), null, 'Common Memory does not show Undo snapshots');
   assert.deepEqual(snapshotCalls(fixture.calls, 'getProjectUndoSnapshots'), []);
 

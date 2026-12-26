@@ -23,6 +23,9 @@ import type { RecordValue } from './desktop-types';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { type FileDropState, onWindowDragExit } from './file-drag';
+import { FieldNote } from './ui/field';
+import { Button } from './ui/primitives';
+import { Segmented } from './ui/segments';
 import { takingInput } from './unsent-input';
 import './agent-face-editor.css';
 
@@ -42,15 +45,16 @@ export function AgentAvatarSegments({
   onKind(kind: 'mascot' | 'image'): void;
 }) {
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a two-button segmented control, not a form fieldset
-    <div className="agent-create-segments" role="group" aria-label={t('Avatar')}>
-      <button type="button" aria-pressed={!custom} disabled={disabled} onClick={() => onKind('mascot')}>
-        {t('Mascot')}
-      </button>
-      <button type="button" aria-pressed={custom} disabled={disabled} onClick={() => onKind('image')}>
-        {t('My image')}
-      </button>
-    </div>
+    <Segmented
+      label={t('Avatar')}
+      value={custom ? 'image' : 'mascot'}
+      options={[
+        { value: 'mascot', label: t('Mascot') },
+        { value: 'image', label: t('My image') },
+      ]}
+      disabled={disabled}
+      onChange={onKind}
+    />
   );
 }
 
@@ -193,18 +197,18 @@ function AvatarStateRow({
         {state === 'idle' && <small>{t('Required')}</small>}
       </span>
       <span className="agent-avatar-state-actions">
-        <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()}>
+        <Button size="sm" disabled={disabled} onClick={() => fileInput.current?.click()}>
           {own ? t('Change') : t('Upload')}
-        </button>
+        </Button>
         {resettable && state === 'idle' && (
-          <button type="button" disabled={disabled} onClick={onReset}>
+          <Button size="sm" disabled={disabled} onClick={onReset}>
             {t('Reset')}
-          </button>
+          </Button>
         )}
         {own && (
-          <button type="button" disabled={disabled} onClick={onRemove}>
+          <Button size="sm" disabled={disabled} onClick={onRemove}>
             {t('Remove')}
-          </button>
+          </Button>
         )}
       </span>
       <input
@@ -294,9 +298,9 @@ function AvatarStatesEditor({
           />
         ))}
       </ul>
-      <p className="agent-avatar-states-help">
+      <FieldNote>
         {t('Square PNG or JPG pictures and GIF, APNG or WebP animations are supported (1 MB, up to 512px).')}
-      </p>
+      </FieldNote>
       {error && <ErrorNotice {...screenNoticeProps(error)} />}
     </div>
   );

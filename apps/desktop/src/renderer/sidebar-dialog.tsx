@@ -1,7 +1,6 @@
 import { LoaderCircle } from 'lucide-react';
 import {
   useEffect,
-  useId,
   useLayoutEffect,
   useState,
   type KeyboardEvent,
@@ -19,7 +18,7 @@ import { useMobileBack } from './mobile-back';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { centreOnPaneSurface } from './pane-dialog-room';
 import { acquireTitleBarDim } from './titlebar-dim';
-import { DialogCloseGlyphs } from './ui/primitives';
+import { Dialog } from './ui/dialog';
 
 /** The portaled scrim both dialog layers share: a backdrop press or Escape
  *  closes it. */
@@ -172,29 +171,12 @@ export function SidebarLoadingDialog({
   onClose(): void;
   dataAttributes?: Record<`data-${string}`, string>;
 }) {
-  const titleId = useId();
   return (
-    <SidebarDialogLayer onClose={onClose}>
-      <section
-        className="schedules-dialog sidebar-loading-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        {...dataAttributes}
-      >
-        <header>
-          <h2 id={titleId}>{title}</h2>
-          <div className="schedules-dialog-header-actions">
-            <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <div className="sidebar-dialog-loading mx-empty-state" ref={emptyStateHost} role="status">
-          <LoaderCircle size={16} aria-hidden="true" />
-          <span>{t('Loading…')}</span>
-        </div>
-      </section>
-    </SidebarDialogLayer>
+    <Dialog size="middle" title={title} onClose={onClose} flush>
+      <div className="sidebar-dialog-loading mx-empty-state" ref={emptyStateHost} role="status" {...dataAttributes}>
+        <LoaderCircle size={16} aria-hidden="true" />
+        <span>{t('Loading…')}</span>
+      </div>
+    </Dialog>
   );
 }

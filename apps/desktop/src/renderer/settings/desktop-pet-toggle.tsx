@@ -15,7 +15,9 @@ import { t } from '../i18n';
 import { useMixyCreated } from '../mixy-first';
 import { BotHandoffLimitRow } from './bot-handoff-limit-setting';
 import { BotIdleCompactRow } from './bot-idle-compact-setting';
-import { ActionButton, Group, SelectRow, ToggleRow } from './capability-controls';
+import { SelectRow, ToggleRow } from './capability-controls';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 
 const SCALE_OPTIONS = DESKTOP_PET_SCALES.map((scale) => ({ value: String(scale), label: `${scale}%` }));
 
@@ -59,9 +61,9 @@ function DesktopPetToggle() {
           : t('Always overlay the representative bot on your screen.')
       }
       actions={
-        <ActionButton disabled={off} onClick={() => void save(resetDesktopPetPosition)}>
+        <Button disabled={off} onClick={() => void save(resetDesktopPetPosition)}>
           {t('Reset position')}
-        </ActionButton>
+        </Button>
       }
     >
       {failed && <p role="alert">{t('Could not save overlay settings. Try again.')}</p>}
@@ -124,7 +126,7 @@ function DesktopPetToggle() {
 
 /** The Bots page: bot behavior on every surface, the overlay options only in
  *  this PC's own desktop window (the overlay is a window on this PC). */
-export function BotsPanel({ data, pending, run }: PanelContext) {
+export function BotsPanel({ data, pending, save }: PanelContext) {
   const busy = Boolean(pending);
   return (
     <>
@@ -134,7 +136,7 @@ export function BotsPanel({ data, pending, run }: PanelContext) {
           description={t('Bots can react to your messages with an emoji when it fits.')}
           checked={record(data.reactions).reactions !== false}
           disabled={busy}
-          onChange={(enabled) => run('setReactionsEnabled', [enabled])}
+          onChange={(enabled) => save('setReactionsEnabled', [enabled])}
         />
         <BotHandoffLimitRow disabled={busy} />
         <BotIdleCompactRow disabled={busy} />

@@ -1,6 +1,6 @@
+import { Plus } from 'lucide-react';
 import { errorMessage } from './editor-pane-session-errors';
-import { FileText, Folder, Plus } from 'lucide-react';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 import type { DesktopProjectSummary } from '../shared/contract';
 import type {
@@ -14,16 +14,12 @@ import { ErrorNotice } from './ErrorNotice';
 import { memoryAddRow, memoryEditRow, type MemoryControl } from './ProjectMemoryRows';
 import { projectIdentity } from './project-catalog-cache';
 import { displayProjectTitle } from './project-folder-label';
-import {
-  ExtensionAction,
-  ExtensionDetailDialog,
-  ExtensionField,
-  ExtensionItemList,
-  ExtensionItemRow,
-  ExtensionSection,
-} from './settings/extension-detail';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
-import './desktop/extension-dialog.css';
+import { Chip } from './ui/chip';
+import { Dialog } from './ui/dialog';
+import { TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
+import { Button } from './ui/primitives';
 import {
   memoryFailedCopy,
   memoryRuntimeState,
@@ -38,76 +34,6 @@ import { emptyStateHost } from './empty-state-host';
 import { formatByteSize } from './worktree-branch-model';
 
 type ProjectEditTarget = { path: string | null; title: string; openId: number };
-/** Footer ladder of the edit dialog. Memories save per row, so the common
- *  editor only closes; Save exists for the project alias alone and Remove is
- *  the destructive action parked left, behind its own confirm. */
-function projectEditFooter({
-  editTarget,
-  editError,
-  editBusy,
-  memoryBusy,
-  memoriesLoading,
-  addingMemory,
-  editConfirmRemove,
-  setEditConfirmRemove,
-  resetEdit,
-  closeEdit,
-  onRemove,
-  notice,
-}: {
-  editTarget: ProjectEditTarget;
-  editError: string;
-  editBusy: boolean;
-  memoryBusy: boolean;
-  memoriesLoading: boolean;
-  addingMemory: boolean;
-  editConfirmRemove: boolean;
-  setEditConfirmRemove(value: boolean): void;
-  resetEdit(): void;
-  closeEdit(): void;
-  onRemove(path: string): void;
-  notice: ReactNode;
-}) {
-  return (
-    <>
-      {notice}
-      {editError && <ErrorNotice error={editError} />}
-      {editTarget.path === null && (
-        <button type="button" className="secondary" disabled={memoryBusy} onClick={closeEdit}>
-          {t('Close')}
-        </button>
-      )}
-      {editTarget.path !== null && (
-        <>
-          <button
-            type="button"
-            className="danger"
-            disabled={editBusy || memoryBusy}
-            onClick={() => {
-              if (!editConfirmRemove) {
-                setEditConfirmRemove(true);
-                return;
-              }
-              const path = editTarget.path;
-              if (path === null) return;
-              resetEdit();
-              onRemove(path);
-            }}
-          >
-            {editConfirmRemove ? t('Confirm remove') : t('Remove')}
-          </button>
-          <button type="button" className="secondary" disabled={editBusy || memoryBusy} onClick={closeEdit}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={editBusy || memoriesLoading || memoryBusy || addingMemory}>
-            {t('Save')}
-          </button>
-        </>
-      )}
-    </>
-  );
-}
-
 export interface ProjectEditorDialogHandle {
   /** Opens the editor for a project path, or the common memory for null. */
   open(path: string | null, options?: { confirmRemove?: boolean }): void;
@@ -336,8 +262,6 @@ function ProjectUndoSnapshotsSection({
   let rowDescription: string | undefined = t('Checkpoints are unavailable for this project.');
   let rowDescriptionTitle: string | undefined;
   let rowStatus: string | undefined;
-  let rowTone: 'muted' | 'warn' = 'muted';
-
   if (loading && !usage) {
     rowTitle = t('Loading…');
     rowDescription = undefined;
@@ -345,7 +269,6 @@ function ProjectUndoSnapshotsSection({
     rowTitle = usage.exists ? snapshotBytesText(usage.bytes) : t('No checkpoints stored');
     if (usage.busy) {
       rowStatus = t('In use');
-      rowTone = 'warn';
       rowDescription = t('Wait for running work in this repository to finish before clearing.');
     } else if (usage.exists && !usage.canClear) {
       rowDescription = t('Clearing is unavailable right now.');
@@ -358,29 +281,31 @@ function ProjectUndoSnapshotsSection({
   }
 
   return (
-    <ExtensionSection title={t('Checkpoints')} description={t('Review and undo file changes.')}>
+    <Group title={t('Checkpoints')} description={t('Review and undo file changes.')}>
       {readError !== null && !usage ? (
-        <ErrorNotice summary={t("Couldn't load checkpoint usage.")} error={readError} />
+        <div className="projects-notice">
+          <ErrorNotice summary={t("Couldn't load checkpoint usage.")} error={readError} />
+        </div>
       ) : (
         <>
-          <ExtensionItemList>
-            <ExtensionItemRow
-              title={rowTitle}
-              description={rowDescription}
-              descriptionTitle={rowDescriptionTitle}
-              status={rowStatus}
-              tone={rowTone}
-              control={
-                <ExtensionAction danger disabled={!canClear} onClick={() => void handleClear()}>
-                  {phase === 'clearing' ? t('Clearing…') : t('Clear all checkpoints')}
-                </ExtensionAction>
-              }
-            />
-          </ExtensionItemList>
-          {clearError !== null && <ErrorNotice summary={t("Couldn't clear checkpoints.")} error={clearError.reason} />}
+          <Row
+            title={rowTitle}
+            description={rowDescription && <span title={rowDescriptionTitle}>{rowDescription}</span>}
+            layout="auto"
+          >
+            {rowStatus && <Chip tone="warn">{rowStatus}</Chip>}
+            <Button variant="quiet-danger" disabled={!canClear} onClick={() => void handleClear()}>
+              {phase === 'clearing' ? t('Clearing…') : t('Clear all checkpoints')}
+            </Button>
+          </Row>
+          {clearError !== null && (
+            <div className="projects-notice">
+              <ErrorNotice summary={t("Couldn't clear checkpoints.")} error={clearError.reason} />
+            </div>
+          )}
         </>
       )}
-    </ExtensionSection>
+    </Group>
   );
 }
 
@@ -540,125 +465,113 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
       setEditTarget({ ...editTarget, title });
       setEditName(title);
     };
+    const { path } = editTarget;
+    const busy = editBusy || memoryBusy;
+    const save = () => {
+      const alias = editName.trim();
+      setEditBusy(true);
+      setEditError('');
+      try {
+        if (path !== null && alias && alias !== editTarget.title) onRename(path, alias);
+        setEditBusy(false);
+        resetEdit();
+      } catch (reason) {
+        setEditBusy(false);
+        setEditError(errorMessage(reason));
+      }
+    };
     return (
-      <ExtensionDetailDialog
-        width="detail"
-        className="projects-edit-dialog"
-        titleId="projects-edit-title"
-        icon={
-          editTarget.path === null ? <FileText size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />
-        }
-        title={editTarget.title}
-        tagline={editTarget.path ?? undefined}
-        onClose={closeEdit}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!editTarget || editBusy || memoriesLoading || memoryBusy) return;
-          const { path, title } = editTarget;
-          const alias = editName.trim();
-          setEditBusy(true);
-          setEditError('');
-          try {
-            if (path !== null && alias && alias !== title) onRename(path, alias);
-            setEditBusy(false);
-            resetEdit();
-          } catch (reason) {
-            setEditBusy(false);
-            setEditError(errorMessage(reason));
+      <>
+        <Dialog
+          size="middle"
+          title={editTarget.title}
+          text={path}
+          onClose={closeEdit}
+          locked={busy}
+          // Memories save per row, so the common editor only closes.
+          {...(path === null
+            ? { cancel: t('Close') }
+            : { onSubmit: save, main: { label: t('Save'), disabled: memoriesLoading || addingMemory } })}
+          left={
+            path !== null && (
+              <Button variant="quiet-danger" disabled={busy} onClick={() => setEditConfirmRemove(true)}>
+                {t('Remove')}
+              </Button>
+            )
           }
-        }}
-        footer={projectEditFooter({
-          editTarget,
-          editError,
-          editBusy,
-          memoryBusy,
-          memoriesLoading,
-          addingMemory,
-          editConfirmRemove,
-          setEditConfirmRemove,
-          resetEdit,
-          closeEdit,
-          onRemove,
-          notice: changedElsewhere && (
-            <ChangedElsewhere onReload={storedTitle ? () => loadTitle(storedTitle) : undefined} />
-          ),
-        })}
-      >
-        {editTarget.path !== null && (
-          <ExtensionField
-            className="projects-edit-field"
-            label={t('Name')}
-            note={t('Changes the display name without renaming the folder.')}
-          >
-            <input
-              name="project-alias"
-              value={editName}
-              maxLength={120}
-              // biome-ignore lint/a11y/noAutofocus: the edit dialog opens to rename the project immediately.
-              autoFocus
-              disabled={editBusy}
-              aria-label={t('Project display name')}
-              onChange={(event) => setEditName(event.currentTarget.value)}
-            />
-          </ExtensionField>
-        )}
-        {editTarget.path !== null && (
-          <ExtensionSection title={t('Connectors')}>
-            <ConnectorSwitchList api={connectorApi} kind="project" target={editTarget.path} />
-          </ExtensionSection>
-        )}
-        {onMemoryControl && (
-          <ExtensionSection
-            title={t('Instructions')}
-            description={t('Saved memories are included in new conversations. Common memories apply to every project.')}
-            action={
-              <div className="projects-memory-head-actions">
-                <button
-                  type="button"
-                  className="extensions-action"
-                  disabled={memoryBusy || memoriesLoading}
-                  onClick={() => {
-                    setMemoryBusy(true);
-                    setEditError('');
-                    setMoveTargets({});
-                    setConfirmDeleteMemory(null);
-                    void refreshMemories()
-                      .catch((reason) => {
-                        const runtime = memoryRuntimeState(reason);
-                        if (!runtime) {
-                          setEditError(errorMessage(reason));
-                          return;
-                        }
-                        setMemoryRuntime({ ...runtime, seconds: 0 });
-                        if (runtime.kind === 'starting') retryMemories();
-                      })
-                      .finally(() => setMemoryBusy(false));
-                  }}
-                >
-                  {t('Refresh')}
-                </button>
-                <button
-                  type="button"
-                  className="extensions-action"
-                  disabled={memoriesLoading || memoryBusy || addingMemory || !memoryScope}
-                  aria-label={t('Add memory')}
-                  onClick={() => {
-                    setAddingMemory(true);
-                    setAddMemoryDraft('');
-                    setAddMemoryScope(editTarget.path ?? '');
-                    setConfirmDeleteMemory(null);
-                  }}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  {t('Add')}
-                </button>
-              </div>
-            }
-          >
-            <div className="projects-memory-editor" aria-busy={memoriesLoading}>
-              <div className={`projects-memory-viewport${memories.length || addingMemory ? '' : ' is-empty'}`}>
-                {/* Add row and saved rows share one vertical shape: text on top,
-                then scope + actions on one line. */}
+          notice={
+            changedElsewhere && <ChangedElsewhere onReload={storedTitle ? () => loadTitle(storedTitle) : undefined} />
+          }
+          error={editError ? { error: editError } : ''}
+        >
+          {path !== null && (
+            <Group>
+              <Row title={t('Name')} description={t('Changes the display name without renaming the folder.')}>
+                <TextField
+                  name="project-alias"
+                  value={editName}
+                  maxLength={120}
+                  disabled={editBusy}
+                  label={t('Project display name')}
+                  onChange={setEditName}
+                />
+              </Row>
+            </Group>
+          )}
+          {path !== null && (
+            <Group title={t('Connectors')}>
+              <ConnectorSwitchList api={connectorApi} kind="project" target={path} />
+            </Group>
+          )}
+          {onMemoryControl && (
+            <Group
+              title={t('Instructions')}
+              description={t(
+                'Saved memories are included in new conversations. Common memories apply to every project.'
+              )}
+              actions={
+                <div className="projects-memory-head-actions">
+                  <Button
+                    size="sm"
+                    disabled={memoryBusy || memoriesLoading}
+                    onClick={() => {
+                      setMemoryBusy(true);
+                      setEditError('');
+                      setMoveTargets({});
+                      setConfirmDeleteMemory(null);
+                      void refreshMemories()
+                        .catch((reason) => {
+                          const runtime = memoryRuntimeState(reason);
+                          if (!runtime) {
+                            setEditError(errorMessage(reason));
+                            return;
+                          }
+                          setMemoryRuntime({ ...runtime, seconds: 0 });
+                          if (runtime.kind === 'starting') retryMemories();
+                        })
+                        .finally(() => setMemoryBusy(false));
+                    }}
+                  >
+                    {t('Refresh')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    icon={<Plus size={14} aria-hidden="true" />}
+                    disabled={memoriesLoading || memoryBusy || addingMemory || !memoryScope}
+                    aria-label={t('Add memory')}
+                    onClick={() => {
+                      setAddingMemory(true);
+                      setAddMemoryDraft('');
+                      setAddMemoryScope(path ?? '');
+                      setConfirmDeleteMemory(null);
+                    }}
+                  >
+                    {t('Add')}
+                  </Button>
+                </div>
+              }
+            >
+              <div className="projects-memory-editor" aria-busy={memoriesLoading}>
                 {addingMemory &&
                   !memoriesLoading &&
                   memoryCatalog &&
@@ -688,60 +601,76 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
                   </p>
                 )}
                 {!memoriesLoading && memoryRuntime?.kind === 'failed' && (
-                  <ErrorNotice
-                    error={memoryRuntime.cause}
-                    {...memoryFailedCopy(memoryRuntime)}
-                    onRetry={memoryRuntime.retry ? retryMemories : undefined}
-                    retryDisabled={memoryBusy}
-                  />
-                )}
-                {!memoriesLoading && memoryCatalog && memoryScope && memories.length > 0 && (
-                  <div className="core-memory-list">
-                    {memories.map((entry) =>
-                      memoryEditRow({
-                        entry,
-                        moveTarget: moveTargets[entry.id] ?? editTarget.path ?? '',
-                        memoryDrafts,
-                        memoryBusy,
-                        memoriesLoading,
-                        confirmDeleteMemory,
-                        sourceProjectId: memoryScope.projectId,
-                        projects,
-                        memoryCatalog,
-                        onMemoryControl,
-                        refreshMemories,
-                        setMemoryDrafts,
-                        setMoveTargets,
-                        setConfirmDeleteMemory,
-                        setEditError,
-                        setMemoryBusy,
-                      })
-                    )}
+                  <div className="projects-notice">
+                    <ErrorNotice
+                      error={memoryRuntime.cause}
+                      {...memoryFailedCopy(memoryRuntime)}
+                      onRetry={memoryRuntime.retry ? retryMemories : undefined}
+                      retryDisabled={memoryBusy}
+                    />
                   </div>
                 )}
+                {!memoriesLoading &&
+                  memoryCatalog &&
+                  memoryScope &&
+                  memories.map((entry) =>
+                    memoryEditRow({
+                      entry,
+                      moveTarget: moveTargets[entry.id] ?? path ?? '',
+                      memoryDrafts,
+                      memoryBusy,
+                      memoriesLoading,
+                      confirmDeleteMemory,
+                      sourceProjectId: memoryScope.projectId,
+                      projects,
+                      memoryCatalog,
+                      onMemoryControl,
+                      refreshMemories,
+                      setMemoryDrafts,
+                      setMoveTargets,
+                      setConfirmDeleteMemory,
+                      setEditError,
+                      setMemoryBusy,
+                    })
+                  )}
                 {!memoriesLoading && memoryCatalog && !memoryScope && (
                   <p className="projects-memory-empty mx-empty-state" ref={emptyStateHost}>
                     {t('Memory is temporarily unavailable.')}
                   </p>
                 )}
-                {!memoriesLoading && memoryScope && memories.length === 0 && (
+                {!memoriesLoading && memoryScope && memories.length === 0 && !addingMemory && (
                   <p className="projects-memory-empty mx-empty-state" ref={emptyStateHost}>
                     {t('No memories yet.')}
                   </p>
                 )}
               </div>
-            </div>
-          </ExtensionSection>
-        )}
-        {editTarget.path !== null && (
-          <ProjectUndoSnapshotsSection
-            key={`${editTarget.openId}:${editTarget.path}`}
-            api={window.mixdogDesktop}
-            projectPath={editTarget.path}
-            active={active}
+            </Group>
+          )}
+          {path !== null && (
+            <ProjectUndoSnapshotsSection
+              key={`${editTarget.openId}:${path}`}
+              api={window.mixdogDesktop}
+              projectPath={path}
+              active={active}
+            />
+          )}
+        </Dialog>
+        {editConfirmRemove && path !== null && (
+          <Dialog
+            size="question"
+            title={t('Remove {{name}}?', { name: editTarget.title })}
+            onClose={() => setEditConfirmRemove(false)}
+            main={{
+              label: t('Remove'),
+              danger: true,
+              onClick: () => {
+                resetEdit();
+                onRemove(path);
+              },
+            }}
           />
         )}
-      </ExtensionDetailDialog>
+      </>
     );
   }
 );

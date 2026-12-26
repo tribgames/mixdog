@@ -6,6 +6,7 @@ import { usePictureHold } from '../local-image-hold';
 import { useLocalImagePreview } from '../local-image-preview';
 import { safeMarkdownUrl } from '../markdown-url';
 import { copyTextToClipboard } from '../text-format';
+import { Select } from '../ui/select';
 import { RichMarkdownDocumentContext } from './rich-markdown-context';
 import { richMarkdownLowlight } from './rich-markdown-extensions';
 import { richMarkdownImagePath } from './rich-markdown-links';
@@ -19,21 +20,19 @@ export function RichMarkdownCodeBlock({ node, updateAttributes }: NodeViewProps)
   return (
     <NodeViewWrapper className="markdown-code rich-markdown-code">
       <header contentEditable={false}>
-        <select
-          className="rich-markdown-code-language"
-          aria-label={t('Code block language')}
+        <Select
+          size="sm"
+          width={160}
+          label={t('Code block language')}
           value={language}
           disabled={readOnly}
-          onChange={(event) => updateAttributes({ language: event.target.value || null })}
-        >
-          <option value="">{t('Plain text')}</option>
-          {language && !languages.includes(language) ? <option value={language}>{language}</option> : null}
-          {languages.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: '', label: t('Plain text') },
+            ...(language && !languages.includes(language) ? [{ value: language, label: language }] : []),
+            ...languages.map((name) => ({ value: name, label: name })),
+          ]}
+          onChange={(next) => updateAttributes({ language: next || null })}
+        />
         <button
           type="button"
           className="markdown-code-copy"

@@ -26,6 +26,7 @@
 .mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) > .settings-group-body {
   --row-inset: var(--group-inset, 20px);
   min-width: 0;
+  overflow: visible;
   padding: 0 var(--row-inset);
 }
 .mx-row:not(#_):not(.is-sm, .mixdog-settings-v2 *) {
@@ -53,6 +54,55 @@
   overflow: visible;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.mx-fold {
+  min-width: 0;
+}
+.mx-fold > summary {
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mx-text);
+  font: var(--mx-weight-semibold) var(--mx-font-body) / var(--mx-line-ui) var(--mx-font-sans);
+  list-style: none;
+  cursor: pointer;
+}
+.mx-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.mx-fold > summary > small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+}
+.mx-fold > summary > svg {
+  flex: none;
+  color: var(--mx-icon-muted);
+  transition: transform var(--mx-motion-ink);
+}
+.mx-fold[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.mx-fold > summary:focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+  border-radius: var(--mx-radius-sm);
+}
+.mx-fold > p {
+  margin: 6px 0 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+.mx-fold > .settings-group-body {
+  margin-top: 16px;
+  padding: 0 var(--group-inset, 20px);
+}
+html[data-mixdog-mobile-tabs] .mx-fold > summary {
+  min-height: var(--mx-touch);
 }
 
 /* The layouts settings has no rule for, there too. */
@@ -159,13 +209,16 @@ html[data-mixdog-mobile-tabs] .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settin
 }
 /* Fields go under one another before they break the title's words. */
 html[data-mixdog-mobile-tabs]
-  .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(> .mx-row-control > :is(.mx-field, .mx-pick-room)) {
+  .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(
+    > .mx-row-control > :is(.mx-field, .mx-pick-room, .mx-segments)
+  ) {
   grid-template-columns: minmax(min-content, 1fr) fit-content(83%);
 }
 html[data-mixdog-mobile-tabs]
-  .mx-row.is-auto:not(#_):has(> .mx-row-control > :is(.mx-field, .mx-pick-room))
+  .mx-row.is-auto:not(#_):has(> .mx-row-control > :is(.mx-field, .mx-pick-room, .mx-segments))
   .mixdog-settings__row-title {
   overflow-wrap: break-word;
+  word-break: keep-all;
 }
 html[data-mixdog-mobile-tabs]
   .mx-row.is-value:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(> .mx-row-control > .mx-pick-room),
@@ -174,6 +227,23 @@ html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):not(.is-sm, .mixdog-settin
 }
 html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):not(.mixdog-settings-v2 *):has(> .mx-row-side) {
   grid-template-columns: minmax(0, 1fr) auto;
+}
+/* On a page of settings too, a row's own pickers and text fields share the line under its title. */
+html[data-mixdog-mobile-tabs]
+  .mixdog-settings-v2
+  .mx-row.is-auto:not(#_):has(
+    > .mx-row-control > .mx-pick-room.is-own,
+    > .mx-row-control > .mx-field.is-own > input:only-child
+  ) {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mixdog-mobile-tabs]
+  .mixdog-settings-v2
+  .mx-row.is-auto:not(#_)
+  > .mx-row-control
+  > :is(.mx-pick-room.is-own, .mx-field.is-own:not(:has(> .mx-field-steps))) {
+  flex: 1 1 0;
+  min-width: 0;
 }
 html[data-mixdog-mobile-tabs] .mx-row.is-sm {
   min-height: 48px;

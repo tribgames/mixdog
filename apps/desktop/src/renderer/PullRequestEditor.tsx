@@ -22,6 +22,8 @@ import {
 } from './pull-requests-model';
 import type { PullRequestDetailTab, PullRequestViewMode } from './pull-requests-model';
 import { emptyStateHost } from './empty-state-host';
+import { Button, IconButton } from './ui/primitives';
+import { Select } from './ui/select';
 
 export function PullRequestEditor({
   projectPath,
@@ -59,26 +61,23 @@ export function PullRequestEditor({
             {detail && <small>#{detail.number}</small>}
           </h1>
           <span className="workspace-pr-editor-header-actions">
-            <button
-              type="button"
-              aria-label={t('Refresh pull request')}
+            <IconButton
+              size="sm"
+              icon={<RefreshCw size={14} className={!detail && !detailError ? 'spin' : undefined} aria-hidden="true" />}
+              label={t('Refresh pull request')}
               disabled={Boolean(busy)}
-              data-tooltip={t('Refresh pull request')}
               onClick={() => reload()}
-            >
-              <RefreshCw size={14} className={!detail && !detailError ? 'spin' : undefined} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('Open pull request on GitHub')}
-              disabled={!detail?.url}
+            />
+            <IconButton
+              size="sm"
+              icon={<ArrowUpRight size={14} aria-hidden="true" />}
+              label={t('Open pull request on GitHub')}
               data-tooltip={t('Open on GitHub')}
+              disabled={!detail?.url}
               onClick={() => {
                 if (detail?.url) void api?.openExternal?.(detail.url);
               }}
-            >
-              <ArrowUpRight size={14} aria-hidden="true" />
-            </button>
+            />
           </span>
         </div>
         {detail && (
@@ -99,23 +98,22 @@ export function PullRequestEditor({
                 {t('updated {{time}} ago', { time: relativeAge(detail.updatedAt) })}
               </span>
             </div>
-            <div className="dock-pr-actions dock-pr-header-actions">
-              <button
-                type="button"
+            <div className="dock-pr-actions">
+              <Button
+                size="sm"
+                icon={<Check size={14} aria-hidden="true" />}
+                busy={busy === 'checkout'}
                 disabled={Boolean(busy) || checkedOut}
                 onClick={() => void run('checkout', () => api?.ghPrCheckout?.(projectPath, detail.number))}
               >
-                {busy === 'checkout' ? (
-                  <ProgressSpinner size={14} aria-hidden="true" />
-                ) : (
-                  <Check size={14} aria-hidden="true" />
-                )}
                 {checkedOut ? t('Checked Out') : t('Checkout')}
-              </button>
+              </Button>
               {detail.state === 'OPEN' && !detail.isDraft && (
-                <span className="dock-pr-merge">
-                  <button
-                    type="button"
+                <>
+                  <Button
+                    size="sm"
+                    icon={<GitMerge size={14} aria-hidden="true" />}
+                    busy={busy === 'merge'}
                     disabled={Boolean(busy)}
                     onClick={() => {
                       const action = mergeActionLabel(mergeMethod);
@@ -127,24 +125,22 @@ export function PullRequestEditor({
                       });
                     }}
                   >
-                    {busy === 'merge' ? (
-                      <ProgressSpinner size={14} aria-hidden="true" />
-                    ) : (
-                      <GitMerge size={14} aria-hidden="true" />
-                    )}
                     {mergeButtonLabel(mergeMethod)}
-                  </button>
-                  <select
-                    aria-label={t('Merge method')}
+                  </Button>
+                  <Select
+                    size="sm"
+                    width={200}
+                    label={t('Merge method')}
                     value={mergeMethod}
                     disabled={Boolean(busy)}
-                    onChange={(event) => setMergeMethod(event.currentTarget.value as typeof mergeMethod)}
-                  >
-                    <option value="merge">{t('Create a merge commit')}</option>
-                    <option value="squash">{t('Squash and merge')}</option>
-                    <option value="rebase">{t('Rebase and merge')}</option>
-                  </select>
-                </span>
+                    options={[
+                      { value: 'merge', label: t('Create a merge commit') },
+                      { value: 'squash', label: t('Squash and merge') },
+                      { value: 'rebase', label: t('Rebase and merge') },
+                    ]}
+                    onChange={(next) => setMergeMethod(next)}
+                  />
+                </>
               )}
             </div>
           </>

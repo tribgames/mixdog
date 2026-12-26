@@ -18,10 +18,10 @@ import { t } from '../i18n';
 import { deviceKindText, deviceTitle } from '../remote-client-kind-label';
 import { sectionStoreFor } from '../section-store';
 import { subscribeSetupChanges } from '../setup-change-refresh';
-import { ActionButton, CompactSwitch, Group, ResourceRow } from './capability-controls';
+import { ResourceRow, SettingsConfirmDialog } from './capability-controls';
 import type { CapabilityApi } from './capability-data';
 import { connectionInfoReady, getCachedConnectionInfo, setCachedConnectionInfo } from './connection-info';
-import { ConfirmDialog, ConnectDeviceDialog, RenameDialog } from './connection-dialogs';
+import { ConnectDeviceDialog, RenameDialog } from './connection-dialogs';
 import {
   type ConnectionDialogRequest,
   type SshHostRequest,
@@ -43,6 +43,9 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { emptyStateHost } from '../empty-state-host';
 import { connectionTimeline, formatConnectionTimeline, type ConnectionTimeline } from '../remote-connection-timeline';
 import { copyTextToClipboard } from '../text-format';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Switch } from '../ui/switch';
 
 const CONNECTION_STALL_MS = 10_000;
 const RELAY_CONNECTING_MESSAGE =
@@ -220,9 +223,7 @@ function ConnectionTimingsGroup({ timeline }: { timeline: ConnectionTimeline }) 
             return (
               <div className="conn-timeline-item" key={entry.id}>
                 <pre className="conn-timeline-block">{text}</pre>
-                <ActionButton onClick={() => copy(entry.id, text)}>
-                  {copiedId === entry.id ? t('Copied') : t('Copy')}
-                </ActionButton>
+                <Button onClick={() => copy(entry.id, text)}>{copiedId === entry.id ? t('Copied') : t('Copy')}</Button>
               </div>
             );
           })}
@@ -253,14 +254,6 @@ function dialogForRequest(requested: ConnectionDialogRequest): Dialog {
 }
 
 type OpenDialog = (dialog: Dialog) => void;
-
-function SmallButton({ disabled, onClick, children }: { disabled?: boolean; onClick(): void; children: ReactNode }) {
-  return (
-    <button type="button" className="conn-btn conn-btn--sm" disabled={disabled} onClick={onClick}>
-      {children}
-    </button>
-  );
-}
 
 /** What this PC takes as the device: secured by its device key (and since
  *  when), or still open to any phone that holds the pairing secret; and when
@@ -309,14 +302,14 @@ function ConnectedDevicesGroup({
           <span>{clients.length}</span>
         </h4>
         {clients.length > 1 && (
-          <button
-            type="button"
-            className="conn-link conn-link--danger"
+          <Button
+            size="sm"
+            variant="quiet-danger"
             disabled={rotating}
             onClick={() => setDialog({ kind: 'disconnect-all' })}
           >
             {t('Disconnect all')}
-          </button>
+          </Button>
         )}
       </div>
       {clients.length === 0 && (
@@ -347,14 +340,16 @@ function ConnectedDevicesGroup({
                 actions={
                   <>
                     {canRename && (
-                      <SmallButton
+                      <Button
+                        size="sm"
                         disabled={Boolean(client.pendingRemoval)}
                         onClick={() => setDialog({ kind: 'rename-client', client })}
                       >
                         {t('Rename')}
-                      </SmallButton>
+                      </Button>
                     )}
-                    <SmallButton
+                    <Button
+                      size="sm"
                       disabled={Boolean(revokingClient) || Boolean(client.pendingRemoval)}
                       onClick={() =>
                         confirmClient === client.id ? revokeClient(client.id) : setConfirmClient(client.id)
@@ -363,7 +358,7 @@ function ConnectedDevicesGroup({
                       {client.pendingRemoval
                         ? t('Removing…')
                         : disconnectLabel(revokingClient === client.id, confirmClient === client.id)}
-                    </SmallButton>
+                    </Button>
                   </>
                 }
               />
@@ -416,15 +411,15 @@ function SavedHostsGroup({
               }
               actions={
                 <>
-                  <SmallButton disabled={busy} onClick={() => onOpen(host)}>
+                  <Button size="sm" disabled={busy} onClick={() => onOpen(host)}>
                     {t('Open')}
-                  </SmallButton>
-                  <SmallButton disabled={busy} onClick={() => setDialog({ kind: 'rename-host', host })}>
+                  </Button>
+                  <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'rename-host', host })}>
                     {t('Rename')}
-                  </SmallButton>
-                  <SmallButton disabled={busy} onClick={() => setDialog({ kind: 'forget', host })}>
+                  </Button>
+                  <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'forget', host })}>
                     {t('Forget')}
-                  </SmallButton>
+                  </Button>
                 </>
               }
             />
@@ -471,7 +466,8 @@ function SshHostsGroup({
             }`}
             actions={
               <>
-                <SmallButton
+                <Button
+                  size="sm"
                   disabled={busy}
                   onClick={() =>
                     void openSshHost(host, () =>
@@ -480,19 +476,19 @@ function SshHostsGroup({
                   }
                 >
                   {t('Open')}
-                </SmallButton>
-                <SmallButton disabled={busy} onClick={() => setDialog({ kind: 'rename-ssh', host })}>
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'rename-ssh', host })}>
                   {t('Rename')}
-                </SmallButton>
-                <SmallButton disabled={busy} onClick={() => setDialog({ kind: 'settings-ssh', host })}>
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'settings-ssh', host })}>
                   {t('Settings')}
-                </SmallButton>
-                <SmallButton disabled={busy} onClick={() => setDialog({ kind: 'cleanup-ssh', host })}>
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'cleanup-ssh', host })}>
                   {t('Clean up the server…')}
-                </SmallButton>
-                <SmallButton disabled={busy} onClick={() => setDialog({ kind: 'forget-ssh', host })}>
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'forget-ssh', host })}>
                   {t('Forget')}
-                </SmallButton>
+                </Button>
               </>
             }
           />
@@ -559,25 +555,27 @@ function ConnectionDialogs({
         <SshCleanupDialog host={dialog.host} onDone={refreshSshHosts} onClose={closeDialog} />
       )}
       {dialog?.kind === 'forget-ssh' && (
-        <ConfirmDialog
-          title={t('Forget {{name}}', { name: dialog.host.name })}
-          description={t('Only the saved entry for {{name}} is removed. The server itself is not changed.', {
-            name: dialog.host.name,
-          })}
-          confirmLabel={t('Forget')}
-          onConfirm={() =>
-            runHost(`forget-ssh:${dialog.host.id}`, () =>
-              sshForgetHost(dialog.host.id).then((result) => {
-                if (!result.ok) {
-                  // The server stays saved: the reason by code, then what to do.
-                  throw new Error(
-                    `${sshMessageText(result.notice, result.message)} ${t('The server is still in the list. Click Forget to try again.')}`
-                  );
-                }
-                refreshSshHosts();
-              })
-            )
-          }
+        <SettingsConfirmDialog
+          options={{
+            title: t('Forget {{name}}', { name: dialog.host.name }),
+            description: t('Only the saved entry for {{name}} is removed. The server itself is not changed.', {
+              name: dialog.host.name,
+            }),
+            confirmLabel: t('Forget'),
+            danger: true,
+            onConfirm: () =>
+              runHost(`forget-ssh:${dialog.host.id}`, () =>
+                sshForgetHost(dialog.host.id).then((result) => {
+                  if (!result.ok) {
+                    // The server stays saved: the reason by code, then what to do.
+                    throw new Error(
+                      `${sshMessageText(result.notice, result.message)} ${t('The server is still in the list. Click Forget to try again.')}`
+                    );
+                  }
+                  refreshSshHosts();
+                })
+              ),
+          }}
           onClose={closeDialog}
         />
       )}
@@ -623,38 +621,44 @@ function ConnectionDialogs({
         />
       )}
       {dialog?.kind === 'disconnect-all' && (
-        <ConfirmDialog
-          title={t('Disconnect all devices')}
-          description={t(
-            'Phones, browsers and other PCs ({{total}} devices) will be disconnected. To use them again, connect them again.',
-            { total: clients.length }
-          )}
-          confirmLabel={t('Disconnect {{total}}', { total: clients.length })}
-          onConfirm={() => {
-            if (!api.rotateRemoteAccess) return;
-            setRotating(true);
-            setRemoteError('');
-            applyConnectionResult(
-              api.rotateRemoteAccess(),
-              applyInfo,
-              () => setRotating(false),
-              (reason) => {
-                setRemoteError(errorMessage(reason));
-                refreshConnection();
-              }
-            );
+        <SettingsConfirmDialog
+          options={{
+            title: t('Disconnect all devices'),
+            description: t(
+              'Phones, browsers and other PCs ({{total}} devices) will be disconnected. To use them again, connect them again.',
+              { total: clients.length }
+            ),
+            confirmLabel: t('Disconnect {{total}}', { total: clients.length }),
+            danger: true,
+            onConfirm: () => {
+              if (!api.rotateRemoteAccess) return;
+              setRotating(true);
+              setRemoteError('');
+              applyConnectionResult(
+                api.rotateRemoteAccess(),
+                applyInfo,
+                () => setRotating(false),
+                (reason) => {
+                  setRemoteError(errorMessage(reason));
+                  refreshConnection();
+                }
+              );
+            },
           }}
           onClose={closeDialog}
         />
       )}
       {dialog?.kind === 'forget' && (
-        <ConfirmDialog
-          title={t('Forget {{name}}', { name: dialog.host.name })}
-          description={t('The saved connection to {{name}} is removed. To open it again you need its code.', {
-            name: dialog.host.name,
-          })}
-          confirmLabel={t('Forget')}
-          onConfirm={() => runHost(`forget:${dialog.host.id}`, () => api.forgetRemoteHost?.(dialog.host.id))}
+        <SettingsConfirmDialog
+          options={{
+            title: t('Forget {{name}}', { name: dialog.host.name }),
+            description: t('The saved connection to {{name}} is removed. To open it again you need its code.', {
+              name: dialog.host.name,
+            }),
+            confirmLabel: t('Forget'),
+            danger: true,
+            onConfirm: () => runHost(`forget:${dialog.host.id}`, () => api.forgetRemoteHost?.(dialog.host.id)),
+          }}
           onClose={closeDialog}
         />
       )}
@@ -733,9 +737,9 @@ function ActiveConnectionPanel({ api }: { api: ConnectionPanelApi }) {
               title={t('Switch or add a PC')}
               description={t('Pick another PC or add one from the app’s start screen.')}
               actions={
-                <ActionButton onClick={() => void native.call?.('openHostPicker').catch(() => undefined)}>
+                <Button onClick={() => void native.call?.('openHostPicker').catch(() => undefined)}>
                   {t('Switch PC')}
-                </ActionButton>
+                </Button>
               }
             />
           </Group>
@@ -808,30 +812,30 @@ function ActiveConnectionPanel({ api }: { api: ConnectionPanelApi }) {
               ? t('This PC · Default name (computer name)')
               : t('This PC · Computer name {{name}}', { name: settings.defaultName })
           }
-          actions={<SmallButton onClick={() => setDialog({ kind: 'rename-self' })}>{t('Rename')}</SmallButton>}
+          actions={
+            <Button size="sm" onClick={() => setDialog({ kind: 'rename-self' })}>
+              {t('Rename')}
+            </Button>
+          }
         />
-        <div className="conn-row">
-          <span className="conn-tile">
-            <Wifi size={16} aria-hidden="true" />
-          </span>
-          <div className="conn-row-text">
-            <div className="conn-row-title">
-              <span>{t('Use this PC from other devices')}</span>
-            </div>
-            <div className="conn-row-meta">
-              {enabled
-                ? t('Phones, browsers and other PCs can connect.')
-                : t('Off. Connected devices can’t use this PC for now.')}
-            </div>
-          </div>
-          <CompactSwitch
-            label={t('Use this PC from other devices')}
-            checked={enabled}
-            disabled={toggling}
-            optimistic={false}
-            onChange={toggle}
-          />
-        </div>
+        <ConnRow
+          icon={<Wifi size={16} aria-hidden="true" />}
+          title={t('Use this PC from other devices')}
+          meta={
+            enabled
+              ? t('Phones, browsers and other PCs can connect.')
+              : t('Off. Connected devices can’t use this PC for now.')
+          }
+          actions={
+            <Switch
+              label={t('Use this PC from other devices')}
+              checked={enabled}
+              disabled={toggling}
+              optimistic={false}
+              onChange={toggle}
+            />
+          }
+        />
       </div>
     );
   }
@@ -842,26 +846,27 @@ function ActiveConnectionPanel({ api }: { api: ConnectionPanelApi }) {
       {remoteError && <ErrorNotice error={remoteError} />}
       <div className="conn-toolbar">
         {api.connectRemoteHostByCode && (
-          <button type="button" className="conn-btn" onClick={() => setDialog({ kind: 'open-pc' })}>
-            <ExternalLink size={16} aria-hidden="true" />
+          <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => setDialog({ kind: 'open-pc' })}>
             {t('Open another PC')}
-          </button>
+          </Button>
         )}
         {api.sshConnect && (
-          <button type="button" className="conn-btn" onClick={() => setDialog({ kind: 'ssh', host: null })}>
-            <Terminal size={16} aria-hidden="true" />
+          <Button
+            icon={<Terminal size={14} aria-hidden="true" />}
+            onClick={() => setDialog({ kind: 'ssh', host: null })}
+          >
             {t('Connect SSH server')}
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
-          className="conn-btn conn-btn--primary conn-connect-device"
+        <Button
+          data-connect-device=""
+          variant="primary"
+          icon={<Plus size={14} aria-hidden="true" />}
           disabled={!enabled}
           onClick={() => setDialog({ kind: 'connect' })}
         >
-          <Plus size={16} aria-hidden="true" />
           {t('Connect a device')}
-        </button>
+        </Button>
       </div>
       {enabled && !qrReady && stalled && renderConnectionNote(t(RELAY_CONNECTING_MESSAGE))}
       {clients && (

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -32,9 +33,7 @@ const field = (label) =>
   document.getElementById([...document.querySelectorAll('label')].find((l) => l.textContent === label).htmlFor);
 const submit = () =>
   act(async () =>
-    document
-      .querySelector('form.settings-custom-provider-form')
-      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+    dialogTitled(/custom provider$/).dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
   );
 
 test('Save with a manual model goes out while a stopped discovery is still running', async () => {
@@ -82,7 +81,7 @@ test('Save with a manual model goes out while a stopped discovery is still runni
       ['discoverCustomProviderModels', 'saveCustomProvider'],
       'Save is sent without waiting for the abandoned discovery'
     );
-    assert.equal(document.querySelector('form.settings-custom-provider-form'), null, 'the saved dialog closes');
+    assert.equal(dialogTitled(/custom provider$/), null, 'the saved dialog closes');
   } finally {
     releaseDiscovery();
     await act(async () => root.unmount());

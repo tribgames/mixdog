@@ -1,5 +1,4 @@
 import { errorMessage } from './editor-pane-session-errors';
-import { Folder } from 'lucide-react';
 import { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useState } from 'react';
 import type { DesktopProjectSummary } from '../shared/contract';
 import { t } from './i18n';
@@ -7,10 +6,10 @@ import { HostFolderBrowser, parentHostPath } from './HostFolderBrowser';
 import { desktopConnection, isSshConnectionWindow } from './desktop-connection';
 import { ServerFolderDialog } from './settings/connection-dialogs';
 import { isRemoteHostRenderer } from './remote-ui-projection';
-import { ErrorNotice } from './ErrorNotice';
-import { ExtensionDetailDialog, ExtensionField } from './settings/extension-detail';
 import { displayProjectFolder } from './project-folder-label';
-import './desktop/extension-dialog.css';
+import { Dialog } from './ui/dialog';
+import { PathField, TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
 
 function listServerFolders(path: string) {
   const list = window.mixdogDesktop?.listServerDirectories;
@@ -56,16 +55,11 @@ function projectAddDialog({
   onCreateProject(path: string, name: string): Promise<void>;
 }) {
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="projects-add-dialog"
-      titleId="projects-add-title"
-      icon={<Folder size={16} aria-hidden="true" />}
+    <Dialog
+      size="small"
       title={t('Add project')}
       onClose={closeAdd}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!addPath || addBusy) return;
+      onSubmit={() => {
         setAddBusy(true);
         setAddError('');
         void onCreateProject(addPath, addName.trim())
@@ -73,43 +67,33 @@ function projectAddDialog({
           .catch((reason) => setAddError(errorMessage(reason)))
           .finally(() => setAddBusy(false));
       }}
-      footer={
-        <>
-          {addError && <ErrorNotice error={addError} />}
-          <button type="button" className="secondary" disabled={addBusy} onClick={closeAdd}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={addBusy || !addPath}>
-            {t('Add')}
-          </button>
-        </>
-      }
+      locked={addBusy}
+      main={{ label: t('Add'), disabled: !addPath }}
+      error={addError ? { error: addError } : ''}
     >
-      <ExtensionField label={t('Name')}>
-        <input
-          name="project-name"
-          value={addName}
-          maxLength={120}
-          // biome-ignore lint/a11y/noAutofocus: the add-project dialog opens to type the name immediately.
-          autoFocus
-          disabled={addBusy}
-          placeholder={t('my-project')}
-          onChange={(event) => setAddName(event.currentTarget.value)}
-        />
-      </ExtensionField>
-      <ExtensionField as="div" label={t('Folder')}>
-        <div className="projects-folder-row">
-          <code>
-            <bdi>{addPath || t('No folder selected')}</bdi>
-          </code>
+      <Group>
+        <Row title={t('Name')} layout="wide">
+          <TextField
+            name="project-name"
+            value={addName}
+            maxLength={120}
+            disabled={addBusy}
+            placeholder={t('my-project')}
+            onChange={setAddName}
+          />
+        </Row>
+        <Row title={t('Folder')} layout="wide">
           {/* Folder comes from a chooser only — the OS dialog, or the in-app
             host browser on a remote surface: prefill the Name with the
             folder's basename once picked. */}
-          <button
-            type="button"
-            className="extensions-action"
+          <PathField
+            kind="folder"
+            picked
+            value={addPath}
+            placeholder={t('No folder selected')}
             disabled={addBusy}
-            onClick={() => {
+            browseLabel={t('Browse…')}
+            onBrowse={() => {
               // A server window picks on the server, not with this PC's dialog.
               if (isSshConnectionWindow()) {
                 setServerPicking(true);
@@ -124,22 +108,20 @@ function projectAddDialog({
                 if (selected) acceptFolder(selected);
               });
             }}
-          >
-            {t('Browse…')}
-          </button>
-        </div>
-        {browsing && (
-          <HostFolderBrowser
-            startPath={browseStart}
-            onCancel={() => setBrowsing(false)}
-            onSelect={(selected) => {
-              setBrowsing(false);
-              acceptFolder(selected);
-            }}
           />
-        )}
-      </ExtensionField>
-    </ExtensionDetailDialog>
+          {browsing && (
+            <HostFolderBrowser
+              startPath={browseStart}
+              onCancel={() => setBrowsing(false)}
+              onSelect={(selected) => {
+                setBrowsing(false);
+                acceptFolder(selected);
+              }}
+            />
+          )}
+        </Row>
+      </Group>
+    </Dialog>
   );
 }
 

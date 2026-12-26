@@ -1,6 +1,7 @@
 /* Routines tile of an agent home thread (RoutinesPane.tsx): the connection
    settings' rows and groups, sized for the side dock like the Ports panel. */
 .routines-pane {
+  --group-inset: 0px;
   min-height: 0;
   height: 100%;
   overflow-y: auto;
@@ -9,8 +10,8 @@
   gap: 16px;
   padding: 8px 14px 16px 8px;
 }
-/* One grouped list per kind: rows share the container, split by hairlines. */
-.routines-pane .conn-list {
+/* One grouped list per kind: rows share the card, split by hairlines. */
+.routines-pane .settings-group-body {
   overflow: hidden;
 }
 .routines-row {
@@ -130,26 +131,6 @@
   gap: 6px;
   margin: 0 2px 12px;
 }
-.routine-sort-chips > button {
-  height: 24px;
-  padding: 0 10px;
-  border: var(--mx-hairline) solid var(--mx-border-muted);
-  border-radius: 999px;
-  color: var(--mx-text-muted);
-  background: transparent;
-  font: inherit;
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.routine-sort-chips > button[aria-selected="true"] {
-  border-color: transparent;
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-}
-.routine-sort-chips > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
-}
 .routine-side-groups {
   display: flex;
   flex-direction: column;
@@ -180,18 +161,9 @@
   box-shadow: var(--mx-card-outline);
 }
 /* Chips open on the same box line as the search field above them (no 2px
-   desktop offset) and stay a compact 32px pill; the tap area grows to 44. */
+   desktop offset). */
 html[data-mixdog-mobile-tabs] .routine-sort-chips {
   margin-inline: 0;
-}
-html[data-mixdog-mobile-tabs] .routine-sort-chips > button {
-  position: relative;
-  height: 32px;
-}
-html[data-mixdog-mobile-tabs] .routine-sort-chips > button::after {
-  content: "";
-  position: absolute;
-  inset: -6px -3px;
 }
 /* Phone: the ⋯ reaches the 44dp touch minimum. */
 html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
@@ -318,50 +290,15 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   align-items: center;
   gap: 12px;
 }
-.agent-profile-face-editor > :not(.agent-create-segments) {
+.agent-profile-face-editor > :not(.mx-segments) {
   align-self: stretch;
-}
-/* The dialog's field plate, for the dock. */
-.agent-profile input:where(:not([type="checkbox"], [type="radio"], [type="file"])),
-.agent-profile textarea {
-  box-sizing: border-box;
-  width: 100%;
-  /* The side panels' boxed control: 28px, 3px radius. */
-  min-height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  outline: 1px solid transparent;
-  outline-offset: 0;
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-size: var(--mx-font-ui);
-}
-.agent-profile textarea {
-  min-height: 84px;
-  padding: 8px;
-  font-family: var(--mx-font-prose);
-  line-height: var(--mx-line-ui);
-  resize: vertical;
-}
-.agent-profile textarea.agent-create-instructions {
-  min-height: 160px;
-}
-.agent-profile :is(input, textarea):focus {
-  outline-color: var(--mx-focus);
-}
-.agent-profile :is(input, textarea)::placeholder {
-  color: var(--mx-text-faint);
 }
 /* Everything fits the dock width (225px and up): nothing sets a min-width
    wider than the column, and there is no horizontal scroll. */
 .agent-panel,
 .agent-profile,
 .agent-profile-form,
-.agent-profile .agent-create-section,
-.agent-profile .agent-create-field,
-.agent-profile .agent-instruction-editor {
+.agent-profile .agent-create-section {
   min-width: 0;
   max-width: 100%;
 }
@@ -376,39 +313,6 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
 }
 .agent-profile .agent-avatar-colors {
   gap: 8px;
-}
-/* The model row: the trigger truncates the model name, never the column. */
-.agent-profile .agent-create-field > :not(span) {
-  min-width: 0;
-  max-width: 100%;
-}
-.agent-profile .model-trigger {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-}
-.agent-profile .model-trigger > * {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Personality PERSONA.md · Load file: the action wraps under the label when the
-   column is too narrow for both. */
-.agent-profile .agent-instruction-head {
-  flex-wrap: wrap;
-  row-gap: 2px;
-}
-.agent-profile .agent-instruction-head > :is(label, code) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* The dock column is narrow: labels sit over their fields. */
-.agent-profile .agent-create-field {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
 }
 /* An entry changed by another client: one muted line, the reload as an inline text button, also among a dialog
    footer's plates (hence the doubled class). */
@@ -455,43 +359,9 @@ html[data-mixdog-mobile-tabs] .changed-elsewhere.changed-elsewhere > button {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
 }
-.agent-profile-footer > button {
-  min-height: 30px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-size: var(--mx-font-ui);
-  cursor: pointer;
-}
-.agent-profile-footer > button[type="submit"] {
-  color: var(--mx-bg-base);
-  background: var(--mx-text);
-}
-.agent-profile .agent-profile-footer > button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.agent-profile .agent-profile-footer > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
-}
 /* Phone: the panel is the dock's bottom sheet; every target is 44dp. */
-html[data-mixdog-mobile-tabs] .agent-panel-tabs > button,
-html[data-mixdog-mobile-tabs] .agent-profile input:where(:not([type="file"])),
-html[data-mixdog-mobile-tabs] .agent-profile .agent-create-segments > button,
-html[data-mixdog-mobile-tabs] .agent-profile .agent-instruction-head > button,
-html[data-mixdog-mobile-tabs] .agent-profile-footer > button {
+html[data-mixdog-mobile-tabs] .agent-panel-tabs > button {
   min-height: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .agent-profile-footer > button {
-  flex: 1 1 0;
-  justify-content: center;
 }
 html[data-mixdog-mobile-tabs] .agent-profile-footer-note {
   flex-basis: 100%;

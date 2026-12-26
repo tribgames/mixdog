@@ -45,7 +45,7 @@ function resolveCssColor(value: string): Rgba | null {
  *  caption match whatever the DOM actually shows, nesting included. */
 const SCRIM_LAYERS =
   '.onboarding-layer, .schedules-dialog-layer, .mixdog-settings-layer,' +
-  ' .settings-confirm-layer, .mx-dialog-layer, .settings-oauth-layer,' +
+  ' .settings-confirm-layer, .mx-dialog-layer,' +
   // Cold-settings backplate: the dialog holds back until its snapshot exists
   // and only this fixed dim + spinner paints, so the native band must ride
   // the same scrim instead of staying at full theme brightness.

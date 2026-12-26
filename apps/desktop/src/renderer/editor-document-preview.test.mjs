@@ -434,7 +434,7 @@ function fakeClock(t) {
 }
 
 const buttons = (host) => [...host.querySelectorAll('.editor-pane-notice-actions button')];
-const installButton = (host) => host.querySelector('.editor-pane-notice button.primary');
+const installButton = (host) => host.querySelector('.editor-pane-notice button.is-primary');
 
 test('Install LibreOffice shows only when no Office engine was found', async (t) => {
   surface(t, true);
