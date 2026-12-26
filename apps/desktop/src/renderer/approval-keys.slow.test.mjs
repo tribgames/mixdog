@@ -355,7 +355,7 @@ test('Shift+Enter and Shift+Esc are not Enter and Esc: no approval from the body
 });
 
 test('the keys wait out the settle window after mount and after any decision, then answer', async () => {
-  const { noteApprovalDecision } = await import('./approval-prompt.tsx');
+  const { noteApprovalDecision } = await import('./approval-focus.ts');
   const doc = dom.window.document;
   const c = card({ ...comment, id: 'st1' });
   const ui = await mount(c.element);

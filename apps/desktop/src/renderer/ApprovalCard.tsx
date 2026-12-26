@@ -48,11 +48,11 @@ import {
   ApprovalWords,
   addressOf,
   clock,
-  noteApprovalDecision,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
   spelled,
 } from './approval-prompt';
+import { noteApprovalDecision } from './approval-focus';
 import { carriedLatest } from './list-carry';
 import { asRecord, textOf } from './text-format';
 import { HeightSeat } from './transcript-height-motion';

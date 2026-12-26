@@ -32,6 +32,7 @@ async function pane(t, host = {}) {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
   document.hasFocus = () => true;
   window.Element.prototype.checkVisibility = () => true;
+  document.elementFromPoint = () => null;
   const at = (id) => document.getElementById(id);
   const box = (rect) => ({
     ...rect,
@@ -153,7 +154,7 @@ test('what asks the person takes the place at once, though the page gives no pic
   beside.remove();
   for (const [what, place] of [
     [approval, { ...RECT, height: 30 }],
-    ['<article class="question-card"></article>', RECT],
+    ['<article class="question-card" data-asking="true"></article>', RECT],
     ['<div role="dialog" aria-modal="true"></div>', { ...RECT, x: 400 }],
   ]) {
     p.steps.length = 0;

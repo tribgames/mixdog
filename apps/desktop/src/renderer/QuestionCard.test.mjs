@@ -49,6 +49,14 @@ const questions = [
   },
 ];
 
+const now = Date.now;
+let skew = 0;
+Date.now = () => now() + skew;
+/** The keys have been a new card's long enough to answer it. */
+const settle = () => {
+  skew += 450;
+};
+
 async function mount(render) {
   const doc = dom.window.document;
   const root = createRoot(doc.getElementById('root'));
@@ -187,6 +195,7 @@ test('a QuestionCard inside a scrolled-away transcript neither steals focus nor 
     });
   try {
     assert.equal(doc.activeElement, doc.body, 'scrolled-away QuestionCard does not steal idle focus');
+    settle();
     await press(doc.body, 'Enter');
     await press(doc.body, '1');
     await press(doc.body, 'Escape');
@@ -195,6 +204,7 @@ test('a QuestionCard inside a scrolled-away transcript neither steals focus nor 
     // Focusing the card (click/Tab) lets it answer even while scrolled away.
     const card = doc.querySelector('.question-card');
     await act(async () => card.focus());
+    settle();
     await press(card, '1');
     assert.deepEqual(decisions, [{ approved: true, answers: [{ selected: ['Yes'] }] }]);
   } finally {
@@ -221,6 +231,7 @@ test('a QuestionCard inside a scrolled-away transcript neither steals focus nor 
     const card = doc.querySelector('.question-card');
     assert.equal(doc.activeElement, card, 'followed QuestionCard takes focus on mount');
     card.blur();
+    settle();
     await press(doc.body, 'Enter');
     assert.deepEqual(followedDecisions, [{ approved: false, reason: 'dismissed by user' }]);
   } finally {
@@ -255,6 +266,7 @@ test('a QuestionCard still fully in sight after a small scroll up answers docume
   try {
     const card = doc.querySelector('.question-card');
     card.blur();
+    settle();
     rootEl.setAttribute('data-following', 'false');
     card.getBoundingClientRect = rect(700, 900);
     await press('1');

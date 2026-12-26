@@ -1,9 +1,22 @@
-// When a waiting approval card takes the focus, and from when a key may answer it. No key meant for something else ever
-// does: the keys count once they have been the card's for its settle time (KEY_SETTLE_MS, approval-prompt.tsx).
+// When a waiting approval card takes the focus, and from when a key may answer it or a question card. No key meant for
+// something else ever does: the keys count once they have been the card's for its settle time (KEY_SETTLE_MS).
 import { type RefObject, useEffect, useState } from 'react';
-import { cardScrolledAway, isTypingTarget, ownsKeyboard } from './question-card-keys';
+import { bindCardKeys, cardScrolledAway, isTypingTarget, ownsKeyboard } from './question-card-keys';
+import { FOCUSABLE_SELECTOR } from './settings/dialog-modality';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { isComposerComposing } from './use-composer-ime';
+
+// A key that answered one card must not answer the next queued one: a card
+// takes no key for a moment after it appears or after any card decided.
+// 400 ms: long enough that the press that answered one card cannot answer the next, as is common practice.
+const KEY_SETTLE_MS = 400;
+export let lastDecisionAt = 0;
+export const noteApprovalDecision = () => {
+  lastDecisionAt = Date.now();
+};
+/** Milliseconds left of a card's settling since it mounted, or got the keys, at `since`. */
+export const settleLeft = (since: number, decidedAt = lastDecisionAt) =>
+  Math.max(0, KEY_SETTLE_MS - (Date.now() - Math.max(since, decidedAt)));
 
 export interface ApprovalHold {
   /** False for a card that came up under a draft being typed, or out of sight, until the user Tabs to it or presses it. */
@@ -104,8 +117,9 @@ export function keysOpen(card: HTMLElement, active: Element | null): boolean {
   return scope.contains(active) && !ownsItsKeys(active, scope);
 }
 
-/** Follows whose the keys are, from `bindCardKeys` on; returns the teardown, which goes after that of the keys. */
-export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold): () => void {
+/** Follows whose the keys are, from `bindCardKeys` on; returns the teardown, which goes after that of the keys. `picks`:
+ *  the characters that answer the card. With them it keeps every key from the app while it settles. */
+export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold, picks?: RegExp): () => void {
   const check = () => {
     const active = document.activeElement;
     const reached = document.hasFocus() && (card.contains(active) || (ownsKeyboard(card) && keysOpen(card, active)));
@@ -127,9 +141,15 @@ export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold): () => 
     hold.own = event.type === 'keydown' && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey;
     // Words written with no field to take them are meant for a composer, and so is the Enter that ends them.
     const word = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey;
-    if (word && !isTypingTarget(event.target)) hold.mine = false;
+    const typed = isTypingTarget(event.target);
+    if (word && !typed && !(picks?.test(event.key) && !settleLeft(hold.since))) hold.mine = false;
     // Nothing tells that a control which had the focus is gone: the key that finds it so was meant for it.
     check();
+    if (!picks || typed || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.type !== 'keydown' || !settleLeft(hold.since) || !ownsKeyboard(card)) return;
+    if (!keysOpen(card, document.activeElement)) return;
+    event.preventDefault();
+    event.stopPropagation();
   };
   const notePointer = (event: PointerEvent) => {
     hold.own = event.type === 'pointerdown' && card.contains(event.target as Node);
@@ -176,6 +196,34 @@ export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold): () => 
   };
 }
 
+/** The keys of a waiting question: `answer` hears those that come once it has settled. */
+export function bindQuestionKeys(
+  card: HTMLElement,
+  picks: RegExp,
+  answer: (event: globalThis.KeyboardEvent) => void
+): () => void {
+  const hold: ApprovalHold = { armed: true, since: Date.now(), space: false, own: false, mine: false };
+  holds.set(card, hold);
+  const unbind = bindCardKeys(card, (event) => {
+    if (settleLeft(hold.since)) return;
+    // Where its own keys move the focus, the user moves it.
+    hold.own = true;
+    answer(event);
+  });
+  const unwatch = watchApprovalKeys(card, hold, picks);
+  return () => {
+    unbind();
+    unwatch();
+  };
+}
+
+/** Whether `target` is in a question that takes no key yet: a word begun there was meant for something else. */
+export function questionSettling(target: EventTarget | null): boolean {
+  const card = target instanceof Element ? target.closest<HTMLElement>('.question-card[data-asking]') : null;
+  const hold = card && holds.get(card);
+  return Boolean(hold && settleLeft(hold.since));
+}
+
 /** Nothing the user can still use holds the focus: the page itself, or a control that is gone or no longer drawn. */
 const isLoose = (holder: Element | null): boolean =>
   !holder ||
@@ -204,7 +252,7 @@ function composerTyping(field: HTMLElement): boolean {
  *  `arrival`: what had it as the card was drawn, before its commit hid the composer. */
 export function focusApprovalCard(card: HTMLElement, arrival: Element | null = document.activeElement): boolean {
   const hold = holds.get(card);
-  if (!hold?.armed) return false;
+  if (!hold?.armed || card.contains(document.activeElement)) return false;
   const composer = ownComposer(card, arrival);
   if (composer && composerTyping(composer)) {
     // The focus falls to the page with the composer: keys landing there are not meant for the card.
@@ -212,10 +260,23 @@ export function focusApprovalCard(card: HTMLElement, arrival: Element | null = d
     return false;
   }
   const active = document.activeElement;
-  if (card.contains(active) || !(isLoose(active) || active === composer)) return false;
+  if (!(isLoose(active) || active === composer)) return false;
   hold.own = false;
   (card.querySelector<HTMLElement>('[data-initial]') ?? card).focus({ preventScroll: true });
   return true;
+}
+
+/** The keys go to what the person is asked, a card or a dialog: it took the place of what they were typing in. A draft that
+ *  stands in the composer meanwhile is not being typed. */
+export function giveKeysTo(asking: HTMLElement): void {
+  if (asking.contains(document.activeElement)) return;
+  const hold = holds.get(asking);
+  if (hold) {
+    hold.armed = true;
+    hold.own = false;
+  }
+  const first = asking.hasAttribute('tabindex') ? asking : asking.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+  (asking.querySelector<HTMLElement>('[data-initial]') ?? first)?.focus({ preventScroll: true });
 }
 
 /** The approval card waiting in the place of this composer, which is not drawn meanwhile (15-approval-prompt.css). */

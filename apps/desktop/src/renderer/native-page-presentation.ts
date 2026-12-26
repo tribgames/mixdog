@@ -1,5 +1,6 @@
 import type { OverPagePlace } from '../shared/browser-over-page';
 import { appDragging, onAppDrag } from './app-drag';
+import { giveKeysTo } from './approval-focus';
 import { copyOverPage, type OverPageCopy } from './over-page';
 import { onPersonAsked, personAskedOver } from './waits-for-person';
 
@@ -43,6 +44,10 @@ export function presentPageNatively(options: {
   let wanted: { rect: Rect | null; over: OverPagePlace[]; gives: boolean; asked: boolean } | null = null;
   /** The page is to have the keyboard, though it is shown already. */
   let gives = false;
+  /** What the person is asked in the page's place. */
+  let asker: HTMLElement | null = null;
+  /** What got the keys from the page, which has them again as it returns. */
+  let lent: HTMLElement | null = null;
   /** Ends the wait for the page's picture. */
   let hurry = () => {};
   let inFlight = false;
@@ -54,7 +59,7 @@ export function presentPageNatively(options: {
   const freeRect = (): Rect | null => {
     const page = options.page();
     if (!clear || !page || page.dialog || page.fileChooser || document.visibilityState === 'hidden') return null;
-    if (appDragging() || personAskedOver(face)) return null;
+    if (appDragging() || asker) return null;
     // Typed text in the making stays where it began.
     if (composing && !shown) return null;
     // An open menu of a floating control belongs over the page too.
@@ -90,6 +95,11 @@ export function presentPageNatively(options: {
     options.shown(next);
     if (next) schedule();
   };
+  const lendKeys = () => {
+    if (!asker) return;
+    lent = asker;
+    giveKeysTo(asker);
+  };
   const park = async (asked: boolean) => {
     if (shown && !asked && document.visibilityState !== 'hidden') {
       await Promise.race([
@@ -104,11 +114,16 @@ export function presentPageNatively(options: {
     const { focused } = await options.present(null);
     if (stopped) return;
     report(false);
+    if (!focused) return;
     // Typing goes on in the picture, unless what opened took the focus.
-    if (focused && !document.activeElement?.closest(TAKES_FOCUS)) options.keyboard()?.focus({ preventScroll: true });
+    if (asker) lendKeys();
+    else if (!document.activeElement?.closest(TAKES_FOCUS)) options.keyboard()?.focus({ preventScroll: true });
   };
   const place = async (rect: Rect, over: OverPagePlace[], gives: boolean) => {
-    const focus = (gives || !shown) && document.hasFocus() && document.activeElement === options.keyboard();
+    const active = document.activeElement;
+    const typed = active === options.keyboard() || (lent && (active === document.body || lent.contains(active)));
+    lent = null;
+    const focus = (gives || !shown) && document.hasFocus() && Boolean(typed);
     const result = await options.present(rect, { focus, over });
     if (stopped) return;
     report(result.shown);
@@ -138,7 +153,15 @@ export function presentPageNatively(options: {
       return;
     }
     // What the person has to answer takes the place at once, with or without a picture of the page.
-    const asked = Boolean(page?.dialog || page?.fileChooser) || personAskedOver(face);
+    const asking = personAskedOver(face);
+    if (asking !== asker) {
+      asker = asking;
+      // A dialog takes the focus itself, and notes who had it.
+      window.requestAnimationFrame(() => {
+        if (!stopped && document.activeElement === options.keyboard()) lendKeys();
+      });
+    }
+    const asked = Boolean(page?.dialog || page?.fileChooser || asker);
     if (asked) hurry();
     const rect = freeRect();
     const over = rect && shown ? places() : [];

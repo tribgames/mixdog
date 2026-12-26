@@ -13,7 +13,15 @@ import {
   useState,
 } from 'react';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
-import { type ApprovalHold, keysOpen, useApprovalHold, watchApprovalKeys } from './approval-focus';
+import {
+  type ApprovalHold,
+  keysOpen,
+  lastDecisionAt,
+  noteApprovalDecision,
+  settleLeft,
+  useApprovalHold,
+  watchApprovalKeys,
+} from './approval-focus';
 import {
   MAX_FAVICON_URL_CHARS,
   type ApprovalPageBox,
@@ -30,18 +38,6 @@ import { useSurfaceActive, useSurfaceInteractive } from './surface-activity';
 
 /** Opens a sub-agent's session from the card ("세션 열기"); provided by the dock. */
 export const ApprovalOpenSessionContext = createContext<((sessionId: string) => void) | null>(null);
-
-// A key that answered one card must not answer the next queued one: a card
-// takes no key for a moment after it appears or after any card decided.
-// 400 ms: long enough that the press that answered one card cannot answer the next, as is common practice.
-const KEY_SETTLE_MS = 400;
-let lastDecisionAt = 0;
-export const noteApprovalDecision = () => {
-  lastDecisionAt = Date.now();
-};
-/** Milliseconds left of a card's settling since it mounted at `mountedAt`. */
-const settleLeft = (mountedAt: number, decidedAt = lastDecisionAt) =>
-  Math.max(0, KEY_SETTLE_MS - (Date.now() - Math.max(mountedAt, decidedAt)));
 
 export interface ApprovalButton {
   label: string;
