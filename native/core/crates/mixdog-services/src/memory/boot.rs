@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_js::to_number;
-use mixdog_rt::{DurabilityIo, MaintenanceIo, TaskClass};
+use mixdog_rt::{DurabilityIo, LaneToken, MaintenanceIo, TaskClass};
 use mixdog_workspace::watcher::FolderWatcher;
 use serde_json::Value;
 
@@ -24,6 +24,7 @@ use crate::memory::cycles::embeddings::FlushEmbeddings;
 use crate::memory::cycles::requests::wait;
 use crate::memory::cycles::scheduler::SchedulerDeps;
 use crate::memory::cycles::{Cycle1Llm, CycleConfig, CycleScheduler};
+use crate::memory::deleted;
 use crate::memory::embed::config::{self, DEFAULT_MODEL_ID};
 use crate::memory::embed::provider::EmbeddingProvider;
 use crate::memory::error::{MemoryError, OpeningPhase, Result};
@@ -386,6 +387,10 @@ pub struct MemoryStack {
     embed_flush: Arc<RawEmbedFlush>,
     reindex: Arc<Reindex>,
     transcripts: Arc<TranscriptIngest>,
+    sessions: SessionIngest,
+    maintenance: MaintenanceIo,
+    /// One pass over the deleted conversations at a time.
+    forgetting: tokio::sync::Mutex<()>,
     watch: std::sync::Mutex<Option<TranscriptWatch>>,
     /// The running watcher, published before any of its tasks starts ([`MemoryStack::run_background`]).
     watcher: std::sync::Mutex<Option<Arc<TranscriptWatcher>>>,
@@ -562,8 +567,9 @@ impl MemoryStack {
                 trace: None,
             });
             let ingest = SessionIngest::new(memory_db.clone(), embed_flush.clone(), None, system_now(), lane);
-            let memory = Arc::new(LocalMemory::new(memory_db.clone(), data_dir.clone(), recall, ingest, lane));
+            let memory = Arc::new(LocalMemory::new(memory_db.clone(), data_dir.clone(), recall, ingest.clone(), lane));
             let transcripts = TranscriptIngest::new(memory_db.clone(), TranscriptIo { maintenance, durability: lane }, system_now());
+            transcripts.attach_sessions(ingest.clone());
             // The 60 s cycle tick starts unless this is a secondary process or the host left the
             // cycles out (`MIXDOG_MEMORY_DISABLE_CYCLES`); the tick itself re-reads `cycles_enabled`
             // (the recap switch), so recap can be turned on later.
@@ -618,6 +624,9 @@ impl MemoryStack {
                 embed_flush,
                 reindex: Reindex::new(),
                 transcripts,
+                sessions: ingest,
+                maintenance,
+                forgetting: tokio::sync::Mutex::default(),
                 watch: std::sync::Mutex::new(watch),
                 watcher: std::sync::Mutex::new(None),
                 cycles,
@@ -964,7 +973,11 @@ impl MemoryStack {
         });
         self.start_trace().await;
         self.transcripts.load_transcript_offsets().await;
+        if !self.flags.secondary {
+            self.forget_deleted_conversations().await;
+        }
         let watch = self.watch.lock().expect("watch").take();
+        let projects_root = watch.as_ref().filter(|_| !self.flags.secondary).map(|watch| watch.projects_root.clone());
         if let Some(watch) = watch.filter(|_| !self.flags.secondary) {
             // The handle is published before any task of it starts, and only while no stop has begun: the stop, which ends this work before it takes
             // the slot, always finds a watcher whose tasks run.
@@ -985,10 +998,21 @@ impl MemoryStack {
         let backfill = self.backfill_boot.lock().expect("backfill").take();
         if let Some(backfill) = backfill {
             let (search, stop) = (self.search.clone(), self.backfill_cancel.clone());
+            let (db, sessions, maintenance, data_dir) = (self.memory_db.clone(), self.sessions.clone(), self.maintenance, self.data_dir.clone());
             *self.backfill.lock().expect("backfill") = self.scope.spawn("services.memory.session-search-backfill", async move {
                 tokio::select! {
                     () = stop.cancelled() => return,
                     () = wait(backfill.timer.as_ref(), BACKFILL_DELAY) => {}
+                }
+                if let Some(projects) = projects_root {
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        outcome = deleted::sweep_earlier(&db, &sessions, backfill.stored.as_ref(), maintenance, &data_dir, &projects) => {
+                            if let Err(error) = outcome {
+                                tracing::warn!("the entries of conversations deleted earlier stay for the next start: {}", error.message());
+                            }
+                        }
+                    }
                 }
                 // Derived rows: the stop cancels the backfill, and the next run's restores whatever this one did not reach.
                 tokio::select! {
@@ -1098,6 +1122,52 @@ impl MemoryStack {
             Ok(true) => self.search.invalidate_session(session).await.map(|()| true).map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    /// Every conversation recorded as deleted ([`deleted::record`]): the transcripts its delete could not remove, their read
+    /// positions and its recall entries go, then the record. One that fails keeps its record for the next call. A confirmed
+    /// absent cluster holds no entries, and nothing is opened or installed for it.
+    pub async fn forget_deleted_conversations(&self) {
+        let _turn = self.forgetting.lock().await;
+        let (none, data_dir) = (CancellationToken::new(), self.data_dir.clone());
+        let listed = match self.maintenance.submit_wait(&none, move |lane| deleted::outstanding(lane, &data_dir)).await {
+            Ok(job) => job.await.map_err(std::io::Error::other).and_then(|records| records),
+            Err(error) => Err(std::io::Error::other(format!("{error:?}"))),
+        };
+        let records = match listed {
+            Ok(records) => records,
+            Err(error) => return tracing::warn!(%error, "the records of deleted conversations could not be read"),
+        };
+        for record in records {
+            if let Err(error) = self.forget_conversation(&record).await {
+                tracing::warn!(session = %record.id, error = %error.message(), "a deleted conversation's entries stay for the next attempt");
+            }
+        }
+    }
+
+    async fn forget_conversation(&self, record: &deleted::Deleted) -> Result<()> {
+        self.sessions.mark_deleted(&record.id);
+        let on_lane = async |job: Box<dyn FnOnce(&mixdog_rt::InLane<MaintenanceIo>) -> std::io::Result<()> + Send>| -> Result<()> {
+            let job = self.maintenance.submit_wait(&CancellationToken::new(), job).await.map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+            Ok(job.await.map_err(std::io::Error::other)??)
+        };
+        self.transcripts.forget_transcripts(&record.transcripts).await;
+        if fsio::exists_confirmed(self.lane, &self.data_dir.join("pgdata").join("PG_VERSION")).await? {
+            self.sessions.delete_session(&record.id).await?;
+        }
+        let transcripts = record.transcripts.clone();
+        on_lane(Box::new(move |lane| {
+            for path in transcripts {
+                let mut rotated = path.clone().into_os_string();
+                rotated.push(".1");
+                deleted::removed(lane, &path)?;
+                deleted::removed(lane, Path::new(&rotated))?;
+            }
+            Ok(())
+        }))
+        .await?;
+        let (data_dir, id) = (self.data_dir.clone(), record.id.clone());
+        on_lane(Box::new(move |lane| deleted::settled(lane, &data_dir, &id))).await
     }
 
     pub fn sensitive(&self) -> Arc<SensitiveStore> {

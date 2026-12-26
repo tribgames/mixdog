@@ -819,9 +819,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl super::super::purge::IngestOffsets for HeldIngest {
-        async fn forget_transcripts(&self, _: &[PathBuf]) -> usize {
-            0
-        }
+        async fn forget_deleted_conversations(&self) {}
 
         async fn rewrite_transcript(&self, path: &Path, rewrite: mixdog_services::memory::transcript::LineRewrite) -> std::io::Result<bool> {
             drop(self.0.acquire().await);

@@ -4018,14 +4018,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // value is redacted in their files through memory's ingest (its read position kept on the same line).
     let transcript_files =
         mixdog_core_session::session::transcript_writer::TranscriptFiles::new(&mixdog_home, b.tokens.durability_io, clock.clone(), sensitive.clone());
-    transcript_files.attach_ingest(memory.transcripts() as Arc<dyn mixdog_core_session::session::purge::IngestOffsets>);
+    transcript_files.attach_ingest(memory.clone());
     let purge = mixdog_core_session::session::delete::PurgeHooks::new(mixdog_core_session::session::purge::PurgeOwners {
         data_dir: b.data_dir.clone(),
         mixdog_home: mixdog_home.clone(),
         maintenance: b.tokens.maintenance_io,
         read_state: read_state.clone(),
         warm: warmer.clone(),
-        ingest_offsets: Some(memory.transcripts() as Arc<dyn mixdog_core_session::session::purge::IngestOffsets>), // accessor in HEAD (hang-lanes)
+        ingest_offsets: Some(memory.clone()),
         transcripts: Some(transcript_files.clone()),
         providers: registry.clone(),
         worker_turns: worker_turns.clone(),

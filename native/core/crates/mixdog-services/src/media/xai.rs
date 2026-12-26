@@ -11,7 +11,7 @@ use mixdog_js::{json_number, slice_utf16, to_number_of, value_to_string};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::{JsonPost, PostReply};
+use super::adapter_http::{JsonPost, PostReply, read_status};
 use super::catalog_fetch::Auth;
 use super::download::{AdapterError, Limits, PublicFetch, download_public_media, parse_json_body};
 use super::image_api::{GeneratedImage, truthy};
@@ -348,7 +348,7 @@ async fn follow(
         pacer.sleep(POLL_INTERVAL_MS).await;
         let remaining = (deadline - pacer.now()).max(1);
         let timeout = Duration::from_millis(remaining.min(POLL_REQUEST_TIMEOUT_MS) as u64);
-        let poll = http.get(&format!("{}/videos/{request_id}", auth.base_url), &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
+        let Some(poll) = read_status(http, &format!("{}/videos/{request_id}", auth.base_url), &headers, timeout, cancel).await? else { continue };
         if !is_ok(&poll) && poll.status != 202 {
             return Err(upstream_error("xAI video poll", poll.status, &read_error(&poll)).into());
         }

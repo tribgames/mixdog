@@ -681,8 +681,12 @@ async fn send_email(ctx: &Ctx<'_>, args: &Value) -> Result<String, Fail> {
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
     let built = compose::build(&outgoing, now_ms, &uuid::Uuid::new_v4().to_string());
     let envelope = smtp::Envelope { from: ctx.email, recipients: &built.recipients };
-    smtp::send(&ctx.mail.smtp_leg(), ctx.mail.hello_name(), ctx.email, ctx.password, &envelope, &built.data).await?;
-    Ok(format!("Sent (message {}).", built.message_id))
+    let refused = smtp::send(&ctx.mail.smtp_leg(), ctx.mail.hello_name(), ctx.email, ctx.password, &envelope, &built.data).await?;
+    let sent = format!("Sent (message {}).", built.message_id);
+    if refused.is_empty() {
+        return Ok(sent);
+    }
+    Ok(format!("{sent} Not delivered to: {}.", smtp::refusals(&refused)))
 }
 /// The tool definitions the server lists: never the one only the approval gate calls (`describe_emails`).
 fn tool_list() -> Vec<Value> {

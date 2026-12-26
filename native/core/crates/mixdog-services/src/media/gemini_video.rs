@@ -10,7 +10,7 @@ use mixdog_js::value_to_string;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::JsonPost;
+use super::adapter_http::{JsonPost, read_status};
 use super::download::{AdapterError, Limits, PublicFetch, download_gemini_media, parse_json_body};
 use super::gemini_image::encode_uri_component;
 use super::image_api::truthy;
@@ -248,7 +248,7 @@ async fn via_veo(
             return Err(media("Veo poll budget exceeded".to_owned(), "MEDIA_TIMEOUT", 504));
         }
         pacer.sleep(POLL_INTERVAL_MS).await;
-        let poll = http.get(&format!("{BASE_URL}/{name}"), &headers, bounded(), cancel).await.map_err(AdapterError::from_http)?;
+        let Some(poll) = read_status(http, &format!("{BASE_URL}/{name}"), &headers, bounded(), cancel).await? else { continue };
         if !is_ok(poll.status) {
             return Err(upstream_error("Veo poll", poll.status, &poll.body).into());
         }

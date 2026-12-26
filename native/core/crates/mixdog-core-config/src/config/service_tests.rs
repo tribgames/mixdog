@@ -188,3 +188,28 @@ async fn session_auto_delete_checkpoints_writes_through_desktop_settings_path() 
     assert!(restored["config"]["desktop"].get("sessionAutoDeleteCheckpoints").is_none());
     assert!(config.session_auto_delete_checkpoints());
 }
+
+/// What `config/read` and a settings write answer (the write also to a phone) is the published view: no MCP credential.
+#[tokio::test]
+async fn a_read_or_a_write_of_the_settings_answers_no_mcp_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mixdog-config.json");
+    let agent = json!({ "mcpServers": { "s": { "command": "node", "env": { "TOKEN": "mcp-secret" } } }, "compaction": { "auto": false } });
+    std::fs::write(&file, json!({ "agent": agent }).to_string()).unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let (config, _) = Config::open(file, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+
+    let written = value_write(&config, &json!({ "opId": "op-1", "path": "agent.autoClear.enabled", "value": false }), true).await.unwrap();
+    assert_eq!(written["config"]["agent"], json!({ "compaction": { "auto": false }, "autoClear": { "enabled": false } }));
+    let zoom = value_write(&config, &json!({ "opId": "op-2", "path": "desktop.zoom", "value": 1 }), false).await.unwrap();
+    assert_eq!(zoom["config"]["agent"], written["config"]["agent"]);
+
+    let all = read(&config, &json!({})).unwrap();
+    assert_eq!(all["config"]["agent"], written["config"]["agent"]);
+    let keys = json!({ "keys": ["agent", "agent.mcpServers", "agent.compaction.auto", "desktop"] });
+    let named = read(&config, &keys).unwrap();
+    assert_eq!(named["config"]["agent"], written["config"]["agent"]);
+    assert_eq!(named["config"]["agent.compaction.auto"], json!(false));
+    assert!(!named.to_string().contains("mcp-secret"), "{named}");
+}

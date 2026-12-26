@@ -71,16 +71,70 @@ fn redact_secret(text: &str, secret: &str, marker: &str) -> String {
     next
 }
 
-/// `text` with every one of `secrets` (non-empty, given longest first, so a secret containing a
-/// shorter one is replaced whole) replaced by `marker`, passes repeated until no secret occurs
-/// outside the markers: a replacement can join a secret that holds marker text (`a[redacted]`)
-/// to the text before it, so one pass is not enough. The result is stable.
+/// The shortest cut of a long secret that is taken for it, in characters: the smallest bound a window's fields are shown
+/// under (`format_value` of `mixdog-computer`).
+const CUT_FLOOR: usize = 40;
+
+/// How a field holding `secret` may spell it: as it is, or on one line as Computer Use shows a field (`format_value`: a run
+/// of line breaks and tabs is one space, the ends are trimmed, `"` is `'`), and either as the inside of a JSON string.
+fn spellings(secret: &str) -> Vec<String> {
+    let mut line = String::with_capacity(secret.len());
+    let mut in_break = false;
+    for c in secret.chars() {
+        let is_break = matches!(c, '\r' | '\n' | '\t');
+        if !is_break {
+            line.push(c);
+        } else if !in_break {
+            line.push(' ');
+        }
+        in_break = is_break;
+    }
+    let line = line.trim();
+    let mut spelled = vec![secret.to_owned()];
+    for plain in [secret.to_owned(), line.to_owned(), line.replace('"', "'")] {
+        let quoted = mixdog_js::json_stringify(&serde_json::Value::String(plain.clone()));
+        for spelling in [plain, quoted[1..quoted.len() - 1].to_owned()] {
+            if searchable(&spelling) && !spelled.contains(&spelling) {
+                spelled.push(spelling);
+            }
+        }
+    }
+    spelled
+}
+
+/// The bytes of `text` from its start that spell the start of `spelling`.
+fn shared_start(text: &str, spelling: &str) -> usize {
+    text.chars().zip(spelling.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
+}
+
+/// Every string of `text` that shows one of `secrets`, longest first: a whole spelling ([`spellings`]), or the start of one
+/// longer than [`CUT_FLOOR`] where the field was cut short.
+fn shown(text: &str, secrets: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for spelling in secrets.iter().flat_map(|secret| spellings(secret)) {
+        if let Some((head, _)) = spelling.char_indices().nth(CUT_FLOOR) {
+            for (at, _) in text.match_indices(&spelling[..head]) {
+                found.push(text[at..at + shared_start(&text[at..], &spelling)].to_owned());
+            }
+        } else {
+            found.push(spelling);
+        }
+    }
+    found.sort_by_key(|spelling| std::cmp::Reverse(mixdog_js::utf16_len(spelling)));
+    found.dedup();
+    found
+}
+
+/// `text` with every one of `secrets` (non-empty), however a field shows it ([`shown`]), replaced by `marker`, the longest
+/// first, so one containing a shorter one is replaced whole; passes repeated until none occurs outside the markers: a
+/// replacement can join a secret that holds marker text (`a[redacted]`) to the text before it, so one pass is not enough.
+/// The result is stable.
 pub fn redact_secrets(text: &str, secrets: &[String], marker: &str) -> String {
     let mut out = text.to_owned();
     loop {
         let before = out.clone();
-        for secret in secrets {
-            out = redact_secret(&out, secret, marker);
+        for secret in shown(&before, secrets) {
+            out = redact_secret(&out, &secret, marker);
         }
         if out == before {
             return out;
@@ -130,10 +184,11 @@ impl SessionSecrets {
         self.held().secrets.get(session).cloned().unwrap_or_default()
     }
 
-    /// Whether `value` is, whole, a secret `session` filled, of any length: a field showing it is
-    /// where that secret is known to be.
+    /// Whether `value` is, whole, a secret `session` filled, of any length, or a field's view of one
+    /// ([`shown`]): a field showing it is where that secret is known to be.
     pub fn holds(&self, session: &str, value: &str) -> bool {
-        self.held().secrets.get(session).is_some_and(|secrets| secrets.iter().any(|secret| secret == value))
+        let secrets = self.secrets_of(session);
+        secrets.iter().any(|secret| secret == value) || shown(value, &secrets).iter().any(|shown| shown == value && searchable(value))
     }
 
     /// `redact`: `text` with every [`searchable`] secret of `session` replaced by
@@ -185,5 +240,36 @@ mod tests {
         assert_eq!(secrets.redact("s1", &format!("code {code} accepted")), "code [redacted] accepted");
         assert!(code.chars().all(|character| secrets.holds("s1", &character.to_string())));
         assert!(secrets.holds("s1", code) && !secrets.holds("s1", "DC1") && !secrets.holds("s2", "5"));
+    }
+
+    /// Computer Use lists a field as `value="…"` cut at 120 units and as a JSON `value` cut at 300, breaks as one space and
+    /// `"` as `'`; the reply is JSON text, which spells `\` twice.
+    #[test]
+    fn a_secret_shown_cut_on_one_line_or_escaped_is_hidden() {
+        let hide = |secret: &str, text: &str| {
+            let secrets = SessionSecrets::new();
+            secrets.remember("s1", secret);
+            secrets.redact("s1", text)
+        };
+        let key: String = (0..100).map(|n| format!("k{n:03}")).collect();
+        let reply = serde_json::json!({
+            "text": format!("[s1:e0] Edit \"Key\" value=\"{}\" @5,5", &key[..120]),
+            "elements": [{ "name": "Key", "value": &key[..300] }],
+        });
+        let hidden = hide(&key, &reply.to_string());
+        assert_eq!(hidden, r#"{"text":"[s1:e0] Edit \"Key\" value=\"[redacted]\" @5,5","elements":[{"name":"Key","value":"[redacted]"}]}"#);
+
+        let phrase = "first \"half\"\r\n\tand C:\\end";
+        let shown = "first 'half' and C:\\end";
+        for spelled in [phrase, shown, "first \"half\" and C:\\end"] {
+            assert_eq!(hide(phrase, &format!("reads {spelled}.")), "reads [redacted].", "{spelled}");
+            assert_eq!(hide(phrase, &serde_json::json!({ "value": spelled }).to_string()), r#"{"value":"[redacted]"}"#, "{spelled}");
+        }
+
+        let secrets = SessionSecrets::new();
+        secrets.remember("s1", phrase);
+        secrets.remember("s1", &key);
+        assert!(secrets.holds("s1", shown) && secrets.holds("s1", &key[..120]) && !secrets.holds("s1", &key[..8]));
+        assert_eq!(hide(&key, "k000 is a row"), "k000 is a row", "a few characters are not the secret");
     }
 }

@@ -10,7 +10,7 @@ use mixdog_js::{js_trim, slice_utf16, to_number_of, value_to_string};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::{JsonPost, PostReply};
+use super::adapter_http::{JsonPost, PostReply, read_status};
 use super::catalog_fetch::Auth;
 use super::download::{AdapterError, Limits, PublicFetch, download_bearer_media, download_public_media, parse_json_body};
 use super::gemini_image::encode_uri_component;
@@ -207,7 +207,7 @@ async fn openrouter(
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
         let timeout = next_turn(pacer, deadline, LABEL, cancel).await?;
-        let poll = http.get(&job_url, &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
+        let Some(poll) = read_status(http, &job_url, &headers, timeout, cancel).await? else { continue };
         if !is_ok(&poll) {
             return Err(upstream_error("OpenRouter video poll", poll.status, &read_error(&poll)).into());
         }
@@ -293,7 +293,7 @@ async fn nano_gpt(
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
         let timeout = next_turn(pacer, deadline, LABEL, cancel).await?;
-        let poll = http.get(&status_url, &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
+        let Some(poll) = read_status(http, &status_url, &headers, timeout, cancel).await? else { continue };
         if !is_ok(&poll) {
             return Err(upstream_error("NanoGPT video poll", poll.status, &read_error(&poll)).into());
         }

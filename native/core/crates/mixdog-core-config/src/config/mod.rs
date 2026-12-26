@@ -150,6 +150,16 @@ pub const PUBLISHED_SUBTREES: &[&str] = &[
     "quotaAutoResume",
 ];
 
+/// What clients read of [`AGENT_SECTION`]: the settings [`PUBLISHED_SUBTREES`] names for it and the worktree settings, whose
+/// change reloads their view. The section also holds MCP server credentials, so a key is told to clients only once it is here.
+const PUBLISHED_AGENT_KEYS: [&str; 4] = ["autoClear", "compaction", "orchestrationMode", "worktree"];
+
+/// `value` of the top-level `subtree` as clients are told it.
+fn client_view(subtree: &str, value: &Value) -> Value {
+    let Some(agent) = value.as_object().filter(|_| subtree == AGENT_SECTION) else { return value.clone() };
+    Value::Object(agent.iter().filter(|(key, _)| PUBLISHED_AGENT_KEYS.contains(&key.as_str())).map(|(key, value)| (key.clone(), value.clone())).collect())
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     /// `-32602 invalidParams{path, expected}`.
@@ -1117,7 +1127,7 @@ impl Shared {
     }
 
     fn publish(&self, subtree: &str, value: Option<&Value>) {
-        let change = value.map_or(SectionChange::Removed, change_of);
+        let change = value.map_or(SectionChange::Removed, |value| change_of(&client_view(subtree, value)));
         self.publisher.publish(SectionName::Config, Some(subtree.to_owned()), change);
     }
 

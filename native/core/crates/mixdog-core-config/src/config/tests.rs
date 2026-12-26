@@ -63,6 +63,30 @@ fn writes_keep_the_whole_document_secrets_included() {
     assert!(!sent.contains("sk-secret"));
 }
 
+/// The `app/subscribe` feed carries the agent settings its clients read, at the start and after a change, and no MCP credential.
+#[test]
+fn the_published_agent_settings_carry_no_mcp_credential() {
+    let servers = |token: &str| json!({ "s": { "command": "node", "env": { "TOKEN": token }, "headers": { "Authorization": token } } });
+    let dir = tempfile::tempdir().unwrap();
+    let initial = json!({ "agent": { "mcpServers": servers("mcp-secret-1"), "orchestrationMode": "swarm", "autoClear": { "enabled": false }, "compaction": { "auto": false }, "worktree": { "maxWorktrees": 5 } } });
+    let (config, publisher) = open(&dir, Some(initial));
+    let changed = servers("mcp-secret-2");
+    block_on(config.update_agent(move |agent| {
+        agent.insert("mcpServers".into(), changed);
+        Ok(())
+    }))
+    .unwrap();
+
+    let sent = publisher.published();
+    assert_eq!(sent.len(), 2, "the change is still told");
+    let text = format!("{sent:?}");
+    assert!(!text.contains("mcp-secret") && !text.contains("mcpServers"), "{text}");
+    for key in ["orchestrationMode", "autoClear", "compaction", "worktree"] {
+        assert_eq!(text.matches(key).count(), 2, "{key}: {text}");
+    }
+    assert_eq!(config.agent()["mcpServers"], servers("mcp-secret-2"), "the core itself reads them");
+}
+
 #[test]
 fn an_unconfirmed_transaction_cannot_enable_allow_all_actions() {
     let dir = tempfile::tempdir().unwrap();

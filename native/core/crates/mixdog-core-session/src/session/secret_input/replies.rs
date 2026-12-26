@@ -324,6 +324,18 @@ mod tests {
         assert_eq!((backend.release_input(), backend.status().active), (Ok(7), true));
     }
 
+    #[tokio::test]
+    async fn a_computer_reply_hides_a_secret_its_field_shows_cut_and_reworded() {
+        let secret = format!("pass \"phrase\"\n{}", "0123456789".repeat(20));
+        let field = format!("pass 'phrase' {}", "0123456789".repeat(20));
+        let reply = json!({ "text": format!("value=\"{}\"", &field[..120]), "elements": [{ "value": field }] }).to_string();
+        let screen = Screen { parts: vec![ToolPart::Text(reply)], failure: None };
+        let backend = RedactingComputerBackend::new(Arc::new(screen), ThreadId::from("S1"), remembering("S1", &secret));
+        let got = backend.run(click(), CancellationToken::new()).await.unwrap();
+        let clean = json!({ "text": "value=\"[redacted]\"", "elements": [{ "value": "[redacted]" }] }).to_string();
+        assert_eq!(got, vec![ToolPart::Text(clean)]);
+    }
+
     struct Open;
 
     impl FillGates for Open {

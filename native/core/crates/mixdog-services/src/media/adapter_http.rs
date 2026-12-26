@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::catalog_fetch::HttpFailure;
+use super::download::AdapterError;
 
 /// The answer to a POST: its status and body text.
 pub struct PostReply {
@@ -113,6 +114,38 @@ pub(super) fn redirect_refused(status: Option<u16>) -> HttpFailure {
         None => "Redirect refused: redirects are not followed for authenticated requests".to_owned(),
     };
     HttpFailure::with_code(message, "MEDIA_REDIRECT_REFUSED", false)
+}
+
+/// One status read of a job already submitted. `None`: the read failed in passing (no answer, 408, 429 or a server error),
+/// which says nothing of the job, so its follower reads again until its deadline.
+#[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
+pub(super) async fn read_status(
+    http: &dyn JsonPost,
+    url: &str,
+    headers: &[(String, String)],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<Option<PostReply>, AdapterError> {
+    match http.get(url, headers, timeout, cancel).await {
+        Ok(reply) if matches!(reply.status, 408 | 429 | 500..=599) => {
+            tracing::warn!(status = reply.status, "a video status read failed; it is read again");
+            Ok(None)
+        }
+        Ok(reply) => Ok(Some(reply)),
+        Err(failure) if answers_the_same_again(&failure) => Err(AdapterError::from_http(failure)),
+        Err(failure) => {
+            tracing::warn!(error = %failure.message, "a video status read failed; it is read again");
+            Ok(None)
+        }
+    }
+}
+
+/// A cancel, or a refusal of the request itself or of its route.
+fn answers_the_same_again(failure: &HttpFailure) -> bool {
+    matches!(
+        failure.code.as_deref(),
+        Some("MEDIA_CANCELED" | "MEDIA_REDIRECT_REFUSED" | "MEDIA_REQUEST_INVALID" | "MEDIA_CLIENT_ERROR" | "ERR_INVALID_URL" | ProxyConfigError::CODE)
+    )
 }
 
 impl RoutedJsonPost {
