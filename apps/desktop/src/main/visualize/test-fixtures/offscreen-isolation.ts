@@ -392,6 +392,52 @@ async function run() {
     }
   }
 
+  // The same towards an outside host: `/never` gets no answer, `/held` gets one when the test says so.
+  const held: ServerResponse[] = [];
+  let holds = () => {};
+  const outside = createHttpServer((request, response) => {
+    response.setHeader('Access-Control-Allow-Origin', '*');
+    if (request.url === '/held') {
+      held.push(response);
+      holds();
+    } else if (request.url === '/ok') response.end('ok');
+  });
+  await new Promise<void>((done) => outside.listen(0, '127.0.0.1', done));
+  const host = `http://${EXTERNAL}:${(outside.address() as AddressInfo).port}`;
+  // Two renders wait on one URL and one of them ends: the other still gets its answer.
+  const bothHeld = new Promise<void>((resolve) => (holds = () => held.length === 1 && resolve()));
+  const waiting = actPageOffscreen(
+    pageA,
+    true,
+    (exec) => exec(`fetch('${host}/held').then((r) => r.text()).catch((error) => 'cut: ' + error.message)`),
+    { viewport: { width: 800, height: 600 }, capture: () => false }
+  );
+  await bothHeld;
+  await inspectPageOffscreen(
+    pageB,
+    true,
+    `fetch('${host}/held').catch(() => {}), new Promise((done) => setTimeout(done, 500))`
+  );
+  const heldRequests = held.length;
+  for (const response of held) response.end('answered');
+  const kept = { heldRequests, answer: (await waiting).data.result };
+  // The page itself and a sandboxed frame, whose origin is nobody's, each leave two requests: eight of each kind.
+  const ask = `for (const n of [1, 2]) fetch('${host}/never?' + n).catch(() => {})`;
+  await writeFile(
+    join(first, 'outside.html'),
+    `<!doctype html><h1>outside</h1><script>${ask}</script>
+     <iframe sandbox="allow-scripts" srcdoc="<script>${ask}</script>"></iframe>`
+  );
+  for (let i = 1; i <= 4; i++) await inspectPageOffscreen(pageA.replace(/page\.html$/, 'outside.html'), true, '1');
+  left.outside = await inspectPageOffscreen(pageA, true, `fetch('${host}/ok').then((r) => r.text())`, {
+    signal: AbortSignal.timeout(10_000),
+  }).then(
+    ({ data }) => String(data),
+    (error: Error) => error.message
+  );
+  outside.closeAllConnections();
+  outside.close();
+
   return {
     written,
     laterOther,
@@ -407,6 +453,7 @@ async function run() {
     font,
     cards,
     left,
+    kept,
   };
 }
 

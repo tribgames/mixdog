@@ -265,7 +265,21 @@ test('every render loads at an origin of its own, served from its page only whil
     assert.ok(shared.cleared.some((filter) => filter.origins?.length === 1 && filter.origins[0] === origin));
   }
   // Any other http address goes out through the isolated fetch session cookieless and uncached.
-  assert.equal(await served(shared, 'http://example.test/a.js'), 'from http://example.test/a.js');
+  const outside = 'http://example.test/a.js';
+  let answer;
+  loadUrlHook = async (window) => {
+    assert.equal(admitted(shared, outside, window.webContents.id, true), true);
+    answer = await served(shared, outside);
+  };
+  try {
+    await inspectPageOffscreen('http://127.0.0.1:4100/tok/page.html', true, 'true');
+  } finally {
+    loadUrlHook = null;
+  }
+  assert.equal(answer, `from ${outside}`);
+  const fetched = sessionFetched.length;
+  assert.equal((await shared.listeners.http(new Request(outside))).type, 'error', 'no render asks for it any more');
+  assert.equal(sessionFetched.length, fetched);
   assert.equal(netFetched.length, netFetchedBefore);
   assert.equal(sessionFetched.at(-1).partition, OFFSCREEN_FETCH_PARTITION);
   assert.equal(sessionFetched.at(-1).cache, 'no-store');

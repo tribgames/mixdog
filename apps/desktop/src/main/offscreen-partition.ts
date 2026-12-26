@@ -24,6 +24,14 @@ export interface SharedOffscreenPartition {
   fetch(input: string | Request, init?: RequestInit & { bypassCustomProtocolHandlers?: boolean }): Promise<Response>;
 }
 
+interface Render {
+  hooks: OffscreenRenderHooks;
+  /** The URL of each admitted request still under way, by request id. */
+  asked: Map<number, string>;
+  /** Aborted when the render ends. */
+  over: AbortController;
+}
+
 const without = <T>(headers: Record<string, T>, name: string): Record<string, T> =>
   Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));
 
@@ -56,19 +64,22 @@ export function getSharedOffscreenPartition(
   if (sharedPartition) return sharedPartition;
   const shared = electronSession.fromPartition(OFFSCREEN_PARTITION, { cache: false });
   const fetchSession = electronSession.fromPartition(OFFSCREEN_FETCH_PARTITION, { cache: false });
-  const renders = new Map<number, OffscreenRenderHooks>();
+  const renders = new Map<number, Render>();
   const renderOf = (webContentsId: number | undefined) =>
     webContentsId === undefined ? undefined : renders.get(webContentsId);
 
   shared.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-    callback({ cancel: !renderOf(details.webContentsId)?.admit(details) });
+    const render = renderOf(details.webContentsId);
+    const admitted = render?.hooks.admit(details) === true;
+    if (admitted) render?.asked.set(details.id, details.url);
+    callback({ cancel: !admitted });
   });
   shared.webRequest.onBeforeSendHeaders?.({ urls: ['<all_urls>'] }, (details, callback) => {
     callback({ requestHeaders: without(details.requestHeaders, 'cookie') });
   });
   shared.webRequest.onHeadersReceived?.({ urls: ['<all_urls>'] }, (details, callback) => {
     const responseHeaders = without(details.responseHeaders ?? {}, 'set-cookie');
-    const own = renderOf(details.webContentsId)?.origin;
+    const own = renderOf(details.webContentsId)?.hooks.origin;
     if (details.resourceType === 'subFrame' && (own === undefined || new URL(details.url).origin !== own)) {
       const policy = Object.keys(responseHeaders).find((key) => key.toLowerCase() === 'content-security-policy');
       responseHeaders[policy ?? 'Content-Security-Policy'] = [
@@ -78,12 +89,13 @@ export function getSharedOffscreenPartition(
     }
     callback({ responseHeaders });
   });
-  shared.webRequest.onCompleted?.({ urls: ['<all_urls>'] }, (details) =>
-    renderOf(details.webContentsId)?.settled?.(details)
-  );
-  shared.webRequest.onErrorOccurred?.({ urls: ['<all_urls>'] }, (details) =>
-    renderOf(details.webContentsId)?.settled?.(details)
-  );
+  const settled = (details: OnCompletedListenerDetails | OnErrorOccurredListenerDetails) => {
+    const render = renderOf(details.webContentsId);
+    render?.asked.delete(details.id);
+    render?.hooks.settled?.(details);
+  };
+  shared.webRequest.onCompleted?.({ urls: ['<all_urls>'] }, settled);
+  shared.webRequest.onErrorOccurred?.({ urls: ['<all_urls>'] }, settled);
   shared.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   shared.setPermissionCheckHandler(() => false);
 
@@ -108,15 +120,34 @@ export function getSharedOffscreenPartition(
     return response.body ? releasedOnCancel(response, response.body, upstream) : response;
   };
 
-  const origins = offscreenOrigins(shared, (request) => fetchUncached(request));
+  /** Ends once every render that has `url` under way is over, or null when none has: a request `protocol.handle` hands
+   *  over names no window, and its origin is no render's in a sandboxed or foreign frame. */
+  const askersEnded = (url: string): AbortSignal | null => {
+    const askers = [...renders.values()].filter(({ asked }) => [...asked.values()].includes(url));
+    if (!askers.length) return null;
+    const ended = new AbortController();
+    for (const { over } of askers) {
+      over.signal.addEventListener('abort', () => {
+        if (askers.every((asker) => asker.over.signal.aborted)) ended.abort();
+      });
+    }
+    return ended.signal;
+  };
+
+  const origins = offscreenOrigins(shared, (request) => {
+    const signal = askersEnded(request.url);
+    return signal ? fetchUncached(request, { signal }) : Response.error();
+  });
 
   sharedPartition = {
     session: shared,
     origins,
     register(webContentsId, hooks) {
-      renders.set(webContentsId, hooks);
+      const render: Render = { hooks, asked: new Map(), over: new AbortController() };
+      renders.set(webContentsId, render);
       return () => {
-        if (renders.get(webContentsId) === hooks) renders.delete(webContentsId);
+        if (renders.get(webContentsId) === render) renders.delete(webContentsId);
+        render.over.abort();
       };
     },
     fetch: fetchUncached,
