@@ -545,8 +545,8 @@ markers are read with `status desktop`.
   names what is in effect. A manual `url` cannot carry a user name or password
   (it is stored in plain text); a proxy that needs one goes in `HTTPS_PROXY`.
 - `set_worktree_settings`: `maxWorktrees` / `unusedDays` of `0` disable that
-  cleanup criterion (above `maxWorktrees`, only worktrees without work in them
-  that were unused for a day go); setting a positive value where it was `0`, or lowering a
+  cleanup criterion (above `maxWorktrees`, only those without
+  work and unused for a day go); setting a positive value where it was `0`, or lowering a
   positive one, makes cleanup remove more, and `deleteBranch:true` also lets
   cleanup delete a removed worktree's branch (default `false`: the branch
   stays): confirm with the user first. Even then only a branch Mixdog created
@@ -563,10 +563,9 @@ markers are read with `status desktop`.
 - Inspect schedules/webhooks before editing. `overwrite:true` updates an
   existing named entry and preserves omitted fields; a new schedule needs
   instructions and exactly one of cron `time`, one-shot `at` or `everyMinutes`.
-- "Every 5 hours", "every 90 minutes": use `everyMinutes` (with `firstAt` for
-  the first run), never a `*/5` cron, which starts over at midnight. The runs
-  are counted from the first run; those missed while the PC was off give one
-  run when it is back, and the next comes one interval after it.
+- "Every 5 hours", "every 90 minutes": use `everyMinutes` (`firstAt` for the
+  first run), never a `*/5` cron, which starts over at midnight. Runs missed
+  while the PC was off give one when it is back; the next is an interval later.
 - Routine instructions say what to check and report; add a reply format only
   when the user asks. Never add a "nothing new" line ("say 변동 없음"): a run
   with nothing to tell stays silent on its own.
