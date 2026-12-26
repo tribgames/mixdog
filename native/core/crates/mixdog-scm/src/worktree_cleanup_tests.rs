@@ -1286,6 +1286,43 @@ async fn a_worktree_with_nothing_to_free_is_searched_once() {
     assert_eq!(pass(8 * DAY + 2 * HOUR).await, (json!([{ "id": first.id, "folders": ["target"] }]), 1));
 }
 
+/// Nothing tells of a build somebody runs in a terminal of their own: a search that found nothing stands for a day, not for ever.
+#[tokio::test]
+async fn a_build_nothing_tells_of_is_found_a_day_later() {
+    let (world, [first]) = world([FIRST]).await;
+    let path = Path::new(&first.path);
+    world.ignore("target/\n");
+    std::fs::write(path.join("draft.txt"), "mine").unwrap();
+    let pass = async |later: i64| {
+        let report = world.pass(later).await;
+        (report["reproducible"].clone(), world.worktrees.searches.swap(0, Ordering::SeqCst))
+    };
+    assert_eq!(pass(8 * DAY).await, (json!([]), 1));
+    sized(&path.join("target/debug/app"), LARGE);
+    std::fs::write(path.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+    assert_eq!(pass(8 * DAY + 23 * HOUR).await, (json!([]), 0), "not every hour");
+    assert_eq!(pass(9 * DAY).await, (json!([{ "id": first.id, "folders": ["target"] }]), 1));
+}
+
+/// Work is what all of it was: when the file that made an ignored folder work goes, what stays beside it does not stand for it.
+#[tokio::test]
+async fn work_that_went_is_not_vouched_for_by_what_stayed_beside_it() {
+    let (world, [first]) = world([FIRST]).await;
+    let folder = Path::new(&first.path).join(".mixdog");
+    world.ignore(".mixdog/\n");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("project.id"), "an-id").unwrap();
+    std::fs::write(folder.join("the user's.txt"), "mine").unwrap();
+    let pass = async |later: i64| {
+        let report = world.pass(later).await;
+        (report["removed"].clone(), world.worktrees.looks.swap(0, Ordering::SeqCst))
+    };
+    assert_eq!(pass(25 * HOUR).await, (json!([]), 1));
+    assert_eq!(pass(26 * HOUR).await, (json!([]), 0), "nothing changed");
+    std::fs::remove_file(folder.join("the user's.txt")).unwrap();
+    assert_eq!(pass(27 * HOUR).await, (json!([first.id]), 1));
+}
+
 /// A deletion that was cut short is finished only over what was there when it was decided, by what each file was like and not by when
 /// it was written: ignored files count, what the deletion already took does not, and where nothing tells what was there it stays.
 #[tokio::test]

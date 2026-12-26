@@ -623,14 +623,14 @@ impl Worktrees {
                 continue;
             }
             let mark = self.mark(record, cancel).await?;
-            if pass.recalls() && self.looked().rests(record, mark.as_ref(), used_at, before) {
+            if pass.recalls() && self.looked().rests(record, mark.as_ref(), used_at, before, pass.options.now) {
                 continue;
             }
             match self.prune_reproducible(record, &pass.removal(before), cancel).await {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
                 Ok(Pruned { folders, until }) => {
-                    self.looked().found_rest(record, mark, used_at, until);
+                    self.looked().found_rest(record, mark, used_at, until, pass.options.now);
                     if !folders.is_empty() {
                         pruned.push(json!({ "id": record.id, "folders": folders }));
                     }

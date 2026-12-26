@@ -15,7 +15,6 @@ use crate::error::ScmFailure;
 use crate::repo::discover;
 use crate::repo::on_lane;
 use crate::repo::resolve_refs;
-use crate::worktree::include;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::measure::GONE;
 use crate::worktree::measure::covered_by;
@@ -23,6 +22,11 @@ use crate::worktree::measure::stamp_of;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::Local;
 use crate::worktree::removal::below;
+
+/// Work of more files and folders than this is looked for again.
+const MOST_FILES: usize = 1000;
+/// Nothing tells of a build or an install somebody ran in a terminal of their own: a search that found nothing stands this long.
+const REST_MS: i64 = 24 * 60 * 60_000;
 
 /// What a look at a worktree depends on besides its files, read without running git.
 #[derive(Clone, PartialEq)]
@@ -63,8 +67,8 @@ struct Work {
     mark: Mark,
     dirty: u64,
     unmerged: u64,
-    /// One file of the work as it was: the worktree holds work as long as it stands.
-    file: Option<(PathBuf, String)>,
+    /// Its files and folders as they were: the worktree holds work as long as none of them changed.
+    files: Vec<(PathBuf, String)>,
 }
 
 impl Work {
@@ -73,7 +77,7 @@ impl Work {
         if self.unmerged > 0 {
             return self.mark.same_commits(&now);
         }
-        self.mark == now && self.file.as_ref().is_some_and(|(path, stamp)| stamp_of(path, true).as_ref() == Some(stamp))
+        self.mark == now && !self.files.is_empty() && self.files.iter().all(|(path, stamp)| stamp_of(path, true).as_ref() == Some(stamp))
     }
 }
 
@@ -83,6 +87,7 @@ struct Rest {
     used_at: i64,
     /// Only an idle time that reaches this far could find one.
     until: i64,
+    found_at: i64,
 }
 
 #[derive(Default)]
@@ -125,34 +130,50 @@ impl Looked {
     }
 
     /// Whether a look for reproducible folders at `before` could find no more than the last one did.
-    pub(crate) fn rests(&self, record: &WorktreeRecord, mark: Option<&Mark>, used_at: i64, before: i64) -> bool {
-        self.with(record, |known| known.rest.as_ref().is_some_and(|rest| Some(&rest.mark) == mark && rest.used_at == used_at && before < rest.until))
+    pub(crate) fn rests(&self, record: &WorktreeRecord, mark: Option<&Mark>, used_at: i64, before: i64, now: i64) -> bool {
+        self.with(record, |known| {
+            known
+                .rest
+                .as_ref()
+                .is_some_and(|rest| Some(&rest.mark) == mark && rest.used_at == used_at && before < rest.until && (0..REST_MS).contains(&(now - rest.found_at)))
+        })
     }
 
-    pub(crate) fn found_rest(&self, record: &WorktreeRecord, mark: Option<Mark>, used_at: i64, until: i64) {
-        self.with(record, |known| known.rest = mark.map(|mark| Rest { mark, used_at, until }));
+    pub(crate) fn found_rest(&self, record: &WorktreeRecord, mark: Option<Mark>, used_at: i64, until: i64, found_at: i64) {
+        self.with(record, |known| known.rest = mark.map(|mark| Rest { mark, used_at, until, found_at }));
     }
 }
 
-/// The file that is there as long as the work at `rel` is, with its stamp: of a folder one below it.
-fn witness(base: &Path, rel: &str, folder: bool) -> Option<(PathBuf, String)> {
-    if rel.contains('\u{fffd}') {
-        return None;
+/// What stands at `at` as it is, with what a folder holds; `None` when that cannot be told.
+fn as_it_is(at: &Path, folder: bool) -> Option<(String, Vec<PathBuf>)> {
+    let meta = std::fs::symlink_metadata(at).ok()?;
+    let stamp = stamp_of(at, true).filter(|stamp| stamp != GONE)?;
+    if !meta.is_dir() {
+        return Some((stamp, Vec::new()));
     }
-    let mut at = below(base, rel);
-    loop {
-        let meta = std::fs::symlink_metadata(&at).ok()?;
-        if !meta.is_dir() || include::is_junction(&meta) {
-            break;
+    // The changes of a submodule are not told by its files.
+    let held = folder.then(|| std::fs::read_dir(at))?.ok()?;
+    Some((stamp, held.take(MOST_FILES + 1).map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<_>>().ok()?))
+}
+
+/// Adds what the entry `rel` of the work is, a folder with all below it, to `files`; `false` when that is too much. An entry that
+/// cannot be told is passed over: the others are work without it.
+fn add_entry(base: &Path, rel: &str, folder: bool, files: &mut Vec<(PathBuf, String)>) -> bool {
+    let before = files.len();
+    let mut due = vec![below(base, rel)];
+    while let Some(at) = due.pop() {
+        mixdog_rt::job_progress();
+        let Some((stamp, mut held)) = as_it_is(&at, folder) else {
+            files.truncate(before);
+            return true;
+        };
+        files.push((at, stamp));
+        due.append(&mut held);
+        if files.len() + due.len() > MOST_FILES {
+            return false;
         }
-        // The changes of a submodule are not told by a file of it.
-        if !folder {
-            return None;
-        }
-        at = std::fs::read_dir(&at).ok()?.next()?.ok()?.path();
     }
-    let stamp = stamp_of(&at, true).filter(|stamp| stamp != GONE)?;
-    Some((at, stamp))
+    true
 }
 
 impl Worktrees {
@@ -176,18 +197,17 @@ impl Worktrees {
         let work = on_lane(self.scm().lane, cancel, move || {
             let base = PathBuf::from(&mark.record.path);
             let base = std::fs::canonicalize(&base).unwrap_or(base);
-            let own = |rel: &&String| !includes.iter().any(|root| covered_by(root, rel.trim_end_matches('/')));
-            let dirty_file = || local.dirty.iter().filter(own).find_map(|rel| witness(&base, rel, rel.ends_with('/')));
-            let ignored_file = || local.ignored.iter().filter(own).find_map(|rel| witness(&base, rel, true));
-            let nested_file = || nested.and_then(|rel| witness(&base, &format!("{rel}/.git"), true));
-            let file = dirty_file().or_else(ignored_file).or_else(nested_file);
-            Work { mark, dirty, unmerged, file }
+            let own = |rel: &str| !rel.contains('\u{fffd}') && !includes.iter().any(|root| covered_by(root, rel.trim_end_matches('/')));
+            let entries = local.dirty.iter().map(|rel| (rel, rel.ends_with('/'))).chain(local.ignored.iter().map(|rel| (rel, true)));
+            let mut files = Vec::new();
+            let whole = unmerged > 0 || entries.filter(|(rel, _)| own(rel)).all(|(rel, folder)| add_entry(&base, rel, folder, &mut files));
+            let nested = nested.map(|rel| below(&base, &rel).join(".git"));
+            files.extend(nested.and_then(|at| stamp_of(&at, true).filter(|stamp| stamp != GONE).map(|stamp| (at, stamp))));
+            Work { mark, dirty, unmerged, files: if whole { files } else { Vec::new() } }
         })
         .await?;
-        if work.unmerged > 0 || work.file.is_some() {
-            let record = work.mark.record.clone();
-            self.looked().with(&record, |known| known.work = Some(work));
-        }
+        let record = work.mark.record.clone();
+        self.looked().with(&record, |known| known.work = Some(work).filter(|work| work.unmerged > 0 || !work.files.is_empty()));
         Ok(())
     }
 
