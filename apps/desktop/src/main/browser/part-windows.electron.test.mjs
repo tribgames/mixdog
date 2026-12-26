@@ -108,8 +108,8 @@ test('the page’s own view keeps the app’s keys, approvals and a syllable, an
   const seen = await runFixture(true, 'keeps');
   assert.ok(seen.approval.ms < 400, `it takes the place without a picture: ${seen.approval.ms} ms`);
   assert.deepEqual([seen.approval.allowed, seen.approval.pressed], [1, 0], 'its click is not the page’s');
-  assert.deepEqual(seen.keys.app, ['b', '=', '0'], 'what the app may take');
-  assert.deepEqual(seen.keys.page, ['a'], 'and nothing else');
+  assert.deepEqual(seen.keys.app, ['j'], 'one of the app’s; the zoom is the pane’s own');
+  assert.deepEqual(seen.keys.page, ['b', 'a'], 'and the rest is the page’s');
   assert.match(seen.agent[0], /moves1/, 'the agent clicks and reads while it is out of sight');
   assert.equal(seen.agent[1], true);
   assert.deepEqual(seen.composed, { events: [['compositionstart', ''], ['compositionend', '하']], text: '하' });

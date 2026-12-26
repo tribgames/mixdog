@@ -325,7 +325,7 @@ async function run(): Promise<unknown> {
       shell,
       `globalThis.keys = []; addEventListener('keydown', (event) => {
         keys.push(event.key);
-        if (event.key !== 'b') return;
+        if (event.key !== 'j') return;
         event.preventDefault();
         event.stopImmediatePropagation();
       }, true); void 0`
@@ -335,6 +335,7 @@ async function run(): Promise<unknown> {
       for (const type of ['keyDown', 'keyUp'] as const) page.sendInputEvent({ type, keyCode, modifiers });
     };
     const zoom = page.getZoomFactor();
+    press('J', ['control']);
     press('B', ['control']);
     press('A', ['control']);
     press('=', ['control']);
