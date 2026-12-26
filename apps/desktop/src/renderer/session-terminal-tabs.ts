@@ -221,12 +221,20 @@ function forgetWindow(key: string): void {
   }
 }
 
+/** The active tab among those `here`: the one named, else the next after it, else the last. */
+function activeAmong(state: SessionTerminalTabsState, here: (tab: SessionTerminalTab) => boolean): string {
+  const at = state.tabs.findIndex((tab) => tab.id === state.activeId);
+  return (state.tabs.slice(Math.max(at, 0)).find(here) ?? state.tabs.findLast(here))?.id ?? '';
+}
+
 /** This window's list, the tabs that are out included. */
 function heldState(sessionId: string): SessionTerminalTabsState {
   let state = states.get(sessionId);
   if (!state) {
     state = parseState(sessionId, readStored()[sessionId]) ?? listedState(sessionId) ?? initialState(sessionId);
-    if (state.tabs.some((tab) => tab.ended)) state = { ...state, tabs: state.tabs.filter((tab) => !tab.ended) };
+    const live = (tab: SessionTerminalTab) => !tab.ended;
+    if (!state.tabs.every(live))
+      state = { ...state, tabs: state.tabs.filter(live), activeId: activeAmong(state, live) };
     states.set(sessionId, state);
   }
   return state;
@@ -249,9 +257,7 @@ export function getSessionTerminalTabs(sessionId: string): SessionTerminalTabsSt
   let next = state;
   const here = (tab: SessionTerminalTab) => !away.has(tab.id) && !tab.ended;
   if (!state.tabs.every(here)) {
-    const at = state.tabs.findIndex((tab) => tab.id === state.activeId);
-    const active = state.tabs.slice(Math.max(at, 0)).find(here) ?? state.tabs.findLast(here);
-    next = { ...state, tabs: state.tabs.filter(here), activeId: active?.id ?? '' };
+    next = { ...state, tabs: state.tabs.filter(here), activeId: activeAmong(state, here) };
   }
   shown.set(sessionId, { state, shown: next });
   return next;
@@ -479,7 +485,14 @@ function markEnded(sessionId: string, ids: ReadonlySet<string>): void {
   const last = shownHere.tabs.every((tab) => ids.has(tab.id)) ? shownHere.activeId : '';
   const ends = (tab: SessionTerminalTab) => ids.has(tab.id) && tab.id !== last;
   if (!state.tabs.some(ends)) return;
-  commit(sessionId, { ...state, tabs: state.tabs.map((tab) => (ends(tab) ? { ...tab, ended: true } : tab)) });
+  const away = awayIds(sessionId);
+  commit(sessionId, {
+    ...state,
+    tabs: state.tabs.map((tab) => (ends(tab) ? { ...tab, ended: true } : tab)),
+    activeId: ids.has(state.activeId)
+      ? activeAmong(state, (tab) => !away.has(tab.id) && !tab.ended && !ends(tab))
+      : state.activeId,
+  });
 }
 export function selectSessionTerminalTab(sessionId: string, id: string): void {
   const state = getSessionTerminalTabs(sessionId);

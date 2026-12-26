@@ -243,6 +243,27 @@ test('a tab restarted from another device stays in every window, the only one sh
   assert.deepEqual(main.shown()[0], [1, 2]);
 });
 
+test('the active tab ended from another device leaves its neighbour active, at once and after each load', async (t) => {
+  const pc = await desktop(t);
+  const main = await threeTabs(pc);
+  const rows = (...numbers) => numbers.map((n) => ({ id: id(n) }));
+  await main.run((tabs) => tabs.followCoreTerminals(rows(1, 2, 3), 'run-1'));
+  await main.run((tabs) => tabs.followCoreTerminals(rows(1, 3), 'run-1'));
+  assert.deepEqual(main.shown(), [[1, 3], id(3)]);
+  const stored = JSON.parse(pc.stored.get(MAIN_KEY));
+  const storedActive = stored[SID].activeId;
+  main.close();
+  // Data already stored names the ended tab as the active one.
+  stored[SID].activeId = id(2);
+  pc.stored.set(MAIN_KEY, JSON.stringify(stored));
+  for (let load = 0; load < 2; load += 1) {
+    const again = await pc.open('main');
+    assert.deepEqual(again.shown(), [[1, 3], id(3)]);
+    again.close();
+  }
+  assert.equal(storedActive, id(3));
+});
+
 test("a session's end takes the tabs of its separate window with it", async (t) => {
   const pc = await desktop(t);
   const main = await threeTabs(pc);
