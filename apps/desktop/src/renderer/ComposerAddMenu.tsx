@@ -6,6 +6,7 @@ import { ErrorNotice } from './ErrorNotice';
 import { MxIcon } from './MxIcon';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { closeOnFramePress } from './menu-dismiss';
 import { usePhoneSheet } from './phone-sheet';
 import { useSurfaceActive } from './surface-activity';
 import { skillTitle, type ComposerSkill } from './composer-skill';
@@ -70,9 +71,11 @@ function useComposerAddMenuDismiss({
     };
     document.addEventListener('pointerdown', pointer, true);
     document.addEventListener('keydown', key, true);
+    const stopFrames = closeOnFramePress(() => setOpen(false));
     return () => {
       document.removeEventListener('pointerdown', pointer, true);
       document.removeEventListener('keydown', key, true);
+      stopFrames();
     };
   }, [open, surfaceActive]);
 }

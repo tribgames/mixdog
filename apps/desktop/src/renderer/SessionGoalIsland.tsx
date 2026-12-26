@@ -13,6 +13,7 @@ import {
   useComposerIslandTab,
   useIslandSegmentShown,
 } from './composer-island-state';
+import { closeOnFramePress } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { useSurfaceActive } from './surface-activity';
 import { useGoalAfterSubmission } from './session-goal-submission';
@@ -444,9 +445,11 @@ function useDismissOnOutsideInteraction(
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
+    const stopFrames = closeOnFramePress(() => dismissRef.current());
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
+      stopFrames();
     };
   }, [armed, rootRef]);
 }

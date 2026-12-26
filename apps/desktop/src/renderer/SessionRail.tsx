@@ -182,7 +182,7 @@ function SessionRailCategories(props: SessionRailProps & { onReady(session: stri
   );
   // A group room shows no model and no context (each member runs its own), here as under the composer.
   const room = Boolean(roomIdOfSession(activeSessionId));
-  // The composer beside the panel is bare: the panel's Model row answers requestOpenModelPicker.
+  // The composer beside the panel has no model picker: the panel's Model row answers requestOpenModelPicker.
   const answersModelPicker = props.reviewActive && !room;
   useFoldedModelPickerRequest(answersModelPicker && isShown('info'), folds.isOpen('info'), () => folds.toggle('info'));
   const order = useSessionRailOrder();

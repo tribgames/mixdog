@@ -4,6 +4,7 @@ import {
   appearsIn,
   type Capsule,
   type ComposerLayout,
+  hasFirstPlaces,
   holdsModelAndPicker,
   isElement,
   NEW_TASK_KEPT,
@@ -16,6 +17,7 @@ import {
   ZONES,
 } from './composer-layout';
 import type { ComposerStyle } from './composer-style-preference';
+import type { SessionRailCategory } from './session-rail-folds';
 
 /** What always shows, whatever the layout: no element of it, so it takes no turn in hiding. */
 export const QUOTA_RESUME = 'quota-resume';
@@ -23,6 +25,26 @@ export const SERVER_ACCOUNT = 'server-account';
 export const isPinned = (id: string) => id === QUOTA_RESUME || id === SERVER_ACCOUNT;
 
 const READOUTS = ['tokens', 'speed', 'cache'];
+
+/** The sections of the session panel that hold what an element shows; the panel has nothing of one not listed. */
+const PANEL_SECTIONS: Readonly<Record<string, readonly SessionRailCategory[]>> = {
+  goal: ['goal', 'todo'],
+  agents: ['agents'],
+  shells: ['shells'],
+  outputs: ['outputs'],
+  project: ['info'],
+  route: ['info'],
+  model: ['info'],
+  branch: ['info'],
+  tokens: ['info'],
+  speed: ['info'],
+  cache: ['info'],
+  context: ['context'],
+  files: ['changes'],
+  git: ['git'],
+};
+/** What a layout nobody arranged leaves out beside the panel, its section hidden or not. */
+const OUT_AT_FIRST = [...READOUTS, 'context'];
 
 export interface ComposerSurface {
   /** Drawn on a phone, which has a layout of its own. */
@@ -33,12 +55,10 @@ export interface ComposerSurface {
   chat?: boolean;
   /** A group room: each member has its own model, so neither the model, its context nor its account shows. */
   room?: boolean;
-  /** The session panel stands beside the conversation and shows what the line under the composer would. */
-  lineBesidePanel?: boolean;
+  /** Beside the session panel: the sections the user hid in it. */
+  hiddenInPanel?: readonly SessionRailCategory[];
   /** Beside that panel, with "Hide the island" on: only what the panel leaves out. */
   islandBesidePanel?: boolean;
-  /** That panel hides its Info section, so the conversation's branch is picked under the composer. */
-  branchPicker?: boolean;
   quotaResume?: boolean;
   serverAccount?: boolean;
 }
@@ -70,6 +90,12 @@ export const zoneHolds = (view: ComposerView, zone: Zone): boolean => zoneHas(vi
 export const zoneDraws = (view: ComposerView, zone: Zone): boolean =>
   zoneHas(view, zone, (id) => isElement(id) || isPinned(id));
 
+/** Whether an element stands in the field or under it. */
+export const inLine = ({ layout }: ComposerView, id: string): boolean => {
+  const place = placeOf(layout, id);
+  return place !== null && !zonePlaces('island').includes(place);
+};
+
 const zonePlaces = (zone: Zone): readonly Place[] => ZONES[zone];
 
 function changePlaces(
@@ -92,6 +118,13 @@ const only = (layout: ComposerLayout, places: readonly Place[], isKept: (id: str
 const atStart = (layout: ComposerLayout, place: Place, ids: Capsule) =>
   changePlaces(layout, [place], ([first = [], ...rest]) => [[...ids, ...first], ...rest]);
 
+/** Whether the session panel beside the conversation shows all of these sections; a new task's has the Info only. */
+const panelShows = ({ hiddenInPanel, draft }: ComposerSurface, sections: readonly SessionRailCategory[]) =>
+  hiddenInPanel !== undefined && sections.every((id) => !hiddenInPanel.includes(id) && (!draft || id === 'info'));
+
+/** Whether that panel has the pickers: the model's, the route's, the project's and the branch's. */
+export const panelPicks = (surface: ComposerSurface) => panelShows(surface, ['info']);
+
 export function composerView(layout: ComposerLayout, surface: ComposerSurface): ComposerView {
   const line = [...zonePlaces('composer'), ...zonePlaces('below')];
   let shown = layout;
@@ -100,16 +133,23 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
     const chat = ['goal', 'agents', 'shells', ...routed, routineReadout(shown)];
     shown = only(shown, PLACES, (id) => chat.includes(id));
   }
-  if (surface.lineBesidePanel) {
-    const kept = ['model', ...(surface.draft ? NEW_TASK_PICKERS : ['route'])];
-    shown = only(shown, line, (id) => kept.includes(id));
+  const picksInPanel = panelPicks(surface);
+  if (surface.hiddenInPanel) {
+    const first = hasFirstPlaces(layout, surface.draft ? 'new-task' : 'conversation', surface.phone);
+    shown = only(shown, line, (id) => {
+      if (first && OUT_AT_FIRST.includes(id)) return false;
+      return !PANEL_SECTIONS[id] || !panelShows(surface, PANEL_SECTIONS[id]);
+    });
   }
   if (surface.islandBesidePanel) {
     const inIsland = (id: string) => zonePlaces('island').some((place) => place === placeOf(shown, id));
     // The line, drawn while the panel does not show them itself, has the two the hidden island held.
-    const [route, model] = ['route', 'model'].map((id) => (inIsland(id) ? [id] : []));
+    const [route, model] = ['route', 'model'].map((id) => (!picksInPanel && inIsland(id) ? [id] : []));
+    const kept = (['goal', 'shells'] as const).filter(
+      (id) => !panelShows(surface, [id]) && !line.some((place) => place === placeOf(shown, id))
+    );
     shown = changePlaces(shown, zonePlaces('island'), (_, place) =>
-      place === 'island-mid' ? [['goal', 'shells']] : []
+      place === 'island-mid' && kept.length ? [[...kept]] : []
     );
     if (route.length + model.length > 0) {
       shown = changePlaces(shown, ['below-right'], ([first = []]) => [[...route, ...first, ...model]]);
@@ -118,16 +158,18 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
   let pickers: string[] = [];
   if (surface.draft) {
     shown = only(shown, PLACES, (id) => appearsIn(id, 'new-task'));
-    pickers = NEW_TASK_PICKERS.filter((id) => !placeOf(shown, id));
-  } else if (surface.branchPicker && !placeOf(shown, 'branch')) pickers = ['branch'];
+    if (!picksInPanel) pickers = NEW_TASK_PICKERS.filter((id) => !placeOf(shown, id));
+  } else if (surface.hiddenInPanel && !picksInPanel && !surface.chat && !placeOf(shown, 'branch')) {
+    pickers = ['branch'];
+  }
   if (pickers.length) shown = atStart(shown, 'below-left', pickers);
   if (surface.serverAccount && !surface.room) {
     const place = placeOf(shown, 'model');
-    shown = place
-      ? changePlaces(shown, [place], (capsules) =>
-          capsules.map((capsule) => capsule.flatMap((id) => (id === 'model' ? [SERVER_ACCOUNT, id] : [id])))
-        )
-      : atStart(shown, 'below-right', [SERVER_ACCOUNT]);
+    if (place) {
+      shown = changePlaces(shown, [place], (capsules) =>
+        capsules.map((capsule) => capsule.flatMap((id) => (id === 'model' ? [SERVER_ACCOUNT, id] : [id])))
+      );
+    } else if (!picksInPanel) shown = atStart(shown, 'below-right', [SERVER_ACCOUNT]);
   }
   if (surface.quotaResume) shown = atStart(shown, 'island-mid', [QUOTA_RESUME]);
   const look = surface.phone ? phoneLook(layout, surface.draft ? 'new-task' : 'conversation') : null;

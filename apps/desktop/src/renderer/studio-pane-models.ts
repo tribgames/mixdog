@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { t, tExisting } from './i18n';
 import type { StudioModelEntry } from './studio-route-menu-model';
 import { laneCatalogStatus, laneSpec, type MediaKind, type MediaLane } from './studio-support';
 
@@ -6,7 +6,9 @@ import { laneCatalogStatus, laneSpec, type MediaKind, type MediaLane } from './s
  *  used (signed out, or the cause it names); '' when it is not listed that way. */
 function unlistedStatus(lane: MediaLane, kind: MediaKind): string {
   if (lane.authenticated) return laneCatalogStatus(lane, kind);
-  return lane.supportedKinds?.includes(kind) ? lane.unavailableReason || t('Sign-in required') : '';
+  if (!lane.supportedKinds?.includes(kind)) return '';
+  const reason = lane.unavailableReason;
+  return reason ? tExisting(reason, reason) : t('Sign-in required');
 }
 
 /** The model picker's rows (Studio and Settings): every authenticated lane's models for the

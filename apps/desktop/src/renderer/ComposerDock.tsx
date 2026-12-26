@@ -28,7 +28,7 @@ import { SessionGoalHost } from './session-goal-submission';
 import type { SessionRailCategory } from './session-rail-folds';
 import { requestSessionDiffFile, requestSessionDiffList } from './session-diff-focus';
 import { useSurfaceActive } from './surface-activity';
-import type { ComposerSurface } from './composer-surface-layout';
+import { type ComposerSurface, inLine } from './composer-surface-layout';
 import { ComposerItemSlots, useComposerView } from './composer-zones';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
@@ -79,8 +79,8 @@ interface ComposerDockProps {
    *  segment cannot switch. */
   pendingInput?: boolean;
   /** The sections the user hid in the session panel beside the pane; null without the panel. The panel shows the
-   *  session's state, and a section hidden there stays hidden here too, but for what must stay in reach and has no
-   *  other place: an unfinished goal, and shells while one runs. */
+   *  session's state, and a section hidden there stays hidden in the island too, but for what must stay in reach and
+   *  has no other place: an unfinished goal, and shells while one runs. */
   hiddenInPanel?: readonly SessionRailCategory[] | null;
   /** Which of the user's elements the conversation has. */
   surface?: ComposerSurface;
@@ -215,24 +215,28 @@ export function ComposerDock({
       ),
     [TurnReviewBar, reviewItems, reviewActive, reviewBusy, reviewSessionId, reviewCwd, openChanges, openChangeFile]
   );
-  const { look } = useComposerView({ draft: true, phone: usePhoneSurfaceMarked() });
+  const view = useComposerView({ ...surface, draft: showProjectSelector, phone: usePhoneSurfaceMarked() });
   const besidePanel = hiddenInPanel !== null;
-  const goalHere = !besidePanel || hiddenInPanel.includes('goal');
-  const shellsHere = !besidePanel || hiddenInPanel.includes('shells');
+  // What the island has beside the panel, and what the user put in the field or under it that the panel does not show.
+  const goalInIsland = !besidePanel || (hiddenInPanel.includes('goal') && !inLine(view, 'goal'));
+  const shellsInIsland = !besidePanel || (hiddenInPanel.includes('shells') && !inLine(view, 'shells'));
+  const has = (id: string) => !besidePanel || inLine(view, id);
+  const goalHere = goalInIsland || has('goal');
   // The island's resting height is remembered under this address: what it has beside the panel
   // rests apart from the whole, and with nothing for it to have it remembers none.
   let islandAddress = showProjectSelector ? NEW_TASK_ISLAND : reviewSessionId;
   if (besidePanel) islandAddress = '';
-  if (besidePanel && reviewSessionId && (goalHere || shellsHere)) {
-    islandAddress = `${reviewSessionId}#${goalHere ? 'goal' : ''}${shellsHere ? 'shells' : ''}`;
+  if (besidePanel && reviewSessionId && (goalInIsland || shellsInIsland)) {
+    islandAddress = `${reviewSessionId}#${goalInIsland ? 'goal' : ''}${shellsInIsland ? 'shells' : ''}`;
   }
+  const goalShows = has('goal') ? 'all' : 'unfinished';
   const goal = useMemo(
     () => (
-      <SessionGoalHost submissionId={goalSubmissionId} shows={besidePanel ? 'unfinished' : 'all'}>
+      <SessionGoalHost submissionId={goalSubmissionId} shows={goalShows}>
         {goalIsland}
       </SessionGoalHost>
     ),
-    [goalSubmissionId, goalIsland, besidePanel]
+    [goalSubmissionId, goalIsland, goalShows]
   );
   const onBranchFlash = useCallback(
     (flash: ComposerIslandFlash, owner: string) => setWorktreeFlash({ sessionId: owner, flash }),
@@ -270,12 +274,13 @@ export function ComposerDock({
   // show (hiddenInPanel), a live approval card, a waiting quota resume (its
   // cancel), and an approval's result notice while it shows.
   const flashShowing = useFlashShowing(islandFlash);
-  const islandCarries = goalHere || shellsHere || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing;
+  const islandCarries =
+    goalInIsland || shellsInIsland || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing;
   // With nothing of its own beside the panel, the island stays mounted with nothing in it (no box): a card docking,
   // answered and its slot closing then change the dock's height through the slot's motion and grace, not by the island
   // mounting and unmounting under the transcript's tail.
   // A new task's holds what the user's layout puts there; in the phone's own look it has the pickers' line instead.
-  const islandMounted = !awaitingLane && !(showProjectSelector && look !== null);
+  const islandMounted = !awaitingLane && !(showProjectSelector && view.look !== null);
   const islandShown = islandMounted && islandCarries && Boolean(islandAddress);
   useLayoutEffect(() => {
     if (islandShown) lastIsland.current = islandAddress;
@@ -301,7 +306,7 @@ export function ComposerDock({
     awaitingLane && !showProjectSelector && islandAddress ? (rememberedSlotHeight(islandAddress) ?? carriedHeight) : 0;
 
   // The git segments are a session's own: a new task's branch is its picker.
-  const gitHere = !agentMode && !besidePanel && !showProjectSelector;
+  const gitHas = (id: string) => !agentMode && !showProjectSelector && has(id);
   const region = (
     <div className="composer-region">
       {islandMounted && (
@@ -311,14 +316,14 @@ export function ComposerDock({
           surface={surface}
           routeSessionId={islandAddress}
           // Hidden or with no work to show, it reads no jobs.
-          sessionId={shellsHere ? sessionId : ''}
+          sessionId={shellsInIsland || has('shells') || has('agents') ? sessionId : ''}
           runningShellsOnly={besidePanel}
           onOpenAgentSession={openAgentSession}
           goal={goalHere ? goal : undefined}
-          files={gitHere ? files : undefined}
+          files={gitHas('files') ? files : undefined}
           workBusy={reviewBusy || pendingInput}
-          branch={gitHere ? branch : undefined}
-          git={gitHere ? git : undefined}
+          branch={gitHas('branch') ? branch : undefined}
+          git={gitHas('git') ? git : undefined}
           approval={dockedApproval}
           flash={islandFlash ?? (sessionId && worktreeFlash?.sessionId === sessionId ? worktreeFlash.flash : null)}
           quotaResume={quotaResume}

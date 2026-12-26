@@ -7521,7 +7521,11 @@ test('beside its panel a new task’s island still shows what the user put there
     assert.ok(composer().querySelector('.composer-island .model-trigger'), `panel ${rail}`);
   }
   assert.ok(view.body('island').querySelector('[data-category="info"]'), 'the panel is open');
-  assert.equal(composer().querySelector('.composer-model-line'), null, 'and has what the line would');
+  assert.deepEqual(
+    [...composer().querySelectorAll('.composer-model-line .composer-item')].map((item) => item.dataset.item),
+    ['context'],
+    'and has the rest of what the line would'
+  );
   await act(async () => view.root.render(null));
 });
 test('with every section hidden the panel stays open and empty, and a right-click there brings them back', async (t) => {

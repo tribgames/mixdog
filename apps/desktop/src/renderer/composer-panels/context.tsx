@@ -8,6 +8,7 @@ import type { RailSection } from '../session-rail-parts';
 import { ContextGauge, useContextUsage } from '../transcript-status';
 import { useOpenContextDetails } from './context-details';
 import type { ComposerPanelProps } from './contract';
+import { PanelNote } from './others-list';
 import '../session-rail.css';
 import './context.css';
 
@@ -83,12 +84,14 @@ export default function ContextPanel({ sessionId, readOnly, close }: ComposerPan
       {section && (
         <div className="composer-island-pbody composer-island-jobs composer-context-list">{section.props.children}</div>
       )}
-      {(section || usage.text) && (
+      {section || usage.text ? (
         <ContextActions
           compact={() => void usage.compact()}
           compactRefused={!usage.compactApplies || usage.compactBusy}
           onViewDetails={viewDetails}
         />
+      ) : (
+        <PanelNote>{t('No usage recorded yet.')}</PanelNote>
       )}
     </>
   );

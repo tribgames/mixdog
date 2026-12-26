@@ -418,8 +418,8 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   const promotingSlot = !draftMode && props.promotedDraftId && railSlot.draftId === props.promotedDraftId;
   // Commit island ownership immediately when the rail slot opens so the tall
   // composer island never flashes while rail space is reserved; gate composer
-  // controls (`bare` / `pickers`) on SessionRail so no frame paints without
-  // controls in either surface.
+  // controls (`surface.hiddenInPanel` / `pickers`) on SessionRail so no frame
+  // paints without controls in either surface.
   const railPlace = sessionRailPlace(railSlot, {
     sessionId: promotingSlot ? '' : railSessionId,
     draftId: draftMode ? draftId : props.promotedDraftId,
@@ -427,8 +427,8 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     handOver,
   });
   const panelShown = Boolean(SessionRail) && railPlace.taken;
-  // The panel takes the island and the composer's controls. What the user hid in it stays hidden here, but for the
-  // pickers (the session's branch among them) and what ComposerDock keeps in the island.
+  // The panel takes the island and, of the composer's controls, those it shows itself. A section hidden in it keeps the
+  // island's own hidden too, but for what ComposerDock keeps there.
   const {
     taken: composerRailTaken,
     shown: composerRailShown,
@@ -492,11 +492,10 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
       draft: contextControls,
       chat: agentMode,
       room,
-      lineBesidePanel: composerRailShown,
+      hiddenInPanel: composerRailShown ? hiddenSections : undefined,
       islandBesidePanel: islandInPanel,
-      branchPicker: composerRailShown && !infoInPanel && !agentMode,
     }),
-    [contextControls, agentMode, room, composerRailShown, islandInPanel, infoInPanel]
+    [contextControls, agentMode, room, composerRailShown, hiddenSections, islandInPanel]
   );
   return (
     <>
@@ -591,7 +590,6 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
           hasConversation={held || props.hasConversation}
           promptHistoryList={held ? undefined : routeSnapshot.promptHistoryList}
           {...(held ? UNLOADED_ROUTE : route)}
-          bare={infoInPanel}
           draftMode={draftMode}
           onDraftModelSelection={onDraftModelSelection}
           onRoutePreferenceApplied={onRoutePreferenceApplied}

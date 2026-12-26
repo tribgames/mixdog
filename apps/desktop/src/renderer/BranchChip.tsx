@@ -60,12 +60,13 @@ export function BranchChip({
   });
   const intent = draft ? draftIntent : Boolean(menu?.pendingWorktree);
   const [namingBranch, setNamingBranch] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const { open, setOpen, visible, close, reopen, position, setPosition, measure, root, panel } = useBranchMenuOverlay(
     disabled,
-    namingBranch
+    namingBranch,
+    trigger
   );
   const [query, setQuery] = useState('');
-  const trigger = useRef<HTMLButtonElement>(null);
   const clickGuard = useImmediateOverlayClickGuard();
   const panelId = useId();
   const actions = useBranchMenuActions({
