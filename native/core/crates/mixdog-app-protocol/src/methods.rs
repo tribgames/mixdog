@@ -3098,6 +3098,15 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
+    /// The desktop looks for an update: the core asks for the published statistics with it, in the background.
+    StatsLookIn => "stats/lookIn" {
+        params: v2::stats::StatsLookInParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local],
+    },
     /// Session read action `previewStatsReport`: what the next report to the statistics server holds.
     StatsPreviewStatsReport => "stats/previewStatsReport" {
         params: v2::stats::StatsPreviewStatsReportParams,

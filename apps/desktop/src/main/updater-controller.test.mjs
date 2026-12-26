@@ -21,6 +21,7 @@ function setup({
   latestVersion = '2.0.0',
   busy,
   automaticAllowed,
+  onCheck,
 } = {}) {
   const calls = [];
   const scheduledInstalls = [];
@@ -44,6 +45,7 @@ function setup({
       enabled,
       currentVersion,
       automaticAllowed,
+      onCheck,
       service,
       persistence: {
         get: () => ready,
@@ -538,6 +540,60 @@ test('an install launch that fails after the core stopped and the app was dispos
   await controller.install();
   assert.deepEqual(calls, [['core-stop', '2.0.0'], 'dispose', 'restart']);
   assert.deepEqual(controller.getState(), { status: 'ready', version: '2.0.0' });
+});
+
+test('a check is told when the feed is asked, once however many ask, and never where nothing is', async () => {
+  let told = 0;
+  const onCheck = () => {
+    told += 1;
+  };
+  const updater = setup({ onCheck });
+  await Promise.all([updater.controller.start(), updater.controller.check(true), updater.controller.check()]);
+  assert.deepEqual([told, updater.calls.filter((call) => call === 'check').length], [1, 1]);
+  await updater.controller.check(true);
+  assert.equal(told, 2);
+
+  await setup({ onCheck, enabled: false }).controller.start();
+  await setup({ onCheck, automaticAllowed: async () => false }).controller.start();
+  assert.equal(told, 2);
+});
+
+test('an automatic check that finds nothing new tells the windows nothing', async () => {
+  let failure;
+  const states = [];
+  const controller = createUpdaterController({
+    enabled: true,
+    currentVersion: '2.0.0',
+    service: {
+      checkForUpdates: async () => {
+        if (failure) throw new Error(failure);
+        return { isUpdateAvailable: false, updateInfo: { version: '2.0.0' } };
+      },
+      downloadUpdate: async () => {},
+      quitAndInstall() {},
+    },
+    persistence: { get: () => undefined, set() {}, clear() {} },
+    stop: async () => {},
+  });
+  controller.subscribe((state) => states.push(state.status));
+  const told = async (check) => {
+    states.length = 0;
+    await check();
+    return [...states];
+  };
+  assert.deepEqual(await told(() => controller.start()), ['checking', 'up-to-date']);
+  assert.deepEqual(await told(() => controller.check(true)), []);
+  assert.deepEqual(await told(() => controller.check()), ['checking', 'up-to-date'], 'somebody asked');
+  assert.deepEqual(
+    await told(() => Promise.all([controller.check(true), controller.check()])),
+    ['checking', 'up-to-date'],
+    'somebody asked while it ran'
+  );
+  failure = 'offline';
+  assert.deepEqual(await told(() => controller.check(true)), ['error']);
+  assert.deepEqual(await told(() => controller.check(true)), []);
+  failure = undefined;
+  assert.deepEqual(await told(() => controller.check(true)), ['up-to-date']);
 });
 
 test('disabled and unreachable update feeds are safe no-ops', async () => {

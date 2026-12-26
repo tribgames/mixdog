@@ -12278,6 +12278,11 @@
       ],
       "type": "object"
     },
+    "StatsLookInParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/lookIn`: none; answers `null` at once.",
+      "type": "object"
+    },
     "StatsPreviewStatsReportParams": {
       "additionalProperties": false,
       "description": "Params of `stats/previewStatsReport`.",
@@ -24182,6 +24187,29 @@
         },
         "params": {
           "$ref": "#/definitions/StatsGetSharedStatsParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The desktop looks for an update: the core asks for the published statistics with it, in the background.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/lookIn"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsLookInParams"
         }
       },
       "required": [

@@ -135,7 +135,7 @@ pub(crate) fn count(tx: &Transaction, row: &UsageRecord) -> Result<()> {
     mixdog_rt::uses::listen(joined);
     if joined {
         insert(tx, row.ts, &row.id, &Counted::of(row, tag, mixdog_rt::uses::take()))?;
-        count_ends(tx)?;
+        count_ends(tx, mixdog_rt::uses::take_ended())?;
     }
     Ok(())
 }
@@ -146,11 +146,24 @@ fn insert(tx: &Transaction, ts: i64, id: &str, counted: &Counted) -> Result<()> 
 }
 
 /// The tasks that ended since: their run ends after its last request is counted, so they ride on the next write.
-fn count_ends(tx: &Transaction) -> Result<()> {
-    mixdog_rt::uses::take_ended().into_iter().try_for_each(|end| {
+fn count_ends(tx: &Transaction, ended: Vec<mixdog_rt::uses::Ended>) -> Result<()> {
+    ended.into_iter().try_for_each(|end| {
         let id = format!("end:{}", end.turn);
         insert(tx, end.at, &id, &Counted { turn: end.turn, ended: true, task_ms: Some(end.ms as f64), ..Counted::default() })
     })
+}
+
+/// Notes them when the core stops and no write comes after.
+pub fn note_ends(conn: &mut Connection) -> Result<()> {
+    let ended = mixdog_rt::uses::take_ended();
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get::<State>(&tx, STATE)?.is_some() {
+        count_ends(&tx, ended)?;
+    }
+    Ok(tx.commit()?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,7 +374,7 @@ pub fn spent(conn: &Connection, day: i64) -> Result<Tasks> {
 /// Notes the code written between `from` and `to`, unless another core has, and the tasks of this one that ended.
 pub fn note_code(conn: &mut Connection, epoch: &str, from: i64, to: i64, files: &[(i64, Written)]) -> Result<()> {
     within(conn, epoch, |tx, state| {
-        count_ends(tx)?;
+        count_ends(tx, mixdog_rt::uses::take_ended())?;
         if state.noted != from {
             return Ok(());
         }

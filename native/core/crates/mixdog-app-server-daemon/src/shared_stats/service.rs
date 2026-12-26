@@ -5,6 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::stats::SharedStats;
 use mixdog_app_protocol::v2::stats::StatsGetSharedStatsParams;
+use mixdog_app_protocol::v2::stats::StatsLookInParams;
 use mixdog_app_protocol::v2::stats::StatsNextReport;
 use mixdog_app_protocol::v2::stats::StatsPreviewStatsReportParams;
 use mixdog_app_protocol::v2::stats::StatsReportPreview;
@@ -83,12 +84,17 @@ impl StatsService {
 #[async_trait]
 impl DomainService for StatsService {
     fn methods(&self) -> &'static [&'static str] {
-        &["stats/getSharedStats", "stats/previewStatsReport", "stats/setStatsSharing"]
+        &["stats/getSharedStats", "stats/lookIn", "stats/previewStatsReport", "stats/setStatsSharing"]
     }
 
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         match req.method.as_str() {
             "stats/getSharedStats" => self.shared(&req).await.map(Reply::Value),
+            "stats/lookIn" => {
+                decode::<StatsLookInParams>(&req)?;
+                self.house.look_in();
+                Ok(Reply::Value(Value::Null))
+            }
             "stats/previewStatsReport" => self.preview(&req).await.map(Reply::Value),
             "stats/setStatsSharing" => self.ops.run(&req, None, || self.set(&req), || async { told(self.standing().await?) }).await,
             other => Err(wrong_method(DOMAIN, other)),

@@ -7704,6 +7704,24 @@
     },
     {
       "class": "C1",
+      "method": "stats/lookIn",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local"
+      ],
+      "params": "v2::stats::StatsLookInParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
       "method": "stats/previewStatsReport",
       "mutation": {
         "kind": "none"

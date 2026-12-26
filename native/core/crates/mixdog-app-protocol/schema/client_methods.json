@@ -19471,6 +19471,11 @@
       ],
       "type": "object"
     },
+    "StatsLookInParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/lookIn`: none; answers `null` at once.",
+      "type": "object"
+    },
     "StatsNextReport": {
       "description": "The next report to the statistics server.",
       "properties": {
@@ -31016,6 +31021,12 @@
       "result": {
         "$ref": "#/definitions/SharedStats"
       }
+    },
+    "stats/lookIn": {
+      "params": {
+        "$ref": "#/definitions/StatsLookInParams"
+      },
+      "result": true
     },
     "stats/previewStatsReport": {
       "params": {

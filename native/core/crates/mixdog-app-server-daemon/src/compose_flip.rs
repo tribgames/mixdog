@@ -1702,6 +1702,8 @@ impl Real {
             "usage ledger",
             Box::pin(async move {
                 if let Some(open) = ledgers.if_open() {
+                    // Without it the tasks that just ended have no time in the shared statistics.
+                    let _ = open.writer.share(mixdog_ledger::share::note_ends).await;
                     open.writer.settle_writes().await;
                 }
                 ledgers.close_all();

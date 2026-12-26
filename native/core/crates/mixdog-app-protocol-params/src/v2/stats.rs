@@ -82,6 +82,12 @@ pub struct StatsSetStatsSharingParams {
 
 has_op_id!(StatsSetStatsSharingParams);
 
+/// Params of `stats/lookIn`: none; answers `null` at once.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatsLookInParams {}
+
 /// Params of `stats/previewStatsReport`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

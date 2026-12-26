@@ -15,13 +15,21 @@ pub mod service;
 #[cfg(test)]
 mod tests;
 
-/// The address of the statistics server, without a slash at its end. Empty: there is none, so the feature is hidden, nothing
-/// is counted and nothing is asked of anybody.
-pub const SERVER: &str = "";
+/// Set where the programs of a release are built, and nowhere else (`.github/workflows/mixdogd-build.yml`, `released`).
+const RELEASED: bool = match option_env!("MIXDOG_STATS_RELEASE") {
+    Some(set) => !set.is_empty(),
+    None => false,
+};
 
-/// The Ed25519 keys a published file may be signed with (base64url): the one in use and, once it is known, the next, so that a
-/// key can be exchanged without a gap. This one signs the invented samples of the server's repository and nothing else; it is
-/// replaced together with [`SERVER`].
-pub const PUBLIC_KEYS: &[&str] = &["b7Nol7wDqMVn4oAn6IChpe0FDpMXi4lQ4Um8g1AOyaE"];
+/// The statistics server, without a slash at its end.
+const OPEN_SERVER: &str = "https://bi.mixdog.ai";
+
+/// The server this core talks to. A core that is not a release's has none: the feature is hidden there, nothing is counted and
+/// nothing is asked of anybody.
+pub const SERVER: &str = if RELEASED { OPEN_SERVER } else { "" };
+
+/// The Ed25519 keys a published file may be signed with (base64url): the one in use and the next, so that a key can be exchanged
+/// without a gap.
+pub const PUBLIC_KEYS: &[&str] = &["KEQCCH3rQQeeDfa6DLQfQrqSfxO22z7C53775lxK1Js", "nB5yLApiDfr9BBwztw9ya7ygZM3gqFYuc3u1JSOJ9XA"];
 
 const DOMAIN: &str = "stats";

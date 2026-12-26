@@ -2175,6 +2175,13 @@
   },
   {
     "client": "desktop",
+    "method": "stats/lookIn",
+    "params": {},
+    "source": "apps/desktop/src/main/index.ts:stats/lookIn",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "desktop/userFile/write",
     "params": {
       "path": "path-1"
@@ -6822,6 +6829,13 @@
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/main/index.ts:config/getUpdateSettings",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
+    "method": "stats/lookIn",
+    "params": {},
+    "source": "apps/desktop/src/main/index.ts:stats/lookIn",
     "case": "every optional field"
   },
   {

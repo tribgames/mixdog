@@ -48,8 +48,6 @@ const HOUR: i64 = 60 * MINUTE;
 const SETTLED: i64 = 10 * MINUTE;
 /// A report goes out at a random time this long after its day was summed.
 const SPREAD: i64 = 6 * HOUR;
-/// The daily look at the published file comes at a random time this long after the first quiet moment of the day.
-const LOOK_SPREAD: i64 = 30 * MINUTE;
 /// The first wait after a failure; each further one doubles it, up to 32 times.
 const RETRY: i64 = 15 * MINUTE;
 /// How long a published file is shown without asking whether there is a newer one, and how long it is taken that there is none.
@@ -59,8 +57,8 @@ const NONE_FRESH: i64 = 10 * MINUTE;
 const LONGEST_REST: i64 = HOUR;
 /// What agents wrote is noted this often, so that a work tree of theirs is found before it is taken away.
 const NOTE_EVERY: i64 = HOUR;
-/// The period whose file every core looks at once a day, and the window opens on.
-const DAILY: u32 = 7;
+/// The period whose file is looked at with every check for an update, and the window opens on.
+const DEFAULT: u32 = 7;
 /// More than a week of late reports, and a ticket among them.
 const MOST_REQUESTS: usize = 16;
 
@@ -100,8 +98,8 @@ pub struct House {
     fetching: tokio::sync::Mutex<()>,
     /// Nothing is due before.
     rest: AtomicI64,
-    /// When the published file is looked at, and the UTC day it is for.
-    look: Mutex<Option<(i64, i64)>>,
+    /// When the server last answered for the published file of a period; the ledger has it only of an answer that changed it.
+    answered: Mutex<BTreeMap<u32, i64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,7 +182,7 @@ impl House {
             talking: tokio::sync::Mutex::default(),
             fetching: tokio::sync::Mutex::default(),
             rest: AtomicI64::new(0),
-            look: Mutex::default(),
+            answered: Mutex::default(),
         })
     }
 
@@ -272,7 +270,6 @@ impl House {
         }
         // Whatever fails below is not tried at every tick.
         self.rest.store(now + RETRY, Ordering::Relaxed);
-        self.look_daily(now).await?;
         let mut control = self.control(false).await?;
         if let Some(state) = control.state.clone() {
             let over = closed_day(&state, now) > state.sealed;
@@ -293,8 +290,7 @@ impl House {
     }
 
     fn next_due(&self, control: &Control, now: i64) -> i64 {
-        let look = self.look.lock().unwrap_or_else(PoisonError::into_inner).map_or(now, |(_, at)| at);
-        let mut due = vec![now + LONGEST_REST, look.max(now + MINUTE)];
+        let mut due = vec![now + LONGEST_REST];
         if let Some(state) = &control.state {
             if closed_day(state, now) > state.sealed {
                 return now;
@@ -363,7 +359,7 @@ impl House {
     }
 
     async fn tallies(&self, state: &State, last: i64, waited_for: bool) -> Result<BTreeMap<i64, Tally>, Failed> {
-        let figures = self.kept(DAILY, waited_for).await?.0.and_then(|file| published::open(&file, &self.keys, DAILY));
+        let figures = self.kept(DEFAULT, waited_for).await?.0.and_then(|file| published::open(&file, &self.keys, DEFAULT));
         catalogue::learn(figures.iter().flat_map(published::new_models));
         let state = state.clone();
         let read = move |conn: &Connection| {
@@ -515,50 +511,54 @@ impl House {
         Ok(false)
     }
 
-    /// The published file is looked at once a day, whether the person takes part or not: it opens the window at once, and
-    /// the server counts from it how many use the app. The request says nothing but the app's version.
-    async fn look_daily(&self, now: i64) -> Result<(), Failed> {
-        let day = now.div_euclid(DAY_MS);
-        let known = *self.look.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = match known {
-            Some((of, at)) if of == day => at,
-            _ => {
-                let asked = self.kept(DAILY, false).await?.1;
-                // Another core or the window asked today.
-                let at = if asked.is_some_and(|asked| asked.at.div_euclid(DAY_MS) == day) { (day + 1) * DAY_MS } else { now + some_of(LOOK_SPREAD) };
-                *self.look.lock().unwrap_or_else(PoisonError::into_inner) = Some((day, at));
-                at
-            }
-        };
-        if at > now {
-            return Ok(());
+    /// The app looks for an update: the published file is asked for with it, whether the person takes part or not. So the window
+    /// opens at once, and the server counts how many PCs are on. The request says nothing but the app's version.
+    pub fn look_in(self: &Arc<Self>) {
+        if self.offered() {
+            let house = self.clone();
+            drop(mixdog_rt::spawn("stats.look", mixdog_rt::TaskClass::Work, async move { house.look().await }));
         }
-        let next = if self.fetch(DAILY, now, |asked| asked.div_euclid(DAY_MS) == day).await? { (day + 1) * DAY_MS } else { now + HOUR + some_of(HOUR) };
-        *self.look.lock().unwrap_or_else(PoisonError::into_inner) = Some((day, next));
-        Ok(())
+    }
+
+    /// What fails, or finds one still under way, is left to the next look.
+    pub(super) async fn look(&self) {
+        if let Ok(_one) = self.fetching.try_lock() {
+            let _ = self.ask_file(DEFAULT, (self.now)(), false).await;
+        }
     }
 
     async fn kept(&self, period: u32, waited_for: bool) -> Result<(Option<String>, Option<Asked>), Failed> {
         self.ledger().await?.reader.share(waited_for, move |conn| share::kept(conn, period)).await.map_err(failed)
     }
 
-    /// Asks for the file of `period` unless the last time it was asked for is `enough`; `false` when the server did not answer.
+    /// When the server last answered for the file of `period`, as far as it is known.
+    fn answered_at(&self, period: u32, asked: Option<&Asked>) -> Option<i64> {
+        let answered = self.answered.lock().unwrap_or_else(PoisonError::into_inner).get(&period).copied();
+        answered.or(asked.map(|asked| asked.at))
+    }
+
+    /// Asks for the file of `period` unless the last answer for it is `enough`; `false` when the server did not answer.
     async fn fetch(&self, period: u32, now: i64, enough: impl FnOnce(i64) -> bool) -> Result<bool, Failed> {
         let _one = self.fetching.lock().await;
-        let (kept, asked) = self.kept(period, true).await?;
-        if asked.as_ref().is_some_and(|asked| enough(asked.at)) {
+        let asked = self.kept(period, true).await?.1;
+        if self.answered_at(period, asked.as_ref()).is_some_and(enough) {
             return Ok(true);
         }
+        self.ask_file(period, now, true).await
+    }
+
+    /// Asks for the file of `period`, under `fetching`, and writes what changed.
+    async fn ask_file(&self, period: u32, now: i64, waited_for: bool) -> Result<bool, Failed> {
+        let (kept, asked) = self.kept(period, waited_for).await?;
         let mut headers = Vec::new();
-        // The server counts each request under the app's name as one PC of that day, so a second one goes without it.
-        if period == DAILY && asked.as_ref().is_none_or(|asked| asked.at.div_euclid(DAY_MS) != now.div_euclid(DAY_MS)) {
+        if period == DEFAULT {
             headers.push(("user-agent".to_owned(), format!("Mixdog/{}", mixdog_rt::app_version())));
         }
         let known = asked.map(|asked| asked.etag).unwrap_or_default();
         // The answer to a tag may be that its copy is still the newest.
         headers.extend(Some(known.clone()).filter(|tag| kept.is_some() && !tag.is_empty()).map(|tag| ("if-none-match".to_owned(), tag)));
         let Some(answer) = self.server.ask("GET", &format!("/v1/public/{period}.json"), headers, Vec::new()).await else { return Ok(false) };
-        let asked = Asked { at: now, etag: answer.header("etag").map_or(known, str::to_owned) };
+        let etag = answer.header("etag").map_or_else(|| known.clone(), str::to_owned);
         let file = match answer.status {
             200 => {
                 let file = String::from_utf8(answer.body).ok().filter(|file| published::open(file, &self.keys, period).is_some());
@@ -569,7 +569,10 @@ impl House {
             304 | 404 => None,
             _ => return Ok(false),
         };
-        self.write(move |conn| share::keep(conn, period, file.as_deref(), &asked)).await?;
+        if file.is_some() || etag != known {
+            self.write(move |conn| share::keep(conn, period, file.as_deref(), &Asked { at: now, etag })).await?;
+        }
+        self.answered.lock().unwrap_or_else(PoisonError::into_inner).insert(period, now);
         Ok(true)
     }
 
@@ -583,6 +586,7 @@ impl House {
         let unreachable = !self.fetch(period, now, |asked| (0..fresh).contains(&(now - asked))).await?;
         let (kept, asked) = self.kept(period, true).await?;
         let figures = kept.and_then(|file| published::open(&file, &self.keys, period));
-        Ok(Figures { checked_at: asked.filter(|_| figures.is_some()).map(|asked| asked.at), figures, unreachable })
+        let checked_at = self.answered_at(period, asked.as_ref()).filter(|_| figures.is_some());
+        Ok(Figures { checked_at, figures, unreachable })
     }
 }
