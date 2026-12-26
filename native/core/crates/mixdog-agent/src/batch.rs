@@ -741,6 +741,7 @@ impl Run {
     fn can_try_eager(&self, step: &StepCalls, k: usize, decided: Decided<'_>) -> bool {
         let call = &step.calls[k];
         if self.turn_limit_noticed
+            || self.env.sink.disk_full()
             || call.id.is_empty()
             || self.eager_settles.contains_key(&call.id)
             || decided.of(k) == Some(false)

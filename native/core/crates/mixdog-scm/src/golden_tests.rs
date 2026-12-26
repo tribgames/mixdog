@@ -2117,6 +2117,35 @@ async fn a_new_transaction_of_a_session_that_retains_a_worktree_returns_it() {
     assert_eq!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().len(), 2);
 }
 
+/// On a critically low disk no worktree is made, however small the checkout; the refusal carries what is free and what to do.
+#[tokio::test]
+async fn a_critically_low_disk_refuses_a_worktree_before_anything_is_made() {
+    use crate::worktree::manager::CreateRequest;
+    use crate::worktree::manager::Worktrees;
+    use mixdog_fsio::space::GIB;
+    use mixdog_fsio::space::Space;
+    use mixdog_fsio::space::testing::set_space;
+    let (_guard, repo, _head) = clean_fixture_repo();
+    let data = real_tempdir();
+    let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
+    let cancel = CancellationToken::new();
+    let request = CreateRequest { project_path: repo.clone(), session_id: "s1".into(), tx_id: "t1".into(), name_hint: "x".into(), ..CreateRequest::default() };
+    set_space(data.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+    let refused = worktrees.create(request.clone(), &cancel).await.unwrap_err();
+    assert_eq!(refused.code(), Some(crate::worktree::errors::WORKTREE_DISK_INSUFFICIENT));
+    let mixdog_core_api::CoreError::DomainError { code, detail, .. } = mixdog_core_api::CoreError::from(refused) else { panic!("not a domain error") };
+    let detail = serde_json::to_value(detail).unwrap();
+    assert_eq!((detail["reason"].as_str(), detail["freeBytes"].as_u64()), (Some("disk-critical"), Some(2 * GIB)));
+    let detail = serde_json::from_value(detail).unwrap();
+    assert_eq!(
+        crate::worktree::texts::failure_text(code.as_deref().unwrap(), Some(&detail)),
+        "The disk is almost full (2.0 GB free). Free up space, then try again."
+    );
+    assert!(worktrees.list(None, &NoRetention, &cancel).await.unwrap().is_empty());
+    set_space(data.path(), Some(Space { free: 5 * GIB, total: 1000 * GIB }));
+    worktrees.create(request, &cancel).await.unwrap();
+}
+
 /// `resolveStartPoint`: a base branch that does not exist is an unsupported repository, a start commit is stored resolved.
 #[tokio::test]
 async fn a_missing_base_branch_is_refused_and_a_start_commit_is_resolved() {

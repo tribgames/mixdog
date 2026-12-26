@@ -818,4 +818,12 @@ impl TranscriptSink for PortSink {
         let mut accepted = self.accepted.clone();
         accepted.wait_for(|a| *a >= job).await.is_ok() && self.port.writes_landed().await.is_ok()
     }
+
+    fn disk_full(&self) -> bool {
+        self.port.disk_full()
+    }
+
+    async fn saved_again(&self) -> bool {
+        self.port.writes_landed().await.is_ok()
+    }
 }

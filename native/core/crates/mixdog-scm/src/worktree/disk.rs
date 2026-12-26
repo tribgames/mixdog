@@ -13,6 +13,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mixdog_fsio::Unlaned;
+use mixdog_fsio::space::Space;
+use mixdog_fsio::space::volume_space;
 use mixdog_rt::MaintenanceIo;
 use tokio_util::sync::CancellationToken;
 
@@ -30,6 +33,9 @@ pub const MARGIN_MIN_BYTES: u64 = 64 * 1024 * 1024;
 pub const MARGIN_RATIO_DIVISOR: u64 = 10;
 pub const FOLDER_SIZE_TTL: Duration = Duration::from_secs(5 * 60);
 const FOLDER_WALK_ENTRIES: usize = 250_000;
+
+/// The `reason` of `WORKTREE_DISK_INSUFFICIENT` when the disk is critically low, whatever the checkout needs.
+pub const DISK_CRITICAL: &str = "disk-critical";
 
 /// A measured folder size and when it was taken (epoch ms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,30 +184,7 @@ pub fn folder_bytes(path: &Path, max_entries: usize) -> (u64, bool) {
 /// Free bytes available to this user on the volume holding the nearest existing ancestor of
 /// `path`.
 pub fn free_bytes_at(path: &Path) -> Option<u64> {
-    let mut dir: PathBuf = path.to_path_buf();
-    while !dir.exists() {
-        dir = dir.parent()?.to_path_buf();
-    }
-    fs_free(&dir)
-}
-
-#[cfg(unix)]
-fn fs_free(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c` is a valid C string and `stat` a valid out-pointer.
-    (unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0).then(|| stat.f_bavail as u64 * stat.f_frsize as u64)
-}
-
-#[cfg(windows)]
-fn fs_free(dir: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let mut free = 0u64;
-    // SAFETY: `wide` is NUL-terminated and `free` a valid out-pointer.
-    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
+    volume_space(&Unlaned, path).map(|space| space.free)
 }
 
 impl Worktrees {
@@ -209,6 +192,21 @@ impl Worktrees {
         let options = RunOptions { max_output: Some(1024 * 1024 * 1024), ..RunOptions::default() };
         let listing = self.scm().git.text(cancel, cwd, &["ls-tree", "-r", "-l", "-z", "--full-tree", commit], &options).await?;
         Ok(parse_tree_sizes(&listing))
+    }
+
+    /// Refuses any worktree while the volume of `root` is critically low, whatever its size (`reason` is [`DISK_CRITICAL`]).
+    async fn assert_disk_not_critical(&self, root: &Path, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let target = root.to_path_buf();
+        let Some(space) = on_lane(self.scm().lane, cancel, move || volume_space(&Unlaned, &target).filter(Space::critical)).await? else { return Ok(()) };
+        Err(ScmFailure::coded(
+            crate::worktree::errors::WORKTREE_DISK_INSUFFICIENT,
+            mixdog_protocol::DomainErrorDetail::WorktreeDiskInsufficient {
+                required_bytes: space.critical_mark(),
+                free_bytes: Some(space.free),
+                path: root.to_string_lossy().into_owned(),
+                reason: Some(DISK_CRITICAL.into()),
+            },
+        ))
     }
 
     /// Refuses a worktree the volume cannot hold (`WORKTREE_DISK_INSUFFICIENT`) and one over the
@@ -225,6 +223,7 @@ impl Worktrees {
         confirm_large: bool,
         cancel: &CancellationToken,
     ) -> Result<(Tracked, u64), ScmFailure> {
+        self.assert_disk_not_critical(root, cancel).await?;
         let tracked = self.tracked_checkout_bytes(cwd, commit, cancel).await?;
         let estimate = tracked.bytes + extra_bytes;
         let needed = required_bytes(estimate);

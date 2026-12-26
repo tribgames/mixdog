@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { RotateCcw, Square, Trash2, X } from 'lucide-react';
+import { localizeDiskCriticalError } from '../error-notice-copy';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import type { RecordValue } from './capability-data';
@@ -77,7 +78,10 @@ function rowMeta(row: LocalProviderTableRow): string {
   return [localProviderFileSize(model.sizeBytes), vram ? `VRAM ~${vram}` : ''].filter(Boolean).join(' · ');
 }
 
-const failureText = (error: unknown) => String(error || t('Failed')).replace(/^\[local-provider\]\s*/, '');
+const failureText = (error: unknown) => {
+  const text = String(error || t('Failed')).replace(/^\[local-provider\]\s*/, '');
+  return localizeDiskCriticalError(text) ?? text;
+};
 
 function IconAction({
   label,

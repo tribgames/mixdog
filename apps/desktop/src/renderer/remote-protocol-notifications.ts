@@ -1,5 +1,5 @@
 import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
-import { readDesktopNotice } from '../shared/desktop-notice';
+import { DISK_NOTICE_DISMISSED_PATH, isLastingNotice, readDesktopNotice } from '../shared/desktop-notice';
 import { requiredString } from '../shared/remote-arguments';
 import { failure } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
@@ -21,7 +21,8 @@ function followNotices(host: PhoneProtocolHost, client: Client): () => void {
     // while this phone was connected.
     if (change.type !== 'section' || change.section !== 'notice' || !client.store.appLive()) return;
     const notice = readDesktopNotice(client.store.section('notice', change.key)?.value);
-    if (notice) host.ctx.fanOut(host.ctx.desktopNoticeListeners, notice);
+    // A lasting one is held in the page's own sections (apps/mobile/src/phone-sections.ts).
+    if (notice && !isLastingNotice(notice.code)) host.ctx.fanOut(host.ctx.desktopNoticeListeners, notice);
   });
 }
 
@@ -51,6 +52,9 @@ export const adapter: PhoneProtocolAdapter = {
       // remote-push-methods.ts:59
       if (token !== undefined && typeof token !== 'string') throw new Error('token must be a string.');
       return rpc(host, 'remoteAccess/removeNativePush', token === undefined ? {} : { token });
+    },
+    dismissDiskNotice: async (_params, host) => {
+      await rpc(host, 'config/value/write', { path: DISK_NOTICE_DISMISSED_PATH, value: Date.now() });
     },
   },
   install(host) {

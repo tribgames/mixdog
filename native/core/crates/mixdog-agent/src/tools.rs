@@ -1983,6 +1983,9 @@ async fn wait_for_tool(
     }
 }
 
+/// The result of a call the full disk kept from running.
+const DISK_FULL_REFUSAL: &str = "[disk-full] The disk is full and the conversation cannot be saved; this call was not run.";
+
 impl Run {
     pub(crate) async fn run_tool_phase(&mut self, response: ModelResponse) -> Result<(), AgentError> {
         let calls = response.tool_calls.clone();
@@ -2017,6 +2020,12 @@ impl Run {
         assistant.turn_reminder = self.last_reminder.clone();
         let ticket = self.push(assistant).await?;
         or_cancelled(&self.cancel, self.env.sink.accepted(ticket)).await.ok_or(AgentError::Aborted)?;
+        if self.env.sink.disk_full() && !or_cancelled(&self.cancel, self.env.sink.saved_again()).await.ok_or(AgentError::Aborted)? {
+            for call in &calls {
+                self.push(AgentMessage::tool_text(&call.id, DISK_FULL_REFUSAL, ToolKind::Error)).await?;
+            }
+            return Err(AgentError::Commit(crate::env::CommitError::DiskFull));
+        }
         self.emit(RunEvent::ToolPhase(crate::env::ToolPhase::Started));
         let tools_started_ms = self.env.clock.now_ms();
         let results_from = self.messages.len();

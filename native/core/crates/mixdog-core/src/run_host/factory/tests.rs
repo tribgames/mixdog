@@ -426,6 +426,25 @@ impl Tool for Reporter {
     }
 }
 
+/// A tool under which the disk fills: every save after it fails.
+struct Filler {
+    spec: ToolSpec,
+    failing: Arc<Mutex<Option<Arc<str>>>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Tool for Filler {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    async fn call(&self, _: &ToolContext, _args: JsonValue) -> ToolOutcome {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *lock(&self.failing) = Some(mixdog_store::log::DISK_FULL.into());
+        Ok(ToolOutput { parts: vec![ToolPart::Text("filled".into())], ..ToolOutput::default() })
+    }
+}
+
 // ---- the real assembly -------------------------------------------------------------------------
 
 struct OneProvider(Arc<dyn ProviderAdapter>);

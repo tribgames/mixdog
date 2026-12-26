@@ -3626,12 +3626,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The first start downloads the database runtime and the embedding model: each is a desktop notice while it runs, so the app says so instead of looking hung (Node reported no progress here; the nothing-lost finding mem.pg-progress asks for it).
     let start_notices = MemoryStartNotices::new(desktop_notices.clone());
     let pg_runtime = pg_runtime_install(&b, &now_ms, &start_notices);
+    let disk_reserve = Arc::new(mixdog_store::reserve::Reserve::new(&b.data_dir));
     let store_threads = Arc::new(mixdog_core_session::session::StoreThreads::new(
         &b.data_dir,
         blobs.clone(),
         catalog_index.clone(),
         mixdog_store::log::WriterDeps {
-            io: Arc::new(mixdog_store::log::OsIo),
+            io: Arc::new(mixdog_store::reserve::ReservedIo::new(disk_reserve.clone())),
             blobs: blobs.clone(),
             ownership: ownership.clone(),
             index: Arc::new(catalog_index.clone()),
@@ -4462,6 +4463,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             };
             let session_surface = surface_generation.clone();
             let store_threads = store_threads.clone();
+            let desktop_notices = desktop_notices.clone();
             let thread_deletions = thread_deletions.clone();
             let transcript_files = transcript_files.clone();
             let task_workspace: Arc<dyn mixdog_core_session::session::TaskWorkspace> = agents.clone();
@@ -4768,6 +4770,32 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     }
     let worktree_task = worktree_maintenance.start(&maintenance_schedule, &now_ms, b.log.line_log(), worktree_stop.clone());
     let maintenance_loop = maintenance_schedule.start(mixdog_core_base::maintenance::DEFAULT_TICK, now_ms.clone(), maintenance_stop.clone());
+    // Not in a run's core (`mixdog exec`): it lives for one turn, on a data folder of its own.
+    if b.acp_data_dir.is_none() {
+        let reclaimers: Vec<Arc<dyn mixdog_core_base::disk_watch::Reclaim>> = Vec::new();
+        let watch = mixdog_core_base::disk_watch::DiskWatch::new(mixdog_core_base::disk_watch::DiskWatchDeps {
+            probe: Arc::new(mixdog_core_base::disk_watch::DrivesInUse {
+                data_dir: b.data_dir.clone(),
+                folders: {
+                    let (directory, late) = (directory.clone(), late.clone());
+                    Arc::new(move || {
+                        let headers = directory.loaded_ids().into_iter().filter_map(|id| late.live_header(id.as_str()));
+                        headers.flat_map(|header| mixdog_mcp::permissions::session_project_paths(&header)).collect()
+                    })
+                },
+                lane: b.tokens.maintenance_io,
+            }),
+            reclaimers,
+            notices: desktop_notices.clone(),
+            dismissed_at: {
+                let config = config.clone();
+                Arc::new(move || config.get(mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT)?.as_i64())
+            },
+            now: now_ms.clone(),
+            reserve: Some((disk_reserve, b.tokens.maintenance_io)),
+        });
+        drop(mixdog_rt::spawn("disk-watch", mixdog_rt::TaskClass::Work, watch.run(config.changes(), maintenance_stop.clone())));
+    }
     // The ReadState 30-day sweep (Node `sweepStaleSnapshotScopes`), once at start, best effort, a maintenance-lane job (hang-lanes-143); not on the readiness path.
     {
         let (persist, lane) = (snapshot_persist.clone(), b.tokens.maintenance_io);

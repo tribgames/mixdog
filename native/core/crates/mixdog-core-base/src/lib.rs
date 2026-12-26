@@ -1,4 +1,5 @@
 pub mod approvals;
+pub mod disk_watch;
 pub mod feed;
 pub mod maintenance;
 #[cfg(test)]

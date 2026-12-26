@@ -56,3 +56,61 @@ test('a notice section entry shows as one toast until it is withdrawn and raised
     restore();
   }
 });
+
+test('a low disk stands until its room is back or the user puts it away, and only the user putting it away is written', async (t) => {
+  const { installTestDom } = await import('./test-support/test-dom.mjs');
+  const React = (await import('react')).default;
+  const { act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { installSectionStore } = await import('./section-store.ts');
+  const { dom, restore } = installTestDom(null, {
+    html: '<!doctype html><html><body><main id="root"></main></body></html>',
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'MutationObserver'],
+  });
+  const timers = [];
+  dom.window.setTimeout = (run, wait) => timers.push(wait);
+  let dismissed = 0;
+  dom.window.mixdogDesktop = {
+    dismissDiskNotice: async () => {
+      dismissed += 1;
+    },
+  };
+  const key = 'disk-low:C:';
+  const low = (revision, params) => ({
+    section: 'notice',
+    key,
+    revision,
+    value: { key, code: 'disk-low', params: { drive: 'C:', freeBytes: String(12 * 1024 ** 3), ...params } },
+  });
+  let push = null;
+  const store = installSectionStore({
+    snapshot: async () => ({ status: 'ready', entries: [low(1)] }),
+    subscribe: (listener) => {
+      push = listener;
+      return () => {};
+    },
+  });
+  const change = (entry) => act(async () => push({ kind: 'sections', changes: [{ section: 'notice', key, entry }] }));
+  const shown = () => [...document.querySelectorAll('.mx-toast')].map((toast) => toast.textContent);
+  const { DesktopToastRegion } = await import('./desktop-toasts.tsx');
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    store.dispose();
+    restore();
+  });
+  await act(async () => {
+    root.render(React.createElement(DesktopToastRegion, { toasts: [], bridgeError: '', onDismissBridgeError() {} }));
+    await store.ready();
+  });
+  assert.match(shown()[0], /Low disk space on C: \(12 GB free\)\.$/);
+  assert.ok(!timers.includes(5000), 'it does not leave by itself');
+
+  await change(null);
+  assert.deepEqual([shown(), dismissed], [[], 0], 'its room is back');
+
+  await change(low(2, { reclaimableBytes: String(3 * 1024 ** 3) }));
+  assert.match(shown()[0], /Low disk space on C: \(12 GB free\)\. A cleanup would free 3\.0 GB\.$/);
+  await act(async () => document.querySelector('.mx-toast-close').click());
+  assert.deepEqual([shown(), dismissed], [[], 1], 'the user put it away');
+});

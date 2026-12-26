@@ -831,6 +831,12 @@ pub(super) fn apply_small(
 /// order of the head.
 pub(super) type Upsert = (Arc<CatalogHead>, DirtyMark, Vec<Ack>, u64);
 
+/// The wait before the writes a failing disk refused are tried again with nothing new to write.
+const RETRY_EVERY: Duration = Duration::from_secs(5);
+
+/// Told of each session whose refused writes are all in the index again. Called on the writer thread: it must not block.
+pub(super) type CaughtUpCell = Arc<Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>>;
+
 pub(super) struct Writer {
     pub(super) conn: Connection,
     pub(super) labels: PlaceholderLabels,
@@ -873,6 +879,15 @@ pub(super) struct Writer {
     pub(super) archive_reads: Arc<std::sync::atomic::AtomicU64>,
     /// The answers of the last append transaction, sent once [`Self::run`] took what arrived before them.
     pub(super) answers: Vec<(Ack, Result<(), DbError>)>,
+    /// The sessions with writes a failing disk refused and that are still queued ([`Self::defer`]).
+    pub(super) deferred: HashSet<String>,
+    /// The sessions a failure of another kind took writes of: they catch up only at the next start.
+    pub(super) lost: HashSet<String>,
+    /// When what the disk refused is tried again.
+    pub(super) retry_at: Option<Instant>,
+    /// The wait between two tries (tests shrink it).
+    pub(super) retry_every: Duration,
+    pub(super) caught_up: CaughtUpCell,
 }
 
 pub(super) const LABELS_KEY: &str = "ui:placeholder_labels";
@@ -938,6 +953,11 @@ impl Writer {
             sink: RowSinkCell::default(),
             archive: ArchiveCell::default(),
             answers: Vec::new(),
+            deferred: HashSet::new(),
+            lost: HashSet::new(),
+            retry_at: None,
+            retry_every: RETRY_EVERY,
+            caught_up: CaughtUpCell::default(),
         })
     }
 
@@ -956,6 +976,9 @@ impl Writer {
     }
 
     pub(super) fn take(&mut self, cmd: Command) {
+        if !matches!(cmd, Command::Repair { .. }) {
+            self.retry_at = None;
+        }
         self.seq += 1;
         let seq = self.seq;
         match cmd {
@@ -1594,7 +1617,12 @@ impl Writer {
                 }
             }
             self.answer();
-            if !draining && let Some(wait) = self.held(appended, Instant::now()) {
+            let now = Instant::now();
+            let wait = match self.stalled(now) {
+                Some(wait) => (!self.views && self.purges.is_empty() && self.repairs.is_empty()).then_some(wait),
+                None => self.held(appended, now),
+            };
+            if !draining && let Some(wait) = wait {
                 match rx.recv_timeout(wait) {
                     Ok(Command::Close) => break 'serve,
                     Ok(Command::Drain) | Err(mpsc::RecvTimeoutError::Disconnected) => draining = true,
@@ -1637,13 +1665,55 @@ impl Writer {
         due.checked_duration_since(now).filter(|wait| !wait.is_zero())
     }
 
+    /// How long the queued writes a failing disk refused wait before they are tried again; the next command tries them at once.
+    fn stalled(&self, now: Instant) -> Option<Duration> {
+        self.retry_at?.checked_duration_since(now).filter(|wait| !wait.is_zero())
+    }
+
+    /// Answers what is queued with the failure of a disk that takes no writes, and keeps it: it goes in, in the same order,
+    /// once writing works again, so the index is behind its logs and never holed. A row asked for by itself (a creation's)
+    /// goes with its answer, as its sender gives the session up.
+    fn defer(&mut self, acks: &mut Vec<Ack>) {
+        for id in self.upserts.keys() {
+            acks.extend(self.retires.remove(id).map(|retiring| retiring.ack));
+        }
+        self.upserts.retain(|_, (_, dirty, waiters, _)| {
+            acks.append(waiters);
+            *dirty == DirtyMark::Keep
+        });
+        self.deferred.extend(self.upserts.keys().cloned());
+        for pending in &mut self.projections {
+            pending.retire = None;
+            acks.extend(pending.ack.take());
+            self.deferred.insert(pending.projection.session.clone());
+        }
+        self.retry_at = Some(Instant::now() + self.retry_every);
+    }
+
+    /// The sessions whose refused writes are all in by now are told ([`CaughtUpCell`]).
+    fn tell_caught_up(&mut self) {
+        self.retry_at = None;
+        if self.deferred.is_empty() {
+            return;
+        }
+        let queued: HashSet<&str> = self.projections.iter().map(|p| p.projection.session.as_str()).chain(self.upserts.keys().map(String::as_str)).collect();
+        let done: Vec<String> = self.deferred.iter().filter(|session| !queued.contains(session.as_str())).cloned().collect();
+        let told = self.caught_up.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for session in done {
+            self.deferred.remove(&session);
+            if let Some(told) = told.as_ref().filter(|_| !self.lost.contains(&session)) {
+                told(&session);
+            }
+        }
+    }
+
     /// One transaction, after which [`Self::run`] takes what arrived meanwhile and decides again. What the serving core
     /// queued goes first: a write queued when a step of the work behind it is chosen is committed before another such
     /// step, and one that arrives just after waits behind that one transaction and no more. With nothing of the serving
     /// core queued, one step of the work behind it: the fork views, the purges, the title refold and the repairs, each
     /// kind in its turn.
     pub(super) fn dispatch(&mut self, draining: bool) {
-        if self.serving_queued() {
+        if self.serving_queued() && (draining || self.stalled(Instant::now()).is_none()) {
             self.append_transaction(draining);
             return;
         }
@@ -1658,7 +1728,7 @@ impl Writer {
                     self.purge_step();
                     true
                 }
-                2 if self.refold => {
+                2 if self.refold && (draining || self.stalled(Instant::now()).is_none()) => {
                     self.maintenance_step(draining);
                     true
                 }
@@ -1857,6 +1927,11 @@ impl Writer {
         // Still locked after SQLite's own wait: the lock is a foreign connection's, and no fault of what is queued.
         let locked =
             matches!(failing, Failing::Begin) && matches!(&result, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy);
+        let unwritable = !draining
+            && matches!(&result, Err(rusqlite::Error::SqliteFailure(e, _)) if matches!(
+                e.code,
+                rusqlite::ErrorCode::DiskFull | rusqlite::ErrorCode::SystemIoFailure | rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::ReadOnly
+            ));
         #[cfg(test)]
         let injected = matches!(&result, Err(rusqlite::Error::SqliteFailure(_, Some(why))) if why == reconcile_seam::INJECTED);
         #[cfg(not(test))]
@@ -1870,9 +1945,9 @@ impl Writer {
         {
             sink.dropped(told);
         }
-        // The only failure a test build lets by is the lock of a foreign connection (and one a test injected): any other
-        // is a defect of what the transaction wrote.
-        debug_assert!(result.is_ok() || locked || injected, "append transaction failed: {result:?}");
+        // The only failures a test build lets by are the lock of a foreign connection and a disk that takes no writes (and
+        // one a test injected): any other is a defect of what the transaction wrote.
+        debug_assert!(result.is_ok() || locked || unwritable || injected, "append transaction failed: {result:?}");
         #[cfg(test)]
         if result.is_ok() {
             self.trace("serving", "", rows);
@@ -1905,6 +1980,7 @@ impl Writer {
             // is queued as it was and goes in with that one. A projection dropped here leaves its session with a later
             // one past its cursor: that one is applied, the session is noted as holed, and the next start purges its rows
             // and replays its log from the first frame, behind the serving core.
+            // A disk that takes no writes is no fault of what is queued either: it all stays, answered ([`Self::defer`]).
             // During last-handle drain, a foreign lock past `LOCK_WAIT` fails the queued batch rather than retrying forever.
             let unbegun = matches!(failing, Failing::Begin) && (!locked || draining);
             let mut failed: std::collections::HashSet<String> = match &failing {
@@ -1943,7 +2019,11 @@ impl Writer {
             for (pending, (next, hole)) in self.projections.iter_mut().zip(stood) {
                 (pending.next, pending.hole) = (next, hole);
             }
-            if unbegun {
+            if unwritable {
+                failed.clear();
+                self.small.clear();
+                self.defer(&mut acks);
+            } else if unbegun {
                 failed.extend(self.projections.iter().map(|p| p.projection.session.clone()));
                 failed.extend(self.upserts.keys().cloned());
                 failed.extend(self.retires.keys().cloned());
@@ -1953,6 +2033,7 @@ impl Writer {
             for session in &failed {
                 acks.extend(self.upserts.remove(session).into_iter().flat_map(|upsert| upsert.2));
                 acks.extend(self.retires.remove(session).map(|retiring| retiring.ack));
+                self.lost.insert(session.clone());
             }
             // The small commands that ran are answered with the failure, their own refusals among them.
             acks.extend(refused.drain(..).map(|(ack, _)| ack));
@@ -1983,6 +2064,7 @@ impl Writer {
                     sink.written(edge);
                 }
             }
+            self.tell_caught_up();
         }
         self.answers.extend(acks.into_iter().map(|ack| (ack, result.clone().map_err(DbError::Write))));
     }
@@ -2011,9 +2093,11 @@ impl Writer {
             tx.commit()?;
             Ok(true)
         })();
-        // A failed step is retried at the next turn of the loop unless draining (when `REFOLD_JOB` stays for the next start).
+        // A failed step is retried ([`Self::stalled`]) unless draining (when `REFOLD_JOB` stays for the next start).
         if matches!(result, Ok(true)) || (draining && result.is_err()) {
             self.refold = false;
+        } else if result.is_err() {
+            self.retry_at = Some(Instant::now() + self.retry_every);
         }
     }
 }

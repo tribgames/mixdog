@@ -196,6 +196,8 @@ export function worktreeFailureText(
     case 'WORKTREE_DISK_INSUFFICIENT': {
       const required = formatByteSize(Number(failure.details.requiredBytes));
       const free = formatByteSize(Number(failure.details.freeBytes));
+      if (failure.details.reason === 'disk-critical' && free)
+        return t('The disk is almost full ({{free}} free). Free up space, then try again.', { free });
       return required && free
         ? t('Not enough free disk space to create the worktree ({{required}} needed, {{free}} free).', {
             required,

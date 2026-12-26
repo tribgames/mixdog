@@ -362,6 +362,11 @@ fn run_failed(failure: mixdog_agent::run::RunFailure) -> RunOutcome {
         fields.insert("failureReason".into(), Value::String(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE.into()));
         return failed(failure.error.to_string(), Value::Object(fields));
     }
+    if matches!(failure.error, AgentError::Commit(mixdog_agent::env::CommitError::DiskFull)) {
+        let mut data = data;
+        mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &mixdog_agent::env::NoticePayload::new("disk-full-stopped"));
+        return failed(failure.error.to_string(), data);
+    }
     failed(failure.error.to_string(), data)
 }
 

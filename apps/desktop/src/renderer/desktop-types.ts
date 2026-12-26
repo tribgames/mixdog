@@ -160,6 +160,10 @@ export type Toast = RecordValue & {
   /** `text` is the app's own sentence: an error toast heads with it as written. */
   headline?: boolean;
   action?: ToastAction;
+  /** Stays until it is closed: by the user, or by its owner. */
+  standing?: boolean;
+  /** The user closed it. */
+  onDismiss?(): void;
 };
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'abandoned';
 export type TodoTask = {

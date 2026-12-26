@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mixdog_core_api::state::{SectionChange, StatePublisher};
+use mixdog_core_base::disk_watch::{DiskNotices, LowDrive};
 use mixdog_core_base::state::change_of;
 use mixdog_protocol::SectionName;
 use serde_json::{Map, Value, json};
@@ -155,6 +156,25 @@ impl DesktopNotices {
         self.raise("offload-prune-blocked", "offload-prune-blocked", &[("name", name)]);
     }
 }
+
+fn disk_low_key(drive: &str) -> String {
+    format!("disk-low:{drive}")
+}
+
+/// A drive low on room: one standing entry per drive, with its free bytes and, when known, what a cleanup would free.
+impl DiskNotices for DesktopNotices {
+    fn low(&self, low: &LowDrive) {
+        let (free, reclaimable) = (low.free.to_string(), low.reclaimable.filter(|bytes| *bytes > 0).map(|bytes| bytes.to_string()));
+        let mut params = vec![("drive", low.drive.as_str()), ("freeBytes", free.as_str())];
+        params.extend(reclaimable.as_deref().map(|bytes| ("reclaimableBytes", bytes)));
+        self.raise(&disk_low_key(&low.drive), "disk-low", &params);
+    }
+
+    fn withdrawn(&self, drive: &str) {
+        self.clear(&disk_low_key(drive));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mixdog_core_api::mock::MockStatePublisher;
@@ -310,6 +330,26 @@ mod tests {
         assert_eq!(standing.into_iter().collect::<Vec<_>>(), ["conversation-save:a"]);
         notices.conversation_save_failed("b");
         assert_eq!(sets(&publisher, 0).len(), 3, "a resolved session raises again when it fails again");
+    }
+
+    /// A low drive is one entry of its own with its numbers, withdrawn when its room is back; another drive's stands.
+    #[test]
+    fn a_low_drive_is_a_standing_entry_with_its_numbers_until_it_is_withdrawn() {
+        let publisher = Arc::new(MockStatePublisher::default());
+        let notices = DesktopNotices::new(publisher.clone());
+        notices.low(&LowDrive { drive: "C:".into(), free: 5, reclaimable: Some(7) });
+        notices.low(&LowDrive { drive: "D:".into(), free: 6, reclaimable: None });
+        assert_eq!(
+            sets(&publisher, 0),
+            [
+                json!({ "key": "disk-low:C:", "code": "disk-low", "params": { "drive": "C:", "freeBytes": "5", "reclaimableBytes": "7" } }),
+                json!({ "key": "disk-low:D:", "code": "disk-low", "params": { "drive": "D:", "freeBytes": "6" } }),
+            ]
+        );
+        notices.withdrawn("C:");
+        let published = publisher.published();
+        assert_eq!((published[2].1.as_deref(), &published[2].2), (Some("disk-low:C:"), &SectionChange::Removed));
+        assert_eq!(published.len(), 3);
     }
 
     /// A connector's expired sign-in is raised under its own key and withdrawn when the sign-in is restored.

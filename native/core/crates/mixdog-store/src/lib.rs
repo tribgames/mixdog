@@ -29,6 +29,7 @@ pub mod projection;
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_count;
 pub mod registry;
+pub mod reserve;
 pub mod routine_result;
 pub mod schema;
 pub mod session_text;

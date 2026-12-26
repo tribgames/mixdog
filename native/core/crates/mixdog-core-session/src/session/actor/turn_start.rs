@@ -902,6 +902,7 @@ impl SessionActor {
             ctl: self.cell.ctl_tx.clone(),
             provider: self.acked.header.get(PROVIDER_STATE).and_then(|state| serde_json::from_value(state.clone()).ok()),
             call_epoch: self.call_epoch.clone(),
+            disk_full: self.disk_full.clone(),
             meters: self.deps.compaction.clone(),
             meters_provider: {
                 let cell = self.cell.clone();

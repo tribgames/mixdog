@@ -257,6 +257,8 @@ struct Shared {
     /// The read pool and the writer channel, with the sessions still owed a repair.
     gate: gate::Gate,
     rows: RowSinkCell,
+    /// [`SqliteStore::on_caught_up`]'s.
+    caught_up: writer::CaughtUpCell,
     /// The archive authority's snapshot, which the writer resolves each row through and the lead listing reads.
     archive: ArchiveCell,
     /// The sessions whose archive projection failed ([`SqliteStore::project_archive`]), each with the writer's read sequence when
@@ -409,6 +411,7 @@ impl SqliteStore {
             progress.begin(dirty.len());
         }
         let rows = writer.sink.clone();
+        let caught_up = writer.caught_up.clone();
         let archive = writer.archive.clone();
         let archive_reads = writer.archive_reads.clone();
         let ranks = writer.ranks.clone();
@@ -434,6 +437,7 @@ impl SqliteStore {
                 purge_lock: tokio::sync::Mutex::new(()),
                 gate,
                 rows,
+                caught_up,
                 archive,
                 archive_owed: Mutex::default(),
                 rewrites: withheld::Rewrites::default(),
@@ -541,6 +545,12 @@ impl SqliteStore {
     /// Connects the sink of the catalog row writes. Set once; the second call is refused.
     pub fn observe_rows(&self, sink: Arc<dyn RowSink>) -> Result<(), &'static str> {
         self.shared.rows.set(sink).map_err(|_| "the row sink is already set")
+    }
+
+    /// `told` hears of each session whose writes a disk that took none had refused (their askers heard the failure) and that
+    /// the index holds now. The latest call's is the one told.
+    pub fn on_caught_up(&self, told: Arc<dyn Fn(&str) + Send + Sync>) {
+        *self.shared.caught_up.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
     }
 
     /// A writer request that concerns no session in particular: sent at once.

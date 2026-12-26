@@ -534,6 +534,8 @@ export interface DesktopApi {
   /** A problem the service or main process detected (sign-in expired, secure
    *  storage failing, a conversation not saved), raised once per condition. */
   subscribeDesktopNotices?(listener: (notice: DesktopNotice) => void): () => void;
+  /** The user put the low-disk notice away: it leaves every client of this core for a day. */
+  dismissDiskNotice?(): Promise<void>;
   listSessions(): Promise<DesktopSessionSummary[]>;
   /** Persist and fan out a read cursor. `consumedUnread` covers a completion
    *  marker whose message count did not advance. */

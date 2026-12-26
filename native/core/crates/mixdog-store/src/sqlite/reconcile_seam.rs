@@ -148,13 +148,27 @@ pub(crate) fn fail_append(data: &Path, fault: AppendFault) {
     APPEND_FAULTS.lock().expect("seam").push((data.to_path_buf(), fault));
 }
 
+static FULL: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// While `full`, every append transaction of `data` fails as on a full disk: at its commit, with all it wrote.
+pub(crate) fn fill_disk(data: &Path, full: bool) {
+    let mut disks = FULL.lock().expect("seam");
+    disks.retain(|at| at != data);
+    if full {
+        disks.push(data.to_path_buf());
+    }
+}
+
 pub(super) fn append_fault(data: &Option<PathBuf>, fault: AppendFault) -> rusqlite::Result<()> {
     let Some(data) = data else { return Ok(()) };
+    if fault == AppendFault::Commit && FULL.lock().expect("seam").contains(data) {
+        return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None));
+    }
     let mut faults = APPEND_FAULTS.lock().expect("seam");
     match faults.iter().position(|(at, armed)| at == data && *armed == fault) {
         Some(at) => {
             faults.remove(at);
-            Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), Some(INJECTED.to_owned())))
+            Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR), Some(INJECTED.to_owned())))
         }
         None => Ok(()),
     }

@@ -1387,6 +1387,100 @@ async fn second_fault_is_indeterminate_until_rollback_succeeds() {
     assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 1));
 }
 
+/// A disk with no room but what the reserve holds: every write fails as on a full disk while the reserve is there, and,
+/// once `stuck`, without it too.
+#[derive(Clone)]
+struct FullDisk {
+    reserved: Arc<crate::reserve::ReservedIo>,
+    reserve: PathBuf,
+    stuck: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FullDisk {
+    async fn new(env: &Env) -> FullDisk {
+        mixdog_fsio::space::testing::set_space(&env.data, None);
+        let reserve = Arc::new(crate::reserve::Reserve::new(&env.data));
+        let kept = reserve.clone();
+        on_lane(move |lane| kept.keep(lane).unwrap()).await;
+        let reserve_file = env.data.join(crate::reserve::RESERVE_FILE);
+        FullDisk { reserved: Arc::new(crate::reserve::ReservedIo::new(reserve)), reserve: reserve_file, stuck: Arc::default() }
+    }
+
+    fn write(&self) -> io::Result<()> {
+        let full = self.reserve.exists() || self.stuck.load(std::sync::atomic::Ordering::SeqCst);
+        if full { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) }
+    }
+}
+
+struct FullFile(Box<dyn LogFile>, FullDisk);
+
+impl LogFile for FullFile {
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        self.1.write()?;
+        self.0.write_at(offset, bytes)
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync()
+    }
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.0.truncate(len)
+    }
+    fn size(&mut self) -> io::Result<u64> {
+        self.0.size()
+    }
+}
+
+impl WriterIo for FullDisk {
+    fn open_append(&self, path: &Path) -> io::Result<Box<dyn LogFile>> {
+        Ok(Box::new(FullFile(self.reserved.open_append(path)?, self.clone())))
+    }
+    fn publish(&self, path: &Path, bytes: &[u8]) -> Result<(), IoError> {
+        self.write().map_err(crate::fsio::err(crate::fsio::IoOp::Write, path))?;
+        self.reserved.publish(path, bytes)
+    }
+    fn make_room(&self, error: &io::Error) -> bool {
+        self.reserved.make_room(error)
+    }
+}
+
+/// A log append and a new session's first file each meet the full disk, give the reserve up and are written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_disk_gives_the_reserve_up_and_the_log_write_is_repeated() {
+    let env = Env::new();
+    let mut w = env.create("s1", None).await;
+    let disk = FullDisk::new(&env).await;
+    w.set_io(Arc::new(disk.clone()));
+    let (w, r) = env.append(w, vec![item("a")]).await;
+    assert_eq!(r.unwrap().positions.len(), 1);
+    assert!(!disk.reserve.exists(), "the reserve gave its room to the write");
+    drop(w);
+    assert_eq!(env.reopen("s1").await.fold.rows, 1);
+
+    let disk = FullDisk::new(&env).await;
+    let (dir, deps) = (env.dir("s2"), WriterDeps { io: Arc::new(disk.clone()), ..env.deps() });
+    on_lane(move |l| LogWriter::create(l, &dir, session("s2", None), deps).map(drop)).await.unwrap();
+    assert!(!disk.reserve.exists() && env.dir("s2").join(log_name(0)).exists());
+}
+
+/// With the reserve given up in vain the write fails as a full disk's, nothing of it applied; the writer goes on once there
+/// is room. Any other failure keeps the reserve.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disk_still_full_without_its_reserve_fails_the_write_as_a_full_disk() {
+    let env = Env::new();
+    let mut w = env.create("s1", None).await;
+    let disk = FullDisk::new(&env).await;
+    disk.stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    w.set_io(Arc::new(disk.clone()));
+    let (w, r) = env.append(w, vec![item("a")]).await;
+    let failed = r.unwrap_err();
+    assert_eq!((failed.io_kind().as_str(), failed.outcome()), (DISK_FULL, Outcome::NotApplied));
+    disk.stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (_w, ords) = env.commit(w, vec![item("a")]).await;
+    assert_eq!(ords, vec![1]);
+    let other = AppendError::BarrierFailed(crate::fsio::err(crate::fsio::IoOp::Write, Path::new("log"))(io::ErrorKind::PermissionDenied.into()));
+    assert_ne!(other.io_kind(), DISK_FULL);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn torn_tail_is_truncated_at_open_for_append() {
     let env = Env::new();

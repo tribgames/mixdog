@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The wait before records a full disk refused are saved again.
+const DISK_FULL_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl SessionActor {
     /// Hands encoded records to the durability task in order, releases what is ready, and
     /// publishes the released frames and the storage state.
@@ -400,6 +403,8 @@ impl SessionActor {
             );
         }
         if !self.outbox.has_unsaved() {
+            self.disk_full.store(false, SeqCst);
+            self.save_retry_at = None;
             for rid in std::mem::take(&mut self.drafts_after_save) {
                 self.ended_drafts.remove(&rid);
                 self.draft_push(super::super::turn_draft::DraftWrite::Remove { rid }, None);
@@ -450,8 +455,16 @@ impl SessionActor {
             self.answer_idle();
         }
         self.answer_closes();
+        // Told before the runs hear that their rows are kept: one that goes on from that sees it.
+        let full = &*stage == mixdog_store::log::DISK_FULL;
+        self.disk_full.store(full || self.disk_full.load(SeqCst), SeqCst);
         self.hold_failed(&error, cause, retain);
         self.save_risk.retained.extend(self.outbox.unsaved_conversation());
+        if !self.outbox.has_unsaved() {
+            self.disk_full.store(false, SeqCst);
+        } else if full {
+            self.save_retry_at = Some(tokio::time::Instant::now() + DISK_FULL_RETRY);
+        }
         tracing::warn!(
             session = self.id.as_str(),
             generation,

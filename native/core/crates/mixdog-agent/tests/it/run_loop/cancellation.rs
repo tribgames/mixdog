@@ -427,6 +427,34 @@ async fn a_refused_commit_fails_the_run_with_the_commit_error() {
     assert!(h.sink.committed.lock().unwrap().is_empty());
 }
 
+/// While a full disk holds the session's rows back no tool call runs: the turn ends there, each call answered as not run, and
+/// everything it said stays committed. When the fresh save lands the turn goes on.
+#[tokio::test]
+async fn a_full_disk_stops_the_turn_before_its_next_tool_call() {
+    let script = || {
+        vec![
+            turn(vec![call("c1", "echo", json!({})), call("c2", "echo", json!({ "b": 1 })), done(StopReason::ToolUse)]),
+            turn(vec![text("after"), done(StopReason::EndTurn)]),
+        ]
+    };
+    let h = Harness::new(script());
+    h.sink.disk_full.store(true, Ordering::Relaxed);
+    h.sink.still_full.store(true, Ordering::Relaxed);
+    let sink = h.sink.clone();
+    let observer = h.observer.clone();
+    let failure = h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")]).run().await.expect_err("the turn stops");
+    assert!(matches!(failure.error, AgentError::Commit(mixdog_agent::env::CommitError::DiskFull)), "{:?}", failure.error);
+    let started = |event: &RunEvent| matches!(event, RunEvent::ToolPhase(mixdog_agent::env::ToolPhase::Started) | RunEvent::EarlyResult(_));
+    assert!(!observer.events.lock().unwrap().iter().any(started), "no call ran");
+    let kept = dump(&sink.committed.lock().unwrap());
+    assert_eq!(kept.len(), 3, "the calls and an answer to each: {kept:?}");
+    assert!(kept[1..].iter().all(|row| row.contains("was not run")), "{kept:?}");
+
+    let h = Harness::new(script());
+    h.sink.disk_full.store(true, Ordering::Relaxed);
+    h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")]).run().await.expect("the save landed, so the turn goes on");
+}
+
 #[tokio::test]
 async fn abort_during_a_tool_cancels_its_token_and_keeps_finished_results() {
     let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), call("c2", "hang", json!({})), done(StopReason::ToolUse)])]);

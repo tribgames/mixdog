@@ -638,6 +638,8 @@ pub enum CommitError {
     StoreUnavailable(crate::compact::blob_reads::StoreUnavailable),
     /// The host could not persist the commit atomically; queued input was left untouched.
     NotApplied,
+    /// The disk is full: what the run committed is kept in memory, and the run goes no further than that.
+    DiskFull,
 }
 
 impl std::fmt::Display for CommitError {
@@ -645,6 +647,7 @@ impl std::fmt::Display for CommitError {
         match self {
             Self::StoreUnavailable(unavailable) => write!(f, "{unavailable}; the message was not committed"),
             Self::NotApplied => write!(f, "the message could not be saved, so it was not committed"),
+            Self::DiskFull => write!(f, "The disk is full, so the turn stopped before its next tool call. It is saved once there is room."),
         }
     }
 }
@@ -709,6 +712,17 @@ pub trait TranscriptSink: Send + Sync {
     /// on a rewritten history (the prompt folded for it) is done on a history the store holds. Cancel-safe. A sink with no
     /// store behind it, and a run that rewrote nothing, have nothing unstored.
     async fn replaced(&self) -> bool {
+        true
+    }
+
+    /// Whether messages of the session wait in memory for a full disk: no tool call starts while they do. Read before every
+    /// call, so it asks nobody.
+    fn disk_full(&self) -> bool {
+        false
+    }
+
+    /// One fresh save of what waits for a full disk ([`Self::disk_full`]): whether all of it is stored now. Cancel-safe.
+    async fn saved_again(&self) -> bool {
         true
     }
 }

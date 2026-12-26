@@ -20,6 +20,8 @@ type ToastRecord = {
   count: number;
   source: 'host' | 'renderer';
   stateful: boolean;
+  standing: boolean;
+  onDismiss?: () => void;
   dismissed: boolean;
 };
 type ToastGroup = {
@@ -34,6 +36,7 @@ type ToastGroup = {
   action?: ToastButton;
   count: number;
   ids: string[];
+  onDismiss?: () => void;
 };
 type ToastAction =
   | { type: 'host'; toasts: readonly Toast[] }
@@ -62,6 +65,8 @@ function recordOf(toast: Toast, source: ToastRecord['source']): ToastRecord | nu
     count: 1,
     source,
     stateful: toast.lifetime === 'state',
+    standing: toast.standing === true,
+    ...(toast.onDismiss ? { onDismiss: toast.onDismiss } : {}),
     dismissed: false,
   };
 }
@@ -115,6 +120,7 @@ export function groupToasts(records: readonly ToastRecord[]): ToastGroup[] {
       hasDetail: previous?.hasDetail || record.hasDetail,
       headline: record.headline,
       ...(record.action ? { action: record.action } : {}),
+      ...(record.onDismiss ? { onDismiss: record.onDismiss } : {}),
       count: (previous?.count || 0) + record.count,
       details: [...(previous?.details || []), ...record.details].slice(-20),
       rawDetails: [...(previous?.rawDetails || []), ...record.rawDetails].slice(-20),

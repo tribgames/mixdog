@@ -364,6 +364,8 @@ export function sessionNoticeText(notice: SessionNotice): string | null {
             { failures }
           );
     }
+    case 'disk-full-stopped':
+      return t('The disk is full, so the turn stopped. Unsaved messages are saved once there is room.');
   }
 }
 

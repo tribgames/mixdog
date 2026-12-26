@@ -43,6 +43,8 @@ pub mod keys {
     pub const DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS: &str = "desktop.sessionAutoDeleteCheckpoints";
     pub const DESKTOP_MARKDOWN_DEFAULT_VIEW: &str = "desktop.editor.markdownDefaultView";
     pub const DESKTOP_RETENTION_STATE: &str = "desktop.retentionState";
+    /// When the low-disk notice was last put away on any device (epoch ms).
+    pub const DESKTOP_DISK_NOTICE_DISMISSED_AT: &str = "desktop.diskNoticeDismissedAt";
     pub const DESKTOP_UNCLASSIFIED_WORKSPACE_ROOT: &str = "desktop.unclassifiedWorkspaceRoot";
     /// Value type `NotificationPreferences`.
     pub const NOTIFICATIONS: &str = "notifications";

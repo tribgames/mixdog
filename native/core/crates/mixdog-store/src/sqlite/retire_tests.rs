@@ -376,6 +376,69 @@ fn an_append_whose_commit_fails_fails_what_it_held() {
     again.try_recv().expect("the next transaction answers").expect("written");
 }
 
+/// A full disk answers every waiter with the failure and drops nothing the logs hold: once it takes writes again the frames
+/// go in, in their order, no session is holed, and each is told as caught up. A creation's row is not made afterwards: its
+/// sender gave the session up.
+#[test]
+fn what_a_full_disk_refused_goes_in_once_it_takes_writes_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut w = faulted(&dir);
+    for session in [BASE, OTHER] {
+        created(&mut w, session, None, vec![frame(0, FrameKind::Session { base: None }), item(1)]);
+    }
+    let told: Arc<Mutex<Vec<String>>> = Arc::default();
+    let hears = told.clone();
+    *w.caught_up.lock().unwrap() = Some(Arc::new(move |session: &str| hears.lock().unwrap().push(session.to_owned())));
+    let before = cursor(&w, BASE);
+    reconcile_seam::fill_disk(dir.path(), true);
+    let mut first = project(&mut w, BASE, vec![item(2)]);
+    let mut retired = retire(&mut w, OTHER, None, vec![frame(2, FrameKind::Other)], end_after(2));
+    let (ack, mut create) = oneshot::channel();
+    w.take(Command::Upsert { head: head(FAILED, None), dirty: DirtyMark::Set, ack: Some(ack) });
+    w.append_answered();
+    for answer in [&mut first, &mut retired, &mut create] {
+        assert!(matches!(answer.try_recv(), Ok(Err(DbError::Write(_)))), "every waiter hears the failure at once");
+    }
+    let mut second = project(&mut w, BASE, vec![item(3)]);
+    w.append_answered();
+    assert!(matches!(second.try_recv(), Ok(Err(DbError::Write(_)))));
+    assert_eq!(cursor(&w, BASE), before);
+    assert!(told.lock().unwrap().is_empty());
+
+    reconcile_seam::fill_disk(dir.path(), false);
+    appended(&mut w);
+    let after = cursor(&w, BASE);
+    assert!(after.0 > before.0.map(|at| at + 1) && !after.1, "both projections are in, with no hole: {before:?} to {after:?}");
+    assert!(dirty(&w, OTHER) && !cursor(&w, OTHER).1, "a refused retirement leaves the mark");
+    let rows: i64 = w.conn.query_row("SELECT count(*) FROM sessions WHERE id = ?1", [FAILED], |r| r.get(0)).expect("rows");
+    assert_eq!(rows, 0, "the row of a session never created");
+    let mut told = std::mem::take(&mut *told.lock().unwrap());
+    told.sort();
+    assert_eq!(told, [BASE, OTHER]);
+}
+
+/// The writer tries what a full disk refused again by itself, with nothing new to write.
+#[test]
+fn the_running_writer_tries_refused_writes_again_by_itself() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut w = faulted(&dir);
+    w.retry_every = Duration::from_millis(5);
+    created(&mut w, BASE, None, vec![frame(0, FrameKind::Session { base: None }), item(1)]);
+    let (told, caught_up) = mpsc::channel();
+    *w.caught_up.lock().unwrap() = Some(Arc::new(move |session: &str| drop(told.send(session.to_owned()))));
+    reconcile_seam::fill_disk(dir.path(), true);
+    let mut refused = project(&mut w, BASE, vec![item(2)]);
+    let (commands, rx) = mpsc::channel();
+    let writer = std::thread::spawn(move || w.run(rx));
+    while refused.try_recv().is_err() {
+        std::thread::yield_now();
+    }
+    reconcile_seam::fill_disk(dir.path(), false);
+    assert_eq!(caught_up.recv().expect("the writer runs"), BASE);
+    drop(commands);
+    writer.join().expect("the writer ends");
+}
+
 /// A retirement alone, its frames in order: answered once its row is written, clean.
 #[test]
 fn a_retirement_with_its_last_frame_clears_the_mark_with_the_row() {
