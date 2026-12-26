@@ -78,7 +78,7 @@ import {
   transcriptDayDividerAt,
   type TurnWorkRow,
 } from './transcript-rows';
-import { handoffsShownAt, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
+import { handoffsShownAt, repliesWith, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
 import type { WorkingLine } from './working-line';
 import { showsResponseFooter } from './transcript-row';
 import type { SessionWork } from './session-work';
@@ -404,23 +404,10 @@ function chatRowBody({
   return plain();
 }
 
-/** A turn's replies up to `rows[index]` as their bubbles show them (chatShownRow): a greeting without its suggestions
- *  comment. */
-function shownReplies(rows: readonly TranscriptRowModel[], index: number): string {
-  const turnKey = rows[index]?.turnKey;
-  const parts: string[] = [];
-  for (let at = 0; at <= index; at += 1) {
-    const row = rows[at] as TranscriptRowModel;
-    if (row._tag === 'AssistantPart' && row.turnKey === turnKey && row.item.kind === 'assistant') {
-      parts.push(greetingSuggestions(row.item.text).text);
-    }
-  }
-  return parts.filter(Boolean).join('\n\n');
-}
-
 /** What a bot bubble's Copy response writes, as the coding transcript's response footer does: a reply that ends its
- *  turn, the turn's replies (their markdown source as stored, less what the bubbles leave out); a room member's words or
- *  an old routine result bubble, its own. Empty for any other bubble. */
+ *  turn, the turn's replies that stand with it (their markdown source as stored, less what the bubbles leave out: a
+ *  greeting's suggestions comment, chatShownRow); a room member's words or an old routine result bubble, its own. Empty
+ *  for any other bubble. */
 function chatCopyText(rows: readonly TranscriptRowModel[], index: number, card: boolean): string {
   const row = rows[index];
   if (card || row?._tag !== 'AssistantPart') return '';
@@ -428,7 +415,11 @@ function chatCopyText(rows: readonly TranscriptRowModel[], index: number, card: 
   if (item.kind === 'assistant') {
     if (!showsResponseFooter(item, row.completion)) return '';
     if (row.copyText === undefined) return greetingSuggestions(item.text).text;
-    return greetingSuggestions(row.copyText).marked ? shownReplies(rows, index) : row.copyText;
+    if (!greetingSuggestions(row.copyText).marked) return row.copyText;
+    return repliesWith(rows, index)
+      .map((reply) => greetingSuggestions(reply.text).text)
+      .filter(Boolean)
+      .join('\n\n');
   }
   if ((item.kind === 'notice' && item.room?.kind === 'speech') || isLegacyRoutineResult(item))
     return String(item.text || '').trim();

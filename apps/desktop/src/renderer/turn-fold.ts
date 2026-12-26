@@ -293,6 +293,35 @@ function cardRow(row: Row, run: Rows): Row | undefined {
   return own;
 }
 
+/** The replies `rows[index]` stands with: those of its turn from the last line over its work on, else all of them. */
+export function repliesWith(rows: Rows, index: number): readonly TranscriptItem[] {
+  const replies: TranscriptItem[] = [];
+  for (let at = index; at >= 0 && rows[at]?._tag !== 'TurnWork'; at -= 1) {
+    const row = rows[at] as Row;
+    if (row._tag !== 'AssistantPart' || row.turnKey !== rows[index]?.turnKey) continue;
+    if (row.item.kind === 'assistant' && (at === index || !row.inside)) replies.push(row.item);
+  }
+  return replies.reverse();
+}
+
+const copiedRows = new WeakMap<Row, Row & { copyText: string }>();
+/** The row that ends a turn's replies, with what it is copied and quoted by: the words that stand with it. */
+function copiedRow(rows: Rows, index: number): Row {
+  const row = rows[index] as Row;
+  if (row._tag !== 'AssistantPart' || row.copyText === undefined) return row;
+  const copyText = repliesWith(rows, index)
+    .map((item) => String(item.text || ''))
+    .filter(Boolean)
+    .join('\n\n');
+  if (copyText === row.copyText) return row;
+  let own = copiedRows.get(row);
+  if (own?.copyText !== copyText) {
+    own = { ...row, copyText };
+    copiedRows.set(row, own);
+  }
+  return own;
+}
+
 /** Whether something of the run is for the person whatever its words: a question, an error, a notice, what it made. */
 const keepsForPerson = (parts: readonly Part[]): boolean =>
   parts.some((part) =>
@@ -483,7 +512,8 @@ function foldRun(
   }
   // An end whose reply says nothing to the person has no row to stand in.
   const silent = !prompted && lastWords !== undefined && !isWord(lastWords);
-  return { rows: out, ...(end ? { end } : {}), ...(silent ? { silent } : {}) };
+  const rows = out.map((_, index) => copiedRow(out, index));
+  return { rows, ...(end ? { end } : {}), ...(silent ? { silent } : {}) };
 }
 
 interface Folded {

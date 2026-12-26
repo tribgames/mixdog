@@ -876,6 +876,11 @@ fn prompt_text(input: &TurnInput) -> String {
     }
 }
 
+/// [`prompt_text`] of a queue entry's `message`.
+fn message_text(message: Value) -> String {
+    serde_json::from_value::<PromptContent>(message).map(|prompt| prompt_text(&TurnInput { prompt, options: None })).unwrap_or_default()
+}
+
 /// One queue entry taken back to the composer: what `restoreQueued` reads of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Taken {
@@ -895,14 +900,13 @@ impl Taken {
     pub(super) fn of(queued: &Queued) -> Self {
         // `entry.text` is `promptDisplayText(content, options)` (`entry-shape.mjs:17`): the display text when it is not blank, so
         // a composer's chip tokens come back though the intake turned the pasted texts they name into stored parts
-        // (`materializePromptSubmission`); else the prompt's text.
+        // (`materializePromptSubmission`); else the prompt's text, less the captions its images come back with.
         let shown = queued.entry.pointer("/options/displayText").and_then(Value::as_str).filter(|text| !mixdog_js::js_trim(text).is_empty());
-        let text = match shown {
-            Some(shown) => shown.to_owned(),
-            None => serde_json::from_value::<PromptContent>(queued.entry["message"].clone())
-                .map(|prompt| prompt_text(&TurnInput { prompt, options: None }))
-                .unwrap_or_default(),
+        let written = || match &queued.entry["message"] {
+            Value::Array(parts) => Value::Array(super::restore_hydrate::without_captions(parts, None)),
+            message => message.clone(),
         };
+        let text = shown.map_or_else(|| message_text(written()), str::to_owned);
         let files = queued.entry["message"].as_array().map(|parts| parts.iter().filter(|part| part["type"] == "file").cloned().collect()).unwrap_or_default();
         let pasted_images = queued.entry.pointer("/options/pastedImages").cloned();
         let image_positions = super::prompt_submission::sent_image_positions(&queued.entry["message"], pasted_images.as_ref().unwrap_or(&Value::Null));
