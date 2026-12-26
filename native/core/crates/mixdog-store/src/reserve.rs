@@ -170,6 +170,32 @@ mod tests {
         assert_eq!(len(dir.path()), None);
     }
 
+    /// Not told by the test but read from the disk it runs on: the reserve, there or empty, is a file.
+    #[test]
+    fn the_room_is_read_with_the_reserve_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let reserve = Reserve::new(dir.path());
+        for bytes in [0, RESERVE_BYTES] {
+            std::fs::File::create(&reserve.path).unwrap().set_len(bytes).unwrap();
+            let total = |path: &Path| volume_space(&Unlaned, path).map(|space| space.total);
+            assert!(total(dir.path()).is_some());
+            assert_eq!(total(&reserve.path), total(dir.path()), "{bytes}");
+        }
+    }
+
+    /// An empty file, as a failed writing leaves it, is filled once there is ample room, and not before.
+    #[test]
+    fn an_empty_reserve_is_filled_with_ample_room_only() {
+        let dir = data(3 * GIB);
+        let reserve = Reserve::new(dir.path());
+        std::fs::write(&reserve.path, b"").unwrap();
+        reserve.keep(&Unlaned).unwrap();
+        assert_eq!(len(dir.path()), Some(0));
+        set_space(dir.path(), Some(Space { free: 4 * GIB, total: 1000 * GIB }));
+        reserve.keep(&Unlaned).unwrap();
+        assert_eq!(len(dir.path()), Some(RESERVE_BYTES));
+    }
+
     #[test]
     fn only_a_full_disk_gives_the_reserve_up() {
         let dir = data(100 * GIB);
