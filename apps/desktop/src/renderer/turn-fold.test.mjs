@@ -232,6 +232,8 @@ test('what the runtime sends is work like a tool, and says what woke a turn', ()
 test('a report that comes under the words of a turn at work waits unseen, until the turn goes on from it', () => {
   const items = [user('u'), said('a1'), report('p')];
   assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'a1', 'band']);
+  const settled = shape(fold(rowsOf(items.slice(0, 2), { room: true })));
+  assert.deepEqual(shape(fold(rowsOf(items, { room: true }))), settled, 'nor while the session rests, its end to come');
   items.push(said('a2'));
   for (const style of ['concise', 'answer'])
     assert.deepEqual(shape(fold(rowsOf(items, { live: true }), { style })), ['u', 'at work over', 'a2', 'room']);

@@ -362,7 +362,9 @@ function foldRun(
 ): { rows: Row[]; end?: TranscriptItem; silent?: boolean } {
   const { parts, end, stopped, prompted } = readRun(run);
   const band = run.at(-1);
-  const live = !end && band?._tag === 'Thinking' && band.active;
+  // The turn's end is still to come: it works, or its band stands for what is on its way.
+  const goesOn = !end && band?._tag === 'Thinking';
+  const live = goesOn && band.active;
   const stretches = parts.filter((part) => part.entries?.some(({ does }) => does === 'work'));
   const last = parts.findLastIndex((part) => part.entries);
   const after = parts.slice(last + 1).flatMap((part) => (part.row && part.divides ? [part.row] : []));
@@ -395,7 +397,7 @@ function foldRun(
     const isLast = index === last && lastOpen;
     const working = live && isLast;
     // A report that comes under the words waits unseen: the turn may end before it takes that up.
-    const waiting = working ? entries.slice(entries.findLastIndex(({ does }) => does === 'text') + 1) : [];
+    const waiting = goesOn && isLast ? entries.slice(entries.findLastIndex(({ does }) => does === 'text') + 1) : [];
     const unseen = new Set(waiting.length < entries.length && waiting.every(isReportEntry) ? waiting : []);
     if (!entries.some((entry) => entry.does === 'work' && !unseen.has(entry))) {
       for (const entry of entries) {
