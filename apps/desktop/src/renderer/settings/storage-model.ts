@@ -2,6 +2,7 @@ import type {
   StorageCleanPreview,
   StorageItem,
   StorageKind,
+  StorageLoss,
   StorageRefusal,
 } from '../../../../../packages/protocol/src/index.ts';
 import { t } from '../i18n';
@@ -134,13 +135,20 @@ export function lossQuestion(items: readonly StorageItem[], shown?: StorageClean
   const attached = kinds.get('attachments') ?? 0;
   kinds.delete('attachments');
   const total = (kind: string, count: number) => t('{{kind}}: {{total}}', { kind, total: count });
+  const andMore = (n: number) => t('Storage: and {{n}} more', { n });
+  const lostFiles = ({ uncommitted = 0, copies = [], files = [] }: StorageLoss) => {
+    const names = [...copies, ...files];
+    // A core that names none tells their number alone.
+    if (!names.length) return total(t('Uncommitted files'), uncommitted);
+    return names.join(', ') + (uncommitted > names.length ? ` ${andMore(uncommitted - names.length)}` : '');
+  };
   const losses = new Map(shown?.losses?.map((loss) => [loss.id, loss]));
   let unmerged = 0;
   const trees: string[] = [];
   for (const item of items) {
     const loss = losses.get(item.id);
     unmerged += loss?.unmerged ?? 0;
-    if (loss?.uncommitted) trees.push(`${itemName(item)} · ${total(t('Uncommitted files'), loss.uncommitted)}`);
+    if (loss?.uncommitted) trees.push(`${itemName(item)} · ${lostFiles(loss)}`);
   }
   // The commits of a deleted worktree stay in git, an attached file in its conversations.
   const back = [
@@ -150,7 +158,7 @@ export function lossQuestion(items: readonly StorageItem[], shown?: StorageClean
   const gone = [
     ...[...kinds].map(([kind, count]) => total(storageKindLabel(kind), count)),
     ...trees.slice(0, NAMED),
-    ...(trees.length > NAMED ? [t('Storage: and {{n}} more', { n: trees.length - NAMED })] : []),
+    ...(trees.length > NAMED ? [andMore(trees.length - NAMED)] : []),
   ];
   if (!back.length && !gone.length) return '';
   return [

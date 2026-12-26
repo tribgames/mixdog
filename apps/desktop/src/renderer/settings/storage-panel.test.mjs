@@ -222,8 +222,8 @@ test('irreplaceable items are never checked by the app, and a press on them asks
 
 test('what a worktree alone holds is looked at as he presses, told, and agreed to for that very work', async (t) => {
   const core = fakeStorageCore(disk());
-  // An edited copy of an included file, and the last copy of one, are among the files.
-  const loss = { id: 'w3', uncommitted: 4, unmerged: 3, stamp: 'as it is now' };
+  const named = { files: ['notes.md'], copies: ['.env', 'api/.env'] };
+  const loss = { id: 'w3', uncommitted: 4, unmerged: 3, ...named, stamp: 'as it is now' };
   core.losses.set('w3', loss);
   const page = await open(t, core);
   await page.click(button(page.row('Worktrees')));
@@ -239,7 +239,7 @@ test('what a worktree alone holds is looked at as he presses, told, and agreed t
     'Delete 2 items · 4 GB',
     '3 unmerged commits',
     "Items that can't be restored",
-    'w3 · Uncommitted files: 4',
+    'w3 · .env, api/.env, notes.md and 1 more',
   ]);
   assert.deepEqual(cleaned(core), [], 'a no deletes nothing');
   page.agree();
@@ -286,13 +286,16 @@ test('while the core looks the button turns; a look that fails deletes nothing',
   assert.equal(page.dialog(), null);
 });
 
-test('the question names each worktree with work that nothing brings back, the largest five and how many more', async (t) => {
+test('the question names what each worktree loses, or an older core’s numbers, the largest five and how many more', async (t) => {
   const dirty = (at, detail) =>
     storageItem(`w${at}`, 'worktrees', (9 - at) * GB, { safe: false, name: `tree-${at}`, detail });
   const core = fakeStorageCore([
     dirty(0, { uncommitted: 0, unmerged: 2, merged: false }),
     ...[1, 2, 3, 4, 5, 6, 7].map((at) => dirty(at, { uncommitted: at, merged: true })),
   ]);
+  core.losses
+    .set('w1', { id: 'w1', uncommitted: 1, copies: ['.env'], stamp: 's' })
+    .set('w2', { id: 'w2', uncommitted: 2, files: ['a.txt', 'src/b.ts'], stamp: 's' });
   const page = await open(t, core);
   await page.click(button(page.row('Worktrees')));
   await page.click(page.item('Select all').querySelector('input'));
@@ -301,7 +304,9 @@ test('the question names each worktree with work that nothing brings back, the l
   assert.deepEqual(page.questions[0].split('\n').slice(1), [
     '2 unmerged commits',
     "Items that can't be restored",
-    ...[1, 2, 3, 4, 5].map((at) => `tree-${at} · Uncommitted files: ${at}`),
+    'tree-1 · .env',
+    'tree-2 · a.txt, src/b.ts',
+    ...[3, 4, 5].map((at) => `tree-${at} · Uncommitted files: ${at}`),
     'and 2 more',
   ]);
 });
