@@ -73,10 +73,10 @@ test('resolveLiteralTestFiles short-circuits only existing literal paths matchin
     await writeFile(full, '');
   }
 
-  assert.deepEqual(await resolveLiteralTestFiles(parseArgs(['src/b.test.mjs', 'src/a.test.mjs', 'src/a.test.mjs']), cwd), [
-    'src/a.test.mjs',
-    'src/b.test.mjs',
-  ]);
+  assert.deepEqual(
+    await resolveLiteralTestFiles(parseArgs(['src/b.test.mjs', 'src/a.test.mjs', 'src/a.test.mjs']), cwd),
+    ['src/a.test.mjs', 'src/b.test.mjs']
+  );
   assert.deepEqual(await resolveLiteralTestFiles(parseArgs(['packages/pkg/x.test.ts', 'top.test.mjs']), cwd), [
     'packages/pkg/x.test.ts',
     'top.test.mjs',
