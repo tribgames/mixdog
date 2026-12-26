@@ -77,48 +77,67 @@ fn last_sheet(book: &Obj) -> Result<Com> {
 }
 
 /// Each of `sheets` copied after the workbook's last sheet, kept in `copies` with the copy made of it.
-fn copy_sheets(book: &Obj, sheets: Vec<Com>, copies: &mut Vec<(Com, Com)>) -> Result<()> {
+fn copy_sheets(book: &Obj, sheets: &[Com], copies: &mut Vec<(Com, Com)>) -> Result<()> {
     for sheet in sheets {
         sheet.call_member("Copy", &[Com::Missing, last_sheet(book)?])?;
-        copies.push((sheet, last_sheet(book)?));
+        copies.push((sheet.clone(), last_sheet(book)?));
     }
     Ok(())
+}
+
+fn delete_sheet(sheet: &Com) -> Result<()> {
+    sheet.call_member("Delete", &[]).map(drop)
+}
+
+/// `copy` given the name of `original`, when it came in under another.
+fn restore_name(original: &Com, copy: &Com) -> Result<()> {
+    let name = original.member("Name")?;
+    if copy.member("Name")?.as_str() == name.as_str() { Ok(()) } else { copy.set_member("Name", name) }
+}
+
+/// [`restore_name`] of a sheet and of each of its tables.
+fn restore_names(sheet: &Com, copy: &Com) -> Result<()> {
+    let named = restore_name(sheet, copy);
+    let (tables, copied) = (items_of(&sheet.member("ListObjects")?)?, items_of(&copy.member("ListObjects")?)?);
+    tables.iter().zip(&copied).fold(named, |done, (table, copied)| done.and(restore_name(table, copied)))
 }
 
 /// The sheets of a workbook put back from a checkpoint copy: the original sheets are replaced by the checkpoint's, so
 /// every cell, name and chart is as it was when the copy was taken. No original is deleted before every copy is in; until one is,
 /// a failure takes the copies out again.
+///
+/// Beside the originals Excel gives a copy's tables other names, and a protected sheet refuses to have them renamed: once the
+/// originals are gone the sheets are copied again, under their own names, and the first copies, which only made sure that
+/// nothing is lost, are deleted.
 fn replace_sheets(book: &Obj, app: &Com, checkpoint: &str, source: &mut Option<Com>) -> Result<()> {
     let opened = app.member("Workbooks")?.call_member("Open", &[Com::from(checkpoint), Com::Null, Com::Bool(true)])?;
     let opened = source.insert(opened);
     let original_sheets = items_of(&book.get("Worksheets")?)?;
-    let mut copies = Vec::new();
-    let copied = copy_sheets(book, items_of(&opened.member("Worksheets")?)?, &mut copies);
-    let replaced = copied.and_then(|()| original_sheets.first().map_or(Ok(()), |sheet| sheet.call_member("Delete", &[]).map(drop)));
-    if let Err(error) = replaced {
-        for (_, copy) in &copies {
-            let _ = copy.call_member("Delete", &[]);
+    let sheets = items_of(&opened.member("Worksheets")?)?;
+    let (mut kept, mut spare) = (Vec::new(), Vec::new());
+    let copied = copy_sheets(book, &sheets, &mut spare);
+    if let Err(error) = copied.and_then(|()| original_sheets.first().map_or(Ok(()), delete_sheet)) {
+        for (_, copy) in &spare {
+            let _ = delete_sheet(copy);
         }
         return Err(error);
     }
-    for sheet in original_sheets.iter().skip(1) {
-        sheet.call_member("Delete", &[])?;
+    let mut outcome = original_sheets.iter().skip(1).try_for_each(delete_sheet).and_then(|()| copy_sheets(book, &sheets, &mut kept));
+    if outcome.is_err() {
+        std::mem::swap(&mut kept, &mut spare);
     }
-    // Beside the originals, Excel gave the copies and their tables other names.
-    for (sheet, copy) in &copies {
-        copy.set_member("Name", sheet.member("Name")?)?;
-        let (tables, copied) = (items_of(&sheet.member("ListObjects")?)?, items_of(&copy.member("ListObjects")?)?);
-        for (table, copied) in tables.iter().zip(&copied) {
-            copied.set_member("Name", table.member("Name")?)?;
-        }
+    for (_, copy) in &spare {
+        outcome = outcome.and(delete_sheet(copy));
+    }
+    for (sheet, copy) in &kept {
+        outcome = outcome.and(restore_names(sheet, copy));
     }
     book.put("Saved", Com::Bool(false))?;
-    Ok(())
+    outcome
 }
 
 /// `Restore-ExcelCheckpoint`: with the application's alerts off (and put back as they were), the checkpoint opened
-/// read-only, its sheets copied after the last, every original sheet deleted, the copies given their names back, and the
-/// workbook marked edited.
+/// read-only, its sheets copied in, every original sheet deleted, and the workbook marked edited.
 pub fn restore_excel_checkpoint(book: &Obj, checkpoint: &str) -> Result<()> {
     let app = book.get("Application")?;
     let alerts = app.member("DisplayAlerts")?;

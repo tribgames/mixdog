@@ -1,7 +1,7 @@
 //! `pdf/pdf-batch-structure.mjs`. An operation that writes a file of its own (an extraction, a split, an extracted
 //! attachment) reports `documentChanged: false` and leaves the document whole.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mixdog_fsio::WriteProof;
@@ -220,12 +220,18 @@ fn split_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value) 
         _ => ".".to_owned(),
     };
     let directory = resolve_beside(state.path, &directory);
-    // Every part's file is settled before the first is written: a refused split leaves nothing behind.
-    let mut parts = Vec::new();
+    // Every part's file is settled before the first is written: a refused split leaves nothing behind. A page named again gives a
+    // part of the same label, which is numbered.
+    let mut parts: Vec<(&[usize], PathBuf)> = Vec::new();
     for group in indexes.chunks(group_size) {
         let first = format!("{:03}", group[0] + 1);
         let label = if group.len() == 1 { first } else { format!("{first}-{:03}", group[group.len() - 1] + 1) };
-        let target = directory.join(format!("{stem}-{label}.pdf"));
+        let mut target = directory.join(format!("{stem}-{label}.pdf"));
+        let mut number = 1;
+        while parts.iter().any(|(_, taken)| *taken == target) {
+            number += 1;
+            target = directory.join(format!("{stem}-{label}-{number}.pdf"));
+        }
         parts.push((group, sibling_target(state.proof, state.path, &target.to_string_lossy(), operation)?));
     }
     let mut files = Vec::new();

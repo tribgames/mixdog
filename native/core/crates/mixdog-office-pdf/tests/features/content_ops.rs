@@ -143,6 +143,29 @@ fn a_file_written_beside_the_document_replaces_nothing_unless_asked() {
 }
 
 #[test]
+fn a_split_that_names_a_page_twice_writes_a_part_for_each_and_a_padded_full_path_is_taken() {
+    let path = three_pages("twice");
+    let rows = run(&path, &[json!({ "op": "split_pages", "pages": [1, 1, 2] })]).expect("split");
+    let names: Vec<String> = rows[0]["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|file| PathBuf::from(file["output"].as_str().expect("output")).file_name().expect("name").to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["doc-001.pdf", "doc-001-2.pdf", "doc-002.pdf"]);
+    let elsewhere = three_pages("twice-elsewhere").with_file_name("preview.pdf");
+    run(
+        &path,
+        &[json!({ "op": "preview_fields", "output": format!(" {} ", elsewhere.display()), "boxes": [{ "page": 1, "x": 9, "y": 9, "width": 9, "height": 9 }] })],
+    )
+    .expect("previewed");
+    assert!(elsewhere.exists());
+    for folder in [path.parent().expect("folder"), elsewhere.parent().expect("folder")] {
+        mixdog_testkit::remove_dir_all(folder);
+    }
+}
+
+#[test]
 fn a_name_cannot_lead_out_of_the_documents_folder() {
     let path = three_pages("escape");
     let folder = path.parent().expect("folder");

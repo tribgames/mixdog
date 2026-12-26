@@ -5,7 +5,8 @@
 //!   take by hand, and that package is what the session reads and edits. An earlier conversion, or a file of the same name, is
 //!   never overwritten: the caller is sent to it instead.
 //! - A read opens the file itself (a copy overwrote the working copy an earlier edit had been told was saved); an edit works on
-//!   `<name>.mixdog-edit.<ext>` (or the `output` the caller named), so the user's document is never written in place.
+//!   `<name>.mixdog-edit.<ext>`, the next free name beside it when an earlier copy holds an edit, or the `output` the caller named,
+//!   so the user's document is never written in place.
 //! - A second open of the same path answers the session that already holds it.
 //! - A document held by Microsoft Office is attached through the host, and the host's identity of it rides on the session.
 //! - A Hangul document is opened by its engine first, so one it cannot read is refused here; its copy is written in the format of
@@ -30,7 +31,7 @@ use serde_json::{Map, Value, json};
 use super::design::{DesignContext, resolve_office_design_context};
 use super::mode::{OfficeHost, select_mode};
 use super::registry::Registry;
-use super::working_copy::{assert_copy_loses_nothing, dirname, editable_target, exists, full_path, join, stem};
+use super::working_copy::{dirname, editable_target, exists, full_path, join, remember_copy, set_aside, stem};
 use super::{Backend, DesignState, Mode, Session, SessionHandle, SessionInit};
 use crate::hwp;
 
@@ -246,11 +247,12 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
         && !args.get("output").is_some_and(truthy)
         && matches!(selected.backend, Backend::MixdogOoxml | Backend::MixdogPdf | Backend::MixdogTabular | Backend::MixdogHwp);
     let copies = !reads && matches!(selected.mode, Mode::Background | Mode::Portable);
-    let target = if copies { editable_target(proof, args, env.cwd, &source)? } else { source.clone() };
+    let target = if copies { editable_target(proof, env.design.env, env.registry, args, env.cwd, &source)? } else { source.clone() };
     if let Some(existing) = env.registry.for_document(env.design.env, &target) {
         return Ok(OpenedSession::reused(existing));
     }
-    let existed = copies && assert_copy_loses_nothing(proof, &source, &target)?;
+    let aside = if copies { set_aside(proof, env.note, env.design.env, env.data_dir, &source, &target)? } else { None };
+    let existed = copies && exists(proof, &target);
     let (mut known_files, mut lost) = (hwp::KnownFiles::default(), Vec::new());
     if copies {
         mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
@@ -260,6 +262,7 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
             env.note.note_write(Path::new(&target));
             mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
         }
+        remember_copy(proof, env.design.env, env.data_dir, &source, &target);
     } else if selected.backend == Backend::MixdogHwp {
         known_files = hwp::open_source(proof, Path::new(&source))?;
     }
@@ -290,8 +293,15 @@ pub async fn open_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, P, 
     session.working_copy_created = copies && !existed;
     session.converted_from = converted_from;
     session.known_files = known_files;
-    if !lost.is_empty() {
-        session.create_receipt = Some(json!({ "lost": lost }));
+    if !lost.is_empty() || aside.is_some() {
+        let mut receipt = Map::new();
+        if !lost.is_empty() {
+            receipt.insert("lost".to_owned(), json!(lost));
+        }
+        if let Some(aside) = aside {
+            receipt.insert("setAside".to_owned(), Value::String(aside));
+        }
+        session.create_receipt = Some(Value::Object(receipt));
     }
     if selected.backend == Backend::MicrosoftOfficeCom {
         attach_microsoft_office(env.host, &mut session, None, env.cancel).await?;
@@ -318,7 +328,12 @@ pub async fn resolve_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, 
     if !args.get("path").is_some_and(truthy) {
         return Err("session or path is required".to_owned());
     }
-    Ok(ResolvedSession { opened: open_session(env, args, read_only).await?, implicit: true })
+    let mut args = args.clone();
+    if read_only && let Some(fields) = args.as_object_mut() {
+        // The `output` of an action that only looks is what that action writes (a rendered file), not the document's copy.
+        fields.shift_remove("output");
+    }
+    Ok(ResolvedSession { opened: open_session(env, &args, read_only).await?, implicit: true })
 }
 
 /// A future that answers a session's close (`closeSession(session)` of the finalize stage): the Office document saved and

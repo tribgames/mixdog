@@ -310,29 +310,68 @@ fn restore(log: &Log) -> ComResult<()> {
     outcome
 }
 
-#[test]
-fn a_workbook_is_restored_from_its_checkpoint_sheet_by_sheet_with_alerts_put_back() {
+/// The sheet `sheet` with the name `name` and one table (`tables`, `table`) named `named`, read.
+fn names_read(log: &mut Log, sheets: [u64; 2], names: [&str; 2], tables: [&str; 2], refused: bool) {
+    let failure =
+        json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": "protected", "inner_message": "protected", "unknown_member": false});
+    let [sheet, copy] = sheets;
+    log.get(sheet, "Name", s(names[0]));
+    log.get(copy, "Name", s(names[1]));
+    if names[0] != names[1] {
+        log.put(copy, "Name", s(names[0]));
+    }
+    for (of, list, table) in [(sheet, 40, 42), (copy, 41, 43)] {
+        log.get(of, "ListObjects", obj(list));
+        log.next(list, obj(table));
+        log.end_of_enumeration(list);
+    }
+    log.get(42, "Name", s(tables[0]));
+    log.get(43, "Name", s(tables[1]));
+    if refused {
+        log.push(json!({"obj": 43, "kind": "put", "member": "Name", "flags": 4, "args": [], "value": s(tables[0]), "error": failure}));
+    }
+}
+
+/// The first copy of sheet 31 made as 24, the originals deleted.
+fn originals_replaced() -> Log {
     let mut log = checkpoint_opened(&[31]);
     last_sheet_read(&mut log, 2, 22);
     log.call(31, "Copy", vec![missing(), obj(22)], empty());
     last_sheet_read(&mut log, 3, 24);
     log.call(21, "Delete", vec![], empty());
     log.call(22, "Delete", vec![], empty());
-    // Beside the originals the copy and its table came in under other names.
-    log.get(31, "Name", s("Data"));
-    log.put(24, "Name", s("Data"));
-    log.get(31, "ListObjects", obj(40));
-    log.next(40, obj(42));
-    log.end_of_enumeration(40);
-    log.get(24, "ListObjects", obj(41));
-    log.next(41, obj(43));
-    log.end_of_enumeration(41);
-    log.get(42, "Name", s("Table1"));
-    log.put(43, "Name", s("Table1"));
+    last_sheet_read(&mut log, 1, 24);
+    log
+}
+
+fn restore_ended(log: &mut Log) {
     log.put(3, "Saved", b(false));
     log.call(11, "Close", vec![b(false)], empty());
     log.put(1, "DisplayAlerts", b(true));
+}
+
+#[test]
+fn a_workbook_is_restored_with_its_table_names_though_a_protected_sheet_refuses_a_rename() {
+    // Beside the originals the first copy's table came in under another name, which protection keeps; the copy made once the
+    // names are free has its own.
+    let mut log = originals_replaced();
+    log.call(31, "Copy", vec![missing(), obj(24)], empty());
+    last_sheet_read(&mut log, 2, 25);
+    log.call(24, "Delete", vec![], empty());
+    names_read(&mut log, [31, 25], ["Data", "Data"], ["Table1", "Table1"], false);
+    restore_ended(&mut log);
     restore(&log).expect("restored");
+}
+
+#[test]
+fn a_second_copy_that_fails_keeps_the_first_and_marks_the_workbook_edited() {
+    let mut log = originals_replaced();
+    let error =
+        json!({"hresult": -2146827284_i64, "inner_hresult": -2146827284_i64, "message": "no copy", "inner_message": "no copy", "unknown_member": false});
+    log.push(json!({"obj": 31, "kind": "call", "member": "Copy", "flags": 3, "args": [missing(), obj(24)], "error": error}));
+    names_read(&mut log, [31, 24], ["Data", "Data (2)"], ["Table1", "Table13"], true);
+    restore_ended(&mut log);
+    assert!(restore(&log).is_err());
 }
 
 #[test]

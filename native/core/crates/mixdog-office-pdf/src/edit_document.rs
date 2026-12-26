@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mixdog_fsio::WriteProof;
-use mixdog_js::{js_to_lowercase, nodepath, to_number, value_to_string};
+use mixdog_js::{js_to_lowercase, js_trim, nodepath, to_number, value_to_string};
 use mixdog_office_base::values::truthy;
 use mixdog_office_base::write_note::WriteNote;
 use mixdog_pdf::codec_glue::CodecFilters;
@@ -231,7 +231,7 @@ pub(crate) fn sibling_target<P: WriteProof>(proof: &P, path: &Path, target: &str
     if js_to_lowercase(&output.to_string_lossy()) == js_to_lowercase(&document) {
         return Err(AnalysisError::plain("output must differ from the document being edited"));
     }
-    let chosen = operation.get("output").is_some_and(|output| Path::new(&value_to_string(output)).is_absolute());
+    let chosen = operation.get("output").is_some_and(|output| Path::new(js_trim(&value_to_string(output))).is_absolute());
     if !chosen && !output.starts_with(resolve_beside(path, ".")) {
         return Err(AnalysisError::plain(format!("{target} is outside the document's folder; pass output with the full path to write there")));
     }

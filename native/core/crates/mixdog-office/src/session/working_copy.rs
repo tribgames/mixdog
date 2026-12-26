@@ -3,21 +3,24 @@
 //!
 //! The user's own document is never written in place. A session that edits works on `<name>.mixdog-edit.<ext>` beside the
 //! source (or on the `output` the caller named); a session that only reads opens the source itself and takes the working
-//! copy when the first edit comes.
+//! copy when the first edit comes. What an earlier copy holds is kept: a new one takes the next free name
+//! (`<name>.mixdog-edit-2.<ext>`), and at a named `output` the earlier copy is set aside. That a file at a named `output` is a copy of
+//! this source is read from a record Mixdog keeps of the copies it makes; any other file there is refused.
 //!
 //! `readComSavedCopy` (the live Office document saved to a copy and read as a package) lives in the snapshot module, where the
 //! snapshot of a protected sheet needs it; it is re-exported here so open, create and the snapshot use one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::{js_to_lowercase, nodepath};
+use mixdog_office_base::values::sha256;
 use mixdog_office_base::write_note::WriteNote;
 use mixdog_office_design::library::Environment;
 use serde_json::Value;
 
 use super::SessionHandle;
-use super::registry::{Registry, lock};
+use super::registry::{Registry, document_session_key, lock};
 
 pub use crate::snapshot::read_com_saved_copy;
 
@@ -61,6 +64,83 @@ pub fn default_output(source: &str) -> String {
     join(&folder, &format!("{}.mixdog-edit{extension}", &name[..name.len() - extension.len()]))
 }
 
+/// `path` with `-<number>` before its extension.
+fn numbered(path: &str, number: usize) -> String {
+    let (folder, name) = split(path);
+    let extension = extension_of(&name);
+    join(&folder, &format!("{}-{number}{extension}", &name[..name.len() - extension.len()]))
+}
+
+/// Whether copying `source` to `target` would lose what a file there holds; one that cannot be read counts as such.
+fn holds_other<P: ReadProof>(proof: &P, source: &str, target: &str) -> Result<bool, String> {
+    if !exists(proof, target) {
+        return Ok(false);
+    }
+    let Ok(held) = mixdog_fsio::read(proof, target) else { return Ok(true) };
+    Ok(mixdog_fsio::read(proof, source).map_err(|error| error.to_string())? != held)
+}
+
+/// The working copy a session on `source` takes: the first of its names that no session holds and where nothing is lost. With
+/// `join_session`, a name an open session on the same source holds is the answer, for that session to be joined.
+fn free_copy<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, source: &str, join_session: bool) -> Result<String, String> {
+    let mut target = default_output(source);
+    for number in 2.. {
+        let holder = registry.for_document(env, &target).map(|held| lock(&held).source.clone());
+        let taken = match holder {
+            Some(of) => !(join_session && document_session_key(env, &of) == document_session_key(env, source)),
+            None => holds_other(proof, source, &target)?,
+        };
+        if !taken {
+            break;
+        }
+        target = numbered(&default_output(source), number);
+    }
+    Ok(target)
+}
+
+/// Where the record of the copy at `target` is kept.
+fn copy_record(env: &Environment, data_dir: &Path, target: &str) -> PathBuf {
+    data_dir.join("office-copies").join(sha256(document_session_key(env, target)))
+}
+
+/// Records that the file at `target` is Mixdog's copy of `source`. Not recorded, a later session with the same `output` is refused,
+/// so nothing is lost.
+pub(crate) fn remember_copy<P: WriteProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, target: &str) {
+    let record = copy_record(env, data_dir, target);
+    let _ =
+        mixdog_fsio::create_dir_all(proof, data_dir.join("office-copies")).and_then(|()| mixdog_fsio::write(proof, record, document_session_key(env, source)));
+}
+
+/// Makes room at the `target` a caller named: an earlier copy of `source` that holds something else moves to the next free name,
+/// which is answered, and a file that is not Mixdog's copy of `source` is refused.
+pub(crate) fn set_aside<P: WriteProof>(
+    proof: &P,
+    note: &dyn WriteNote,
+    env: &Environment,
+    data_dir: &Path,
+    source: &str,
+    target: &str,
+) -> Result<Option<String>, String> {
+    if !holds_other(proof, source, target)? {
+        return Ok(None);
+    }
+    let key = |path: &str| document_session_key(env, path);
+    let recorded = mixdog_fsio::read_to_string(proof, copy_record(env, data_dir, target)).is_ok_and(|of| of == key(source));
+    if !recorded && key(target) != key(&default_output(source)) {
+        return Err(format!("{target} already exists and is not a copy Mixdog made of {source}, so it was not replaced: pass another output"));
+    }
+    let mut aside = numbered(target, 2);
+    for number in 3.. {
+        if !exists(proof, &aside) {
+            break;
+        }
+        aside = numbered(target, number);
+    }
+    note.note_write(Path::new(&aside));
+    mixdog_fsio::rename(proof, target, &aside).map_err(|error| format!("the earlier copy {target} could not be set aside: {error}"))?;
+    Ok(Some(aside))
+}
+
 /// `defaultRenderOutput(source)`: the preview keeps the source's extension (`stores.docx`, `stores.pdf` and `stores.xlsx` side by
 /// side render to `stores.docx.mixdog-preview.pdf` and its siblings, and each render no longer overwrites the pages the last one
 /// had been reviewed from).
@@ -98,42 +178,25 @@ pub fn materialize_working_copy<P: WriteProof>(
     registry: &Registry,
     handle: &SessionHandle,
 ) -> Result<String, String> {
-    let (reads_source, source, current) = {
+    let (reads_source, source, current, data_dir) = {
         let session = lock(handle);
-        (session.reads_source, session.source.clone(), session.target.clone())
+        (session.reads_source, session.source.clone(), session.target.clone(), session.data_dir.clone())
     };
     if !reads_source {
         return Ok(current);
     }
-    let target = default_output(&source);
-    if js_to_lowercase(&target) == js_to_lowercase(&source) {
-        return Err("portable editing requires an output path different from the source".to_owned());
-    }
-    let existed = assert_copy_loses_nothing(proof, &source, &target)?;
+    let target = free_copy(proof, env, registry, &source, false)?;
+    let existed = exists(proof, &target);
     mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
     note.note_write(Path::new(&target));
     mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
+    remember_copy(proof, env, &data_dir, &source, &target);
     registry.retarget(env, handle, target.clone());
     let mut session = lock(handle);
     session.reads_source = false;
     session.working_copy_created = !existed;
     session.known_files.copied(Path::new(&source), Path::new(&target));
     Ok(target)
-}
-
-/// Whether the working copy's `target` is there already. A file that holds anything but the source's own bytes, an earlier edit
-/// included, is refused: copying the source over it would lose that.
-pub(crate) fn assert_copy_loses_nothing<P: ReadProof>(proof: &P, source: &str, target: &str) -> Result<bool, String> {
-    if !exists(proof, target) {
-        return Ok(false);
-    }
-    let read = |path: &str| mixdog_fsio::read(proof, path).map_err(|error| error.to_string());
-    if read(source)? != read(target)? {
-        return Err(format!(
-            "{target} already exists and differs from {source}, so it was not replaced: open {target} to go on from it, or open the document with another output"
-        ));
-    }
-    Ok(true)
 }
 
 /// `fullPath(path, cwd)`: an absolute path stays itself, a relative one is taken against the call's folder (the process's
@@ -146,11 +209,11 @@ pub fn full_path(path: &str, cwd: &str) -> Result<String, String> {
 }
 
 /// `editableTarget(args, cwd, source)`: the file an edit lands in. It is never the source itself.
-pub fn editable_target<P: ReadProof>(proof: &P, args: &Value, cwd: &str, source: &str) -> Result<String, String> {
+pub fn editable_target<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, args: &Value, cwd: &str, source: &str) -> Result<String, String> {
     let output = args.get("output").filter(|output| mixdog_office_base::values::truthy(output));
     let target = match output {
         Some(output) => assert_document_output(proof, full_path(&mixdog_js::value_to_string(output), cwd)?, source)?,
-        None => default_output(source),
+        None => free_copy(proof, env, registry, source, true)?,
     };
     if js_to_lowercase(&target) == js_to_lowercase(source) {
         return Err("background/portable editing requires an output path different from the source".to_owned());

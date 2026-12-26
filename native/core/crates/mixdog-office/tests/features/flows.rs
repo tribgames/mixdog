@@ -1,10 +1,20 @@
 //! Whole call sequences over delimited files through the Office tool.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use mixdog_fsio::Unlaned;
+use mixdog_office::engine::Platform as _;
+use mixdog_office::session::SessionHandle;
+use mixdog_office::session::mode::OfficeHost;
+use mixdog_office::session::open::{LegacyConverter, SessionEnv, open_session, resolve_session};
+use mixdog_office::session::registry::{Registry, lock};
+use mixdog_office_base::write_note::NoWriteNote;
+use mixdog_office_design::library::Context;
+use mixdog_rt::CancellationToken;
 use serde_json::{Value, json};
 
-use crate::support::{Harness, find};
+use crate::support::{Harness, TestPlatform, find};
 
 fn session_of(answer: &Value) -> String {
     answer["session"].as_str().unwrap_or_else(|| panic!("no session in {answer}")).to_owned()
@@ -100,33 +110,136 @@ fn a_portable_open_works_on_a_copy_beside_the_source() {
 }
 
 #[test]
-fn a_working_copy_never_replaces_a_file_that_holds_something_else() {
+fn editing_a_document_again_takes_a_free_name_and_keeps_every_earlier_copy() {
     let office = Harness::new();
     office.put("hubs.csv", "a,b\n1,2\n");
+    let open = || session_of(&office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" })));
+    let set = |session: &str, value: &str| {
+        let operation = json!({ "op": "set_cell", "sheet": "hubs", "cell": "A1", "value": value });
+        let edited = office.call(json!({ "action": "batch", "session": session, "operations": [operation] }));
+        assert_eq!(edited["ok"], true, "{edited}");
+        edited["output"].as_str().expect("output").replace('\\', "/").rsplit('/').next().expect("name").to_owned()
+    };
+    let close = |session: &str| office.call(json!({ "action": "close", "session": session }));
+    let first = open();
+    assert_eq!(set(&first, "first"), "hubs.mixdog-edit.csv");
+    close(&first);
+    // Opened again while a session is still on its copy: a second session, on the source as it is.
+    let second = open();
+    assert_eq!(set(&second, "second"), "hubs.mixdog-edit-2.csv");
+    let third = open();
+    assert_ne!(second, third);
+    assert_eq!(set(&third, "third"), "hubs.mixdog-edit-3.csv");
+    assert_eq!(set(&second, "second again"), "hubs.mixdog-edit-2.csv");
+    close(&second);
+    close(&third);
+    for (name, value) in [("hubs.mixdog-edit.csv", "first,b"), ("hubs.mixdog-edit-2.csv", "second again,b"), ("hubs.mixdog-edit-3.csv", "third,b")] {
+        assert!(office.read(name).starts_with(value), "{name}");
+    }
+    // A copy the person has taken over as the document holds nothing of its own any more.
+    office.put("hubs.csv", &office.read("hubs.mixdog-edit.csv"));
+    let fourth = open();
+    assert_eq!(set(&fourth, "fourth"), "hubs.mixdog-edit.csv");
+}
+
+#[test]
+fn a_named_output_is_written_again_and_only_a_file_of_the_persons_own_is_refused() {
+    let office = Harness::new();
+    office.put("hubs.csv", "a,b\n1,2\n");
+    office.put("other.csv", "x\n");
     office.put("mine.csv", "mine\n");
-    let open = |output: &str| office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": output }));
-    let refused = open("mine.csv");
+    let edit = |path: &str, output: &str, value: &str| {
+        let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
+        let opened = office.call(json!({ "action": "open", "path": path, "mode": "portable", "output": output, "operations": operations }));
+        if let Some(session) = opened["session"].as_str() {
+            office.call(json!({ "action": "close", "session": session }));
+        }
+        opened
+    };
+    let refused = edit("hubs.csv", "mine.csv", "x");
     assert!(refused["error"].as_str().is_some_and(|error| error.contains("already exists")), "{refused}");
     assert_eq!(office.read("mine.csv"), "mine\n");
-    // A file that held the same is still there after the session on it ends.
+    assert!(edit("hubs.csv", "out.csv", "first")["error"].is_null());
+    let again = edit("hubs.csv", "out.csv", "second");
+    assert!(again["setAside"].as_str().is_some_and(|path| path.ends_with("out-2.csv")), "{again}");
+    assert!(office.read("out.csv").starts_with("second,b"));
+    assert!(office.read("out-2.csv").starts_with("first,b"));
+    assert!(edit("other.csv", "out.csv", "x")["error"].is_string(), "a copy of another document");
+    // A file that held the same is still there after an unedited session on it ends.
     office.put("same.csv", "a,b\n1,2\n");
-    office.call(json!({ "action": "close", "session": session_of(&open("same.csv")) }));
+    let opened = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable", "output": "same.csv" }));
+    office.call(json!({ "action": "close", "session": session_of(&opened) }));
     assert_eq!(office.read("same.csv"), "a,b\n1,2\n");
+}
 
-    let edit = |value: &str| {
-        let session = session_of(&office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" })));
-        let edited = office.call(json!({ "action": "batch", "session": session, "operations": [{ "op": "set_cell", "cell": "A1", "value": value }] }));
-        office.call(json!({ "action": "close", "session": session }));
-        edited
+/// Microsoft Office as open sees it, with nothing started.
+struct InstalledOffice;
+
+impl OfficeHost for InstalledOffice {
+    fn supported(&self) -> bool {
+        true
+    }
+    async fn detect(&self, format: &str, _path: &str) -> Value {
+        json!({ "applications": [{ "format": format, "installed": true }] })
+    }
+    async fn open_session(&self, _payload: &Value, _cancel: Option<&CancellationToken>) -> Value {
+        json!({ "ok": true, "ownership": "owned" })
+    }
+}
+
+struct NoLegacy;
+
+impl LegacyConverter for NoLegacy {
+    fn convert(&self, _path: &Path, _output: &Path) -> Result<(), String> {
+        Err("no conversion here".to_owned())
+    }
+}
+
+fn office_file(path: &Path, bytes: &[u8]) {
+    mixdog_fsio::write(&Unlaned, path, bytes).expect("write");
+}
+
+#[test]
+fn a_document_edited_before_is_still_read_with_microsoft_office_installed() {
+    tokio::runtime::Builder::new_current_thread().build().expect("runtime").block_on(read_after_an_edit());
+}
+
+async fn read_after_an_edit() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let platform = TestPlatform::new(root.path(), root.path());
+    let registry = Registry::new();
+    let design = Context { lane: &Unlaned, env: platform.design_environment(), fetch: platform.fetch(), indexer: platform.indexer() };
+    let cwd = root.path().to_string_lossy().into_owned();
+    let env = SessionEnv {
+        design: &design,
+        note: &NoWriteNote,
+        registry: &registry,
+        host: &InstalledOffice,
+        legacy: &NoLegacy,
+        data_dir: root.path(),
+        cwd: &cwd,
+        cancel: None,
     };
-    assert_eq!(edit("first")["ok"], true);
-    let refused = edit("second");
-    assert!(refused["error"].as_str().is_some_and(|error| error.contains("hubs.mixdog-edit.csv already exists")), "{refused}");
-    assert!(office.read("hubs.mixdog-edit.csv").starts_with("first,b"));
-    // A copy with no edit in it is renewed.
-    office.put("hubs.mixdog-edit.csv", "a,b\n1,2\n");
-    assert_eq!(edit("third")["ok"], true);
-    assert!(office.read("hubs.mixdog-edit.csv").starts_with("third,b"));
+    let target = |handle: &SessionHandle| PathBuf::from(&lock(handle).target);
+    office_file(&root.path().join("report.docx"), b"source");
+    let args = json!({ "path": "report.docx" });
+    let first = open_session(&env, &args, true).await.expect("opened").handle;
+    let edited = root.path().join("report.mixdog-edit.docx");
+    assert_eq!(target(&first), edited);
+    office_file(&edited, b"edited");
+    registry.release(platform.design_environment(), &first);
+
+    let read = open_session(&env, &args, true).await.expect("read again");
+    assert_eq!(target(&read.handle), root.path().join("report.mixdog-edit-2.docx"));
+    assert_eq!(std::fs::read(&edited).expect("read"), b"edited");
+    let same = open_session(&env, &args, true).await.expect("the session that has it");
+    assert!(same.reused && Arc::ptr_eq(&same.handle, &read.handle));
+    // The output of an action that only looks is not the document's copy.
+    let page = root.path().join("page.pdf");
+    office_file(&page, b"rendered before");
+    let rendered = resolve_session(&env, &json!({ "path": "report.docx", "output": "page.pdf" }), true).await.expect("resolved");
+    assert!(Arc::ptr_eq(&rendered.opened.handle, &read.handle));
+    assert_eq!(std::fs::read(&page).expect("read"), b"rendered before");
 }
 
 #[test]

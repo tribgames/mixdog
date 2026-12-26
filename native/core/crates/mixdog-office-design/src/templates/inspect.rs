@@ -61,7 +61,10 @@ pub fn walk_template_directory<P: ReadProof>(proof: &P, root: &Path, output: &mu
         let path = PathBuf::from(normalize_host(&root.join(&name).to_string_lossy()));
         if kind.is_dir() {
             walk_template_directory(proof, &path, output, depth + 1);
-        } else if kind.is_file() && !compiled(r"\.mixdog-edit\.[^.]+$", "i").is_match(&name) && template_format(&js_to_lowercase(&extname(&name))).is_some() {
+        } else if kind.is_file()
+            && !compiled(r"\.mixdog-edit(-\d+)?\.[^.]+$", "i").is_match(&name)
+            && template_format(&js_to_lowercase(&extname(&name))).is_some()
+        {
             output.push(path);
         }
     }
