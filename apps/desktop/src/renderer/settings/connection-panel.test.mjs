@@ -871,6 +871,9 @@ test('Open another PC: six boxes, auto-start on the sixth digit, waiting text, s
   assert.equal(dialog.querySelector('.conn-field-msg--busy').textContent, 'Press Allow on that PC to open it');
   assert.ok(dialog.querySelector('.conn-spinner'));
   assert.equal(buttonNamed(document, 'Connecting…').disabled, true);
+  assert.equal(buttonNamed(document, 'Cancel').disabled, true, 'the attempt cannot be called back');
+  await click(dialog.querySelector('.mx-dialog-close'));
+  assert.ok(document.querySelector('.mx-dialog-card'), 'so its end is waited for');
   await act(async () => connect.resolve({}));
   await settle();
   assert.equal(document.querySelector('.mx-dialog-card'), null, 'success closes the dialog');

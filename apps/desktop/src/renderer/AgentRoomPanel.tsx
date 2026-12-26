@@ -8,7 +8,7 @@ import {
 import type { DesktopAgentRoomSummary } from '../shared/contract';
 import { confirmAction } from './app-confirm';
 import { RoomAvatar, RoomMemberFace, useRoomContacts } from './agent-room-parts';
-import { useAgentRoom } from './agent-room-store';
+import { takeAgentRoom, useAgentRoom } from './agent-room-store';
 import { closeRoomTabs, resetConversation } from './agent-profile-actions';
 import { usePublishDockPanelActions } from './dock-panel-actions';
 import type { DockAction } from './pane-dock-chrome';
@@ -59,12 +59,17 @@ function Stepper({
 }
 
 /** The room's mutations and its dock header menu (reset, leave, delete). */
-function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | undefined, active: boolean) {
+function useRoomPanelActions(
+  sessionId: string,
+  room: DesktopAgentRoomSummary,
+  leafId: string | undefined,
+  active: boolean
+) {
   const [busy, setBusy] = useState(false);
-  const act = async (action: string, args: unknown[]): Promise<boolean> => {
+  const act = async (action: string, args: unknown[], take?: (answer: unknown) => void): Promise<boolean> => {
     setBusy(true);
     try {
-      await window.mixdogDesktop?.agentRoomAction?.(action, args);
+      take?.(await window.mixdogDesktop?.agentRoomAction?.(action, args));
       return true;
     } catch (error) {
       showLocalizedErrorToast(error);
@@ -73,7 +78,12 @@ function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | und
       setBusy(false);
     }
   };
-  const update = (patch: Record<string, unknown>) => act('update', [room.id, patch]);
+  const update = (patch: Record<string, unknown>) =>
+    act('update', [room.id, patch], (answer) => {
+      if (answer) takeAgentRoom(sessionId, answer as DesktopAgentRoomSummary);
+      // A change another device made of it meanwhile may leave the catalog as it was, and then none is sent.
+      window.dispatchEvent(new window.Event('mixdog:sessions-refresh'));
+    });
   const closeRoom = async (action: 'leave' | 'remove') => {
     if (await act(action, [room.id])) closeRoomTabs(room.id);
   };
@@ -130,10 +140,20 @@ function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | und
   return { busy, update };
 }
 
-function RoomPanelBody({ room, leafId, active }: { room: DesktopAgentRoomSummary; leafId?: string; active: boolean }) {
+function RoomPanelBody({
+  sessionId,
+  room,
+  leafId,
+  active,
+}: {
+  sessionId: string;
+  room: DesktopAgentRoomSummary;
+  leafId?: string;
+  active: boolean;
+}) {
   const { contacts, label } = useRoomContacts(true, room.memberNames);
   const [adding, setAdding] = useState(false);
-  const { busy, update } = useRoomPanelActions(room, leafId, active);
+  const { busy, update } = useRoomPanelActions(sessionId, room, leafId, active);
   const members = room.members.map(label);
   const invitable = contacts.filter((contact) => !room.members.includes(contact.agentId));
   return (
@@ -244,7 +264,7 @@ export function AgentRoomPanel({
   const room = useAgentRoom(sessionId);
   return (
     <div className="agent-room-panel" hidden={!active || undefined}>
-      {room ? <RoomPanelBody room={room} leafId={leafId} active={active} /> : <InitialSurface />}
+      {room ? <RoomPanelBody sessionId={sessionId} room={room} leafId={leafId} active={active} /> : <InitialSurface />}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
 import { t } from '../i18n';
 import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from '../import-conversation-events';
 import { importJobStore } from '../import-job-store';
+import { onCoreLinkReturn } from '../thumbnail-retry';
 import {
   EMPTY_IMPORT_SELECTION,
   importCodeFromError,
@@ -53,6 +54,10 @@ export function adoptImportJob(current: ConversationImportJob | null, next: Conv
   if (current) return current.jobId === next.jobId && next.seq >= current.seq ? next : current;
   return isConversationImportJobActive(next) ? next : current;
 }
+
+/** A job the core no longer knows went with a restart of it: over, with what it had done until then. */
+const interruptedJob = (job: ConversationImportJob): ConversationImportJob =>
+  isConversationImportJobActive(job) ? { ...job, state: 'failed', current: null, errorCode: 'interrupted' } : job;
 
 function useMountedRef() {
   const mountedRef = useRef(true);
@@ -266,29 +271,33 @@ export type ImportListing = ReturnType<typeof useImportListing>;
 
 function useRereadTrackedJob(
   api: ImportApi | undefined,
-  trackedId: string,
+  job: ConversationImportJob | null,
   mountedRef: { readonly current: boolean },
   setJob: (update: (current: ConversationImportJob | null) => ConversationImportJob | null) => void
 ) {
+  const trackedId = job && isConversationImportJobActive(job) ? job.jobId : '';
+  const tracked = useRef(job);
+  tracked.current = job;
   useEffect(() => {
     if (!api || !trackedId) return undefined;
     const reread = () => {
       if (document.visibilityState === 'hidden') return;
       void callImport<{ jobs?: ConversationImportJob[] }>(api, 'getConversationImportJobs', { jobId: trackedId })
         .then((value) => {
-          const next = value?.jobs?.find((entry) => entry.jobId === trackedId);
-          if (!next) return;
+          const known = tracked.current;
+          if (!value?.jobs || known?.jobId !== trackedId) return;
+          const next = value.jobs.find((entry) => entry.jobId === trackedId) ?? interruptedJob(known);
           importJobStore.observe(api, next);
           if (mountedRef.current) setJob((current) => adoptImportJob(current, next));
         })
         .catch(() => undefined);
     };
     window.addEventListener('focus', reread);
-    window.addEventListener('mixdog:remote-reconnected', reread);
+    const stopLink = onCoreLinkReturn(reread);
     document.addEventListener('visibilitychange', reread);
     return () => {
       window.removeEventListener('focus', reread);
-      window.removeEventListener('mixdog:remote-reconnected', reread);
+      stopLink();
       document.removeEventListener('visibilitychange', reread);
     };
   }, [api, trackedId, mountedRef, setJob]);
@@ -342,8 +351,7 @@ export function useImportJob(api: ImportApi | undefined, onClose: () => void) {
 
   // A progress event can be missed while the window was away or the link was down; a tracked job is read once when
   // the window returns or the link is restored. No timer.
-  const trackedId = job && isConversationImportJobActive(job) ? job.jobId : '';
-  useRereadTrackedJob(api, trackedId, mountedRef, setJob);
+  useRereadTrackedJob(api, job, mountedRef, setJob);
 
   useEffect(() => {
     if (!api || !job || jobMode !== 'single' || isConversationImportJobActive(job)) return;
