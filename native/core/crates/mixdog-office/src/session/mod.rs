@@ -358,6 +358,8 @@ pub struct Delivered {
     pub output: String,
     /// The hash of what was written there.
     pub hash: String,
+    /// The hash the working copy had then.
+    pub copy_hash: String,
 }
 
 /// One open document.
@@ -392,8 +394,8 @@ pub struct Session {
     /// The session reads a file that is no copy of its own (the source, or the output it was saved as); the next edit makes the
     /// working copy.
     pub reads_source: bool,
-    /// This session created its working copy on disk (copied from `source`, where no file was), so an unmodified copy can be
-    /// removed on close.
+    /// This session created its working copy on disk (copied from `source`, where no file was) and never found it changed by anyone
+    /// else, so it may remove a copy that holds nothing of its own.
     pub working_copy_created: bool,
     /// Mixdog chose the working copy's name: no caller named it as an output.
     pub working_copy_unasked: bool,

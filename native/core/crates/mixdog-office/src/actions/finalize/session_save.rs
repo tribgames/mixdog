@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::actions::{ComSessions, Host};
 use crate::session::SessionHandle;
 use crate::session::registry::{Registry, lock};
-use crate::session::working_copy::{remember_edit, remove_delivered_copy, remove_unedited_copy};
+use crate::session::working_copy::{notice_foreign_change, remember_edit, remove_delivered_copy, remove_unedited_copy};
 use crate::snapshot::ComHost;
 
 /// What a call to the Office host failed with: its `error`, else the fallback.
@@ -65,6 +65,7 @@ pub async fn close_session<P: WriteProof, H: Host>(
         }
         (session.id.clone(), session.is_microsoft_office())
     };
+    notice_foreign_change(proof, env, handle);
     let mut cleanup: Option<Value> = None;
     let mut unconfirmed = String::new();
     if microsoft_office {

@@ -210,13 +210,13 @@ impl ThreadPins {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::*;
     use crate::session::{Backend, DesignState, Mode, SessionInit};
 
-    fn environment(windows: bool) -> Environment {
+    pub fn environment(windows: bool) -> Environment {
         Environment {
             library_config: String::new(),
             pack_url: String::new(),
@@ -234,7 +234,7 @@ mod tests {
         }
     }
 
-    fn session(id: &str, target: &str) -> SessionHandle {
+    pub fn session(id: &str, target: &str) -> SessionHandle {
         Arc::new(Mutex::new(Session::new(SessionInit {
             id: id.to_owned(),
             source: target.to_owned(),
