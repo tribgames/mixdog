@@ -891,6 +891,7 @@ mod tests {
             command: "echo hi".into(),
             cwd: dir.to_string_lossy().into_owned(),
             owner: Some("t1".into()),
+            powershell: false,
             foreground: false,
             process: None,
             started_at_ms,

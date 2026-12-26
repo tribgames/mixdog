@@ -684,16 +684,20 @@ impl SensitiveStore {
     /// Text that is still streaming, redacted, without the part later text can
     /// still change: what of `text` can be journaled now. As the text grows
     /// each result starts the next, and none shows what the finished text's
-    /// redaction hides.
-    pub fn redact_settled_text(&self, session: &str, text: &str) -> String {
+    /// redaction hides. The byte offsets `marks` follow the text
+    /// ([`redact_spelling`]); one in the part held back stands at its start.
+    pub fn redact_settled_text(&self, session: &str, text: &str, marks: &mut [usize]) -> String {
         let spellings = self.spellings(session);
         if spellings.is_empty() {
             return text.to_owned();
         }
         let pending: Vec<&str> = spellings.iter().map(String::as_str).chain(MARKERS).collect();
         let cut = cover_start(text, pending_start(text, &pending), &pending);
-        let out = redact_text(&text[..cut], &spellings, &mut []);
-        out[..settled_end(&out, &spellings)].to_owned()
+        marks.iter_mut().for_each(|mark| *mark = (*mark).min(cut));
+        let out = redact_text(&text[..cut], &spellings, marks);
+        let end = settled_end(&out, &spellings);
+        marks.iter_mut().for_each(|mark| *mark = (*mark).min(end));
+        out[..end].to_owned()
     }
 
     /// A message's content with the session's values redacted in its text.

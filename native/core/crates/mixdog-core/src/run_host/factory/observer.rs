@@ -268,7 +268,7 @@ impl PortObserver {
             None if text.trim().is_empty() => {
                 let mut observed = lock(&self.observed);
                 observed.started |= !text.is_empty();
-                observed.reasoning.push_str(&text);
+                observed.thought |= !text.is_empty();
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
                 return;
             }

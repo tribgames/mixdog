@@ -531,7 +531,7 @@ async fn abort_during_a_tool_cancels_its_token_and_keeps_finished_results() {
         current_user_text: "go".into(),
         response_started: true,
         partial_assistant: String::new(),
-        partial_reasoning: String::new(),
+        thought: false,
         observed_tool_calls: Vec::new(),
         observed_tool_results: Vec::new(),
         phase: mixdog_agent::interrupt::Phase::Tools,

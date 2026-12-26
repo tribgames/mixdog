@@ -108,7 +108,7 @@ fn row_json(row: &ShellJobRow) -> Value {
     let mut job = serde_json::Map::new();
     job.insert("taskId".into(), json!(row.task_id));
     job.insert("command".into(), json!(mixdog_js::js_trim(&row.command)));
-    job.insert("label".into(), json!(mixdog_tools::exec::row_label(&row.command, cfg!(windows))));
+    job.insert("label".into(), json!(mixdog_tools::exec::row_label(&row.command, row.powershell)));
     job.insert("cwd".into(), json!(mixdog_js::js_trim(&row.cwd)));
     job.insert("startedAt".into(), json!(row.started_at_ms));
     if row.termination_unconfirmed {
@@ -486,6 +486,7 @@ mod tests {
                 command: command.into(),
                 cwd: cwd.into(),
                 owner: owner.map(str::to_owned),
+                powershell: false,
                 foreground: false,
                 process: None,
                 started_at_ms: 1_767_323_000_000,
@@ -507,7 +508,7 @@ mod tests {
         let (service, tasks, _) = service_at(dir.path(), Arc::new(Sees(Vec::new())), now.clone()).await;
         let thread = ThreadId::from("closed-session");
         start(&tasks, "ended", "shell", Some("closed-session"), "build", "/w", false);
-        start(&tasks, "running", "shell", Some("closed-session"), "sleep 5; serve | tail", "/w", false);
+        start(&tasks, "running", "shell", Some("closed-session"), "sleep 5; serve a\\; b | tail", "/w", false);
         tasks.finish("ended", TaskOutcome { status: TaskStatus::Completed, exit_code: Some(0) }).unwrap();
         let ids = |strip: &Value, key: &str| strip[key].as_array().unwrap().iter().map(|row| row["taskId"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let at = |ms: u64| {
@@ -520,7 +521,11 @@ mod tests {
             (vec!["running".to_owned()], vec!["ended".to_owned()], json!(1)),
             "a finished job exactly the retention old is still shown"
         );
-        assert_eq!((&within["jobs"][0]["label"], &within["finished"][0]["label"]), (&json!("serve"), &json!("build")), "each row has its title");
+        assert_eq!(
+            (&within["jobs"][0]["label"], &within["finished"][0]["label"]),
+            (&json!("serve a\\; b"), &json!("build")),
+            "each row has its title, read as its shell reads the command"
+        );
         let after = at(FINISHED_RETENTION_MS + 1);
         assert_eq!(
             (ids(&after, "jobs"), ids(&after, "finished")),
@@ -703,6 +708,7 @@ mod tests {
                 command: "new-cmd".into(),
                 cwd: "/other".into(),
                 owner: Some("live-owner".into()),
+                powershell: false,
                 foreground: false,
                 process: None,
                 started_at_ms: 1_767_323_000_001,

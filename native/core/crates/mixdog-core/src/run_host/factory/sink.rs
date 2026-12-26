@@ -12,7 +12,8 @@ pub(super) type SinkServices = (Arc<dyn Clock>, Arc<dyn mixdog_agent::compact::b
 pub(super) struct Observed {
     pub(super) started: bool,
     pub(super) text: String,
-    pub(super) reasoning: String,
+    /// The message in progress has thinking in words.
+    pub(super) thought: bool,
     /// What its thoughts gained since the draft's last write.
     pub(super) undrafted_thoughts: Vec<mixdog_core_session::session::turn_draft::DraftThought>,
     /// `markToolPhaseStarted`; a new send (`markProviderSendStarted`) puts it back.
@@ -35,7 +36,7 @@ impl Observed {
     /// `thought`, its text what it said since last told, or nothing as it begins.
     pub(super) fn thinks(&mut self, thought: Thought) {
         self.started = true;
-        self.reasoning.push_str(&thought.text);
+        self.thought |= !thought.text.is_empty();
         match self.undrafted_thoughts.last_mut().filter(|last| last.thought.id == thought.id) {
             Some(last) => last.grow(&thought),
             None => self.undrafted_thoughts.push(mixdog_core_session::session::turn_draft::DraftThought { thought, behind: self.text.len() }),
@@ -45,7 +46,7 @@ impl Observed {
     /// `markAssistantMessageCommitted`: the message holds what was drafted of it.
     pub(super) fn message_committed(&mut self) {
         self.text.clear();
-        self.reasoning.clear();
+        self.thought = false;
         self.undrafted_thoughts.clear();
         self.calls.clear();
         self.drafted_text = 0;

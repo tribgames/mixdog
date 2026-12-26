@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use mixdog_agent::run::DroppedTool;
+use mixdog_ai::providers::google::traits::is_gemini_family_model;
 use mixdog_core_api::domain::provider::WirePin;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_store::schema::record::Header;
@@ -167,19 +168,19 @@ fn js_text(value: Option<&Value>) -> String {
     }
 }
 
-/// `routeSchemaFamily`: the schema rule of the wire a session's requests use.
+/// `routeSchemaFamily`: the schema rule of the wire a session's requests use: that of the wire pinned for its route, else the
+/// provider's, which on the Chat wire goes by the model's id.
 pub fn route_schema_family(header: &Header) -> &'static str {
     let provider = js_text(header.get("provider")).to_lowercase();
     let model = js_text(header.get("model")).to_lowercase();
-    let wire = header.get("wireRoute").and_then(|route| route.get("wire")).and_then(Value::as_str);
-    if provider == "antigravity-oauth" && model.starts_with("claude-") {
-        "antigravity-claude"
-    } else if provider == "gemini" || model.starts_with("gemini-") || model.contains("/gemini-") {
-        "gemini"
-    } else if matches!(provider.as_str(), "anthropic" | "anthropic-oauth") || wire == Some("messages") {
-        "anthropic"
-    } else {
-        "openai"
+    match Route::of(header).wire.as_deref() {
+        Some("messages") => "anthropic",
+        Some("gemini") => "gemini",
+        Some("responses") => "openai",
+        _ if provider == "antigravity-oauth" && model.starts_with("claude-") => "antigravity-claude",
+        _ if provider == "gemini" || is_gemini_family_model(&model) => "gemini",
+        _ if matches!(provider.as_str(), "anthropic" | "anthropic-oauth") => "anthropic",
+        _ => "openai",
     }
 }
 
@@ -262,6 +263,33 @@ mod tests {
         assert_eq!(store.held(), 1);
         assert!(store.excluded(&s1, &route).is_empty());
         assert_eq!(store.excluded(&s2, &route).len(), 1);
+    }
+
+    /// The rule is that of the wire the session is pinned to for its route, else of the model as the adapters read its id; a pin of
+    /// another route says nothing.
+    #[test]
+    fn the_schema_rule_is_the_pinned_wires_else_the_models() {
+        let family = |provider: &str, model: &str, pinned: Option<(&str, &str)>| {
+            let mut route = header(json!({ "provider": provider, "model": model }));
+            if let Some((of, wire)) = pinned {
+                route.insert("wireRoute".into(), json!({ "provider": provider, "model": of, "wire": wire }));
+            }
+            route_schema_family(&route)
+        };
+        for (model, pinned, expected) in [
+            ("google/gemini-3", None, "gemini"),
+            ("google/gemini-3", Some(("google/gemini-3", "chat")), "gemini"),
+            ("google/gemini-3", Some(("google/gemini-3", "messages")), "anthropic"),
+            ("google/gemini-3", Some(("google/gemini-3", "responses")), "openai"),
+            ("other", Some(("other", "gemini")), "gemini"),
+            ("other", Some(("other", "messages")), "anthropic"),
+            ("other", Some(("left", "messages")), "openai"),
+            ("other", None, "openai"),
+        ] {
+            assert_eq!(family("custom-gw", model, pinned), expected, "{model} {pinned:?}");
+        }
+        assert_eq!(family("antigravity-oauth", "claude-sonnet-4-6", None), "antigravity-claude");
+        assert_eq!(family("anthropic-oauth", "claude-sonnet-4-6", None), "anthropic");
     }
 
     /// `dropSessionTool` / `droppedOnRoute`: a tool the provider rejected stays out on the route it was rejected on and is sent

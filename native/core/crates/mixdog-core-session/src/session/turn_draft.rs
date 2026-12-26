@@ -22,6 +22,11 @@ impl DraftThought {
         serde_json::json!({ "id": id.as_str(), "behind": self.behind, "text": text, "startedAt": started_at, "at": at, "redacted": redacted })
     }
 
+    /// It as the file tells it: `text` of its words, and its place in the text the file holds.
+    fn stored(&self, text: &str, behind: usize) -> Value {
+        Self { thought: Thought { text: text.to_owned(), ..self.thought.clone() }, behind }.told()
+    }
+
     fn read(told: &Value) -> Option<Self> {
         let thought = Thought {
             id: ItemId::from(told.get("id")?.as_str()?),
@@ -117,7 +122,10 @@ impl RunDraft {
         for told in DraftThought::all(body) {
             self.started = true;
             match self.thoughts.iter_mut().find(|held| held.thought.id == told.thought.id) {
-                Some(held) => held.grow(&told.thought),
+                Some(held) => {
+                    held.grow(&told.thought);
+                    held.behind = told.behind;
+                }
                 None => self.thoughts.push(told),
             }
         }
@@ -194,8 +202,8 @@ pub enum DraftWrite {
 #[derive(Default)]
 pub struct DraftJournal {
     text: String,
-    /// Each with what the file holds of its words (none: the file does not know it yet).
-    thoughts: Vec<(DraftThought, Option<String>)>,
+    /// Each with what the file holds of it, its words and its place (none: the file does not know it yet).
+    thoughts: Vec<(DraftThought, Option<(String, usize)>)>,
     calls: Vec<Value>,
     results: Vec<Value>,
     tools: Option<bool>,
@@ -288,10 +296,9 @@ impl DraftJournal {
         if let Some(tools) = body.get("tools").and_then(Value::as_bool) {
             self.tools = Some(tools);
         }
-        let text = marks.redact_settled(thread, &self.text);
-        let settled: Vec<String> = self.thoughts.iter().map(|(held, _)| marks.redact_settled(thread, &held.thought.text)).collect();
-        let kept = |((_, written), settled): (&(DraftThought, Option<String>), &String)| settled.starts_with(written.as_deref().unwrap_or_default());
-        if self.lost || !text.starts_with(self.written_text.as_str()) || !self.thoughts.iter().zip(&settled).all(kept) {
+        let (text, settled) = self.settled(marks, thread);
+        let kept = self.thoughts.iter().zip(&settled).all(|((_, written), (now, _))| written.as_ref().is_none_or(|(was, _)| now.starts_with(was.as_str())));
+        if self.lost || !text.starts_with(self.written_text.as_str()) || !kept {
             // What the file holds is no longer a prefix of the text as it is redacted now, or the file is gone: the whole
             // draft again, with the chunk's seal.
             let mut whole = self.reset(marks, thread);
@@ -307,9 +314,9 @@ impl DraftJournal {
         self.written_text = text;
         let mut thoughts = Vec::new();
         for ((held, written), settled) in self.thoughts.iter_mut().zip(settled) {
-            let from = written.as_ref().map(String::len);
-            if from != Some(settled.len()) {
-                thoughts.push(as_stored(marks, thread, &self.text, held, &settled[from.unwrap_or_default()..]));
+            if written.as_ref() != Some(&settled) {
+                let from = written.as_ref().map_or(0, |(was, _)| was.len());
+                thoughts.push(held.stored(&settled.0[from..], settled.1));
                 *written = Some(settled);
             }
         }
@@ -339,15 +346,24 @@ impl DraftJournal {
         Some((Value::Object(out), false))
     }
 
+    /// The message's text and each thought's words as the file may hold them now, with the thought's place in that text.
+    fn settled(&self, marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId) -> (String, Vec<(String, usize)>) {
+        let mut places: Vec<usize> = self.thoughts.iter().map(|(held, _)| held.behind).collect();
+        let text = marks.redact_settled(thread, &self.text, &mut places);
+        let words = self.thoughts.iter().map(|(held, _)| marks.redact_settled(thread, &held.thought.text, &mut []));
+        let thoughts = words.zip(places).collect();
+        (text, thoughts)
+    }
+
     /// The whole draft, redacted with the thread's values as they are now; `None` for an empty draft.
     pub fn reset(&mut self, marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId) -> Value {
         self.lost = false;
         self.written = true;
-        self.written_text = marks.redact_settled(thread, &self.text);
+        let (text, settled) = self.settled(marks, thread);
+        self.written_text = text;
         let mut thoughts = Vec::with_capacity(self.thoughts.len());
-        for (held, written) in &mut self.thoughts {
-            let settled = marks.redact_settled(thread, &held.thought.text);
-            thoughts.push(as_stored(marks, thread, &self.text, held, &settled));
+        for ((held, written), settled) in self.thoughts.iter_mut().zip(settled) {
+            thoughts.push(held.stored(&settled.0, settled.1));
             *written = Some(settled);
         }
         let mut out = serde_json::Map::new();
@@ -370,13 +386,6 @@ impl DraftJournal {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty() && self.thoughts.is_empty() && self.calls.is_empty() && self.results.is_empty() && self.tools.is_none()
     }
-}
-
-/// The thought `held` as the file tells it: `said` of its words, and its place in the message's `text` as redacted.
-fn as_stored(marks: &dyn super::seams::SensitiveMarks, thread: &ThreadId, text: &str, held: &DraftThought, said: &str) -> Value {
-    let before = serde_json::json!({ "role": "assistant", "content": text.get(..held.behind).unwrap_or(text) });
-    let behind = redact_row(marks, thread, &before)["content"].as_str().map_or(0, str::len);
-    DraftThought { thought: Thought { text: said.to_owned(), ..held.thought.clone() }, behind }.told()
 }
 
 /// Tool calls as an assistant message stores them: their arguments redacted.
@@ -458,6 +467,33 @@ mod tests {
             assert!("Is it right at all?".starts_with(&thought.text) && thought.text.len() > "Is it right".len(), "{thought:?}");
             draft.apply_file(&[], |iid| iid == "t", |_| false);
             assert_eq!(draft.thoughts, []);
+        }
+    }
+
+    /// A value whose first part came before a thought and whose rest came after it is one marker, which the thought stands behind
+    /// as it does in a stored row, however the file was written.
+    #[test]
+    fn a_drafted_thought_never_stands_inside_a_redacted_value() {
+        let marks = super::super::store::SensitiveMarksOf::new(std::sync::Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default()));
+        let thread = ThreadId::from("draft-border-test");
+        let fill = json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });
+        assert!(super::super::seams::SensitiveMarks::remember(&marks, &thread, &[fill]));
+        let mut journal = DraftJournal::default();
+        let said = "The code is 730";
+        let thought = json!([{ "id": "t", "behind": said.len(), "text": "why", "startedAt": 1, "at": 2, "redacted": false }]);
+        let mut file: Vec<Value> = [json!({ "text": said, "thoughts": thought }), json!({ "text": "215. It is right." })]
+            .iter()
+            .filter_map(|body| journal.chunk(body, &marks, &thread).map(|(written, _)| written))
+            .collect();
+        file.push(journal.reset(&marks, &thread));
+        for bodies in [&file[..2], &file[2..]] {
+            let mut draft = RunDraft::default();
+            draft.apply_file(bodies, |_| false, |_| false);
+            assert!(draft.text.starts_with("The code is [redacted]. It is"), "{draft:?}");
+            assert_eq!(
+                draft.thoughts.iter().map(|held| (held.behind, held.thought.text.as_str())).collect::<Vec<_>>(),
+                [("The code is [redacted]".len(), "why")]
+            );
         }
     }
 

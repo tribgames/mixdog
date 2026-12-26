@@ -336,7 +336,7 @@ pub(crate) struct AnthropicDecoder {
     /// The request asked for `thinking.display: "updates"` (`relayProgressUpdates`): reasoning streams no text, so thinking
     /// text is a progress update, relayed as [`StreamEvent::ProgressDelta`].
     relays_updates: bool,
-    /// The thinking block still open as text began: its reasoning is held ([`StreamEvent::ReasoningHeld`]) until its stop.
+    /// The thinking block still open as other output began: its reasoning is held ([`StreamEvent::ReasoningHeld`]) until its stop.
     held_thinking: Option<u64>,
     /// The thinking block the last relayed progress update belongs to (`progressIndex`).
     progress_index: Option<u64>,
@@ -700,7 +700,7 @@ impl AnthropicDecoder {
         }
     }
 
-    /// A block of text begins: the reasoning of a thinking block still open is held.
+    /// A block that is no thinking begins: the reasoning of a thinking block still open is held.
     fn hold_thinking(&mut self, out: &mut Vec<StreamEvent>) {
         if self.relays_updates || self.held_thinking.is_some() {
             return;
@@ -743,10 +743,13 @@ impl AnthropicDecoder {
         if crate::providers::js_value::truthy(block.get("type").unwrap_or(&Value::Null)) {
             self.output_started(out);
         }
+        match block.get("type").and_then(Value::as_str) {
+            Some("thinking" | "redacted_thinking") => self.release_thinking(out),
+            _ => self.hold_thinking(out),
+        }
         let text_of = |field: &str| block.get(field).and_then(Value::as_str).unwrap_or("").to_owned();
         match block.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => {
-                self.hold_thinking(out);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Text, phase: None });
                 let citations = block.get("citations").and_then(Value::as_array).cloned().unwrap_or_default();
                 let has_text = block.get("text").is_some();
@@ -759,7 +762,6 @@ impl AnthropicDecoder {
                 }
             }
             "thinking" => {
-                self.release_thinking(out);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None });
                 // Thinking that shows no text may stream nothing until the signature: the opening can be the only sign.
                 out.push(StreamEvent::Progress(ProgressKind::Reasoning));
@@ -771,7 +773,6 @@ impl AnthropicDecoder {
             }
             "redacted_thinking" => {
                 self.has_thinking = true;
-                self.release_thinking(out);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None });
                 out.push(StreamEvent::Progress(ProgressKind::Reasoning));
                 out.push(StreamEvent::ReasoningRedacted);
@@ -1439,10 +1440,10 @@ mod tests {
         );
     }
 
-    /// Text that begins while a thinking block is open holds that block's reasoning until its stop; a block that ended first is held
+    /// Text or a call that begins while a thinking block is open holds that block's reasoning until its stop; a block that ended first is held
     /// by nothing, and one whose words are redacted says so.
     #[test]
-    fn a_thinking_block_open_as_the_text_begins_is_held_until_it_stops() {
+    fn a_thinking_block_open_as_other_output_begins_is_held_until_it_stops() {
         let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
         let delta = |index: u64, delta: Value| json!({ "type": "content_block_delta", "index": index, "delta": delta });
         let stop = |index: u64| json!({ "type": "content_block_stop", "index": index });
@@ -1461,6 +1462,11 @@ mod tests {
             thinks(2, "late"),
             stop(2),
             stop(3),
+            start(4, thinking()),
+            start(5, json!({ "type": "tool_use", "id": "c1", "name": "read", "input": {} })),
+            thinks(4, "last"),
+            stop(4),
+            stop(5),
         ])
         .expect("decoded");
         let told: Vec<StreamEvent> = events
@@ -1477,6 +1483,9 @@ mod tests {
                 StreamEvent::ReasoningHeld(true),
                 StreamEvent::TextDelta("answer".into()),
                 StreamEvent::ReasoningDelta("late".into()),
+                StreamEvent::ReasoningHeld(false),
+                StreamEvent::ReasoningHeld(true),
+                StreamEvent::ReasoningDelta("last".into()),
                 StreamEvent::ReasoningHeld(false),
             ]
         );

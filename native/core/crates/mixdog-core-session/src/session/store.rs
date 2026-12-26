@@ -5157,8 +5157,8 @@ impl super::seams::SensitiveMarks for SensitiveMarksOf {
         }
     }
 
-    fn redact_settled(&self, thread: &ThreadId, text: &str) -> String {
-        self.store.redact_settled_text(thread.as_str(), text)
+    fn redact_settled(&self, thread: &ThreadId, text: &str, places: &mut [usize]) -> String {
+        self.store.redact_settled_text(thread.as_str(), text, places)
     }
 }
 /// [`super::seams::CloseIngest`] over the memory module's `ingest_session` action; `None` when

@@ -40,7 +40,7 @@ pub(super) fn stopped_prompt(input: &AgentMessage, reason: mixdog_agent::interru
         current_user_text: input.text(),
         response_started: false,
         partial_assistant: String::new(),
-        partial_reasoning: String::new(),
+        thought: false,
         observed_tool_calls: Vec::new(),
         observed_tool_results: Vec::new(),
         phase: Phase::Streaming,
@@ -79,7 +79,7 @@ pub(super) async fn close_cancelled(
         current_user_text: input_text.to_owned(),
         response_started: seen.started,
         partial_assistant: seen.text,
-        partial_reasoning: seen.reasoning,
+        thought: seen.thought,
         observed_tool_calls: seen.calls,
         observed_tool_results: seen.results,
         phase: if seen.tools { Phase::Tools } else { Phase::Streaming },
@@ -249,14 +249,14 @@ pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mix
     let calls =
         message_of(&json!({ "role": "assistant", "content": "", "toolCalls": draft.calls })).map(|message| message.tool_calls().to_vec()).unwrap_or_default();
     let results = draft.results.iter().filter_map(|row| message_of(row).ok()).collect();
-    let partial_reasoning = draft.thoughts.iter().map(|held| held.thought.text.as_str()).collect();
+    let thought = draft.thoughts.iter().any(|held| held.thought.shows());
     let mut shown = drafted_segments(&draft.text, draft.thoughts);
     let finalized = finalize_interrupted_turn(Interrupted {
         transcript,
         current_user_text: input.map(|at| known[at].1.text()).unwrap_or_default(),
         response_started: draft.started || answered,
         partial_assistant: draft.text,
-        partial_reasoning,
+        thought,
         observed_tool_calls: calls,
         observed_tool_results: results,
         phase: if draft.tools { Phase::Tools } else { Phase::Streaming },

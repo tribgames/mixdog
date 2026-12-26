@@ -556,6 +556,14 @@ async fn words_a_thought_gets_after_the_text_began_stand_ahead_of_it() {
         assert_eq!(shown_rows(&turn.handle.view_items()), expected);
         assert_eq!(reopened_rows(turn).await, expected, "the reopened rows");
     }
+    // A call that begins meanwhile comes after it too.
+    let called =
+        vec![StreamEvent::ReasoningHeld(true), begins("c1"), tool_call("c1", "echo"), thinks("late words"), StreamEvent::ReasoningHeld(false), tool_use()];
+    let turn = start_cut_turn(vec![(called, None), (vec![says("Done."), done()], None)], Vec::new()).await;
+    until_settled(&turn.handle).await;
+    let expected = ["thinking [\"late words\"]", "card c1", "Done."];
+    assert_eq!(shown_rows(&turn.handle.view_items()), expected);
+    assert_eq!(reopened_rows(turn).await, expected, "the reopened rows");
     // A block that says nothing after all shows nothing.
     let silent = vec![StreamEvent::ReasoningHeld(true), says("The answer."), StreamEvent::ReasoningHeld(false), done()];
     let turn = start_cut_turn(vec![(silent, None)], Vec::new()).await;
@@ -599,14 +607,15 @@ async fn a_redacted_thought_keeps_its_line() {
 async fn a_thought_a_crash_cut_is_kept_and_never_sent() {
     let thinks = |text: &str| StreamEvent::ReasoningDelta(text.into());
     let says = |text: &str| StreamEvent::TextDelta(text.into());
-    for (streamed, expected) in [
-        (vec![thinks("weighing")], vec!["thinking [\"weighing\"]"]),
-        (vec![says("Half."), thinks("weighing")], vec!["Half.", "thinking [\"weighing\"]"]),
-        (vec![thinks("one"), says("Half."), thinks("weighing")], vec!["thinking [\"one\"]", "Half.", "thinking [\"weighing\"]"]),
+    for (streamed, drafted, expected) in [
+        (vec![thinks("weighing")], "weighing", vec!["thinking [\"weighing\"]"]),
+        (vec![says("Half."), thinks("weighing")], "weighing", vec!["Half.", "thinking [\"weighing\"]"]),
+        (vec![thinks("one"), says("Half."), thinks("weighing")], "weighing", vec!["thinking [\"one\"]", "Half.", "thinking [\"weighing\"]"]),
+        (vec![StreamEvent::ReasoningRedacted], "\"redacted\":true", vec!["thinking []"]),
     ] {
         let script = vec![([streamed, vec![StreamEvent::ProviderKeepalive]].concat(), None), (vec![says("Going on."), done()], None)];
         let turn = start_cut_turn(script, vec![(0, Arc::new(tokio::sync::Notify::new()))]).await;
-        until_drafted(&turn, "weighing").await;
+        until_drafted(&turn, drafted).await;
         // The process ends here: what the next one finds is the log and the draft file.
         let next = Rig::new();
         for (_, record) in turn.rig.store.records(&turn.id) {

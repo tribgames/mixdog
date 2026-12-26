@@ -191,7 +191,7 @@ pub struct ResponsesDecoder {
     /// these and not by its id, which some routes change between an item's events.
     open_reasoning: HashSet<(&'static str, u64)>,
     reasoning_emitted: bool,
-    /// The reasoning items begun and not done, by their place in the response, and the one still open as a message began: its
+    /// The reasoning items begun and not done, by their place in the response, and the one still open as other output began: its
     /// reasoning is held ([`StreamEvent::ReasoningHeld`]) until it is done.
     reasoning_items: Vec<u64>,
     held_item: Option<u64>,
@@ -940,22 +940,18 @@ impl ResponsesDecoder {
         Ok(())
     }
 
-    /// The item `added` begins: a message holds the reasoning of an item still open, and a new reasoning item ends the hold.
+    /// The item `added` begins: any but reasoning holds the reasoning of an item still open, which a new reasoning item ends.
     fn hold_reasoning(&mut self, added: &Value, item: &Value, out: &mut Vec<StreamEvent>) {
-        match str_of(item, "type") {
-            "message" if self.held_item.is_none() => {
-                self.held_item = self.reasoning_items.last().copied();
-                if self.held_item.is_some() {
-                    out.push(StreamEvent::ReasoningHeld(true));
-                }
+        if str_of(item, "type") == "reasoning" {
+            if self.held_item.take().is_some() {
+                out.push(StreamEvent::ReasoningHeld(false));
             }
-            "reasoning" => {
-                if self.held_item.take().is_some() {
-                    out.push(StreamEvent::ReasoningHeld(false));
-                }
-                self.reasoning_items.extend(added.get("output_index").and_then(Value::as_u64));
+            self.reasoning_items.extend(added.get("output_index").and_then(Value::as_u64));
+        } else if self.held_item.is_none() {
+            self.held_item = self.reasoning_items.last().copied();
+            if self.held_item.is_some() {
+                out.push(StreamEvent::ReasoningHeld(true));
             }
-            _ => {}
         }
     }
 
@@ -1971,10 +1967,10 @@ mod split_read_tests {
         assert_eq!(reasoning_of(&[streamed, done(&item), completed(json!([item]))]), "First.\n\nSecond.");
     }
 
-    /// A message that begins while a reasoning item is not done holds that item's reasoning until it is; one that ended first is
+    /// A message or a call that begins while a reasoning item is not done holds that item's reasoning until it is; one that ended first is
     /// held by nothing.
     #[test]
-    fn a_reasoning_item_open_as_the_message_begins_is_held_until_it_is_done() {
+    fn a_reasoning_item_open_as_other_output_begins_is_held_until_it_is_done() {
         let added = |index: u64, item: Value| json!({ "type": "response.output_item.added", "output_index": index, "item": item });
         let done = |index: u64, item: Value| json!({ "type": "response.output_item.done", "output_index": index, "item": item });
         let reasoning = |id: &str, parts: Value| json!({ "type": "reasoning", "id": id, "summary": parts });
@@ -1991,6 +1987,9 @@ mod split_read_tests {
             says(3, "m2", "two"),
             late,
             done(2, reasoning("r2", json!([{ "type": "summary_text", "text": "late" }]))),
+            added(4, reasoning("r3", json!([]))),
+            added(5, json!({ "type": "function_call", "id": "fc1", "call_id": "c1", "name": "read", "arguments": "" })),
+            done(4, reasoning("r3", json!([{ "type": "summary_text", "text": "last" }]))),
             json!({ "type": "response.completed", "response": { "id": "resp_1", "status": "completed", "output": [] } }),
         ];
         let wire: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
@@ -2006,6 +2005,9 @@ mod split_read_tests {
                 &StreamEvent::ReasoningHeld(true),
                 &StreamEvent::TextDelta("two".into()),
                 &StreamEvent::ReasoningDelta("late".into()),
+                &StreamEvent::ReasoningHeld(false),
+                &StreamEvent::ReasoningHeld(true),
+                &StreamEvent::ReasoningDelta("\n\nlast".into()),
                 &StreamEvent::ReasoningHeld(false),
             ]
         );

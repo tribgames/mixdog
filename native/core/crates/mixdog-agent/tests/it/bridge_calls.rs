@@ -1379,7 +1379,7 @@ async fn drive(scenario: &Value, run: Run, harness: &Harness) -> Driven {
                 current_user_text: "go".to_owned(),
                 response_started: !calls.is_empty() || !results.is_empty(),
                 partial_assistant: String::new(),
-                partial_reasoning: String::new(),
+                thought: false,
                 phase: if calls.is_empty() { Phase::Streaming } else { Phase::Tools },
                 observed_tool_calls: calls,
                 observed_tool_results: results,
