@@ -110,6 +110,22 @@ test('a finished turn is one line over its last words, and opens in order', () =
   assert.equal(fold(rows, { style: 'full' }), rows, 'and nothing folds in the third style');
 });
 
+test('a reply is copied and quoted by the words under the line, and by all of them where all show', () => {
+  const items = [user('u'), said('a1'), read('t1'), said('a2'), read('t2'), said('a3'), done('d')];
+  const rows = rowsOf(items);
+  const copied = (shown) => shown.findLast((row) => row._tag === 'AssistantPart').copyText;
+  const open = new Map([[fold(rows)[1].rows[0].key, true]]);
+  for (const style of ['concise', 'answer']) {
+    assert.equal(copied(fold(rows, { style })), 'words a3');
+    assert.equal(copied(fold(rows, { style, chosen: open })), 'words a3', 'opened, the words over the answer are work');
+  }
+  assert.equal(copied(fold(rows, { style: 'full' })), 'words a1\n\nwords a2\n\nwords a3');
+  const plain = rowsOf([user('u'), said('a1'), said('a2'), done('d')]);
+  assert.equal(copied(fold(plain)), 'words a1\n\nwords a2', 'without work nothing folds');
+  const answers = [user('u'), read('t1'), user('m', { steered: true }), said('a1'), said('a2'), done('d')];
+  assert.equal(copied(fold(rowsOf(answers))), 'words a1\n\nwords a2', 'both stand after the line');
+});
+
 test('opened, words are known by the calls they led to, which stand under them', () => {
   const edit = read('e1', { name: 'apply_patch', args: { patch: '*** Update File: a.ts' } });
   const items = [

@@ -12,8 +12,11 @@ use base64::engine::general_purpose::STANDARD;
 use mixdog_core_api::CoreError;
 use mixdog_core_base::support::failed;
 use mixdog_js::JsRegex;
+use mixdog_protocol::message_class::user_text::Blobs;
+use mixdog_protocol::message_class::user_text::UserText;
 use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
+use mixdog_store::blobs::LaneBlobs;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -141,18 +144,56 @@ pub(super) fn hydrate(store: &AttachmentStore, lane: &InLane<InteractiveIo>, mut
     Ok(Value::Object(out))
 }
 
+/// The line the client sends ahead of an image for the model: its name and sizes (`image_metadata_text`), the place an upload was
+/// put at.
+static IMAGE_CAPTION: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[(?:Image|Image source|Uploaded to the server): [^\r\n]+\]$", ""));
+
+fn is_image(part: &Value) -> bool {
+    matches!(part.get("type").and_then(Value::as_str), Some("image" | "input_image"))
+}
+
+/// The caption of the image at `at`: the text part ahead of it, when it reads as one and is not what the person `typed`.
+fn image_caption<'a>(content: &'a [Value], at: usize, typed: Option<&str>) -> Option<&'a str> {
+    let part = content.get(at.checked_sub(1)?)?;
+    let plain = part.get("type").and_then(Value::as_str) == Some("text") && reference_of(part).is_none();
+    let text = part.get("text").and_then(Value::as_str).filter(|_| plain)?;
+    let caption = text.split('\n').all(|line| IMAGE_CAPTION.is_match(line));
+    let own = typed.is_some_and(|typed| mixdog_js::js_trim(typed) == mixdog_js::js_trim(text));
+    (caption && !own).then_some(text)
+}
+
+/// The parts of a prompt without the captions of its images, which go back to a composer with the images themselves.
+pub(super) fn without_captions(content: &[Value], typed: Option<&str>) -> Vec<Value> {
+    let captions = |at: usize| content.get(at + 1).is_some_and(is_image) && image_caption(content, at + 1, typed).is_some();
+    content.iter().enumerate().filter(|(at, _)| !captions(*at)).map(|(_, part)| part.clone()).collect()
+}
+
+/// The row's text of a prompt with images without the lines that stand for them: a composer holds the images themselves, and
+/// sends their captions again. `None` for a prompt without an image.
+fn text_beside_images(blobs: &dyn Blobs, content: &[Value], typed: Option<&str>) -> Option<String> {
+    content.iter().any(is_image).then(|| {
+        let written = without_captions(content, typed).into_iter().filter(|part| !is_image(part)).collect();
+        UserText::new(blobs).text(Some(&Value::Array(written)))
+    })
+}
+
 /// `restorableAttachmentsFromPrompt(content, rowText)` (`attachments/prompt-restore.mjs`): the composer's restore
 /// payload of a stored, materialized user prompt, as references. The n-th `textKind` reference part belongs to the
 /// n-th `[Pasted text #n …]` / `[File #n …]` token of the row's text (a `[File #n: name]` token of a binary file
 /// takes none); each image reference part is an entry under its `pasteId`, else the id of the image token at its
-/// position, else the next free id. Answers `(pastedTexts, pastedImages)`, each `None` when empty.
-pub(super) fn restorable_attachments(content: &[Value], row_text: &str) -> (Option<Value>, Option<Value>) {
+/// position, else the next free id, with its [`image_caption`]. Answers `(pastedTexts, pastedImages)`, each `None` when empty.
+pub(super) fn restorable_attachments(content: &[Value], row_text: &str, typed: Option<&str>) -> (Option<Value>, Option<Value>) {
     let kind = |part: &Value| part.get("type").and_then(Value::as_str).map(str::to_owned);
     let text_refs: Vec<&Value> = content
         .iter()
         .filter(|part| kind(part).as_deref() == Some("text") && reference_of(part).is_some() && matches!(text_kind(part).as_deref(), Some("paste" | "file")))
         .collect();
-    let image_refs: Vec<&Value> = content.iter().filter(|part| kind(part).as_deref() == Some("image") && reference_of(part).is_some()).collect();
+    let image_refs: Vec<(&Value, Option<&str>)> = content
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| kind(part).as_deref() == Some("image") && reference_of(part).is_some())
+        .map(|(at, part)| (part, image_caption(content, at, typed)))
+        .collect();
 
     let texts = restorable_texts(&text_refs, row_text);
     let images = restorable_images(&image_refs, row_text, &texts);
@@ -217,12 +258,12 @@ fn restorable_texts(text_refs: &[&Value], row_text: &str) -> BTreeMap<u64, Value
 
 /// The pasted-image entries by id: a part's `pasteId`, else the id of the image token at its position, else the next id no
 /// text or image token holds.
-fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64, Value>) -> BTreeMap<u64, Value> {
+fn restorable_images(image_refs: &[(&Value, Option<&str>)], row_text: &str, texts: &BTreeMap<u64, Value>) -> BTreeMap<u64, Value> {
     let image_ids: Vec<u64> = IMAGE_TOKEN.captures_iter(row_text).map(|token| token.get(1).map_or(0, token_number)).collect();
     let mut used: std::collections::BTreeSet<u64> = texts.keys().copied().chain(image_ids.iter().copied()).collect();
     let mut next_id = 1;
     let mut images: BTreeMap<u64, Value> = BTreeMap::new();
-    for (index, part) in image_refs.iter().enumerate() {
+    for (index, (part, caption)) in image_refs.iter().enumerate() {
         // `Number(part.pasteId) || imageIds[index] || 0`.
         let paste_id = match part.get("pasteId") {
             Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
@@ -253,6 +294,9 @@ fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64
                 entry.insert(key.into(), Value::from(value));
             }
         }
+        if let Some(caption) = caption {
+            entry.insert("metadataText".into(), Value::from(*caption));
+        }
         // The place the image was sent at: the entries are keyed by id, which lists them numerically.
         entry.insert("order".into(), Value::from(index));
         images.insert(id, Value::Object(entry));
@@ -265,20 +309,25 @@ pub(super) const REWIND_FILES_REFUSAL: &str = "this message has PDF/Office attac
 
 /// The restore payload of a rewind to the stored prompt `content` whose row shows `row_text` (`rewindToItem`,
 /// `rewind.mjs`): refused untouched when the composer cannot hold its file parts, else its pasted texts and images
-/// and its file parts with their bytes (`hydrateTolerantly`). `None` for a prompt that is plain text.
+/// and its file parts with their bytes (`hydrateTolerantly`), and for a prompt with images the `text` that goes back
+/// beside them; `typed` is the text the client said the person wrote. `None` for a prompt that is plain text.
 pub(super) fn rewind_restore(
     store: &AttachmentStore,
     lane: &InLane<InteractiveIo>,
     content: &Value,
     row_text: &str,
+    typed: Option<&str>,
     restore_files: bool,
 ) -> Result<Option<Value>, CoreError> {
     let Some(parts) = content.as_array() else { return Ok(None) };
     if !restore_files && parts.iter().any(|part| part.get("type").and_then(Value::as_str) == Some("file")) {
         return Err(failed("thread", REWIND_FILES_REFUSAL));
     }
-    let (texts, images) = restorable_attachments(parts, row_text);
+    let (texts, images) = restorable_attachments(parts, row_text, typed);
     let mut raw = Map::new();
+    if let Some(text) = text_beside_images(&LaneBlobs { blobs: &store.0, lane }, parts, typed) {
+        raw.insert("text".into(), Value::String(text));
+    }
     if let Some(images) = images {
         raw.insert("pastedImages".into(), images);
     }
@@ -315,7 +364,7 @@ mod rewind_tests {
             json!({ "type": "text", "textKind": "paste", "text": "inline, no reference" }),
         ];
         let text = "look [Pasted text #3 +2 lines] [File #1: r.pdf] [File #2: n.md] [Image #7] [Image #9]";
-        let (texts, images) = restorable_attachments(&content, text);
+        let (texts, images) = restorable_attachments(&content, text, None);
         assert_eq!(
             texts,
             Some(json!({
@@ -332,12 +381,12 @@ mod rewind_tests {
             }))
         );
         // No token, no entry; an image without an id takes the next id nothing uses.
-        let (texts, images) = restorable_attachments(&content[..5], "look [Image #1]");
+        let (texts, images) = restorable_attachments(&content[..5], "look [Image #1]", None);
         assert_eq!(texts, None);
         assert_eq!(images.unwrap()["7"]["attachmentRef"], json!(reference('c')));
-        let (_, images) = restorable_attachments(&content[3..6], "see [File #1: n.md]");
+        let (_, images) = restorable_attachments(&content[3..6], "see [File #1: n.md]", None);
         assert_eq!(images.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["2", "7"], "the file took 1, the pasteId 7");
-        assert_eq!(restorable_attachments(&[json!({ "type": "text", "text": "plain" })], "plain"), (None, None));
+        assert_eq!(restorable_attachments(&[json!({ "type": "text", "text": "plain" })], "plain", None), (None, None));
     }
 
     /// A queued prompt taken back to the composer: its images were sent as [b (id 2), a (id 1)]; the reply's table, keyed by

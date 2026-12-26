@@ -385,15 +385,16 @@ async fn stored_prompt_with_attachments(rig: &Rig) -> StoredPrompt {
     let (paste, image, pdf) = (blob(b"pasted body"), blob(&[1, 2, 3]), blob(b"%PDF-1.7"));
     let gone = "e".repeat(64);
     let content = json!([
-        { "type": "text", "text": "see [Pasted text #1 +1 lines] [Image #2] [Image #3]" },
+        { "type": "text", "text": "see " },
         { "type": "text", "textKind": "paste", "attachmentRef": paste, "sizeBytes": 11 },
+        { "type": "text", "text": " [Image #2] [Image #3]" },
         { "type": "image", "attachmentRef": image, "sizeBytes": 3, "mimeType": "image/png" },
         { "type": "image", "attachmentRef": gone, "sizeBytes": 4, "mimeType": "image/png" },
         { "type": "file", "attachmentRef": pdf, "mimeType": "application/pdf", "filename": "r.pdf" },
     ]);
     let record: mixdog_store::schema::record::ItemRecord = serde_json::from_value(json!({
         "iid": "u1", "role": "user", "form": "message", "model": true, "visible": true, "refs": [],
-        "prompt": { "inline": "see [Pasted text #1 +1 lines] [Image #2] [Image #3]" },
+        "prompt": { "inline": "see \n[Pasted text #1 +1 lines]\n [Image #2] [Image #3]" },
         "body": { "inline": { "role": "user", "content": content } },
     }))
     .expect("an item record");

@@ -480,7 +480,7 @@ async fn a_rewind_hands_back_the_prompts_attachments_and_counts_the_one_that_is_
     let id = stored.handle.id.clone();
     let reply = stored.handle.request(request("thread/rewind", json!({ "threadId": id, "opId": "op-r2", "itemId": "u1" }), "op-r2")).await.expect("rewind");
     let Reply::Value(value) = reply else { panic!("a value") };
-    assert_eq!(value["text"], json!("see [Pasted text #1 +1 lines] [Image #2] [Image #3]"), "{value}");
+    assert_eq!(value["text"], json!("see \n[Pasted text #1 +1 lines]\n [Image #2] [Image #3]"), "{value}");
     assert_eq!(
         value["pastedTexts"],
         json!({ "1": { "id": 1, "source": "paste", "attachmentRef": stored.paste, "sizeBytes": 11, "text": "pasted body" } }),

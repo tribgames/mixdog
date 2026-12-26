@@ -1247,6 +1247,9 @@ impl SessionHandle {
             notice: None,
         };
         if let Some(restore) = restore {
+            if let Some(text) = restore.get("text").and_then(Value::as_str) {
+                offer.text = text.to_owned();
+            }
             if let Some(v) = restore.get("pastedTexts")
                 && let Ok(parsed) = serde_json::from_value(v.clone())
             {

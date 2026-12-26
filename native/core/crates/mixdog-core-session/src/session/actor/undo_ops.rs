@@ -146,8 +146,12 @@ impl SessionActor {
     pub(super) fn undo_snapshot(&self) -> UndoActorSnapshot {
         let pending_undo = pending_undo_from_header(&self.projected.header).or_else(|| pending_undo_from_header(&self.acked.header));
         let cwd = self.projected.header.get("cwd").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let queued_entries =
-            self.projected.queue.iter().map(|q| UndoQueuedEntry { qid: q.qid.clone(), entry: q.entry.clone(), text: Taken::of(q).text }).collect();
+        // The preview names a prompt of images alone by their captions.
+        let named = |queued: &Queued| {
+            let text = Taken::of(queued).text;
+            if mixdog_js::js_trim(&text).is_empty() { message_text(queued.entry["message"].clone()) } else { text }
+        };
+        let queued_entries = self.projected.queue.iter().map(|q| UndoQueuedEntry { qid: q.qid.clone(), entry: q.entry.clone(), text: named(q) }).collect();
         UndoActorSnapshot {
             stamp: self.undo_activity_stamp(),
             history_rev: self.acked.history_rev,

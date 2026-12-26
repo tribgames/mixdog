@@ -1096,7 +1096,9 @@ fn run_stop_reply(
     facts: &stop::Facts,
 ) -> Value {
     let mut reply = stop_reply(Some(turn), true);
-    reply["restoreText"] = json!(decision.restore_text);
+    // The prompt read back with its images: their captions are with them.
+    let written = restored.filter(|_| !decision.restore_text.is_empty()).and_then(|restored| restored["text"].as_str());
+    reply["restoreText"] = json!(written.map_or(decision.restore_text.as_str(), mixdog_js::js_trim));
     reply["restoredSubmissionIds"] = json!(decision.restored_ids);
     if let Some(id) = restore_id.filter(|_| !decision.restore_text.is_empty()) {
         reply["restoreId"] = json!(id);
