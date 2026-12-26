@@ -1098,7 +1098,7 @@ impl LeadSurfaceHost {
                     Some(reason) => reason,
                     None => return Ok(None),
                 },
-                FoldPoint::Compacted => "compaction",
+                FoldPoint::Compacted => sent_list::lost_in_turn(&header),
             };
             let (composed, denied) = match precomposed.take() {
                 Some((for_header, composed, denied)) if for_header == header => (composed, denied),
@@ -1397,7 +1397,7 @@ impl LeadSurfaceHost {
             if s.threads.patch_header_if(thread, expect, change.set, change.unset).await.map_err(|error| port(thread, error))?.is_none() {
                 if moved {
                     let reason = if matches!(point, FoldPoint::Compacted) {
-                        "compaction"
+                        sent_list::lost_in_turn(&header)
                     } else {
                         sent_list::lost(&header, s.sent_prefix.as_ref()).unwrap_or("account")
                     };
@@ -1571,14 +1571,15 @@ impl TurnSettings for LeadSurfaceHost {
 
     async fn migrate_exposure_with_pending(&self, thread: &ThreadId, unanswered: bool) -> Result<Option<Header>, String> {
         let renewing = self.take_renewing(thread);
+        let renewed = self.renewed_for_route(thread).await?;
         if unanswered {
-            return Ok(None);
+            return Ok(renewed);
         }
         let s = &self.sources;
         loop {
             let header = s.threads.shared_header(thread).await.map_err(|error| port(thread, error)).map_err(|error| format!("{error:?}"))?;
             let Some(next) = self.migrate_exposure_of(&header, renewing)? else {
-                return Ok(None);
+                return Ok(renewed);
             };
             let change = header_diff(&header, &next);
             let expect = expected(&header, &change);
@@ -1596,6 +1597,16 @@ impl TurnSettings for LeadSurfaceHost {
 }
 
 impl LeadSurfaceHost {
+    /// The front of a thread that left its route since it last sent, written anew for the first request to the other one; the
+    /// header where that moved it.
+    async fn renewed_for_route(&self, thread: &ThreadId) -> Result<Option<Header>, String> {
+        let header = self.sources.threads.shared_header(thread).await.map_err(|error| format!("{:?}", port(thread, error)))?;
+        if !sent_list::route_left(&header) {
+            return Ok(None);
+        }
+        Ok(self.fold_compacted(thread).await?.filter(|next| request_prefix(&header) != request_prefix(next)))
+    }
+
     /// Folds the live MCP servers of a thread whose first turn has not folded yet into its boot catalog and
     /// manifest in place, so repeated status reads reflect servers as they become ready. The first turn's fold
     /// clears `deferredInitialRefreshPending` in the same write that lands what it sends, and this write is
@@ -2251,7 +2262,7 @@ enum FoldPoint {
     /// A turn's start: only when its first request writes the conversation anew anyway. `owed`: the sent list is one to replace
     /// then (`sent_list::owed`).
     TurnStart { owed: bool },
-    /// The request that follows a compaction of the running turn.
+    /// The request that follows a compaction of the running turn, or its move to another route or account.
     Compacted,
 }
 /// `leadRosterRevision(parts)` (`role-instructions.mjs:413`): the bot roster a Lead's prompt lists (its

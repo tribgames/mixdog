@@ -281,6 +281,15 @@ impl Pool {
         Arc::new(owned)
     }
 
+    /// The refusal of a held front ([`mixdog_core_api::domain::provider::RequestOptions::front_held`]) that `account` was not the last to be sent.
+    fn front_refusal(&self, request: &ModelRequest, account: &str) -> Option<ProviderError> {
+        if !request.options.front_held {
+            return None;
+        }
+        let served = request.messages.iter().rev().find_map(|message| message.account_routing.as_ref().filter(|routing| routing.provider == self.provider))?;
+        (served.account_id != account).then(|| ProviderError::tail_refused(mixdog_core_api::domain::cache_tail::TailRefusal::AccountMoved))
+    }
+
     /// `recordServingAccount`'s routing: `account` served; `binding` is the account the session stays bound to, when a
     /// roster walk bound it.
     fn routing(&self, account: &str, binding: Option<&str>) -> StreamEvent {
@@ -532,6 +541,9 @@ impl AccountSender<()> for KeySend {
     async fn send(&self, account: &str, _scoped: bool) -> Result<(), Failed> {
         // The pool's notice of the previous refusal reaches the caller before this key's request goes out.
         taken(&self.queue).await;
+        if let Some(refusal) = self.pool.front_refusal(&self.request, account) {
+            return Err(self.failed(refusal, false));
+        }
         self.request.options.send_identity.set_account(SentOn { account: account.to_owned(), home: self.home.clone() });
         let engine = self.pool.engines.pinned(account).await.map_err(|error| self.failed(error, false))?;
         let request = self.pool.history_for(&self.request, account, &self.home);
@@ -843,7 +855,11 @@ impl ProviderAdapter for KeyPoolAdapter {
             if let Some(gone) = self.pool.pin_off_roster(&request.model, request.options.account_pin.as_deref()).await {
                 return Err(pool_error(PoolError { cause: Cause::PinMissing, quota_exhausted: Some(gone) }));
             }
-            let send = self.pool.current_send(request, SentOn::current(self.pool.engines.home().await)).await?;
+            let home = self.pool.engines.home().await;
+            if let Some(refusal) = self.pool.front_refusal(&request, &home) {
+                return Err(refusal);
+            }
+            let send = self.pool.current_send(request, SentOn::current(home)).await?;
             return send.engine.attempt(send.request.clone()).await;
         };
         let queue: Queue = Arc::new(Mutex::new(Shared {

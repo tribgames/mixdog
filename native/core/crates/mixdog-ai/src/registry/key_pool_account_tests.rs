@@ -483,6 +483,46 @@ async fn an_account_at_its_limit_hands_the_same_request_to_the_next_account() {
         assert_eq!(*served.released.lock().unwrap(), ["s1"]);
     }
 }
+
+/// A held front reaches no other account than the one that was last sent it: neither the next of a walk, nor the current one
+/// a session returns to. Written anew it goes where the pool sends it.
+#[tokio::test]
+async fn a_held_front_is_sent_to_no_other_account() {
+    use mixdog_core_api::domain::cache_tail::TailRefusal;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, rotation) = roster(&dir).await;
+    let (a, b) = (engine("a", Some(quota_refusal())), engine("b", None));
+    let engines_of = |rotation| engines(rotation, &[(ID_A, &a), (ID_B, &b)]);
+    let served_by = |account: &str, front_held: bool| {
+        let mut request = (*request()).clone();
+        let mut answer = Message::new(mixdog_core_api::domain::provider::Role::Assistant, mixdog_core_api::domain::provider::Content::Text("t".into()));
+        answer.account_routing = Some(AccountRouting { provider: PROVIDER.into(), account_id: account.into(), session_account_id: None });
+        request.messages = vec![answer];
+        request.options.front_held = front_held;
+        Arc::new(request)
+    };
+    let refusal = async |pool: &KeyPoolAdapter, request| match pool.attempt(request).await {
+        Err(error) => error.tail_refusal,
+        Ok(mut stream) => loop {
+            match stream.next().await {
+                Some(Ok(_)) => {}
+                Some(Err(error)) => break error.tail_refusal,
+                None => break None,
+            }
+        },
+    };
+    let pool = KeyPoolAdapter::with_engines(PROVIDER, engine("primary", None), engines_of(Some(rotation)));
+    assert_eq!(refusal(&pool, served_by(ID_A, true)).await, Some(TailRefusal::AccountMoved));
+    assert_eq!((a.states.lock().unwrap().len(), b.states.lock().unwrap().len()), (1, 0), "nothing was sent to B");
+    assert_eq!(refusal(&pool, served_by(ID_A, false)).await, None);
+    assert_eq!(refusal(&pool, served_by(ID_B, true)).await, None);
+    assert_eq!(b.states.lock().unwrap().len(), 2);
+
+    let current = KeyPoolAdapter::with_engines(PROVIDER, engine("primary", None), engines_of(None));
+    assert_eq!(refusal(&current, served_by(ID_B, true)).await, Some(TailRefusal::AccountMoved), "the return to A");
+    assert_eq!(a.states.lock().unwrap().len(), 1);
+}
+
 fn reported(events: &[StreamEvent]) -> ProviderState {
     events.iter().find_map(|e| if let StreamEvent::ProviderState(state) = e { Some(state.clone()) } else { None }).expect("the answer's state")
 }

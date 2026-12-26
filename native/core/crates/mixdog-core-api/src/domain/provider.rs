@@ -1647,6 +1647,9 @@ pub struct RequestOptions {
     /// The provider account the route is pinned to: the send goes out on that account alone, never another and never
     /// changing the provider's selected account. `None`: the provider's own account policy picks.
     pub account_pin: Option<String>,
+    /// The tools and prompt are those the account of the newest answer was sent, whatever they would read now: an account pool
+    /// that would send them to another account sends nothing ([`super::cache_tail::TailRefusal::AccountMoved`]).
+    pub front_held: bool,
     /// What the request's model reads beside text and images: the registry sets it on every attempt from the source
     /// [`ProviderAdapter::media_support`] answers from, so the codec writes the audio and video that answer takes and no
     /// other. Unset, a codec writes none.
@@ -2436,6 +2439,7 @@ impl ProviderError {
             super::cache_tail::TailRefusal::Unjudged => {
                 "The session that owns this transcript could not be reached to check its prompt cache, so the request was not sent.".to_owned()
             }
+            super::cache_tail::TailRefusal::AccountMoved => "the conversation moved to another account".to_owned(),
         };
         err.tail_refusal = Some(refusal);
         err

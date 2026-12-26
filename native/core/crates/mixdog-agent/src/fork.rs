@@ -84,6 +84,7 @@ pub fn forked_request_stubbed(saved: &ModelRequest, reply: Option<&ModelResponse
     if has_reply && let Some(state) = reply.and_then(|r| r.provider_state.as_ref()) {
         options.provider_state = Some(state.clone());
     }
+    options.front_held |= reply.is_some_and(|reply| reply.account_routing.is_some());
     let mut messages = Vec::with_capacity(kept.len() + suffix.len());
     messages.extend_from_slice(kept);
     messages.extend(suffix);

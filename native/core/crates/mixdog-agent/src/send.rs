@@ -437,6 +437,7 @@ impl Run {
         options.max_output_tokens_override = self.max_output_override.take().or(options.max_output_tokens_override);
         // A failed reduction's leave is the request it was decided for: this one, and no later one.
         options.tail_unreduced = self.config.options.tail_unreduced.take();
+        options.front_held = self.env.mcp.is_some() && !self.front_renewed;
         if let Some(wiring) = &self.config.effort {
             options.effort_projection = wiring.carried(&self.messages);
         }
@@ -614,6 +615,11 @@ impl Run {
                 if let Some(ticket) = self.side_ticket.take() {
                     ticket.discard();
                 }
+                if refusal == TailRefusal::AccountMoved {
+                    self.renew_front().await?;
+                    self.readmitting = true;
+                    continue;
+                }
                 let Some(gate) = self.config.options.tail_gate.clone() else { return Err(AgentError::Provider(Box::new(failure.error))) };
                 let wait = match refusal {
                     TailRefusal::Rebuild(cold) => match gate.claim(cold) {
@@ -647,7 +653,7 @@ impl Run {
                     }
                     // Only optional attempts are skipped; a turn's is never. An owner on another host that could not be
                     // reached judged nothing, and nothing was sent: the failure is the turn's.
-                    TailRefusal::Skip(_) | TailRefusal::Unjudged => return Err(AgentError::Provider(Box::new(failure.error))),
+                    TailRefusal::Skip(_) | TailRefusal::Unjudged | TailRefusal::AccountMoved => return Err(AgentError::Provider(Box::new(failure.error))),
                 };
                 if let Some(ticket) = wait
                     && or_cancelled(&self.cancel, gate.0.wait_for(ticket)).await.is_none()

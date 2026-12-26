@@ -51,7 +51,8 @@ impl NextRequestSource {
         // Read as one load with the rows: the request carries the generation of the history it was built from.
         let generation = directory.deps().cache_tail.generation(thread.as_str(), header.get("cacheTailBook"));
         let prior = directory.model_context(thread).read().await.ok()?;
-        let (provider, request) = parts.next_request(thread, &header, &surface, (prior, generation), owners).await?;
+        let (provider, mut request) = parts.next_request(thread, &header, &surface, (prior, generation), owners).await?;
+        request.options.front_held = true;
         Some((header, SideMaterial { request: Arc::new(request), provider }))
     }
 
@@ -68,7 +69,8 @@ impl NextRequestSource {
         let surface = directory.deps().surfaces.surface(thread, &header);
         let generation = directory.deps().cache_tail.generation(thread.as_str(), header.get("cacheTailBook"));
         let prior = directory.model_context(thread).read().await.ok()?;
-        let (provider, request) = parts.next_request(thread, &header, &surface, (prior, generation), Owners::Any).await?;
+        let (provider, mut request) = parts.next_request(thread, &header, &surface, (prior, generation), Owners::Any).await?;
+        request.options.front_held = true;
         Some((Arc::new(header), SideMaterial { request: Arc::new(request), provider }))
     }
 
