@@ -30,9 +30,16 @@ test('으로/로: no 받침 or a ㄹ 받침 takes 로', () => {
   assert.equal(koParticle('봄', '으로/로'), '으로');
 });
 
-test('a Latin end reads as no 받침; a digit as its Korean reading', () => {
+test('a Latin end in l, m, n or ng has the 받침 it is read with, any other none; a digit as its Korean reading', () => {
   assert.equal(koParticle('Mixy', '이/가'), '가');
   assert.equal(koParticle('Mixy', '을/를'), '를');
+  assert.equal(koParticle('GPT-6.1-Sol', '은/는'), '은', '솔');
+  assert.equal(koParticle('GPT-6.1-Sol', '으로/로'), '로', '솔');
+  assert.equal(koParticle('Team', '이/가'), '이', '팀');
+  assert.equal(koParticle('Qwen', '으로/로'), '으로', '큐원');
+  assert.equal(koParticle('Samsung', '을/를'), '을', '삼성');
+  assert.equal(koParticle('LLM', '은/는'), '은', '엘엘엠');
+  assert.equal(koParticle('PNG', '을/를'), '를', '피엔지');
   assert.equal(koParticle('Agent 3', '이/가'), '이', '삼');
   assert.equal(koParticle('Agent 2', '이/가'), '가', '이');
   assert.equal(koParticle('Agent 7', '으로/로'), '로', '칠');
