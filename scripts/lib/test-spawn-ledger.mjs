@@ -4,7 +4,7 @@ import { constants } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
-import { cpuRecordsPath, FAILURE_RECORDS_ENV, spawnLedgerPath } from './test-failure-records.mjs';
+import { cpuRecordsPath, FAILURE_RECORDS_ENV, RUN_PIPE_ENV, spawnLedgerPath } from './test-failure-records.mjs';
 
 const forcedChild = process.env.NODE_TEST_CONTEXT === 'child-v8' && process.execArgv.includes('--test-force-exit');
 if (forcedChild) {
@@ -45,6 +45,27 @@ if (forcedChild && isEsmEntry(process.argv[1])) {
   });
 }
 
+// The `node --test` of a runner on a shared PC ends with that runner, however the runner ended.
+const running = new Set();
+const runPipe = process.env[RUN_PIPE_ENV];
+delete process.env[RUN_PIPE_ENV];
+if (runPipe) {
+  const { connect } = await import('node:net');
+  const runner = connect(runPipe);
+  runner.unref();
+  runner.resume();
+  runner.on('error', () => {});
+  runner.on('close', async () => {
+    if (process.platform === 'win32') {
+      const { killProcessTreesSync } = await import('../../src/runtime/agent/orchestrator/mcp/child-tree.mjs');
+      if (running.size > 0) killProcessTreesSync([...running]);
+      process.exit(1);
+    }
+    // The runner started it as the leader of its own process group.
+    process.kill(-process.pid, 'SIGTERM');
+  });
+}
+
 const ledger = spawnLedgerPath(process.env[FAILURE_RECORDS_ENV]);
 if (ledger && process.env.NODE_TEST_CONTEXT === 'child-v8') {
   const cpuRecords = cpuRecordsPath(process.env[FAILURE_RECORDS_ENV]);
@@ -65,10 +86,12 @@ if (ledger) {
     if (this.pid) {
       const { pid } = this;
       exited.delete(pid);
+      running.add(pid);
       const spawned = `${pid} ${before} ${Date.now()}`;
       appendFileSync(ledger, `${spawned}\n`);
       this.once('exit', () => {
         exited.add(pid);
+        running.delete(pid);
         appendFileSync(ledger, `${spawned} ${Date.now()}\n`);
       });
     }

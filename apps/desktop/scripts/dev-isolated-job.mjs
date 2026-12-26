@@ -9,6 +9,9 @@ const require = createRequire(import.meta.url);
 
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800;
+const JOB_OBJECT_LIMIT_PRIORITY_CLASS = 0x0020;
+const BELOW_NORMAL_PRIORITY_CLASS = 0x4000;
 const PROCESS_TERMINATE = 0x0001;
 const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -127,17 +130,21 @@ export function isSameProcess(pid, expectedCreatedMs, { alive, getCreated = getP
  * Owns every child process of one isolated instance as a single OS Job Object.
  * Every assigned child and all of its descendants terminate atomically when `terminate()` or
  * `close()` runs — or immediately if the supervisor process crashes.
+ * `belowNormal`: every process of the job stays at below-normal priority, whatever it asks for itself, and one started
+ * to leave the job may.
  */
-export function createProcessGroup({ platform = process.platform } = {}) {
+export function createProcessGroup({ platform = process.platform, belowNormal = false } = {}) {
   assertSupportedUnitPlatform(platform);
   const pids = new Set();
   const api = loadWin32();
   const hJob = api.CreateJobObjectW(null, null);
   if (!hJob) throw new Error(`CreateJobObjectW failed (error ${api.GetLastError()}).`);
   // JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes on 64-bit Windows, 112 on 32-bit.
-  // BasicLimitInformation.LimitFlags sits at byte offset 16 on both.
+  // BasicLimitInformation.LimitFlags sits at byte offset 16 on both, PriorityClass at 56 and 36.
   const info = Buffer.alloc(process.arch === 'ia32' ? 112 : 144);
-  info.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 16);
+  const priority = belowNormal ? JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_BREAKAWAY_OK : 0;
+  info.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | priority, 16);
+  if (belowNormal) info.writeUInt32LE(BELOW_NORMAL_PRIORITY_CLASS, process.arch === 'ia32' ? 36 : 56);
   if (!api.SetInformationJobObject(hJob, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, info, info.length)) {
     const err = api.GetLastError();
     api.CloseHandle(hJob);

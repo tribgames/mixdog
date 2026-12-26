@@ -79,6 +79,13 @@ Each rule below was a slow or intermittent test in this repository. The general 
   itself exits 0 on it). An explicit `--test-concurrency` wins over the environment
   budget. Example:
   `node scripts/test-direct.mjs --test-name-pattern=parsing src/example.test.mjs`.
+- On a developer's PC (no `CI` in the environment) all runs of one user, from any worktree or session, share one number
+  of places: a fifth of the threads for `.slow`, `.electron` and `.live` files, one file each, and two fifths for fast
+  files, in groups of at most 16 (4 and 8 on 20 threads). `MIXDOG_TEST_HEAVY_PLACES` and `MIXDOG_TEST_FAST_PLACES`
+  set them; `--test-concurrency` and `MIXDOG_TEST_CONCURRENCY` only make one run take fewer. A run that waits says so,
+  and a file's timeout starts with the file. Such a run is at below-normal priority, browsers included, and ends with
+  its files and browsers when the process that started it ends or nobody reads its output; one whose output goes to
+  a file completes (`scripts/lib/test-places.mjs`, `scripts/lib/test-run-owner.mjs`).
 - The console summary omits passing test names; failures, warnings, skip/todo
   reasons, totals and slow-file timings remain. `Full test log:` points to an
   unfiltered report in a unique temporary directory.
