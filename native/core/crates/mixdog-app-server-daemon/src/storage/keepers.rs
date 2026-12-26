@@ -77,12 +77,19 @@ pub struct Session {
     pub agent_only: bool,
     pub parent: Option<String>,
     pub retired: bool,
+    /// The person wrote nothing in it: a start left empty, or a run of the app itself, which no conversation asked for.
+    pub unwritten: bool,
 }
 
 impl Session {
     /// A bot's or Mixy's chat, or a room's record: it goes with its owner alone, but for the chat a deleted bot left.
     pub fn is_kept(&self) -> bool {
         (agent_id_of_home_session(&self.id).is_some() || is_room_thread_session_id(&self.id)) && !self.retired
+    }
+
+    /// One to clear away with its like, not by itself. A bot's chat and a room are never that.
+    pub fn is_unwritten(&self) -> bool {
+        self.unwritten && agent_id_of_home_session(&self.id).is_none() && !is_room_thread_session_id(&self.id)
     }
 
     pub fn owner(&self) -> StorageOwner {

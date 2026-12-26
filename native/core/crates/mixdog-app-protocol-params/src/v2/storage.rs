@@ -151,6 +151,8 @@ pub enum StorageOwner {
     Bot,
     /// Its conversation is gone.
     Orphan,
+    /// Conversations the person wrote nothing in, listed together as one nameless item.
+    Unwritten,
 }
 
 /// The quiet facts under an item's name; each one absent when it does not apply or is not known.

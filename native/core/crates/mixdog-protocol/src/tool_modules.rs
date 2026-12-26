@@ -155,6 +155,15 @@ pub enum AutoEffortJudgeSource {
     Api,
 }
 
+/// Machine-readable reason why the external judge gives no judgment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum AutoEffortJudgeFailedCode {
+    /// No API key is stored for the judge's address, so it is not called.
+    KeyMissing,
+}
+
 /// Who judges a message's difficulty. The API key is never here, only whether one is stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -169,6 +178,10 @@ pub struct AutoEffortJudge {
     pub key_saved: bool,
     /// The last external judgment failed and its message ran at the base effort.
     pub failed: bool,
+    /// Set with `failed` where the cause is known and still stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(optional))]
+    pub failed_code: Option<AutoEffortJudgeFailedCode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
