@@ -55,7 +55,9 @@ export function SurfaceBody({
     );
   }
   if (surface === 'stats') {
-    return <UsageSurfaceBody data={data} request={request} api={api} loading={loading} mode={usageMode} />;
+    return (
+      <UsageSurfaceBody data={data} request={request} api={api} loading={loading} mode={usageMode} onClose={onClose} />
+    );
   }
   if (surface === 'inherit') {
     return (

@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
-import { ChartPie, ChevronDown, Gauge, Hash, type LucideIcon } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { ChartPie, ChevronDown, ChevronLeft, ChevronRight, Gauge, Hash, type LucideIcon } from 'lucide-react';
 import { Coin } from './composer-usage-readout';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
@@ -8,6 +8,7 @@ import { modelDisplayName } from './provider-display';
 import { usageModelId, usageModelKey, usageTierBadge } from './usage-model-tier';
 import { record, rows } from './record-utils';
 import { useMediaBand } from './use-responsive-shell-bands';
+import { requestOpenSession } from './worktree-session-events';
 import { type SidebarReferenceKey, useSidebarReferences } from './sidebar-reference-cache';
 import { usageNumber, usageProviderLabel } from './usage-format';
 import {
@@ -110,6 +111,52 @@ function TokenMix({ totals, loading }: { totals: Row; loading: boolean }) {
             <StatsValue value={statsTokens(cache, incomplete)} loading={loading} />
           </b>
         </li>
+      </ul>
+    </section>
+  );
+}
+
+/** What the period's cost went to, each part with the ink it takes from the token mix. */
+function UsesCard({ uses }: { uses: Row[] }) {
+  const words: Record<string, { ink: string; label: string }> = {
+    conversation: { ink: 'input', label: t('Conversation') },
+    agent: { ink: 'output', label: t('Agents') },
+    other: { ink: 'rest', label: t('Everything else') },
+  };
+  const parts = uses.flatMap((row) => {
+    const word = words[String(row.part)];
+    return word ? [{ ...word, row, cost: statsNumber(row.costUsd) }] : [];
+  });
+  const total = parts.reduce((sum, part) => sum + part.cost, 0);
+  return (
+    <section className="stats-mix">
+      <header>
+        <h4>{t('Usage purpose')}</h4>
+        <span>{t('Cost')}</span>
+      </header>
+      <div className="stats-mix-bar" role="img" aria-label={t('Usage purpose')}>
+        {total > 0 ? (
+          parts
+            .filter((part) => part.cost > 0)
+            .map((part) => <i key={part.ink} data-part={part.ink} style={{ width: `${(part.cost / total) * 100}%` }} />)
+        ) : (
+          <i data-part="empty" style={{ width: '100%' }} />
+        )}
+      </div>
+      <ul>
+        {parts.map(({ ink, label, row }) => (
+          <li
+            key={ink}
+            title={`${t('Tokens')} ${statsTokens(row.tokens, statsNumber(row.unmeasuredTurns) > 0)} · ${t('Requests')} ${statsCount(row.turns)}`}
+          >
+            <i data-part={ink} aria-hidden="true" />
+            {label}
+            <b>{statsMoney(row)}</b>
+            <span title={partialHitNote(row)}>
+              {t('Hit rate')} {statsPercent(row.cacheHitRate)}
+            </span>
+          </li>
+        ))}
       </ul>
     </section>
   );
@@ -270,12 +317,27 @@ function SortHeader({
   label: string;
   column: SortKey;
   sort: SortKey;
-  onSort: (next: SortKey) => void;
+  /** Absent on a table of one fixed order. */
+  onSort?: (next: SortKey) => void;
   className?: string;
   /** The column's mark on a two-line table's header band. */
   mark?: FigureMarkKind;
 }) {
   const active = sort === column;
+  if (!onSort) {
+    return (
+      <th scope="col" className={className} aria-sort={active ? 'descending' : undefined}>
+        {mark && <FigureMark mark={mark} label={label} />}
+        {active ? (
+          <span className="stats-sort" data-active="true">
+            {label}
+          </span>
+        ) : (
+          label
+        )}
+      </th>
+    );
+  }
   return (
     <th scope="col" className={className} aria-sort={active ? 'descending' : 'none'}>
       {mark && <FigureMark mark={mark} label={label} />}
@@ -291,12 +353,71 @@ function SortHeader({
   );
 }
 
+/** The header of a table of RouteCells rows: what its rows are, then their columns. */
+function RouteHead({
+  name,
+  sort,
+  onSort,
+  figures,
+}: {
+  name: string;
+  sort: SortKey;
+  onSort?: (next: SortKey) => void;
+  figures: boolean;
+}) {
+  return (
+    <thead>
+      <tr>
+        <th scope="col">{name}</th>
+        <th scope="col" className="stats-share-col">
+          {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
+          {t('Share')}
+        </th>
+        <SortHeader
+          label={t('Requests')}
+          column="turns"
+          sort={sort}
+          onSort={onSort}
+          mark={figures ? Hash : undefined}
+        />
+        <th scope="col" className="stats-optional" title={t('Speed')}>
+          {figures && <FigureMark mark={Gauge} label="tok/s" />}
+          tok/s
+        </th>
+        <th scope="col" className="stats-breakdown" title={t('Fresh input plus cache writes')}>
+          {t('Input')}
+        </th>
+        <th scope="col" className="stats-breakdown">
+          {t('Output')}
+        </th>
+        <th scope="col" className="stats-breakdown">
+          {t('Cache hits')}
+        </th>
+        <th scope="col" className="stats-optional">
+          {t('Hit rate')}
+        </th>
+        <SortHeader
+          label={t('Tokens')}
+          column="tokens"
+          sort={sort}
+          onSort={onSort}
+          className="stats-total-cell"
+          mark={figures ? Coin : undefined}
+        />
+        <SortHeader label={t('Cost')} column="costUsd" sort={sort} onSort={onSort} className="stats-cost-cell" />
+      </tr>
+    </thead>
+  );
+}
+
 const USAGE_REFERENCE_KEYS = ['providerSetup'] as const satisfies readonly SidebarReferenceKey[];
+
+const LATEST_QUESTION: Row = { view: 'hour' };
 
 function useUsageStatsReload(request: StatsRequest, loaded: Row) {
   // Read initial data directly: an effect-based copy exposed an empty frame
   // between the loading placeholder and the first real response.
-  const [selection, setSelection] = useState<{ view: StatsView; stats: Row } | null>(null);
+  const [selection, setSelection] = useState<{ view: StatsView; stats: Row; question: Row } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -310,10 +431,11 @@ function useUsageStatsReload(request: StatsRequest, loaded: Row) {
       return;
     }
     setBusy(true);
-    void request('getUsageStats', [{ view: nextView, ...(anchor ? { anchor } : {}), ...dates }])
+    const question = { view: nextView, ...(anchor ? { anchor } : {}), ...dates };
+    void request('getUsageStats', [question])
       .then((value) => {
         if (sequence.current === ticket) {
-          setSelection({ stats: record(value), view: nextView });
+          setSelection({ stats: record(value), view: nextView, question });
         }
       })
       .catch((reason) => {
@@ -323,7 +445,52 @@ function useUsageStatsReload(request: StatsRequest, loaded: Row) {
         if (sequence.current === ticket) setBusy(false);
       });
   };
-  return { stats: selection?.stats ?? loaded, view: selection?.view ?? ('hour' as StatsView), busy, error, reload };
+  return {
+    stats: selection?.stats ?? loaded,
+    view: selection?.view ?? ('hour' as StatsView),
+    question: selection?.question ?? LATEST_QUESTION,
+    busy,
+    error,
+    reload,
+  };
+}
+
+/** The page of conversations under `stats`, the answer to `question`: read by that answer's own clock, so both speak of
+ *  one period. A host whose answer does not say what its cost was for has none, and is not asked. */
+function useUsageConversations(request: StatsRequest, question: Row, stats: Row) {
+  const told = Array.isArray(stats.uses);
+  const asOf = statsNumber(stats.generatedAt);
+  const subject = JSON.stringify(question);
+  const [paging, setPaging] = useState({ subject, page: 0 });
+  const page = paging.subject === subject ? paging.page : 0;
+  const [answer, setAnswer] = useState<{ subject: string; page: number; conversations: Row } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!told) return undefined;
+    let current = true;
+    setError('');
+    request('getUsageStats', [{ ...record(JSON.parse(subject)), page, asOf }])
+      .then((value) => {
+        if (current) setAnswer({ subject, page, conversations: record(record(value).conversations) });
+      })
+      .catch((reason) => {
+        if (current) setError(String(reason?.message || reason));
+      });
+    return () => {
+      current = false;
+    };
+  }, [request, told, subject, page, asOf]);
+  // Another period's rows never stand in while this one's are read.
+  const shown = told && answer?.subject === subject ? answer : null;
+  const turning = shown !== null && shown.page !== page;
+  return {
+    conversations: shown?.conversations ?? null,
+    // A list grown shorter answers a page past its end with its last one.
+    page: shown && !turning ? statsNumber(shown.conversations.page) : page,
+    turning,
+    error: told ? error : '',
+    turn: (next: number) => setPaging({ subject, page: next }),
+  };
 }
 
 function ProviderRows({
@@ -385,20 +552,156 @@ function ProviderRows({
   );
 }
 
+/** A table's pages below its rows; none while they fit one. */
+export function TablePager({
+  label,
+  page,
+  pageCount,
+  onPage,
+}: {
+  label: string;
+  page: number;
+  pageCount: number;
+  onPage: (page: number) => void;
+}) {
+  if (pageCount <= 1) return null;
+  return (
+    <nav className="quota-history-pager" aria-label={label}>
+      <button
+        type="button"
+        className="mx-icon-button is-sm stats-period-arrow"
+        aria-label={t('Previous')}
+        title={t('Previous')}
+        disabled={page <= 0}
+        onClick={() => onPage(page - 1)}
+      >
+        <ChevronLeft aria-hidden="true" />
+      </button>
+      <span>{`${page + 1} / ${pageCount}`}</span>
+      <button
+        type="button"
+        className="mx-icon-button is-sm stats-period-arrow"
+        aria-label={t('Next')}
+        title={t('Next')}
+        disabled={page >= pageCount - 1}
+        onClick={() => onPage(page + 1)}
+      >
+        <ChevronRight aria-hidden="true" />
+      </button>
+    </nav>
+  );
+}
+
+/** Holds a table's columns on the edges of the one above it, which sizes them by its content. */
+function useColumnsOf(source: RefObject<HTMLTableElement | null>, figures: boolean) {
+  const table = useRef<HTMLTableElement>(null);
+  useLayoutEffect(() => {
+    const [from, to] = [source.current?.tHead?.rows[0], table.current?.tHead?.rows[0]];
+    if (figures || !from || !to) return undefined;
+    const heads = [...from.cells];
+    const align = () => {
+      heads.forEach((head, index) => {
+        const cell = to.cells[index];
+        if (cell) cell.style.width = `${head.getBoundingClientRect().width}px`;
+      });
+    };
+    align();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(align);
+    for (const head of heads) observer.observe(head);
+    return () => observer.disconnect();
+  }, [source, figures]);
+  return table;
+}
+
+function UsageConversations({
+  conversations,
+  page,
+  turning,
+  figures,
+  above,
+  onPage,
+  onOpen,
+}: {
+  conversations: Row;
+  page: number;
+  /** The rows are still the page before the one asked for. */
+  turning: boolean;
+  figures: boolean;
+  /** The providers' table, whose columns these stand under. */
+  above: RefObject<HTMLTableElement | null>;
+  onPage: (page: number) => void;
+  onOpen: (sessionId: string) => void;
+}) {
+  const table = useColumnsOf(above, figures);
+  return (
+    <section className="usage-table-shell quota-history" aria-busy={turning ? 'true' : undefined}>
+      <table
+        key={figures ? 'lines' : 'columns'}
+        className={`usage-table stats-table stats-conversations${figures ? ' usage-two-line' : ''}`}
+        aria-label={t('Conversations')}
+        ref={table}
+      >
+        <RouteHead name={t('Conversation')} sort="costUsd" figures={figures} />
+        <tbody>
+          {rows(conversations.rows).map((row) => {
+            const id = String(row.sessionId);
+            const deleted = row.deleted === true;
+            const name = String(row.title || '') || (deleted ? t('Deleted conversation') : t('Untitled session'));
+            const share = usageNumber(row.share);
+            const shareText = share === null ? '—' : `${Math.round(share * 100)}%`;
+            return (
+              <tr key={id}>
+                <td title={name}>
+                  {row.openable === true ? (
+                    <button type="button" className="quota-history-open" onClick={() => onOpen(id)}>
+                      <span className="stats-conversation-name">{name}</span>
+                    </button>
+                  ) : (
+                    <span className="stats-conversation-name" data-deleted={deleted ? 'true' : undefined}>
+                      {name}
+                    </span>
+                  )}
+                </td>
+                <td className="stats-share-cell" aria-label={figureName(figures, t('Share'), shareText)}>
+                  {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
+                  {shareText}
+                </td>
+                <RouteCells route={row} costLabel={t('Cost')} speed figures={figures} />
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <TablePager
+        label={t('Conversations')}
+        page={page}
+        pageCount={statsNumber(conversations.pageCount)}
+        onPage={onPage}
+      />
+    </section>
+  );
+}
+
 export function UsageStatsBody({
   data,
   request,
   loading = false,
+  onClose,
 }: {
   data: Record<string, unknown>;
   request: StatsRequest;
   loading?: boolean;
+  /** Puts the dialog away before a conversation opens behind it. */
+  onClose?: () => void;
 }) {
   const loaded = useMemo(() => record(data.getUsageStats), [data.getUsageStats]);
   // A custom provider is named by what the user registered, not its generated id.
   const { values } = useSidebarReferences(window.mixdogDesktop, USAGE_REFERENCE_KEYS, true);
   const providerNames = useMemo(() => customProviderDisplayNames(values.providerSetup), [values.providerSetup]);
-  const { stats, view, busy, error, reload } = useUsageStatsReload(request, loaded);
+  const { stats, view, question, busy, error, reload } = useUsageStatsReload(request, loaded);
+  const listed = useUsageConversations(request, question, stats);
+  const providerTable = useRef<HTMLTableElement>(null);
   const initialPeriod = useMemo(() => {
     const toMs = Date.now();
     return { fromMs: toMs - 24 * 60 * 60 * 1000, toMs };
@@ -493,7 +796,10 @@ export function UsageStatsBody({
         <StatCard label={t('Tokens')} value={statsTokens(tokens, incomplete)} detail={tokenInfo} loading={loading} />
         <StatCard label={t('Requests')} value={statsCount(turns)} loading={loading} />
       </div>
-      <TokenMix totals={totals} loading={loading} />
+      <div className="stats-mixes">
+        <TokenMix totals={totals} loading={loading} />
+        {Array.isArray(stats.uses) && !loading && <UsesCard uses={rows(stats.uses)} />}
+      </div>
       {/* The legend and every bar band read from one order, so a provider keeps
         its colour no matter which metric or grain is showing. */}
       <UsageTrend
@@ -512,49 +818,10 @@ export function UsageStatsBody({
           className={`usage-table stats-table${figures ? ' usage-two-line' : ''}`}
           aria-label={t('Token usage')}
           inert={loading ? true : undefined}
+          ref={providerTable}
         >
           {/* The sort buttons stay reachable, so the header band is never hidden from assistive technology. */}
-          <thead>
-            <tr>
-              <th scope="col">{t('Provider')}</th>
-              <th scope="col" className="stats-share-col">
-                {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
-                {t('Share')}
-              </th>
-              <SortHeader
-                label={t('Requests')}
-                column="turns"
-                sort={sort}
-                onSort={setSort}
-                mark={figures ? Hash : undefined}
-              />
-              <th scope="col" className="stats-optional" title={t('Speed')}>
-                {figures && <FigureMark mark={Gauge} label="tok/s" />}
-                tok/s
-              </th>
-              <th scope="col" className="stats-breakdown" title={t('Fresh input plus cache writes')}>
-                {t('Input')}
-              </th>
-              <th scope="col" className="stats-breakdown">
-                {t('Output')}
-              </th>
-              <th scope="col" className="stats-breakdown">
-                {t('Cache hits')}
-              </th>
-              <th scope="col" className="stats-optional">
-                {t('Hit rate')}
-              </th>
-              <SortHeader
-                label={t('Tokens')}
-                column="tokens"
-                sort={sort}
-                onSort={setSort}
-                className="stats-total-cell"
-                mark={figures ? Coin : undefined}
-              />
-              <SortHeader label={t('Cost')} column="costUsd" sort={sort} onSort={setSort} className="stats-cost-cell" />
-            </tr>
-          </thead>
+          <RouteHead name={t('Provider')} sort={sort} onSort={setSort} figures={figures} />
           {providers.map((provider) => {
             const id = String(provider.provider || '');
             const shareValue = usageNumber(provider.share);
@@ -594,6 +861,23 @@ export function UsageStatsBody({
           )}
         </table>
       </div>
+      {listed.error && !error && (
+        <ErrorNotice error={listed.error} failed={t("Couldn't load usage.")} className="stats-error" />
+      )}
+      {!loading && rows(listed.conversations?.rows).length > 0 && (
+        <UsageConversations
+          conversations={record(listed.conversations)}
+          page={listed.page}
+          turning={listed.turning}
+          figures={figures}
+          above={providerTable}
+          onPage={listed.turn}
+          onOpen={(id) => {
+            onClose?.();
+            requestOpenSession(id);
+          }}
+        />
+      )}
     </div>
   );
 }

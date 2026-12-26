@@ -23,6 +23,7 @@ use crate::time::MAX_SAFE_INTEGER;
 use crate::time::local_midnight_ms;
 use crate::time::next_midnight_ms;
 use crate::time::parse_day;
+use crate::uses::SessionSums;
 
 /// A detail and its terminal summary can overlap on the SAME route; another provider/model
 /// on that day is independent and must survive. Takes the day range as its two parameters.
@@ -611,10 +612,7 @@ struct SessionRow {
     origin: String,
     tier: SpeedTier,
     session_id: String,
-    input: f64,
-    output: f64,
-    cache_read: f64,
-    cache_write: f64,
+    sums: SessionSums,
 }
 
 /// `day_sessions` cannot attribute an id to a route. Use the retained originals, without
@@ -624,8 +622,10 @@ fn read_session_attribution(conn: &Connection, query: &RollupQuery, from_ts: i64
     let ts = ts_expr("", from_ts, to_ts);
     let mut stmt = conn.prepare(&format!(
         "WITH grouped AS (
-            SELECT day,route,session,SUM(input) AS input,SUM(output) AS output,
-                SUM(cache_read) AS cacheRead,SUM(cache_write) AS cacheWrite
+            SELECT day,route,session,COUNT(*) AS turns,SUM(input) AS input,SUM(output) AS output,
+                SUM(cache_read) AS cacheRead,SUM(cache_write) AS cacheWrite,SUM(COALESCE(cost_usd,0)) AS costUsd,
+                SUM(CASE WHEN duration_ms>0 AND output>0 THEN output ELSE 0 END) AS speedOutput,
+                SUM(CASE WHEN duration_ms>0 AND output>0 THEN duration_ms ELSE 0 END) AS speedMs
             FROM usage_events WHERE {ts}>=? AND {ts}<?
             GROUP BY day,route,session
         ), attributed AS (
@@ -636,13 +636,14 @@ fn read_session_attribution(conn: &Connection, query: &RollupQuery, from_ts: i64
                 json_extract(r.signature,'$[6]') AS origin,
                 json_extract(r.signature,'$[7]') AS rank,
                 {tier} AS speed_tier,
-                s.value AS session_id,e.input,e.output,e.cacheRead,e.cacheWrite
+                s.value AS session_id,
+                e.session,e.route,e.turns,e.input,e.output,e.cacheRead,e.cacheWrite,e.costUsd,e.speedOutput,e.speedMs
             FROM grouped e JOIN usage_routes r ON r.id=e.route
             JOIN usage_sessions s ON s.id=e.session
             WHERE json_extract(r.signature,'$[4]')<>'{NO_USAGE_COST_SOURCE}'
         )
         SELECT e.day,e.provider,e.model,e.source_type,e.origin,e.speed_tier,e.session_id,
-            e.input,e.output,e.cacheRead,e.cacheWrite
+            e.session,e.route,e.turns,e.input,e.output,e.cacheRead,e.cacheWrite,e.costUsd,e.speedOutput,e.speedMs
         FROM attributed e JOIN ({BEST_SQL}) b USING(day,provider,model,rank)",
         day = day_text_sql("e"),
         tier = speed_tier_sql("r.signature"),
@@ -656,10 +657,18 @@ fn read_session_attribution(conn: &Connection, query: &RollupQuery, from_ts: i64
             origin: row.get(4)?,
             tier: row.get(5)?,
             session_id: row.get(6)?,
-            input: row.get(7)?,
-            output: row.get(8)?,
-            cache_read: row.get(9)?,
-            cache_write: row.get(10)?,
+            sums: SessionSums {
+                session: row.get(7)?,
+                route: row.get(8)?,
+                turns: row.get(9)?,
+                input: row.get(10)?,
+                output: row.get(11)?,
+                cache_read: row.get(12)?,
+                cache_write: row.get(13)?,
+                cost_usd: row.get(14)?,
+                speed_output: row.get(15)?,
+                speed_ms: row.get(16)?,
+            },
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -674,7 +683,8 @@ fn fold_session_attribution(days: &mut Days, rows: &[SessionRow]) -> Result<()> 
         let day = built(days, &row.day)?;
         let key = row.tier.route_key(&row.provider, &row.model);
         let named = classified && !row.session_id.is_empty() && !["no-session", "(none)"].contains(&row.session_id.as_str());
-        let tokens = if is_unmeasuring_provider(&row.provider) { row.output } else { row.input + row.output + row.cache_read + row.cache_write };
+        let sums = &row.sums;
+        let tokens = if is_unmeasuring_provider(&row.provider) { sums.output } else { sums.input + sums.output + sums.cache_read + sums.cache_write };
         let route = built_route(day, &key)?;
         for target in [&mut route.bucket, &mut route.conversation] {
             attribute(target, &row.session_id, named, tokens);
@@ -880,13 +890,22 @@ fn merge_legacy_days(conn: &Connection, days: &mut Days, hourly: &mut Option<Hou
 
 /// The rollup of a range, its requests of unknown input counted.
 pub(crate) fn rollup_usage(conn: &Connection, query: &RollupQuery) -> Result<Rollup> {
-    let mut rollup = rollup_amounts(conn, query)?;
+    Ok(rollup_with_sessions(conn, query)?.0)
+}
+
+/// [`rollup_usage`] with the sums of its sessions, which it reads anyway.
+pub(crate) fn rollup_with_sessions(conn: &Connection, query: &RollupQuery) -> Result<(Rollup, Vec<SessionSums>)> {
+    let (mut rollup, sessions) = amounts_with_sessions(conn, query)?;
     fold_unknown_input(&mut rollup.days, &read_unknown_input(conn, query)?);
-    Ok(rollup)
+    Ok((rollup, sessions))
 }
 
 /// Reads cached amounts; groups retained attribution separately for distinct sessions.
 pub(crate) fn rollup_amounts(conn: &Connection, query: &RollupQuery) -> Result<Rollup> {
+    Ok(amounts_with_sessions(conn, query)?.0)
+}
+
+fn amounts_with_sessions(conn: &Connection, query: &RollupQuery) -> Result<(Rollup, Vec<SessionSums>)> {
     let (from_ts, to_ts) = resolve_window(query)?;
     let mut days = Days::default();
     let mut hourly = match &query.hourly_day {
@@ -896,7 +915,8 @@ pub(crate) fn rollup_amounts(conn: &Connection, query: &RollupQuery) -> Result<R
     fold_daily_amounts(&mut days, &read_daily_amounts(conn, query, from_ts, to_ts)?)?;
     fold_premium_amounts(&mut days, &read_premium_amounts(conn, query, from_ts, to_ts)?)?;
     fold_output_speed(&mut days, &read_output_speed(conn, query, from_ts, to_ts)?);
-    fold_session_attribution(&mut days, &read_session_attribution(conn, query, from_ts, to_ts)?)?;
+    let sessions = read_session_attribution(conn, query, from_ts, to_ts)?;
+    fold_session_attribution(&mut days, &sessions)?;
     // Timeless legacy totals cannot establish membership in a rolling window; they remain
     // available in the calendar and history views.
     if query.from_ms.is_none() {
@@ -912,7 +932,7 @@ pub(crate) fn rollup_amounts(conn: &Connection, query: &RollupQuery) -> Result<R
             (name, value)
         })
         .collect();
-    Ok(Rollup { days, hourly })
+    Ok((Rollup { days, hourly }, sessions.into_iter().map(|row| row.sums).collect()))
 }
 
 #[cfg(test)]

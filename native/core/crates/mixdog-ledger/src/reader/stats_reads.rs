@@ -45,11 +45,12 @@ pub(super) enum Claim<'a> {
 }
 
 impl StatsReads {
-    pub(super) fn claim(&self, question: String, key: ReadKey) -> Claim<'_> {
+    /// A `pinned` question belongs to statistics already answered: what those were read from answers it, whatever was
+    /// written since.
+    pub(super) fn claim(&self, question: String, key: ReadKey, pinned: bool) -> Claim<'_> {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(kept) = state.recent.get(&question)
-            && kept.key == key
-            && kept.completed.elapsed() < REUSE
+            && (kept.key == key && kept.completed.elapsed() < REUSE || pinned && kept.key.query == key.query && kept.key.today == key.today)
         {
             return Claim::Ready(kept.data.clone());
         }

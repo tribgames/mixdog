@@ -4,6 +4,7 @@ mod reader;
 mod speed_tiers;
 mod sums_steps;
 mod upgrade;
+mod uses;
 mod v145;
 mod v145_queries;
 mod writer;

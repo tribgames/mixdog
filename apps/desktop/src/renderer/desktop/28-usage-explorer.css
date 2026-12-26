@@ -571,6 +571,19 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   background: var(--mx-bg-layer-1);
   box-shadow: var(--mx-card-outline);
 }
+/* The token mix, and beside it what the cost was for once the host tells. */
+.stats-mixes {
+  display: grid;
+  gap: 12px;
+}
+.stats-mixes > .stats-mix {
+  min-width: 0;
+}
+@media (min-width: 900.02px) {
+  .stats-mixes:has(> .stats-mix + .stats-mix) {
+    grid-template-columns: 3fr 5fr;
+  }
+}
 .stats-mix header,
 .stats-trend header {
   display: flex;
@@ -628,6 +641,9 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 }
 .stats-mix li > i[data-part="cache"] {
   background: var(--stats-cache);
+}
+.stats-mix i[data-part="rest"] {
+  background: var(--mx-chart-grey);
 }
 .stats-mix-bar > i[data-part="empty"] {
   background: transparent;
@@ -1504,6 +1520,26 @@ button.quota-chart-slot[aria-expanded="true"] {
 }
 .quota-history-open:hover {
   text-decoration: underline;
+}
+/* The conversations stand under the providers in the same columns (useColumnsOf). */
+.stats-conversations:not(.usage-two-line) {
+  table-layout: fixed;
+}
+.stats-conversations span.stats-sort {
+  cursor: default;
+}
+.stats-conversations .quota-history-open {
+  max-width: 100%;
+}
+.stats-conversation-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stats-conversation-name[data-deleted="true"] {
+  color: var(--mx-text-muted);
 }
 
 /* Narrow shells — the web build on a phone, or a split window. Ten columns

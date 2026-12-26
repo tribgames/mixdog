@@ -99,6 +99,14 @@ fn is_openable(own: &Value, request_owner: &str) -> bool {
         && ((truthy(own.get("agent")) && (truthy(own.get("ownerSessionId")) || !request_owner.is_empty())) || is_lead_visible_row(&row))
 }
 
+/// The name a session is shown by: its title, or the agent a home session belongs to.
+fn title_of(meta: Option<&Value>, id: &str) -> String {
+    match meta.and_then(|v| v.get("title")).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+        Some(t) => t.to_owned(),
+        None => agent_id_of_home_session(id),
+    }
+}
+
 pub struct UsageService {
     ledger: Arc<dyn LedgerAccess>,
     sessions: Arc<dyn SessionMetadata>,
@@ -116,6 +124,21 @@ impl UsageService {
         dashboards: Arc<Dashboards>,
     ) -> Arc<Self> {
         Arc::new(Self { ledger, sessions, sources, accounts, dashboards })
+    }
+
+    async fn get_usage_stats(&self, options: Value) -> Result<Value, CoreError> {
+        let options: UsageStatsOptions = serde_json::from_value(options).map_err(|e| invalid("options", &e.to_string()))?;
+        let ledger = self.ledger.ledger().await.map_err(|e| ledger_failure(e, DOMAIN))?;
+        let mut stats = ledger.get_usage_stats(options, now_ms).await.map_err(|e| ledger_failure(e, DOMAIN))?;
+        // A page of conversations names sessions; the ledger knows only their ids.
+        for row in stats.pointer_mut("/conversations/rows").and_then(Value::as_array_mut).into_iter().flatten() {
+            let id = row["sessionId"].as_str().unwrap_or("").to_owned();
+            let own = self.sessions.metadata(&id).await;
+            row["title"] = json!(title_of(own.as_ref(), &id));
+            row["deleted"] = json!(own.is_none());
+            row["openable"] = json!(own.is_some_and(|own| is_openable(&own, "")));
+        }
+        Ok(stats)
     }
 
     async fn get_usage_requests(&self, options: Value) -> Result<Value, CoreError> {
@@ -160,12 +183,6 @@ impl UsageService {
         let own = self.read(cache, sid).await;
         let own_source = own.as_ref().and_then(|o| o.get("sourceType")).and_then(Value::as_str).unwrap_or("");
         let kind = internal_kind(if source.is_empty() { own_source } else { source });
-        let title_of = |meta: Option<&Value>, id: &str| -> String {
-            match meta.and_then(|v| v.get("title")).and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                Some(t) => t.to_owned(),
-                None => agent_id_of_home_session(id),
-            }
-        };
         let openable = own.as_ref().is_some_and(|o| is_openable(o, owner));
         if !kind.is_empty() && !openable {
             return json!({ "title": "", "role": "", "agent": false, "internalKind": kind });
@@ -209,16 +226,7 @@ impl DomainService for UsageService {
         };
         let value = match req.method.as_str() {
             "usage/getUsageDashboard" => self.dashboards.get(&options, self.sources.as_ref(), &self.accounts).await.map_err(|f| f.into_core(DOMAIN))?,
-            "usage/getUsageStats" => {
-                let options: UsageStatsOptions = serde_json::from_value(options).map_err(|e| invalid("options", &e.to_string()))?;
-                self.ledger
-                    .ledger()
-                    .await
-                    .map_err(|e| ledger_failure(e, DOMAIN))?
-                    .get_usage_stats(options, now_ms)
-                    .await
-                    .map_err(|e| ledger_failure(e, DOMAIN))?
-            }
+            "usage/getUsageStats" => self.get_usage_stats(options).await?,
             "usage/getUsageRequests" => self.get_usage_requests(options).await?,
             other => return Err(wrong_method(DOMAIN, other)),
         };

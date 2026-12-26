@@ -47,6 +47,7 @@ export function UsageSurfaceBody({
   api,
   loading = false,
   mode,
+  onClose,
 }: {
   data: Record<string, unknown>;
   request: StatsRequest;
@@ -54,11 +55,12 @@ export function UsageSurfaceBody({
   api: QuotaApi;
   loading?: boolean;
   mode: UsageSurfaceMode;
+  onClose?: () => void;
 }) {
   if (mode === 'requests') return <UsageRequestLog api={api} />;
   return mode === 'quota' ? (
     <QuotaUsageBody api={api} />
   ) : (
-    <UsageStatsBody data={data} request={request} loading={loading} />
+    <UsageStatsBody data={data} request={request} loading={loading} onClose={onClose} />
   );
 }

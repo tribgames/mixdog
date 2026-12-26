@@ -193,6 +193,70 @@ async fn an_agent_sessions_row_figure_is_the_context_the_agent_reports_and_none_
     assert_eq!(sessions["loop_session"]["tokens"].as_f64(), Some(0.0));
 }
 
+struct Titles;
+
+#[async_trait::async_trait]
+impl super::SessionMetadata for Titles {
+    async fn metadata(&self, session: &str) -> Option<Value> {
+        match session {
+            "kept" => Some(json!({ "id": session, "title": "Fix login" })),
+            "hidden" => Some(json!({ "id": session, "title": "Check-in", "sourceType": "exec" })),
+            _ => None,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::domains::ai_account::dashboards::SetupSource for Titles {
+    async fn setup(&self, _: bool, _: bool) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+    async fn display_config(&self) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+}
+
+/// A deleted conversation keeps its cost; its row says there is nothing left to open, as one of a run the app hides does.
+#[tokio::test]
+async fn a_page_of_conversations_names_each_and_marks_the_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    let tokens = mixdog_rt::testing::tokens();
+    let writer = UsageWriter::open(tokens.sqlite_writer_thread, tokens.maintenance_io, &path).unwrap();
+    writer.sums_built().await.unwrap();
+    let sent = chrono::Local::now() - chrono::Duration::seconds(1);
+    let (ts, day) = (sent.timestamp_millis(), sent.format("%Y-%m-%d").to_string());
+    let rows: Vec<mixdog_ledger::append::UsageRecord> = [("kept", 2.0), ("gone", 1.0), ("hidden", 0.5)]
+        .map(|(session, cost)| {
+            serde_json::from_value(json!({
+                "id": session, "ts": ts, "day": day, "provider": "p", "model": "m", "kind": "api", "sessionId": session,
+                "sourceType": "lead", "input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0, "costUsd": cost, "costSource": "catalog",
+                "origin": "live", "durationMs": 1,
+            }))
+            .unwrap()
+        })
+        .into();
+    mixdog_ledger::append::append_batch(&mut mixdog_ledger::db::Connection::open(&path).unwrap(), &rows).unwrap();
+    let reader = UsageReader::new(&path, tokens.interactive_io, tokens.maintenance_io);
+    let ledger = Arc::new(UsageLedger { writer, reader, refresher: UsageRefresher::new(Arc::new(NoPrices), tokens.cpu_bulk) });
+    let accounts = AccountStore::new(dir.path().join("accounts"), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+    let dashboards = crate::domains::ai_account::dashboards::Dashboards::new(Arc::new(Titles));
+    let service = super::UsageService::new(Arc::new(ledger), Arc::new(Titles), Arc::new(super::feature_tests::Quotas), accounts, dashboards);
+    let params = json!({ "options": { "view": "hour", "page": 0 } });
+    let request = CoreRequest { method: Method("usage/getUsageStats"), params, op: None, ctx: CallContext::internal("usage-page-test") };
+    let Ok(Reply::Value(page)) = service.call(request).await else { panic!("a value reply") };
+    let named: Vec<_> = page["conversations"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["sessionId"].as_str().unwrap(), row["title"].as_str().unwrap(), row["deleted"].as_bool(), row["openable"].as_bool()))
+        .collect();
+    assert_eq!(
+        named,
+        [("kept", "Fix login", Some(false), Some(true)), ("gone", "", Some(true), Some(false)), ("hidden", "Check-in", Some(false), Some(false))]
+    );
+}
+
 /// The context an agent reports stands in for its tokens only while the ledger measured none of them: a measured session
 /// reads the ledger's total, a floor where some of its turns went unmeasured.
 #[tokio::test]
