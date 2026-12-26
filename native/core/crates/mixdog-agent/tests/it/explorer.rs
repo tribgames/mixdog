@@ -590,7 +590,7 @@ async fn suffix_citation_expands_to_unique_tool_returned_path() {
     }
 
     backend();
-    assert!(mixdog_agent::explorer::system_prompt().contains("Copy each path exactly as the tool printed it."));
+    assert!(mixdog_agent::explorer::system_prompt().contains("copied exactly as the tool printed it"));
     let grep: Arc<dyn Tool> = Arc::new(StubGrep {
         spec: ToolSpec {
             name: "grep".to_owned(),
