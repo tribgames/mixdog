@@ -263,6 +263,8 @@ export async function build(
 ) {
   const options = {
     ...given,
+    // The app's parts import their own styles: esbuild puts them in a second file, for which the first needs a name.
+    ...(given.outdir || given.outfile ? {} : { outfile: 'bundle.js' }),
     loader: { ...ASSET_LOADERS, ...given.loader },
     plugins: [...(given.plugins ?? []), idleWorkers],
   };

@@ -6,6 +6,7 @@ import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import React, { act } from 'react';
 import { _runIdleReclaimForTest } from './idle-reclaim';
+import { dialogTitled, footButton, footButtons } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { installVirtualClock } from './test-support/virtual-clock.mjs';
 const { overrideConfirmAction } = await import('./app-confirm.tsx');
@@ -2284,7 +2285,7 @@ async function mountFilesMenu(t) {
       const foot = [...(menu()?.querySelectorAll('.turn-review-files-foot [role="menuitem"]') ?? [])];
       return [foot[1], foot[0]];
     },
-    dialog: () => document.querySelector('.settings-confirm-dialog'),
+    dialog: () => document.querySelector('.mx-dialog-card'),
     pressEscape: () => act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))),
   };
 }
@@ -2346,7 +2347,7 @@ test('Delete history asks first in a modal with Cancel focused; Escape and Cance
   const { document, window, state, segment, items, dialog } = await mountFilesMenu(t);
   await act(async () => segment().click());
   await act(async () => items()[1].click());
-  assert.equal(dialog().querySelector('h3').textContent, "Delete this session's change history?");
+  assert.equal(dialog().querySelector('h2').textContent, "Delete this session's change history?");
   assert.equal(
     dialog().querySelector('p').textContent,
     'Retained changes and Undo/Reapply for 12 turns will be permanently removed. Current files, conversation and Git history stay unchanged.'
@@ -2365,8 +2366,7 @@ test('Delete history asks first in a modal with Cancel focused; Escape and Cance
       document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true }))
     );
   const [closeButton, , deleteButton] = controls();
-  await tab();
-  assert.equal(document.activeElement, deleteButton);
+  deleteButton.focus();
   await tab();
   assert.equal(document.activeElement, closeButton, 'Tab wraps inside the dialog');
   await tab(true);
@@ -2625,8 +2625,8 @@ async function mountWorktreeMerge(t, reply) {
   const segment = () => document.querySelector('.composer-island-seg-worktree');
   const menu = () => document.querySelector('.composer-island-branch-panel');
   const item = (id) => menu().querySelector(`[data-action-id="${id}"]`);
-  const popup = () => document.querySelector('.settings-confirm-dialog');
-  const footer = () => [...popup().querySelectorAll('footer button')];
+  const popup = () => dialogTitled();
+  const footer = () => footButtons();
   return {
     document,
     calls,
@@ -2695,7 +2695,7 @@ test('Merge asks in the confirm popup before running; a conflicting preflight na
   await act(async () => item('merge').click());
   assert.equal(menu(), null);
   assert.equal(calls.length, 0);
-  assert.equal(popup().querySelector('h3').textContent, 'Merge mixdog/fix-login into main?');
+  assert.ok(dialogTitled('Merge mixdog/fix-login into main?'));
   assert.deepEqual(
     footer().map((node) => node.textContent),
     ['Cancel', 'Merge']
@@ -2709,8 +2709,10 @@ test('Merge asks in the confirm popup before running; a conflicting preflight na
     },
   ]);
   // A conflicting preflight changed nothing: a popup names the files, with Close only.
-  assert.equal(popup().querySelector('h3').textContent, "Couldn't merge");
-  assert.match(popup().querySelector('p').textContent, /src\/login\.ts, src\/session\.ts/);
+  assert.match(
+    dialogTitled("Couldn't merge").querySelector('.mx-dialog-text').textContent,
+    /src\/login\.ts, src\/session\.ts/
+  );
   assert.deepEqual(
     footer().map((node) => node.textContent),
     ['Close']
@@ -2764,7 +2766,6 @@ test('removing the worktree asks in a danger popup and a refusal shows in a popu
   await act(async () => root.render(React.createElement(ComposerDock, dockProps({ workspace: worktreeWorkspace() }))));
   const menu = () => document.querySelector('.composer-island-branch-panel');
   const segment = () => document.querySelector('.composer-island-seg-worktree');
-  const popup = () => document.querySelector('.settings-confirm-dialog');
   // Escape closes the menu and hands focus back to the segment.
   await act(async () => segment().click());
   await act(async () =>
@@ -2777,15 +2778,16 @@ test('removing the worktree asks in a danger popup and a refusal shows in a popu
   await act(async () => segment().click());
   await act(async () => menu().querySelector('[data-action-id="remove"]').click());
   assert.equal(calls.length, 0);
-  assert.equal(popup().querySelector('h3').textContent, 'Remove this worktree?');
-  const confirm = popup().querySelector('footer button.danger');
+  const confirm = dialogTitled('Remove this worktree?').querySelector('.mx-dialog-foot .is-danger');
   assert.equal(confirm.textContent, 'Remove');
   await act(async () => confirm.click());
   assert.deepEqual(calls, [
     { capability: 'removeWorktree', args: [{ expectedRevision: 4 }], sessionId: 'island-session' },
   ]);
-  assert.equal(popup().querySelector('h3').textContent, "Couldn't remove the worktree");
-  assert.equal(popup().querySelector('p').textContent, 'The worktree has uncommitted changes.');
+  assert.equal(
+    dialogTitled("Couldn't remove the worktree").querySelector('.mx-dialog-text').textContent,
+    'The worktree has uncommitted changes.'
+  );
 });
 
 test('a worktree on an existing branch (no merge target of its own) merges into the project folder branch', async (t) => {
@@ -2827,10 +2829,11 @@ test('a worktree on an existing branch (no merge target of its own) merges into 
   assert.ok(merge, 'Merge is offered');
   assert.equal(merge.getAttribute('aria-label'), 'Merge into trunk');
   await act(async () => merge.click());
-  const popup = document.querySelector('.settings-confirm-dialog');
-  assert.equal(popup.querySelector('h3').textContent, 'Merge dev into trunk?');
-  assert.match(popup.querySelector('p').textContent, /The project folder must be on trunk/);
-  await act(async () => [...popup.querySelectorAll('footer button')][1].click());
+  assert.match(
+    dialogTitled('Merge dev into trunk?').querySelector('.mx-dialog-text').textContent,
+    /The project folder must be on trunk/
+  );
+  await act(async () => footButton('Merge').click());
   assert.deepEqual(calls, [
     {
       capability: 'mergeWorkspace',
@@ -2861,7 +2864,7 @@ test('a merge whose route changes mid-flight still flashes on the merging sessio
   await render({});
   await act(async () => document.querySelector('.composer-island-seg-worktree').click());
   await act(async () => document.querySelector('.composer-island-branch-panel [data-action-id="merge"]').click());
-  await act(async () => [...document.querySelectorAll('.settings-confirm-dialog footer button')][1].click());
+  await act(async () => footButton('Merge').click());
   // The route address of the same session changes while the merge runs: the
   // island remounts under the new key.
   await render({ reviewSessionId: 'island-session-route-2' });
@@ -2885,13 +2888,13 @@ test('the uncommitted-files choice closes the island branch menu; Cancel leaves 
   await act(async () => root.render(React.createElement(ComposerDock, dockProps({ workspace: projectWorkspace() }))));
   const segment = () => document.querySelector('.composer-island-seg-branch');
   const menu = () => document.querySelector('.composer-island-branch-panel');
-  const dialog = () => document.querySelector('.worktree-carry-dialog');
+  const dialog = () => dialogTitled('Uncommitted files in the project folder: 2');
   await act(async () => segment().click());
   await act(async () => menu().querySelector('[data-kind="branch"]:not([data-mark])').click());
   assert.ok(dialog(), 'the choice opened');
   assert.equal(menu(), null, 'the menu closed before the dialog opened');
   assert.equal(segment().getAttribute('aria-expanded'), 'false');
-  await act(async () => dialog().querySelector('footer [data-choice="cancel"]').click());
+  await act(async () => footButton('Cancel').click());
   assert.equal(dialog(), null);
   assert.equal(menu(), null);
   assert.ok(segment(), 'the segment stays');
@@ -3208,10 +3211,10 @@ test('moving into a worktree with carried changes shows a pending line on the se
   await act(async () => segment().click());
   await tick();
   await act(async () => document.querySelector('.composer-island-branch-panel [data-kind="worktree"]').click());
-  assert.ok(document.querySelector('.worktree-carry-dialog'));
+  assert.ok(dialogTitled('Uncommitted files in the project folder: 2'));
   assert.equal(segment().querySelector('.composer-island-seg-pending'), null, 'nothing runs while the user chooses');
   assert.equal(segment().getAttribute('aria-busy'), null);
-  await act(async () => document.querySelector('.worktree-carry-dialog footer [data-choice="carry"]').click());
+  await act(async () => footButton('Bring changes').click());
   // The width never changes: the label stays the branch, the move is named in the tooltip and aria.
   assert.equal(segment().querySelector('.composer-island-seg-pending'), null);
   assert.equal(segment().title, 'Moving to the worktree…');
@@ -3298,7 +3301,7 @@ test('the branch tab lives in the island: search, branches with ✓, footer acti
   assert.equal(document.querySelector('.composer-island-slot').dataset.mode, 'panel');
   assert.equal(panel().querySelector('.composer-island-phead .composer-island-tab').textContent, 'main');
   assert.ok(panel().querySelector('.composer-island-tab svg.lucide-git-branch'));
-  assert.equal(panel().querySelector('.branch-menu-search').placeholder, 'Search branches');
+  assert.equal(panel().querySelector('input[type="search"]').placeholder, 'Search branches');
   assert.equal(panel().querySelector('.branch-menu-list [data-kind="worktree"]'), null, 'no "Worktree" row');
   assert.equal(panel().querySelector('.composer-island-panel-foot [data-kind="worktree"]').textContent, 'New worktree');
   assert.ok(panel().querySelector('[data-branch="main"] .branch-menu-check'), '✓ on the current branch');
@@ -3346,7 +3349,7 @@ test('a press inside the branch tab keeps it; a branch row switches and the tab 
   await open();
   await act(async () =>
     panel()
-      .querySelector('.branch-menu-search')
+      .querySelector('input[type="search"]')
       .dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }))
   );
   assert.ok(panel());

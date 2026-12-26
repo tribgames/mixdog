@@ -41,7 +41,7 @@
   justify-content: flex-end;
   gap: 4px 12px;
 }
-.storage-row .settings-action {
+.storage-row .mx-button {
   flex: none;
   white-space: nowrap;
 }

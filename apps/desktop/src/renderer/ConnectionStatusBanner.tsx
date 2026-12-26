@@ -29,6 +29,7 @@ import { OPEN_CONNECTION_SETTINGS_EVENT } from './remote-claim-events';
 import { requestConnectionDialog } from './settings/connection-intent';
 import { SshLogDialog } from './settings/ssh-log-dialogs';
 import { formatElapsedOrZero } from './text-format';
+import { Button } from './ui/primitives';
 import './settings/settings.css';
 import './connection-status.css';
 
@@ -100,39 +101,27 @@ function LinkBanner({ view, serverName }: { view: DesktopConnectionLinkView; ser
         <span className="conn-link-sub">{sub}</span>
       </div>
       <div className="conn-link-actions">
-        <button type="button" className="conn-btn conn-btn--sm" onClick={() => setLogOpen(true)}>
+        <Button size="sm" onClick={() => setLogOpen(true)}>
           {t('View log')}
-        </button>
+        </Button>
         {logOpen &&
           createPortal(
             <SshLogDialog reference="" name={serverName} onClose={() => setLogOpen(false)} />,
             document.body
           )}
         {counting && (
-          <button
-            type="button"
-            className="conn-btn conn-btn--sm conn-btn--primary"
-            onClick={() => void retryConnectionNow()}
-          >
+          <Button size="sm" variant="primary" onClick={() => void retryConnectionNow()}>
             {t('Reconnect now')}
-          </button>
+          </Button>
         )}
         {state.status === 'lost' && (
           <>
-            <button
-              type="button"
-              className="conn-btn conn-btn--sm"
-              onClick={() => void window.mixdogDesktop?.closeConnectionWindow?.()}
-            >
+            <Button size="sm" onClick={() => void window.mixdogDesktop?.closeConnectionWindow?.()}>
               {t('Close window')}
-            </button>
-            <button
-              type="button"
-              className="conn-btn conn-btn--sm conn-btn--primary"
-              onClick={() => void retryConnection()}
-            >
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => void retryConnection()}>
               {t('Reconnect')}
-            </button>
+            </Button>
           </>
         )}
       </div>
@@ -184,9 +173,9 @@ function CoreLinkStatus() {
         </div>
         {closed && (
           <div className="conn-link-actions">
-            <button
-              type="button"
-              className="conn-btn conn-btn--sm conn-btn--primary"
+            <Button
+              size="sm"
+              variant="primary"
               disabled={trying}
               onClick={() => {
                 setTrying(true);
@@ -196,7 +185,7 @@ function CoreLinkStatus() {
               }}
             >
               {t('Reconnect')}
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -362,20 +351,15 @@ function ServerRestoreStatus() {
             </div>
             {failed && (
               <div className="conn-link-actions">
-                <button
-                  type="button"
-                  className="conn-btn conn-btn--sm"
-                  onClick={() => window.dispatchEvent(new Event(OPEN_CONNECTION_SETTINGS_EVENT))}
-                >
+                <Button size="sm" onClick={() => window.dispatchEvent(new Event(OPEN_CONNECTION_SETTINGS_EVENT))}>
                   {t('Open Settings → Connection')}
-                </button>
-                <button
-                  type="button"
-                  className="conn-btn conn-btn--sm"
+                </Button>
+                <Button
+                  size="sm"
                   onClick={() => setEntries((current) => current.filter((item) => item.id !== entry.id))}
                 >
                   {t('Dismiss')}
-                </button>
+                </Button>
               </div>
             )}
           </div>

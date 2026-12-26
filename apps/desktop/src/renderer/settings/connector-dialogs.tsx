@@ -1,5 +1,5 @@
 import { Blocks, Plug } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   type ConnectorCatalogEntry,
   GMAIL_APP_PASSWORD,
@@ -16,21 +16,19 @@ import { ConnectorIcon } from '../connector-icon';
 import { type ConnectorSourceKind, detectConnectorSource, uniqueServerName } from '../connectors-model';
 import { errorMessage } from '../editor-pane-session-errors';
 import { applyGoogleOwnKey, parseGoogleClientJson, revertGoogleOwnKey } from '../google-own-key';
-import {
-  caughtNotice,
-  ErrorNotice,
-  rawNotice,
-  type ScreenNotice,
-  screenNoticeProps,
-  WordedError,
-} from '../ErrorNotice';
+import { caughtNotice, rawNotice, type ScreenNotice, WordedError } from '../ErrorNotice';
 import { t } from '../i18n';
 import { showDesktopToast, showErrorToast, showNoticeToast } from '../notifications';
 import { record } from '../record-utils';
+import { Dialog } from '../ui/dialog';
+import { FieldNote } from '../ui/field';
+import { PasswordField, TextArea, TextField } from '../ui/fields';
+import { Group, Row as FieldRow } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
+import { Switch } from '../ui/switch';
 import {
-  ExtensionAction,
-  ExtensionDetailDialog,
-  ExtensionField,
+  ExtensionBody,
   ExtensionItemList,
   ExtensionItemRow,
   ExtensionNote,
@@ -59,6 +57,7 @@ export function GoogleOwnKeyDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ScreenNotice>('');
   const [pasted, setPasted] = useState('');
+  const file = useRef<HTMLInputElement>(null);
   const finish = (work: () => Promise<void>, done: string) => {
     setBusy(true);
     setError('');
@@ -88,37 +87,27 @@ export function GoogleOwnKeyDialog({
       }
     }, t('Your Google key is in use.'));
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="connectors-key-dialog"
-      titleId="connectors-google-key-title"
+    <Dialog
+      size="small"
+      data-extension-dialog="connector-key"
       title={t('Use my Google key')}
       onClose={onClose}
-      onSubmit={(event) => {
-        event.preventDefault();
+      onSubmit={() => {
         if (pasted.trim()) apply(pasted);
       }}
-      footer={
-        <>
-          {error && <ErrorNotice {...screenNoticeProps(error)} />}
-          {active && (
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => finish(() => revertGoogleOwnKey(invokeCapability), t('Back to the Mixdog key.'))}
-            >
-              {t('Switch back to the Mixdog key')}
-            </button>
-          )}
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={busy || !pasted.trim()}>
-            {t('Apply')}
-          </button>
-        </>
+      error={error}
+      left={
+        active && (
+          <Button
+            variant="quiet"
+            disabled={busy}
+            onClick={() => finish(() => revertGoogleOwnKey(invokeCapability), t('Back to the Mixdog key.'))}
+          >
+            {t('Switch back to the Mixdog key')}
+          </Button>
+        )
       }
+      main={{ label: t('Apply'), busy, disabled: !pasted.trim() }}
     >
       <ol className="connectors-can-do">
         <li>{t('Create a Google Cloud project and enable the Calendar and Drive APIs.')}</li>
@@ -156,29 +145,30 @@ export function GoogleOwnKeyDialog({
         </li>
         <li>{t('Pick the downloaded client_secret_*.json file.')}</li>
       </ol>
-      <ExtensionField label={t('Client file')}>
-        <input
-          type="file"
-          accept=".json,application/json"
-          disabled={busy}
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
-            if (file) void file.text().then(apply, (reason) => setError(rawNotice(reason)));
-          }}
-        />
-      </ExtensionField>
-      <ExtensionField label={t('Or paste the JSON')}>
-        <textarea
-          rows={3}
-          value={pasted}
-          onChange={(event) => setPasted(event.currentTarget.value)}
-          autoComplete="off"
-          spellCheck={false}
-          disabled={busy}
-        />
-      </ExtensionField>
-    </ExtensionDetailDialog>
+      <Group>
+        <FieldRow title={t('Client file')} layout="auto">
+          <Button disabled={busy} onClick={() => file.current?.click()}>
+            {t('Browse')}
+          </Button>
+        </FieldRow>
+        <FieldRow title={t('Or paste the JSON')} layout="wide">
+          <TextArea mono value={pasted} onChange={setPasted} autoComplete="off" spellCheck={false} disabled={busy} />
+        </FieldRow>
+      </Group>
+      <input
+        ref={file}
+        type="file"
+        hidden
+        aria-label={t('Client file')}
+        accept=".json,application/json"
+        disabled={busy}
+        onChange={(event) => {
+          const picked = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (picked) void picked.text().then(apply, (reason) => setError(rawNotice(reason)));
+        }}
+      />
+    </Dialog>
   );
 }
 
@@ -197,17 +187,16 @@ export function ConnectorKeySheet({
   const [error, setError] = useState<ScreenNotice>('');
   const backend = entry.backend.kind === 'apiKey' ? entry.backend : null;
   const connectionString = Boolean(backend?.env?.includes('CONNECTION_STRING'));
+  const KeyField = connectionString ? TextField : PasswordField;
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="connectors-key-dialog"
-      titleId="connectors-key-title"
-      icon={<ConnectorIcon id={entry.id} name={entry.name} className="connector-tile-dialog" />}
+    <Dialog
+      size="small"
+      data-extension-dialog="connector-key"
+      icon={<ConnectorIcon id={entry.id} name={entry.name} />}
       title={t('Connect {{name}}', { name: entry.name })}
       onClose={onClose}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const key = String(new FormData(event.currentTarget).get('connector-key') || '').trim();
+      onSubmit={(form) => {
+        const key = String(new FormData(form).get('connector-key') || '').trim();
         if (!key) return;
         setBusy(true);
         setError('');
@@ -216,40 +205,33 @@ export function ConnectorKeySheet({
           .catch((reason) => setError(caughtNotice(reason, t("Couldn't connect {{name}}.", { name: entry.name }))))
           .finally(() => setBusy(false));
       }}
-      footer={
+      text={
         <>
-          {error && <ErrorNotice {...screenNoticeProps(error)} />}
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={busy}>
-            {t('Connect')}
-          </button>
+          {t('This service needs a key instead of a sign-in.')}{' '}
+          {backend?.keyUrl && (
+            <button type="button" className="connectors-link" onClick={() => openExternalUrl(backend.keyUrl)}>
+              {t('Where to get a key')} ↗
+            </button>
+          )}
         </>
       }
+      error={error}
+      main={{ label: t('Connect'), busy }}
     >
-      <ExtensionField label={connectionString ? t('Connection string') : t('API key')}>
-        <input
-          name="connector-key"
-          type={connectionString ? 'text' : 'password'}
-          placeholder={backend?.placeholder}
-          autoComplete="off"
-          spellCheck={false}
-          required
-          // biome-ignore lint/a11y/noAutofocus: the sheet's only field takes focus on open.
-          autoFocus
-          disabled={busy}
-        />
-      </ExtensionField>
-      <p className="connectors-hint">
-        {t('This service needs a key instead of a sign-in.')}{' '}
-        {backend?.keyUrl && (
-          <button type="button" className="connectors-link" onClick={() => openExternalUrl(backend.keyUrl)}>
-            {t('Where to get a key')} ↗
-          </button>
-        )}
-      </p>
-    </ExtensionDetailDialog>
+      <Group>
+        <FieldRow title={connectionString ? t('Connection string') : t('API key')} layout="wide">
+          <KeyField
+            name="connector-key"
+            mono
+            placeholder={backend?.placeholder}
+            autoComplete="off"
+            spellCheck={false}
+            required
+            disabled={busy}
+          />
+        </FieldRow>
+      </Group>
+    </Dialog>
   );
 }
 
@@ -272,16 +254,13 @@ export function GmailAppPasswordDialog({
     openExternalUrl(GMAIL_APP_PASSWORD.helpUrl);
   }, []);
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="connectors-key-dialog"
-      titleId="connectors-gmail-app-password-title"
-      icon={<ConnectorIcon id={entry.id} name={entry.name} className="connector-tile-dialog" />}
+    <Dialog
+      size="small"
+      data-extension-dialog="connector-key"
+      icon={<ConnectorIcon id={entry.id} name={entry.name} />}
       title={t('Connect Gmail with an app password')}
       onClose={onClose}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const form = event.currentTarget;
+      onSubmit={(form) => {
         const field = form.elements.namedItem('gmail-app-password') as HTMLInputElement | null;
         const email = (form.elements.namedItem('gmail-address') as HTMLInputElement | null)?.value ?? '';
         const password = field?.value ?? '';
@@ -295,19 +274,10 @@ export function GmailAppPasswordDialog({
           })
           .finally(() => setBusy(false));
       }}
-      footer={
-        <>
-          {error && <ErrorNotice {...screenNoticeProps(error)} />}
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={busy}>
-            {t('Connect')}
-          </button>
-        </>
-      }
+      text={t('The Google app password page was opened in your browser.')}
+      error={error}
+      main={{ label: t('Connect'), busy }}
     >
-      <ExtensionNote>{t('The Google app password page was opened in your browser.')}</ExtensionNote>
       <ol className="connectors-steps">
         <li>
           <div className="connectors-step-body">
@@ -315,43 +285,41 @@ export function GmailAppPasswordDialog({
             <p className="connectors-hint">
               {t('Enter "Mixdog" as the app name and press Create. 2-Step Verification must be on.')}
             </p>
-            <ExtensionAction onClick={() => openExternalUrl(GMAIL_APP_PASSWORD.helpUrl)}>
+            <Button onClick={() => openExternalUrl(GMAIL_APP_PASSWORD.helpUrl)}>
               {t('Open the app password page')} ↗
-            </ExtensionAction>
+            </Button>
           </div>
         </li>
         <li>
           <div className="connectors-step-body">
             <b>{t('Paste the address and the 16 characters')}</b>
-            <ExtensionField label={t('Gmail address')}>
-              <input
-                name="gmail-address"
-                type="email"
-                defaultValue={account}
-                placeholder="name@gmail.com"
-                autoComplete="username"
-                spellCheck={false}
-                required
-                // biome-ignore lint/a11y/noAutofocus: the dialog's first field takes focus on open.
-                autoFocus
-                disabled={busy}
-              />
-            </ExtensionField>
-            <ExtensionField label={t('App password')}>
-              <input
-                name="gmail-app-password"
-                type="password"
-                placeholder="xxxx xxxx xxxx xxxx"
-                autoComplete="off"
-                spellCheck={false}
-                required
-                disabled={busy}
-              />
-            </ExtensionField>
+            <Group>
+              <FieldRow title={t('Gmail address')} layout="wide">
+                <TextField
+                  name="gmail-address"
+                  type="email"
+                  defaultValue={account}
+                  placeholder="name@gmail.com"
+                  autoComplete="username"
+                  spellCheck={false}
+                  required
+                  disabled={busy}
+                />
+              </FieldRow>
+              <FieldRow title={t('App password')} layout="wide">
+                <PasswordField
+                  name="gmail-app-password"
+                  mono
+                  placeholder="xxxx xxxx xxxx xxxx"
+                  required
+                  disabled={busy}
+                />
+              </FieldRow>
+            </Group>
           </div>
         </li>
       </ol>
-    </ExtensionDetailDialog>
+    </Dialog>
   );
 }
 
@@ -434,77 +402,58 @@ export function CustomConnectorDialog({
     }
   };
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="connectors-add-dialog"
-      titleId="connectors-add-title"
+    <Dialog
+      size="small"
+      data-extension-dialog="connector-add"
       icon={<Blocks size={16} aria-hidden="true" />}
       title={t('Add custom connector')}
       onClose={onClose}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-      footer={
+      onSubmit={() => void submit()}
+      error={error}
+      left={
         <>
-          {error && <ErrorNotice {...screenNoticeProps(error)} />}
-          <span className="connectors-footer-spacer">
-            <button type="button" className="connectors-link" disabled={busy} onClick={onAdvanced}>
-              {t('Advanced')}
-            </button>
-            <button type="button" className="connectors-link" disabled={busy} onClick={onGoogleKey}>
-              {t('Use my Google key')}
-            </button>
-          </span>
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" disabled={busy || !kind}>
-            {t('Connect')}
-          </button>
+          <Button variant="quiet" disabled={busy} onClick={onAdvanced}>
+            {t('Advanced')}
+          </Button>
+          <Button variant="quiet" disabled={busy} onClick={onGoogleKey}>
+            {t('Use my Google key')}
+          </Button>
         </>
       }
+      main={{ label: t('Connect'), busy, disabled: !kind }}
     >
-      <ExtensionField label={t('Address or command')}>
-        <input
-          name="connector-source"
-          value={value}
-          placeholder={t('Paste an address or a command')}
-          spellCheck={false}
-          autoComplete="off"
-          // biome-ignore lint/a11y/noAutofocus: the dialog's only field takes focus on open.
-          autoFocus
-          disabled={busy}
-          onChange={(event) => {
-            setValue(event.currentTarget.value);
-            setChoice(null);
-          }}
-        />
-      </ExtensionField>
-      {options.length > 1 && (
-        <div className="connectors-kind-choice" data-connector-choice="">
-          <span>{t('What is this?')}</span>
-          {/* biome-ignore lint/a11y/useSemanticElements: a div button group; <fieldset> would change the element tag. */}
-          <div className="mx-segmented" role="group" aria-label={t('What is this?')}>
-            {options.map((option) => (
-              <button
-                key={option}
-                type="button"
-                className={kind === option ? 'active' : ''}
-                aria-pressed={kind === option}
-                disabled={busy}
-                onClick={() => setChoice(option)}
-              >
-                {KIND_LABEL[option]()}
-              </button>
-            ))}
+      <Group>
+        <FieldRow title={t('Address or command')} layout="wide">
+          <TextField
+            name="connector-source"
+            mono
+            value={value}
+            placeholder={t('Paste an address or a command')}
+            spellCheck={false}
+            autoComplete="off"
+            disabled={busy}
+            onChange={(next) => {
+              setValue(next);
+              setChoice(null);
+            }}
+          />
+          <div data-connector-detected={kind ?? ''} role="status">
+            <FieldNote>{note || t('MCP addresses, npx … commands and plugin links all work.')}</FieldNote>
           </div>
-        </div>
-      )}
-      <p className="connectors-hint" data-connector-detected={kind ?? ''} role="status">
-        {note || t('MCP addresses, npx … commands and plugin links all work.')}
-      </p>
-    </ExtensionDetailDialog>
+        </FieldRow>
+        {options.length > 1 && kind && (
+          <FieldRow title={t('What is this?')} layout="wide">
+            <Segmented
+              fill
+              value={kind}
+              disabled={busy}
+              options={options.map((option) => ({ value: option, label: KIND_LABEL[option]() }))}
+              onChange={(next) => setChoice(next)}
+            />
+          </FieldRow>
+        )}
+      </Group>
+    </Dialog>
   );
 }
 
@@ -525,47 +474,37 @@ export function PluginRemovalDialog({
   const managed = plugin.managed !== false;
   const root = text(plugin.root);
   return (
-    <ExtensionDetailDialog
-      width="compact"
-      className="connectors-plugin-removal"
-      titleId="connectors-plugin-removal-title"
-      icon={<Blocks size={16} aria-hidden="true" />}
+    <Dialog
+      size="small"
       title={t('Remove {{name}}?', { name: label(plugin) })}
       onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="button" className="danger" disabled={busy} onClick={onConfirm}>
-            {t('Remove plugin')}
-          </button>
-        </>
-      }
+      main={{ label: t('Remove plugin'), danger: true, busy, onClick: onConfirm }}
     >
-      <ExtensionSection title={t('What is removed')}>
-        <ExtensionItemList>
-          <ExtensionItemRow
-            icon={<Plug size={16} aria-hidden="true" />}
-            title={t('Connections')}
-            description={servers.length ? servers.map((server) => String(server.name)).join(', ') : t('None')}
-          />
-          <ExtensionItemRow
-            title={t('Hooks')}
-            description={plugin.hooks === true ? t('Its hooks stop running.') : t('None')}
-          />
-          <ExtensionItemRow
-            title={t('Files')}
-            description={
-              managed
-                ? t('The folder the app installed is deleted: {{path}}', { path: root })
-                : t('Your local folder stays as it is: {{path}}', { path: root })
-            }
-            tone={managed ? 'warn' : 'muted'}
-          />
-        </ExtensionItemList>
-      </ExtensionSection>
-    </ExtensionDetailDialog>
+      <ExtensionBody>
+        <ExtensionSection title={t('What is removed')}>
+          <ExtensionItemList>
+            <ExtensionItemRow
+              icon={<Plug size={16} aria-hidden="true" />}
+              title={t('Connections')}
+              description={servers.length ? servers.map((server) => String(server.name)).join(', ') : t('None')}
+            />
+            <ExtensionItemRow
+              title={t('Hooks')}
+              description={plugin.hooks === true ? t('Its hooks stop running.') : t('None')}
+            />
+            <ExtensionItemRow
+              title={t('Files')}
+              description={
+                managed
+                  ? t('The folder the app installed is deleted: {{path}}', { path: root })
+                  : t('Your local folder stays as it is: {{path}}', { path: root })
+              }
+              tone={managed ? 'warn' : 'muted'}
+            />
+          </ExtensionItemList>
+        </ExtensionSection>
+      </ExtensionBody>
+    </Dialog>
   );
 }
 
@@ -595,58 +534,62 @@ export function ConnectorPluginDialog({
     return [text(row.key), text(row.message)].filter(Boolean).join(': ');
   });
   return (
-    <ExtensionDetailDialog
-      className="extensions-plugin-detail-dialog"
+    <Dialog
+      size="middle"
+      data-extension-dialog="plugin"
       title={label(plugin)}
       icon={<Blocks size={16} aria-hidden="true" />}
-      tagline={text(plugin.description) || [text(plugin.version), text(plugin.sourceType)].filter(Boolean).join(' · ')}
-      enabled={plugin.enabled !== false}
-      busy={busy || locked}
-      onToggle={(next) => void run('setPluginEnabled', [plugin, next])}
-      footer={
+      text={text(plugin.description) || [text(plugin.version), text(plugin.sourceType)].filter(Boolean).join(' · ')}
+      tools={
+        <Switch
+          label={`${label(plugin)} · ${t('Enabled')}`}
+          checked={plugin.enabled !== false}
+          disabled={busy || locked}
+          onChange={(next) => run('setPluginEnabled', [plugin, next])}
+        />
+      }
+      left={
         <>
-          <button type="button" className="danger" disabled={busy || locked} onClick={onRemove}>
+          <Button variant="quiet-danger" disabled={busy || locked} onClick={onRemove}>
             {t('Remove plugin…')}
-          </button>
-          <button type="button" disabled={busy || locked} onClick={() => void run('updatePlugin', [plugin])}>
+          </Button>
+          <Button disabled={busy || locked} onClick={() => void run('updatePlugin', [plugin])}>
             {plugin.sourceType === 'local' ? t('Update metadata') : t('Update plugin')}
-          </button>
-          <button type="button" className="secondary" onClick={onClose}>
-            {t('Close')}
-          </button>
+          </Button>
         </>
       }
+      cancel={t('Close')}
       onClose={onClose}
     >
-      {problems.map((problem) => (
-        <ExtensionNote key={problem} tone="danger">
-          {t('MCP problem: {{message}}', { message: problem })}
-        </ExtensionNote>
-      ))}
-      <ExtensionSection title={t('Connections')} count={servers.length}>
-        {plugin.enabled === false && servers.length > 0 && (
-          <ExtensionNote>{t('Turn the plugin on to connect its MCP servers.')}</ExtensionNote>
-        )}
-        <ExtensionItemList>
-          {servers.map((server) => {
-            const status = mcpStatus(server);
-            return (
-              <ExtensionItemRow
-                key={String(server.name)}
-                icon={<Plug size={16} aria-hidden="true" />}
-                title={String(server.name)}
-                description={mcpReason(server) || mcpRowDescription(server)}
-                status={status.label}
-                tone={status.tone}
-                control={
-                  <ExtensionAction onClick={() => onOpenServer(String(server.name))}>{t('Details')}</ExtensionAction>
-                }
-              />
-            );
-          })}
-        </ExtensionItemList>
-      </ExtensionSection>
-      <PluginInfo plugin={plugin} />
-    </ExtensionDetailDialog>
+      <ExtensionBody>
+        {problems.map((problem) => (
+          <ExtensionNote key={problem} tone="danger">
+            {t('MCP problem: {{message}}', { message: problem })}
+          </ExtensionNote>
+        ))}
+        <ExtensionSection title={t('Connections')} count={servers.length}>
+          {plugin.enabled === false && servers.length > 0 && (
+            <ExtensionNote>{t('Turn the plugin on to connect its MCP servers.')}</ExtensionNote>
+          )}
+          <ExtensionItemList>
+            {servers.map((server) => {
+              const status = mcpStatus(server);
+              return (
+                <ExtensionItemRow
+                  key={String(server.name)}
+                  icon={<Plug size={16} aria-hidden="true" />}
+                  title={String(server.name)}
+                  description={mcpReason(server) || mcpRowDescription(server)}
+                  status={status.label}
+                  tone={status.tone}
+                  control={<Button onClick={() => onOpenServer(String(server.name))}>{t('Details')}</Button>}
+                />
+              );
+            })}
+          </ExtensionItemList>
+        </ExtensionSection>
+        <PluginInfo plugin={plugin} />
+      </ExtensionBody>
+    </Dialog>
   );
 }

@@ -8,7 +8,7 @@ import { MxIcon } from './MxIcon';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useSurfaceActive } from './surface-activity';
 
-interface OpenSelectOption {
+export interface OpenSelectOption {
   value: string;
   label: string;
   description?: string;
@@ -21,12 +21,21 @@ interface OpenSelectOption {
   leading?: React.ReactNode;
 }
 
-interface OpenSelectProps {
+export interface OpenSelectProps {
   options: ReadonlyArray<OpenSelectOption>;
   value?: string;
   defaultValue?: string;
   name?: string;
   ariaLabel: string;
+  /** The trigger's id, for a `<label>`. */
+  id?: string;
+  /** The chosen value is refused; `describedBy` is the id of the line that says why. */
+  invalid?: boolean;
+  describedBy?: string;
+  /** The trigger's text while no listed option is chosen. */
+  placeholder?: string;
+  /** The side of the trigger the menu lines up with; a settings select's is `end`. */
+  align?: 'start' | 'end';
   disabled?: boolean;
   required?: boolean;
   className?: string;
@@ -70,6 +79,11 @@ export function OpenSelect({
   defaultValue = '',
   name,
   ariaLabel,
+  id,
+  invalid = false,
+  describedBy,
+  placeholder,
+  align,
   disabled = false,
   required = false,
   className = '',
@@ -119,13 +133,13 @@ export function OpenSelect({
   const selected = options.find((option) => option.value === current);
   const routeStyle = variant === 'route';
   const classNames = className.split(/\s+/);
-  const settingsStyle = classNames.includes('settings-select');
   const contextPillStyle =
     classNames.includes('context-pill-select') ||
     classNames.includes('project-context-select') ||
     classNames.includes('workflow-context-select');
   const activeOption = options[active]?.disabled ? undefined : options[active];
-  const triggerLabel = displayValue || selected?.label || options[0]?.label || t('Select…');
+  const empty = placeholder !== undefined && !displayValue && !selected;
+  const triggerLabel = empty ? placeholder : displayValue || selected?.label || options[0]?.label || t('Select…');
 
   const readPosition = useCallback((): MenuPosition | null => {
     const rect = trigger.current?.getBoundingClientRect();
@@ -137,8 +151,7 @@ export function OpenSelect({
       : null;
     const anchorRect = contextPillAnchor || rect;
     // The shared placement (anchored-panel.ts): below, left edges aligned.
-    // A settings row's trailing select aligns right edges; the composer
-    // context pills sit at the bottom of the screen ON TOP of the input, so
+    // The composer context pills sit at the bottom of the screen ON TOP of the input, so
     // they open above (the whole pill is the anchor) and fall below only
     // when above cannot hold the menu.
     const groupCount = tiles ? 0 : options.reduce((sum, option) => sum + (option.groupLabel ? 1 : 0), 0);
@@ -151,13 +164,13 @@ export function OpenSelect({
       bounds: paneBounds(trigger.current),
       preferredWidth: rowWide ? anchorRect.width : Math.max(menuMinWidth, Math.min(368, anchorRect.width)),
       naturalHeight: estimatedHeight,
-      align: settingsStyle ? 'end' : 'start',
+      align,
       placement: contextPillStyle ? 'above' : 'below',
     });
     const style = anchoredPanelStyle(geometry, anchorRect);
     const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : 240, style.maxHeight) };
     return rowWide ? onAnchorEdges(placed, anchorRect) : placed;
-  }, [contextPillStyle, menuMinWidth, menuWidth, options, settingsStyle, tiles]);
+  }, [align, contextPillStyle, menuMinWidth, menuWidth, options, tiles]);
   const rememberPosition = useCallback(() => {
     const next = readPosition();
     if (next) preparedPosition.current = next;
@@ -387,12 +400,8 @@ export function OpenSelect({
     else moveActive(event.key === 'ArrowDown' ? 1 : -1);
   };
 
-  let triggerStyle = 'default';
-  if (routeStyle) triggerStyle = 'route';
-  else if (settingsStyle) triggerStyle = 'settings';
-  // Settings selects share the app's one chevron: an up/down grabber read as a
-  // native stepper.
-  const chevron = <MxIcon name="chevron-down" size={routeStyle || settingsStyle ? 14 : 16} />;
+  const triggerStyle = routeStyle ? 'route' : 'default';
+  const chevron = <MxIcon name="chevron-down" size={routeStyle ? 14 : 16} />;
 
   return (
     <div
@@ -403,10 +412,13 @@ export function OpenSelect({
       {name && <input type="hidden" name={name} value={current} required={required} />}
       <button
         ref={trigger}
+        id={id}
         type="button"
         className="mx-select-trigger"
         role="combobox"
         aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         aria-description={tooltip || undefined}
         data-tooltip={tooltip || undefined}
         data-tooltip-side={contextPillStyle ? 'top' : undefined}
@@ -431,7 +443,9 @@ export function OpenSelect({
         onKeyDown={onKeyDown}
       >
         {leading && <span className="mx-select-leading">{leading}</span>}
-        <span className="mx-select-value">{triggerLabel}</span>
+        <span className="mx-select-value" data-empty={empty ? '' : undefined}>
+          {triggerLabel}
+        </span>
         {trailing}
         {chevron}
       </button>

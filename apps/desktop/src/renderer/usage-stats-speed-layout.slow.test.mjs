@@ -261,7 +261,7 @@ async function openSurface(t) {
   return { page, errors };
 }
 
-test('TOK/S, Share and every kept column fit 375px and 390px in both usage tables; a Fast row keeps its marker', async (t) => {
+test('TOK/S, Share and every kept column of the subscription table fit 375px and 390px; a Fast row keeps its marker', async (t) => {
   const quota = quotaAnswer();
   const { page, errors } = await openSurface(t);
 
@@ -291,9 +291,6 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
             fastInside: fast ? rect(fast).width > 0 && rect(fast).right <= rect(name).right + 0.5 : null,
             fastText: fast?.textContent ?? null,
             shown: [...row.cells].map((cell) => rect(cell).width > 0),
-            // Token usage keeps no per-model share: that cell stays empty, and a two-line row drops it.
-            emptyShare: row.cells[1].textContent === '',
-            speed: row.cells[3].textContent,
             right: rect(row.cells[row.cells.length - 1]).right,
           };
         });
@@ -313,115 +310,191 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
         viewport: window.innerWidth,
       };
     });
-  const tables = [
-    { kind: 'token usage', render: () => window.renderStats(), rowCount: 3, speeds: ['93', '148', '93'] },
-    { kind: 'subscription', render: (value) => window.renderQuota(value), rowCount: 3, arg: quota },
-  ];
-  for (const { kind, render, rowCount, speeds, arg } of tables) {
-    for (const width of [375, 390, 1160]) {
-      await page.setViewport({ width, height: 844 });
-      await page.evaluate((mobile) => {
-        document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
-      }, width < 681);
-      await page.evaluate(render, arg);
-      await page
-        .waitForFunction(
-          (count) => document.querySelectorAll('.stats-table .stats-model-row td.stats-model-cell').length >= count,
-          { timeout: 5000 },
-          rowCount
-        )
-        .catch(async (error) => {
-          throw new Error(
-            `${error.message}: ${await page.evaluate(() => document.body.innerText.slice(0, 600))} ${errors}`
-          );
-        });
-      const layout = await measure();
-      const label = `${kind} at ${width}px`;
-      assert.ok(layout.fontLoaded, `the shipped UI font is loaded ${label}`);
-      const fastRows = layout.rows.filter((row) => row.fastText !== null);
-      assert.ok(fastRows.length >= 2, `Fast rows are listed ${label}`);
-      for (const row of fastRows) {
-        assert.ok(row.fastInside, `the Fast marker stays inside the name cell ${label}: ${row.name}`);
-        assert.match(row.fastText, /·\s*Fast/, `the Fast marker reads · Fast ${label}`);
-        assert.match(row.title, /Fast/, `the full Fast name stays in the title ${label}`);
-      }
-      assert.ok(
-        layout.rows.every((row) => row.title.length >= row.name.replace(/…$/, '').length - 1),
-        `the title keeps the full name ${label}`
-      );
-      assert.ok(
-        layout.rows.every(
-          (row) => (row.shown[1] || row.emptyShare) && row.shown[2] && row.shown[3] && row.shown[row.shown.length - 1]
-        ),
-        `Share, requests, TOK/S and value cells are all shown ${label}`
-      );
-      if (speeds)
-        assert.deepEqual(
-          layout.rows.map((row) => row.speed),
-          speeds,
-          `speeds ${label}`
+  const rowCount = 3;
+  for (const width of [375, 390, 1160]) {
+    await page.setViewport({ width, height: 844 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate((value) => window.renderQuota(value), quota);
+    await page
+      .waitForFunction(
+        (count) => document.querySelectorAll('.stats-table .stats-model-row td.stats-model-cell').length >= count,
+        { timeout: 5000 },
+        rowCount
+      )
+      .catch(async (error) => {
+        throw new Error(
+          `${error.message}: ${await page.evaluate(() => document.body.innerText.slice(0, 600))} ${errors}`
         );
+      });
+    const layout = await measure();
+    const label = `at ${width}px`;
+    assert.ok(layout.fontLoaded, `the shipped UI font is loaded ${label}`);
+    const fastRows = layout.rows.filter((row) => row.fastText !== null);
+    assert.ok(fastRows.length >= 2, `Fast rows are listed ${label}`);
+    for (const row of fastRows) {
+      assert.ok(row.fastInside, `the Fast marker stays inside the name cell ${label}: ${row.name}`);
+      assert.match(row.fastText, /·\s*Fast/, `the Fast marker reads · Fast ${label}`);
+      assert.match(row.title, /Fast/, `the full Fast name stays in the title ${label}`);
+    }
+    assert.ok(
+      layout.rows.every((row) => row.title.length >= row.name.replace(/…$/, '').length - 1),
+      `the title keeps the full name ${label}`
+    );
+    assert.ok(
+      layout.rows.every((row) => row.shown[1] && row.shown[2] && row.shown[3] && row.shown[row.shown.length - 1]),
+      `Share, requests, TOK/S and value cells are all shown ${label}`
+    );
+    assert.ok(
+      layout.wrapScrollWidth <= layout.wrapClientWidth + 1,
+      `table does not scroll sideways ${label}: ${JSON.stringify(layout)}`
+    );
+    assert.ok(layout.pageOverflow <= 0, `page does not overflow ${label}`);
+    assert.ok(
+      layout.rows.every((row) => row.right <= layout.viewport + 0.5),
+      `rows stay on screen ${label}`
+    );
+    const longRow = layout.rows.find((row) => /very.long/i.test(row.title));
+    const folded = layout.headers.filter((header) => !header.shown).length;
+    if (width < 681) {
+      assert.ok(folded >= 2, `other optional columns still fold ${label}`);
+      assert.ok(longRow?.truncated, `a long model name truncates with an ellipsis ${label}`);
       assert.ok(
-        layout.wrapScrollWidth <= layout.wrapClientWidth + 1,
-        `table does not scroll sideways ${label}: ${JSON.stringify(layout)}`
+        layout.bars.length > 0 && layout.bars.every((bar) => bar.barRight <= bar.cellRight + 0.5),
+        `the provider share bar stays inside its cell ${label}: ${JSON.stringify(layout.bars)}`
       );
-      assert.ok(layout.pageOverflow <= 0, `page does not overflow ${label}`);
-      assert.ok(
-        layout.rows.every((row) => row.right <= layout.viewport + 0.5),
-        `rows stay on screen ${label}`
-      );
-      const longRow = layout.rows.find((row) => /very.long/i.test(row.title));
-      const folded = layout.headers.filter((header) => !header.shown).length;
-      if (width < 681) {
-        assert.ok(folded >= 2, `other optional columns still fold ${label}`);
-        assert.ok(longRow?.truncated, `a long model name truncates with an ellipsis ${label}`);
-        assert.ok(
-          layout.bars.length > 0 && layout.bars.every((bar) => bar.barRight <= bar.cellRight + 0.5),
-          `the provider share bar stays inside its cell ${label}: ${JSON.stringify(layout.bars)}`
-        );
-        // A tap, then Enter on the next focused cell, unclips the name in place.
-        const reveal = async (index, act) => {
-          const cell = (await page.$$('.stats-table .stats-model-cell .usage-model-toggle'))[index];
-          await act(cell);
-          return page.evaluate((i) => {
-            const cell = document.querySelectorAll('.stats-table .stats-model-cell')[i];
-            const name = cell.querySelector('.usage-model-name');
-            const fast = cell.querySelector('.usage-model-fast');
-            return {
-              text: name.textContent,
-              expanded: cell.querySelector('button').getAttribute('aria-expanded'),
-              unclipped: name.scrollWidth <= name.clientWidth + 1,
-              fastVisible: fast ? fast.getBoundingClientRect().right <= cell.getBoundingClientRect().right + 0.5 : null,
-              overflow:
-                document.querySelector('.stats-table').parentElement.scrollWidth -
-                document.querySelector('.stats-table').parentElement.clientWidth,
-            };
-          }, index);
-        };
-        const longIndex = layout.rows.indexOf(longRow);
-        const tapped = await reveal(longIndex, (cell) => cell.tap());
-        assert.equal(tapped.expanded, 'true', `tapping a name expands it ${label}`);
-        assert.ok(tapped.unclipped, `the tapped name shows in full ${label}`);
-        assert.ok(tapped.fastVisible, `the Fast marker stays visible when expanded ${label}`);
-        assert.ok(tapped.overflow <= 1, `expanding does not scroll the table sideways ${label}`);
-        assert.match(tapped.text, /very.long/i);
-        const keyed = await reveal(1, async (cell) => {
-          await cell.focus();
-          await page.keyboard.press('Enter');
-        });
-        assert.equal(keyed.expanded, 'true', `Enter expands a focused name ${label}`);
-        assert.ok(keyed.unclipped, `the keyboard-expanded name shows in full ${label}`);
+      // A tap, then Enter on the next focused cell, unclips the name in place.
+      const reveal = async (index, act) => {
+        const cell = (await page.$$('.stats-table .stats-model-cell .usage-model-toggle'))[index];
+        await act(cell);
+        return page.evaluate((i) => {
+          const cell = document.querySelectorAll('.stats-table .stats-model-cell')[i];
+          const name = cell.querySelector('.usage-model-name');
+          const fast = cell.querySelector('.usage-model-fast');
+          return {
+            text: name.textContent,
+            expanded: cell.querySelector('button').getAttribute('aria-expanded'),
+            unclipped: name.scrollWidth <= name.clientWidth + 1,
+            fastVisible: fast ? fast.getBoundingClientRect().right <= cell.getBoundingClientRect().right + 0.5 : null,
+            overflow:
+              document.querySelector('.stats-table').parentElement.scrollWidth -
+              document.querySelector('.stats-table').parentElement.clientWidth,
+          };
+        }, index);
+      };
+      const longIndex = layout.rows.indexOf(longRow);
+      const tapped = await reveal(longIndex, (cell) => cell.tap());
+      assert.equal(tapped.expanded, 'true', `tapping a name expands it ${label}`);
+      assert.ok(tapped.unclipped, `the tapped name shows in full ${label}`);
+      assert.ok(tapped.fastVisible, `the Fast marker stays visible when expanded ${label}`);
+      assert.ok(tapped.overflow <= 1, `expanding does not scroll the table sideways ${label}`);
+      assert.match(tapped.text, /very.long/i);
+      const keyed = await reveal(1, async (cell) => {
+        await cell.focus();
         await page.keyboard.press('Enter');
-      } else {
-        assert.equal(folded, 0, `every column shows on a wide screen ${label}`);
-        const chrome = await page.evaluate(() => ({
-          buttons: document.querySelectorAll('.stats-model-cell button, .stats-model-cell [aria-expanded]').length,
-          focusable: document.querySelectorAll('.stats-model-cell [tabindex], .stats-model-cell button').length,
-          cells: document.querySelectorAll('.stats-model-cell').length,
-        }));
-        assert.ok(chrome.cells >= rowCount, `model name cells render ${label}`);
-        assert.equal(chrome.buttons + chrome.focusable, 0, `a desktop name is plain text, no toggle button ${label}`);
+      });
+      assert.equal(keyed.expanded, 'true', `Enter expands a focused name ${label}`);
+      assert.ok(keyed.unclipped, `the keyboard-expanded name shows in full ${label}`);
+      await page.keyboard.press('Enter');
+    } else {
+      assert.equal(folded, 0, `every column shows on a wide screen ${label}`);
+      const chrome = await page.evaluate(() => ({
+        buttons: document.querySelectorAll('.stats-model-cell button, .stats-model-cell [aria-expanded]').length,
+        focusable: document.querySelectorAll('.stats-model-cell [tabindex], .stats-model-cell button').length,
+        cells: document.querySelectorAll('.stats-model-cell').length,
+      }));
+      assert.ok(chrome.cells >= rowCount, `model name cells render ${label}`);
+      assert.equal(chrome.buttons + chrome.focusable, 0, `a desktop name is plain text, no toggle button ${label}`);
+    }
+  }
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+test('in the token usage table each head stands on the edge of its cells, and a phone keeps every name whole', async (t) => {
+  const { page, errors } = await openSurface(t);
+  const measure = () =>
+    page.evaluate(async () => {
+      const table = document.querySelector('.mx-table');
+      await document.fonts.load('14px "Pretendard Variable"', table.textContent);
+      await document.fonts.ready;
+      const words = (cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell.querySelector('.mx-table-word, .mx-table-share > span, .mx-table-sort') ?? cell);
+        const { left, right } = range.getBoundingClientRect();
+        return { left, right };
+      };
+      const [head, ...rows] = table.rows;
+      return {
+        heads: [...head.cells].map((cell) => ({ text: cell.textContent, kind: cell.dataset.kind, ...words(cell) })),
+        rows: rows.map((row) => {
+          const word = row.querySelector('.mx-table-word');
+          const tag = row.querySelector('.usage-model-fast');
+          return {
+            cells: [...row.cells].map((cell) => ({ text: cell.textContent, ...words(cell) })),
+            cut: word.scrollWidth > word.clientWidth + 1,
+            title: row.cells[0].title,
+            under: row.querySelector('.mx-table-sub')?.textContent,
+            tagInside: tag && tag.getBoundingClientRect().right <= row.cells[0].getBoundingClientRect().right + 0.5,
+          };
+        }),
+        overflow: Math.max(
+          table.parentElement.scrollWidth - table.parentElement.clientWidth,
+          document.documentElement.scrollWidth - document.documentElement.clientWidth
+        ),
+      };
+    });
+  for (const width of [375, 390, 1160]) {
+    await page.setViewport({ width, height: 844 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate(() => window.renderStats());
+    await page.waitForSelector(`.mx-table${width < 681 ? '[data-phone]' : ':not([data-phone])'} tr[data-heading]`, {
+      timeout: 5000,
+    });
+    const layout = await measure();
+    const label = `at ${width}px: ${JSON.stringify(layout)}`;
+    const models = layout.rows.slice(1);
+    assert.ok(layout.overflow <= 1, `nothing scrolls sideways ${label}`);
+    layout.heads.forEach((head, at) => {
+      for (const row of layout.rows) {
+        const cell = row.cells[at];
+        if (!cell.text) continue;
+        const side = head.kind === 'figure' ? 'right' : 'left';
+        if (head.kind !== 'share')
+          assert.ok(Math.abs(cell[side] - head[side]) <= 1, `${head.text} and ${cell.text} share an edge ${label}`);
       }
+    });
+    assert.deepEqual(
+      models.map((row) => row.tagInside),
+      [null, true, true],
+      `the Fast marker stays inside its cell ${label}`
+    );
+    assert.match(models[2].title, /very.long.*Fast/i, `the title keeps the full name ${label}`);
+    if (width < 681) {
+      assert.deepEqual(
+        layout.rows.map((row) => [row.cells.length, row.cut]),
+        [
+          [2, false],
+          [2, false],
+          [2, false],
+          [2, false],
+        ],
+        `the name and one figure, every name whole ${label}`
+      );
+      assert.deepEqual(
+        models.map((row) => row.under.match(/(\d+) tok\/s/)[1]),
+        ['93', '148', '93'],
+        `the other figures stand under the name ${label}`
+      );
+    } else {
+      assert.equal(layout.heads.length, 10, `every column shows on a wide screen ${label}`);
+      assert.deepEqual(
+        models.map((row) => row.cells[3].text),
+        ['93', '148', '93'],
+        `speeds ${label}`
+      );
     }
   }
   assert.deepEqual(errors, [], 'no renderer errors');
@@ -921,7 +994,9 @@ test('every summary figure is a framed card, the cards share one height, and the
         return {
           cards,
           blocks: [
-            ...document.querySelectorAll('.stats-surface :is(.stats-mix, .stats-trend, .usage-table-shell)'),
+            ...document.querySelectorAll(
+              '.stats-surface :is(.stats-mix, .stats-trend, .usage-table-shell, .mx-table-card)'
+            ),
           ].map((node) => ({ name: node.className, framed: framed(node) })),
         };
       });
@@ -996,14 +1071,14 @@ test('each token usage provider keeps its separator; only the table card ends wi
   await page.setViewport({ width: 1160, height: 900 });
   await page.evaluate(() => document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', false));
   await page.evaluate(() => window.renderStats());
-  await page.waitForSelector('.stats-table:not(.usage-two-line) > tbody.stats-provider', { timeout: 5000 });
+  await page.waitForSelector('.mx-table:not([data-phone]) tr[data-heading]', { timeout: 5000 });
   // A second provider group, as a period with two providers renders it.
   const edges = await page.evaluate(() => {
-    const table = document.querySelector('.stats-table');
-    const group = table.querySelector('tbody.stats-provider');
-    table.append(group.cloneNode(true));
-    return [...table.tBodies].map(
-      (body) => getComputedStyle(body.rows[body.rows.length - 1].cells[0]).borderBottomWidth
+    const body = document.querySelector('.mx-table').tBodies[0];
+    const group = [...body.rows];
+    body.append(...group.map((row) => row.cloneNode(true)));
+    return [group.at(-1), body.rows[body.rows.length - 1]].map(
+      (row) => getComputedStyle(row.cells[0]).borderBottomWidth
     );
   });
   assert.deepEqual(

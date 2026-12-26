@@ -75,8 +75,7 @@ export type PullRequestOpenHandler = (
 ) => void;
 
 export const PULL_REQUEST_LIST_VIEWS: readonly PullRequestListView[] = ['open', 'mine', 'review'];
-export const PULL_REQUEST_DETAIL_TABS = ['conversation', 'checks', 'files'] as const;
-export type PullRequestDetailTab = (typeof PULL_REQUEST_DETAIL_TABS)[number];
+export type PullRequestDetailTab = 'conversation' | 'checks' | 'files';
 
 /** Split one `gh pr diff` payload into per-file unified patches. */
 export function splitPrDiff(diff: string): Map<string, string> {

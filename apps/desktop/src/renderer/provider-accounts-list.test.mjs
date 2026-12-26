@@ -119,7 +119,7 @@ test('Alt+arrow in the rename field moves the caret, not the account', async (t)
 test('an account row drags from anywhere but its actions, and a press without movement stays a click', async (t) => {
   const render = harness(t);
   const { state, api } = inlineAccountsFixture();
-  const renderActions = () => React.createElement('button', { type: 'button', className: 'settings-action' }, 'Menu');
+  const renderActions = () => React.createElement('button', { type: 'button', className: 'mx-button' }, 'Menu');
   await render(
     React.createElement(ProviderAccountsList, { api, provider: 'click-oauth', title: 'Click', renderActions })
   );
@@ -135,7 +135,7 @@ test('an account row drags from anywhere but its actions, and a press without mo
   assert.equal(captures.taken, 0, 'a click takes no pointer capture');
   assert.equal(orderWrites(), 0);
 
-  await press(row('c', '.settings-action'), [ROW * 2 + 30, ROW * 2 + 20, 10]);
+  await press(row('c', '.mx-button'), [ROW * 2 + 30, ROW * 2 + 20, 10]);
   await press(row('c', '.provider-account-name'), [ROW * 2 + 30, ROW * 2 + 20, 10], 'touch');
   assert.equal(captures.taken, 0, 'neither the actions nor a swipe start a drag');
   assert.equal(orderWrites(), 0);
@@ -303,7 +303,7 @@ test('provider popup preserves meters and opens only an account list beside the 
   assert.equal(document.querySelectorAll('[data-account-id]').length, 2);
   assert.equal(document.querySelector('[data-account-provider="anthropic-oauth"]'), null);
   assert.equal(document.querySelector('[data-provider-account-overlay] input'), null);
-  assert.equal(document.querySelector('[data-provider-account-overlay] .settings-status'), null);
+  assert.equal(document.querySelector('[data-provider-account-overlay] .mx-chip'), null);
   assert.equal(document.querySelector('[data-provider-account-overlay] .provider-accounts-footer'), null);
   assert.equal(document.querySelector('.provider-account-picker-trigger').getAttribute('aria-expanded'), 'true');
 });

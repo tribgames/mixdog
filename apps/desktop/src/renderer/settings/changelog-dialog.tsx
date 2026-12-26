@@ -1,14 +1,12 @@
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { appVersion } from '../app-meta';
 import MarkdownBody from '../MarkdownBody';
 import { parseStreamingMarkdownAst } from '../markdown-worker-client';
 import { t } from '../i18n';
-import { scrimDismiss } from '../scrim-dismiss';
-import { useMobileBack } from '../mobile-back';
-import { acquireTitleBarDim } from '../titlebar-dim';
 import { CopyControl } from '../transcript-primitives';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
 import type { ChangelogRelease } from './changelog';
 import { loadReleases } from './changelog-source';
 import './changelog-dialog.css';
@@ -31,7 +29,6 @@ export const prepareChangelog = async () => {
 
 export default function ChangelogDialog({ onClose }: { onClose(): void }) {
   const uid = useId();
-  const closeRef = useRef<HTMLButtonElement>(null);
   // Newest release starts expanded; the rest stay collapsed until opened.
   const [open, setOpen] = useState(() => new Set(RELEASES.slice(0, 1).map((release) => release.version)));
   const toggle = (release: ChangelogRelease) => {
@@ -42,64 +39,32 @@ export default function ChangelogDialog({ onClose }: { onClose(): void }) {
     }
     void prepareRelease(release.body).then(() => setOpen((current) => new Set(current).add(version)));
   };
-  useMobileBack(true, onClose);
-  // Fullscreen scrim: the native caption controls dim with it.
-  useEffect(() => acquireTitleBarDim(), []);
-  // Focus the dialog on open and give focus back to the opener on close.
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => opener?.focus();
-  }, []);
   return (
-    // Scrim click-to-dismiss; keyboard dismissal is the dialog's close button and Escape.
-    <div className="settings-confirm-layer" {...scrimDismiss(onClose)}>
-      <section
-        className="settings-confirm-dialog settings-changelog-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${uid}-title`}
-        data-settings-nested-dialog
-      >
-        <header>
-          <h3 id={`${uid}-title`}>{t('Changelog')}</h3>
-          <button
-            ref={closeRef}
-            type="button"
-            aria-label={t('Close changelog')}
-            data-settings-nested-close
-            onClick={onClose}
-          >
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable to scroll. */}
-        <div className="settings-changelog-list" data-scrollable tabIndex={0}>
-          {RELEASES.map((release) => {
-            const expanded = open.has(release.version);
-            const bodyId = `${uid}-${release.version}`;
-            return (
-              <article key={release.version} className="settings-changelog-release">
-                <h4>
-                  <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={() => toggle(release)}>
-                    <ChevronRight aria-hidden="true" size={14} className="settings-changelog-chevron" />
-                    <span>{release.version}</span>
-                    {release.date && <span className="settings-changelog-date">{release.date}</span>}
-                    {release.version === `v${appVersion()}` && (
-                      <span className="settings-changelog-current">{t('This interface version')}</span>
-                    )}
-                  </button>
-                </h4>
-                {expanded && (
-                  <div id={bodyId} className="markdown">
-                    <MarkdownBody text={release.body} copyControl={CopyControl} />
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      </section>
-    </div>
+    <Dialog size="middle" flush title={t('Changelog')} closeLabel={t('Close changelog')} onClose={onClose}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable to scroll. */}
+      <div className="settings-changelog-list" data-scrollable tabIndex={0}>
+        {RELEASES.map((release) => {
+          const expanded = open.has(release.version);
+          const bodyId = `${uid}-${release.version}`;
+          return (
+            <article key={release.version} className="settings-changelog-release">
+              <h4>
+                <button type="button" aria-expanded={expanded} aria-controls={bodyId} onClick={() => toggle(release)}>
+                  <ChevronRight aria-hidden="true" size={14} className="settings-changelog-chevron" />
+                  <span>{release.version}</span>
+                  {release.date && <span className="settings-changelog-date">{release.date}</span>}
+                  {release.version === `v${appVersion()}` && <Chip tone="key">{t('This interface version')}</Chip>}
+                </button>
+              </h4>
+              {expanded && (
+                <div id={bodyId} className="markdown">
+                  <MarkdownBody text={release.body} copyControl={CopyControl} />
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </Dialog>
   );
 }

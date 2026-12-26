@@ -1,55 +1,44 @@
-/* Ports panel of a server window (ServerPortsPanel.tsx): the connection
-   settings' rows and groups, sized for the sidebar. */
+/* Ports panel of a server window (ServerPortsPanel.tsx), in the side dock. */
 .server-ports {
+  --group-inset: 10px;
   min-height: 0;
   height: 100%;
   overflow-y: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 16px;
   padding: 8px 12px 16px;
 }
-.server-ports[data-down="true"] .conn-list {
+.server-ports[data-down="true"] .mx-group {
   opacity: 0.6;
 }
-.server-ports .conn-row {
-  /* The port tile grows with its number (5173, 11434) from its 32px floor. */
-  grid-template-columns: minmax(32px, max-content) minmax(0, 1fr) auto;
-  gap: 10px;
-  min-height: 48px;
-  padding: 0 8px 0 10px;
-}
-/* A forward has two actions; its text takes the tile's room. */
-.server-ports .server-port-row--forward {
-  grid-template-columns: minmax(0, 1fr) auto;
-  padding-left: 12px;
-}
-.server-ports .conn-row-actions {
-  gap: 4px;
+.server-port-status[data-status="active"] {
+  color: var(--mx-success);
 }
 .server-port-number {
-  width: auto;
   min-width: 32px;
-  padding: 0 6px;
-  font-size: 11px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--mx-weight-semibold);
+  text-align: right;
 }
-.server-port-suggestions {
+.server-port-suggestions .settings-group-body {
   box-shadow:
     inset 3px 0 0 var(--mx-accent),
     var(--mx-card-outline);
 }
+.server-ports-empty {
+  padding-block: 12px;
+}
 .server-port-form {
   display: grid;
-  gap: 10px;
-  padding: 12px;
+  gap: 12px;
 }
-.server-port-form .conn-field {
-  display: grid;
-  gap: 4px;
-  font-size: var(--mx-font-meta);
-  color: var(--mx-text-muted);
+.server-port-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .session-panel-action.is-busy svg {
   animation: var(--mx-motion-spin);

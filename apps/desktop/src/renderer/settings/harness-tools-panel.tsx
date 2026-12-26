@@ -2,8 +2,7 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
-import { Group, ListEmpty } from './capability-controls';
+import { ListEmpty } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { HarnessAccordionRow, HarnessPageShell } from './harness-shared';
 import { useHarnessController } from './harness-state';
@@ -22,6 +21,10 @@ import {
   isToolDisabledForClass,
 } from './harness-types';
 import './harness-panels-core.css';
+import { Chip } from '../ui/chip';
+import { Group } from '../ui/group';
+import { Button, IconButton } from '../ui/primitives';
+import { Select } from '../ui/select';
 
 const LOADING_SECTIONS: readonly HarnessToolLoading[] = ['eager', 'deferred'];
 
@@ -195,9 +198,9 @@ export function HarnessToolsPanel(context: PanelContext) {
       note={t('Changes apply to new conversations.')}
       leadingActions={
         <>
-          <OpenSelect
-            className="settings-select"
-            ariaLabel={t('Session type')}
+          <Select
+            width={160}
+            label={t('Session type')}
             value={toolClass}
             options={classOptions}
             onChange={(next) => {
@@ -206,15 +209,13 @@ export function HarnessToolsPanel(context: PanelContext) {
             }}
           />
           {classHasOwnList && (
-            <button
-              type="button"
-              className="settings-action"
+            <Button
               aria-label={t('Reset {{label}}', { label: classLabel })}
               disabled={controller.busy}
               onClick={() => void controller.resetClassTools(toolClass)}
             >
               {t('Reset')}
-            </button>
+            </Button>
           )}
         </>
       }
@@ -245,12 +246,11 @@ export function HarnessToolsPanel(context: PanelContext) {
               const badges =
                 locked || changed ? (
                   <>
-                    {locked && <span className="settings-status settings-status--warning">{t('Feature off')}</span>}
+                    {locked && <Chip tone="warn">{t('Feature off')}</Chip>}
                     {changed && (
-                      <span className="settings-status harness-core-tool-changed">
-                        <i aria-hidden="true" />
+                      <Chip tone="key" dot>
                         {t('Changed')}
-                      </span>
+                      </Chip>
                     )}
                   </>
                 ) : undefined;
@@ -276,10 +276,10 @@ export function HarnessToolsPanel(context: PanelContext) {
                     hideInactive: locked,
                     optimistic: false,
                     accessory: (
-                      <button
-                        type="button"
-                        className="mx-icon-button harness-core-tool-move"
-                        aria-label={`${toolLabel} · ${moveText}`}
+                      <IconButton
+                        size="sm"
+                        icon={<MoveIcon aria-hidden="true" size={16} strokeWidth={1.5} />}
+                        label={`${toolLabel} · ${moveText}`}
                         data-tooltip={moveText}
                         disabled={controlsDisabled || locked || disabled}
                         ref={(node) => {
@@ -292,9 +292,7 @@ export function HarnessToolsPanel(context: PanelContext) {
                           movedToolRef.current = tool.id;
                           void controller.setClassToolLoading(toolClass, tool.id, target);
                         }}
-                      >
-                        <MoveIcon aria-hidden="true" size={16} strokeWidth={1.5} />
-                      </button>
+                      />
                     ),
                     onChange: (enabled) => void controller.toggleClassTool(toolClass, tool.id, enabled),
                   }}

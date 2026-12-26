@@ -378,7 +378,7 @@ const GALLERY = `
     'Source control': ['No changes in this project.', () => dock('source-control', 'C:/p'), { gitStatus: async () => git }],
     History: ['No commits found.', () => {
       const open = () => {
-        const history = document.querySelectorAll('.dock-scm-tab-bar button')[1];
+        const history = document.querySelectorAll('.dock-scm-view-controls [role="radio"]')[1];
         if (history) history.click();
         else requestAnimationFrame(open);
       };

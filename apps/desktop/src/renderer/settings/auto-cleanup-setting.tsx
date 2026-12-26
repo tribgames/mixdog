@@ -4,11 +4,12 @@ import { useRef, useState } from 'react';
 
 import type { DesktopApi } from '../../shared/contract';
 import { t } from '../i18n';
-import { Group, ToggleRow } from './capability-controls';
+import { ToggleRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { desktopBridge } from './desktop-bridge';
 import { useDesktopStatus } from './use-desktop-status';
+import { Group } from '../ui/group';
 
 export function AutoCleanupSetting({ pending }: Pick<PanelContext, 'pending'>) {
   const api = desktopBridge<Partial<DesktopApi>>();

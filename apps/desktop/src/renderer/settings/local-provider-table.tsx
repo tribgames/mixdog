@@ -1,11 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { localizeDiskCriticalError } from '../error-notice-copy';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import type { RecordValue } from './capability-data';
 import { SettingsConfirmDialog } from './capability-controls';
-import { ExtensionAction } from './extension-detail';
 import type { LocalProviderActions } from './local-provider-actions';
 import { LocalProviderContext, contextSize } from './local-provider-context';
 import {
@@ -15,9 +14,11 @@ import {
   localProviderInstallations,
   runtimeLineJob,
 } from './local-provider-status';
+import { IconButton } from '../ui/primitives';
+import { Table, type TableColumn } from '../ui/table';
 
 type Confirmation = Parameters<typeof SettingsConfirmDialog>[0]['options'];
-type Tone = 'ok' | 'warn' | 'danger' | 'muted';
+type Tone = 'ok' | 'warn' | 'bad' | undefined;
 
 /** One table row: an installed model, a model with an installation job, or
  *  the runtime download. Installing and failed work sits in the same list as
@@ -47,26 +48,29 @@ export function localProviderTableRows(status: RecordValue): LocalProviderTableR
 function rowState(row: LocalProviderTableRow, status: RecordValue, inUse: boolean): { label: string; tone: Tone } {
   const { model, job } = row;
   if (job) {
-    if (job.state === 'cancelling') return { label: t('Stopping download…'), tone: 'muted' };
+    if (job.state === 'cancelling') return { label: t('Stopping download…'), tone: undefined };
     if (installationActive(job)) {
-      if (job.phase === 'verify') return { label: t('Verifying…'), tone: 'muted' };
+      if (job.phase === 'verify') return { label: t('Verifying…'), tone: undefined };
       const percent = installationPercent(job);
-      return { label: percent === null ? t('Installing…') : t('Installing {{percent}}%', { percent }), tone: 'muted' };
+      return {
+        label: percent === null ? t('Installing…') : t('Installing {{percent}}%', { percent }),
+        tone: undefined,
+      };
     }
     if (job.state === 'paused') return { label: t('Paused'), tone: 'warn' };
-    return { label: job.phase === 'verify' ? t('Integrity check failed') : t('Installation failed'), tone: 'danger' };
+    return { label: job.phase === 'verify' ? t('Integrity check failed') : t('Installation failed'), tone: 'bad' };
   }
   if (model?.installed !== true) return { label: t('Needs repair'), tone: 'warn' };
-  if (record(model.verification).valid === false) return { label: t('Integrity check failed'), tone: 'danger' };
-  if (inUse && status.starting) return { label: t('Loading model…'), tone: 'muted' };
+  if (record(model.verification).valid === false) return { label: t('Integrity check failed'), tone: 'bad' };
+  if (inUse && status.starting) return { label: t('Loading model…'), tone: undefined };
   if (inUse) return { label: t('Running'), tone: 'ok' };
-  return { label: t('Installed'), tone: 'muted' };
+  return { label: t('Installed'), tone: undefined };
 }
 
 function rowMeta(row: LocalProviderTableRow): string {
   const { model, job } = row;
   if (job?.state === 'paused') return t('Paused · downloaded files are kept');
-  // A failure speaks through its status pill; its message is the pill's tooltip.
+  // A failure speaks through its status; its message is the cell's tooltip.
   if (job?.state === 'failed') return localProviderFileSize(model?.sizeBytes);
   if (job && installationActive(job)) {
     const received = localProviderFileSize(job.receivedBytes);
@@ -83,27 +87,30 @@ const failureText = (error: unknown) => {
   return localizeDiskCriticalError(text) ?? text;
 };
 
-function IconAction({
-  label,
-  danger,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string;
-  danger?: boolean;
-  disabled?: boolean;
-  onClick(): void;
-  children: ReactNode;
-}) {
+/** The model's name, or what an installation without one is for. */
+const nameOf = ({ model }: LocalProviderTableRow) => (model ? String(model.name || model.id) : t('Runtime'));
+
+const inUseBy = ({ model }: LocalProviderTableRow, status: RecordValue) =>
+  Boolean(model) && status.activeModel === String(model?.id) && (status.running === true || status.starting === true);
+
+function Progress({ job, name }: { job: RecordValue; name: string }) {
+  const percent = installationPercent(job);
   return (
-    <ExtensionAction ariaLabel={label} tooltip={label} danger={danger} disabled={disabled} onClick={onClick}>
-      {children}
-    </ExtensionAction>
+    <span
+      className="local-provider-progress"
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent ?? undefined}
+      aria-valuetext={job.phase === 'verify' ? t('Verifying {{name}}…', { name }) : t('Installing {{name}}…', { name })}
+      data-indeterminate={percent === null ? 'true' : undefined}
+    >
+      <i style={percent === null ? undefined : { width: `${percent}%` }} />
+    </span>
   );
 }
 
-function TableRow({
+function RowActions({
   row,
   status,
   actions,
@@ -116,17 +123,11 @@ function TableRow({
 }) {
   const { model, job } = row;
   const id = model ? String(model.id) : '';
-  const name = model ? String(model.name || id) : t('Runtime');
-  const inUse = Boolean(model) && status.activeModel === id && (status.running === true || status.starting === true);
+  const name = nameOf(row);
+  const inUse = inUseBy(row, status);
   // A loaded model with no request in flight is unloaded by the deletion itself.
   const answering = inUse && (Number(status.activeRequests) > 0 || Number(status.queuedRequests) > 0);
-  const state = rowState(row, status, inUse);
-  const active = job ? installationActive(job) : false;
   const phase = String(job?.phase || '');
-  const percent = job ? installationPercent(job) : null;
-  const failure = job?.state === 'failed' ? failureText(job.error) : '';
-  const meta = rowMeta(row);
-  const usable = Boolean(model) && !job && model?.installed === true && record(model.verification).valid !== false;
   const requestDelete = async () => {
     const receipt = record(await actions.details(id));
     if (!receipt.confirmationToken || !Array.isArray(receipt.files)) return;
@@ -161,83 +162,52 @@ function TableRow({
       }`,
       onConfirm: () => actions.discard(phase, id || undefined),
     });
-  let controls: ReactNode = null;
-  if (active) {
-    controls = (
-      <IconAction
+  if (job && installationActive(job)) {
+    return (
+      <IconButton
+        size="sm"
+        icon={<Square size={14} aria-hidden="true" />}
         label={phase === 'verify' ? t('Stop') : t('Stop download')}
-        disabled={actions.busy || job?.state === 'cancelling' || !job?.jobId}
-        onClick={() => actions.cancel(String(job?.jobId))}
-      >
-        <Square aria-hidden="true" />
-      </IconAction>
+        disabled={actions.busy || job.state === 'cancelling' || !job.jobId}
+        onClick={() => actions.cancel(String(job.jobId))}
+      />
     );
-  } else if (job) {
-    controls = (
+  }
+  if (job) {
+    return (
       <>
-        <IconAction
+        <IconButton
+          size="sm"
+          icon={<RotateCcw size={16} aria-hidden="true" />}
           label={job.state === 'paused' ? t('Resume installation') : t('Retry')}
           disabled={actions.busy}
           onClick={() => actions.resume(phase, id || undefined)}
-        >
-          <RotateCcw aria-hidden="true" />
-        </IconAction>
-        <IconAction label={t('Discard')} danger disabled={actions.busy} onClick={requestDiscard}>
-          <X aria-hidden="true" />
-        </IconAction>
+        />
+        <IconButton
+          size="sm"
+          icon={<X size={16} aria-hidden="true" />}
+          label={t('Discard')}
+          disabled={actions.busy}
+          onClick={requestDiscard}
+        />
       </>
     );
-  } else if (model) {
-    controls = (
-      <IconAction label={t('Delete')} danger disabled={actions.busy || answering} onClick={() => void requestDelete()}>
-        <Trash2 aria-hidden="true" />
-      </IconAction>
-    );
   }
-  return (
-    <tr data-extension-item={name}>
-      <td className="usage-provider-cell">
-        <b title={name}>{name}</b>
-        {meta ? <span title={meta}>{meta}</span> : null}
-        {active && (
-          <div
-            className="local-provider-progress"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}
-            aria-valuetext={
-              phase === 'verify' ? t('Verifying {{name}}…', { name }) : t('Installing {{name}}…', { name })
-            }
-            data-indeterminate={percent === null ? 'true' : undefined}
-          >
-            <i style={percent === null ? undefined : { width: `${percent}%` }} />
-          </div>
-        )}
-      </td>
-      <td>
-        <span
-          className="extensions-item-status local-provider-status"
-          data-tone={state.tone}
-          data-tooltip={failure || undefined}
-          aria-description={failure || undefined}
-        >
-          <i aria-hidden="true" />
-          {state.label}
-        </span>
-      </td>
-      <td>
-        {usable && model ? <LocalProviderContext model={model} actions={actions} /> : contextSize(model?.contextWindow)}
-      </td>
-      <td>
-        <span className="local-provider-actions">{controls}</span>
-      </td>
-    </tr>
-  );
+  return model ? (
+    <IconButton
+      size="sm"
+      icon={<Trash2 size={16} aria-hidden="true" />}
+      label={t('Delete')}
+      disabled={actions.busy || answering}
+      onClick={() => void requestDelete()}
+    />
+  ) : null;
 }
 
-/** Models and their installation work in one table, styled as the app's
- *  usage table: an emphasized header band over plain rows. */
+const isUsable = ({ model, job }: LocalProviderTableRow) =>
+  Boolean(model) && !job && model?.installed === true && record(model.verification).valid !== false;
+
+/** Models and their installation work in one table. */
 export function LocalProviderTable({
   rows,
   status,
@@ -248,25 +218,63 @@ export function LocalProviderTable({
   actions: LocalProviderActions;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const stateOf = (row: LocalProviderTableRow) => rowState(row, status, inUseBy(row, status));
+  const columns: TableColumn<LocalProviderTableRow>[] = [
+    {
+      id: 'model',
+      kind: 'name',
+      label: t('Model'),
+      value: nameOf,
+      title: nameOf,
+      sub: (row) => {
+        const meta = rowMeta(row);
+        const active = row.job && installationActive(row.job);
+        if (!meta && !active) return null;
+        return (
+          <>
+            {meta}
+            {active && row.job && <Progress job={row.job} name={nameOf(row)} />}
+          </>
+        );
+      },
+    },
+    {
+      id: 'status',
+      kind: 'status',
+      label: t('Status'),
+      value: (row) => stateOf(row).label,
+      tone: (row) => stateOf(row).tone,
+      title: ({ job }) => (job?.state === 'failed' ? failureText(job.error) : undefined),
+    },
+    {
+      id: 'context',
+      kind: 'action',
+      label: t('Context'),
+      under: true,
+      value: (row) =>
+        isUsable(row) && row.model ? (
+          <LocalProviderContext model={row.model} actions={actions} />
+        ) : (
+          contextSize(row.model?.contextWindow)
+        ),
+    },
+    {
+      id: 'actions',
+      kind: 'action',
+      label: t('Actions'),
+      quiet: true,
+      value: (row) => <RowActions row={row} status={status} actions={actions} confirm={setConfirmation} />,
+    },
+  ];
   return (
     <>
-      <div className="usage-table-shell local-provider-table-shell">
-        <table className="usage-table local-provider-table" aria-label={t('Models')}>
-          <thead>
-            <tr>
-              <th scope="col">{t('Model')}</th>
-              <th scope="col">{t('Status')}</th>
-              <th scope="col">{t('Context')}</th>
-              <th scope="col" aria-label={t('Actions')} />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <TableRow key={row.key} row={row} status={status} actions={actions} confirm={setConfirmation} />
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <Table
+        label={t('Models')}
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.key}
+        rowData={(row) => ({ 'data-extension-item': nameOf(row) })}
+      />
       {confirmation && <SettingsConfirmDialog options={confirmation} onClose={() => setConfirmation(null)} />}
     </>
   );

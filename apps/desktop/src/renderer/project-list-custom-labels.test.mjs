@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled, footButton } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -87,10 +88,11 @@ test('custom project names stay literal in rows and the memory scope picker unde
     unsubscribe();
   }
   await act(async () => document.querySelector('button[aria-label="메모리 추가"]').click());
-  const select = document.querySelector('select[aria-label="메모리 범위"]');
-  assert.ok(select, 'memory scope picker renders');
+  const picker = document.querySelector('[aria-label="메모리 범위"]');
+  assert.ok(picker, 'memory scope picker renders');
+  await act(async () => picker.click());
   assert.deepEqual(
-    [...select.options].map((option) => option.textContent),
+    [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent),
     ['공통', ...projects.map((project) => project.alias || project.name)]
   );
 });
@@ -131,9 +133,9 @@ test('project row context menu edits, and Remove opens the editor with confirmat
   );
   await act(async () => items()[0].click());
   await settle();
-  assert.ok(document.querySelector('.projects-edit-dialog'), 'Edit opens the editor');
-  assert.ok(![...document.querySelectorAll('button')].some((b) => b.textContent === 'Confirm remove'));
-  await act(async () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click());
+  assert.ok(dialogTitled('History'), 'Edit opens the editor');
+  assert.equal(dialogTitled('Remove History?'), null);
+  await act(async () => footButton('Cancel').click());
 
   await act(async () =>
     row().dispatchEvent(
@@ -143,9 +145,8 @@ test('project row context menu edits, and Remove opens the editor with confirmat
   await act(async () => items()[1].click());
   await settle();
   assert.deepEqual(removed, [], 'Remove never removes without the confirmation click');
-  const confirm = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Confirm remove');
-  assert.ok(confirm, 'confirmation is armed');
-  await act(async () => confirm.click());
+  assert.ok(dialogTitled('Remove History?'), 'confirmation is armed');
+  await act(async () => footButton('Remove').click());
   assert.deepEqual(removed, ['/work/history']);
 });
 

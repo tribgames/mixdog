@@ -22,13 +22,16 @@ import { RouteEditor } from './RouteEditor';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { accountStatusLine, pinnedAccount, pinnedAccountProblemText } from './route-account';
 import { expandableAccounts, useUsageAccountPools } from './usage-account-pools';
+import type { ControlSize } from './ui/field';
 import { usageAccountName } from './usage-pin-entries';
 
+/** A route's model as a field of a form. */
 export function ModelRouteEditor({
   models,
   value,
   disabled = false,
-  ariaLabel = '',
+  ariaLabel,
+  size = 'md',
   catalogLoaded = true,
   catalogRefreshing = false,
   catalogError = '',
@@ -63,7 +66,9 @@ export function ModelRouteEditor({
   models: DesktopModelOption[];
   value: DesktopModelSelection;
   disabled?: boolean;
+  /** Left out inside a `Row` or a `Field`, whose title names it. */
   ariaLabel?: string;
+  size?: ControlSize;
   catalogLoaded?: boolean;
   catalogRefreshing?: boolean;
   catalogError?: string;
@@ -250,7 +255,8 @@ export function ModelRouteEditor({
       providerSetupError={providerSetupError}
       modelDisabled={disabled}
       tuningDisabled={disabled}
-      tooltip={ariaLabel || t('Choose model')}
+      field={size}
+      fieldLabel={ariaLabel}
       onSelectModel={(option) => onChange(selectionFor(option, {}, option.model))}
       onChangeEffort={(nextEffort) => {
         // A picked level is explicit: it turns this route's Auto effort off.

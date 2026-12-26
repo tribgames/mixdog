@@ -6,8 +6,10 @@ import { showDesktopToast } from '../desktop-toasts';
 import { errorSummary, ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { ProgressSpinner } from '../ProgressSpinner';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 import { SlotProgress } from './built-in-install-progress';
-import { ActionButton, Group, SettingsPanelPlaceholder } from './capability-controls';
+import { SettingsPanelPlaceholder } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { StorageCleanDialog } from './storage-clean-dialog';
 import { itemName, refusalText, storageKindLabel, storageSize } from './storage-model';
@@ -64,9 +66,9 @@ function StorageFailures({ run, busy, place }: { run: StorageCleanRun; busy: boo
     <div className="storage-failures" role="status">
       <div>
         <strong>{t('{{count}} items left', { count: run.failures.length })}</strong>
-        <ActionButton disabled={busy || asking} onClick={retry}>
+        <Button disabled={busy || asking} onClick={retry}>
           {t('Retry')}
-        </ActionButton>
+        </Button>
       </div>
       <ul>
         {run.failures.map(({ id, name, kind, reason, message }) => (
@@ -133,14 +135,14 @@ function StorageRow({
           </span>
         )}
         {/* One button through a run: the focus that started it stays on what ends it. */}
-        <ActionButton
-          primary={primary && !active}
-          ariaLabel={active || place === 'all' ? undefined : t('Clean up {{name}}', { name: label })}
+        <Button
+          variant={primary && !active ? 'primary' : 'secondary'}
+          aria-label={active || place === 'all' ? undefined : t('Clean up {{name}}', { name: label })}
           disabled={active ? active.state === 'stopping' : running || !cleanable}
           onClick={active ? () => void cancelStorageClean(active.runId).catch(failed) : onClean}
         >
           {active ? t('Cancel') : children}
-        </ActionButton>
+        </Button>
       </div>
       {ended && ended.failures.length > 0 && <StorageFailures run={ended} busy={running} place={place} />}
     </div>

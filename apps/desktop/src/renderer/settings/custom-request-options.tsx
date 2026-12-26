@@ -1,7 +1,8 @@
-import { ChevronDown } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
+import { TextArea } from '../ui/fields';
+import { Fold, Row } from '../ui/group';
 import { PairRows, type PairRow } from './pair-list-rows';
 
 // Mirrors custom-provider-config.mjs (CUSTOM_RESERVED_BODY_KEYS,
@@ -45,7 +46,7 @@ const AUTH_HEADER_NAMES = new Set(['authorization', 'x-api-key', 'api-key']);
 
 type RequestBodyState = { value: Record<string, unknown>; error: string };
 
-/** The textarea's JSON as an object (blank = none) or the message to show beside it. */
+/** The field's JSON as an object (blank = none) or the message to show beside it. */
 export function parseRequestBody(text: string): RequestBodyState {
   if (!text.trim()) return { value: {}, error: '' };
   let parsed: unknown;
@@ -103,8 +104,8 @@ function blockedModelHeaderMessage(name: string): string {
   return t('The {{name}} header is set by the app and cannot be changed.', { name });
 }
 
-/** The folded "Advanced" disclosure (same head as "HTTP headers"): closed
- *  unless it holds a saved value, and it opens itself when a field has an error. */
+/** The folded "Advanced" group: closed unless it holds a saved value, and it
+ *  opens itself when a field has an error. */
 export function RequestOptionsSection({
   hasValue,
   hasError,
@@ -119,30 +120,20 @@ export function RequestOptionsSection({
     if (hasError) setOpen(true);
   }, [hasError]);
   return (
-    <details
-      className="settings-custom-models settings-request-options"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        <span>{t('Advanced')}</span>
-        <ChevronDown size={14} aria-hidden="true" />
-      </summary>
-      <div className="settings-request-options-body">{children}</div>
-    </details>
+    <Fold title={t('Advanced')} open={open} onToggle={setOpen}>
+      {children}
+    </Fold>
   );
 }
 
-/** "Advanced request options": a JSON textarea with its validation message. */
+/** "Advanced request options": JSON text with its validation message. */
 export function RequestBodyField({
-  id,
   text,
   hint,
   disabled,
   error,
   onChange,
 }: {
-  id: string;
   text: string;
   hint: string;
   disabled: boolean;
@@ -150,30 +141,18 @@ export function RequestBodyField({
   onChange(text: string): void;
 }) {
   return (
-    <>
-      <label htmlFor={id}>{t('Advanced request options')}</label>
-      <textarea
-        id={id}
+    <Row title={t('Advanced request options')} description={hint} layout="wide" error={error || undefined}>
+      <TextArea
+        mono
         value={text}
         rows={5}
         spellCheck={false}
         autoComplete="off"
         disabled={disabled}
         placeholder={EXAMPLE_JSON}
-        aria-invalid={error !== ''}
-        aria-describedby={`${id}-hint`}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={onChange}
       />
-      {error ? (
-        <p id={`${id}-hint`} className="settings-custom-headers-error" role="alert">
-          {error}
-        </p>
-      ) : (
-        <p id={`${id}-hint`} className="settings-custom-provider-hint">
-          {hint}
-        </p>
-      )}
-    </>
+    </Row>
   );
 }
 
@@ -189,8 +168,12 @@ export function ModelRequestHeaders({
 }) {
   const blocked = blockedModelHeader(rows);
   return (
-    <>
-      <span className="settings-model-label">{t('Headers for this model only')}</span>
+    <Row
+      title={t('Headers for this model only')}
+      description={t('Model headers override the provider headers.')}
+      layout="wide"
+      error={blocked ? blockedModelHeaderMessage(blocked) : undefined}
+    >
       <PairRows
         values={rows}
         keyPlaceholder={t('Header')}
@@ -199,14 +182,7 @@ export function ModelRequestHeaders({
         invalid={isRefusedModelHeader}
         removeLabel={(row) => (row.key.trim() ? t('Remove {{name}}', { name: row.key.trim() }) : t('Remove'))}
         onChange={onChange}
-      >
-        {blocked && (
-          <p className="settings-custom-headers-error" role="alert">
-            {blockedModelHeaderMessage(blocked)}
-          </p>
-        )}
-      </PairRows>
-      <p className="settings-custom-provider-hint">{t('Model headers override the provider headers.')}</p>
-    </>
+      />
+    </Row>
   );
 }

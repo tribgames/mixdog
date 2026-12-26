@@ -446,7 +446,7 @@ for (const [label, step, starred, expectedProbes] of [
       footer.map((entry) => entry.textContent.trim()),
       ['Back', 'Start']
     );
-    assert.equal(footer[1].classList.contains('primary'), true);
+    assert.equal(footer[1].classList.contains('is-primary'), true);
     assert.match(document.body.textContent, /Thank you for the star/);
     assert.equal(probes, expectedProbes);
     await click(footer[1]);
@@ -696,9 +696,8 @@ test('Star + Start finishes immediately when signed out while opening the reposi
     buttons.map((entry) => entry.textContent.trim()),
     ['Back', 'Start', 'Star + Start']
   );
-  assert.equal(buttons[1].classList.contains('primary'), false);
-  assert.equal(buttons[2].classList.contains('primary'), true);
-  assert.equal(buttons[2].classList.contains('onboarding-star-start'), true);
+  assert.equal(buttons[1].classList.contains('is-primary'), false);
+  assert.equal(buttons[2].classList.contains('is-primary'), true);
   assert.equal(buttons[2].getAttribute('aria-label'), 'Star + Start (GitHub)');
   assert.equal(buttons[2].querySelector('svg')?.getAttribute('fill'), 'none');
   assert.ok(![...document.querySelectorAll('button')].some((entry) => entry.textContent.trim() === 'Open on GitHub'));

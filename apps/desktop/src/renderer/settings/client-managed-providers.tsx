@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import { rows, providerLabel, type RecordValue } from './capability-data';
-import { Group, ListEmpty, ResourceRow } from './capability-controls';
+import { ListEmpty, ResourceRow } from './capability-controls';
+import { Group } from '../ui/group';
 
 /** Desktop-owned credentials have the same read-only projection in every setup surface. */
 export function ClientManagedProviders({ setup }: { setup: RecordValue }) {

@@ -194,7 +194,8 @@ async function drag(source, x, y) {
   await pointer('pointerup', document.body, x, y);
 }
 /** Shows the conversation or a new task: the layout of that one is arranged. */
-const scene = (name) => press(all('.composer-studio-stage .skin-seg button').find((one) => one.textContent === name));
+const scene = (name) =>
+  press(all('.composer-studio-stage .mx-segments button').find((one) => one.textContent === name));
 const look = (name) => all('.composer-studio-looks button').find((one) => one.textContent === name);
 const looksPressed = () => all('.composer-studio-looks [aria-pressed="true"]').map((one) => one.textContent);
 const ISLAND_Y = 117;
@@ -516,14 +517,11 @@ test('a press on usage opens its settings in place of the tray: what is picked i
   await press(inPreview('usage'));
   assert.equal(find('.composer-studio-tray'), null);
   assert.equal(find('.composer-studio-faces h3').textContent, 'Model in use');
-  const tabs = all('.composer-studio-faces [role="group"] > button');
-  assert.deepEqual(
-    tabs.map((tab) => tab.getAttribute('aria-pressed')),
-    tabs.map((tab) => String(tab.textContent !== ''))
-  );
+  const tabs = all('.composer-studio-faces [role="radiogroup"] > button');
   assert.equal(tabs.length, 2, 'a tab for each connected provider that reports limits');
+  assert.equal(tabs.filter((tab) => tab.getAttribute('aria-checked') === 'true').length, 1);
   assert.equal(button('Limits', '.composer-studio-faces'), null, 'one limit leaves nothing to choose');
-  const claude = tabs.find((tab) => tab.getAttribute('aria-pressed') === 'false');
+  const claude = tabs.find((tab) => tab.getAttribute('aria-checked') === 'false');
   await press(claude);
 
   await choose('Graph', 'Pie');

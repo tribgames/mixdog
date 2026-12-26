@@ -13,6 +13,7 @@ const renderer = process.env.MIXDOG_PROBE_CSS_ROOT || fileURLToPath(new URL('..'
 export async function appStyles() {
   const sheets = [
     'font-faces.css',
+    'ui/tokens.css',
     'styles.css',
     'desktop.css',
     'pane-layout.css',
@@ -21,6 +22,15 @@ export async function appStyles() {
     'starter-guide.css',
     'settings/settings.css',
     'settings/appearance-panel.css',
+    'ui/field.css',
+    'ui/checkbox.css',
+    'ui/chip.css',
+    'ui/group.css',
+    'ui/dialog.css',
+    'ui/segments.css',
+    'ui/select.css',
+    'ui/slider.css',
+    'ui/table.css',
   ];
   const result = await build({
     stdin: { contents: sheets.map((sheet) => `@import "./${sheet}";`).join('\n'), resolveDir: renderer, loader: 'css' },

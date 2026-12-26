@@ -9,6 +9,7 @@ import { emptySummary, unknownAuthor, type SourceControlDiffRequest } from './so
 import { fileBaseName } from './text-format';
 import { emptyStateHost } from './empty-state-host';
 import { SourceControlErrorNotice } from './SourceControlErrorNotice';
+import { IconButton } from './ui/primitives';
 
 /** A commit file's patch: loading (null), the text, or the Git failure that stopped it. */
 export type CommitDiffState = string | null | { error: unknown };
@@ -110,25 +111,20 @@ export function SourceControlCommitDetail({
         </span>
         <div className="dock-scm-commit-actions">
           {detail && (
-            <button
-              type="button"
-              className="dock-scm-commit-action"
-              aria-label={t('Copy the full SHA')}
-              title={copyButtonTitle(copyState)}
+            <IconButton
+              size="xs"
+              icon={copyState?.ok ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              label={t('Copy the full SHA')}
+              data-tooltip={copyButtonTitle(copyState)}
               onClick={() => void onCopySha(detail.hash)}
-            >
-              {copyState?.ok ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            </button>
+            />
           )}
-          <button
-            type="button"
-            className="dock-scm-commit-action dock-scm-commit-back"
-            aria-label={t('Back to commit history')}
-            title={t('Back to commit history')}
+          <IconButton
+            size="xs"
+            icon={<ArrowLeft size={14} aria-hidden="true" />}
+            label={t('Back to commit history')}
             onClick={onBack}
-          >
-            <ArrowLeft size={14} aria-hidden="true" />
-          </button>
+          />
         </div>
       </header>
       {detailFiles.map((file) => {

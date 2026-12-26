@@ -4,7 +4,9 @@ import type { DesktopSshConfigHost } from '../../shared/contract-ssh';
 import { parseSshTarget, sshTargetLabel } from '../../main/ssh/ssh-command';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
-import { ConnDialog } from './connection-dialogs';
+import { Dialog } from '../ui/dialog';
+import { PathField, TextField } from '../ui/fields';
+import { Fold, Group, Row } from '../ui/group';
 
 function validTarget(text: string): boolean {
   try {
@@ -66,21 +68,6 @@ export function useSshAddressField(configHosts: DesktopSshConfigHost[], initialT
 
 type AddressField = ReturnType<typeof useSshAddressField>;
 
-function AddressHint({ target, valid }: { target: string; valid: boolean }) {
-  if (target.length > 0 && !valid) {
-    return (
-      <div className="conn-field-msg conn-field-msg--error" role="alert">
-        {t('The address format is not valid.')}
-      </div>
-    );
-  }
-  return (
-    <div className="conn-field-msg">
-      {valid ? t('If the port is not 22, enter user@server address:port.') : '\u00a0'}
-    </div>
-  );
-}
-
 export const KEY_FILE_EXAMPLE = '~/.ssh/id_ed25519';
 
 const MAX_PATH_LENGTH = 512;
@@ -111,77 +98,46 @@ function AdvancedOptions({
   field: AddressField;
   chooseKeyFile?: () => Promise<string | null>;
 }) {
-  const browse = (): void => {
-    void chooseKeyFile?.()
-      .then((path) => path && field.setIdentityFile(path))
-      .catch(() => undefined);
-  };
   const keyError = keyFileError(field.identityFile);
   const folderMsg = folderError(field.remoteCwd);
-  // While a field here is invalid (Connect is disabled) the section stays
-  // open, so the reason stays in view; otherwise the user opens and closes it.
+  // An invalid field here (Connect is disabled) holds the section open, so the reason stays in view, and leaves it
+  // open once it is right: the user still types in it.
   const [expanded, setExpanded] = useState(false);
-  const hasError = Boolean(keyError || folderMsg);
+  if (!expanded && (keyError || folderMsg)) setExpanded(true);
+  const keyFile = {
+    placeholder: KEY_FILE_EXAMPLE,
+    autoComplete: 'off',
+    spellCheck: false,
+    value: field.identityFile,
+    onChange: field.setIdentityFile,
+  };
   return (
-    <details
-      className="ssh-advanced"
-      open={expanded || hasError}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
-    >
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: summary is the native disclosure control; the handler only holds it open while a field is invalid. */}
-      <summary
-        onClick={(event) => {
-          if (hasError) event.preventDefault();
-        }}
-      >
-        {t('Advanced options')}
-      </summary>
-      <div className="conn-stack">
-        <label className="conn-field">
-          <span>{t('Login key file')}</span>
-          <span className="ssh-key-row">
-            <input
-              type="text"
-              className="conn-input"
-              placeholder={KEY_FILE_EXAMPLE}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={keyError !== ''}
-              value={field.identityFile}
-              onChange={(event) => field.setIdentityFile(event.currentTarget.value)}
-            />
-            {chooseKeyFile && (
-              <button type="button" className="conn-btn" onClick={browse}>
-                {t('Browse')}
-              </button>
-            )}
-          </span>
-          {keyError && (
-            <span className="conn-field-msg conn-field-msg--error" role="alert">
-              {keyError}
-            </span>
-          )}
-        </label>
-        <label className="conn-field">
-          <span>{t('Default server folder')}</span>
-          <input
-            type="text"
-            className="conn-input"
-            placeholder="~"
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={folderMsg !== ''}
-            value={field.remoteCwd}
-            onChange={(event) => field.setRemoteCwd(event.currentTarget.value)}
+    <Fold title={t('Advanced options')} open={expanded} onToggle={setExpanded}>
+      <Row title={t('Login key file')} layout="wide" error={keyError}>
+        {chooseKeyFile ? (
+          <PathField
+            {...keyFile}
+            kind="file"
+            onBrowse={() =>
+              void chooseKeyFile()
+                .then((path) => path && field.setIdentityFile(path))
+                .catch(() => undefined)
+            }
           />
-          {folderMsg && (
-            <span className="conn-field-msg conn-field-msg--error" role="alert">
-              {folderMsg}
-            </span>
-          )}
-        </label>
-      </div>
-    </details>
+        ) : (
+          <TextField {...keyFile} />
+        )}
+      </Row>
+      <Row title={t('Default server folder')} layout="wide" error={folderMsg}>
+        <TextField
+          placeholder="~"
+          autoComplete="off"
+          spellCheck={false}
+          value={field.remoteCwd}
+          onChange={field.setRemoteCwd}
+        />
+      </Row>
+    </Fold>
   );
 }
 
@@ -217,79 +173,69 @@ export function SshAddressDialog({
       if (suggestions.length === 0) return;
       event.preventDefault();
       field.move(event.key === 'ArrowDown' ? 1 : -1);
-    } else if (event.key === 'Enter') {
+    } else if (showMenu && (event.key === 'Enter' || event.key === 'Escape')) {
       event.preventDefault();
-      if (showMenu) field.pick(suggestions[activeIndex]);
-      else connect();
+      if (event.key === 'Enter') field.pick(suggestions[activeIndex]);
+      else field.closeMenu();
     }
   };
 
   return (
-    <ConnDialog
-      viewKey="input"
+    <Dialog
+      size="small"
       title={t('Connect SSH server')}
-      onEscape={() => (showMenu ? field.closeMenu() : onClose())}
-      onScrim={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="conn-btn conn-btn--primary"
-            disabled={!valid || !optionsValid}
-            onClick={connect}
-          >
-            {t('Connect')}
-          </button>
-        </>
-      }
+      text={t('If the port is not 22, enter user@server address:port.')}
+      onClose={onClose}
+      onSubmit={connect}
+      main={{ label: t('Connect'), disabled: !valid || !optionsValid }}
     >
-      <div className="conn-field ssh-field-wrap">
-        <input
-          type="text"
-          className="conn-input"
-          data-autofocus
-          role="combobox"
-          aria-expanded={showMenu}
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-invalid={target.length > 0 && !valid}
-          aria-label={t('user@server address')}
-          placeholder={t('user@server address')}
-          autoComplete="off"
-          spellCheck={false}
-          value={field.text}
-          onChange={(event) => field.change(event.currentTarget.value)}
-          onFocus={field.openMenu}
-          onBlur={field.closeMenu}
-          onKeyDown={onInputKeyDown}
-        />
-        {showMenu && (
-          <div className="mx-menu ssh-suggest" id={listId} role="listbox" aria-label={t('SSH servers')}>
-            {suggestions.map((entry, index) => (
-              <button
-                key={entry.alias}
-                type="button"
-                role="option"
-                tabIndex={-1}
-                className="mx-menu-item"
-                aria-selected={index === activeIndex}
-                data-active={index === activeIndex ? 'true' : undefined}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => field.pick(entry)}
-              >
-                <span>{entry.alias}</span>
-                <small>{entry.detail}</small>
-              </button>
-            ))}
+      <Group>
+        <Row
+          title={t('user@server address')}
+          titleHidden
+          layout="wide"
+          error={target.length > 0 && !valid ? t('The address format is not valid.') : ''}
+        >
+          <div className="ssh-field-wrap">
+            <TextField
+              role="combobox"
+              aria-haspopup="listbox"
+              aria-expanded={showMenu}
+              aria-controls={listId}
+              aria-autocomplete="list"
+              placeholder={t('user@server address')}
+              autoComplete="off"
+              spellCheck={false}
+              value={field.text}
+              onChange={field.change}
+              onFocus={field.openMenu}
+              onBlur={field.closeMenu}
+              onKeyDown={onInputKeyDown}
+            />
+            {showMenu && (
+              <div className="mx-menu ssh-suggest" id={listId} role="listbox" aria-label={t('SSH servers')}>
+                {suggestions.map((entry, index) => (
+                  <button
+                    key={entry.alias}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    className="mx-menu-item"
+                    aria-selected={index === activeIndex}
+                    data-active={index === activeIndex ? 'true' : undefined}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => field.pick(entry)}
+                  >
+                    <span>{entry.alias}</span>
+                    <small>{entry.detail}</small>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        )}
-        <AddressHint target={target} valid={valid} />
-      </div>
+        </Row>
+      </Group>
       <AdvancedOptions field={field} chooseKeyFile={chooseKeyFile} />
-    </ConnDialog>
+    </Dialog>
   );
 }

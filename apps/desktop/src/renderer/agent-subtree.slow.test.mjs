@@ -367,12 +367,12 @@ test('sub-agent trees under Lead and bot rows, and agent faces, in real CSS', as
     }
   }
   await load('?agents', 420);
-  await page.waitForSelector('[data-lead-appearance], .workflows-dialog');
+  await page.waitForSelector('.mx-dialog-card');
   await page.evaluate(() => document.fonts.ready);
   await new Promise((resolve) => setTimeout(resolve, 700));
   const dialog = await page.evaluate(() => ({
-    picker: document.querySelector('.workflows-dialog .agent-avatar-picker') !== null,
-    text: /Avatar/.test(document.querySelector('.workflows-dialog').textContent),
+    picker: document.querySelector('.mx-dialog-card .agent-avatar-picker') !== null,
+    text: /Avatar/.test(document.querySelector('.mx-dialog-card').textContent),
   }));
   assert.equal(dialog.picker, false);
   assert.equal(dialog.text, false);

@@ -97,7 +97,7 @@ async function mountPanel(ctx, initialContext) {
   ctx.after(async () => {
     await act(async () => root.unmount());
     host.remove();
-    for (const node of document.querySelectorAll('.settings-confirm-layer, .mx-menu')) node.remove();
+    for (const node of document.querySelectorAll('.mx-dialog-layer, .mx-menu')) node.remove();
   });
   return { host };
 }
@@ -249,10 +249,10 @@ test('a new rule starts at every provider, model, role and language and shows it
   await click(host.querySelector('button[aria-label="Add model instruction"]'));
   const dialog = document.querySelector('[role="dialog"]');
   assert.ok(dialog);
-  assert.equal(dialog.querySelector('h3')?.textContent, 'Add model instruction');
+  assert.equal(dialog.querySelector('h2')?.textContent, 'Add model instruction');
   assert.equal(dialog.querySelector('input[name="model-rule-id"]'), null, 'no manual ID field');
 
-  const triggers = [...dialog.querySelectorAll('.harness-core-target-grid [role="combobox"]')];
+  const triggers = [...dialog.querySelectorAll('.mx-row [role="combobox"]')];
   assert.deepEqual(
     triggers.map((node) => [node.getAttribute('aria-label'), node.textContent.trim(), node.disabled]),
     [
@@ -361,7 +361,7 @@ test('editing keeps every stored provider, model and language and changing the p
   const { host } = await mountPanel(ctx, context);
   await click(host.querySelector('.harness-row-trigger'));
   const dialog = document.querySelector('[role="dialog"]');
-  assert.equal(dialog.querySelector('h3')?.textContent, 'Edit model instruction');
+  assert.equal(dialog.querySelector('h2')?.textContent, 'Edit model instruction');
   assert.equal(combobox(dialog, 'Provider').textContent.trim(), 'OpenAI and 1 more');
   assert.equal(combobox(dialog, 'Model').textContent.trim(), 'gpt-5 and 1 more');
   assert.equal(combobox(dialog, 'Role').textContent.trim(), 'Agent');

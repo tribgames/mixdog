@@ -11,14 +11,13 @@ const css = ['./desktop/23-route-editor.css', './desktop/shell-overrides.css', '
 const html = (phone) => `<!doctype html><html${phone ? ' data-mixdog-mobile-tabs' : ''}><head>
 <style>${css}</style></head><body>
 <ul class="route-chain-list" style="width:320px"><li class="route-chain-row">
-<button class="route-chain-handle">::</button>
-<div class="route-editor"><button class="model-trigger">GPT-6-Luna Auto</button></div>
+<button>::</button>
+<div class="route-field"><button>GPT-6-Luna Auto</button></div>
 </li></ul></body></html>`;
 
-// The chain row's dropdown may use its `.route-editor` lane
-// (route-editor-layout.ts dropdownAnchor), so on a phone too that lane must
-// fill the row, or the open menu shrinks to the chip and cuts its values.
-test("a route chain row's picker lane fills its row on desktop and phone", async (t) => {
+// A chain row's menu opens at the width of its field, so on a phone too the field
+// must fill the row, or the open menu shrinks to the model's name and cuts its values.
+test("a route chain row's field fills its row on desktop and phone", async (t) => {
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -29,14 +28,11 @@ test("a route chain row's picker lane fills its row on desktop and phone", async
     await page.setContent(html(phone));
     const m = await page.evaluate(() => {
       const row = document.querySelector('.route-chain-row').getBoundingClientRect();
-      const lane = document.querySelector('.route-chain-row > .route-editor').getBoundingClientRect();
-      const chip = document.querySelector('.model-trigger').getBoundingClientRect();
-      return { laneRight: lane.right, rowRight: row.right, lane: lane.width, chip: chip.width };
+      const field = document.querySelector('.route-field').getBoundingClientRect();
+      return { fieldRight: field.right, rowRight: row.right, field: field.width };
     });
     const surface = phone ? 'phone' : 'desktop';
-    // The desktop chip keeps its label's width inside the lane; the phone chip is the row's field and fills it.
-    if (phone) assert.ok(Math.abs(m.lane - m.chip) < 1, `phone: the chip fills the lane (${JSON.stringify(m)})`);
-    else assert.ok(m.lane > m.chip + 100, `desktop: the lane is wider than the chip (${JSON.stringify(m)})`);
-    assert.ok(Math.abs(m.laneRight - m.rowRight) < 1, `${surface}: the lane reaches the row's end`);
+    assert.ok(m.field > 250, `${surface}: the field is wider than its text (${JSON.stringify(m)})`);
+    assert.ok(Math.abs(m.fieldRight - m.rowRight) < 1, `${surface}: the field reaches the row's end`);
   }
 });

@@ -14,7 +14,7 @@ const LINE_CONTROLS = [
   '.provider-accounts-heading-actions',
   '.settings-resource-control',
   '.settings-resource-meta',
-  '.settings-oauth-layer',
+  '.mx-dialog-layer',
 ].join(', ');
 
 /** Arranges one list of model providers by dragging a provider's name line:

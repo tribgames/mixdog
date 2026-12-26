@@ -1,12 +1,9 @@
-import { ChevronRight, RefreshCw, Search, Star } from 'lucide-react';
-import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ChevronRight, RefreshCw, Star } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { DesktopModelOption } from '../../shared/contract';
 import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
-import { useMobileBack } from '../mobile-back';
-import { OpenSelect } from '../OpenSelect';
-import { scrimDismiss } from '../scrim-dismiss';
 import { describeError, ErrorNotice, errorMessageText, errorSummary } from '../ErrorNotice';
 import {
   connectedProviderEntries,
@@ -38,11 +35,17 @@ import {
 import { agentServiceProvider, modelDisplayName, providerDisplayRank } from '../provider-display';
 import { offersPersistent } from '../persistent-effort';
 import { record } from '../record-utils';
-import { ActionButton, Group, ListEmpty, SettingsPanelPlaceholder } from './capability-controls';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { ListEmpty, SettingsPanelPlaceholder } from './capability-controls';
+import { Checkbox } from '../ui/checkbox';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
+import { SearchField } from '../ui/fields';
+import { Button, IconButton } from '../ui/primitives';
 import { sectionLoaded, type PanelContext, type RecordValue } from './capability-data';
 import { providerPageOrder } from './custom-provider-section';
 import { emptyStateHost } from '../empty-state-host';
+import { Group, Row } from '../ui/group';
+import { Select } from '../ui/select';
 
 /** One model row of the card, with its saved state. */
 export interface ManagedModel {
@@ -382,13 +385,11 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
       </Group>
       {persistentOffered && (
         <Group>
-          <div className="mixdog-settings__row" data-settings-note="persistent">
-            <div className="mixdog-settings__copy">
-              <span className="mixdog-settings__row-title">{t('Persistent mode')}</span>
-              <span className="mixdog-settings__row-desc">
-                {t('Keep working on long-running tasks. You may reach your usage limits sooner.')}
-              </span>
-            </div>
+          <div data-settings-note="persistent">
+            <Row
+              title={t('Persistent mode')}
+              description={t('Keep working on long-running tasks. You may reach your usage limits sooner.')}
+            />
           </div>
         </Group>
       )}
@@ -631,12 +632,11 @@ function ModelRow({
 }) {
   return (
     <li className="model-mgmt-row" data-model-row={row.model} data-shown={state.shown ? 'true' : 'false'}>
-      <input
-        type="checkbox"
+      <Checkbox
         checked={state.shown}
         disabled={saving || visibilityLocked}
-        aria-label={t('Show {{name}} in /model', { name: row.name })}
-        onChange={(event) => onEdit({ shown: event.target.checked })}
+        label={t('Show {{name}} in /model', { name: row.name })}
+        onChange={(shown) => onEdit({ shown })}
       />
       <span className="model-mgmt-main">
         <span className="model-mgmt-name">{row.name}</span>
@@ -644,31 +644,24 @@ function ModelRow({
       </span>
       <span className="model-mgmt-badges">
         {inUse && (
-          <span className="model-mgmt-badge" data-tone="ok">
-            <i aria-hidden="true" />
+          <Chip tone="ok" dot>
             {t('In use')}
-          </span>
+          </Chip>
         )}
         {!state.shown && row.autoHidden && (
-          <span
-            className="model-mgmt-badge"
-            title={t('Hidden automatically because a newer model of the same family exists.')}
-          >
-            {t('Auto-hidden (family)')}
+          <span title={t('Hidden automatically because a newer model of the same family exists.')}>
+            <Chip>{t('Auto-hidden (family)')}</Chip>
           </span>
         )}
-        {!state.shown && !row.autoHidden && <span className="model-mgmt-badge">{t('Hidden')}</span>}
+        {!state.shown && !row.autoHidden && <Chip>{t('Hidden')}</Chip>}
       </span>
-      <button
-        type="button"
-        className="model-mgmt-star"
-        aria-pressed={state.favorite}
-        aria-label={t('{{name}} favorite', { name: row.name })}
+      <IconButton
+        icon={<Star className="model-mgmt-star" size={16} aria-hidden="true" />}
+        label={t('{{name}} favorite', { name: row.name })}
+        pressed={state.favorite}
         disabled={saving}
         onClick={() => onEdit({ favorite: !state.favorite })}
-      >
-        <Star size={16} aria-hidden="true" />
-      </button>
+      />
     </li>
   );
 }
@@ -708,7 +701,6 @@ export function ModelManagementCard({
   onReadStored(): Promise<readonly DesktopModelOption[]>;
   onClose(): void;
 }) {
-  const titleId = useId();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ModelFilter>('all');
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -758,177 +750,143 @@ export function ModelManagementCard({
     setSaving(false);
     if (drafts.pendingChanges(stored, drafts.latestModels.current).length === 0) onClose();
   };
-  useMobileBack(
-    true,
-    () => {
-      if (saving) return false;
-      onClose();
-    },
-    'modal'
-  );
   return (
-    // Scrim click-to-dismiss; keyboard dismissal is the close button and Escape.
-    <div
-      className="settings-oauth-layer"
-      {...scrimDismiss(() => {
-        if (!saving) onClose();
-      })}
+    <Dialog
+      size="middle"
+      tall
+      title={provider.name}
+      locked={saving}
+      onClose={onClose}
+      main={{ label: t('Save'), disabled: changes.length === 0, onClick: () => void save() }}
+      left={
+        changes.length > 0 && (
+          <span className="model-mgmt-changed" role="status">
+            {t('{{count}} changed', { count: changes.length })}
+          </span>
+        )
+      }
+      notice={
+        rejected && (
+          <RejectedSaveNotice
+            rejected={rejected}
+            storedOf={(pid, model) => {
+              const row = rowOf(pid, model);
+              return row ? drafts.baselineOf(row) : undefined;
+            }}
+            nameOf={(pid, model) => rowOf(pid, model)?.name ?? model}
+            saving={saving}
+            onCheckAgain={() => void checkAgain()}
+          />
+        )
+      }
     >
-      <section
-        className="settings-oauth-dialog model-mgmt-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-settings-nested-dialog
-        data-model-card={provider.id}
-      >
-        <header>
-          <div>
-            <h3 id={titleId}>{provider.name}</h3>
-          </div>
-          <button type="button" aria-label={t('Close')} data-settings-nested-close disabled={saving} onClick={onClose}>
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        <div className="model-mgmt-dialog-body">
-          <div className="model-mgmt-head">
-            <h4>{t('Models')}</h4>
-            <p>{shownLabel(shown, provider.models.length)}</p>
-          </div>
-          <div className="model-mgmt-tools">
-            <div className="model-mgmt-tools-top">
-              <label className="model-mgmt-search">
-                <Search size={16} aria-hidden="true" />
-                <input
-                  type="search"
-                  value={query}
-                  placeholder={t('Search model name or ID')}
-                  aria-label={t('Search models')}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setLimit(PAGE_SIZE);
-                  }}
-                />
-              </label>
-              <OpenSelect
-                className="settings-select model-mgmt-filter"
-                ariaLabel={t('Filter')}
-                value={filter}
-                options={FILTERS.map(([value, label]) => ({ value, label: t(label) }))}
-                onChange={(next) => {
-                  const picked = FILTERS.find(([value]) => value === next);
-                  if (!picked) return;
-                  setFilter(picked[0]);
-                  setLimit(PAGE_SIZE);
-                }}
-              />
-              <ActionButton disabled={refreshing || saving} onClick={onRefresh}>
-                <RefreshCw size={14} aria-hidden="true" />
-                {t('Refresh models')}
-              </ActionButton>
-            </div>
-            <div className="model-mgmt-bulk">
-              <span>{t('{{count}} items', { count: rows.length })}</span>
-              <ActionButton
-                disabled={saving || provider.clientManagedVisibility || rows.length === 0}
-                onClick={() => edit(rows, { shown: true })}
-              >
-                {t('Select all')}
-              </ActionButton>
-              <ActionButton
-                disabled={saving || provider.clientManagedVisibility || rows.length === 0}
-                onClick={() => edit(rows, { shown: false })}
-              >
-                {t('Deselect all')}
-              </ActionButton>
-            </div>
-          </div>
-          {disconnected && (
-            <p className="settings-error" role="status">
-              {t('Not connected')}
-            </p>
-          )}
-          {refreshError != null && <ErrorNotice error={refreshError} role="status" />}
-          {provider.catalogError != null && (
-            <ErrorNotice
-              error={provider.catalogError}
-              summary={reasonSummary(provider.catalogError)}
-              recovery={reasonRecovery(provider.catalogError)}
-              role="status"
-              action={
-                onOpenProviders &&
-                remedy && (
-                  <button type="button" onClick={onOpenProviders}>
-                    {t(remedy)}
-                  </button>
-                )
-              }
-            />
-          )}
-          {rows.length === 0 ? (
-            // A failed list is explained by the notice above; "No matching models" would hide it.
-            !failedEmpty && (
-              <div className="model-mgmt-empty mx-empty-state" ref={emptyStateHost}>
-                <b className={!needle && provider.loading ? 'mx-loading-delayed' : undefined}>{emptyText}</b>
-                {needle && <ActionButton onClick={() => setQuery('')}>{t('Clear search')}</ActionButton>}
-              </div>
-            )
-          ) : (
-            <ul className="model-mgmt-list">
-              {rows.slice(0, limit).map((row) => (
-                <ModelRow
-                  key={rowKey(row)}
-                  row={row}
-                  state={stateOf(row)}
-                  inUse={isInUse(row)}
-                  saving={saving}
-                  visibilityLocked={provider.clientManagedVisibility}
-                  onEdit={(patch) => edit([row], patch)}
-                />
-              ))}
-            </ul>
-          )}
-          {rows.length > limit && (
-            <div className="model-mgmt-more">
-              <ActionButton onClick={() => setLimit(rows.length)}>
-                {t('Show {{count}} more', { count: rows.length - limit })}
-              </ActionButton>
-            </div>
-          )}
-          {rejected && (
-            <RejectedSaveNotice
-              rejected={rejected}
-              storedOf={(pid, model) => {
-                const row = rowOf(pid, model);
-                return row ? drafts.baselineOf(row) : undefined;
-              }}
-              nameOf={(pid, model) => rowOf(pid, model)?.name ?? model}
-              saving={saving}
-              onCheckAgain={() => void checkAgain()}
-            />
-          )}
+      <div data-model-card={provider.id}>
+        <div className="model-mgmt-head">
+          <h4>{t('Models')}</h4>
+          <p>{shownLabel(shown, provider.models.length)}</p>
         </div>
-        <footer>
-          {changes.length > 0 && (
-            <span className="model-mgmt-changed" role="status">
-              {t('{{count}} changed', { count: changes.length })}
-            </span>
-          )}
-          <button type="button" disabled={saving} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={saving || changes.length === 0}
-            onClick={() => void save()}
-          >
-            {t('Save')}
-          </button>
-        </footer>
-      </section>
-    </div>
+        <div className="model-mgmt-tools">
+          <div className="model-mgmt-tools-top">
+            <SearchField
+              value={query}
+              placeholder={t('Search model name or ID')}
+              label={t('Search models')}
+              onChange={(value) => {
+                setQuery(value);
+                setLimit(PAGE_SIZE);
+              }}
+            />
+            <Select
+              width={140}
+              label={t('Filter')}
+              value={filter}
+              options={FILTERS.map(([value, label]) => ({ value, label: t(label) }))}
+              onChange={(next) => {
+                const picked = FILTERS.find(([value]) => value === next);
+                if (!picked) return;
+                setFilter(picked[0]);
+                setLimit(PAGE_SIZE);
+              }}
+            />
+            <Button
+              icon={<RefreshCw size={14} aria-hidden="true" />}
+              disabled={refreshing || saving}
+              onClick={onRefresh}
+            >
+              {t('Refresh models')}
+            </Button>
+          </div>
+          <div className="model-mgmt-bulk">
+            <span>{t('{{count}} items', { count: rows.length })}</span>
+            <Button
+              size="sm"
+              disabled={saving || provider.clientManagedVisibility || rows.length === 0}
+              onClick={() => edit(rows, { shown: true })}
+            >
+              {t('Select all')}
+            </Button>
+            <Button
+              size="sm"
+              disabled={saving || provider.clientManagedVisibility || rows.length === 0}
+              onClick={() => edit(rows, { shown: false })}
+            >
+              {t('Deselect all')}
+            </Button>
+          </div>
+        </div>
+        {disconnected && (
+          <p className="settings-error" role="status">
+            {t('Not connected')}
+          </p>
+        )}
+        {refreshError != null && <ErrorNotice error={refreshError} role="status" />}
+        {provider.catalogError != null && (
+          <ErrorNotice
+            error={provider.catalogError}
+            summary={reasonSummary(provider.catalogError)}
+            recovery={reasonRecovery(provider.catalogError)}
+            role="status"
+            action={
+              onOpenProviders &&
+              remedy && (
+                <button type="button" onClick={onOpenProviders}>
+                  {t(remedy)}
+                </button>
+              )
+            }
+          />
+        )}
+        {rows.length === 0 ? (
+          // A failed list is explained by the notice above; "No matching models" would hide it.
+          !failedEmpty && (
+            <div className="model-mgmt-empty mx-empty-state" ref={emptyStateHost}>
+              <b className={!needle && provider.loading ? 'mx-loading-delayed' : undefined}>{emptyText}</b>
+              {needle && <Button onClick={() => setQuery('')}>{t('Clear search')}</Button>}
+            </div>
+          )
+        ) : (
+          <ul className="model-mgmt-list">
+            {rows.slice(0, limit).map((row) => (
+              <ModelRow
+                key={rowKey(row)}
+                row={row}
+                state={stateOf(row)}
+                inUse={isInUse(row)}
+                saving={saving}
+                visibilityLocked={provider.clientManagedVisibility}
+                onEdit={(patch) => edit([row], patch)}
+              />
+            ))}
+          </ul>
+        )}
+        {rows.length > limit && (
+          <div className="model-mgmt-more">
+            <Button onClick={() => setLimit(rows.length)}>
+              {t('Show {{count}} more', { count: rows.length - limit })}
+            </Button>
+          </div>
+        )}
+      </div>
+    </Dialog>
   );
 }

@@ -1,7 +1,8 @@
 import type { KeyboardEvent } from 'react';
 
-import { ProgressSpinner } from './ProgressSpinner';
 import { t } from './i18n';
+import { TextArea, TextField } from './ui/fields';
+import { Button } from './ui/primitives';
 
 function commitButtonLabel(committing: boolean, branchName: string, count: number): string {
   if (committing) return t('Committing…');
@@ -70,36 +71,30 @@ export function SourceControlCommitForm({
         if (!blocked) onCommit();
       }}
     >
-      <input
-        type="text"
-        className="dock-scm-commit-summary"
-        aria-label={t('Summary')}
+      <TextField
+        size="sm"
+        label={t('Summary')}
         placeholder={t('Summary (required)')}
         value={summary}
         autoComplete="off"
         readOnly={committing}
-        onInput={(event) => onSummaryChange(event.currentTarget.value)}
+        onChange={onSummaryChange}
         onKeyDown={submitOnAccelerator}
       />
-      <div className="dock-scm-commit-description-box">
-        <textarea
-          className="dock-scm-commit-description"
-          aria-label={t('Description')}
-          placeholder={t('Description')}
-          value={description}
-          rows={1}
-          autoComplete="off"
-          readOnly={committing}
-          onInput={(event) => onDescriptionChange(event.currentTarget.value)}
-          onKeyDown={submitOnAccelerator}
-        />
-      </div>
-      <div className="dock-scm-commit-split">
-        <button type="submit" className="dock-scm-commit-button" disabled={blocked} title={title}>
-          {committing && <ProgressSpinner size={14} aria-hidden="true" />}
-          <span>{commitLabel}</span>
-        </button>
-      </div>
+      <TextArea
+        size="sm"
+        label={t('Description')}
+        placeholder={t('Description')}
+        value={description}
+        rows={2}
+        autoComplete="off"
+        readOnly={committing}
+        onChange={onDescriptionChange}
+        onKeyDown={submitOnAccelerator}
+      />
+      <Button variant="primary" size="sm" type="submit" busy={committing} disabled={blocked} title={title}>
+        <span className="dock-scm-commit-label">{commitLabel}</span>
+      </Button>
     </form>
   );
 }

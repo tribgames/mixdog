@@ -1,10 +1,9 @@
 // Name/value pair rows shared by the MCP server editor and the custom
-// provider's HTTP headers: the row look (`extensions-mcp-list-row
-// extensions-mcp-pair-row`), the "+ Add" button and the row <-> record helpers.
-import { Plus, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+// provider's HTTP headers, and the row <-> record helpers.
 import { t } from '../i18n';
 import { record } from '../record-utils';
+import { Entries, Entry } from '../ui/entries';
+import { TextField } from '../ui/fields';
 import { WordedError } from '../worded-error';
 
 export type PairRow = { key: string; value: string };
@@ -38,7 +37,6 @@ export function PairRows({
   onChange,
   removeLabel,
   invalid,
-  children,
 }: {
   values: PairRow[];
   keyPlaceholder: string;
@@ -49,59 +47,48 @@ export function PairRows({
   removeLabel?(row: PairRow): string;
   /** Marks the row's name input invalid. */
   invalid?(row: PairRow): boolean;
-  /** Shown between the rows and the add button. */
-  children?: ReactNode;
 }) {
   const visible = values.length ? values : [{ key: '', value: '' }];
   const edit = (index: number, field: keyof PairRow, text: string) =>
     onChange(visible.map((entry, rowIndex) => (rowIndex === index ? { ...entry, [field]: text } : { ...entry })));
   return (
-    <>
-      <div className="extensions-mcp-list-rows">
-        {visible.map((row, index) => (
+    <Entries
+      addLabel={t('Add')}
+      disabled={busy}
+      onAdd={() =>
+        onChange([
+          ...visible.filter((row, index) => row.key || row.value || index < values.length),
+          { key: '', value: '' },
+        ])
+      }
+    >
+      {visible.map((row, index) => (
+        <Entry
           // biome-ignore lint/suspicious/noArrayIndexKey: rows are key/value pairs edited by position and never reorder.
-          <div className="extensions-mcp-list-row extensions-mcp-pair-row" key={index}>
-            <input
-              value={row.key}
-              placeholder={keyPlaceholder}
-              disabled={busy}
-              spellCheck={false}
-              aria-invalid={invalid?.(row) ? true : undefined}
-              onChange={(event) => edit(index, 'key', event.currentTarget.value)}
-            />
-            <input
-              value={row.value}
-              placeholder={valuePlaceholder}
-              disabled={busy}
-              spellCheck={false}
-              onChange={(event) => edit(index, 'value', event.currentTarget.value)}
-            />
-            <button
-              type="button"
-              aria-label={removeLabel ? removeLabel(row) : t('Remove')}
-              disabled={busy || (!row.key && !row.value && values.length === 0)}
-              onClick={() => onChange(visible.filter((_, rowIndex) => rowIndex !== index))}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-        ))}
-      </div>
-      {children}
-      <button
-        type="button"
-        className="extensions-mcp-list-add"
-        disabled={busy}
-        onClick={() =>
-          onChange([
-            ...visible.filter((row, index) => row.key || row.value || index < values.length),
-            { key: '', value: '' },
-          ])
-        }
-      >
-        <Plus aria-hidden="true" size={16} />
-        {t('Add')}
-      </button>
-    </>
+          key={index}
+          removeLabel={removeLabel ? removeLabel(row) : t('Remove')}
+          disabled={busy || (!row.key && !row.value && values.length === 0)}
+          onRemove={() => onChange(visible.filter((_, rowIndex) => rowIndex !== index))}
+        >
+          <TextField
+            label={keyPlaceholder}
+            value={row.key}
+            placeholder={keyPlaceholder}
+            disabled={busy}
+            spellCheck={false}
+            invalid={invalid?.(row) ? true : undefined}
+            onChange={(value) => edit(index, 'key', value)}
+          />
+          <TextField
+            label={valuePlaceholder}
+            value={row.value}
+            placeholder={valuePlaceholder}
+            disabled={busy}
+            spellCheck={false}
+            onChange={(value) => edit(index, 'value', value)}
+          />
+        </Entry>
+      ))}
+    </Entries>
   );
 }

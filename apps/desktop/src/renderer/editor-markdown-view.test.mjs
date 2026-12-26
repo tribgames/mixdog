@@ -269,15 +269,8 @@ test('outline: generated ids are regenerated after edits; authored ids are kept 
 });
 
 test('EditorViewSwitch: roving tabindex and arrow/Home/End selection', async () => {
-  const { EditorViewSwitch, nextViewSwitchMode } = await import('./editor-view-switch.tsx');
+  const { EditorViewSwitch } = await import('./editor-view-switch.tsx');
   const modes = ['rendered', 'rich', 'source'];
-  assert.equal(nextViewSwitchMode(modes, 'source', 'ArrowRight'), 'rendered');
-  assert.equal(nextViewSwitchMode(modes, 'rendered', 'ArrowLeft'), 'source');
-  assert.equal(nextViewSwitchMode(modes, 'rich', 'ArrowDown'), 'source');
-  assert.equal(nextViewSwitchMode(modes, 'rich', 'ArrowUp'), 'rendered');
-  assert.equal(nextViewSwitchMode(modes, 'rich', 'Home'), 'rendered');
-  assert.equal(nextViewSwitchMode(modes, 'rich', 'End'), 'source');
-  assert.equal(nextViewSwitchMode(modes, 'rich', 'a'), null);
   const changes = [];
   const host = document.createElement('div');
   document.querySelector('main').append(host);

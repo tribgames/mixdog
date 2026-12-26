@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { rowTitled } from '../test-support/parts.mjs';
 import { installTestDom, toolModulesSource } from '../test-support/test-dom.mjs';
 
 const { dom } = installTestDom(null, {
@@ -243,10 +244,16 @@ test('Plugin combines built-in features and installed plugins', async () => {
     assert.match(document.body.textContent, /Example plugin/);
     assert.equal(document.querySelector('[data-feature-id="memory"] .built-in-feature-state'), null);
     assert.equal(document.querySelector('[data-extension-row="Example plugin"] .sidebar-resource-tag'), null);
-    const voiceTag = document.querySelector('[data-built-in-feature="voice"] .sidebar-resource-tag');
-    assert.ok(voiceTag);
-    assert.equal(voiceTag.textContent, 'Not installed');
-    assert.equal(voiceTag.getAttribute('data-tone'), 'muted');
+    const ends = ['[data-extension-row="Example plugin"]', '[data-built-in-feature="voice"]'].map((row) =>
+      document.querySelector(row).parentElement.querySelector('.connectors-row-action button')
+    );
+    assert.deepEqual(
+      ends.map((end) => [end.textContent, end.classList.contains('is-quiet')]),
+      [
+        ['In use', true],
+        ['Add', false],
+      ]
+    );
     // List rows carry no switch; the row is icon + title + one-line description.
     assert.equal(document.querySelector('[data-extension-row="Example plugin"] input'), null);
     assert.ok(document.querySelector('[data-extension-row="Example plugin"] .extensions-row-icon'));
@@ -265,7 +272,7 @@ test('Plugin combines built-in features and installed plugins', async () => {
       document.querySelector('[data-extension-row="Example plugin"]').click();
     });
     await act(async () => {
-      document.querySelector('.extensions-dialog header input').click();
+      document.querySelector('.mx-dialog-card .mx-dialog-head input').click();
     });
     assert.equal(calls.at(-1)[0], 'setPluginEnabled');
     assert.equal(calls.at(-1)[1][1], false);
@@ -393,7 +400,7 @@ test('plugin detail shows all supplied metadata and existing installation facts 
     await act(async () => {
       document.querySelector('[data-extension-row="Info plugin"]').click();
     });
-    const facts = document.querySelector('.extensions-dialog dl');
+    const facts = document.querySelector('.mx-dialog-card dl');
     assert.deepEqual(
       Object.fromEntries(
         [...facts.children].map((row) => [row.querySelector('dt').textContent, row.querySelector('dd').textContent])
@@ -441,7 +448,7 @@ test('plugin detail keeps every unavailable fact visible with a placeholder', as
     await act(async () => {
       document.querySelector('[data-extension-row="Empty plugin"]').click();
     });
-    const facts = [...document.querySelectorAll('.extensions-dialog dl > div')];
+    const facts = [...document.querySelectorAll('.mx-dialog-card dl > div')];
     assert.equal(facts.length, 11);
     assert.ok(facts.every((row) => row.querySelector('dd').textContent === 'Not provided'));
   } finally {
@@ -620,7 +627,7 @@ test('project scope stays in the plugin detail and saves from its scope selector
     await act(async () => {
       document.querySelector('[data-extension-row="Open plugin"]').click();
     });
-    const scopeField = document.querySelector('[data-extension-scope="plugins"]');
+    const scopeField = rowTitled('Applies to');
     assert.ok(scopeField);
     // One dropdown: Shared, or a single project.
     assert.equal(scopeField.querySelector('.mx-select-value').textContent, 'Shared (all projects)');
@@ -701,14 +708,14 @@ test('an MCP plugin is a connector package: no skills, its own servers, each swi
       document.querySelector('[data-connector-row="bundle"] > button').click();
     });
     assert.equal(document.querySelector('[data-extension-item="plugin-bundle-other"]'), null);
-    assert.match(document.querySelector('.extensions-dialog').textContent, /broken: stdio server requires "command"/);
+    assert.match(document.querySelector('.mx-dialog-card').textContent, /broken: stdio server requires "command"/);
     assert.equal(document.querySelector('[data-extension-item="bundled-skill"]'), null);
-    assert.doesNotMatch(document.querySelector('.extensions-dialog').textContent, /bundled-skill/);
+    assert.doesNotMatch(document.querySelector('.mx-dialog-card').textContent, /bundled-skill/);
     await act(async () => {
-      document.querySelector('[data-extension-item="plugin-bundle"] .extensions-action').click();
+      document.querySelector('[data-extension-item="plugin-bundle"] .mx-button').click();
     });
     await act(async () => {
-      [...document.querySelectorAll('.extensions-dialog button')]
+      [...document.querySelectorAll('.mx-dialog-card button')]
         .find((node) => node.textContent === 'Disconnect')
         .click();
     });
@@ -781,13 +788,13 @@ test('the Skills pane lists own and plugin skills by source and creates a new on
     );
 
     // Create: the editor opens straight away and saves through addSkill.
-    assert.equal(document.querySelector('#extensions-skill-dialog-title').textContent, 'Add skill');
+    assert.equal(document.querySelector('[data-extension-dialog="skill"] h2').textContent, 'Add skill');
     globalThis.FormData = window.FormData;
     document.querySelector('[name="skill-name"]').value = 'new-skill';
     document.querySelector('[name="skill-description"]').value = 'New one';
     await act(async () => {
       document
-        .querySelector('.extensions-skill-dialog form')
+        .querySelector('form[data-extension-dialog="skill"]')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     assert.equal(calls.find(([capability]) => capability === 'addSkill')[1][0].name, 'new-skill');
@@ -811,10 +818,10 @@ test('the Skills pane edits a user skill through saveSkill', async () => {
     await act(async () => {
       document.querySelector('[data-extension-row="my-skill"] .skills-row-open').click();
     });
-    assert.ok(document.querySelector('#extensions-skill-dialog-title'));
+    assert.ok(document.querySelector('[data-extension-dialog="skill"] h2'));
     await act(async () => {
       document
-        .querySelector('.extensions-skill-dialog form')
+        .querySelector('form[data-extension-dialog="skill"]')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     assert.equal(calls.findLast(([capability]) => capability === 'saveSkill')[1][0].originalName, 'global:my-skill');
@@ -891,7 +898,7 @@ test('"Same names only" keeps the names more than one source ships, a built-in c
     const chip = (label) =>
       [...document.querySelectorAll('.skills-filter button')].find((button) => button.textContent === label);
     await act(async () => chip('Same names only').click());
-    assert.equal(chip('Same names only').getAttribute('aria-pressed'), 'true');
+    assert.equal(chip('Same names only').getAttribute('aria-checked'), 'true');
     assert.deepEqual(
       [...document.querySelectorAll('[data-skill-key]')].map((row) => row.dataset.skillKey),
       ['global:review', 'plugin:acme:review', 'plugin:acme:setup', 'builtin:setup']
@@ -937,7 +944,9 @@ test('the row switch, the row menu and the editor switch each ask the core to sw
     assert.deepEqual(switched().at(-1), ['setSkillEnabled', ['global:review', true]]);
 
     await act(async () => skillRowElement('plugin:acme:review').querySelector('.skills-row-open').click());
-    await act(async () => document.querySelector('.extensions-skill-dialog header input[type="checkbox"]').click());
+    await act(async () =>
+      document.querySelector('[data-extension-dialog="skill"] .mx-dialog-head input[type="checkbox"]').click()
+    );
     assert.deepEqual(switched().at(-1), ['setSkillEnabled', ['plugin:acme:review', false]]);
     assert.equal(switched().length, 4, 'the disabled list is never read or rewritten from the panel');
   } finally {
@@ -950,14 +959,14 @@ test("saving a plugin row's required tools names that row, not the own skill of 
   const rendered = await renderSourceSkills(sourceSkills(), [], calls);
   try {
     await act(async () => skillRowElement('plugin:acme:review').querySelector('.skills-row-open').click());
-    const add = [...document.querySelectorAll('.extensions-skill-dialog .extensions-mcp-list-add')].find(
+    const add = [...document.querySelectorAll('[data-extension-dialog="skill"] .mx-entries button')].find(
       (button) => button.textContent === 'Add'
     );
     await act(async () => add.click());
     globalThis.FormData = window.FormData;
     await act(async () => {
       document
-        .querySelector('.extensions-skill-dialog form')
+        .querySelector('form[data-extension-dialog="skill"]')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     assert.deepEqual(
@@ -976,14 +985,14 @@ test("the saved notice of a read-only skill's required tools names that skill", 
   const rendered = await renderSourceSkills(sourceSkills(), [], []);
   try {
     await act(async () => skillRowElement('plugin:acme:review').querySelector('.skills-row-open').click());
-    const add = [...document.querySelectorAll('.extensions-skill-dialog .extensions-mcp-list-add')].find(
+    const add = [...document.querySelectorAll('[data-extension-dialog="skill"] .mx-entries button')].find(
       (button) => button.textContent === 'Add'
     );
     await act(async () => add.click());
     globalThis.FormData = window.FormData;
     await act(async () => {
       document
-        .querySelector('.extensions-skill-dialog form')
+        .querySelector('form[data-extension-dialog="skill"]')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
     assert.deepEqual(toasts, ['Saved "review".']);
@@ -1039,9 +1048,9 @@ test('a row the core marks not switchable has no working switch, menu toggle or 
       assert.equal(document.querySelector('[role="menuitem"][data-action-id="toggle"]'), null, `${state}/${offBy}`);
       await act(async () => document.querySelector('[role="menuitem"][data-action-id="open"]').click());
       await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-      assert.ok(document.querySelector('#extensions-skill-dialog-title'), `${state}/${offBy}: the editor opened`);
+      assert.ok(document.querySelector('[data-extension-dialog="skill"] h2'), `${state}/${offBy}: the editor opened`);
       assert.equal(
-        document.querySelector('.extensions-skill-dialog header input[type="checkbox"]'),
+        document.querySelector('[data-extension-dialog="skill"] .mx-dialog-head input[type="checkbox"]'),
         null,
         `${state}/${offBy}`
       );
@@ -1159,8 +1168,7 @@ test("a skill's detail has the only-when-I-ask box, checked by its file, and a c
     skillRow('lint', 'plugin:acme', { userOnly: false, userOnlyDefault: false }),
   ];
   const rendered = await renderSourceSkills(skills, [], calls);
-  const box = () =>
-    document.querySelector('.extensions-skill-dialog .extensions-user-only-field input[type="checkbox"]');
+  const box = () => rowTitled('Only when I ask').querySelector('input');
   const open = async (key) => {
     await act(async () => skillRowElement(key).querySelector('.skills-row-open').click());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -1168,7 +1176,6 @@ test("a skill's detail has the only-when-I-ask box, checked by its file, and a c
   const saved = () => calls.filter(([capability]) => capability === 'saveSkill').at(-1)?.[1];
   try {
     await open('global:deploy');
-    assert.equal(box().closest('label').textContent.includes('Only when I ask'), true);
     assert.equal(box().checked, true, "the file's disable-model-invocation checks it");
     await act(async () => box().click());
     assert.deepEqual(saved(), [{ originalName: 'global:deploy', userOnly: false }]);
@@ -1196,7 +1203,7 @@ test('opening the hidden row of a shared name asks for that row, not the one in 
       calls.filter(([capability]) => capability === 'skillContent'),
       [['skillContent', ['plugin:acme:review']]]
     );
-    assert.ok(document.querySelector('#extensions-skill-dialog-title'));
+    assert.ok(document.querySelector('[data-extension-dialog="skill"] h2'));
   } finally {
     await rendered.cleanup();
   }
@@ -1233,7 +1240,7 @@ async function submitNewMcp(name) {
   document.querySelector('[name="mcp-command"]').value = 'example';
   await act(async () => {
     document
-      .querySelector('.extensions-mcp-dialog form')
+      .querySelector('form[data-extension-dialog="mcp"]')
       .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   });
 }
@@ -1280,9 +1287,9 @@ test('the add dialog stays open and shows the host duplicate rejection from a st
   try {
     await submitNewMcp('raced-mcp');
     assert.equal(closed, 0);
-    assert.ok(document.querySelector('#extensions-mcp-dialog-title'), 'the dialog is still open');
+    assert.ok(document.querySelector('[data-extension-dialog="mcp"] h2'), 'the dialog is still open');
     // The host's uncoded refusal heads with the fixed line; its text is behind Show details.
-    const notice = document.querySelector('.extensions-mcp-dialog .error-notice');
+    const notice = document.querySelector('[data-extension-dialog="mcp"] .error-notice');
     await act(async () => notice.querySelector('[aria-expanded]').click());
     assert.match(notice.querySelector('.error-notice-details').textContent, /MCP server already exists: raced-mcp/);
   } finally {
@@ -1307,7 +1314,7 @@ test('a Skill row acknowledges the card click before its detail payload resolves
       skillContent.resolve({ content: '# Example' });
       await skillContent.promise;
     });
-    assert.ok(document.querySelector('#extensions-skill-dialog-title'));
+    assert.ok(document.querySelector('[data-extension-dialog="skill"] h2'));
   } finally {
     skillContent.resolve({ content: '# Example' });
     await rendered.cleanup();
@@ -1331,7 +1338,7 @@ test('an MCP row acknowledges the card click before its detail payload resolves'
       mcpConfig.resolve({ name: 'example-mcp', config: { type: 'stdio', command: 'example' } });
       await mcpConfig.promise;
     });
-    assert.ok(document.querySelector('#extensions-mcp-dialog-title'));
+    assert.ok(document.querySelector('[data-extension-dialog="mcp"] h2'));
   } finally {
     mcpConfig.resolve({ name: 'example-mcp', config: { type: 'stdio', command: 'example' } });
     await rendered.cleanup();
@@ -1466,7 +1473,7 @@ test('Workflow card surface opens an immediate loading popup before editor data 
       workflowPack.resolve({ value: { id: 'alpha', name: 'Alpha', body: '# Alpha' } });
       await workflowPack.promise;
     });
-    assert.ok(document.querySelector('#workflows-dialog-title'));
+    assert.ok(document.querySelector('.mx-dialog-card'));
   } finally {
     workflowPack.resolve({ value: { id: 'alpha', name: 'Alpha', body: '# Alpha' } });
     await act(async () => root.unmount());
@@ -1665,40 +1672,40 @@ test('Code Tidy card renders engine list, install progress, and failed engine ro
     const biomeRow = dialog.querySelector('[data-tidy-engine="biome"]');
     assert.ok(biomeRow);
     assert.equal(biomeRow.getAttribute('data-tone'), 'ok');
-    assert.equal(biomeRow.querySelector('.extensions-item-badge'), null);
+    assert.equal(biomeRow.querySelector('.mx-chip'), null);
     assert.match(biomeRow.textContent, /JavaScript, TypeScript, JSON, CSS · 1\.9\.4 · 34\.0 MB/);
 
     // Check shfmt (present host engine): no tag
     const shfmtRow = dialog.querySelector('[data-tidy-engine="shfmt"]');
     assert.ok(shfmtRow);
     assert.equal(shfmtRow.getAttribute('data-tone'), 'ok');
-    assert.equal(shfmtRow.querySelector('.extensions-item-badge'), null);
+    assert.equal(shfmtRow.querySelector('.mx-chip'), null);
     assert.match(shfmtRow.textContent, /Shell · 3\.7\.0/);
 
     // Check ruff (core, missing): tag 'Not installed' (muted), description 'Python'
     const ruffRow = dialog.querySelector('[data-tidy-engine="ruff"]');
     assert.ok(ruffRow);
-    const ruffTag = ruffRow.querySelector('.extensions-item-badge');
+    const ruffTag = ruffRow.querySelector('.mx-chip');
     assert.ok(ruffTag);
     assert.equal(ruffTag.textContent, 'Not installed');
-    assert.equal(ruffTag.getAttribute('data-tone'), 'muted');
+    assert.equal(ruffTag.getAttribute('data-tone'), null);
     assert.match(ruffRow.textContent, /Python/);
 
     // Check google-java-format (non-core managed, missing): tag 'On demand' (muted)
     const javaRow = dialog.querySelector('[data-tidy-engine="google-java-format"]');
     assert.ok(javaRow);
-    const javaTag = javaRow.querySelector('.extensions-item-badge');
+    const javaTag = javaRow.querySelector('.mx-chip');
     assert.ok(javaTag);
     assert.equal(javaTag.textContent, 'On demand');
-    assert.equal(javaTag.getAttribute('data-tone'), 'muted');
+    assert.equal(javaTag.getAttribute('data-tone'), null);
 
     // Check rustfmt (toolchain host missing): tag 'Not detected' (muted), description is installHint
     const rustRow = dialog.querySelector('[data-tidy-engine="rustfmt"]');
     assert.ok(rustRow);
-    const rustTag = rustRow.querySelector('.extensions-item-badge');
+    const rustTag = rustRow.querySelector('.mx-chip');
     assert.ok(rustTag);
     assert.equal(rustTag.textContent, 'Not detected');
-    assert.equal(rustTag.getAttribute('data-tone'), 'muted');
+    assert.equal(rustTag.getAttribute('data-tone'), null);
     assert.match(rustRow.textContent, /Install rustup and run `rustup component add rustfmt`/);
 
     // Section title count is installed engines (2: Biome + shfmt)
@@ -1786,24 +1793,24 @@ test('Code Tidy card renders engine list, install progress, and failed engine ro
     // ruff shows as Failed (danger) with error in description
     const postRuffRow = dialog.querySelector('[data-tidy-engine="ruff"]');
     assert.ok(postRuffRow);
-    const failedTag = postRuffRow.querySelector('.extensions-item-badge');
+    const failedTag = postRuffRow.querySelector('.mx-chip');
     assert.ok(failedTag);
     assert.equal(failedTag.textContent, 'Failed');
-    assert.equal(failedTag.getAttribute('data-tone'), 'danger');
+    assert.equal(failedTag.getAttribute('data-tone'), 'bad');
     assert.match(postRuffRow.textContent, /Checksum mismatch/);
 
     // present engine: shfmt still has no tag
     const postShfmtRow = dialog.querySelector('[data-tidy-engine="shfmt"]');
     assert.ok(postShfmtRow);
-    assert.equal(postShfmtRow.querySelector('.extensions-item-badge'), null);
+    assert.equal(postShfmtRow.querySelector('.mx-chip'), null);
 
     // skipped engine: psscriptanalyzer renders 'Not detected' (muted) + installHint
     const postPwshRow = dialog.querySelector('[data-tidy-engine="psscriptanalyzer"]');
     assert.ok(postPwshRow);
-    const skippedTag = postPwshRow.querySelector('.extensions-item-badge');
+    const skippedTag = postPwshRow.querySelector('.mx-chip');
     assert.ok(skippedTag);
     assert.equal(skippedTag.textContent, 'Not detected');
-    assert.equal(skippedTag.getAttribute('data-tone'), 'muted');
+    assert.equal(skippedTag.getAttribute('data-tone'), null);
     assert.match(postPwshRow.textContent, /Install PowerShell \(pwsh\) to use PSScriptAnalyzer/);
   } finally {
     await rendered.cleanup();
@@ -1875,9 +1882,9 @@ test('Code Tidy reports a pending host-module probe as pending, then shows the h
       document.querySelector('[data-built-in-feature="tidy"]').click();
     });
     const row = () => document.querySelector('[data-feature-id="tidy"] [data-tidy-engine="psscriptanalyzer"]');
-    assert.equal(row().querySelector('.extensions-item-badge').textContent, 'Checking…');
+    assert.equal(row().querySelector('.mx-chip').textContent, 'Checking…');
     await settle();
-    assert.equal(row().querySelector('.extensions-item-badge')?.textContent ?? '', '');
+    assert.equal(row().querySelector('.mx-chip')?.textContent ?? '', '');
     assert.match(row().textContent, /1\.25\.0/);
     assert.equal(listTag(), null);
   } finally {
@@ -1894,8 +1901,8 @@ test('Code Tidy shows a host-module engine as missing once its probe answers tha
     });
     await settle();
     const row = document.querySelector('[data-feature-id="tidy"] [data-tidy-engine="psscriptanalyzer"]');
-    assert.equal(row.querySelector('.extensions-item-badge').textContent, 'Not installed');
-    assert.equal(row.querySelector('button.extensions-action').textContent, 'Install');
+    assert.equal(row.querySelector('.mx-chip').textContent, 'Not installed');
+    assert.equal(row.querySelector('button.mx-button').textContent, 'Install');
     assert.equal(listTag().textContent, 'Setup needed');
   } finally {
     await rendered.cleanup();
@@ -1981,7 +1988,7 @@ test('an installed Code Tidy with missing core engines flags setup and offers pe
       document.querySelector('[data-built-in-feature="tidy"]').click();
     });
     const dialog = document.querySelector('[data-feature-id="tidy"]');
-    const actionOf = (id) => dialog.querySelector(`[data-tidy-engine="${id}"] button.extensions-action`);
+    const actionOf = (id) => dialog.querySelector(`[data-tidy-engine="${id}"] button.mx-button`);
     assert.equal(actionOf('biome'), null);
     assert.equal(actionOf('psscriptanalyzer'), null, 'nothing to install into without a PowerShell host');
     assert.equal(actionOf('ruff').textContent, 'Install');
@@ -1997,7 +2004,7 @@ test('an installed Code Tidy with missing core engines flags setup and offers pe
 
     // The failure and its reason stay on the row, and the control becomes Retry.
     const ruffRow = dialog.querySelector('[data-tidy-engine="ruff"]');
-    assert.equal(ruffRow.querySelector('.extensions-item-badge').textContent, 'Failed');
+    assert.equal(ruffRow.querySelector('.mx-chip').textContent, 'Failed');
     assert.match(ruffRow.textContent, /HTTP 503/);
     assert.equal(actionOf('ruff').textContent, 'Retry');
     assert.equal(actionOf('shellcheck').textContent, 'Install');

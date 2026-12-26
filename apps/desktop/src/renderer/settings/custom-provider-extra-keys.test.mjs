@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled, rowTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -74,10 +75,10 @@ async function type(el, value) {
 }
 const field = (label) =>
   document.getElementById([...document.querySelectorAll('label')].find((l) => l.textContent === label).htmlFor);
-const form = () => document.querySelector('form.settings-custom-provider-form');
+const form = () => dialogTitled(/custom provider$/);
 const submit = () =>
   act(async () => form().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
-const keyRows = () => [...form().querySelectorAll('.extensions-mcp-list-row:not(.extensions-mcp-pair-row) input')];
+const keyRows = () => [...rowTitled('Additional keys', form()).querySelectorAll('.mx-entry input')];
 const lastSave = (calls) => calls.filter((c) => c.capability === 'saveCustomProvider').at(-1).args[0];
 
 test('a new provider adds and removes masked additional keys below the API key and saves them in order', async (t) => {
@@ -91,7 +92,7 @@ test('a new provider adds and removes masked additional keys below the API key a
   const title = [...form().querySelectorAll('label')].find((label) => label.textContent === 'Additional keys');
   const following = (a, b) => Boolean(a.compareDocumentPosition(b) & window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.ok(following(field('API key'), title));
-  assert.ok(following(title, form().querySelector('.settings-model-check')));
+  assert.ok(following(title, rowTitled('No authentication (local server)', form())));
   assert.ok(form().textContent.includes('Additional keys are used in order when one hits its usage limit.'));
   assert.deepEqual(keyRows(), []);
   await click(button('Add key'));
@@ -155,7 +156,7 @@ test('a single-key provider saves no additional key list', async (t) => {
 });
 
 const switchRowParts = (row) =>
-  [...row.children].map((part) => {
+  [row.firstChild, ...row.querySelector('.mx-row-control').children].map((part) => {
     if (part.querySelector('input[role="switch"]')) return 'switch';
     return part.tagName === 'BUTTON' ? 'reset' : part.textContent;
   });
@@ -163,7 +164,7 @@ const switchRowParts = (row) =>
 test('the no-authentication switch stands right of its label', async (t) => {
   await mount(t, { calls: [], api: [CUSTOM] })();
   await click(button('Edit'));
-  assert.deepEqual(switchRowParts(form().querySelector('.settings-model-check')), [
+  assert.deepEqual(switchRowParts(rowTitled('No authentication (local server)', form())), [
     'No authentication (local server)',
     'switch',
   ]);
@@ -184,8 +185,11 @@ test('a model’s switches stand right of their label, after its reset', async (
       })
     )
   );
-  assert.deepEqual([...document.querySelectorAll('.settings-model-check')].map(switchRowParts), [
-    ['Hide this model', 'switch'],
-    ['Replay reasoning content', 'reset', 'switch'],
-  ]);
+  assert.deepEqual(
+    ['Hide this model', 'Replay reasoning content'].map((title) => switchRowParts(rowTitled(title))),
+    [
+      ['Hide this model', 'switch'],
+      ['Replay reasoning content', 'reset', 'switch'],
+    ]
+  );
 });

@@ -1,0 +1,271 @@
+/* The card of rows (group.tsx). On a page of settings the settings' own rules draw it (desktop/17-settings.css,
+   settings/settings.css) and in the extension lists theirs (desktop/extension-list.css); everywhere else it gets the
+   settings' measures here, without waiting for that lazy sheet. `:not(#_)`: see field.css. */
+.mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) {
+  min-width: 0;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+}
+.mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) > header {
+  display: grid;
+  gap: 6px;
+}
+.mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) > header :is(h3, p) {
+  margin: 0;
+}
+.mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) > header > .settings-group-head {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *) > .settings-group-body {
+  --row-inset: var(--group-inset, 20px);
+  min-width: 0;
+  overflow: visible;
+  padding: 0 var(--row-inset);
+}
+.mx-row:not(#_):not(.is-sm, .mixdog-settings-v2 *) {
+  width: 100%;
+  min-height: 56px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 220px);
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 0;
+}
+.mx-row:not(#_):not(.is-sm, .mixdog-settings-v2 *) .mixdog-settings__copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.mx-row:not(#_):not(.mixdog-settings-v2 *) .mixdog-settings__row-desc {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+  overflow-wrap: anywhere;
+}
+.mx-row:not(#_):not(.mixdog-settings-v2 *) .mixdog-settings__row-title {
+  min-width: auto;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.mx-fold {
+  min-width: 0;
+}
+.mx-fold > summary {
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mx-text);
+  font: var(--mx-weight-semibold) var(--mx-font-body) / var(--mx-line-ui) var(--mx-font-sans);
+  list-style: none;
+  cursor: pointer;
+}
+.mx-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.mx-fold > summary > small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+}
+.mx-fold > summary > svg {
+  flex: none;
+  color: var(--mx-icon-muted);
+  transition: transform var(--mx-motion-ink);
+}
+.mx-fold[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.mx-fold > summary:focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+  border-radius: var(--mx-radius-sm);
+}
+.mx-fold > p {
+  margin: 6px 0 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+.mx-fold > .settings-group-body {
+  margin-top: 16px;
+  padding: 0 var(--group-inset, 20px);
+}
+html[data-mixdog-mobile-tabs] .mx-fold > summary {
+  min-height: var(--mx-touch);
+}
+
+/* The layouts settings has no rule for, there too. */
+.mx-row.is-auto:not(#_) {
+  grid-template-columns: minmax(0, 1fr) fit-content(75%);
+}
+.mx-row.is-auto:not(#_) > .mx-row-control {
+  width: auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mx-row.is-wide:not(#_) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-block: 14px;
+}
+.mx-row.is-wide:not(#_) > .mx-row-control {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.mx-row.is-wide:not(#_) > .mx-row-control:empty {
+  display: none;
+}
+.mx-row-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mx-row-led {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mx-row-leading {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--mx-icon-muted);
+}
+/* Why the value is refused, where no title stands over it. */
+.mx-row-refusal {
+  grid-column: 1 / -1;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+/* A side panel's line. */
+.mx-row.is-sm {
+  min-width: 0;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mx-row.is-sm:has(> .mx-row-refusal) {
+  flex-wrap: wrap;
+}
+/* A long word keeps its room; the control gives it up. */
+.mx-row.is-sm > :is(.mx-row-led, .mx-row-copy) {
+  flex: 1 1 0;
+  min-width: min-content;
+}
+.mx-row.is-sm > .mx-row-led {
+  gap: 8px;
+}
+.mx-row-title {
+  display: block;
+  overflow: hidden;
+  color: var(--mx-text);
+  font: var(--mx-weight-regular) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
+  text-overflow: ellipsis;
+}
+.mx-row.is-sm > .mx-row-control {
+  flex: 0 1 152px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.mx-row.is-sm.is-auto > .mx-row-control {
+  flex: 0 0 auto;
+  max-width: 75%;
+}
+.mx-row.is-sm:has(> .mx-row-control > .mx-slider) > .mx-row-control {
+  flex-basis: 200px;
+}
+
+html[data-mixdog-mobile-tabs]
+  .mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *)
+  > .settings-group-body {
+  --row-inset: var(--group-inset, 14px);
+}
+html[data-mixdog-mobile-tabs] .mx-row:not(#_):not(.is-sm, .mixdog-settings-v2 *) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 45%);
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settings-v2 *) {
+  grid-template-columns: minmax(0, 1fr) fit-content(75%);
+}
+/* Fields go under one another before they break the title's words. */
+html[data-mixdog-mobile-tabs]
+  .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(> .mx-row-control > :is(.mx-field, .mx-segments)) {
+  grid-template-columns: minmax(min-content, 1fr) fit-content(83%);
+}
+html[data-mixdog-mobile-tabs]
+  .mx-row.is-auto:not(#_):has(> .mx-row-control > :is(.mx-field, .mx-segments))
+  .mixdog-settings__row-title {
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):not(.is-sm, .mixdog-settings-v2 *) {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* What stands at the end of the title's line goes under it before it squeezes the words. */
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):has(> .mx-row-side) {
+  display: flex;
+  flex-wrap: wrap;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:has(> .mx-row-side) > :is(.mx-row-led, .mixdog-settings__copy) {
+  flex: 1 1 60%;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:has(> .mx-row-side) > .mx-row-control {
+  flex: none;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-wide > .mx-row-side {
+  margin-inline-start: auto;
+}
+/* A picker takes the line under its title, wherever the row stands, and shares it with what stands beside it. */
+html[data-mixdog-mobile-tabs] .mx-row:is(.is-value, .is-auto):not(#_):not(.is-sm):has(> .mx-row-control .mx-pick-room) {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+}
+html[data-mixdog-mobile-tabs]
+  .mx-row:is(.is-value, .is-auto):not(#_):has(> .mx-row-control .mx-pick-room)
+  > .mx-row-control {
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-sm:has(> .mx-row-control .mx-pick-room) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-block: 6px;
+}
+/* On a page of settings a text field of its own width does, too. */
+html[data-mixdog-mobile-tabs]
+  .mixdog-settings-v2
+  .mx-row.is-auto:not(#_):has(> .mx-row-control > .mx-field.is-own > input:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+}
+html[data-mixdog-mobile-tabs]
+  .mx-row.is-auto:not(#_)
+  > .mx-row-control
+  > :is(.mx-pick-room.is-own, .mx-field.is-own:not(:has(> .mx-field-steps))) {
+  flex: 1 1 calc(var(--own) * var(--mx-content-scale, 1));
+  min-width: 0;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-sm {
+  min-height: 48px;
+}

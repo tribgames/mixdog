@@ -26,11 +26,6 @@
   gap: 6px;
   white-space: nowrap;
 }
-/* Schedules interact states stay flat. */
-.schedules-page .settings-action:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-}
 /* The scrim layer, the card chrome, the header ladder, the footer plate and
    the button ladder are declared ONCE for every modal in the dialog system
    (30-dialogs.css). Only what belongs to the rail editors themselves stays
@@ -40,20 +35,6 @@
      the chat composer's 800, and the short forms step down through
      --mx-editor-width so three fields never float in an 800px card. */
   width: min(var(--mx-editor-width, 800px), 100%);
-}
-/* Height ladder for the rail editors: forms stop
-   at 640, Markdown editors at 720, short route/loading cards at 480; the
-   form body scrolls past the cap. */
-.schedules-editor-dialog,
-.webhooks-editor-dialog {
-  --mx-dialog-max-height: 640px;
-}
-.workflows-dialog {
-  --mx-dialog-max-height: 720px;
-}
-.workflows-route-dialog,
-.sidebar-loading-dialog {
-  --mx-dialog-max-height: 480px;
 }
 .schedules-dialog > form {
   container: sidebar-dialog / inline-size;
@@ -79,12 +60,10 @@
 }
 /* A field title and its note are ONE block: they close to 4px, and only the
    control opens the full 8px step — grown from 2/6 with the 15px label. */
-.schedules-field > span + small,
-.projects-edit-field > div > span + small {
+.schedules-field > span + small {
   margin-top: -4px;
 }
-.schedules-field > span,
-.projects-edit-field > div > span {
+.schedules-field > span {
   /* Labels align with the control edge; values keep their internal inset.
      The dialog walks the rail's type ramp:
      title 16 > field label 15 > item/control text 14 > note 13. */
@@ -107,230 +86,25 @@
 .schedules-dialog input:not([type="checkbox"]):disabled:focus {
   box-shadow: var(--mx-button);
 }
-.schedules-composer {
-  display: grid;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  outline-offset: 0;
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-}
-/* Same quiet focus as every dialog field: one hairline ring, no halo. */
-.schedules-composer:hover:not(:focus-within) {
-  box-shadow: var(--mx-button-contrast);
-}
-.schedules-composer:focus-within {
-  outline-color: var(--mx-focus);
-  box-shadow: var(--mx-button);
-}
-.schedules-composer textarea {
-  min-height: 140px;
-  /* Same 8px text axis as the field plates and the Markdown editors, so every
-     line of typing in this card starts on one vertical line. */
-  padding: 10px 8px;
-  border: 0;
-  outline: none;
-  color: var(--mx-text);
-  background: transparent;
-  /* One step UNDER the dialog title so the ladder holds — title 15 > label
-     14 > note 13. Chat-composer parity had given
-     this typing surface the title's own 15 and the card read upside-down. */
-  font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
-  resize: none;
-}
-/* The card is the one frame: the dialog's generic field ring also landed on
-   this textarea, boxing it inside the card with a seam over the footer. */
-.schedules-dialog .schedules-composer textarea,
-.schedules-dialog .schedules-composer textarea:hover,
-.schedules-dialog .schedules-composer textarea:focus {
-  border-radius: 0;
-  box-shadow: none;
-}
-/* Composer-footer clone inside the editor card: same 44px control bar, with
-   the select chips spaced like the chat composer tools (workflow-control
-   owns the right-edge push, exactly like the chat composer). */
-.schedules-composer-footer {
-  gap: 2px;
-  padding: 0 8px;
-}
 /* The agent picker's faces: on its trigger and on each menu row. */
 .automation-agent-face {
   width: 18px;
   height: 18px;
 }
-.automation-agent-picker .mx-select-leading,
 .mx-menu-item > .mx-select-leading {
   display: inline-flex;
   flex: none;
 }
 /* Attachment chips inside the automation editors reuse the composer chip
-   look; the container just needs its own flow inside the dialog card. */
+   look; the row around them gives the room. */
 .schedules-attachments {
   display: flex;
   flex-wrap: wrap;
-  padding: 8px 12px 0;
+  padding: 0;
 }
-/* The editor's composer-footer clone uses the same flat chip skin as the
-   chat composer (model/effort/fast/workflow read as quiet text triggers). */
-.schedules-composer-footer .mx-select-trigger,
-.schedules-composer-footer .mx-select-trigger:hover:not(:disabled),
-.schedules-composer-footer .mx-select-trigger[aria-expanded="true"] {
-  background: transparent;
-  box-shadow: none;
-}
-.schedules-composer-footer .mx-select-trigger:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-.schedules-frequency {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.schedules-field > .mx-select-root .mx-select-trigger,
-.schedules-frequency .mx-select-trigger {
+.schedules-field > .mx-select-root .mx-select-trigger {
   height: 32px;
   border-radius: var(--mx-radius-md);
-}
-.schedules-frequency input {
-  flex: 1;
-  min-width: 130px;
-}
-.schedules-frequency input[type="number"] {
-  flex: 0 0 90px;
-  min-width: 90px;
-}
-.schedules-frequency input[type="time"] {
-  flex: 0 0 130px;
-  min-width: 130px;
-}
-.schedules-frequency input[type="datetime-local"] {
-  flex: 0 0 220px;
-  min-width: 200px;
-}
-.schedules-frequency input.schedules-every {
-  flex-basis: 64px;
-  min-width: 64px;
-}
-.schedules-frequency > span {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
-.schedules-frequency > .schedules-first {
-  color: var(--mx-text-muted);
-}
-.schedules-frequency input.schedules-cron {
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-meta);
-}
-.schedules-frequency input[aria-invalid="true"] {
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.schedules-field-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 0;
-  color: var(--mx-danger);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-.schedules-field-error > svg {
-  flex: none;
-  margin-top: 1px;
-}
-/* Webhook editor "Connection" field: a settings-style card under the field
-   title — one row each for the endpoint URL, signing secret and test send,
-   split by hairlines. */
-.webhook-connection {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--mx-radius-md);
-  /* ONE grouping box in the dialog system: the card's base plate under a
-     muted hairline — the memory viewport and the skill preview wear the
-     same — instead of a lighter layer-1 slab with no edge. */
-  background: transparent;
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-}
-/* Row: title (+ note) on the left, its control on the right; a value row adds
-   a full-width value box underneath. */
-.webhook-connection-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 16px;
-  row-gap: 2px;
-  align-items: center;
-  padding: 12px 14px;
-}
-.webhook-connection-row + .webhook-connection-row {
-  box-shadow: inset 0 var(--mx-hairline) 0 var(--mx-border-muted);
-}
-/* Item-level title inside the card: one step under the field label. */
-.webhook-connection-row > span {
-  grid-column: 1;
-  font-size: var(--mx-font-minor);
-}
-.webhook-connection-row > small {
-  grid-column: 1;
-}
-.webhook-connection-row > .webhook-connection-copy {
-  grid-column: 2;
-  grid-row: 1;
-}
-.webhook-connection-value {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  margin-top: 6px;
-  padding: 3px 10px;
-  border-radius: var(--mx-radius-sm);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border);
-}
-/* Action rows hold a button instead of a value: no box, pinned right across
-   the title + note lines. */
-.webhook-connection-row.is-action > .webhook-connection-value {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-  margin-top: 0;
-  padding: 0;
-  box-shadow: none;
-}
-.webhook-connection-row.is-action > .webhook-connection-value > button {
-  white-space: nowrap;
-}
-.schedules-field > small.webhook-test-result {
-  color: var(--mx-danger);
-}
-.schedules-field > small.webhook-test-result[data-ok="true"] {
-  color: var(--mx-success);
-}
-.webhook-connection-value code {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--mx-font-code);
-  /* Match the 26px copy button so the value text and icon share one optical
-     centerline. */
-  line-height: 26px;
-  color: var(--mx-text);
-}
-.webhook-connection-copy {
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  padding: 5px;
-  color: var(--mx-icon-muted);
-}
-.webhook-connection-copy:hover:not(:disabled) {
-  color: var(--mx-text);
-}
-.webhook-connection-copy:disabled {
-  opacity: var(--mx-op-disabled);
 }
 .schedules-dialog footer {
   /* Pinned to the card floor while the form scrolls beneath it. It wears the
@@ -553,44 +327,6 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-minor);
 }
-.workflows-route-controls {
-  width: 100%;
-  min-width: 0;
-}
-.workflows-route-controls .route-editor {
-  max-width: 100%;
-}
-/* Shared md-body grammar: every markdown editor field (WORKFLOW.md, AGENT.md,
-   project/common Instructions) reads as the same instrument. */
-.workflows-md-field textarea {
-  box-sizing: border-box;
-  min-height: 280px;
-  padding: 10px 8px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  outline-offset: 0;
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-  font-family: var(--mx-font-mono);
-  /* Mono runs on the code size, the token that optically matches the 14px
-     control text every sans field uses. */
-  font-size: var(--mx-font-code);
-  font-weight: var(--mx-weight-regular);
-  line-height: 1.55;
-  resize: vertical;
-}
-.workflows-md-field textarea:hover:not(:disabled):not(:focus) {
-  box-shadow: var(--mx-button-contrast);
-}
-.workflows-md-field textarea:focus {
-  outline-color: var(--mx-focus);
-  box-shadow: var(--mx-button);
-}
-.workflows-md-field textarea::placeholder {
-  color: var(--mx-text-faint);
-}
 .workflows-section-head {
   display: flex;
   align-items: center;
@@ -601,52 +337,6 @@
 .workflows-section-head h2 {
   margin: 0;
 }
-/* A built-in model row is two read-only lines and one route — it does not
-   need the Markdown editors' 800px card. */
-.workflows-route-dialog {
-  --mx-editor-width: 560px;
-}
-/* The Model control is a FIELD, not the composer's quiet pill: it wears the
-   dialog input skin from 30-dialogs.css — 32px plate on --mx-bg-base,
-   hairline at rest, one-pixel ring on focus — and its plate starts on the
-   label edge like every other field, with the glyph 8px inside the plate
-   exactly as the inputs above it. Width stays content-sized. */
-.workflows-dialog-route {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-}
-.workflows-dialog-route .workflows-route-controls {
-  margin-left: 0;
-  justify-content: flex-start;
-}
-.workflows-dialog-route .route-editor > .model-trigger {
-  box-sizing: border-box;
-  height: 32px;
-  padding: 0 6px 0 8px;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  outline-offset: 0;
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-}
-/* Hover/open answer like the dialog's other dropdowns (.mx-select-trigger in
-   Project/Frequency/Applies-to): a wash over the plate, hairline unchanged. */
-.workflows-dialog-route .route-editor > .model-trigger:hover:not(:disabled),
-.workflows-dialog-route .route-editor > .model-trigger[aria-expanded="true"] {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-}
-.workflows-dialog-route .route-editor > .model-trigger:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 0;
-  box-shadow: var(--mx-button);
-}
-.workflows-dialog-route .route-editor > .model-trigger:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
 /* The destructive action sits alone on the footer's left edge; its ink and
    plate come from the shared danger variant. */
 .schedules-dialog footer button.danger {
@@ -656,182 +346,39 @@
   color: var(--mx-grey-50);
   background: var(--mx-danger);
 }
-/* Phone-width agent dialog: the Model field is a max-content nowrap cluster,
-   which overflows the dialog card horizontally once the viewport shrinks. */
-@media (max-width: 640px) {
-  .workflows-dialog-route {
-    display: block;
-  }
-  .workflows-dialog-route .workflows-route-controls {
-    width: 100%;
-  }
-  .workflows-dialog-route .workflows-route-controls .model-trigger {
-    max-width: 100%;
-  }
-}
-/* The field's grid track otherwise sizes to the chain's longest chip, pushing the chain, its + and its × past the
-   screen edge on a 375dp phone. */
-html[data-mixdog-mobile-tabs] .workflows-dialog-route {
-  min-width: 0;
-}
-/* The Projects dialogs ride the Extensions card (extension-dialog.css):
-   compact width for Add, editor width for the per-project editor. */
 /* Field note grammar: every
    dialog field title may carry one muted meta-sized line under it. */
-.schedules-field > small,
-.projects-edit-field > small,
-.projects-edit-field > div > small {
+.schedules-field > small {
   display: block;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
   line-height: var(--mx-line-meta);
 }
-/* Memories inside the project editor: the section head (title, note, Add)
-   is the Extensions section's; the list is the same divided card the
-   Extensions rows and the Settings resources use. */
-.projects-memory-editor {
-  min-width: 0;
-  display: grid;
-}
-.projects-memory-viewport {
-  min-height: 0;
-  max-height: min(60vh, 640px);
-  overflow-y: auto;
-  padding: 0 16px;
-  /* The Settings group card exactly: 10px corner, plate, 6% outline. */
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-card-outline);
-}
-.projects-memory-viewport.is-empty {
-  min-height: 96px;
+/* Memories inside the project editor. */
+.projects-notice {
+  padding-block: 12px;
 }
 .projects-memory-empty {
+  min-height: 96px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
   line-height: var(--mx-line-meta);
 }
-.projects-memory-editor .core-memory-list {
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
-/* Section-head controls (Refresh, + Add) sit side by side. */
 .projects-memory-head-actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-/* Add row and saved rows share ONE vertical shape: text on top, then a
-   head/foot line carrying the index or scope on the left and the actions
-   on the right, so nothing sits beside the textarea. */
-.projects-memory-add-row,
-.projects-memory-editor .core-memory-edit {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: stretch;
-  gap: 8px;
-  min-height: 0;
-  padding: 12px 0;
-  border-bottom: var(--mx-hairline) solid var(--mx-border);
-}
-.projects-memory-row-head,
-.projects-memory-row-foot {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.projects-memory-row-head > label,
-.projects-memory-row-foot > label {
-  min-width: 0;
-  flex: 0 1 280px;
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
+.projects-memory-scope {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
 }
-.projects-memory-row-head > label {
-  margin-left: auto;
-}
-.projects-memory-editor textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 84px;
-  resize: vertical;
-  padding: 10px;
-  color: var(--mx-text);
-  background: var(--mx-bg-base);
-  border: 1px solid var(--mx-border-muted);
-  border-radius: var(--mx-radius-md);
-  font: inherit;
-}
-.projects-memory-editor select {
-  box-sizing: border-box;
-  min-width: 0;
-  height: 32px;
-  padding: 0 28px 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background-color: var(--mx-bg-layer-1);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-  font: inherit;
-}
-.projects-memory-editor .core-memory-actions {
-  grid-column: 1;
-  justify-content: flex-end;
-}
-/* Memory row actions keep the Settings page's base-plate buttons (the card
-   now sits on layer-1 like the Settings resources, so they read); danger is
-   red ink on the same plate. */
-.projects-memory-editor .core-memory-actions button.danger {
-  color: var(--mx-danger);
-}
-.projects-folder-row {
+.projects-memory-actions {
   display: flex;
-  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  min-width: 0;
-}
-/* A field is a one-column grid whose implicit track is `auto`, which grows to
-   the widest unbreakable child (a long host path or folder name) and pushes the
-   row's buttons out of a phone-width dialog. Pin the track to the field. */
-.projects-add-dialog .schedules-field {
-  grid-template-columns: minmax(0, 1fr);
-}
-.projects-folder-row > button {
-  flex: none;
-}
-/* The chosen path is a read-only FIELD, so it wears the field plate: same
-   32px box, same 8px text axis and same tone as the Name input above it. */
-.projects-folder-row code {
-  box-sizing: border-box;
-  min-width: 0;
-  height: 32px;
-  flex: 1;
-  /* A block box (not flex) so text-overflow can paint its ellipsis; rtl puts
-     the ellipsis at the START so the end of a long path stays readable. The
-     <bdi> inside keeps the path itself left-to-right. */
-  display: block;
-  direction: rtl;
-  text-align: left;
-  line-height: 32px;
-  overflow: hidden;
-  padding: 0 8px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  box-shadow: none;
-  font-size: var(--mx-font-minor);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* Host folder browser (remote project add): one plain column of folder rows
    that scrolls on its own, so the path row and actions stay in view. */
@@ -842,16 +389,14 @@ html[data-mixdog-mobile-tabs] .workflows-dialog-route {
   min-width: 0;
   min-height: 0;
 }
-.host-folder-browser .projects-folder-row input {
-  flex: 1;
-  min-width: 0;
+.host-folder-path {
+  display: flex;
+  gap: 8px;
 }
 .host-folder-actions {
+  display: flex;
   justify-content: flex-end;
-}
-html[data-mixdog-mobile-tabs] .host-folder-actions > button {
-  min-height: var(--mx-touch);
-  padding-inline: 16px;
+  gap: 8px;
 }
 .host-folder-list {
   display: flex;
@@ -864,374 +409,17 @@ html[data-mixdog-mobile-tabs] .host-folder-actions > button {
   list-style: none;
 }
 .host-folder-list li {
+  flex: none;
   min-width: 0;
+  display: grid;
 }
-.host-folder-list button {
-  width: 100%;
-  min-width: 0;
+.host-folder-list .mx-button {
   justify-content: flex-start;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .settings-empty,
 .settings-loading {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
-}
-.settings-oauth-layer {
-  z-index: 80;
-  padding: 16px;
-  background: var(--mx-scrim);
-}
-.settings-oauth-dialog {
-  width: min(440px, calc(100vw - 32px));
-  overflow: hidden;
-  border: var(--mx-popup-border);
-  border-radius: var(--mx-popup-radius-card);
-  color: var(--mx-text);
-  background: var(--mx-popup-bg);
-  box-shadow: var(--mx-popup-shadow);
-}
-.settings-oauth-dialog > header {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  padding: 16px 16px 14px 20px;
-}
-.settings-oauth-dialog > header > div {
-  min-width: 0;
-  flex: 1;
-  display: grid;
-  gap: 4px;
-}
-.settings-oauth-dialog > header h3,
-.settings-oauth-dialog > header p {
-  margin: 0;
-}
-.settings-oauth-dialog > header h3 {
-  color: var(--mx-text);
-  font-size: var(--mx-font-body);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-ui);
-}
-.settings-oauth-dialog > header p {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-  line-height: var(--mx-line-minor);
-}
-.settings-oauth-dialog > header button {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-icon-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.settings-oauth-dialog > header button:hover {
-  color: var(--mx-icon);
-  background: var(--mx-hover);
-}
-.settings-oauth-body {
-  display: grid;
-  gap: 12px;
-  padding: 0 20px 20px;
-}
-/* Google's own account check: the one action that unblocks the sign-in. */
-.settings-oauth-verify {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--mx-radius-md);
-  background: color-mix(in srgb, var(--mx-warning) 10%, var(--mx-bg-deep));
-  box-shadow: inset 0 0 0 var(--mx-hairline) color-mix(in srgb, var(--mx-warning) 45%, var(--mx-border));
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-verify b {
-  color: var(--mx-warning);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-verify p {
-  margin: 0;
-  color: var(--mx-text-muted);
-  line-height: var(--mx-line-ui);
-}
-.settings-oauth-verify-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.settings-oauth-verify-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-  cursor: pointer;
-}
-.settings-oauth-verify-actions button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-verify-actions button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.settings-oauth-url {
-  display: grid;
-  gap: 6px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.settings-oauth-url textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 64px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: none;
-  color: var(--mx-text-muted);
-  background: var(--mx-bg-deep);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border);
-  font-family: var(--mx-font-mono);
-  /* Code size like every other mono field; 11px made this the one text box
-     that read smaller than its neighbours. */
-  font-size: var(--mx-font-code);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-minor);
-  resize: none;
-}
-.settings-oauth-code {
-  display: grid;
-  gap: 8px;
-}
-.settings-oauth-code > b {
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-step {
-  display: grid;
-  gap: 2px;
-}
-.settings-oauth-step > small {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-step > b {
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-code-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: nowrap;
-}
-.settings-oauth-code input[aria-invalid="true"] {
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.settings-oauth-paste-error {
-  margin: 0;
-  color: var(--mx-danger);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-domain {
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: var(--mx-radius-md);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-}
-.settings-oauth-domain > div:first-child {
-  min-width: 0;
-  display: grid;
-}
-.settings-oauth-host {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-hint {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-domain-actions {
-  display: flex;
-  gap: 4px;
-}
-.settings-oauth-domain-actions button {
-  width: 28px;
-  height: 28px;
-  display: inline-grid;
-  place-items: center;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-icon-muted);
-  background: transparent;
-  cursor: pointer;
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-domain-actions button {
-  width: var(--mx-touch);
-  height: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-code-row {
-  flex-wrap: wrap;
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-code input {
-  min-width: 160px;
-  height: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-code button {
-  min-height: var(--mx-touch);
-}
-.settings-oauth-domain-actions button:hover {
-  color: var(--mx-icon);
-  background: var(--mx-hover);
-}
-.settings-oauth-wait {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-wait .tone-warning {
-  color: var(--mx-warning);
-}
-.settings-oauth-wait .tone-danger {
-  color: var(--mx-danger);
-}
-.settings-oauth-code input {
-  min-width: 0;
-  height: 30px;
-  flex: 1;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: none;
-  color: var(--mx-text);
-  background: var(--mx-bg-deep);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-strong);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-code input:focus {
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-focus);
-}
-.settings-oauth-code button,
-.settings-oauth-dialog > footer button {
-  min-height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-.settings-oauth-code button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-}
-.settings-oauth-code button:disabled,
-.settings-oauth-dialog > footer button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.settings-oauth-dialog > footer {
-  display: flex;
-  justify-content: flex-end;
-  padding: 4px 16px 16px;
-  border-top: 0;
-  background: var(--mx-bg-base);
-}
-.settings-oauth-dialog > footer button:hover:not(:disabled),
-.settings-oauth-code button:hover:not(:disabled) {
-  background-image: linear-gradient(var(--mx-hover), var(--mx-hover));
-}
-.settings-oauth-dialog > footer button:active:not(:disabled),
-.settings-oauth-code button:active:not(:disabled) {
-  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
-}
-.settings-oauth-code button.primary:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
-}
-.settings-oauth-code button.primary:active:not(:disabled) {
-  background: var(--mx-flat-press-contrast);
-}
-.settings-oauth-code input:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.settings-oauth-dialog button:focus-visible,
-.settings-oauth-dialog input:focus-visible {
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 2px;
-}
-.settings-confirm-dialog {
-  width: min(400px, calc(100vw - 32px));
-  overflow: hidden;
-  border: var(--mx-popup-border);
-  border-radius: var(--mx-popup-radius-card);
-  color: var(--mx-text);
-  background: var(--mx-popup-bg);
-  box-shadow: var(--mx-popup-shadow);
-}
-.settings-confirm-dialog > header {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 16px 16px 12px 20px;
-}
-.settings-confirm-dialog > header h3 {
-  min-width: 0;
-  flex: 1;
-  margin: 0;
-  font-size: var(--mx-font-body);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-ui);
-}
-.settings-confirm-dialog > header button {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-icon-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.settings-confirm-dialog > header button:hover {
-  color: var(--mx-icon);
-  background: var(--mx-hover);
-}
-.settings-confirm-dialog > p {
-  margin: 0;
-  padding: 0 20px 20px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
 }
 @keyframes voice-install-indeterminate {
   from {
@@ -1241,103 +429,9 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
     transform: translateX(330%);
   }
 }
-.settings-confirm-dialog > footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  /* No seam over the buttons: the card is one frameless plate. */
-  padding: 4px 16px 16px;
-  border-top: 0;
-  background: var(--mx-bg-base);
-}
-.settings-confirm-dialog > footer button {
-  min-height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-.settings-confirm-dialog > footer button:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
-}
-.settings-confirm-dialog > footer button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  /* Flat contrast buttons: solid plate, plain label, hairline boundary. */
-}
-.settings-confirm-dialog > footer button.danger {
-  color: var(--mx-danger);
-  background: var(--mx-danger-bg);
-  box-shadow: none;
-}
-/* Each variant owns its feedback: the neutral hover above cannot reach
-   .primary or .danger (both outrank it). */
-.settings-confirm-dialog > footer button:active:not(:disabled) {
-  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
-}
-.settings-confirm-dialog > footer button.primary:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
-}
-.settings-confirm-dialog > footer button.primary:active:not(:disabled) {
-  background: var(--mx-flat-press-contrast);
-}
-.settings-confirm-dialog > footer button.danger:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-danger-bg);
-}
-/* The solid pressed plate carries the danger read — drop the resting ring. */
-.settings-confirm-dialog > footer button.danger:active:not(:disabled) {
-  background: var(--mx-flat-press-danger);
-  box-shadow: none;
-}
-.settings-confirm-dialog > footer button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.settings-confirm-dialog > footer button:focus-visible,
-.settings-confirm-dialog > header button:focus-visible {
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 2px;
-}
 
-/* The agent editor's one checkbox ("Read-only"): box and words on one line. */
-.workflows-dialog-check {
-  justify-self: start;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  cursor: pointer;
-}
-.workflows-dialog-check > input {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  margin: 0;
-}
-.workflows-dialog-check:has(> input:disabled) {
-  cursor: default;
-}
-
-/* New agent (the Agents pane "+"): the face and name on top, then the model
-   and the job; AGENT.md waits behind "Advanced". */
-.agent-create-dialog {
-  --mx-editor-width: 440px;
-  --mx-dialog-max-height: 760px;
-}
-.agent-create-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.agent-create-hero {
+/* New bot (the Agents pane "+"): the face, its kind and its choices, over the fields. */
+.agent-create-look {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1346,37 +440,6 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
 .agent-create-preview {
   width: 80px;
   height: 80px;
-}
-.agent-create-dialog .agent-create-name {
-  width: 100%;
-  min-height: 40px;
-  text-align: center;
-}
-/* 기본 / 커스텀: a two-item segmented control under the name. */
-.agent-create-segments {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-bg-base);
-}
-.agent-create-segments > button {
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: calc(var(--mx-radius-md) - 1px);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-ui);
-  cursor: pointer;
-}
-.agent-create-segments > button[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-}
-.agent-create-segments > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
 }
 /* An uploaded face: a square image, cover-cropped, small radius. */
 .agent-avatar-image {
@@ -1401,118 +464,11 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-semibold);
 }
-.agent-create-field {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-}
-.agent-create-field > * {
-  min-width: 0;
-}
-.agent-create-field > span {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-ui);
-}
-.agent-create-advanced {
-  min-height: 36px;
+/* The buttons under a bot's two instruction texts in the side panel. */
+.agent-instruction-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0;
-  border: 0;
-  color: var(--mx-text);
-  background: transparent;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-medium);
-  text-align: left;
-  cursor: pointer;
-}
-.agent-create-advanced > svg {
-  flex: none;
-  color: var(--mx-icon-muted);
-  transition: transform var(--mx-motion-ink);
-}
-.agent-create-advanced[aria-expanded="true"] > svg {
-  transform: rotate(90deg);
-}
-.agent-create-advanced:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 2px;
-}
-.agent-create-dialog .agent-create-instructions {
-  width: 100%;
-  min-height: 120px;
-  font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-  resize: vertical;
-}
-
-/* 성격과 일하는 방식: PERSONA.md (a soft prose field) over AGENT.md, each
-   with its label, a mono file hint and a right-aligned "파일 불러오기". */
-.agent-instruction-editors {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.agent-instruction-editor {
-  display: flex;
-  flex-direction: column;
+  justify-content: flex-end;
   gap: 6px;
-}
-.agent-instruction-head {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-.agent-instruction-head > label {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-}
-.agent-instruction-head > code {
-  color: var(--mx-text-faint);
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-micro);
-}
-.agent-instruction-head > button {
-  margin-left: auto;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.agent-instruction-head > button + button {
-  margin-left: 0;
-}
-.agent-instruction-head > button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.agent-instruction-head > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
-}
-.schedules-dialog .agent-instruction-editor textarea.agent-persona-input {
-  width: 100%;
-  min-height: 84px;
-  height: 84px;
-  font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-  resize: vertical;
-}
-.schedules-dialog .workflows-md-field .agent-instruction-editor textarea.agent-create-instructions {
-  min-height: 220px;
-  font-family: var(--mx-font-prose);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
 }
 
 /* The mascot picker (design/mockups/mixy-art §1): 강아지 / 친구들, then the
@@ -1558,7 +514,7 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
 }
 :is(.agent-avatar-options, .agent-avatar-picker) > button[aria-pressed="true"] {
   background: var(--mx-pressed);
-  box-shadow: inset 0 0 0 1px var(--mx-rail-item-outline-active);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-text) 18%, transparent);
 }
 :is(.agent-avatar-options, .agent-avatar-picker) > button > svg {
   width: 16px;

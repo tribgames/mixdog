@@ -9,6 +9,7 @@ import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import type { AccountPolicy } from './provider-account-pool';
 import { captureRowMenuAnchor, positionRowMenu, useRowMenuClamp } from './row-menu-geometry';
+import { Button } from './ui/primitives';
 
 const POLICY_ITEMS = "[role='menuitemradio']:not(:disabled)";
 
@@ -96,10 +97,9 @@ export function AccountPolicyMenu({
   const Chevron = open ? ChevronUp : ChevronDown;
   return (
     <>
-      <button
+      <Button
         ref={trigger}
-        type="button"
-        className="settings-action provider-accounts-policy"
+        size="sm"
         disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -109,10 +109,10 @@ export function AccountPolicyMenu({
           setOpen((value) => !value);
         }}
       >
-        <span className="k">{t('Switch')}</span>
+        <span className="provider-accounts-policy-lead">{t('Switch')}</span>
         {current[1]}
-        <Chevron aria-hidden="true" />
-      </button>
+        <Chevron size={14} aria-hidden="true" />
+      </Button>
       {open &&
         createPortal(
           <div

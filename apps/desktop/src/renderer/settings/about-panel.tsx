@@ -1,10 +1,12 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import { t } from '../i18n';
-import { ActionButton, Group, ResourceRow } from './capability-controls';
+import { ResourceRow } from './capability-controls';
 import { SPONSOR_URL } from './credits-panel';
 import { FeedbackDialog } from './feedback-dialog';
 import { rememberGithubStarred } from './github-star-storage';
 import { desktopBridge } from './desktop-bridge';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 
 const MIXDOG_REPO_URL = 'https://github.com/tribgames/mixdog';
 const MIXDOG_ISSUES_URL = 'https://github.com/tribgames/mixdog/issues';
@@ -84,45 +86,45 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
         className="settings-about-row"
         actions={
           <>
-            <ActionButton disabled={busy || starred} onClick={star}>
+            <Button disabled={busy || starred} onClick={star}>
               {starLabel}
-            </ActionButton>
-            <ActionButton disabled={busy} onClick={() => open(MIXDOG_REPO_URL)}>
+            </Button>
+            <Button disabled={busy} onClick={() => open(MIXDOG_REPO_URL)}>
               {t('Open ↗')}
-            </ActionButton>
+            </Button>
           </>
         }
       />
       <ResourceRow
         title={t('Sponsor')}
         className="settings-about-row"
-        actions={<ActionButton onClick={() => open(SPONSOR_URL)}>{`${t('Sponsor')} ↗`}</ActionButton>}
+        actions={<Button onClick={() => open(SPONSOR_URL)}>{`${t('Sponsor')} ↗`}</Button>}
       />
       <ResourceRow
         title={t('Report an issue')}
         className="settings-about-row"
         actions={
-          <ActionButton disabled={busy} onClick={() => open(MIXDOG_ISSUES_URL)}>
+          <Button disabled={busy} onClick={() => open(MIXDOG_ISSUES_URL)}>
             {t('Issues ↗')}
-          </ActionButton>
+          </Button>
         }
       />
       <ResourceRow
         title={t('Feedback')}
         className="settings-about-row"
         actions={
-          <ActionButton disabled={busy} onClick={() => setFeedbackOpen(true)}>
+          <Button disabled={busy} onClick={() => setFeedbackOpen(true)}>
             {t('Give feedback')}
-          </ActionButton>
+          </Button>
         }
       />
       <ResourceRow
         title={t('Changelog')}
         className="settings-about-row"
         actions={
-          <ActionButton disabled={busy} onClick={openChangelog}>
+          <Button disabled={busy} onClick={openChangelog}>
             {t('View changelog')}
-          </ActionButton>
+          </Button>
         }
       />
       <p className="settings-connection-note" lang="ko">

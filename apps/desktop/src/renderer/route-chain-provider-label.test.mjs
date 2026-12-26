@@ -39,7 +39,7 @@ async function render(t, element) {
 }
 
 const chips = (host) =>
-  [...host.querySelectorAll('.model-trigger .model-route-label')].map((label) => ({
+  [...host.querySelectorAll('.mx-pick-room button .model-route-label')].map((label) => ({
     model: label.querySelector('.model-route-label-model')?.textContent,
     provider: label.querySelector('.model-route-label-provider')?.textContent ?? null,
   }));
@@ -69,11 +69,11 @@ test('each route chain row names how its route signs in beside the model', async
     { model: sonnet, provider: 'Anthropic OAuth' },
   ]);
   // The sign-in reads last, after the model and how it runs.
-  for (const label of host.querySelectorAll('.model-trigger .model-route-label')) {
+  for (const label of host.querySelectorAll('.mx-pick-room button .model-route-label')) {
     assert.equal(label.lastElementChild.className, 'model-route-label-provider');
   }
   // aria-label replaces the visible text, so the name itself must tell the rows apart.
-  const names = [...host.querySelectorAll('.model-trigger')].map((button) => button.getAttribute('aria-label'));
+  const names = [...host.querySelectorAll('.mx-pick-room button')].map((button) => button.getAttribute('aria-label'));
   assert.deepEqual(names, [
     `Model 1, ${codex}, OpenAI API`,
     `Model 2, ${codex}, OpenAI OAuth`,

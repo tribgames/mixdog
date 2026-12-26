@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import React, { act, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const { dom } = installTestDom(null, {
@@ -14,13 +13,13 @@ const { dom } = installTestDom(null, {
   actEnvironment: false,
 });
 globalThis.HTMLElement.prototype.scrollIntoView = () => {};
-globalThis.HTMLElement.prototype.attachEvent = () => {};
-globalThis.HTMLElement.prototype.detachEvent = () => {};
 Object.defineProperty(globalThis, 'navigator', {
   configurable: true,
   value: dom.window.navigator,
 });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+// React DOM looks for the input event as it loads: the DOM stands first.
+const { createRoot } = await import('react-dom/client');
 window.matchMedia = () => ({
   matches: false,
   addEventListener() {},
@@ -505,7 +504,7 @@ for (const setting of ['speed', 'model', 'effort', 'context']) {
         other: [contextNote(30)],
         answer: { ...route, contextPercent: 100 },
         shows: (value) =>
-          document.querySelector('.route-context-head strong').textContent === (value === 'pick' ? '100%' : '30%'),
+          document.querySelector('.route-context-slider output').textContent === (value === 'pick' ? '100%' : '30%'),
       },
     };
     const step = cases[setting];
@@ -1104,7 +1103,7 @@ test('a typed catalog filter does not survive the picker closing', async () => {
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
-  const searchInput = () => document.querySelector('.route-sheet-flyout--model .model-search input');
+  const searchInput = () => document.querySelector('.route-sheet-flyout--model input');
   const catalogRows = () =>
     [...document.querySelectorAll('.route-sheet-flyout--model [role="option"]')].map((button) => button.textContent);
   const openModelPane = async () => {
@@ -1466,7 +1465,7 @@ test('a route picker that opts out of Auto shows only the effort levels', async 
         })
       )
     );
-    await act(async () => host.querySelector('.model-trigger').click());
+    await act(async () => host.querySelector('.mx-pick-room button').click());
     const effort = [...document.querySelectorAll('.route-sheet-row')].find((row) =>
       row.textContent.includes('Reasoning effort')
     );
@@ -1522,21 +1521,21 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
       )
     );
   };
-
+  const field = () => host.querySelector('.mx-pick-room button');
   const savedTier = { provider, model: 'gemini-4-neon-high', contextTokens: 524_288 };
   await renderEditor(savedTier);
-  assert.match(host.querySelector('.model-trigger').textContent, /Gemini 4 Neon/);
-  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  assert.match(field().textContent, /Gemini 4 Neon/);
+  assert.match(field().textContent, /High/);
   assert.deepEqual(changes, [], 'displaying a saved tier never mutates the pin');
 
   // Opening the model pane selects the grouped base model row.
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Model').click());
   assert.equal(document.querySelector('.model-group--provider [aria-selected="true"]')?.textContent, 'Gemini 4 Neon');
 
   // Reopening the sheet shows the pinned tier checked; clicking it again keeps the exact pin.
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Reasoning effort').click());
   assert.equal(option('High')?.getAttribute('aria-checked'), 'true');
   assert.ok(option('Low'));
@@ -1544,8 +1543,8 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   assert.deepEqual(changes, [], 'clicking the already-pinned tier does not rewrite the route');
 
   // Non-effort tuning preserves the exact suffixed pin without inventing an effort field.
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Context').click());
   const resetDefault = [...document.querySelectorAll('button')].find((button) =>
     button.textContent.includes('Default')
@@ -1557,8 +1556,8 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   assert.equal('effort' in changes[0], false);
 
   // Explicit effort change unpins to the base model while keeping unrelated route fields.
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Reasoning effort').click());
   await act(async () => option('Low').click());
   assert.equal(changes.length, 2);
@@ -1567,8 +1566,8 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   assert.equal(changes[1].contextTokens, 524_288);
 
   // Explicit model pick of the grouped base row unpins while preserving the tier effort and context.
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Model').click());
   const neonOption = [...document.querySelectorAll('.model-group--provider [role="option"]')].find(
     (row) => row.textContent === 'Gemini 4 Neon'
@@ -1583,19 +1582,19 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   // Conflicting effort metadata on a native Antigravity pin defers to the pinned tier until explicit change.
   const conflictingPin = { provider, model: 'gemini-4-neon-high', effort: 'low', contextTokens: 524_288 };
   await renderEditor(conflictingPin);
-  assert.match(host.querySelector('.model-trigger').textContent, /Gemini 4 Neon/);
-  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  assert.match(field().textContent, /Gemini 4 Neon/);
+  assert.match(field().textContent, /High/);
   assert.equal(changes.length, 3, 'displaying a conflicting tier pin never mutates it');
 
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Reasoning effort').click());
   assert.equal(option('High')?.getAttribute('aria-checked'), 'true');
   assert.equal(option('Low')?.getAttribute('aria-checked'), 'false');
   await act(async () => option('High').click());
   assert.equal(changes.length, 3, 'clicking the already-pinned tier preserves the exact pin');
 
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Context').click());
   const resetConflicting = [...document.querySelectorAll('button')].find((button) =>
     button.textContent.includes('Default')
@@ -1606,8 +1605,8 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   assert.equal(changes[3].model, 'gemini-4-neon-high');
   assert.equal(changes[3].effort, 'low');
 
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Reasoning effort').click());
   await act(async () => option('Low').click());
   assert.equal(changes.length, 5);
@@ -1615,8 +1614,8 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   assert.equal(changes[4].effort, 'low');
   assert.equal(changes[4].contextTokens, 524_288);
 
-  await act(async () => host.querySelector('.model-trigger').click());
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => field().click());
+  await act(async () => field().click());
   await act(async () => sheetRow('Model').click());
   const neonOptionAgain = [...document.querySelectorAll('.model-group--provider [role="option"]')].find(
     (row) => row.textContent === 'Gemini 4 Neon'
@@ -1629,9 +1628,9 @@ test('ModelRouteEditor resolves a grouped native Antigravity tier, preserves exa
   assert.equal(changes[5].contextTokens, 524_288);
 
   await renderEditor({ provider, model: 'gemini-4-neon-high', effectiveEffort: 'low' });
-  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  assert.match(field().textContent, /High/);
   await renderEditor({ provider, model: 'gemini-4-neon-high', modelParameters: { thinkingLevel: 'low' } });
-  assert.match(host.querySelector('.model-trigger').textContent, /High/);
+  assert.match(field().textContent, /High/);
 });
 
 test('ModelRouteEditor prefers exact listed rows and leaves undeclared tiers and other providers unchanged', async (t) => {
@@ -1664,7 +1663,7 @@ test('ModelRouteEditor prefers exact listed rows and leaves undeclared tiers and
 
   const renderTrigger = async (value, models) => {
     await act(async () => root.render(React.createElement(ModelRouteEditor, { models, value, onChange() {} })));
-    return host.querySelector('.model-trigger').textContent;
+    return host.querySelector('.mx-pick-room button').textContent;
   };
 
   assert.match(
@@ -2001,14 +2000,13 @@ test('Context shows the window a session runs at and only a moved Context contro
     await act(async () => option('Verbose').click());
   };
   const slide = async (slider, percent) => {
-    // React's input polyfill in this DOM reads the change off the focused element at a key event.
-    await act(async () => slider.focus());
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(slider, String(percent));
-    for (const type of ['keydown', 'keyup']) {
-      await act(async () =>
-        slider.dispatchEvent(new dom.window.KeyboardEvent(type, { key: 'ArrowRight', bubbles: true }))
-      );
-    }
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(slider, String(percent));
+      slider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await act(async () =>
+      slider.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true }))
+    );
   };
   try {
     // An older session with no Context of its own: only a model parameter changes.
@@ -2164,13 +2162,13 @@ test('an exact Context window survives switching a model away and back, remember
 
     // A percentage chosen later replaces the exact window the preference held.
     const slider = document.querySelector('input[type="range"][aria-label="Context"]');
-    await act(async () => slider.focus());
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(slider, '50');
-    for (const type of ['keydown', 'keyup']) {
-      await act(async () =>
-        slider.dispatchEvent(new dom.window.KeyboardEvent(type, { key: 'ArrowRight', bubbles: true }))
-      );
-    }
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(slider, '50');
+      slider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await act(async () =>
+      slider.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true }))
+    );
     assert.equal(routes.at(-1).selection.contextPercent, 50);
     assert.equal('contextTokens' in routes.at(-1).selection, false);
     await mount(React.createElement(SessionPicker));

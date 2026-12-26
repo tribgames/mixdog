@@ -1,6 +1,6 @@
 // Pull request editor surface: overview, conversation, files and checks.
 import { ArrowUpRight, Check, FileText, GitMerge, ListChecks, MessageSquare, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { ProgressSpinner } from './ProgressSpinner';
@@ -13,7 +13,6 @@ import {
 } from './pull-request-editor-parts';
 import {
   AuthorIcon,
-  PULL_REQUEST_DETAIL_TABS,
   StateIcon,
   mergeActionLabel,
   mergeButtonLabel,
@@ -22,6 +21,9 @@ import {
 } from './pull-requests-model';
 import type { PullRequestDetailTab, PullRequestViewMode } from './pull-requests-model';
 import { emptyStateHost } from './empty-state-host';
+import { Button, IconButton } from './ui/primitives';
+import { tabPanel, Tabs } from './ui/segments';
+import { Select } from './ui/select';
 
 export function PullRequestEditor({
   projectPath,
@@ -40,6 +42,7 @@ export function PullRequestEditor({
     active
   );
   const api = window.mixdogDesktop;
+  const ids = useId();
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>(mode === 'changes' ? 'files' : 'conversation');
   const [mergeMethod, setMergeMethod] = useState<'merge' | 'squash' | 'rebase'>('merge');
 
@@ -59,26 +62,23 @@ export function PullRequestEditor({
             {detail && <small>#{detail.number}</small>}
           </h1>
           <span className="workspace-pr-editor-header-actions">
-            <button
-              type="button"
-              aria-label={t('Refresh pull request')}
+            <IconButton
+              size="sm"
+              icon={<RefreshCw size={14} className={!detail && !detailError ? 'spin' : undefined} aria-hidden="true" />}
+              label={t('Refresh pull request')}
               disabled={Boolean(busy)}
-              data-tooltip={t('Refresh pull request')}
               onClick={() => reload()}
-            >
-              <RefreshCw size={14} className={!detail && !detailError ? 'spin' : undefined} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('Open pull request on GitHub')}
-              disabled={!detail?.url}
+            />
+            <IconButton
+              size="sm"
+              icon={<ArrowUpRight size={14} aria-hidden="true" />}
+              label={t('Open pull request on GitHub')}
               data-tooltip={t('Open on GitHub')}
+              disabled={!detail?.url}
               onClick={() => {
                 if (detail?.url) void api?.openExternal?.(detail.url);
               }}
-            >
-              <ArrowUpRight size={14} aria-hidden="true" />
-            </button>
+            />
           </span>
         </div>
         {detail && (
@@ -99,23 +99,22 @@ export function PullRequestEditor({
                 {t('updated {{time}} ago', { time: relativeAge(detail.updatedAt) })}
               </span>
             </div>
-            <div className="dock-pr-actions dock-pr-header-actions">
-              <button
-                type="button"
+            <div className="dock-pr-actions">
+              <Button
+                size="sm"
+                icon={<Check size={14} aria-hidden="true" />}
+                busy={busy === 'checkout'}
                 disabled={Boolean(busy) || checkedOut}
                 onClick={() => void run('checkout', () => api?.ghPrCheckout?.(projectPath, detail.number))}
               >
-                {busy === 'checkout' ? (
-                  <ProgressSpinner size={14} aria-hidden="true" />
-                ) : (
-                  <Check size={14} aria-hidden="true" />
-                )}
                 {checkedOut ? t('Checked Out') : t('Checkout')}
-              </button>
+              </Button>
               {detail.state === 'OPEN' && !detail.isDraft && (
-                <span className="dock-pr-merge">
-                  <button
-                    type="button"
+                <>
+                  <Button
+                    size="sm"
+                    icon={<GitMerge size={14} aria-hidden="true" />}
+                    busy={busy === 'merge'}
                     disabled={Boolean(busy)}
                     onClick={() => {
                       const action = mergeActionLabel(mergeMethod);
@@ -127,82 +126,64 @@ export function PullRequestEditor({
                       });
                     }}
                   >
-                    {busy === 'merge' ? (
-                      <ProgressSpinner size={14} aria-hidden="true" />
-                    ) : (
-                      <GitMerge size={14} aria-hidden="true" />
-                    )}
                     {mergeButtonLabel(mergeMethod)}
-                  </button>
-                  <select
-                    aria-label={t('Merge method')}
+                  </Button>
+                  <Select
+                    size="sm"
+                    width={200}
+                    label={t('Merge method')}
                     value={mergeMethod}
                     disabled={Boolean(busy)}
-                    onChange={(event) => setMergeMethod(event.currentTarget.value as typeof mergeMethod)}
-                  >
-                    <option value="merge">{t('Create a merge commit')}</option>
-                    <option value="squash">{t('Squash and merge')}</option>
-                    <option value="rebase">{t('Rebase and merge')}</option>
-                  </select>
-                </span>
+                    options={[
+                      { value: 'merge', label: t('Create a merge commit') },
+                      { value: 'squash', label: t('Squash and merge') },
+                      { value: 'rebase', label: t('Rebase and merge') },
+                    ]}
+                    onChange={(next) => setMergeMethod(next)}
+                  />
+                </>
               )}
             </div>
           </>
         )}
       </header>
-      <div
+      <Tabs<PullRequestDetailTab>
         className="dock-pr-detail-tabs"
-        role="tablist"
-        aria-label={t('Pull request details')}
-        onKeyDown={(event) => {
-          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-          event.preventDefault();
-          const currentIndex = PULL_REQUEST_DETAIL_TABS.indexOf(detailTab);
-          const step = event.key === 'ArrowRight' ? 1 : -1;
-          let nextIndex = (currentIndex + step + PULL_REQUEST_DETAIL_TABS.length) % PULL_REQUEST_DETAIL_TABS.length;
-          if (event.key === 'Home') nextIndex = 0;
-          else if (event.key === 'End') nextIndex = PULL_REQUEST_DETAIL_TABS.length - 1;
-          const nextTab = PULL_REQUEST_DETAIL_TABS[nextIndex];
-          setDetailTab(nextTab);
-          requestAnimationFrame(() =>
-            document.querySelector<HTMLButtonElement>(`[data-pr-detail-tab="${nextTab}"]`)?.focus()
-          );
-        }}
-      >
-        <button
-          type="button"
-          role="tab"
-          data-pr-detail-tab="conversation"
-          aria-selected={detailTab === 'conversation'}
-          tabIndex={detailTab === 'conversation' ? 0 : -1}
-          onClick={() => setDetailTab('conversation')}
-        >
-          <MessageSquare size={14} aria-hidden="true" /> {t('Conversation')}
-          {detail && <small>{detail.timeline.length}</small>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-pr-detail-tab="checks"
-          aria-selected={detailTab === 'checks'}
-          tabIndex={detailTab === 'checks' ? 0 : -1}
-          onClick={() => setDetailTab('checks')}
-        >
-          <ListChecks size={14} aria-hidden="true" /> {t('Checks')}
-          {detail && <small>{detail.checks.total}</small>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-pr-detail-tab="files"
-          aria-selected={detailTab === 'files'}
-          tabIndex={detailTab === 'files' ? 0 : -1}
-          onClick={() => setDetailTab('files')}
-        >
-          <FileText size={14} aria-hidden="true" /> {t('Files changed')}
-          {detail && <small>{detail.changedFiles}</small>}
-        </button>
-      </div>
+        size="sm"
+        label={t('Pull request details')}
+        panels={ids}
+        items={[
+          {
+            id: 'conversation',
+            label: (
+              <>
+                <MessageSquare size={14} aria-hidden="true" /> {t('Conversation')}
+              </>
+            ),
+            badge: detail && <small>{detail.timeline.length}</small>,
+          },
+          {
+            id: 'checks',
+            label: (
+              <>
+                <ListChecks size={14} aria-hidden="true" /> {t('Checks')}
+              </>
+            ),
+            badge: detail && <small>{detail.checks.total}</small>,
+          },
+          {
+            id: 'files',
+            label: (
+              <>
+                <FileText size={14} aria-hidden="true" /> {t('Files changed')}
+              </>
+            ),
+            badge: detail && <small>{detail.changedFiles}</small>,
+          },
+        ]}
+        value={detailTab}
+        onChange={setDetailTab}
+      />
       <div className="workspace-pr-editor-scroll">
         {detailError && <ErrorNotice error={detailError} onRetry={() => reload()} alone={!detail} />}
         {!detail && !detailError && (
@@ -214,6 +195,7 @@ export function PullRequestEditor({
           <>
             {detailTab === 'conversation' && (
               <PullRequestConversationPanel
+                panel={tabPanel(ids, 'conversation')}
                 detail={detail}
                 projectPath={projectPath}
                 number={number}
@@ -221,9 +203,15 @@ export function PullRequestEditor({
                 onSubmitted={reload}
               />
             )}
-            {detailTab === 'checks' && <PullRequestChecksPanel detail={detail} />}
+            {detailTab === 'checks' && <PullRequestChecksPanel panel={tabPanel(ids, 'checks')} detail={detail} />}
             {detailTab === 'files' && (
-              <PullRequestFilesPanel detail={detail} diffs={diffs} openFile={openFile} onOpenFile={setOpenFile} />
+              <PullRequestFilesPanel
+                panel={tabPanel(ids, 'files')}
+                detail={detail}
+                diffs={diffs}
+                openFile={openFile}
+                onOpenFile={setOpenFile}
+              />
             )}
           </>
         )}

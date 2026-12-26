@@ -35,7 +35,7 @@ import { useDraftRouteChoices } from '../model-controls';
 import { record } from '../record-utils';
 import { useProviderUsage, useProviderUsages } from '../use-provider-usage';
 import { useStableCallback } from '../use-stable-callback';
-import { Group, ToggleRow } from './capability-controls';
+import { ToggleRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { useElementDrag, useGlide, useRankDrag } from './composer-studio-drag';
 import {
@@ -54,6 +54,7 @@ import { firstEnd, stepAcross, stepWithin } from './composer-studio-moves';
 import { StudioPreview, useStageSize } from './composer-studio-preview';
 import { portaledMenuOpen } from './dialog-modality';
 import './composer-studio.css';
+import { Group } from '../ui/group';
 
 const TRAY: readonly string[] = [
   'goal',

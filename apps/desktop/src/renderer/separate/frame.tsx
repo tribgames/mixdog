@@ -59,8 +59,10 @@ class ContentBoundary extends Component<{ self: SeparateSelf; children: ReactNod
         <div className="separate-failure" role="alert">
           <h1>{t('Could not draw this view')}</h1>
           <div className="separate-failure-actions">
-            <Button onClick={self.end}>{t('Close')}</Button>
-            <Button variant="primary" onClick={() => this.setState({ failed: false })}>
+            <Button size="sm" onClick={self.end}>
+              {t('Close')}
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => this.setState({ failed: false })}>
               {t('Retry')}
             </Button>
           </div>

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
-import type { CSSProperties, MutableRefObject, ReactNode, RefObject } from 'react';
+import type { ButtonHTMLAttributes, CSSProperties, MutableRefObject, ReactNode, RefObject } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
 import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
@@ -20,6 +20,8 @@ import {
   routeSpeedClassName,
 } from './route-editor-panes';
 import type { Submenu, SubmenuItemProps } from './submenu';
+import type { ControlSize } from './ui/field';
+import { PickerTrigger } from './ui/select';
 
 /** One row of the route sheet; it opens its pane as a submenu (useSubmenu). */
 export function RouteRow({
@@ -77,9 +79,14 @@ export function RouteTrigger({
   blue,
   effortLabel,
   rowLabel = '',
+  field,
+  fieldLabel,
   onShow,
   onToggle,
 }: {
+  /** A form's field, named by `fieldLabel` or by its `Row`, instead of the composer's pill. */
+  field?: ControlSize;
+  fieldLabel?: string;
   /** The session panel's Model row: the trigger is that row, behind the model's mark. */
   rowLabel?: string;
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -99,49 +106,69 @@ export function RouteTrigger({
   onToggle(): void;
 }) {
   const clickGuard = useImmediateOverlayClickGuard();
+  // The aria-label hides the visible text; with a sign-in label the name
+  // must carry it, or two rows of one model sound the same.
+  const nameOf = (label: string) => (triggerProvider ? `${label}, ${triggerModel}, ${triggerProvider}` : label);
+  const press: ButtonHTMLAttributes<HTMLButtonElement> = {
+    disabled,
+    'aria-haspopup': 'menu',
+    'aria-controls': visible ? `route-sheet-${sheetId}` : undefined,
+    onKeyDown: (event) => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault();
+      onShow(event.key === 'ArrowDown' ? 'first' : 'last');
+    },
+    onPointerDown: (event) => {
+      if (event.button !== 0) return;
+      clickGuard.markPointerActivation();
+      commitImmediateOverlay(onToggle);
+    },
+    onClick: (event) => {
+      if (clickGuard.consumePointerClick()) return;
+      if (event.detail !== 0) return;
+      commitImmediateOverlay(onToggle);
+    },
+    onPointerCancel: clickGuard.clearPointerActivation,
+  };
+  const copy = (
+    <span className="route-trigger-copy">
+      <ModelRouteLabel
+        model={triggerModel}
+        provider={triggerProvider}
+        effort={effort}
+        fast={fast}
+        ultra={ultra}
+        blue={blue}
+        effortLabel={effortLabel}
+      />
+    </span>
+  );
+  if (field) {
+    return (
+      <PickerTrigger
+        {...press}
+        ref={triggerRef}
+        size={field}
+        label={fieldLabel === undefined ? undefined : nameOf(fieldLabel)}
+        open={visible}
+      >
+        {copy}
+      </PickerTrigger>
+    );
+  }
   return (
     <button
+      {...press}
       ref={triggerRef}
       type="button"
       className={rowLabel ? 'session-rail-row session-rail-pick' : 'model-trigger'}
-      disabled={disabled}
-      // The aria-label hides the visible text; with a sign-in label the name
-      // must carry it, or two rows of one model sound the same.
-      aria-label={triggerProvider ? `${tooltip}, ${triggerModel}, ${triggerProvider}` : tooltip}
-      aria-haspopup="menu"
+      aria-label={nameOf(tooltip)}
       aria-expanded={visible}
-      aria-controls={visible ? `route-sheet-${sheetId}` : undefined}
       data-tooltip={tooltip}
       data-tooltip-side="top"
-      onKeyDown={(event) => {
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-        event.preventDefault();
-        onShow(event.key === 'ArrowDown' ? 'first' : 'last');
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        clickGuard.markPointerActivation();
-        commitImmediateOverlay(onToggle);
-      }}
-      onClick={(event) => {
-        if (clickGuard.consumePointerClick()) return;
-        if (event.detail !== 0) return;
-        commitImmediateOverlay(onToggle);
-      }}
-      onPointerCancel={clickGuard.clearPointerActivation}
     >
       {rowLabel && <Sparkles size={14} className="session-rail-ic" aria-hidden="true" />}
-      <span className="route-trigger-copy">
-        <ModelRouteLabel
-          model={triggerModel}
-          provider={triggerProvider}
-          effort={effort}
-          fast={fast}
-          ultra={ultra}
-          blue={blue}
-          effortLabel={effortLabel}
-        />
-      </span>
+      {copy}
       <ChevronDown size={rowLabel ? 12 : 14} className={rowLabel ? 'session-rail-pk' : undefined} aria-hidden="true" />
     </button>
   );

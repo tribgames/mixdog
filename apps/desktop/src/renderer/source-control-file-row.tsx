@@ -8,6 +8,8 @@ import { ScmPathText } from './ScmPathText';
 import { ScmStatusIcon } from './ScmStatusIcon';
 import { statusKind } from './source-control-support';
 import { t } from './i18n';
+import { Checkbox } from './ui/checkbox';
+import { IconButton } from './ui/primitives';
 
 export function changedFileMenuItems({
   file,
@@ -162,13 +164,11 @@ export function SourceControlFileRow({
       aria-selected={selected}
       {...contextMenuProps}
     >
-      <input
-        type="checkbox"
-        className="dock-scm-file-check"
+      <Checkbox
         checked={included}
         disabled={file.conflicted || busy}
-        aria-label={t('Include {{value0}} in the commit', { value0: file.path })}
-        onChange={(event) => onSetIncluded(event.currentTarget.checked)}
+        label={t('Include {{value0}} in the commit', { value0: file.path })}
+        onChange={onSetIncluded}
       />
       <button
         type="button"
@@ -186,27 +186,28 @@ export function SourceControlFileRow({
       </button>
       <ScmStatusIcon kind={kind} className="dock-scm-file-state" />
       <div className="dock-scm-file-actions">
-        <button type="button" aria-label={t('Open file {{value0}}', { value0: file.path })} onClick={onOpenFile}>
-          <FileText size={14} aria-hidden="true" />
-        </button>
+        <IconButton
+          size="xs"
+          icon={<FileText size={14} aria-hidden="true" />}
+          label={t('Open file {{value0}}', { value0: file.path })}
+          onClick={onOpenFile}
+        />
         {file.conflicted ? (
-          <button
-            type="button"
-            aria-label={t('Mark resolved {{value0}}', { value0: file.path })}
+          <IconButton
+            size="xs"
+            icon={<Check size={14} aria-hidden="true" />}
+            label={t('Mark resolved {{value0}}', { value0: file.path })}
             disabled={busy}
             onClick={onResolve}
-          >
-            <Check size={14} aria-hidden="true" />
-          </button>
+          />
         ) : (
-          <button
-            type="button"
-            aria-label={t('Discard changes {{value0}}', { value0: file.path })}
+          <IconButton
+            size="xs"
+            icon={<Undo2 size={14} aria-hidden="true" />}
+            label={t('Discard changes {{value0}}', { value0: file.path })}
             disabled={busy}
             onClick={onDiscard}
-          >
-            <Undo2 size={14} aria-hidden="true" />
-          </button>
+          />
         )}
       </div>
     </div>

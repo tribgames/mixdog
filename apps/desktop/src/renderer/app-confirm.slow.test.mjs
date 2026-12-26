@@ -31,7 +31,7 @@ const settle = async () => {
     last = now;
   }
 };
-const dialogs = () => [...document.querySelectorAll('.settings-confirm-dialog')];
+const dialogs = () => [...document.querySelectorAll('.mx-dialog-card')];
 const button = (label) => [...dialogs()[0].querySelectorAll('button')].find((el) => el.textContent === label);
 const keydown = (key, init = {}) =>
   act(async () => {
@@ -151,7 +151,7 @@ test('scrim and Escape both cancel and clean up', async () => {
   });
   await settle();
   await act(async () => {
-    const layer = document.querySelector('.settings-confirm-layer');
+    const layer = document.querySelector('.mx-dialog-room');
     layer.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
     layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   });
@@ -284,13 +284,13 @@ test('a modal opened during a confirm does not inert itself, and closing it re-l
   });
   await settle();
   const { openModal } = await import('./settings/dialog-modality.ts');
-  const layer = document.querySelector('.settings-confirm-layer');
+  const layer = document.querySelector('.mx-dialog-room');
   const host = hostIn();
   const close = openModal(host);
   assert.ok(!host.inert);
-  assert.equal(layer.parentElement.inert, true);
+  assert.equal(layer.inert, true);
   close();
-  assert.ok(!layer.parentElement.inert);
+  assert.ok(!layer.inert);
   assert.equal(document.getElementById('app').inert, true);
   await keydown('Escape');
   await result;

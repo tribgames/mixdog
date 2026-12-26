@@ -277,7 +277,7 @@ test('create stops with an error when the push fails', async (t) => {
   assert.equal(opened.length, 0);
   assert.ok(view.host.querySelector('form.dock-pr-create'), 'form stays open');
   // An unclassified Git failure keeps Git's own text behind Show details.
-  const notice = view.host.querySelector('.dock-pr-create-error');
+  const notice = view.host.querySelector('.dock-pr-create .error-notice');
   assert.match(notice.textContent, /Git action failed/);
   await click(notice.querySelector('[aria-expanded]'));
   assert.match(notice.querySelector('.error-notice-details').textContent, /push rejected/);

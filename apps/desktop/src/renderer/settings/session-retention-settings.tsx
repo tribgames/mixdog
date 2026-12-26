@@ -11,12 +11,13 @@ import {
   type SessionRetentionSettingKey,
 } from '../../shared/contract';
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
-import { Group, SelectRow, ToggleRow } from './capability-controls';
+import { SelectRow, ToggleRow } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { desktopBridge } from './desktop-bridge';
 import { useConfirmedDesktopStatus } from './use-desktop-status';
+import { Group } from '../ui/group';
+import { Select } from '../ui/select';
 
 const DAY_LABELS: Readonly<Record<number, string>> = {
   1: '1 day',
@@ -69,9 +70,8 @@ export function SessionRetentionSettings({ pending }: Pick<PanelContext, 'pendin
             </span>
           </div>
           <div className="settings-row-control">
-            <OpenSelect
-              className="settings-select"
-              ariaLabel={deleteTitle}
+            <Select
+              label={deleteTitle}
               value={String(settings.sessionAutoDeleteDays)}
               disabled={busy}
               options={dayOptions(SESSION_AUTO_DELETE_DAY_CHOICES)}

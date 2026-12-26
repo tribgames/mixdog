@@ -1,5 +1,5 @@
 import { Download, ExternalLink } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps, screenNoticeText } from './ErrorNotice';
@@ -17,6 +17,9 @@ import { ZoomFrame, ZoomImage, useImageSize } from './ZoomFrame';
 import { emptyStateHost } from './empty-state-host';
 import { useMediaResume } from './media-resume';
 import { PreviewDownloadStatus, type PreviewDownload } from './preview-download-status';
+import { FieldNote } from './ui/field';
+import { PasswordField } from './ui/fields';
+import { Button } from './ui/primitives';
 
 /** The host's OS app on the desktop; on a paired device the file downloads
  *  (openEditorFileExternally routes it) under the Download / Share label. */
@@ -24,9 +27,9 @@ function OpenExternallyLabel({ onOpen, disabled }: { onOpen(): void; disabled?: 
   const remote = isRemoteHostRenderer();
   const Icon = remote ? Download : ExternalLink;
   return (
-    <button type="button" disabled={disabled} onClick={onOpen}>
-      <Icon size={14} aria-hidden="true" /> {remote ? t('Download / Share') : t('Open in default app')}
-    </button>
+    <Button size="sm" icon={<Icon size={14} aria-hidden="true" />} disabled={disabled} onClick={onOpen}>
+      {remote ? t('Download / Share') : t('Open in default app')}
+    </Button>
   );
 }
 
@@ -74,7 +77,6 @@ function DocumentPasswordForm({
   onCancel(): void;
 }) {
   const [value, setValue] = useState('');
-  const promptId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   // After a wrong password the field takes focus again for the next try.
   useEffect(() => {
@@ -90,32 +92,23 @@ function DocumentPasswordForm({
         setValue('');
       }}
     >
-      <p id={promptId} role="status">
-        {t('This file is password-protected. Enter its password to preview it.')}
-      </p>
-      <input
+      <p role="status">{t('This file is password-protected. Enter its password to preview it.')}</p>
+      <PasswordField
         ref={inputRef}
-        type="password"
-        autoComplete="off"
-        spellCheck={false}
-        aria-labelledby={promptId}
-        aria-invalid={wrong || undefined}
+        label={t('Password')}
+        invalid={wrong}
         disabled={busy}
         value={value}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={setValue}
       />
-      {wrong && (
-        <p className="editor-pane-password-wrong" role="alert">
-          {t("That password didn't work.")}
-        </p>
-      )}
+      {wrong && <FieldNote error>{t("That password didn't work.")}</FieldNote>}
       <div className="editor-pane-notice-actions">
-        <button type="submit" className="primary" disabled={busy || !value}>
-          {busy && <ProgressSpinner size={14} className="editor-pane-spinner" aria-hidden="true" />} {t('Open')}
-        </button>
-        <button type="button" onClick={onCancel}>
+        <Button variant="quiet" size="sm" onClick={onCancel}>
           {t('Cancel')}
-        </button>
+        </Button>
+        <Button variant="primary" size="sm" type="submit" busy={busy} disabled={!value}>
+          {t('Open')}
+        </Button>
       </div>
     </form>
   );
@@ -212,25 +205,21 @@ export function EditorPaneFileFallback({
       </p>
       <div className="editor-pane-notice-actions">
         {installable && (
-          <button
-            type="button"
-            className="primary"
-            disabled={installing}
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Download size={14} aria-hidden="true" />}
+            busy={installing}
             onClick={() => void installOfficeForPreview(window.mixdogDesktop)}
           >
-            {installing ? (
-              <ProgressSpinner size={14} className="editor-pane-spinner" aria-hidden="true" />
-            ) : (
-              <Download size={14} aria-hidden="true" />
-            )}{' '}
             {installing ? t('Installing…') : failed ? t('Install again') : t('Install LibreOffice')}
-          </button>
+          </Button>
         )}
         <OpenExternallyLabel onOpen={onOpen} disabled={installing} />
         {onRetry && !password && (
-          <button type="button" disabled={installing} onClick={onRetry}>
+          <Button size="sm" disabled={installing} onClick={onRetry}>
             {t('Retry')}
-          </button>
+          </Button>
         )}
       </div>
     </EditorPaneNoticeSurface>
@@ -385,12 +374,12 @@ export function EditorPaneAlerts({
           </span>
           {recovery.diskChanged && !recovery.restored ? (
             <>
-              <button type="button" onClick={onRestoreBackup}>
+              <Button size="sm" onClick={onRestoreBackup}>
                 {t('Restore Backup')}
-              </button>
-              <button type="button" onClick={onDiscardBackup}>
+              </Button>
+              <Button variant="quiet" size="sm" onClick={onDiscardBackup}>
                 {t('Discard Backup')}
-              </button>
+              </Button>
             </>
           ) : null}
         </div>

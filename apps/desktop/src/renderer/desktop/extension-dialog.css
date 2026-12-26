@@ -1,122 +1,23 @@
-/* Extensions dialog grammar — the ONE card every Extensions entry opens in
-   (built-in feature, plugin, skill, MCP server, install/add prompts). The
-   chrome — scrim, card plate, header ladder, footer button ladder, input
-   skin — is the dialog system's (30-dialogs.css). This file owns the card
-   widths, the body rhythm and the body vocabulary: sections, item rows,
-   facts, notes, previews, fields and the in-card action button. */
-
-/* Width ladder: compact prompts, read-mostly details, Markdown editors. */
-.extensions-dialog {
-  --mx-editor-width: 640px;
-}
-/* The card holds focus only so the dialog's keys reach it; it is no control to ring. */
-.extensions-dialog:focus-visible {
-  outline: 0;
-}
-.extensions-dialog[data-dialog-width="compact"] {
-  --mx-editor-width: 520px;
-}
-.extensions-dialog[data-dialog-width="editor"] {
-  --mx-editor-width: 800px;
-}
-/* Height ladder: short detail cards 480, the
-   list-heavy details 600, Markdown editors 720; the body scrolls past it. */
-.extensions-dialog {
-  --mx-dialog-max-height: 480px;
-}
-.extensions-dialog[data-feature-id="localProvider"],
-.extensions-dialog[data-feature-id="git"],
-.extensions-dialog[data-feature-id="voice"],
-.extensions-plugin-detail-dialog,
-.projects-add-dialog:has(.host-folder-browser) {
-  --mx-dialog-max-height: 600px;
-}
-.extensions-skill-dialog,
-.extensions-mcp-dialog {
-  --mx-dialog-max-height: 720px;
-}
-
-/* Identity glyph on the title line, bare: the boxed tile made these cards
-   read unlike the Settings and confirm dialogs, which title with text alone. */
-.extensions-dialog > header > .extensions-dialog-icon {
-  width: 20px;
-  height: 30px;
-  flex: 0 0 20px;
-  display: grid;
-  place-items: center;
-  margin-right: -4px;
-  border-radius: 0;
-  color: var(--mx-icon-muted);
-  background: transparent;
-  box-shadow: none;
-}
-.extensions-dialog > header > .extensions-dialog-icon > svg {
-  width: 18px;
-  height: 18px;
-}
-
-/* Editors wrap body + footer in a form. The form is a plain flex column so
-   the BODY scrolls and the footer rests on the card floor — this overrides
-   the rail editors' scrolling-form layout (20-automation.css). */
-.extensions-dialog > .extensions-dialog-form {
-  min-height: 0;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  overflow: hidden;
-  padding: 0;
-}
-/* The body owns the dialog gutter and the 16px section rhythm; it opens
-   right under the header's own 12px like the editors' form body. */
+/* The body of an Extensions card (built-in feature, plugin, skill, MCP server, connector): sections, item rows, facts and
+   notes. The frame is the shared Dialog's (ui/dialog.css). */
 .extensions-dialog-body {
   container: sidebar-dialog / inline-size;
   min-width: 0;
-  min-height: 0;
-  flex: 1 1 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 16px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 4px var(--mx-dialog-inset) var(--mx-dialog-inset);
+  gap: inherit;
 }
-/* One lead sentence on the body's soft ink, before the sections. */
-.extensions-dialog-tagline {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--mx-text-soft);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-minor);
-}
-/* Footer: static on the card floor (the body scrolls, never the card), no
-   plate of its own. The destructive button parks left through the dialog
-   system's .danger rule. */
-.extensions-dialog .extensions-dialog-actions {
-  position: static;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0;
-  padding: 12px var(--mx-dialog-inset) var(--mx-dialog-inset);
-  background: transparent;
-}
-.extensions-dialog .extensions-dialog-actions > .error-notice {
-  flex: 1 1 100%;
+.extensions-dialog-body .settings-group-body {
+  padding-inline: var(--group-inset, 20px);
 }
 
 /* ── Sections ─────────────────────────────────────────────────────────── */
-/* The Settings dialog's group head: 15px semibold
-   title, an optional muted note under it, a head-line control on the
-   trailing edge, then the card 16px below. */
+/* A settings group's head: 15px semibold title, an optional muted note under
+   it, a head-line control on the trailing edge, then the card. */
 .extensions-section {
   min-width: 0;
   display: grid;
-  gap: 14px;
+  gap: 16px;
 }
 .extensions-section-head {
   min-width: 0;
@@ -155,49 +56,11 @@
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
-/* An advanced section folds behind its head; the chevron is the only cue. */
-.extensions-section > summary,
-.settings-custom-models > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  list-style: none;
-  cursor: pointer;
-}
-.extensions-section > summary::-webkit-details-marker,
-.settings-custom-models > summary::-webkit-details-marker {
-  display: none;
-}
-.extensions-section > summary > svg,
-.settings-custom-models > summary > svg {
-  flex: 0 0 auto;
-  color: var(--mx-icon-muted);
-  transition: transform var(--mx-motion-ink);
-}
-.extensions-section[open] > summary > svg,
-.settings-custom-models[open] > summary > svg {
-  transform: rotate(180deg);
-}
-.extensions-section > summary:focus-visible,
-.settings-custom-models > summary:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 2px;
-  border-radius: var(--mx-radius-sm);
-}
 
 /* ── Item rows ────────────────────────────────────────────────────────── */
 /* The Settings dialog's resource card: one plate, rows divided by a
    hairline, title + status pill on the first line, meta under it, the
    control on the trailing edge. */
-.extensions-item-list {
-  min-width: 0;
-  display: grid;
-  padding: 0 16px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-}
 .extensions-item {
   min-width: 0;
   min-height: 56px;
@@ -265,78 +128,18 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-/* Status pill = .settings-status: a bordered pill with a dot, tinted by
-   tone (green = connected/running, amber = attention, red = failed, neutral
-   otherwise) — the same tones the sidebar row tag uses, so one state never
-   reads as two different severities. */
-.extensions-item-status {
-  min-width: 0;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 6px;
-  /* Badges are tinted fills only, like chips: no outline. */
-  border: var(--mx-hairline) solid transparent;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: 1;
-  white-space: nowrap;
-}
-.extensions-item-status > i {
-  width: 5px;
-  height: 5px;
-  flex: 0 0 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.extensions-item[data-tone="ok"] .extensions-item-status,
-.extensions-dialog-title-status[data-tone="ok"] {
-  color: var(--mx-success);
-  background: color-mix(in srgb, var(--mx-success) 10%, transparent);
-}
-.extensions-item[data-tone="warn"] .extensions-item-status,
-.extensions-dialog-title-status[data-tone="warn"] {
-  color: var(--mx-warning);
-  background: color-mix(in srgb, var(--mx-warning) 10%, transparent);
-}
-.extensions-item[data-tone="danger"] .extensions-item-status,
-.extensions-dialog-title-status[data-tone="danger"] {
-  color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 10%, transparent);
-}
-/* A dropdown on a row's trailing edge keeps a readable width. */
-.extensions-dialog-title-status {
-  flex-shrink: 0;
-}
-.extensions-dialog > header:has(> .extensions-dialog-title-status) > h2 {
-  flex: 0 1 auto;
-}
-.extensions-dialog-title-status + .schedules-dialog-header-actions {
-  margin-left: auto;
-}
+/* The studio's model picker (studio-model-select.tsx) keeps a readable width. */
 .extensions-select.mx-select-root {
   min-width: 150px;
 }
-/* The Auto reasoning judge: its text fields wear the dialog's input skin, its
-   model picker the plate of the selects above it. */
+/* The Auto reasoning judge: its model picker wears the plate of the selects
+   above it. */
 .auto-effort-judge-field {
   width: 280px;
   max-width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.auto-effort-judge-field > input {
-  min-width: 0;
-  flex: 1;
-}
-.auto-effort-judge-field > .extensions-action {
-  min-height: 32px;
-  flex: none;
 }
 .auto-effort-judge-route {
   min-width: 0;
@@ -358,102 +161,12 @@
   background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
 }
 
-/* ── The in-card action button ────────────────────────────────────────── */
-/* ONE plate for every action inside the body (Connect, Install, Delete,
-   Stop download, Save) = the Settings dialog's .settings-action: 28px on
-   the base plate with its hairline, danger as red ink on the same plate.
-   Footer buttons keep the dialog system's 32px ladder. */
-.extensions-action {
-  min-height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
-  font: inherit;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color var(--mx-motion-ink),
-    color var(--mx-motion-ink);
-}
-.extensions-action:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
-}
-.extensions-action:active:not(:disabled) {
-  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
-  box-shadow: var(--mx-action-ring);
-}
-.extensions-action:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 0;
-}
-.extensions-action:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.extensions-action.danger,
-.extensions-action.danger:hover:not(:disabled) {
-  color: var(--mx-danger);
-}
-.extensions-action.danger:active:not(:disabled) {
-  background: var(--mx-flat-press-danger);
-  box-shadow: none;
-}
-/* Read-only state box on a row's trailing edge: a compact 22px rectangle on
-   the base plate with a hairline, tinted by tone. It stays 22px: the action
-   button's 28px height looks too tall for a read-only indicator. No hover, no
-   press — it is not a control. */
-.extensions-item-badge {
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  padding: 0 8px;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: var(--mx-hover);
-  box-shadow: none;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: 1;
-  white-space: nowrap;
-}
-.extensions-item-badge[data-tone="warn"] {
-  color: var(--mx-warning);
-  background: color-mix(in srgb, var(--mx-warning) 8%, var(--mx-bg-base));
-  box-shadow: none;
-}
-.extensions-item-badge[data-tone="danger"] {
-  color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 8%, var(--mx-bg-base));
-  box-shadow: none;
-}
-.extensions-item-badge[data-tone="ok"] {
-  color: var(--mx-success);
-  background: color-mix(in srgb, var(--mx-success) 8%, var(--mx-bg-base));
-  box-shadow: none;
-}
-
 /* ── Facts ────────────────────────────────────────────────────────────── */
 /* Same card as the rows: label column left, selectable value right. */
 .extensions-dialog-facts {
   min-width: 0;
   margin: 0;
   display: grid;
-  padding: 0 16px;
-  /* The Settings group card exactly (17-settings.css .settings-group-body):
-     10px corner, plate, a 6% whisper of outline. */
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-card-outline);
 }
 .extensions-dialog-facts > div {
   min-width: 0;
@@ -499,28 +212,8 @@
   font-family: var(--mx-font-mono);
   font-size: var(--mx-font-code);
 }
-.extensions-note .extensions-action {
-  vertical-align: middle;
-}
 
-/* ── Fields ───────────────────────────────────────────────────────────── */
-/* Fields ride the dialog form grammar (schedules-field: 15px title, 13px
-   note, 32px plate); only the extension-specific bits live here. */
-.extensions-dialog-body .schedules-field {
-  min-width: 0;
-}
-/* Prose textareas (commit example, AI instructions) read in the UI face;
-   Markdown fields keep their own mono skin (.workflows-md-field). */
-.extensions-dialog-body .schedules-field:not(.workflows-md-field) > textarea {
-  font-family: inherit;
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-}
-/* Dictation vocabulary: a few lines visible, the count and the unused terms under it. */
-.voice-vocabulary-field > textarea {
-  height: 136px;
-  resize: vertical;
-}
+/* Dictation vocabulary: the count and the unused terms under it. */
 .voice-vocabulary-status {
   display: grid;
   gap: 4px;
@@ -531,14 +224,6 @@
 .voice-vocabulary-status b {
   color: var(--mx-warning);
   font-weight: 400;
-}
-/* "Applies to": one dropdown — Shared, or a single project. */
-.extensions-scope-select {
-  min-width: 0;
-  justify-self: stretch;
-}
-.extensions-scope-select .mx-select-trigger {
-  width: 100%;
 }
 
 /* ── Header control slot (built-in features) ──────────────────────────── */
@@ -567,9 +252,6 @@
   background: var(--mx-bg-layer-3);
   box-shadow: var(--mx-switch-off);
   opacity: var(--mx-op-disabled);
-}
-.built-in-feature-control > .extensions-action {
-  min-width: 62px;
 }
 .built-in-feature-control > span:not([class]) {
   color: var(--mx-text-muted);
@@ -610,39 +292,7 @@
   width: 32%;
   animation: voice-install-indeterminate 1.1s ease-in-out infinite;
 }
-/* Local models: the usage table (28-usage-explorer.css) sized to the card.
-   The model column takes the remaining width and truncates; the others hug
-   their content. Installing and failed work share the table, marked by the
-   status pill and a thin bar under the model name. */
-.extensions-dialog .usage-table-shell.local-provider-table-shell {
-  flex: none;
-}
-.local-provider-table.usage-table {
-  min-width: 0;
-  table-layout: auto;
-}
-.local-provider-table :is(th, td) {
-  white-space: nowrap;
-}
-.local-provider-table :is(th, td):last-child {
-  text-align: right;
-}
-.local-provider-table td.usage-provider-cell {
-  width: 100%;
-  max-width: 0;
-}
-.local-provider-status[data-tone="ok"] {
-  color: var(--mx-success);
-  background: color-mix(in srgb, var(--mx-success) 10%, transparent);
-}
-.local-provider-status[data-tone="warn"] {
-  color: var(--mx-warning);
-  background: color-mix(in srgb, var(--mx-warning) 10%, transparent);
-}
-.local-provider-status[data-tone="danger"] {
-  color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 10%, transparent);
-}
+/* Local models: a thin bar under the name of a model being installed. */
 .local-provider-progress {
   height: 3px;
   overflow: hidden;
@@ -659,27 +309,6 @@
 .local-provider-progress[data-indeterminate="true"] > i {
   width: 32%;
   animation: voice-install-indeterminate 1.1s ease-in-out infinite;
-}
-.local-provider-actions {
-  display: inline-flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-.local-provider-actions > .extensions-action,
-[data-acp-agents] .extensions-action[data-tooltip] {
-  width: 28px;
-  padding: 0;
-}
-.local-provider-actions > .extensions-action > svg {
-  width: 15px;
-  height: 15px;
-}
-.local-provider-table .extensions-select.mx-select-root {
-  min-width: 84px;
-}
-/* The model cell stacks block text, so its bar keeps the 6px step as a margin. */
-.local-provider-table .local-provider-progress {
-  margin-top: 6px;
 }
 /* Head, bar and status line on the detail rows' 6px step (.extensions-item-copy). */
 .local-runtime {
@@ -731,49 +360,5 @@
   .extensions-item-trailing:has(> .auto-effort-judge-field),
   .auto-effort-judge-field {
     width: 100%;
-  }
-  /* A narrow card has no room for four columns: each model becomes a two-line
-     row — name and actions on top, status and context under them. */
-  .local-provider-table.usage-table,
-  .local-provider-table.usage-table > tbody {
-    display: block;
-  }
-  .local-provider-table.usage-table > thead {
-    display: none;
-  }
-  .local-provider-table.usage-table tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "model actions"
-      "status context";
-    align-items: center;
-    gap: 6px 8px;
-    padding: 10px 12px;
-    border-bottom: var(--mx-hairline) solid var(--mx-border);
-  }
-  .local-provider-table.usage-table tbody tr:last-child {
-    border-bottom: 0;
-  }
-  .local-provider-table.usage-table td {
-    display: block;
-    padding: 0;
-    border-bottom: 0;
-  }
-  .local-provider-table.usage-table td.usage-provider-cell {
-    grid-area: model;
-    width: auto;
-    max-width: none;
-    min-width: 0;
-  }
-  .local-provider-table.usage-table td:nth-child(2) {
-    grid-area: status;
-  }
-  .local-provider-table.usage-table td:nth-child(3) {
-    grid-area: context;
-    text-align: right;
-  }
-  .local-provider-table.usage-table td:nth-child(4) {
-    grid-area: actions;
   }
 }

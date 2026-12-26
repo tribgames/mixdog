@@ -215,7 +215,7 @@ test('over Settings, a failed kind is named with its reason and the kinds that w
   );
   try {
     await view.render();
-    assert.ok(view.host.querySelector('.settings-confirm-layer > [role="dialog"][data-settings-nested-dialog]'));
+    assert.ok(view.host.querySelector('.mx-dialog-layer > [role="dialog"][data-settings-nested-dialog]'));
     await act(async () => view.host.querySelector('.browser-import-admin input').click());
     await act(async () => view.host.querySelector('.browser-import-primary').click());
     assert.deepEqual(failedRows(view.host), ['Saved passwords', 'Cookies']);

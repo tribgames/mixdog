@@ -1,0 +1,16 @@
+/* The switch (switch.tsx) is drawn by the settings' own rules (desktop/17-settings.css). Here is what keeps a screen's
+   input rules off the box behind it, and the thumb's way in a right-to-left language. `:not(#_)`: see field.css. */
+.compact-switch:not(#_) > input {
+  position: absolute;
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.compact-switch:dir(rtl) > input:checked + span::after {
+  transform: translateX(-12px);
+}

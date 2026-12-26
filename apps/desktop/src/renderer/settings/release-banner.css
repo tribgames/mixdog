@@ -190,7 +190,7 @@
   color: #fff;
   text-shadow: 0 1px 2px rgb(0 0 0 / 50%);
 }
-.release-banner-top > .release-banner-notes {
+.release-banner-top > .release-banner-notes.is-quiet {
   display: block;
   flex: 0 1 auto;
   min-width: 0;
@@ -198,6 +198,7 @@
   min-height: 0;
   padding: 0 6px;
   border: 0;
+  background: none;
   overflow: hidden;
   font-weight: var(--mx-weight-medium);
   line-height: var(--mx-control-sm);

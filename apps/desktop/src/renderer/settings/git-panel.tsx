@@ -9,10 +9,10 @@ import type {
 import { useErrorToast } from '../notifications';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
+import { Button } from '../ui/primitives';
 import { subscribeSetupChanges } from '../setup-change-refresh';
 
 import {
-  ExtensionAction,
   ExtensionItemList,
   ExtensionItemRow,
   ExtensionNote,
@@ -149,7 +149,7 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
             <>
               {!loading && !status?.installed && (
                 <>
-                  <ExtensionAction
+                  <Button
                     disabled={busyAny}
                     onClick={() =>
                       act('install', () =>
@@ -161,14 +161,14 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
                     }
                   >
                     {busy === 'install' ? t('Installing…') : t('Install')}
-                  </ExtensionAction>
-                  <ExtensionAction disabled={busyAny} onClick={() => open(CLI_DOWNLOAD_URL)}>
+                  </Button>
+                  <Button disabled={busyAny} onClick={() => open(CLI_DOWNLOAD_URL)}>
                     {t('Download ↗')}
-                  </ExtensionAction>
+                  </Button>
                 </>
               )}
               {status?.installed && !status.authenticated && !flowLive && (
-                <ExtensionAction
+                <Button
                   disabled={busyAny || !canConnect}
                   onClick={() =>
                     act('connect', () =>
@@ -179,19 +179,16 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
                   }
                 >
                   {t('Connect')}
-                </ExtensionAction>
+                </Button>
               )}
               {flowLive && deviceCode.active && (
-                <ExtensionAction
-                  disabled={busyAny}
-                  onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}
-                >
+                <Button disabled={busyAny} onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}>
                   {deviceCode.opened ? t('Open GitHub again ↗') : t('Copy & open GitHub ↗')}
-                </ExtensionAction>
+                </Button>
               )}
               {flowLive && (
-                <ExtensionAction
-                  danger
+                <Button
+                  variant="quiet-danger"
                   disabled={busyAny}
                   onClick={() =>
                     act('cancel', () =>
@@ -202,11 +199,11 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
                   }
                 >
                   {t('Cancel')}
-                </ExtensionAction>
+                </Button>
               )}
               {status?.authenticated && (
-                <ExtensionAction
-                  danger
+                <Button
+                  variant="quiet-danger"
                   disabled={busyAny}
                   onClick={() =>
                     act('logout', () =>
@@ -219,7 +216,7 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
                   }
                 >
                   {busy === 'logout' ? t('Disconnecting…') : t('Disconnect')}
-                </ExtensionAction>
+                </Button>
               )}
             </>
           }

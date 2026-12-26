@@ -73,7 +73,6 @@ test('a theme that sets anything is guarded whole: the built-in shortfalls it no
     resolved.adjustments.map((entry) => `${entry.role} ${entry.from} → ${entry.to}`),
     [
       'text-muted #606060 → #585858',
-      'link #0a5fd1 → #0a5bc7',
       'skill-mention #0a5fd1 → #084daa',
       'danger #c8201f → #b61d1c',
       'danger-bg #fdeaea → #fdefef',
@@ -104,10 +103,9 @@ test('the default look paints the destructive button and the drop label with the
   const buttons = (mode) => `:root[data-mixdog-theme="${mode}"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
   :is(
     .schedules-dialog footer button.danger,
-    .settings-confirm-dialog > footer button.danger,
-    .settings-oauth-dialog > footer button.danger,
     .onboarding-dialog > footer button.danger,
-    .mx-dialog > footer button.danger
+    .mx-dialog > footer button.danger,
+    .mx-button:is(.is-danger, .is-quiet-danger)
   )`;
   // A theme touching neither the danger ink nor its wash: the guard's fit for the stylesheet's own.
   for (const [mode, root, theme] of [

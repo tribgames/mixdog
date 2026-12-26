@@ -108,6 +108,37 @@ test('the aspect ratio picker moves along rows of four and stops at the last row
   assert.deepEqual(picked, ['3:4']);
 });
 
+test('a sound that is on or off is a switch and up to four counts stand in sight; a longer list opens', async (t) => {
+  const picked = [];
+  const row = (id, label, values, value) =>
+    React.createElement(StudioOptionSelect, {
+      key: `${id}-${values.length}`,
+      row: {
+        id,
+        label,
+        value,
+        valueLabel: value,
+        options: values.map((entry) => ({ value: entry, label: entry })),
+        onPick: (next) => picked.push([id, next]),
+      },
+    });
+  const { host } = await mount(
+    React.createElement('div', null, [
+      row('audio', 'Audio', ['on', 'off'], 'off'),
+      row('count', 'Count', ['1', '2', '3', '4'], '1'),
+      row('count', 'Many', ['1', '2', '3', '4', '5'], '1'),
+    ]),
+    t
+  );
+  await act(async () => host.querySelector('[role="switch"][aria-label="Audio"]').click());
+  await act(async () => host.querySelector('[role="radiogroup"][aria-label="Count"] [data-value="3"]').click());
+  assert.deepEqual(picked, [
+    ['audio', 'on'],
+    ['count', '3'],
+  ]);
+  assert.ok(host.querySelector('[role="combobox"][aria-label="Many"]'));
+});
+
 test('the panel’s model picker opens the catalog on its search, its brands beside it, and a pick closes it', async (t) => {
   const picked = [];
   const gateway = { lane: 'gw', laneLabel: 'Gateway', authType: 'api-key' };
@@ -121,12 +152,13 @@ test('the panel’s model picker opens the catalog on its search, its brands bes
       entries,
       lane: 'gw',
       model: 'veo',
+      ariaLabel: 'Model',
       onSelect: (entry) => picked.push(entry.model),
     }),
     t
   );
-  const trigger = host.querySelector('.mx-select-trigger');
-  assert.match(trigger.textContent, /^VeoGateway/);
+  const trigger = host.querySelector('button[aria-label="Model"]');
+  assert.deepEqual([trigger.textContent, trigger.dataset.tooltip], ['Veo', 'Veo · Gateway']);
   trigger.getBoundingClientRect = () => ({
     x: 900,
     y: 100,

@@ -26,9 +26,24 @@ const BACKGROUND_MARK = '[data-modal-background]';
 let observer: MutationObserver | null = null;
 const listeners = new Set<() => void>();
 
-/** True while any modal is open. */
+/** True while a modal covers the window; a pane's own dialog covers no more than its pane. */
 export function hasOpenModal(): boolean {
-  return openModals.length > 0;
+  return openModals.some((modal) => !modal.pane);
+}
+
+/** True for the modal that covers all the others: the window's top one before any pane's. */
+export function isTopModal(host: HTMLElement): boolean {
+  return (openModals.findLast((modal) => !modal.pane) ?? openModals.at(-1))?.host === host;
+}
+
+/** The dialog on top of Settings or the first setup, inside it or portaled to the body: it answers the keys first. One
+ *  marked `own-keys` (ui/dialog.tsx) does so by itself; for the others Settings and the setup do. */
+export function topNestedDialog(): HTMLElement | null {
+  return (
+    Array.from(document.querySelectorAll<HTMLElement>('[data-settings-nested-dialog]'))
+      .filter((node) => !node.closest('[inert]'))
+      .at(-1) ?? null
+  );
 }
 
 /** Calls `listener` whenever a modal opens or closes; returns the unsubscribe. */
@@ -42,7 +57,7 @@ export function subscribeModals(listener: () => void): () => void {
 function coverBackground(node: Node): void {
   if (!(node as Element).matches?.(BACKGROUND_MARK)) return;
   for (const modal of openModals) {
-    if (!modal.covered.includes(node as HTMLElement)) modal.covered.push(node as HTMLElement);
+    if (!modal.pane && !modal.covered.includes(node as HTMLElement)) modal.covered.push(node as HTMLElement);
   }
   applyModality();
 }
@@ -63,15 +78,21 @@ function watchBackground(): void {
 interface OpenModal {
   host: HTMLElement;
   covered: HTMLElement[];
+  /** The pane whose rest alone it covers. */
+  pane: HTMLElement | undefined;
 }
 const openModals: OpenModal[] = [];
 // Only what this owner made inert: an element already inert belongs to someone
 // else (a closed surface) and is never written, so nothing stale is restored.
 const captured = new Map<HTMLElement, string | null>();
 
-function coveredBy(host: HTMLElement): HTMLElement[] {
+function coveredBy(host: HTMLElement, pane?: HTMLElement): HTMLElement[] {
   const covered: HTMLElement[] = [];
-  for (let node: HTMLElement | null = host; node && node !== document.body; node = node.parentElement) {
+  for (
+    let node: HTMLElement | null = host;
+    node && node !== document.body && node !== pane;
+    node = node.parentElement
+  ) {
     for (const sibling of Array.from(node.parentElement?.children ?? [])) {
       if (sibling !== node && !sibling.matches('.mx-toast-region, [data-modal-above]')) {
         covered.push(sibling as HTMLElement);
@@ -82,7 +103,9 @@ function coveredBy(host: HTMLElement): HTMLElement[] {
 }
 
 function applyModality(): void {
-  const wanted = new Set(openModals[openModals.length - 1]?.covered ?? []);
+  // The top one of the window and of each pane.
+  const top = new Map(openModals.map((modal) => [modal.pane, modal.covered]));
+  const wanted = new Set([...top.values()].flat());
   for (const [element, ariaHidden] of captured) {
     if (wanted.has(element)) continue;
     element.inert = false;
@@ -100,9 +123,9 @@ function applyModality(): void {
 }
 
 /** Registers an open modal whose DOM is `host`; returns its (idempotent)
- *  release. */
-export function openModal(host: HTMLElement): () => void {
-  const modal = { host, covered: coveredBy(host) };
+ *  release. With `pane`, which holds `host`, only the rest of that pane is covered. */
+export function openModal(host: HTMLElement, pane?: HTMLElement): () => void {
+  const modal = { host, covered: coveredBy(host, pane), pane };
   openModals.push(modal);
   applyModality();
   watchBackground();
@@ -115,9 +138,27 @@ export function openModal(host: HTMLElement): () => void {
   };
 }
 
+/** Hands focus back after a modal closes: the opener, else the focused pane's composer, else another visible
+ *  composer; nothing if none is usable (gone, disabled, or still inert behind another modal). */
+export function refocusAfterModal(opener: Element | null): void {
+  const usable = (element: Element | null | undefined): element is HTMLElement =>
+    Boolean(
+      element?.isConnected &&
+        !(element as HTMLButtonElement).disabled &&
+        !element.closest('[inert]') &&
+        typeof (element as HTMLElement).focus === 'function'
+    );
+  const visible = (element: HTMLElement) => element.getClientRects().length > 0;
+  const composers = [
+    ...document.querySelectorAll<HTMLElement>('.pane-cell.is-focused .composer textarea'),
+    ...document.querySelectorAll<HTMLElement>('.composer textarea'),
+  ];
+  [opener, ...composers.filter(visible)].find(usable)?.focus();
+}
+
 const DOCUMENT_POSITION_FOLLOWING = 4;
 
-function isTabbableControl(control: HTMLElement, root: HTMLElement): boolean {
+export function isTabbableControl(control: HTMLElement, root: HTMLElement): boolean {
   if (!control.isConnected || control.inert || control.hidden || control.closest('[inert], [hidden]')) {
     return false;
   }

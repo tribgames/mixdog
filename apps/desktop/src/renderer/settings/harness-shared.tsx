@@ -1,26 +1,14 @@
-import { ChevronRight, X } from 'lucide-react';
-import {
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  type Ref,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react';
-import { createPortal } from 'react-dom';
+import { ChevronRight } from 'lucide-react';
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from 'react';
 
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
-import { registerMobileBack } from '../mobile-back';
 import type { ReorderRowMarks } from '../pointer-reorder';
-import { isImeKey } from '../question-card-keys';
-import { scrimDismiss } from '../scrim-dismiss';
-import { acquireTitleBarDim } from '../titlebar-dim';
-import { IconButton } from '../ui/primitives';
-import { ActionButton, CompactSwitch, SettingsConfirmDialog } from './capability-controls';
-import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, trapTab } from './dialog-modality';
+import { Radio } from '../ui/choice';
+import { Field } from '../ui/field';
+import { TextArea } from '../ui/fields';
+import { Button, IconButton } from '../ui/primitives';
+import { SettingsConfirmDialog } from './capability-controls';
 import {
   HARNESS_PREVIEW_TIERS,
   type HarnessCategoryKey,
@@ -28,6 +16,7 @@ import {
   type HarnessPreviewTier,
 } from './harness-types';
 import './harness.css';
+import { Switch } from '../ui/switch';
 
 // Caller-supplied names and markdown bodies render literally; only component chrome uses `t(...)`.
 
@@ -84,15 +73,14 @@ export function HarnessPageShell({
         <div className="harness-page-body">{children}</div>
         {onReset && (
           <div className="harness-footer">
-            <ActionButton disabled={busy || canReset === false} onClick={() => setResetConfirmOpen(true)}>
+            <Button disabled={busy || canReset === false} onClick={() => setResetConfirmOpen(true)}>
               {t('Reset')}
-            </ActionButton>
+            </Button>
           </div>
         )}
       </div>
       {resetConfirmOpen && onReset && (
         <SettingsConfirmDialog
-          portal
           options={{
             title: resetTitle ?? t('Reset to default?'),
             description: resetDescription ?? t('Built-in settings in this section return to their defaults.'),
@@ -182,14 +170,12 @@ export function HarnessAccordionRow({
   };
 
   const radioControl = radio ? (
-    <input
-      type="radio"
-      className="harness-choice"
+    <Radio
       name={radio.name}
       checked={radio.checked}
       disabled={radio.disabled}
-      aria-label={radio.label ?? title}
-      onChange={() => radio.onSelect()}
+      label={radio.label ?? title}
+      onChange={radio.onSelect}
     />
   ) : null;
 
@@ -234,7 +220,7 @@ export function HarnessAccordionRow({
               </span>
             )}
             {toggle.accessory}
-            <CompactSwitch
+            <Switch
               label={toggle.label ?? title}
               checked={toggle.checked}
               disabled={toggle.disabled}
@@ -303,69 +289,52 @@ export function HarnessMarkdownEditor({
   deleteLabel,
   deleteTitle,
   deleteDescription,
-  rows,
+  rows = 12,
   className = '',
 }: HarnessMarkdownEditorProps) {
   const [confirmKind, setConfirmKind] = useState<'reset' | 'delete' | null>(null);
+  const body = (
+    <TextArea
+      mono
+      name={name}
+      label={bodyLabel ? undefined : ariaLabel}
+      value={value}
+      placeholder={placeholder}
+      rows={rows}
+      spellCheck={false}
+      disabled={disabled ?? busy}
+      onChange={onChange}
+    />
+  );
   return (
     <div className={`harness-editor ${className}`.trim()}>
       {header && <div className="harness-editor-header">{header}</div>}
-      {bodyLabel ? (
-        <label className="harness-field">
-          <span className="harness-field-label">{bodyLabel}</span>
-          <div className="workflows-md-field harness-editor-field">
-            <textarea
-              name={name}
-              aria-label={ariaLabel}
-              value={value}
-              placeholder={placeholder}
-              rows={rows}
-              spellCheck={false}
-              disabled={disabled ?? busy}
-              onChange={(event) => onChange(event.currentTarget.value)}
-            />
-          </div>
-        </label>
-      ) : (
-        <div className="workflows-md-field harness-editor-field">
-          <textarea
-            name={name}
-            aria-label={ariaLabel}
-            value={value}
-            placeholder={placeholder}
-            rows={rows}
-            spellCheck={false}
-            disabled={disabled ?? busy}
-            onChange={(event) => onChange(event.currentTarget.value)}
-          />
-        </div>
-      )}
+      {bodyLabel ? <Field label={bodyLabel}>{body}</Field> : body}
       {footer && <div className="harness-editor-header">{footer}</div>}
       <div className="harness-editor-foot">
         <div className="harness-editor-foot-left">
           {onReset && (
-            <ActionButton disabled={busy || !canReset} onClick={() => setConfirmKind('reset')}>
+            <Button disabled={busy || !canReset} onClick={() => setConfirmKind('reset')}>
               {t('Reset to default')}
-            </ActionButton>
+            </Button>
           )}
           {onDelete && (
-            <ActionButton danger disabled={busy} onClick={() => setConfirmKind('delete')}>
+            <Button variant="quiet-danger" disabled={busy} onClick={() => setConfirmKind('delete')}>
               {deleteLabel ?? t('Delete')}
-            </ActionButton>
+            </Button>
           )}
         </div>
         <div className="harness-editor-foot-right">
-          <ActionButton disabled={busy} onClick={onCancel}>
+          <Button disabled={busy} onClick={onCancel}>
             {t('Cancel')}
-          </ActionButton>
-          <ActionButton primary disabled={!dirty || !valid || busy} onClick={() => void onSave()}>
+          </Button>
+          <Button variant="primary" disabled={!dirty || !valid || busy} onClick={() => void onSave()}>
             {t('Save')}
-          </ActionButton>
+          </Button>
         </div>
       </div>
       {confirmKind === 'reset' && onReset && (
         <SettingsConfirmDialog
-          portal
           options={{
             title: resetTitle ?? t('Reset to default?'),
             description: resetDescription ?? t('This text returns to the built-in default. Your edits are removed.'),
@@ -378,7 +347,6 @@ export function HarnessMarkdownEditor({
       )}
       {confirmKind === 'delete' && onDelete && (
         <SettingsConfirmDialog
-          portal
           options={{
             title: deleteTitle ?? t('Delete item?'),
             description: deleteDescription ?? t('This item will be permanently removed.'),
@@ -405,154 +373,12 @@ export function HarnessAddButton({ ariaLabel, tooltip, disabled = false, onClick
     <IconButton
       icon="plus"
       label={ariaLabel}
-      className="harness-add-btn"
+      size="sm"
       data-tooltip={tooltip ?? ariaLabel}
       disabled={disabled}
       onClick={onClick}
     />
   );
-}
-
-export interface HarnessModalDialogProps {
-  open?: boolean;
-  title: string;
-  onClose: () => void;
-  footer?: ReactNode;
-  closeLabel?: string;
-  onSubmit?: () => void;
-  returnFocus?: Element | null;
-  portal?: boolean;
-  className?: string;
-  children: ReactNode;
-}
-
-function restoreFocus(opener: Element | null) {
-  if (
-    opener instanceof HTMLElement &&
-    opener.isConnected &&
-    !(opener as HTMLButtonElement).disabled &&
-    !opener.closest('[inert]')
-  ) {
-    opener.focus();
-  }
-}
-
-function HarnessModalDialogContent({
-  title,
-  onClose,
-  footer,
-  closeLabel,
-  onSubmit,
-  returnFocus,
-  portal = true,
-  className = '',
-  children,
-}: Omit<HarnessModalDialogProps, 'open'>) {
-  const titleId = useId();
-  const dialogRef = useRef<HTMLElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const openerRef = useRef<Element | null>(
-    returnFocus ?? (typeof document === 'undefined' ? null : document.activeElement)
-  );
-
-  useEffect(() => {
-    const host = dialogRef.current;
-    const releaseModal = host ? openModal(host) : () => {};
-    const firstField = bodyRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-    (firstField ?? closeRef.current ?? host)?.focus();
-    const opener = openerRef.current;
-    return () => {
-      releaseModal();
-      restoreFocus(opener);
-    };
-  }, []);
-
-  useEffect(() => acquireTitleBarDim(), []);
-  useEffect(() => registerMobileBack(() => onCloseRef.current()), []);
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const host = dialogRef.current;
-    if (event.key === 'Tab' && host) {
-      const controls = Array.from(host.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-      trapTab(event.nativeEvent, host, controls);
-      return;
-    }
-    if (event.key !== 'Escape' || isImeKey(event.nativeEvent) || portaledMenuOpen(host)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onCloseRef.current();
-  };
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    onSubmit?.();
-  };
-
-  const inner = (
-    <>
-      <header>
-        <h3 id={titleId}>{title}</h3>
-        <button
-          ref={closeRef}
-          type="button"
-          aria-label={closeLabel ?? t('Close')}
-          data-settings-nested-close
-          onClick={onClose}
-        >
-          <X aria-hidden="true" size={16} />
-        </button>
-      </header>
-      <div ref={bodyRef} className="harness-modal-body">
-        {children}
-      </div>
-      {footer && <footer>{footer}</footer>}
-    </>
-  );
-
-  const layer = (
-    // biome-ignore lint/a11y/noStaticElementInteractions: scrim click-to-dismiss; Escape closes this modal unless SettingsView's capture handler handled it.
-    <div className="settings-confirm-layer" {...scrimDismiss(onClose)} onKeyDown={handleKeyDown}>
-      {onSubmit ? (
-        <form
-          ref={(node) => {
-            dialogRef.current = node;
-          }}
-          className={`settings-confirm-dialog harness-modal-dialog ${className}`.trim()}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          data-settings-nested-dialog
-          noValidate
-          tabIndex={-1}
-          onSubmit={handleSubmit}
-        >
-          {inner}
-        </form>
-      ) : (
-        <section
-          ref={dialogRef}
-          className={`settings-confirm-dialog harness-modal-dialog ${className}`.trim()}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          data-settings-nested-dialog
-          tabIndex={-1}
-        >
-          {inner}
-        </section>
-      )}
-    </div>
-  );
-
-  return portal && typeof document !== 'undefined' && document.body ? createPortal(layer, document.body) : layer;
-}
-
-export function HarnessModalDialog({ open = true, ...props }: HarnessModalDialogProps) {
-  if (!open) return null;
-  return <HarnessModalDialogContent {...props} />;
 }
 
 export function renderHighlightedPrompt(text: string): ReactNode[] {

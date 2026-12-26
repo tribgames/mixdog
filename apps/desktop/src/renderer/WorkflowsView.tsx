@@ -211,7 +211,11 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
             getReorderProps={workflowOrder.getReorderProps}
             later={later}
             onNew={editors.newWorkflow}
-            onOpen={(id, name, deletable, armDelete) => void openEditor(id, name, deletable, armDelete)}
+            onOpen={(id, name, deletable, armDelete) => {
+              // Only the list knows that a saved pack stands over a shipped one.
+              const row = workflows.find((workflow) => workflow.id === id);
+              void openEditor(id, name, deletable, armDelete, row?.overridesBuiltIn === true);
+            }}
             openRowMenu={openRowMenu}
           />
           {/* The Lead runs on the Main route; its work rules come from the selected

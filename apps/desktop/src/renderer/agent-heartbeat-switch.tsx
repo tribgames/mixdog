@@ -10,11 +10,12 @@ import {
 import type { DesktopApi } from '../shared/contract';
 import { ErrorNotice, errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
-import { OpenSelect } from './OpenSelect';
 import { record } from './record-utils';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { subscribeHeartbeatSetting } from './settings/capability-data';
-import { CompactSwitch } from './settings/capability-controls';
+import { Row } from './ui/group';
+import { Select } from './ui/select';
+import { Switch } from './ui/switch';
 
 const INTERVAL_LABELS: Record<number, () => string> = {
   30: () => t('30 minutes'),
@@ -117,33 +118,24 @@ export function HeartbeatSwitch({
       if (writes.current === ticket) setBusy(false);
     }
   };
-  const title = t('Regular check-ins');
-  const intervalTitle = t('Check-in interval');
   const description = mixy
     ? t('Regularly checks your bots and sessions and lets you know only when something needs attention.')
     : t(
         "Regularly checks this bot's sessions and routines and lets you know in this bot's chat only when something needs attention."
       );
   return (
-    <section className="agent-create-section agent-profile-heartbeat">
-      <div className="connector-switch-row" data-heartbeat-switch="true">
-        <span className="connector-switch-name">
-          <b>{title}</b>
-          <small>{description}</small>
-        </span>
-        <CompactSwitch
+    <section className="agent-create-section">
+      <Row size="sm" title={t('Regular check-ins')} description={description} layout="auto">
+        <Switch
           key={agentId}
-          label={title}
           checked={enabled}
           disabled={busy}
-          onChange={(next) => void write('setHeartbeatEnabled', next)}
+          onChange={(next) => write('setHeartbeatEnabled', next)}
         />
-      </div>
-      <div className="agent-profile-heartbeat-interval" data-heartbeat-interval="true" data-dim={!enabled || undefined}>
-        <span className="connector-switch-name">{intervalTitle}</span>
-        <OpenSelect
-          className="settings-select"
-          ariaLabel={intervalTitle}
+      </Row>
+      <Row size="sm" title={t('Check-in interval')}>
+        <Select
+          size="sm"
           value={String(intervalMinutes)}
           disabled={!enabled || busy}
           options={HEARTBEAT_INTERVAL_OPTIONS()}
@@ -152,7 +144,7 @@ export function HeartbeatSwitch({
             if (minutes !== intervalMinutes) void write('setHeartbeatInterval', minutes);
           }}
         />
-      </div>
+      </Row>
       {error && <ErrorNotice error={error} />}
     </section>
   );

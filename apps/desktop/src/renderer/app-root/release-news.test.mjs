@@ -154,7 +154,9 @@ test('the notes open with every item’s picture, and closing them hands the key
   assert.match(dialog.textContent, /Notes of the release\./);
   assert.doesNotMatch(dialog.textContent, /release banner/);
   assert.deepEqual(calls, []);
-  await act(async () => window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
+  await act(async () =>
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  );
   assert.equal(one('[role="dialog"]'), null);
   assert.deepEqual(calls, ['composer']);
 });
@@ -213,8 +215,9 @@ test('notes still loading when the user goes elsewhere do not open, and the bann
   await click('.release-banner-notes');
   await until(() => one('[role="dialog"]'), 'a later press opens them');
   await act(async () => {
-    one('[role="dialog"] footer button').click();
-    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    const [viewAll] = document.querySelectorAll('[role="dialog"] footer button');
+    viewAll.click();
+    viewAll.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
   await act(async () => {
     await (await import('../settings/changelog-dialog.tsx')).prepareChangelog();

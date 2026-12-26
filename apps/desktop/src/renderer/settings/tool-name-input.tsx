@@ -11,6 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
+import { TextField } from '../ui/fields';
 
 /** Where the suggestion list fits around the input, clamped to the visual
  *  viewport. Null means there is no usable room, and the list stays closed. */
@@ -242,11 +243,13 @@ export function ToolNameInput({
 
   return (
     <>
-      <input
+      <TextField
         ref={input}
         role="combobox"
-        aria-label={ariaLabel}
+        data-not-first=""
+        label={ariaLabel}
         aria-autocomplete="list"
+        aria-haspopup="listbox"
         aria-expanded={visible}
         aria-controls={visible ? id : undefined}
         aria-activedescendant={visible && selectedIndex >= 0 ? `${id}-${selectedIndex}` : undefined}
@@ -260,9 +263,9 @@ export function ToolNameInput({
           if (!open) show();
         }}
         onBlur={() => setOpen(false)}
-        onChange={(event) => {
-          onChange(event.target.value);
-          setQuery(event.target.value);
+        onChange={(next) => {
+          onChange(next);
+          setQuery(next);
           setActive(0);
           setOpen(true);
         }}

@@ -76,7 +76,7 @@ async function open(t, core) {
   };
 }
 
-const button = (row) => row.querySelector('button.settings-action');
+const button = (row) => row.querySelector('button.mx-button');
 const checked = (item) => item.querySelector('input').checked;
 const cleaned = (core) =>
   core.calls.filter(([method]) => method === 'storage/cleanStorage').map(([, { input }]) => input.ids);

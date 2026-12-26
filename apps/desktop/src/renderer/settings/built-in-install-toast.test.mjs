@@ -46,7 +46,7 @@ async function installMemory(install) {
     await act(async () => {
       document.querySelector('[data-built-in-feature="memory"]').click();
     });
-    const button = document.querySelector('[data-feature-id="memory"] button.extensions-action');
+    const button = document.querySelector('[data-feature-id="memory"] button.mx-button');
     assert.ok(button, 'install button');
     await act(async () => {
       button.click();

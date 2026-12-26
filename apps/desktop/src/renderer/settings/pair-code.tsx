@@ -5,6 +5,7 @@ import type { DesktopRemotePairCode, DesktopRemotePairCodeUnsupported } from '..
 import { t } from '../i18n';
 import { useCoreLink } from '../core-link-store';
 import { useSection } from '../section-store';
+import { IconButton } from '../ui/primitives';
 import type { CapabilityApi } from './capability-data';
 import { formatPairCode, remainingFraction, remainingLabel } from './pair-code-format';
 import { startSettingsReadRecovery } from './read-recovery';
@@ -146,16 +147,12 @@ export function PairCodeBlock({ pair }: { pair: PairCodeState }) {
           <i style={{ width: code ? `${Math.round(remainingFraction(code.expiresAt, now) * 100)}%` : '0%' }} />
         </div>
         <span>{code ? t('{{time}} left', { time: remainingLabel(code.expiresAt, now) }) : ''}</span>
-        <button
-          type="button"
-          className="mx-icon-button"
-          aria-label={t('New code')}
-          title={t('New code')}
+        <IconButton
+          icon={<RotateCw size={16} aria-hidden="true" />}
+          label={t('New code')}
           disabled={!code}
           onClick={renew}
-        >
-          <RotateCw size={16} aria-hidden="true" />
-        </button>
+        />
       </div>
     </div>
   );
@@ -167,20 +164,16 @@ export function AddressRow({ address }: { address: string }) {
   return (
     <div className="conn-address">
       <code title={address}>{address}</code>
-      <button
-        type="button"
-        className="mx-icon-button"
-        aria-label={copied ? t('Copied') : t('Copy')}
-        title={copied ? t('Copied') : t('Copy')}
+      <IconButton
+        icon={<Copy size={16} aria-hidden="true" />}
+        label={copied ? t('Copied') : t('Copy')}
         onClick={() => {
           void navigator.clipboard
             ?.writeText(address)
             .then(() => setCopied(true))
             .catch(() => undefined);
         }}
-      >
-        <Copy size={16} aria-hidden="true" />
-      </button>
+      />
     </div>
   );
 }

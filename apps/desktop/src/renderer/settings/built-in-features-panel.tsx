@@ -1,6 +1,5 @@
 import { CapabilityIcon } from '../CapabilityIcon';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { OpenSelect } from '../OpenSelect';
 
 import type { DesktopGitCliStatus, DesktopLibreOfficeStatus } from '../../shared/contract';
 import { t } from '../i18n';
@@ -14,11 +13,9 @@ import { subscribeSetupChanges } from '../setup-change-refresh';
 import { publishAutoEffort } from '../auto-effort-store';
 import { useSection } from '../section-store';
 import type { SidebarResourceTag } from '../sidebar-resource-row';
-import { CompactSwitch, Group } from './capability-controls';
 import { sectionError, sectionLoaded, type PanelContext, type RecordValue } from './capability-data';
 import {
-  ExtensionAction,
-  ExtensionDetailDialog,
+  ExtensionBody,
   ExtensionItemList,
   ExtensionItemRow,
   ExtensionNote,
@@ -63,6 +60,11 @@ import {
 import { computerReadinessBlocking } from './computer-readiness';
 import { ComputerReadinessSection, useComputerReadiness } from './computer-readiness-section';
 import { isSshConnectionWindow } from '../desktop-connection';
+import { Dialog } from '../ui/dialog';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Switch } from '../ui/switch';
+import { Select } from '../ui/select';
 
 /** Browser Use and Computer Use drive this PC's browser and screen; a server
  *  window does not offer them. */
@@ -235,6 +237,13 @@ export function featureStatus({
   return null;
 }
 
+/** How a feature's list row ends: "In use", "Add", or undefined while its state stands beside its name. */
+function featureUsed(state: FeatureState, status: SidebarResourceTag | null): boolean | undefined {
+  if (!state.ready) return undefined;
+  if (!status) return true;
+  return state.installed || state.action || state.statusError || !state.available ? undefined : false;
+}
+
 /** Header slot of the detail dialog: placeholder → progress → Install/Retry →
  *  switch, in the order the feature's own status source allows. */
 function FeatureControl({
@@ -251,7 +260,7 @@ function FeatureControl({
   const failed = action?.status === 'failed';
   const retryDesktopInstall = failed && action.retryDesktopInstall && installed && !enabled;
   let control = (
-    <CompactSwitch
+    <Switch
       label={t(feature.title)}
       checked={enabled}
       optimistic={false}
@@ -269,15 +278,13 @@ function FeatureControl({
     control = <span>{t('Install through chat')}</span>;
   } else if (!installed || retryDesktopInstall) {
     control = (
-      <button
-        type="button"
-        className="extensions-action"
+      <Button
         disabled={!available || busy}
         aria-label={retryDesktopInstall ? t('Retry') : t('Install {{name}}', { name: t(feature.title) })}
         onClick={onInstall}
       >
         {t(failed ? 'Retry' : 'Install')}
-      </button>
+      </Button>
     );
   }
   return <span className="built-in-feature-control">{control}</span>;
@@ -310,9 +317,9 @@ function AutoEffortSettings({
             'The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.'
           )}
           control={
-            <OpenSelect
-              className="extensions-select"
-              ariaLabel={title}
+            <Select
+              label={title}
+              width={150}
               value={AUTO_EFFORT_BASES.includes(String(base)) ? String(base) : 'high'}
               disabled={disabled}
               options={[
@@ -399,114 +406,117 @@ function FeatureDetailDialog({
   const title = t(feature.title);
   const requirement = featureRequirement(feature.id);
   return (
-    <ExtensionDetailDialog
+    <Dialog
+      size="middle"
       title={title}
       onClose={onClose}
       icon={<CapabilityIcon kind="builtin" name={feature.id} />}
-      tagline={t(feature.description)}
-      dataAttributes={{ 'data-feature-id': feature.id }}
-      headerControl={<FeatureControl state={state} onInstall={onInstall} onToggle={onToggle} />}
+      text={t(feature.description)}
+      data-feature-id={feature.id}
+      tools={<FeatureControl state={state} onInstall={onInstall} onToggle={onToggle} />}
     >
-      {ready && installed && feature.id === 'computer' ? (
-        <ComputerReadinessSection rows={computerReadiness.rows} api={api} refresh={computerReadiness.refresh} />
-      ) : null}
-      {ready && feature.id === 'autoEffort' && !state.supported ? (
-        <ExtensionNote>{t('The default judge model is not supported on Intel Macs.')}</ExtensionNote>
-      ) : null}
-      {ready && feature.id === 'autoEffort' && (autoEffortJudge || (installed && state.supported)) ? (
-        <AutoEffortSettings
-          api={api}
-          base={autoEffortBase}
-          judge={autoEffortJudge}
-          disabled={state.busy || Boolean(state.statusError)}
-          onBase={onAutoEffortBase}
-          onJudge={onAutoEffortJudge}
-        />
-      ) : null}
-      {ready && feature.id === 'git' && state.info.localGitAvailable === false
-        ? (() => {
-            const message = localGitUnavailableMessage(state.info, state.enabled);
-            return message ? <ExtensionNote>{message}</ExtensionNote> : null;
-          })()
-        : null}
-      {ready && feature.id === 'memory' && state.info.supported === false ? (
-        <ExtensionNote>
-          {t('Semantic search is unavailable on Intel Macs. Memory uses keyword search only.')}
-        </ExtensionNote>
-      ) : null}
-      {feature.id === 'memory' && (
-        <ExtensionNote>{t('Turning off pauses recall and summaries; saved memories are kept.')}</ExtensionNote>
-      )}
-      {feature.id === 'voice' && (
-        <ExtensionNote>{t('Turning off stops dictation and keeps the downloaded runtime.')}</ExtensionNote>
-      )}
-      {ready && !installed && requirement ? (
-        <ExtensionNote>{t('Requires {{name}}', { name: requirement })}</ExtensionNote>
-      ) : null}
-      {state.statusError && <ErrorNotice {...screenNoticeProps(state.statusError)} />}
-      <ErrorNotice errors={[action?.status === 'failed' ? action.message : '']} />
-      {feature.id === 'localProvider' && (
-        <>
-          <ErrorNotice
-            failed={t('The local model server stopped.')}
-            errors={[state.localProvider.running ? '' : state.localProvider.lastError]}
+      <ExtensionBody>
+        {ready && installed && feature.id === 'computer' ? (
+          <ComputerReadinessSection rows={computerReadiness.rows} api={api} refresh={computerReadiness.refresh} />
+        ) : null}
+        {ready && feature.id === 'autoEffort' && !state.supported ? (
+          <ExtensionNote>{t('The default judge model is not supported on Intel Macs.')}</ExtensionNote>
+        ) : null}
+        {ready && feature.id === 'autoEffort' && (autoEffortJudge || (installed && state.supported)) ? (
+          <AutoEffortSettings
+            api={api}
+            base={autoEffortBase}
+            judge={autoEffortJudge}
+            disabled={state.busy || Boolean(state.statusError)}
+            onBase={onAutoEffortBase}
+            onJudge={onAutoEffortJudge}
           />
-          <ErrorNotice
-            failed={t("Couldn't check this PC's GPU.")}
-            errors={[record(state.localProvider.hardware).error]}
+        ) : null}
+        {ready && feature.id === 'git' && state.info.localGitAvailable === false
+          ? (() => {
+              const message = localGitUnavailableMessage(state.info, state.enabled);
+              return message ? <ExtensionNote>{message}</ExtensionNote> : null;
+            })()
+          : null}
+        {ready && feature.id === 'memory' && state.info.supported === false ? (
+          <ExtensionNote>
+            {t('Semantic search is unavailable on Intel Macs. Memory uses keyword search only.')}
+          </ExtensionNote>
+        ) : null}
+        {feature.id === 'memory' && (
+          <ExtensionNote>{t('Turning off pauses recall and summaries; saved memories are kept.')}</ExtensionNote>
+        )}
+        {feature.id === 'voice' && (
+          <ExtensionNote>{t('Turning off stops dictation and keeps the downloaded runtime.')}</ExtensionNote>
+        )}
+        {ready && !installed && requirement ? (
+          <ExtensionNote>{t('Requires {{name}}', { name: requirement })}</ExtensionNote>
+        ) : null}
+        {state.statusError && <ErrorNotice {...screenNoticeProps(state.statusError)} />}
+        <ErrorNotice errors={[action?.status === 'failed' ? action.message : '']} />
+        {feature.id === 'localProvider' && (
+          <>
+            <ErrorNotice
+              failed={t('The local model server stopped.')}
+              errors={[state.localProvider.running ? '' : state.localProvider.lastError]}
+            />
+            <ErrorNotice
+              failed={t("Couldn't check this PC's GPU.")}
+              errors={[record(state.localProvider.hardware).error]}
+            />
+          </>
+        )}
+        {ready && installed && dependency && (dependency.status?.installed === false || repairing) && (
+          <ExtensionSection
+            title={dependency.name}
+            action={
+              dependency.installable && !repairing ? (
+                <Button disabled={state.busy} onClick={onRepairDependency}>
+                  {t('Install {{name}}', { name: dependency.name })}
+                </Button>
+              ) : null
+            }
+          >
+            {repairing ? (
+              <ExtensionNote role="status">{t('Installing {{name}}…', { name: dependency.name })}</ExtensionNote>
+            ) : !dependency.installable ? (
+              <ExtensionNote>{dependency.unavailable}</ExtensionNote>
+            ) : null}
+          </ExtensionSection>
+        )}
+        {feature.id === 'git' && <GitPanel api={api} />}
+        {feature.id === 'localProvider' && <LocalProviderModels status={state.localProvider} actions={localActions} />}
+        {feature.id === 'tidy' && tidyStatusUnavailable && (
+          <ExtensionNote>{t('Code Tidy engine status is unavailable on this host.')}</ExtensionNote>
+        )}
+        {feature.id === 'tidy' && tidyStatus && (
+          <TidyEngines
+            status={tidyStatus}
+            installStatus={tidyInstallStatus}
+            installed={installed}
+            busy={state.busy || Boolean(state.statusError)}
+            onInstallEngine={onInstallTidyEngine}
           />
-        </>
-      )}
-      {ready && installed && dependency && (dependency.status?.installed === false || repairing) && (
-        <ExtensionSection
-          title={dependency.name}
-          action={
-            dependency.installable && !repairing ? (
-              <ExtensionAction disabled={state.busy} onClick={onRepairDependency}>
-                {t('Install {{name}}', { name: dependency.name })}
-              </ExtensionAction>
-            ) : null
-          }
-        >
-          {repairing ? (
-            <ExtensionNote role="status">{t('Installing {{name}}…', { name: dependency.name })}</ExtensionNote>
-          ) : !dependency.installable ? (
-            <ExtensionNote>{dependency.unavailable}</ExtensionNote>
-          ) : null}
-        </ExtensionSection>
-      )}
-      {feature.id === 'git' && <GitPanel api={api} />}
-      {feature.id === 'localProvider' && <LocalProviderModels status={state.localProvider} actions={localActions} />}
-      {feature.id === 'tidy' && tidyStatusUnavailable && (
-        <ExtensionNote>{t('Code Tidy engine status is unavailable on this host.')}</ExtensionNote>
-      )}
-      {feature.id === 'tidy' && tidyStatus && (
-        <TidyEngines
-          status={tidyStatus}
-          installStatus={tidyInstallStatus}
-          installed={installed}
-          busy={state.busy || Boolean(state.statusError)}
-          onInstallEngine={onInstallTidyEngine}
-        />
-      )}
-      {/* Provider accounts live on the desktop, so a server window has no
+        )}
+        {/* Provider accounts live on the desktop, so a server window has no
           generators or accounts to choose from. */}
-      {feature.id === 'media' && !serverWindow && <MediaGenerationSettings data={media} />}
-      <BuiltInFeatureInfo
-        state={state}
-        gitStatus={gitStatus}
-        officeDependency={officeDependency}
-        linux={computerReadiness.readiness?.linux}
-        renderRuntime={
-          feature.id === 'localProvider' && installed
-            ? (label) => <LocalRuntimeUpdate label={label} status={state.localProvider} actions={localActions} />
-            : undefined
-        }
-      />
-      {ready && feature.id === 'voice' && !state.statusError && voiceVocabulary != null ? (
-        <VoiceVocabularySection vocabulary={voiceVocabulary} disabled={state.busy} onSave={onVoiceVocabulary} />
-      ) : null}
-    </ExtensionDetailDialog>
+        {feature.id === 'media' && !serverWindow && <MediaGenerationSettings data={media} />}
+        <BuiltInFeatureInfo
+          state={state}
+          gitStatus={gitStatus}
+          officeDependency={officeDependency}
+          linux={computerReadiness.readiness?.linux}
+          renderRuntime={
+            feature.id === 'localProvider' && installed
+              ? (label) => <LocalRuntimeUpdate label={label} status={state.localProvider} actions={localActions} />
+              : undefined
+          }
+        />
+        {ready && feature.id === 'voice' && !state.statusError && voiceVocabulary != null ? (
+          <VoiceVocabularySection vocabulary={voiceVocabulary} disabled={state.busy} onSave={onVoiceVocabulary} />
+        ) : null}
+      </ExtensionBody>
+    </Dialog>
   );
 }
 
@@ -1002,13 +1012,16 @@ export function BuiltInFeaturesPanel({
     <Group title={t('Built-in')}>
       {BUILT_IN_FEATURES.filter((feature) => !(serverWindow && PC_ONLY_FEATURES.has(feature.id))).map((feature) => {
         const state = stateOf(feature);
+        const status = featureStatus(state);
+        const used = featureUsed(state, status);
         return (
           <ExtensionRow
             key={feature.id}
             icon={<CapabilityIcon kind="builtin" name={feature.id} />}
             title={t(feature.title)}
             description={t(feature.description)}
-            status={featureStatus(state)}
+            status={used === false ? null : status}
+            used={used}
             enabled={state.installed && state.enabled}
             busy={false}
             onOpen={() => setOpenId(feature.id)}

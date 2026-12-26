@@ -75,7 +75,8 @@ test('a pushed usage/stats entry updates an open statistics dialog without a rea
   context.after(release);
   await act(async () => root.render(React.createElement(CommandSurface, props)));
   assert.equal(shown(), '1.2K', 'opening reads once');
-  const modelNames = () => [...document.querySelectorAll('.stats-model-cell')].map((cell) => cell.textContent);
+  const modelNames = () =>
+    [...document.querySelectorAll('tr[data-usage-provider]:not([data-heading]) > th')].map((cell) => cell.textContent);
   assert.deepEqual(modelNames(), [`model-a · ${t('Fast')}`]);
   assert.equal(reads.length, 1);
 
@@ -84,7 +85,7 @@ test('a pushed usage/stats entry updates an open statistics dialog without a rea
   assert.deepEqual(modelNames(), ['model-a', `model-a · ${t('Fast')}`, `model-a · ${t('Ultrafast')}`]);
   await act(async () => push(3600));
   assert.equal(shown(), '3.6K');
-  assert.ok(document.querySelector('.stats-provider-row').textContent.includes('3.6K'));
+  assert.ok(document.querySelector('tr[data-heading]').textContent.includes('3.6K'));
   assert.equal(reads.length, 1, 'the dialog followed the pushes without reading again');
 
   // Closed, the entry is still taken, so the cache a reopening paints from is current.

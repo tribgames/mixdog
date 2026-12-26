@@ -326,7 +326,7 @@ test('detail can stop the shared download, resume retained files and change idle
     assert.deepEqual(calls[1], ['startLocalProviderInstallation', ['model', 'test-model']]);
     await act(async () => actionButton('Discard').click());
     assert.equal(calls.length, 2);
-    await act(async () => document.querySelector('[role="alertdialog"] button.danger').click());
+    await act(async () => document.querySelector('[role="alertdialog"] button.is-danger').click());
     assert.deepEqual(calls.splice(2), [['discardLocalProviderInstallation', ['model', 'test-model']]]);
     current = {
       ...current,
@@ -338,7 +338,7 @@ test('detail can stop the shared download, resume retained files and change idle
     // The failure reads as its status; the raw message waits in the pill's tooltip.
     assert.match(row().textContent, /Installation failed/);
     assert.doesNotMatch(row().textContent, /network connection lost/);
-    assert.equal(row().querySelector('.local-provider-status').dataset.tooltip, 'network connection lost');
+    assert.equal(row().querySelector('td[data-kind="status"]').title, 'network connection lost');
     assert.ok(actionButton('Retry'));
     const selector = document.querySelector('[role="combobox"][aria-label="Auto-unload when idle"]');
     assert.match(selector.textContent, /After 1 hour/);
@@ -401,7 +401,7 @@ test('installed model lists its facts and deletion waits for an exact-path confi
     const confirmation = document.querySelector('[role="alertdialog"]');
     assert.match(confirmation.textContent, /C:\\Managed\\installed.gguf/);
     assert.match(confirmation.textContent, /Permanently deletes/);
-    await act(async () => confirmation.querySelector('button.danger').click());
+    await act(async () => confirmation.querySelector('button.is-danger').click());
     assert.deepEqual(calls.at(-1), ['deleteLocalProviderModel', ['confirmed-file']]);
   } finally {
     await mounted.dispose();

@@ -27,7 +27,7 @@ const HARNESS = `
   ));
 `;
 
-test('raised over Settings before the browser pane has loaded, the import dialog is drawn as its card', async (t) => {
+async function show(t, { root = '', ...viewport }) {
   const [bundle, styles] = await Promise.all([
     build({
       stdin: { resolveDir, loader: 'tsx', contents: HARNESS },
@@ -60,14 +60,21 @@ test('raised over Settings before the browser pane has loaded, the import dialog
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.setViewport({ width: 1200, height: 800 });
-  await page.setContent('<!doctype html><html><body style="margin:0"><div id="root"></div></body></html>');
+  t.after(() => assert.deepEqual(errors, []));
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.setViewport(viewport);
+  await page.setContent(`<!doctype html><html ${root}><body style="margin:0"><div id="root"></div></body></html>`);
   await page.addStyleTag({ content: styles.outputFiles[0].text });
   const css = bundle.outputFiles.find((file) => file.path.endsWith('.css'));
   if (css) await page.addStyleTag({ content: css.text });
   await page.addScriptTag({ content: 'window.process = { env: {}, platform: "win32", argv: [], versions: {} };' });
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
   await page.waitForSelector('.browser-import-dialog .browser-import-item');
+  return page;
+}
+
+test('raised over Settings before the browser pane has loaded, the import dialog is drawn as its card', async (t) => {
+  const page = await show(t, { width: 1200, height: 800 });
   const card = await page.evaluate(() => {
     const dialog = document.querySelector('.browser-import-dialog');
     const style = getComputedStyle(dialog);
@@ -79,9 +86,23 @@ test('raised over Settings before the browser pane has loaded, the import dialog
       primaryHeight: primary.height,
     };
   });
-  assert.deepEqual(errors, []);
   assert.ok(card.width <= 440, `the card's width: ${card.width}`);
   assert.notEqual(card.background, 'rgba(0, 0, 0, 0)', 'the card has its plate');
   assert.notEqual(card.radius, '0px', 'the card has its corners');
   assert.equal(card.primaryHeight, 32, 'the import button has its height');
+});
+
+test('on a phone it is a page behind a back arrow, and ends where the keyboard begins', async (t) => {
+  const page = await show(t, { width: 390, height: 800, root: 'data-mixdog-mobile-tabs' });
+  const box = (keyboard) =>
+    page.evaluate(async (keyboard) => {
+      const { documentElement: root } = document;
+      if (keyboard) root.dataset.mixdogKeyboard = 'open';
+      root.style.setProperty('--mx-visible-height', keyboard ? '480px' : '800px');
+      await Promise.allSettled(document.getAnimations().map((running) => running.finished));
+      const { left, top, width, height } = document.querySelector('.browser-import-dialog').getBoundingClientRect();
+      return [left, top, width, height];
+    }, keyboard);
+  assert.deepEqual(await box(false), [0, 0, 390, 800]);
+  assert.deepEqual(await box(true), [0, 0, 390, 480]);
 });

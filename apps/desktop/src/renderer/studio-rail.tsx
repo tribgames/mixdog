@@ -1,10 +1,9 @@
 // The Studio's settings in its pane's session panel: the board and model new runs use, the model's
 // options, the reference images and, on a lane that prices in credits, what the next run spends.
-import { LayoutGrid, Timer, Zap } from 'lucide-react';
+import { LayoutGrid, Sparkles, Timer, Zap } from 'lucide-react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
-import { OpenSelect } from './OpenSelect';
 import { ProgressSpinner } from './ProgressSpinner';
 import { RailSection } from './session-rail-parts';
 import { StudioReferenceChips } from './studio-composer';
@@ -22,6 +21,9 @@ import { StudioPriceCheck, StudioPriceSlot } from './studio-composer-popovers';
 import { StudioOptionSelect } from './studio-option-select';
 import type { StudioPrice } from './studio-price';
 import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
+import { Row } from './ui/group';
+import { Select } from './ui/select';
+import { Slider } from './ui/slider';
 
 function StudioRailBoard({
   boards,
@@ -34,40 +36,34 @@ function StudioRailBoard({
 }) {
   const current = boards.find((board) => board.id === boardId);
   return (
-    <OpenSelect
-      className="session-rail-select"
-      menuWidth="anchor"
-      ariaLabel={t('Target board')}
-      leading={<LayoutGrid size={14} aria-hidden="true" />}
-      value={current ? current.id : ''}
-      displayValue={current ? current.name : t('No board')}
-      options={[
-        { value: '', label: t('No board') },
-        ...boards.map((board) => ({ value: board.id, label: board.name })),
-      ]}
-      onChange={onSelect}
-    />
+    <Row size="sm" title={t('Board')} leading={<LayoutGrid size={14} aria-hidden="true" />}>
+      <Select
+        size="sm"
+        align="end"
+        menuMinWidth={232}
+        value={current ? current.id : ''}
+        options={[
+          { value: '', label: t('No board') },
+          ...boards.map((board) => ({ value: board.id, label: board.name })),
+        ]}
+        onChange={onSelect}
+      />
+    </Row>
   );
 }
 
 function StudioRailDuration({ slider }: { slider: StudioSliderRow }) {
-  const value = t('{{seconds}}s', { seconds: slider.value });
   return (
-    <label className="session-rail-row studio-rail-duration">
-      <Timer size={14} className="session-rail-ic" aria-hidden="true" />
-      <span>{slider.label}</span>
-      <input
-        type="range"
+    <Row size="sm" title={slider.label} leading={<Timer size={14} aria-hidden="true" />}>
+      <Slider
         min={slider.min}
         max={slider.max}
         value={slider.value}
+        format={(seconds) => t('{{seconds}}s', { seconds })}
         disabled={slider.disabled}
-        aria-label={slider.label}
-        aria-valuetext={value}
-        onChange={(event) => slider.onChange(Number(event.currentTarget.value))}
+        onChange={slider.onChange}
       />
-      <span className="studio-rail-value">{value}</span>
-    </label>
+    </Row>
   );
 }
 
@@ -108,11 +104,14 @@ function StudioRailCredits({
   }
   return (
     <>
-      <div className="session-rail-row">
-        <Zap size={14} className="session-rail-ic studio-credit-ic" aria-hidden="true" />
-        <span>{t('Credits')}</span>
+      <Row
+        size="sm"
+        title={t('Credits')}
+        leading={<Zap size={14} className="studio-credit-ic" aria-hidden="true" />}
+        layout="auto"
+      >
         <StudioPriceSlot>{spend}</StudioPriceSlot>
-      </div>
+      </Row>
       {count > 1 && price.credits !== null && (
         <p className="studio-rail-note">
           {t('{{credits}} each × {{items}}', {
@@ -234,13 +233,15 @@ export function StudioRail({
     <div className="session-rail-content studio-rail">
       <RailSection title={t('Info')} {...fold('info')}>
         <StudioRailBoard boards={boards} boardId={boardId} onSelect={onSelectBoard} />
-        <StudioModelSelect
-          entries={modelEntries}
-          lane={lane}
-          model={model}
-          emptyText={modelEmptyText}
-          onSelect={onSelectModel}
-        />
+        <Row size="sm" title={t('Model')} leading={<Sparkles size={14} aria-hidden="true" />}>
+          <StudioModelSelect
+            entries={modelEntries}
+            lane={lane}
+            model={model}
+            emptyText={modelEmptyText}
+            onSelect={onSelectModel}
+          />
+        </Row>
         {credits && <StudioRailCredits {...credits} />}
       </RailSection>
       {(rows.length > 0 || slider) && (

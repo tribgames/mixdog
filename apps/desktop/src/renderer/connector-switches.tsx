@@ -17,8 +17,8 @@ import { ErrorNotice, errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { createKeyedReadCache } from './keyed-read-cache';
 import { subscribeSetupChanges } from './setup-change-refresh';
-import { CompactSwitch } from './settings/capability-controls';
 import { emptyStateHost } from './empty-state-host';
+import { Switch } from './ui/switch';
 
 export type ConnectorSwitchApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
 interface ConnectorSwitch {
@@ -180,7 +180,7 @@ function ConnectorSwitches({
           expanded={Boolean(agentId) && opened.has(row.id)}
           busy={busy}
           onToggleOpened={() => toggleOpened(row.id)}
-          onToggle={(enabled) => void toggle(row.ids, enabled)}
+          onToggle={(enabled) => toggle(row.ids, enabled)}
           onChoose={(tool, permission) => void choose(row.ids[0], tool, permission)}
         />
       ))}
@@ -223,7 +223,7 @@ function ConnectorSwitchRow({
   expanded: boolean;
   busy: boolean;
   onToggleOpened: () => void;
-  onToggle: (enabled: boolean) => void;
+  onToggle: (enabled: boolean) => Promise<void>;
   onChoose: (tool: string, permission: ConnectorToolPermission) => void;
 }) {
   const changed = tools.filter((tool) => tool.explicit).length;
@@ -251,7 +251,7 @@ function ConnectorSwitchRow({
         ) : (
           <span className="connector-switch-name">{row.name}</span>
         )}
-        <CompactSwitch label={row.name} checked={row.enabled} disabled={busy} onChange={onToggle} />
+        <Switch label={row.name} checked={row.enabled} disabled={busy} onChange={onToggle} />
       </div>
       {expanded && (
         <ConnectorToolPermissions

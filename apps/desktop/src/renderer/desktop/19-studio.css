@@ -1841,9 +1841,6 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
   align-items: center;
   border-radius: var(--mx-radius-pill);
 }
-.studio-rail .studio-price-slot {
-  margin-left: auto;
-}
 /* More than one run may spend: Generate waits, and the notice above the card says why. */
 .studio-price[data-tone="warning"],
 .studio-rail-value[data-tone="warning"] {
@@ -1943,29 +1940,17 @@ html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
 .studio-option-chip .mx-select-trigger[aria-expanded="true"] svg {
   transform: none;
 }
-/* The Studio's settings in the session panel: a row's value at its end, before the pick mark,
-   centred on the row whether it is text or the price's spinner. */
+/* The Studio's settings in the session panel: what the next run spends at its row's end, centred on the row whether it
+   is text or the price's spinner. */
 .studio-rail .studio-rail-value {
   display: inline-flex;
   align-items: center;
   flex: none;
-  margin-left: auto;
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
+  font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-/* A long value (a voice's name and tags) gives way before the row's name. */
-.studio-rail .studio-rail-option .studio-rail-value {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--mx-text);
-}
-.studio-rail .studio-rail-option .mx-select-value {
-  flex: none;
 }
 .studio-rail .studio-rail-value[data-strong] {
   color: var(--mx-text);
@@ -1979,26 +1964,11 @@ html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
   flex: none;
   color: var(--mx-text-muted);
 }
-/* A row's value is its pick mark: every value ends on the panel's right line. */
-.studio-rail .session-rail-select > .mx-select-trigger > .studio-rail-value + svg {
-  display: none;
-}
 .studio-rail-note {
   margin: 0 0 2px 22px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-minor);
   font-variant-numeric: tabular-nums;
-}
-.studio-rail-duration > input[type="range"] {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 4px;
-  margin: 0 4px 0 8px;
-  accent-color: var(--mx-text);
-  cursor: pointer;
-}
-.studio-rail-duration > .studio-rail-value {
-  margin-left: 0;
 }
 .studio-rail .studio-refs {
   padding: 4px 0 6px;

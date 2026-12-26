@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type {
   ConversationImportJob,
   ConversationImportRow,
   ConversationImportSource,
 } from '../../shared/contract-import';
 import { t } from '../i18n';
-import { OpenSelect } from '../OpenSelect';
 import type { ImportListing } from './import-conversations-hooks';
 import {
   IMPORT_FAILURES_SHOWN,
@@ -23,6 +22,13 @@ import {
 } from './import-conversations-model';
 import { relativeWhen } from './relative-when';
 import { emptyStateHost } from '../empty-state-host';
+import { Checkbox } from '../ui/checkbox';
+import { Choice } from '../ui/choice';
+import type { DialogProps } from '../ui/dialog';
+import { SearchField } from '../ui/fields';
+import { Button } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
+import { Select } from '../ui/select';
 
 const NEAR_END_PX = 240;
 
@@ -38,7 +44,7 @@ const EMPTY_TITLES: Record<ConversationImportSource, () => string> = {
   cowork: () => t('No Cowork conversations to import'),
 };
 
-export function importHeading(job: ConversationImportJob | null, running: boolean): string {
+function importHeading(job: ConversationImportJob | null, running: boolean): string {
   if (!job) return t('Import conversations');
   if (running) return t('Importing conversations');
   if (job.state === 'stopped') return t('Import stopped');
@@ -54,17 +60,15 @@ export function ImportJobView({ job, running }: { job: ConversationImportJob; ru
 export function ImportPicker({
   listing,
   busy,
-  error,
   onChooseFile,
 }: {
   listing: ImportListing;
   busy: boolean;
-  error: string;
   onChooseFile(): void;
 }) {
   const { showEmpty } = listing;
   return (
-    <>
+    <div className="settings-import">
       <ImportToolbar listing={listing} busy={busy} />
       {!showEmpty && <ImportFilters listing={listing} busy={busy} />}
       {showEmpty ? (
@@ -72,41 +76,27 @@ export function ImportPicker({
       ) : (
         <ImportListView listing={listing} busy={busy} />
       )}
-      {error && (
-        <p className="settings-import-error" role="alert">
-          {error}
-        </p>
-      )}
-    </>
+    </div>
   );
 }
 
 function ImportToolbar({ listing, busy }: { listing: ImportListing; busy: boolean }) {
   return (
     <div className="settings-import-toolbar">
-      <fieldset className="settings-import-seg" aria-label={t('App to import from')}>
-        {SOURCES.map((entry) => (
-          <button
-            key={entry.value}
-            type="button"
-            aria-pressed={listing.source === entry.value}
-            disabled={busy}
-            onClick={() => listing.selectSource(entry.value)}
-          >
-            {entry.label}
-          </button>
-        ))}
-      </fieldset>
+      <Segmented
+        label={t('App to import from')}
+        value={listing.source}
+        options={SOURCES}
+        disabled={busy}
+        onChange={listing.selectSource}
+      />
       {!listing.showEmpty && (
-        <input
-          type="search"
-          className="settings-import-search"
+        <SearchField
+          label={t('Search conversations')}
           value={listing.query}
           disabled={busy}
-          aria-label={t('Search conversations')}
           placeholder={t('Search conversations')}
-          spellCheck={false}
-          onChange={(event) => listing.setQuery(event.target.value)}
+          onChange={listing.setQuery}
         />
       )}
     </div>
@@ -116,9 +106,8 @@ function ImportToolbar({ listing, busy }: { listing: ImportListing; busy: boolea
 function ImportFilters({ listing, busy }: { listing: ImportListing; busy: boolean }) {
   return (
     <div className="settings-import-filters">
-      <OpenSelect
-        className="settings-select"
-        ariaLabel={t('Project')}
+      <Select
+        label={t('Project')}
         value={listing.project}
         disabled={busy}
         options={[
@@ -130,9 +119,8 @@ function ImportFilters({ listing, busy }: { listing: ImportListing; busy: boolea
         ]}
         onChange={listing.setProject}
       />
-      <OpenSelect
-        className="settings-select"
-        ariaLabel={t('Time range')}
+      <Select
+        label={t('Time range')}
         value={listing.range}
         disabled={busy}
         options={IMPORT_TIME_RANGES.map((entry) => ({ value: entry.value, label: entry.label() }))}
@@ -150,35 +138,31 @@ function ImportEmptyState({ listing, onChooseFile }: { listing: ImportListing; o
       <p>{t('No conversations were found in:')}</p>
       <code>{listing.list?.searchedRoot}</code>
       <p>{t('If you use {{app}} somewhere else, choose a file yourself.', { app: sourceName })}</p>
-      <button type="button" className="settings-import-secondary" onClick={onChooseFile}>
-        {t('Choose file…')}
-      </button>
+      <Button onClick={onChooseFile}>{t('Choose file…')}</Button>
     </div>
   );
 }
 
 function ImportListView({ listing, busy }: { listing: ImportListing; busy: boolean }) {
   const { list, rows, selection, setSelection, pinned, allState, selectableCount, settled, canSelectAll } = listing;
-  const selectAllRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (selectAllRef.current) selectAllRef.current.indeterminate = allState === 'mixed';
-  }, [allState]);
   const pinnedLocked = (id: string) => id === pinned?.id && selection.all;
   const firstLoad = listing.loading && !list;
 
   return (
     <>
       <div className="settings-import-select-all">
-        <label>
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            checked={allState === 'all'}
-            disabled={busy || !canSelectAll || selectableCount === 0}
-            onChange={() => setSelection((current) => toggleSelectAll(current, selectableCount))}
-          />
-          <span>{t('Select all conversations')}</span>
-        </label>
+        <Choice
+          control={
+            <Checkbox
+              checked={allState === 'all'}
+              mixed={allState === 'mixed'}
+              disabled={busy || !canSelectAll || selectableCount === 0}
+              onChange={() => setSelection((current) => toggleSelectAll(current, selectableCount))}
+            />
+          }
+        >
+          {t('Select all conversations')}
+        </Choice>
         <span className="settings-import-count">
           {list ? t('{{count}} conversations', { count: list.matchedCount }) : ''}
         </span>
@@ -243,11 +227,12 @@ function ImportRow({
   onToggle(): void;
 }) {
   return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the Checkbox inside is the control
     <label
       className="settings-import-item"
       title={row.warnings.length ? row.warnings.map(importCodeMessage).join('\n') : undefined}
     >
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={onToggle} />
+      <Checkbox checked={checked} disabled={disabled} onChange={onToggle} />
       <span className="settings-import-item-title">
         {row.starred && (
           <span role="img" aria-label={t('Imported: Starred')} title={t('Imported: Starred')}>
@@ -328,13 +313,9 @@ function ImportSummary({ job }: { job: ConversationImportJob }) {
               ))}
             </ul>
             {entry.count > IMPORT_FAILURES_SHOWN && (
-              <button
-                type="button"
-                className="settings-import-failed-toggle"
-                onClick={() => toggleExpanded(entry.code)}
-              >
+              <Button variant="quiet" size="sm" onClick={() => toggleExpanded(entry.code)}>
                 {expanded.has(entry.code) ? t('Show less') : `${t('Show all')} (${entry.count})`}
-              </button>
+              </Button>
             )}
           </li>
         ))}
@@ -346,7 +327,18 @@ function ImportSummary({ job }: { job: ConversationImportJob }) {
   );
 }
 
-interface FooterProps {
+/** The dialog's title, words and buttons at each stage of an import. */
+export function importFrame({
+  batchJob,
+  running,
+  showEmpty,
+  selectedCount,
+  canContinue,
+  busy,
+  onStop,
+  onViewChats,
+  onStart,
+}: {
   batchJob: ConversationImportJob | null;
   running: boolean;
   showEmpty: boolean;
@@ -355,79 +347,42 @@ interface FooterProps {
   busy: boolean;
   onStop(): void;
   onViewChats(): void;
-  onClose(): void;
   onStart(): void;
-}
-
-export function ImportFooterContent(props: FooterProps) {
-  const { batchJob, running, showEmpty, selectedCount, canContinue, busy, onStop, onViewChats, onClose, onStart } =
-    props;
-  if (batchJob && running) return <RunningFooter job={batchJob} onStop={onStop} />;
-  if (batchJob) return <FinishedFooter job={batchJob} onViewChats={onViewChats} onClose={onClose} />;
-  if (showEmpty) {
-    return (
-      <>
-        <small />
-        <button type="button" onClick={onClose}>
-          {t('Close')}
-        </button>
-      </>
-    );
+}): Pick<DialogProps, 'title' | 'text' | 'left' | 'cancel'> & {
+  main?: { label: string; disabled?: boolean; busy?: boolean; onClick(): void };
+} {
+  const title = importHeading(batchJob, running);
+  if (batchJob && running) {
+    const stopping = batchJob.state === 'stopping';
+    return {
+      title,
+      text: t('Keeps running in the background if you close this'),
+      left: (
+        <Button variant="quiet" disabled={stopping} onClick={onStop}>
+          {stopping ? t('Stopping…') : t('Stop')}
+        </Button>
+      ),
+      cancel: t('Close'),
+    };
   }
-  return (
-    <>
-      <small>{t('Only messages and short tool notes are copied; the original files stay unchanged.')}</small>
-      <div className="settings-import-actions">
-        <button type="button" onClick={onClose}>
-          {t('Cancel')}
-        </button>
-        <button type="button" className="primary" disabled={selectedCount === 0 || busy} onClick={onStart}>
-          {busy ? t('Importing…') : importButtonLabel(selectedCount, canContinue)}
-        </button>
-      </div>
-    </>
-  );
-}
-
-function RunningFooter({ job, onStop }: { job: ConversationImportJob; onStop(): void }) {
-  return (
-    <>
-      <small>{t('Keeps running in the background if you close this')}</small>
-      <button type="button" disabled={job.state === 'stopping'} onClick={onStop}>
-        {job.state === 'stopping' ? t('Stopping…') : t('Stop')}
-      </button>
-    </>
-  );
-}
-
-function FinishedFooter({
-  job,
-  onViewChats,
-  onClose,
-}: {
-  job: ConversationImportJob;
-  onViewChats(): void;
-  onClose(): void;
-}) {
-  return (
-    <>
-      <small>
-        {job.byProject
-          .filter((entry) => entry.imported > 0)
-          .map((entry) =>
-            t('{{project}} {{number}}', { project: projectLabel(entry.projectPath), number: entry.imported })
-          )
-          .join(' · ')}
-      </small>
-      {job.imported > 0 ? (
-        <button type="button" className="primary" onClick={onViewChats}>
-          {t('View chats')}
-        </button>
-      ) : (
-        <button type="button" onClick={onClose}>
-          {t('Close')}
-        </button>
-      )}
-    </>
-  );
+  if (batchJob) {
+    const text = batchJob.byProject
+      .filter((entry) => entry.imported > 0)
+      .map((entry) => t('{{project}} {{number}}', { project: projectLabel(entry.projectPath), number: entry.imported }))
+      .join(' · ');
+    return batchJob.imported > 0
+      ? { title, text, cancel: false, main: { label: t('View chats'), onClick: onViewChats } }
+      : { title, text, cancel: t('Close') };
+  }
+  if (showEmpty) return { title, cancel: t('Close') };
+  return {
+    title,
+    text: t('Only messages and short tool notes are copied; the original files stay unchanged.'),
+    main: {
+      label: busy ? t('Importing…') : importButtonLabel(selectedCount, canContinue),
+      busy,
+      disabled: selectedCount === 0,
+      onClick: onStart,
+    },
+  };
 }

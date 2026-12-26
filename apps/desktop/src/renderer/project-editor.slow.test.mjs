@@ -197,15 +197,23 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
     await page.evaluate((name) => {
       [...document.querySelectorAll('.projects-row')].find((row) => row.textContent.includes(name)).click();
     }, name);
-    await page.waitForSelector('.projects-edit-dialog');
+    await page.waitForSelector('.mx-dialog-card');
   };
   const close = async () => {
-    await page.waitForFunction(() => {
-      const button = document.querySelector('.projects-edit-dialog button.secondary');
-      return button && !button.disabled;
-    });
-    await page.click('.projects-edit-dialog button.secondary');
-    await page.waitForSelector('.projects-edit-dialog', { hidden: true });
+    await page.waitForSelector('.mx-dialog-foot .is-quiet:not(:disabled)');
+    await page.click('.mx-dialog-foot .is-quiet');
+    await page.waitForSelector('.mx-dialog-card', { hidden: true });
+  };
+  const TEXT = '.mx-dialog-card div[aria-busy] textarea';
+  const SAVE = '.projects-memory-actions button:not(.is-quiet-danger)';
+  const DELETE = '.projects-memory-actions .is-quiet-danger';
+  /** The first row's scope. */
+  const pickScope = async (name) => {
+    await page.click('[aria-label="Memory scope"]');
+    await page.waitForSelector('[role="option"]');
+    await page.evaluate((name) => {
+      [...document.querySelectorAll('[role="option"]')].find((option) => option.textContent === name).click();
+    }, name);
   };
   const settle = async (index, entries) => {
     await page.evaluate(
@@ -228,7 +236,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   const alpha = { id: 1, summary: 'Alpha memory', project_id: 'alpha-scope', index_revision: 'alpha-v1' };
   const beta = { id: 1, summary: 'Beta memory', project_id: 'beta-scope', index_revision: 'beta-v1' };
   await open('Alpha');
-  assert.equal(await page.$eval('.projects-edit-dialog', (el) => /Loading|로딩/.test(el.textContent)), true);
+  assert.equal(await page.$eval('.mx-dialog-card', (el) => /Loading|로딩/.test(el.textContent)), true);
   assert.equal(await page.$('[aria-label="Instructions markdown"]'), null);
   await close();
   await open('Beta');
@@ -243,41 +251,43 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
     { scope: '*', paths: ['a', 'b', 'empty'] }
   );
   await settle(0, [alpha, beta]);
-  await page.waitForFunction(() => document.querySelector('.core-memory-edit textarea')?.value === 'Alpha memory');
+  await page.waitForFunction((text) => document.querySelector(text)?.value === 'Alpha memory', {}, TEXT);
   // Saving an unchanged cached form must not overwrite newer disk content.
-  await page.click('.projects-edit-dialog button[type="submit"]');
-  await page.waitForSelector('.projects-edit-dialog', { hidden: true });
+  await page.click('.mx-dialog-card button[type="submit"]');
+  await page.waitForSelector('.mx-dialog-card', { hidden: true });
   assert.equal(await page.evaluate(() => window.fixture.writes.length), 0);
   await open('Beta');
-  assert.equal(await page.$eval('.core-memory-edit textarea', (el) => el.value), 'Beta memory');
+  assert.equal(await page.$eval(TEXT, (el) => el.value), 'Beta memory');
   await close();
   await open('Empty');
-  assert.equal(await page.$eval('.projects-memory-editor', (el) => el.getAttribute('aria-busy')), 'false');
-  assert.equal(await page.$('.core-memory-edit'), null);
+  assert.equal(await page.$eval('.mx-dialog-card div[aria-busy]', (el) => el.getAttribute('aria-busy')), 'false');
+  assert.equal(await page.$(TEXT), null);
   await close();
   await open('Alpha');
   assert.equal(await page.evaluate(() => window.fixture.reads.length), 1);
   // Switching destinations closes the portal but retains the warmed catalog.
-  await page.click('[data-activity-more]');
-  await page.click('[data-action-id="workflows"]');
-  await page.waitForSelector('.projects-edit-dialog', { hidden: true });
+  // The open editor keeps presses off the page behind it, so the page is told, as by a shortcut.
+  await page.$eval('[data-activity-more]', (button) => button.click());
+  await page.waitForSelector('[data-action-id="workflows"]');
+  await page.$eval('[data-action-id="workflows"]', (button) => button.click());
+  await page.waitForSelector('.mx-dialog-card', { hidden: true });
   await page.waitForSelector('.projects-pane[data-surface-active="false"]');
   await page.click('[data-side-view="projects"]');
   await page.waitForFunction(() => window.fixture.reads.length === 2);
   await open('Alpha');
   assert.equal(
-    await page.$eval('.core-memory-edit textarea', (el) => el.value),
+    await page.$eval(TEXT, (el) => el.value),
     'Alpha memory',
     'a pending background refresh must not hide cached text'
   );
-  await page.$eval('.core-memory-edit textarea', (el) => {
+  await page.$eval(TEXT, (el) => {
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   });
-  await page.type('.core-memory-edit textarea', ' edited');
+  await page.type(TEXT, ' edited');
   assert.deepEqual(pageErrors, [], 'typing into a cached memory must not unmount the editor');
-  await page.select('[aria-label="Memory scope"]', '');
-  await page.click('.core-memory-actions button');
+  await pickScope('Common');
+  await page.click(SAVE);
   await page.waitForFunction(() => window.fixture.writes.length === 1);
   assert.deepEqual(
     await page.evaluate(() => ({
@@ -302,16 +312,16 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   await page.waitForFunction(() => window.fixture.reads.length === 3);
   const moved = { id: 1, summary: 'Alpha memory edited', project_id: null, index_revision: 'common-v2' };
   await settle(2, [moved, beta]);
-  await page.waitForFunction(() => !document.querySelector('.core-memory-edit'));
+  await page.waitForSelector(TEXT, { hidden: true });
   await close();
   // A pre-save refresh finishing later cannot undo the move in the cache.
   await settle(1, [alpha, beta]);
   await open('Common Memory');
-  assert.equal(await page.$eval('.core-memory-edit textarea', (el) => el.value), 'Alpha memory edited');
+  assert.equal(await page.$eval(TEXT, (el) => el.value), 'Alpha memory edited');
   assert.equal(await page.evaluate(() => window.fixture.reads.length), 3);
-  await page.click('.core-memory-actions button.danger');
+  await page.click(DELETE);
   assert.equal(await page.evaluate(() => window.fixture.writes.length), 1);
-  await page.click('.core-memory-actions button.danger');
+  await page.click(DELETE);
   await page.waitForFunction(() => window.fixture.writes.length === 2);
   assert.deepEqual(
     await page.evaluate(() => ({
@@ -323,11 +333,11 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   );
   await page.waitForFunction(() => window.fixture.reads.length === 4);
   await settle(3, [beta]);
-  await page.waitForFunction(() => !document.querySelector('.core-memory-edit'));
+  await page.waitForSelector(TEXT, { hidden: true });
   await page.click('[aria-label="Add memory"]');
-  await page.type('.projects-memory-add-row textarea', 'New Beta rule');
-  await page.select('.projects-memory-add-row select', 'b');
-  await page.click('.projects-memory-add-row .core-memory-actions button');
+  await page.type(TEXT, 'New Beta rule');
+  await pickScope('Beta');
+  await page.click('.projects-memory-actions button:last-child');
   await page.waitForFunction(() => window.fixture.reads.length === 5);
   assert.deepEqual(await page.evaluate(() => window.fixture.writes[2]), {
     action: 'core',
@@ -341,20 +351,17 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
     { ...beta, index_revision: 'beta-v2' },
     { id: 2, summary: 'New Beta rule', project_id: 'beta-scope', index_revision: 'beta-v2' },
   ]);
-  await page.waitForSelector('.projects-memory-add-row', { hidden: true });
+  await page.waitForSelector(TEXT, { hidden: true });
   await close();
   await open('Beta');
-  assert.deepEqual(await page.$$eval('.core-memory-edit textarea', (els) => els.map((el) => el.value)), [
-    'Beta memory',
-    'New Beta rule',
-  ]);
-  await page.select('.core-memory-edit select', 'a');
-  await page.click('.core-memory-edit .core-memory-actions button');
-  await page.waitForSelector('.projects-edit-dialog .error-notice [aria-expanded]');
-  await page.click('.projects-edit-dialog .error-notice [aria-expanded]');
+  assert.deepEqual(await page.$$eval(TEXT, (els) => els.map((el) => el.value)), ['Beta memory', 'New Beta rule']);
+  await pickScope('Alpha');
+  await page.click(SAVE);
+  await page.waitForSelector('.mx-dialog-card .error-notice [aria-expanded]');
+  await page.click('.mx-dialog-card .error-notice [aria-expanded]');
   await page.waitForFunction(() =>
     document
-      .querySelector('.projects-edit-dialog .error-notice-details')
+      .querySelector('.mx-dialog-card .error-notice-details')
       ?.textContent.includes('Destination memory scope changed')
   );
   assert.deepEqual(
@@ -364,10 +371,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
     }),
     { target_project_id: 'alpha-scope', destination_cwd: 'a', index_revision: 'beta-v2' }
   );
-  assert.deepEqual(await page.$$eval('.core-memory-edit textarea', (els) => els.map((el) => el.value)), [
-    'Beta memory',
-    'New Beta rule',
-  ]);
+  assert.deepEqual(await page.$$eval(TEXT, (els) => els.map((el) => el.value)), ['Beta memory', 'New Beta rule']);
   assert.equal(await page.evaluate(() => window.fixture.reads.length), 5);
   assert.deepEqual(pageErrors, []);
 });

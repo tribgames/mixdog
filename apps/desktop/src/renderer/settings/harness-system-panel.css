@@ -7,44 +7,7 @@
   line-height: var(--mx-line-meta);
 }
 
-.harness-system-preview-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-height: 28px;
-  padding: 0 7px;
-  margin: -2px -7px -2px 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    color var(--mx-motion-ink),
-    background-color var(--mx-motion-ink);
-}
-
-.harness-system-preview-btn:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-
-.harness-system-preview-btn:active:not(:disabled) {
-  background: var(--mx-pressed);
-}
-
-.harness-system-preview-btn:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-
-.harness-system-preview-btn:focus-visible,
-.harness-system-grip:focus-visible,
-.harness-system-preview-back:focus-visible {
+.harness-system-grip:focus-visible {
   outline: 1.5px solid var(--mx-focus);
   outline-offset: -1px;
 }
@@ -87,29 +50,6 @@
   gap: 4px;
 }
 
-.harness-system-preview-back {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  margin-left: -6px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-icon-muted);
-  cursor: pointer;
-  transition:
-    background-color var(--mx-motion-ink),
-    color var(--mx-motion-ink);
-}
-
-.harness-system-preview-back:hover {
-  background: var(--mx-hover);
-  color: var(--mx-text);
-}
-
 .harness-system-preview-title {
   margin: 0;
   min-width: 0;
@@ -135,20 +75,13 @@
   padding: 14px 16px 16px;
 }
 
-html[data-mixdog-mobile-tabs] .harness-system-grip,
-html[data-mixdog-mobile-tabs] .harness-system-preview-back {
+html[data-mixdog-mobile-tabs] .harness-system-grip {
   width: 36px;
   height: 36px;
 }
 
-html[data-mixdog-mobile-tabs] .harness-system-preview-btn {
-  min-height: 36px;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .harness-system-preview-btn,
-  .harness-system-grip,
-  .harness-system-preview-back {
+  .harness-system-grip {
     transition: none;
   }
 }

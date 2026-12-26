@@ -1,11 +1,3 @@
-/* Settings → Appearance (appearance-panel.tsx). Rows, sliders and the footer
-   reuse the Skin page's classes (skin-panel.css). */
-.appearance-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
 /* Notes and the swatch row under the picker rows: the card's own row rhythm
    (rows pad 20px), so the last line never meets the card's bottom edge. */
 .appearance-theme-notes {

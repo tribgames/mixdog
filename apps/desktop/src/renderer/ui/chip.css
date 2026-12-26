@@ -1,0 +1,99 @@
+/* Chips (chip.tsx). `:not(#_)`: see field.css. */
+.mx-chip {
+  box-sizing: border-box;
+  flex: none;
+  max-width: 100%;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text-muted);
+  background: var(--mx-hover);
+  font: var(--mx-weight-regular) var(--mx-font-meta) / 1 var(--mx-font-sans);
+  white-space: nowrap;
+}
+.mx-chip > i {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+/* Healthy is the resting state: its dot alone carries the green. */
+.mx-chip[data-tone="ok"] > i {
+  background: var(--mx-success);
+}
+.mx-chip[data-tone="warn"] {
+  color: var(--mx-warning);
+  background: color-mix(in srgb, var(--mx-warning) 10%, transparent);
+}
+.mx-chip[data-tone="bad"] {
+  color: var(--mx-danger);
+  background: color-mix(in srgb, var(--mx-danger) 10%, transparent);
+}
+.mx-chip[data-tone="key"] {
+  color: var(--mx-accent);
+  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
+}
+.mx-chip-button:not(#_) {
+  box-sizing: border-box;
+  flex: none;
+  max-width: 100%;
+  height: var(--mx-field-height-sm);
+  min-height: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-text-muted);
+  background: none;
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border);
+  font: var(--mx-weight-regular) var(--mx-font-meta) / var(--mx-line-meta) var(--mx-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mx-chip-button:not(#_) > svg {
+  flex: none;
+  margin-inline-end: -4px;
+  color: var(--mx-icon-muted);
+}
+.mx-chip-button:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.mx-chip-button:not(#_):is(.is-held, [aria-pressed="true"]) {
+  color: var(--mx-text);
+  background: var(--mx-pressed);
+  box-shadow: none;
+}
+.mx-chip-button:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+.mx-chip-button:not(#_):disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+/* The system's palette drops fills and shadows; a pressed one is outlined with every other (shell-overrides.css). */
+@media (forced-colors: active) {
+  .mx-chip {
+    border: 1px solid CanvasText;
+  }
+  .mx-chip > i:not(#_) {
+    background: CanvasText;
+  }
+  .mx-chip-button:not(#_) {
+    border: 1px solid ButtonText;
+  }
+  .mx-chip-button:not(#_):disabled {
+    opacity: 1;
+    border-color: GrayText;
+    color: GrayText;
+  }
+}

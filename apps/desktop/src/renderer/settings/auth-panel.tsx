@@ -1,7 +1,6 @@
 import { emptyStateHost } from '../empty-state-host';
-import { Globe, KeyRound, MoreHorizontal, Search } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { Globe, KeyRound, MoreHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
   DesktopApi,
@@ -11,12 +10,10 @@ import type {
 } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
-import { useMobileBack } from '../mobile-back';
-import { scrimDismiss } from '../scrim-dismiss';
 import { ScmContextMenu, type ScmContextMenuState } from '../ScmContextMenu';
 import { BrowserImportDialog } from '../BrowserImportDialog';
-import { DialogBackButton } from '../ui/primitives';
-import { ActionButton, Group, SettingsConfirmDialog, ToggleRow } from './capability-controls';
+import { Button, IconButton } from '../ui/primitives';
+import { SettingsConfirmDialog, ToggleRow } from './capability-controls';
 import { BrowserPermissionsGroup } from './browser-permissions';
 import { CookieAutoImportGroup } from './cookie-auto-import';
 import { type AuthFilter, type AuthRow, authCounts, filterAuthRows, mergeAuthRows } from './auth-rows';
@@ -24,6 +21,11 @@ import { loginSavePayload } from './auth-login-draft';
 import { writeDesktopStatus } from './desktop-status-cache';
 import { useDesktopStatus } from './use-desktop-status';
 import { watchSettingsRead } from './read-recovery';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
+import { PasswordField, SearchField, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Segmented } from '../ui/segments';
 
 type AuthApi = Partial<DesktopApi>;
 
@@ -119,8 +121,10 @@ function LoginList({
   const preferred: AuthFilter = filter ?? (counts.password === 0 && counts.cookies > 0 ? 'cookies' : 'password');
   const activeFilter: AuthFilter = preferred === 'cookies' && counts.cookies === 0 ? 'password' : preferred;
   const shown = filterAuthRows(rows, activeFilter, query);
-  const filters: Array<[AuthFilter, string, number]> = [['password', t('Saved password'), counts.password]];
-  if (counts.cookies > 0) filters.push(['cookies', t('Stay signed in only'), counts.cookies]);
+  const filters: Array<{ value: AuthFilter; label: string; count: number }> = [
+    { value: 'password', label: t('Saved password'), count: counts.password },
+  ];
+  if (counts.cookies > 0) filters.push({ value: 'cookies', label: t('Stay signed in only'), count: counts.cookies });
   let emptyMessage: string | null = null;
   if (!loaded) emptyMessage = t('Loading…');
   else if (noLogins) emptyMessage = t('No logins yet. Import from Chrome for agent sign-in (1 approval).');
@@ -128,39 +132,26 @@ function LoginList({
   return (
     <>
       {loaded && !noLogins && (
-        <>
-          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted */}
-          <div className="auth-seg" role="group" aria-label={t('Logins')}>
-            {filters.map(([value, label, count]) => (
-              <button
-                type="button"
-                key={value}
-                aria-pressed={activeFilter === value}
-                onClick={() => {
-                  setFilter(value);
-                  setVisible(INITIAL_ROWS);
-                }}
-              >
-                {label} {count}
-              </button>
-            ))}
-          </div>
-          <label className="auth-search">
-            <Search size={14} aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              placeholder={t('Search sites and usernames')}
-              aria-label={t('Search sites and usernames')}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisible(INITIAL_ROWS);
-              }}
-            />
-          </label>
-        </>
+        <div className="auth-filter">
+          <Segmented
+            label={t('Logins')}
+            value={activeFilter}
+            options={filters}
+            onChange={(value) => {
+              setFilter(value);
+              setVisible(INITIAL_ROWS);
+            }}
+          />
+          <SearchField
+            value={query}
+            placeholder={t('Search sites and usernames')}
+            label={t('Search sites and usernames')}
+            onChange={(value) => {
+              setQuery(value);
+              setVisible(INITIAL_ROWS);
+            }}
+          />
+        </div>
       )}
       {emptyMessage !== null ? (
         <p className="settings-empty mx-empty-state" ref={emptyStateHost}>
@@ -176,40 +167,35 @@ function LoginList({
               <span className="auth-row-copy">
                 <b>{row.host}</b>
                 <small>
-                  {row.linked && <span className="auth-pill auth-pill-linked">{row.linked.provider}</span>}
+                  {row.linked && <Chip tone="key">{row.linked.provider}</Chip>}
                   {row.username ? <span className="auth-user">{row.username}</span> : null}
                   {row.hasPassword && (
-                    <span className="auth-pill auth-pill-key">
+                    <Chip tone="ok">
                       <KeyRound size={12} aria-hidden="true" /> {t('Password')}
-                    </span>
+                    </Chip>
                   )}
-                  {row.hasTotp && <span className="auth-pill auth-pill-otp">{t('Authenticator key')}</span>}
-                  {row.cookies > 0 && (
-                    <span className="auth-pill">{t('Cookies {{count}}', { count: row.cookies })}</span>
-                  )}
-                  {row.loggedOut && <span className="auth-pill auth-pill-off">{t('Signed out')}</span>}
+                  {row.hasTotp && <Chip tone="key">{t('Authenticator key')}</Chip>}
+                  {row.cookies > 0 && <Chip>{t('Cookies {{count}}', { count: row.cookies })}</Chip>}
+                  {row.loggedOut && <Chip tone="warn">{t('Signed out')}</Chip>}
                   <span className="auth-source">· {sourceText(row)}</span>
                 </small>
               </span>
-              <button
-                type="button"
-                className="auth-row-menu"
-                aria-label={t('Edit login')}
+              <IconButton
+                icon={<MoreHorizontal size={16} aria-hidden="true" />}
+                label={t('Edit login')}
                 disabled={busy}
                 onClick={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();
                   onOpenMenu(row, { x: rect.right, y: rect.bottom });
                 }}
-              >
-                <MoreHorizontal size={16} aria-hidden="true" />
-              </button>
+              />
             </li>
           ))}
           {shown.length > visible && (
             <li>
-              <button type="button" className="auth-more" onClick={() => setVisible((count) => count + INITIAL_ROWS)}>
+              <Button variant="quiet" onClick={() => setVisible((count) => count + INITIAL_ROWS)}>
                 {t('Show {{count}} more', { count: shown.length - visible })}
-              </button>
+              </Button>
             </li>
           )}
         </ul>
@@ -346,14 +332,14 @@ export function AuthPanel({ api = window.mixdogDesktop, active = true }: { api?:
         title={t('Logins')}
         actions={
           <div className="auth-tools">
-            <ActionButton
-              primary={noLogins}
+            <Button
+              variant={noLogins ? 'primary' : 'secondary'}
               disabled={!api.browserProfileImportSources}
               onClick={() => setImportOpen(true)}
             >
               {t('Import')}
-            </ActionButton>
-            <ActionButton onClick={() => setDialog({ login: null })}>{t('Add')}</ActionButton>
+            </Button>
+            <Button onClick={() => setDialog({ login: null })}>{t('Add')}</Button>
           </div>
         }
       >
@@ -370,14 +356,15 @@ export function AuthPanel({ api = window.mixdogDesktop, active = true }: { api?:
       <BrowserPermissionsGroup api={api} active={active} />
 
       {!noLogins && logins !== null && (
-        <button
-          type="button"
-          className="auth-clear-all"
-          disabled={busy || !api.browserClearSignIns}
-          onClick={() => setConfirmClear(true)}
-        >
-          {t('Clear all saved logins')}
-        </button>
+        <div>
+          <Button
+            variant="quiet-danger"
+            disabled={busy || !api.browserClearSignIns}
+            onClick={() => setConfirmClear(true)}
+          >
+            {t('Clear all saved logins')}
+          </Button>
+        </div>
       )}
 
       <ScmContextMenu state={menu} onClose={() => setMenu(null)} />
@@ -405,7 +392,6 @@ export function AuthPanel({ api = window.mixdogDesktop, active = true }: { api?:
       />
       {confirmClear && (
         <SettingsConfirmDialog
-          portal
           options={{
             title: t('Clear all saved logins?'),
             description: t(
@@ -442,21 +428,12 @@ function LoginDialog({
     note?: string;
   }): void;
 }) {
-  const titleId = useId();
   const [site, setSite] = useState(() => (login ? login.origin.replace(/^https?:\/\//, '') : ''));
   const [username, setUsername] = useState(login?.username ?? '');
   const [password, setPassword] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const [totpCleared, setTotpCleared] = useState(false);
   const [note, setNote] = useState(login?.note ?? '');
-  useMobileBack(
-    true,
-    () => {
-      if (busy) return false;
-      onClose();
-    },
-    'modal'
-  );
 
   const submit = () => {
     onSave(
@@ -472,123 +449,70 @@ function LoginDialog({
     );
   };
 
-  return createPortal(
-    <div className="settings-oauth-layer" {...scrimDismiss(() => !busy && onClose())}>
-      <section
-        className="conn-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-settings-nested-dialog
-      >
-        <header>
-          <DialogBackButton onClick={onClose} disabled={busy} />
-          <div>
-            <h3 id={titleId}>{login ? t('Edit saved login') : t('Add login')}</h3>
-            <p>{t('Use this login only on this site.')}</p>
-          </div>
-        </header>
-        <div className="conn-stack">
-          <label className="conn-field">
-            <span>{t('Site')}</span>
-            <input
-              className="conn-input"
-              data-autofocus
-              autoComplete="off"
-              spellCheck={false}
-              value={site}
-              onChange={(event) => setSite(event.currentTarget.value)}
-            />
-          </label>
-          <label className="conn-field">
-            <span>{t('Username or email')}</span>
-            <input
-              className="conn-input"
-              autoComplete="off"
-              spellCheck={false}
-              value={username}
-              onChange={(event) => setUsername(event.currentTarget.value)}
-            />
-          </label>
-          <label className="conn-field">
-            <span>{t('Password')}</span>
-            <input
-              className="conn-input"
-              type="password"
-              autoComplete="new-password"
-              placeholder={login ? t('Leave blank to keep the saved password.') : ''}
-              value={password}
-              onChange={(event) => setPassword(event.currentTarget.value)}
-            />
-          </label>
-          <label className="conn-field">
-            <span>{t('Authenticator app key (optional)')}</span>
-            <input
-              className="conn-input"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={t('Key under the QR code, or an otpauth:// address')}
-              disabled={totpCleared}
-              value={totpSecret}
-              onChange={(event) => {
-                setTotpSecret(event.currentTarget.value);
-                setTotpCleared(false);
-              }}
-            />
-            {/* Editing a login with a saved key: the field is blank (the key
-                is never shown), so an unchanged edit must not wipe it. An
-                explicit removal is the only way to clear it here. */}
-            {login?.hasTotp &&
-              (totpCleared ? (
-                <span className="auth-field-note">
-                  {t('The authenticator key will be removed when you save.')}
-                  <button type="button" className="conn-link" onClick={() => setTotpCleared(false)}>
-                    {t('Undo')}
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="conn-link auth-field-note"
-                  onClick={() => {
-                    setTotpCleared(true);
-                    setTotpSecret('');
-                  }}
-                >
-                  {t('Remove authenticator key')}
-                </button>
-              ))}
-          </label>
-          <label className="conn-field">
-            <span>{t('Note (optional)')}</span>
-            <input
-              className="conn-input"
-              autoComplete="off"
-              value={note}
-              onChange={(event) => setNote(event.currentTarget.value)}
-            />
-          </label>
-          <div className="auth-dialog-help">
-            <KeyRound size={12} aria-hidden="true" />
-            {t('Encrypted and never shown to the agent.')}
-          </div>
-        </div>
-        <footer>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" disabled={busy} data-settings-nested-close onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="conn-btn conn-btn--primary"
-            disabled={busy || !site.trim() || !username.trim() || (!login && !password)}
-            onClick={submit}
-          >
-            {t('Save')}
-          </button>
-        </footer>
-      </section>
-    </div>,
-    document.body
+  return (
+    <Dialog
+      size="small"
+      title={login ? t('Edit saved login') : t('Add login')}
+      text={t('Use this login only on this site.')}
+      locked={busy}
+      onClose={onClose}
+      onSubmit={submit}
+      main={{ label: t('Save'), disabled: !site.trim() || !username.trim() || (!login && !password) }}
+    >
+      <Group>
+        <Row title={t('Site')}>
+          <TextField autoComplete="off" spellCheck={false} value={site} onChange={setSite} />
+        </Row>
+        <Row title={t('Username or email')}>
+          <TextField autoComplete="off" spellCheck={false} value={username} onChange={setUsername} />
+        </Row>
+        <Row title={t('Password')} layout={login ? 'wide' : 'value'}>
+          <PasswordField
+            autoComplete="new-password"
+            placeholder={login ? t('Leave blank to keep the saved password.') : ''}
+            value={password}
+            onChange={setPassword}
+          />
+        </Row>
+        <Row title={t('Authenticator app key (optional)')} layout="wide">
+          <TextField
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={t('Key under the QR code, or an otpauth:// address')}
+            disabled={totpCleared}
+            value={totpSecret}
+            onChange={(value) => {
+              setTotpSecret(value);
+              setTotpCleared(false);
+            }}
+          />
+          {/* Editing a login with a saved key: the field is blank (the key
+              is never shown), so an unchanged edit must not wipe it. An
+              explicit removal is the only way to clear it here. */}
+          {login?.hasTotp && (
+            <div className="auth-field-note">
+              {totpCleared && <span>{t('The authenticator key will be removed when you save.')}</span>}
+              <Button
+                size="sm"
+                variant="quiet"
+                onClick={() => {
+                  setTotpCleared(!totpCleared);
+                  if (!totpCleared) setTotpSecret('');
+                }}
+              >
+                {totpCleared ? t('Undo') : t('Remove authenticator key')}
+              </Button>
+            </div>
+          )}
+        </Row>
+        <Row title={t('Note (optional)')}>
+          <TextField autoComplete="off" value={note} onChange={setNote} />
+        </Row>
+      </Group>
+      <div className="auth-dialog-help">
+        <KeyRound size={12} aria-hidden="true" />
+        {t('Encrypted and never shown to the agent.')}
+      </div>
+    </Dialog>
   );
 }

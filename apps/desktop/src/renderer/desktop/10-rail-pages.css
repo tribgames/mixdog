@@ -141,6 +141,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .session-sidebar {
     0 calc(6px * var(--mx-pin-tail)) calc(4px * var(--mx-pin-tail)) 0
     color-mix(in srgb, var(--mx-rail-pin-bg) calc(100% * var(--mx-pin-tail)), transparent);
 }
+.session-sidebar-panels .schedules-page > .schedules-search {
+  background: var(--mx-rail-pin-bg);
+}
 /* The pane and page between the panel scroller and its control pass the
    scroller's position down. */
 .session-sidebar-panels :is(.schedules-pane, .schedules-page) {
@@ -327,8 +330,7 @@ html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-page > .sidebar
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.session-sidebar-panels .sidebar-resource-tag,
-.extensions-dialog .sidebar-resource-tag {
+.session-sidebar-panels .sidebar-resource-tag {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -343,20 +345,17 @@ html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-page > .sidebar
   line-height: 1;
   white-space: nowrap;
 }
-.session-sidebar-panels .sidebar-resource-tag[data-tone="warn"],
-.extensions-dialog .sidebar-resource-tag[data-tone="warn"] {
+.session-sidebar-panels .sidebar-resource-tag[data-tone="warn"] {
   color: var(--mx-warning);
   background: color-mix(in srgb, var(--mx-warning) 8%, var(--mx-bg-base));
   box-shadow: none;
 }
-.session-sidebar-panels .sidebar-resource-tag[data-tone="danger"],
-.extensions-dialog .sidebar-resource-tag[data-tone="danger"] {
+.session-sidebar-panels .sidebar-resource-tag[data-tone="danger"] {
   color: var(--mx-danger);
   background: color-mix(in srgb, var(--mx-danger) 8%, var(--mx-bg-base));
   box-shadow: none;
 }
-.session-sidebar-panels .sidebar-resource-tag[data-tone="ok"],
-.extensions-dialog .sidebar-resource-tag[data-tone="ok"] {
+.session-sidebar-panels .sidebar-resource-tag[data-tone="ok"] {
   color: var(--mx-success);
   background: color-mix(in srgb, var(--mx-success) 8%, var(--mx-bg-base));
   box-shadow: none;
@@ -1143,8 +1142,10 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   border-radius: 0;
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
-/* The header search filters in place: the rail's search field look. */
-.utility-dock .agent-pane-search,
+/* The header search filters in place. */
+.utility-dock .agent-search {
+  margin: 0 0 4px;
+}
 .studio-panel .agent-pane-search {
   box-sizing: border-box;
   width: 100%;
@@ -1603,7 +1604,7 @@ html[data-mixdog-mobile-tabs]
 }
 html[data-mixdog-mobile-tabs]
   .session-sidebar-panels:has(.schedules-pane[data-surface-active="true"] > .schedules-page > .schedules-search) {
-  --sidebar-pin-clear: calc(var(--mx-touch) + 12px);
+  --sidebar-pin-clear: calc(var(--mx-touch-row) + 12px);
 }
 /* --sidebar-fade-top/-bottom are registered in font-faces.css. */
 /* SessionSidebar preserves the first visible keyed row when activity-order

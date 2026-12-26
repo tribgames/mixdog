@@ -3,6 +3,12 @@ import type { GithubRequest } from '../../shared/contract';
 import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
 import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
+import { Checkbox } from '../ui/checkbox';
+import { Choice } from '../ui/choice';
+import { Field as FormField } from '../ui/field';
+import { TextArea, TextField } from '../ui/fields';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
 
 type Field = {
   key: keyof GithubRequest;
@@ -161,62 +167,36 @@ export function GithubActionForm({
         const value = values[field.key];
         const textValue = fieldText(value);
         const change = (next: unknown) => setValues((current) => ({ ...current, [field.key]: next }));
-        let control = (
-          <input
-            value={textValue}
-            disabled={busy}
-            required={field.required}
-            maxLength={1000}
-            onChange={(event) => change(event.currentTarget.value)}
-          />
-        );
         if (field.type === 'check') {
-          control = (
-            <input
-              type="checkbox"
-              checked={value === true}
-              disabled={busy}
-              onChange={(event) => change(event.currentTarget.checked)}
-            />
-          );
-        } else if (field.options) {
-          control = (
-            <select value={textValue} disabled={busy} onChange={(event) => change(event.currentTarget.value)}>
-              {field.options.map((option) => (
-                <option key={option} value={option}>
-                  {t(option)}
-                </option>
-              ))}
-            </select>
-          );
-        } else if (field.type === 'area') {
-          control = (
-            <textarea
-              value={textValue}
-              rows={5}
-              maxLength={60000}
-              disabled={busy}
-              required={field.required}
-              onChange={(event) => change(event.currentTarget.value)}
-            />
+          return (
+            <Choice key={field.key} control={<Checkbox checked={value === true} disabled={busy} onChange={change} />}>
+              {t(field.label)}
+            </Choice>
           );
         }
+        const shared = { size: 'sm', value: textValue, disabled: busy, onChange: change } as const;
+        let control = <TextField {...shared} required={field.required} maxLength={1000} />;
+        if (field.options) {
+          control = (
+            <Select {...shared} options={field.options.map((option) => ({ value: option, label: t(option) }))} />
+          );
+        } else if (field.type === 'area') {
+          control = <TextArea {...shared} rows={5} maxLength={60000} required={field.required} />;
+        }
         return (
-          // biome-ignore lint/a11y/noLabelWithoutControl: the field control is rendered through the `control` variable inside this label
-          <label key={field.key}>
-            <span>{t(field.label)}</span>
+          <FormField key={field.key} label={t(field.label)}>
             {control}
-          </label>
+          </FormField>
         );
       })}
       {error && <ErrorNotice {...screenNoticeProps(error)} />}
-      <div className="github-actions">
-        <button type="submit" disabled={busy}>
-          {t(busy ? 'Working…' : label)}
-        </button>
-        <button type="button" disabled={busy} onClick={onClose}>
+      <div className="github-form-actions">
+        <Button variant="quiet" size="sm" disabled={busy} onClick={onClose}>
           {t('Cancel')}
-        </button>
+        </Button>
+        <Button variant="primary" size="sm" type="submit" disabled={busy}>
+          {t(busy ? 'Working…' : label)}
+        </Button>
       </div>
     </form>
   );

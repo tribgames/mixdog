@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+
+// React DOM looks for the input event as it loads: a DOM stands first.
+const loading = installTestDom();
+const { createRoot } = await import('react-dom/client');
+loading.restore();
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -55,8 +59,6 @@ async function mount(t, commit, overrides = {}) {
     },
   });
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  window.HTMLElement.prototype.attachEvent = () => {};
-  window.HTMLElement.prototype.detachEvent = () => {};
   window.mixdogDesktop = {
     rendererDiagnostic() {},
     gitStatus: async () => renderedStatus,
@@ -92,8 +94,8 @@ async function mount(t, commit, overrides = {}) {
       })
     )
   );
-  const summary = host.querySelector('.dock-scm-commit-summary');
-  const description = host.querySelector('.dock-scm-commit-description');
+  const summary = host.querySelector('.dock-scm-commit input');
+  const description = host.querySelector('.dock-scm-commit textarea');
   const button = host.querySelector('button[type=submit]');
   assert.ok(summary && description && button);
   return {
@@ -105,7 +107,8 @@ async function mount(t, commit, overrides = {}) {
     dismissed,
     input: (element, value) =>
       act(async () => {
-        element.value = value;
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value');
+        set.call(element, value);
         element.dispatchEvent(new window.Event('input', { bubbles: true }));
       }),
     submit: () =>

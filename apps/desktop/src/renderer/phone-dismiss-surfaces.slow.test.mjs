@@ -33,9 +33,9 @@ const SURFACES = [
   },
   {
     name: 'confirm',
-    layer: '.settings-confirm-layer',
-    card: '.settings-confirm-dialog',
-    close: '.settings-confirm-dialog footer button',
+    layer: '.mx-dialog-layer',
+    card: '.mx-dialog-card',
+    close: '.mx-dialog-foot button',
   },
   // The scrim and the X both open the "Skip setup?" confirmation (a second
   // dialog on top), which Cancel closes; the wizard card stays inside the
@@ -43,9 +43,9 @@ const SURFACES = [
   {
     name: 'onboarding',
     layer: '.onboarding-layer',
-    card: '.settings-confirm-dialog',
+    card: '.mx-dialog-card',
     open: '.onboarding-top-actions button[aria-label="Skip setup"]',
-    close: '.settings-confirm-dialog footer button:not(.danger)',
+    close: '.mx-dialog-foot .is-quiet',
     wizard: '.onboarding-dialog',
   },
 ];

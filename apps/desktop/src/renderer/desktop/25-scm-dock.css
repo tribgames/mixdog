@@ -373,24 +373,6 @@
    bubble as Push. The arrow inside each badge — not its tone — is what tells
    ahead from behind. */
 /* Push and Fetch are independent fixed actions; neither owns a dropdown. */
-.dock-scm-branch-new {
-  height: 24px;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  font-size: var(--mx-font-minor);
-  cursor: pointer;
-}
-.dock-scm-branch-new:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
 .dock-scm-merge-row {
   width: 100%;
   min-height: 30px;
@@ -446,28 +428,12 @@
   box-shadow: var(--mx-popup-shadow);
 }
 .dock-scm-branch-picker > header {
-  height: 32px;
-  flex: 0 0 32px;
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 4px;
+  gap: 6px;
+  padding: 6px;
   border-bottom: 1px solid var(--mx-border-muted);
-}
-.dock-scm-branch-picker > header input {
-  min-width: 0;
-  height: 26px;
-  flex: 1;
-  padding: 0 7px;
-  border: 1px solid var(--mx-focus);
-  border-radius: var(--mx-radius-hair);
-  outline: 0;
-  color: var(--mx-text);
-  background: transparent;
-  font-size: var(--mx-font-minor);
-}
-.dock-scm-branch-picker > header input:focus {
-  border-color: var(--mx-focus);
 }
 /* STABLE BOX. The panel opens instantly with its
    loading row, and the branches arrive one turn later; when the list sized
@@ -514,7 +480,7 @@
 }
 .dock-scm-branch-main {
   min-width: 0;
-  height: 22px;
+  height: 28px;
   flex: 1;
   display: flex;
   align-items: center;
@@ -550,56 +516,23 @@
 /* Rename and Delete take the time's and the check's place while their row is
    pointed at or focused, as in the composer's branch menu. At rest they stay
    reachable by Tab. */
-.dock-scm-branch-action {
+.dock-scm-branch-actions {
   position: absolute;
   right: 0;
-  height: 20px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
+  display: flex;
   opacity: 0;
   pointer-events: none;
 }
-html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-row:is(:hover, :focus-within) > .dock-scm-branch-action {
+html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-row:is(:hover, :focus-within) > .dock-scm-branch-actions {
   position: static;
   opacity: 1;
   pointer-events: auto;
 }
 html:not([data-mixdog-mobile-tabs])
-  .dock-scm-branch-row:is(:hover, :focus-within):has(> .dock-scm-branch-action)
+  .dock-scm-branch-row:is(:hover, :focus-within):has(> .dock-scm-branch-actions)
   > .dock-scm-branch-main
   > :is(small, .mx-menu-check) {
   display: none;
-}
-.dock-scm-branch-action:hover {
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-}
-.dock-scm-branch-action.danger:hover {
-  color: var(--mx-danger);
-}
-.dock-scm-file-actions button {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.dock-scm-file-actions button:hover {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.dock-scm-file-actions button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 .dock-scm-view-stage {
   position: relative;
@@ -678,13 +611,13 @@ html:not([data-mixdog-mobile-tabs])
   position: relative;
   z-index: 5;
   min-width: 0;
-  /* Resting stack: summary 28 + gap 6 + description 62 + the button row. */
-  min-height: 84px;
   flex: 0 0 auto;
   /* Full-bleed region: the separation IS the border-top plus the darker fill,
      so the form pays the dock gutter as PADDING instead of a card margin. */
   margin: 0;
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   padding: 8px calc(var(--dock-scm-gutter) + var(--dock-scm-scrollbar)) 8px var(--dock-scm-gutter);
   border: 0;
   /* Top hairline over the commit form. */
@@ -698,166 +631,12 @@ html:not([data-mixdog-mobile-tabs])
   overflow: visible;
   isolation: isolate;
 }
-/* A11y: both fields own a real focus border + ring now (they are bordered
-   boxes, not transparent slots), and the button row is a SINGLE control (the
-   commit submit — the split chevron is deleted), so the ring belongs on that
-   CONTROL rather than on its container. Buttons never match :focus-visible on
-   pointer focus, so this ring is keyboard-only by construction. */
-.dock-scm-commit-split > button:focus-visible {
-  border-radius: var(--mx-radius-md);
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 1px;
-}
-/* `Summary (required)` is a REAL single-line text field: its own border,
-   radius and fill on
-   the darker form background, plus a focus border + ring. */
-.dock-scm-commit-summary {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text);
-  background: var(--mx-workspace-sheet);
-  caret-color: var(--mx-text);
-  font-family: inherit;
-  /* Control size (14), not the code size: the field holds prose and sits
-     beside 14px rows. */
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
-  outline: 0;
-}
-.dock-scm-commit-summary:focus,
-.dock-scm-commit-summary:focus-visible {
-  border-color: var(--mx-focus);
-  box-shadow: 0 0 0 1px var(--mx-focus);
-  outline: 0;
-}
-.dock-scm-commit-summary::placeholder {
-  color: var(--mx-text-faint);
-}
-/* `Description` gets its OWN focus container beneath the summary: the border and
-   the focus ring live on the container, the textarea inside is borderless, and
-   the box fakes being a text field for the pointer (`cursor: text`). */
-.dock-scm-commit-description-box {
-  margin-top: 6px;
-  display: flex;
-  overflow: hidden;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-radius-sm);
-  background: var(--mx-workspace-sheet);
-  cursor: text;
-}
-.dock-scm-commit-description-box:focus-within {
-  border-color: var(--mx-focus);
-  box-shadow: 0 0 0 1px var(--mx-focus);
-}
-.dock-scm-commit textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  /* The reference's description field is the tall one; three visible text
-     lines keep it distinct from Summary while it still autosizes from there. */
-  min-height: calc(3 * var(--mx-line-ui) + 10px);
-  /* Same Chromium-native autosize as .composer textarea, dock scale. */
-  field-sizing: content;
-  max-height: calc(6 * var(--mx-line-ui) + 10px);
-  overflow-y: auto;
-  resize: none;
-  /* Inside its own focus container now, so the padding is the field's own. */
-  padding: 5px 8px;
-  border: 0;
-  color: var(--mx-text);
-  background: transparent;
-  caret-color: var(--mx-text);
-  font-family: inherit;
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-  outline: 0;
-}
-.dock-scm-commit textarea:focus,
-.dock-scm-commit textarea:focus-visible {
-  outline: 0;
-  border-color: transparent;
-  box-shadow: none;
-}
-.dock-scm-commit textarea::placeholder {
-  color: var(--mx-text-faint);
-}
-.dock-scm-commit textarea:disabled {
-  opacity: var(--mx-op-dim);
-  cursor: wait;
-}
-/* The commit button is the form's ONE action and carries the ACCENT when it
-   can run (the reference's suggested commit button), never a heavy neutral
-   contrast block. */
-.dock-scm-commit button {
-  min-height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-grey-50);
-  background: var(--mx-accent-bg);
-  box-shadow: none;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-/* Hover lifts the accent with the light wash the app's other accent surfaces
-   use; pressed deepens it (the flat grammar has no shadow to press away). */
-.dock-scm-commit button:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-alpha-light-10), var(--mx-alpha-light-10)), var(--mx-accent-bg);
-}
-.dock-scm-commit button:active:not(:disabled) {
-  background: linear-gradient(var(--mx-alpha-dark-24), var(--mx-alpha-dark-24)), var(--mx-accent-bg);
-}
-/* RECEDES when it cannot run (blank summary, nothing selected, a commit in
-   flight, an in-progress operation, unresolved conflicts): the quiet hover
-   wash with faint ink — never a saturated grey block competing with the
-   accented enabled state above. */
-.dock-scm-commit button:disabled {
-  color: var(--mx-text-faint);
-  background: var(--mx-hover);
-  box-shadow: none;
-  opacity: 1;
-  cursor: default;
-}
-/* Action row under the description: the
-   button spans the form's full width — the split chevron beside it is gone,
-   so nothing shares the row any more. */
-.dock-scm-commit-split {
-  position: relative;
-  height: 28px;
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0;
-}
-/* The commit button is FULL WIDTH under the message fields:
-   ONE action, no chevron. */
-.dock-scm-commit-split > button:first-child {
-  min-width: 0;
-  max-width: 100%;
-  flex: 1 1 auto;
-  margin-left: 0;
-}
-/* Label truncates like .model-trigger > span instead of clipping the button. */
-.dock-scm-commit-split > button:first-child > span {
+/* A long branch name is cut short instead of widening the button. */
+.dock-scm-commit-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.dock-scm-commit-split > button:first-child > svg {
-  flex: 0 0 auto;
 }
 /* Changes header: the tri-state select-all row on the file-row band. */
 /* The header band sits OUTSIDE .dock-scm-scroll, so it pays the dock gutter
@@ -899,42 +678,6 @@ html:not([data-mixdog-mobile-tabs])
   align-items: center;
   gap: 1px;
   overflow: visible;
-}
-.dock-scm-list-actions > button {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.dock-scm-list-actions > button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.dock-scm-list-actions > button.danger:hover:not(:disabled) {
-  color: var(--mx-danger);
-}
-.dock-scm-list-actions > button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.dock-scm-check-all input[type="checkbox"],
-.dock-scm-file-check {
-  width: 13px;
-  height: 13px;
-  flex: 0 0 13px;
-  margin: 0 1.5px;
-  accent-color: var(--mx-focus);
-  cursor: pointer;
-}
-.dock-scm-file-check:disabled {
-  cursor: default;
-  opacity: var(--mx-op-disabled);
 }
 /* Row = checkbox + dim directory + file name + trailing status glyph, on the
    side panels' 31px row band and 10px row radius. */
@@ -1257,25 +1000,6 @@ html:not([data-mixdog-mobile-tabs])
   gap: 2px;
   margin-top: -3px;
 }
-.dock-scm-commit-action {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.dock-scm-commit-action:hover,
-.dock-scm-commit-action:focus-visible {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  outline: 0;
-}
 /* The byline SHA is plain monospace text; copying lives in the action cluster. */
 .dock-scm-commit-sha code {
   font-family: var(--mx-font-mono);
@@ -1571,28 +1295,6 @@ html:not([data-mixdog-mobile-tabs])
   padding: 3px 8px;
   border-bottom: 1px solid var(--mx-border-muted);
 }
-.dock-pr-toolbar > button,
-.dock-pr-toolbar .row-overflow-trigger {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.dock-pr-toolbar > button:hover:not(:disabled),
-.dock-pr-toolbar .row-overflow-trigger:hover {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.dock-pr-toolbar button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
 .dock-pr-surface {
   min-width: 0;
   min-height: 0;
@@ -1601,57 +1303,11 @@ html:not([data-mixdog-mobile-tabs])
   flex-direction: column;
   overflow: hidden;
 }
-.dock-pr-view-controls.workbench-explorer-search {
-  flex: 0 0 auto;
-  display: block;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--mx-border-muted);
-}
 .dock-pr-list-header {
   min-width: 0;
-  height: 29px;
-  flex: 0 0 29px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
+  flex: none;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--mx-border-muted);
-}
-.dock-pr-scope-select {
-  min-width: 0;
-  flex: 1;
-}
-.dock-pr-scope-select .mx-select-trigger {
-  width: 100%;
-  min-width: 0;
-  height: 24px;
-  justify-content: flex-start;
-  gap: 5px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text);
-  background: transparent;
-  box-shadow: none;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-minor);
-}
-.dock-pr-scope-select .mx-select-trigger:hover:not(:disabled),
-.dock-pr-scope-select .mx-select-trigger[aria-expanded="true"] {
-  background: var(--mx-hover);
-  box-shadow: none;
-}
-.dock-pr-scope-select .mx-select-value {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
-.dock-pr-scope-select .mx-select-trigger > svg {
-  flex: 0 0 auto;
-  color: var(--mx-icon-muted);
 }
 .dock-pr-list {
   min-height: 0;
@@ -1695,129 +1351,11 @@ html:not([data-mixdog-mobile-tabs])
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dock-pr-create > label:not(.dock-pr-create-draft) {
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.dock-pr-create input[type="text"],
-.dock-pr-create textarea {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-radius-sm);
-  outline: 0;
-  color: var(--mx-text);
-  background: var(--mx-workspace-sheet);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-}
-.dock-pr-create input[type="text"] {
-  height: 30px;
-  padding: 0 8px;
-  font-weight: var(--mx-weight-regular);
-}
-.dock-pr-create textarea {
-  min-height: 108px;
-  padding: 6px 8px;
-  resize: vertical;
-}
-.dock-pr-create input[type="text"]:focus,
-.dock-pr-create textarea:focus {
-  border-color: var(--mx-focus);
-}
-.dock-pr-create-base {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.dock-pr-base-select {
-  min-width: 0;
-}
-.dock-pr-base-select .mx-select-trigger {
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  justify-content: flex-start;
-  padding: 0 7px;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-radius-sm);
-  background: var(--mx-workspace-sheet);
-  box-shadow: none;
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-minor);
-}
-.dock-pr-base-select .mx-select-value {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dock-pr-create-draft {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 7px;
-  border: 1px solid transparent;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  cursor: pointer;
-}
-.dock-pr-create-draft:hover {
-  background: var(--mx-hover);
-}
-.dock-pr-create-note {
-  margin: -2px 0 0;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-.dock-pr-create-error {
-  margin: -2px 0 0;
-}
 .dock-pr-create > footer {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
   padding-top: 2px;
-}
-.dock-pr-create > footer button {
-  min-height: 27px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-minor);
-  cursor: pointer;
-}
-.dock-pr-create > footer button:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-.dock-pr-create > footer button[type="submit"] {
-  border-color: color-mix(in srgb, var(--mx-accent) 65%, var(--mx-border));
-  background: color-mix(in srgb, var(--mx-accent) 18%, transparent);
-}
-.dock-pr-create > footer button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 .dock-pr-results {
   min-width: 0;
@@ -1953,7 +1491,6 @@ html:not([data-mixdog-mobile-tabs])
   opacity: 1;
   pointer-events: auto;
 }
-.dock-pr-row-actions > button,
 .dock-pr-row-actions .row-overflow-trigger {
   width: 28px;
   height: 28px;
@@ -1966,14 +1503,9 @@ html:not([data-mixdog-mobile-tabs])
   background: transparent;
   cursor: pointer;
 }
-.dock-pr-row-actions > button:hover:not(:disabled),
 .dock-pr-row-actions .row-overflow-trigger:hover {
   color: var(--mx-text);
   background: var(--mx-pressed);
-}
-.dock-pr-row-actions button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 /* A phone shows the actions at rest (07-mobile-chrome.css): there they take
    their own place at the row's end, so the title ellipsizes before the CI
@@ -2001,22 +1533,6 @@ html[data-mixdog-mobile-tabs] .dock-pr-row-actions {
   color: var(--mx-text-faint);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
-}
-.dock-pr-empty > button {
-  min-height: 25px;
-  margin-top: 4px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-minor);
-  cursor: pointer;
-}
-.dock-pr-empty > button:hover {
-  background: var(--mx-hover);
 }
 .dock-pr-empty-row {
   color: var(--mx-text-faint);
@@ -2097,26 +1613,6 @@ i.dock-pr-row-checks[data-checks="pending"] {
   align-items: center;
   gap: 2px;
 }
-.workspace-pr-editor-header-actions > button {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.workspace-pr-editor-header-actions > button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.workspace-pr-editor-header-actions > button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
 .dock-pr-editor-meta {
   min-width: 0;
   display: flex;
@@ -2144,66 +1640,10 @@ i.dock-pr-row-checks[data-checks="pending"] {
   color: var(--mx-text-faint);
   white-space: nowrap;
 }
-.dock-pr-header-actions {
-  margin-top: 1px;
-}
 .dock-pr-detail-tabs {
-  height: 38px;
-  flex: 0 0 38px;
-  display: flex;
-  align-items: stretch;
-  gap: 4px;
-  padding: 0 18px;
-  overflow-x: auto;
+  flex: none;
+  padding: 4px 18px;
   border-bottom: 1px solid var(--mx-border-muted);
-}
-.dock-pr-detail-tabs > button {
-  position: relative;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 9px;
-  border: 0;
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.dock-pr-detail-tabs > button:hover {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.dock-pr-detail-tabs > button[aria-selected="true"] {
-  color: var(--mx-text);
-}
-.dock-pr-detail-tabs > button[aria-selected="true"]::after {
-  position: absolute;
-  right: 6px;
-  bottom: 0;
-  left: 6px;
-  height: 2px;
-  border-radius: var(--mx-radius-hair) var(--mx-radius-hair) 0 0;
-  background: var(--mx-accent);
-  content: "";
-}
-.dock-pr-detail-tabs small {
-  min-width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 4px;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: var(--mx-pressed);
-  font-size: var(--mx-font-micro);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-meta);
 }
 .workspace-pr-editor-scroll {
   min-width: 0;
@@ -2307,54 +1747,6 @@ i.dock-pr-row-checks[data-checks="pending"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-}
-.dock-pr-actions button {
-  min-height: 26px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-.dock-pr-actions button:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-.dock-pr-actions button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.dock-pr-merge {
-  display: inline-flex;
-  align-items: stretch;
-}
-.dock-pr-merge > button {
-  border-radius: var(--mx-radius-md) 0 0 var(--mx-radius-md);
-  border-right: 0;
-  color: var(--mx-grey-50);
-  background: var(--mx-accent-bg);
-  border-color: transparent;
-  font-weight: var(--mx-weight-semibold);
-}
-.dock-pr-merge > button:hover:not(:disabled) {
-  background: var(--mx-accent-bg);
-  filter: brightness(1.1);
-}
-.dock-pr-merge > select {
-  max-width: 18px;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 0 var(--mx-radius-md) var(--mx-radius-md) 0;
-  color: var(--mx-grey-50);
-  background: var(--mx-accent-bg);
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
 }
 .dock-pr-labels {
   display: flex;
@@ -2695,20 +2087,6 @@ i.dock-pr-row-checks[data-checks="pending"] {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-micro);
 }
-.dock-scm-operation button {
-  min-height: 24px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.dock-scm-operation button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
 /* Ref badges ride INSIDE the row: the first ref
    only, ellipsized, plus a dot when more exist. */
 .dock-scm-refs {
@@ -2819,27 +2197,6 @@ i.dock-pr-row-checks[data-checks="pending"] {
   font-size: var(--mx-font-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.workspace-git-diff-hunk > header button {
-  min-height: 24px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.workspace-git-diff-hunk > header button:hover {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.workspace-git-diff-hunk > header button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 .workspace-git-diff-state {
   color: var(--mx-text-muted);

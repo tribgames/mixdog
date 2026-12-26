@@ -1,5 +1,5 @@
 import { emptyStateHost } from './empty-state-host';
-import { ChevronRight, Power, RotateCcw, Star, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Power, RotateCcw, Star, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   MIXY_AGENT_ID,
@@ -61,6 +61,9 @@ import {
 } from './sidebar-reference-cache';
 import { agentBodyFromBrief } from './workflow-dialogs';
 import { MIXY_DEFAULT_NAME, publishMixyStatus } from './mixy-identity';
+import { Field } from './ui/field';
+import { TextField } from './ui/fields';
+import { Button } from './ui/primitives';
 import { useUnsentInput } from './use-unsent-input';
 
 export type AgentProfileApi = AgentActionsApi & Partial<Pick<DesktopApi, 'invokeCapability' | 'setModelRoute'>>;
@@ -289,15 +292,19 @@ export function AgentProfileForm({
         {profile.description && <p className="agent-profile-description">{profile.description}</p>}
       </div>
       <section className="agent-create-section">
-        <button
-          type="button"
-          className="agent-create-advanced"
-          aria-expanded={lookOpen}
-          onClick={() => setLookOpen((open) => !open)}
-        >
-          <span>{t('Appearance')}</span>
-          <ChevronRight size={14} aria-hidden="true" />
-        </button>
+        <div>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={
+              lookOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />
+            }
+            aria-expanded={lookOpen}
+            onClick={() => setLookOpen((open) => !open)}
+          >
+            {t('Appearance')}
+          </Button>
+        </div>
         {lookOpen && (
           <div className="agent-profile-face-editor">
             <AgentAvatarSegments custom={custom} disabled={busy} onKind={setAvatarKind} />
@@ -320,44 +327,37 @@ export function AgentProfileForm({
         )}
       </section>
       <section className="agent-create-section">
-        <label className="agent-create-field">
-          <span>{t('Name')}</span>
-          <input
-            name="agent-name"
-            value={name}
-            maxLength={64}
-            disabled={busy}
-            onChange={(event) => setName(event.currentTarget.value)}
-          />
-        </label>
-        <div className="agent-create-field">
-          {/* The same model + fallback chain editor the agent and Lead dialogs use. */}
-          <RouteChainEditor
-            label={t('Model')}
-            models={models}
-            providerNames={providerNames}
-            route={route as unknown as RecordValue}
-            disabled={busy}
-            composerParity
-            onChange={(next) => setRoute(next as unknown as DesktopModelSelection)}
-          />
-        </div>
+        <Field label={t('Name')}>
+          <TextField size="sm" name="agent-name" value={name} maxLength={64} disabled={busy} onChange={setName} />
+        </Field>
+        {/* The same model + fallback chain editor the agent and Lead dialogs use. */}
+        <RouteChainEditor
+          size="sm"
+          label={t('Model')}
+          models={models}
+          providerNames={providerNames}
+          route={route as unknown as RecordValue}
+          disabled={busy}
+          composerParity
+          onChange={(next) => setRoute(next as unknown as DesktopModelSelection)}
+        />
         {!mixy && (
-          <label className="agent-create-field">
-            <span>{t('What it does')}</span>
-            <input
+          <Field label={t('What it does')}>
+            <TextField
+              size="sm"
               name="agent-description"
               value={description}
               placeholder={t('e.g. Sum up new issues and PRs every morning')}
               maxLength={160}
               disabled={busy}
-              onChange={(event) => setDescription(event.currentTarget.value)}
+              onChange={setDescription}
             />
-          </label>
+          </Field>
         )}
       </section>
       <section className="agent-create-section">
         <AgentInstructionEditors
+          size="sm"
           persona={persona}
           body={body}
           disabled={busy}
@@ -383,12 +383,12 @@ export function AgentProfileForm({
           {error && <ErrorNotice {...screenNoticeProps(error)} />}
           {/* The agent's threads rebuild their prompt for their next turn. */}
           <span className="agent-profile-footer-note">{t('Applies from the next message.')}</span>
-          <button type="button" className="secondary" disabled={busy} onClick={reset}>
+          <Button variant="quiet" size="sm" disabled={busy} onClick={reset}>
             {t('Cancel')}
-          </button>
-          <button type="submit" disabled={busy || deleted || !ready}>
+          </Button>
+          <Button variant="primary" size="sm" type="submit" disabled={busy || deleted || !ready}>
             {t('Apply')}
-          </button>
+          </Button>
         </footer>
       )}
     </form>

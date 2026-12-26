@@ -6,16 +6,9 @@
   overflow: hidden;
 }
 .github-navigation {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--mx-border);
   flex: 0 0 auto;
-}
-.github-navigation select {
-  flex: 1;
-  min-width: 0;
 }
 /* The panel takes the dock height under the navigation, so its empty and
    loading lines centre in the dock. */
@@ -28,42 +21,6 @@
   flex-direction: column;
   gap: 12px;
 }
-.github-panel button,
-.github-panel input,
-.github-panel select,
-.github-panel textarea,
-.github-navigation select,
-.github-action-form input,
-.github-action-form select,
-.github-action-form textarea,
-.github-action-form button {
-  font: inherit;
-  color: inherit;
-  border: 1px solid var(--mx-border);
-  background: var(--mx-bg-base);
-  border-radius: var(--mx-radius-md);
-  padding: 6px 8px;
-  box-sizing: border-box;
-}
-.github-panel button,
-.github-action-form button {
-  cursor: pointer;
-}
-.github-panel button:disabled,
-.github-action-form button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.github-panel button:hover:not(:disabled),
-.github-action-form button:hover:not(:disabled) {
-  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
-}
-/* Buttons share the app's flat fill; inputs and selects keep their frame. */
-.github-panel button,
-.github-action-form button {
-  border-color: transparent;
-  background: var(--mx-action-bg);
-}
 .github-actions {
   display: flex;
   flex-wrap: wrap;
@@ -74,24 +31,12 @@
 .github-action-form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
-.github-target-form label,
-.github-action-form label {
+.github-form-actions {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-.github-action-form label:has(input[type="checkbox"]) {
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-}
-.github-target-form label span,
-.github-action-form label span {
-  font-size: var(--mx-font-meta);
-  opacity: var(--mx-op-soft);
+  justify-content: flex-end;
+  gap: 8px;
 }
 .github-action-form {
   padding: 12px;
@@ -104,11 +49,6 @@
   font-size: var(--mx-font-category);
   overflow-wrap: anywhere;
 }
-.github-action-form textarea {
-  resize: vertical;
-  width: 100%;
-  min-height: 80px;
-}
 .github-target {
   overflow-wrap: anywhere;
   margin: 0;
@@ -120,13 +60,26 @@
   flex-direction: column;
   gap: 6px;
 }
-.github-panel .github-item {
+.github-item {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 5px;
-  text-align: left;
   padding: 10px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: inherit;
+  background: var(--mx-action-bg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.github-item:hover:not(:disabled) {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-action-bg);
+}
+.github-item:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
 }
 .github-item b {
   font-size: var(--mx-font-meta);
@@ -189,8 +142,5 @@
 @media (max-width: 600px) {
   .github-panel {
     padding: 8px;
-  }
-  .github-actions > button {
-    min-height: 36px;
   }
 }
