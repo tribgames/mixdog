@@ -630,6 +630,9 @@ pub trait RunObserver: Send + Sync {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Ticket(pub u64);
 
+/// The notice of a turn a full disk stopped ([`CommitError::DiskFull`]).
+pub const DISK_FULL_STOPPED: &str = "disk-full-stopped";
+
 /// A message could not be committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitError {
@@ -638,6 +641,8 @@ pub enum CommitError {
     StoreUnavailable(crate::compact::blob_reads::StoreUnavailable),
     /// The host could not persist the commit atomically; queued input was left untouched.
     NotApplied,
+    /// The disk is full: what the run committed is kept in memory, and the run goes no further than that.
+    DiskFull,
 }
 
 impl std::fmt::Display for CommitError {
@@ -645,6 +650,7 @@ impl std::fmt::Display for CommitError {
         match self {
             Self::StoreUnavailable(unavailable) => write!(f, "{unavailable}; the message was not committed"),
             Self::NotApplied => write!(f, "the message could not be saved, so it was not committed"),
+            Self::DiskFull => write!(f, "The disk is full, so the turn stopped before its next tool call. It is saved once there is room."),
         }
     }
 }
@@ -710,6 +716,18 @@ pub trait TranscriptSink: Send + Sync {
     /// store behind it, and a run that rewrote nothing, have nothing unstored.
     async fn replaced(&self) -> bool {
         true
+    }
+
+    /// Whether messages of the session wait in memory for a full disk: no tool starts while they do. Read before every
+    /// call, so it asks nobody.
+    fn disk_full(&self) -> bool {
+        false
+    }
+
+    /// One fresh save of what waits for a full disk ([`Self::disk_full`]): whether the disk is still full. A save that fails for
+    /// another cause is no full disk; it is told as any failed save is, and the run goes on. Cancel-safe.
+    async fn still_full(&self) -> bool {
+        false
     }
 }
 

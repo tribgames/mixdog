@@ -427,6 +427,87 @@ async fn a_refused_commit_fails_the_run_with_the_commit_error() {
     assert!(h.sink.committed.lock().unwrap().is_empty());
 }
 
+/// `echo` as a changing call: it counts its runs, and the one that ends with `fills` leaves the disk full.
+struct FillsTheDisk {
+    spec: ToolSpec,
+    runs: tokio::sync::watch::Sender<usize>,
+    fills: Option<Arc<Sink>>,
+}
+
+impl FillsTheDisk {
+    fn new(runs: tokio::sync::watch::Sender<usize>, fills: Option<Arc<Sink>>) -> Arc<Self> {
+        let spec = ToolSpec { annotations: ToolAnnotations::default(), ..Echo::tool().spec().clone() };
+        Arc::new(Self { spec, runs, fills })
+    }
+}
+
+#[async_trait]
+impl Tool for FillsTheDisk {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    async fn call(&self, _: &ToolContext, _: JsonValue) -> ToolOutcome {
+        if let Some(sink) = &self.fills {
+            sink.disk_full.store(true, Ordering::Relaxed);
+            sink.still_full.store(true, Ordering::Relaxed);
+        }
+        self.runs.send_modify(|runs| *runs += 1);
+        Ok(ToolOutput { parts: vec![ToolPart::Text("changed".into())], ..ToolOutput::default() })
+    }
+}
+
+/// The disk fills while the first of two changing calls runs: that call keeps the outcome it had, and the second, asked again
+/// where it would start, never runs, whether the stream started them or the batch did.
+#[tokio::test]
+async fn a_call_that_ran_before_the_disk_filled_keeps_its_result() {
+    for capped in [false, true] {
+        let runs = tokio::sync::watch::Sender::new(0);
+        let first = call("c1", "echo", json!({ "n": 1 }));
+        let second = [call("c2", "echo", json!({ "n": 2 })), done(StopReason::ToolUse)];
+        // A capped turn starts no call ahead of its batch; the other one starts the first while the response still streams.
+        let ran = (!capped).then(|| Step::Until(runs.subscribe(), 1, "the streamed call to run"));
+        let h = Harness::new(vec![turn(std::iter::once(first).chain(ran).chain(second).collect())]);
+        let sink = h.sink.clone();
+        let echo = FillsTheDisk::new(runs, Some(sink.clone()));
+        let mut cfg = config();
+        cfg.limits = capped.then(|| TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+        let failure = h.run(cfg, vec![echo.clone()], vec![AgentMessage::user("go")]).run().await.expect_err("the turn stops");
+        assert!(matches!(failure.error, AgentError::Commit(mixdog_agent::env::CommitError::DiskFull)), "{:?}", failure.error);
+        assert_eq!(*echo.runs.borrow(), 1, "capped: {capped}");
+        let kept = dump(&sink.committed.lock().unwrap());
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(kept[1].contains("changed") && !kept[1].contains("was not run"), "capped: {capped}, {kept:?}");
+        assert!(kept[2].contains("was not run"), "capped: {capped}, {kept:?}");
+    }
+}
+
+/// While a full disk holds the session's rows back no tool call runs: the turn ends there, each call answered as not run, and
+/// everything it said stays committed. When the fresh save lands the turn goes on.
+#[tokio::test]
+async fn a_full_disk_stops_the_turn_before_its_next_tool_call() {
+    let script = || {
+        vec![
+            turn(vec![call("c1", "echo", json!({})), call("c2", "echo", json!({ "b": 1 })), done(StopReason::ToolUse)]),
+            turn(vec![text("after"), done(StopReason::EndTurn)]),
+        ]
+    };
+    let h = Harness::new(script());
+    h.sink.disk_full.store(true, Ordering::Relaxed);
+    h.sink.still_full.store(true, Ordering::Relaxed);
+    let sink = h.sink.clone();
+    let echo = FillsTheDisk::new(Default::default(), None);
+    let failure = h.run(config(), vec![echo.clone()], vec![AgentMessage::user("go")]).run().await.expect_err("the turn stops");
+    assert!(matches!(failure.error, AgentError::Commit(mixdog_agent::env::CommitError::DiskFull)), "{:?}", failure.error);
+    assert_eq!(*echo.runs.borrow(), 0, "no call ran");
+    let kept = dump(&sink.committed.lock().unwrap());
+    assert_eq!(kept.len(), 3, "the calls and an answer to each: {kept:?}");
+    assert!(kept[1..].iter().all(|row| row.contains("was not run")), "{kept:?}");
+
+    let h = Harness::new(script());
+    h.sink.disk_full.store(true, Ordering::Relaxed);
+    h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")]).run().await.expect("the save landed, so the turn goes on");
+}
+
 #[tokio::test]
 async fn abort_during_a_tool_cancels_its_token_and_keeps_finished_results() {
     let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), call("c2", "hang", json!({})), done(StopReason::ToolUse)])]);

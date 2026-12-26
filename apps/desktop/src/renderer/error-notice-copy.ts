@@ -175,3 +175,12 @@ export function localizeDreaminaCreditLimitError(details: string): { summary: st
   const summary = dreaminaCreditLimitSummary(text);
   return summary === null ? null : { summary, recovery: t('Raise the limit in Extensions → Connectors → Dreamina.') };
 }
+
+const DISK_CRITICAL_RE = /The disk is almost full \(([^)]+) free\)\. Free up space, then try again\.$/;
+
+/** The core's refusal to start what needs room on an almost full disk (mixdog-fsio `critical_text`) in the UI language; null
+ *  for any other failure. */
+export function localizeDiskCriticalError(details: string): string | null {
+  const free = DISK_CRITICAL_RE.exec(details.trim())?.[1];
+  return free ? t('The disk is almost full ({{free}} free). Free up space, then try again.', { free }) : null;
+}

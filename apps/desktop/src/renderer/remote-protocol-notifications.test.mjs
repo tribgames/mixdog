@@ -61,6 +61,16 @@ test("Allow / Deny of a notification is the core's decision: the phone sends the
   ]);
 });
 
+test('the low-disk notice put away on the phone is put away in the core, for every client', async () => {
+  const { sent, call } = scripted();
+  const before = Date.now();
+  assert.equal(await call('dismissDiskNotice', []), undefined);
+  assert.equal(sent.length, 1);
+  const { method, params } = sent[0];
+  assert.deepEqual([method, params.path], ['config/value/write', 'desktop.diskNoticeDismissedAt']);
+  assert.ok(params.value >= before && params.value <= Date.now());
+});
+
 test('only a notice the connected client hears raised live is shown; a snapshot or a replay is not', () => {
   const shown = [];
   const sections = {
@@ -95,4 +105,7 @@ test('only a notice the connected client hears raised live is shown; a snapshot 
   assert.deepEqual(shown, [], 'another section, or a notice with an unknown code, is not shown');
   notify({ type: 'section', section: 'notice', key: 'a' });
   assert.deepEqual(shown, [['N', { key: 'a', code: 'secret-storage-failed', params: { where: 'x' } }]]);
+  sections['notice:disk-low:C:'] = { value: { key: 'disk-low:C:', code: 'disk-low', params: { drive: 'C:' } } };
+  notify({ type: 'section', section: 'notice', key: 'disk-low:C:' });
+  assert.equal(shown.length, 1, 'a lasting notice stands in the page’s sections, so it is not announced a second time');
 });

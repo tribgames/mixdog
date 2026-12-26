@@ -18,6 +18,7 @@ pub mod elide;
 mod file;
 mod ops;
 mod proof;
+pub mod space;
 
 pub use dir::DirBuilder;
 pub use dir::DirEntry;

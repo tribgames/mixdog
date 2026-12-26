@@ -265,6 +265,8 @@ pub enum RunError {
     Closed,
     /// The record failed its barrier and was not applied.
     NotApplied,
+    /// The row is kept in memory for a full disk, and the turn goes no further than it.
+    DiskFull,
     /// The run's token fired while the call waited on the lane or its reply; the message may or
     /// may not have been taken.
     Cancelled,
@@ -536,6 +538,7 @@ mod cancel_tests {
             ctl,
             provider: None,
             call_epoch: Default::default(),
+            disk_full: Default::default(),
             meters: Arc::new(crate::session::testing::TestCompaction::default()),
             meters_provider: Arc::new(String::new),
             shown: Arc::new(watch::channel(false).0),
@@ -1305,6 +1308,8 @@ pub struct RunPort {
     pub(crate) provider: Option<ProviderState>,
     /// How many times calls have left the session's model context, as the session counts it now.
     pub(crate) call_epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// Set by the actor while records wait for a full disk ([`Self::disk_full`]).
+    pub(crate) disk_full: Arc<std::sync::atomic::AtomicBool>,
     /// The host that prices the thread's pressure, and the provider it prices on.
     pub(crate) meters: Arc<dyn super::turn_ops::ManualCompaction>,
     /// The provider the thread is on right now: a hop to another route moves it mid-run, and the meters
@@ -1383,6 +1388,11 @@ impl RunPort {
     /// session's count, which the ids of the calls that enter it carry.
     pub fn call_epoch(&self) -> u64 {
         self.call_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether records of the session wait in memory for a full disk.
+    pub fn disk_full(&self) -> bool {
+        self.disk_full.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The run counts `epoch`: told before it queues a rewrite that takes calls out of the context, so the session, and
@@ -1478,6 +1488,12 @@ impl RunPort {
     pub async fn writes_landed(&self) -> Result<(), RunError> {
         let (ack, rx) = oneshot::channel();
         self.call(ProducerMsg::WritesLanded { ack }, rx).await?
+    }
+
+    /// One fresh save while [`Self::disk_full`] holds: whether the disk is full still. The flag is set for the cause of the last
+    /// failure before that failure is told, so a save that fails for another cause reads as no full disk.
+    pub async fn still_full(&self) -> bool {
+        self.writes_landed().await.is_err() && self.disk_full()
     }
 
     /// Resolves once the run's input rows are durable (the first model call waits on it).

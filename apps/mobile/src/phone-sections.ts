@@ -15,11 +15,13 @@ import {
   type DesktopSectionsPush,
   type RendererProtocolMethod,
 } from '../../desktop/src/shared/contract-sections.ts';
+import { isLastingNotice } from '../../desktop/src/shared/desktop-notice.ts';
 
-/** The sections the page's store carries. Not `notice`: a phone is shown a desktop notice only as it is raised, never one standing
- *  when it connected, so the phone's notices come from the notifications adapter (remote-protocol-notifications.ts) as raises the
- *  connected client hears, through `subscribeDesktopNotices`, not from held entries. */
-const NAMES = SECTION_NAMES.filter((name) => name !== 'notice');
+/** What the page's store is handed whole: every section, but of `notice` only a lasting condition's entries. A phone is shown any
+ *  other desktop notice only as it is raised, never one standing when it connected: those come from the notifications adapter
+ *  (remote-protocol-notifications.ts) as raises the connected client hears, through `subscribeDesktopNotices`. */
+const heldOnPhone = ({ section, value }: DesktopSectionEntry): boolean =>
+  section !== 'notice' || isLastingNotice((value as { code?: unknown } | null | undefined)?.code);
 
 const statusOf = (client: Client): DesktopProtocolStatus => {
   const state = client.status.state;
@@ -59,7 +61,9 @@ export function createPhoneSections(
   // state it hands out holds none; its page reads again on its own reconnect. Scoped section feeds are folded here because
   // `ProtocolClient` delivers their frames as notifications rather than into `client.store`.
   const entriesOf = (client: Client): DesktopSectionEntry[] => [
-    ...NAMES.filter((name) => !EVENT_SECTIONS.includes(name)).flatMap((name) => [...client.store.sections(name)]),
+    ...SECTION_NAMES.filter((name) => !EVENT_SECTIONS.includes(name)).flatMap((name) =>
+      [...client.store.sections(name)].filter(heldOnPhone)
+    ),
     ...scopedFeeds.heldEntries(),
   ];
 
@@ -80,7 +84,7 @@ export function createPhoneSections(
           push({ kind: 'replace', stage: 'chunk', entries: entriesOf(client) });
           push({ kind: 'replace', stage: 'commit', epoch: client.store.appFeed()?.epoch });
         };
-        const source = sectionsSourceFromFoldStore(client.store, NAMES, () => statusOf(client));
+        const source = sectionsSourceFromFoldStore(client.store, SECTION_NAMES, () => statusOf(client));
         const offs = [
           source.subscribe(push),
           client.on((event) => {

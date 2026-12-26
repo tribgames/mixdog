@@ -664,6 +664,8 @@ pub struct Run {
     pub(crate) answer_by: crate::tools::AnswerBy,
     /// The number of the model response whose calls run now ([`crate::batch::next_response`]); a new one once its batch is over.
     pub(crate) response_number: u64,
+    /// A full disk kept a call of the step under way from running: the turn ends with that step's results.
+    pub(crate) disk_stop: Arc<std::sync::atomic::AtomicBool>,
     /// Pointer coordinate convention override for handed calls (`None` asks `self.provider.computer_coordinate_space` on the resolved model).
     pub(crate) computer_coordinate_space: Option<mixdog_core_api::domain::computer::CoordinateSpace>,
     /// Handed calls from non-steerable outside agents ignore queued `UserInput` wakes on passive tool waits.
@@ -842,6 +844,7 @@ impl Run {
             outside: false,
             answer_by: Default::default(),
             response_number: crate::batch::next_response(),
+            disk_stop: Arc::default(),
             computer_coordinate_space: None,
             ignore_user_input_wake: false,
             mirrored_plan: false,

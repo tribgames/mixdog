@@ -122,6 +122,7 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
         json!({ "path": "desktop.editor.markdownDefaultView", "value": "source", "announce": "desktop" }),
         json!({ "path": "agent.autoClear.enabled", "value": false }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions", "agents"] }),
+        json!({ "path": "desktop.diskNoticeDismissedAt", "value": 1_800_000_000_000_i64 }),
         json!({ "path": "quotaAutoResume", "value": false }),
         json!({ "path": "notifications.devices.dev1", "value": { "scope": "off" }, "mode": "mergePatch" }),
         json!({ "path": "notifications.overrides", "value": { "target": { "kind": "session", "id": "s1" }, "setting": { "mode": "always" } }, "mode": "setConversation" }),

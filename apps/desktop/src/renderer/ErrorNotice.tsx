@@ -6,6 +6,7 @@ import { displayErrorMessage, withoutErrorTrailer } from '../shared/coded-error'
 import { emptyStateHost } from './empty-state-host';
 import { t } from './i18n';
 import {
+  localizeDiskCriticalError,
   localizeDreaminaCreditLimitError,
   localizeErrorCopy,
   localizeErrorRecovery,
@@ -88,6 +89,7 @@ export function errorWording(reason: unknown): string {
   const { kind, summary, details } = describeError(withoutErrorTrailer(reason));
   const creditLimit = localizeDreaminaCreditLimitError(details);
   const localized =
+    localizeDiskCriticalError(details) ??
     localizeToolSurfaceError(details)?.summary ??
     localizeOAuthFailure(details)?.summary ??
     (creditLimit ? `${creditLimit.summary} ${creditLimit.recovery}` : undefined);
@@ -315,8 +317,8 @@ function presentReasons(
   // A Dreamina per-run credit limit refusal states its limit and remedy in the UI language.
   const dreaminaCreditLimit = localizeDreaminaCreditLimitError(latest.details);
   // A coded refusal from the app's own host (room, schedule, file, MCP…) is localized by its code.
-  const refusal = localizeCodedError(latestReason);
-  const headline = summaryOverride || refusal;
+  const refusal = localizeCodedError(latestReason) || localizeDiskCriticalError(latest.details);
+  const headline = summaryOverride || refusal || undefined;
   // The runtime's presented reason heads a compaction (its raw wrapper reads as its cause's kind) and a failure whose
   // raw error is unclassified.
   const parts = !headline && reason ? turnFailureParts(reason) : null;

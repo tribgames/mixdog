@@ -8,13 +8,19 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The switch that skips physical flushes (src/elide.rs): for the dev-dependencies of crates whose tests write, never a
-# production build.
+# The switch that skips physical flushes (src/elide.rs) and the free space a test tells (src/space.rs): for the
+# dev-dependencies of crates whose tests write, never a production build.
 elide-syncs = []
 
 [dependencies]
 mixdog-rt = { workspace = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set

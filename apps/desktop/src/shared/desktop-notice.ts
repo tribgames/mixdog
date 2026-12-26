@@ -10,8 +10,16 @@ export const DESKTOP_NOTICE_CODES = [
   'offload-prune-blocked',
   'memory-runtime-preparing',
   'remote-restore-declined',
+  'disk-low',
 ] as const;
 export type DesktopNoticeCode = (typeof DESKTOP_NOTICE_CODES)[number];
+
+/** The notices of a condition that lasts: a client that connects later shows them too, until the user puts them away or the
+ *  condition ends. */
+export const isLastingNotice = (code: unknown): boolean => code === 'disk-low';
+
+/** When the user last put the low-disk notice away (epoch ms); the core withdraws it everywhere for a day. */
+export const DISK_NOTICE_DISMISSED_PATH = 'desktop.diskNoticeDismissedAt';
 
 export interface DesktopNotice {
   /** One condition (e.g. `provider-sign-in:anthropic`): raised once until it changes. */

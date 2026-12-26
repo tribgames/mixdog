@@ -201,8 +201,15 @@ impl TurnSurface for RunPort {
         RunPort::reasoning_completed(self, item, text).await
     }
 
+    /// An outside agent runs its calls itself: while a full disk keeps rows in memory, the row of a call ends the turn there
+    /// (the row itself is kept).
     async fn commit(&self, item: ItemCommit) -> Result<(), RunError> {
-        self.commit_item(item).await
+        let calls = item.body.get("toolCalls").and_then(serde_json::Value::as_array).is_some_and(|calls| !calls.is_empty());
+        self.commit_item(item).await?;
+        if calls && self.disk_full() && self.still_full().await {
+            return Err(RunError::DiskFull);
+        }
+        Ok(())
     }
 
     async fn commit_final(&self, item: ItemCommit) -> Result<(), RunError> {
