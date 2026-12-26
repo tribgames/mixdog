@@ -135,7 +135,7 @@ fn value(rest: &[u8]) -> &[u8] {
 fn digest_at(bytes: &[u8]) -> Option<DigestKey> {
     let hex = bytes.get(..64)?;
     let mut key = [0u8; 32];
-    for (at, pair) in hex.chunks_exact(2).enumerate() {
+    for (at, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
         let digit = |b: u8| match b {
             b'0'..=b'9' => Some(b - b'0'),
             b'a'..=b'f' => Some(b - b'a' + 10),

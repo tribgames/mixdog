@@ -2278,7 +2278,7 @@ impl mixdog_core_api::domain::approval::ApprovalGate for Unasked {
 /// call's arguments.
 fn offer_rerun(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &Job, mut args: JsonValue, posix: bool) {
     if let Some(args) = args.as_object_mut() {
-        args.remove("wait_ms");
+        args.shift_remove("wait_ms");
         args.insert("background".to_owned(), true.into());
         args.insert("interactive".to_owned(), true.into());
     }
