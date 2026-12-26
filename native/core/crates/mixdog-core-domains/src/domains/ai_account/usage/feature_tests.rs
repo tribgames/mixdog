@@ -115,7 +115,7 @@ fn only_a_subscription_account_that_has_the_feature_shows_credits() {
     assert!(credits_from_snapshot("grok-oauth", Some(&json!({ "balance": { "unit": "credits", "remainingCredits": 5 } }))).is_none());
 }
 
-struct Quotas;
+pub(super) struct Quotas;
 
 #[async_trait::async_trait]
 impl super::dashboard::UsageSources for Quotas {

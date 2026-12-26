@@ -1,15 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChartPie,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  CircleDollarSign,
-  CircleDot,
-  Gauge,
-  Hash,
-  TimerOff,
-} from 'lucide-react';
+import { ChartPie, ChevronDown, CircleDollarSign, CircleDot, Gauge, Hash, TimerOff } from 'lucide-react';
 import { Coin } from './composer-usage-readout';
 import type { DayRange } from './DateRangePicker';
 import { ErrorNotice } from './ErrorNotice';
@@ -52,6 +42,7 @@ import {
   PHONE_TABLE_QUERY,
   RouteCells,
   StatCard,
+  TablePager,
   usageModelTitle,
 } from './UsageStatsSurface';
 import { usageModelKey } from './usage-model-tier';
@@ -548,31 +539,7 @@ function QuotaHistory({
           })}
         </tbody>
       </table>
-      {pageCount > 1 && (
-        <nav className="quota-history-pager" aria-label={t('Window history')}>
-          <button
-            type="button"
-            className="mx-icon-button is-sm stats-period-arrow"
-            aria-label={t('Previous')}
-            title={t('Previous')}
-            disabled={page <= 0}
-            onClick={() => onPage(page - 1)}
-          >
-            <ChevronLeft aria-hidden="true" />
-          </button>
-          <span>{`${page + 1} / ${pageCount}`}</span>
-          <button
-            type="button"
-            className="mx-icon-button is-sm stats-period-arrow"
-            aria-label={t('Next')}
-            title={t('Next')}
-            disabled={page >= pageCount - 1}
-            onClick={() => onPage(page + 1)}
-          >
-            <ChevronRight aria-hidden="true" />
-          </button>
-        </nav>
-      )}
+      <TablePager label={t('Window history')} page={page} pageCount={pageCount} onPage={onPage} />
     </section>
   );
 }

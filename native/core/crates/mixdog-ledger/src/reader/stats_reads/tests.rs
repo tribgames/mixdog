@@ -119,6 +119,38 @@ async fn a_statistics_request_uses_its_own_clock_and_ledger_window() {
     assert_eq!(ledger.reader.probe.reads.load(Ordering::Relaxed), 4);
 }
 
+/// The table of conversations stays with the statistics shown above it: its pages are answered from what those were read
+/// from, by their clock, though requests were written since.
+#[tokio::test]
+async fn a_page_of_conversations_is_of_the_statistics_it_is_asked_for() {
+    let (ledger, _dir) = ledger();
+    ledger.writer.sums_built().await.unwrap();
+    let noon = local_midnight_ms(parse_day("2026-06-10").unwrap()) + 43_200_000;
+    let send = |id: &str, session: &str, ts: i64| {
+        let record = json!({
+            "id":id, "ts":ts, "day":day_key(ts), "provider":"p", "model":"m", "kind":"api", "sessionId":session, "sourceType":"lead",
+            "input":1, "output":1, "costUsd":0.1, "costSource":"catalog", "origin":"live", "durationMs":1, "cacheRead":0, "cacheWrite":0
+        });
+        ledger.writer.record_queued(serde_json::from_value(record).unwrap())
+    };
+    let page = |as_of: i64, now: i64| {
+        let options = serde_json::from_value(json!({ "view":"hour", "page":0, "asOf":as_of })).unwrap();
+        ledger.get_usage_stats(options, move || now)
+    };
+    send("a", "first", noon - 10).await.unwrap();
+    let shown = ask(&ledger, "hour", noon).await;
+    assert_eq!(shown["uses"][0]["turns"], 1);
+    send("b", "second", noon - 5).await.unwrap();
+
+    let first = page(noon, noon + 60_000).await.unwrap();
+    assert_eq!((&first["generatedAt"], &first["conversations"]["rows"].as_array().unwrap().len()), (&json!(noon), &1));
+    assert_eq!(first["period"], shown["period"]);
+    assert_eq!(ledger.reader.probe.reads.load(Ordering::Relaxed), 1, "the kept read answers the page");
+    let later = page(noon + 1, noon + 60_000).await.unwrap();
+    assert_eq!(later["conversations"]["rows"].as_array().unwrap().len(), 2);
+    assert!(page(noon + 60_001, noon + 60_000).await.is_err(), "a time that is yet to come");
+}
+
 async fn gate(rx: &mut mpsc::UnboundedReceiver<Gate>, point: &str, call: &mut JoinHandle<Value>) -> oneshot::Sender<()> {
     tokio::select! {
         event = rx.recv() => {

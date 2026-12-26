@@ -171,6 +171,7 @@ impl UsageReader {
 
     /// `getUsageStats`.
     pub async fn usage_stats(self: &Arc<Self>, options: UsageStatsOptions, now: i64) -> Result<Value> {
+        let now = options.clock(now)?;
         self.run_named("usage_stats", ReadLane::Interactive, move |conn| {
             let period = stats_period(&options, now)?;
             Ok(StatsData::read(conn, &rollup_query_for(period.as_ref()), now)?.snapshot(&options, period.as_ref(), now))
@@ -179,12 +180,13 @@ impl UsageReader {
     }
 
     pub(crate) async fn stamped_stats(self: &Arc<Self>, stamp: String, options: UsageStatsOptions, now: i64) -> Result<Value> {
+        let now = options.clock(now)?;
         let period = stats_period(&options, now)?;
         let query = rollup_query_for(period.as_ref());
         let key = ReadKey { stamp, query: query.clone(), today: crate::time::day_key(now) };
         #[cfg(test)]
         self.probe.pause("claim").await;
-        let data = match self.stats.claim(format!("{options:?}"), key) {
+        let data = match self.stats.claim(format!("{:?}", options.whole()), key, options.as_of.is_some()) {
             Claim::Ready(data) => data,
             Claim::Join(rx) => {
                 #[cfg(test)]
