@@ -1,7 +1,7 @@
 // Tells a run that whoever started it is gone: the process that started it ended, or nobody reads its output any more.
 // A run whose output goes to a file was put in the background on purpose and has no such owner.
 import { fstatSync, write } from 'node:fs';
-import { basename } from 'node:path';
+import { win32 } from 'node:path';
 
 // For a run started by another tool of ours that keeps its output in a file: it does end with that tool.
 export const OWNED_ENV = 'MIXDOG_TEST_OWNED';
@@ -24,7 +24,8 @@ function keepsOutputInFile() {
   return output.isFile() || (output.isCharacterDevice() && !process.stdout.isTTY);
 }
 
-/** The processes between `pid` and the program that started npm, that program included. */
+/** The processes between `pid` and the program that started npm, that program included. For Windows, whose pids keep
+ *  naming an ended parent. */
 export function starters(snapshot, pid) {
   const byPid = new Map(snapshot.map((entry) => [entry.pid, entry]));
   const chain = [];
@@ -34,7 +35,7 @@ export function starters(snapshot, pid) {
     // A pid whose holder is younger than its child was taken over after the parent ended.
     if (!parent || parent.created > child.created) break;
     chain.push(parent.pid);
-    if (!WRAPPER.test(basename(parent.exe))) break;
+    if (!WRAPPER.test(win32.basename(parent.exe))) break;
     child = parent;
   }
   return chain;

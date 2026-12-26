@@ -61,8 +61,8 @@ if (runPipe) {
       if (running.size > 0) killProcessTreesSync([...running]);
       process.exit(1);
     }
-    // The runner started it as the leader of its own process group.
-    process.kill(-process.pid, 'SIGTERM');
+    // `node --test` leads the process group the runner made and does not load --import itself: its files do, in that group.
+    process.kill(0, 'SIGTERM');
   });
 }
 
