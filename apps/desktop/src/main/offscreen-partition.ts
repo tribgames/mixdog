@@ -1,4 +1,4 @@
-import type { OnCompletedListenerDetails, OnErrorOccurredListenerDetails, Session } from 'electron';
+import type { OnCompletedListenerDetails, OnErrorOccurredListenerDetails, Session, WebContents } from 'electron';
 
 import { type OffscreenOrigins, offscreenOrigins } from './visualize/offscreen-origins';
 
@@ -41,6 +41,20 @@ const addressOf = (url: string): string => {
   address.hash = '';
   return address.href;
 };
+
+/** Rejects once the page of an off-screen window is gone, with its renderer or its window: what was asked of it is never
+ *  answered then. The page itself has no say in the window's close, nor so in the app's quit. */
+export function offscreenPageGone(contents: WebContents): Promise<never> {
+  contents.on('will-prevent-unload', (event) => event.preventDefault());
+  const gone = new Promise<never>((_resolve, reject) => {
+    contents.on('render-process-gone', (_event, { reason }) =>
+      reject(new Error(`the page's renderer ended (${reason})`))
+    );
+    contents.on('destroyed', () => reject(new Error("the page's window was closed")));
+  });
+  gone.catch(() => {});
+  return gone;
+}
 
 const without = <T>(headers: Record<string, T>, name: string): Record<string, T> =>
   Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));

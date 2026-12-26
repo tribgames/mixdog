@@ -569,10 +569,11 @@ export function createDesktopVisualize(options: {
     // `act` always runs off screen in a hidden window so the user's panel stays untouched.
     actOffscreen:
       options.actOffscreen ??
-      (async (pane, allowNetwork, { steps, viewport, roots, capture }) => {
+      (async (pane, allowNetwork, { steps, viewport, roots, capture, signal }) => {
         const read = await actPageOffscreen(pane.url, allowNetwork, (exec) => runActSteps(steps, exec), {
           viewport,
           roots,
+          signal,
           capture: (outcomes) => capture && !actScriptStillRunning(outcomes),
         });
         return {

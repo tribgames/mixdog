@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { getSharedOffscreenPartition } from './offscreen-partition';
+import { getSharedOffscreenPartition, offscreenPageGone } from './offscreen-partition';
 import { tagRendererSurface } from './process-memory-diagnostics';
 import { projectEntryPathIn } from './project-entry-path';
 import { CONTENT_WAIT_MS, captureWithContent } from './visualize/page-content';
@@ -246,9 +246,9 @@ function snapshotFileUrl(root: string, pathname: string): string | null {
  *  the `file:` resources `snapshotRequestAllowed` admits. No preload, no dialogs,
  *  no new windows or navigation, nothing from any other origin. */
 export async function renderFileSnapshot({ fileUrl, root, onlyFile, signal }: SnapshotRenderInput): Promise<string> {
-  signal.throwIfAborted();
   const { net, session } = await import('electron');
   const { BrowserWindow } = await import('./browser-window');
+  signal.throwIfAborted();
   const shared = getSharedOffscreenPartition(session, net);
   const rel = relative(root, fileURLToPath(fileUrl));
   if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('The snapshot target is outside its folder.');
@@ -285,6 +285,7 @@ export async function renderFileSnapshot({ fileUrl, root, onlyFile, signal }: Sn
     admit: (details) => snapshotPageRequestAllowed(own.origin, details.url),
   });
   try {
+    const gone = offscreenPageGone(contents);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (event) => event.preventDefault());
     const render = async (): Promise<string> => {
@@ -313,11 +314,11 @@ export async function renderFileSnapshot({ fileUrl, root, onlyFile, signal }: Sn
     };
     const rendering = render();
     rendering.catch(() => undefined);
-    return await Promise.race([rendering, aborted]);
+    return await Promise.race([gone, rendering, aborted]);
   } finally {
     signal.removeEventListener('abort', onAbort);
     unregister();
-    window.destroy();
+    if (!window.isDestroyed()) window.destroy();
     await own.release();
   }
 }

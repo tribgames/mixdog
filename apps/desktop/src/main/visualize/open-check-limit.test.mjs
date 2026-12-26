@@ -12,8 +12,9 @@ const SESSION = 's1';
 const PAGE = { targets: ['site/a.html'] };
 const DRAWING = { content: { kind: 'svg', source: '<svg/>', title: 'Flow' } };
 
-/** A service whose off-screen renders never answer; `asked` resolves with a render's abort signal once it is asked for. */
-function setup(overrides = {}) {
+/** A service whose off-screen renders never answer, but the first `answered` inspections; `asked` resolves with a hanging
+ *  render's abort signal once it is asked for. */
+function setup(overrides = {}, answered = 0) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'mixdog-open-check-')));
   mkdirSync(join(cwd, 'site'));
   writeFileSync(join(cwd, 'site', 'a.html'), '<h1>a</h1>');
@@ -31,8 +32,17 @@ function setup(overrides = {}) {
     publish: (event) => events.push(event),
     watch: () => () => {},
     annotate: async () => [],
-    inspectOffscreen: (_pane, _network, { signal }) => stuck(signal),
+    inspectOffscreen: (_pane, _network, { signal }) =>
+      answered-- > 0 ? Promise.resolve({ result: null, problems: [] }) : stuck(signal),
     annotateOffscreen: (_pane, _network, { signal }) => stuck(signal),
+    // As the render itself does, whose limit is its own.
+    actOffscreen: (_pane, _network, { signal }) =>
+      Promise.race([
+        stuck(signal),
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('the export was cancelled')));
+        }),
+      ]),
     exportBytes: (_session, _tab, _format, _pane, _files, _onCut, signal) => stuck(signal),
     capture: async () => Buffer.from('SCREEN'),
     delay: async () => {},
@@ -40,6 +50,7 @@ function setup(overrides = {}) {
   });
   return {
     service,
+    events,
     run: (action, input) => service.execute({ sessionId: SESSION, cwd, action, input, callId: 'call-1' }),
     asked: async () => {
       const render = await asked;
@@ -136,7 +147,7 @@ test('the turn end shows a tab whose check failed, and one whose command is stil
     assert.deepEqual([failed.reveals(), failed.active()], [['v1'], 'v1']);
 
     await waiting.service.setTurnActive(SESSION, true);
-    void waiting.run('open', PAGE);
+    waiting.run('open', PAGE).catch(() => {});
     await waiting.asked();
     await waiting.service.setTurnActive(SESSION, false);
     assert.deepEqual([waiting.reveals(), waiting.active()], [['v1'], 'v1']);
@@ -177,3 +188,50 @@ for (const [kind, input, prepare] of [
     }
   });
 }
+
+const endings = {
+  'the tab is closed': (s) => s.run('close', { tab: 'v1' }),
+  'the session is deleted': (s) => s.service.releaseSession(SESSION),
+  'the app quits': (s) => s.service.dispose(),
+};
+for (const [action, input] of [
+  ['open', PAGE],
+  ['check', { tab: 'v1' }],
+  ['annotate', { tab: 'v1', add: [{ selector: 'h1' }] }],
+  ['capture', { tab: 'v1' }],
+  ['act', { tab: 'v1', steps: [{ do: 'click', selector: 'h1' }] }],
+]) {
+  test(`${action} stops with the tab it reads, not at its time limit`, async () => {
+    for (const [when, end] of Object.entries(endings)) {
+      // The open's own check answers; the reading after it hangs.
+      const s = setup({}, action === 'open' ? 0 : 1);
+      try {
+        await s.service.setTurnActive(SESSION, true);
+        if (action !== 'open') await s.run('open', PAGE);
+        const stopped = assert.rejects(s.run(action, input), /^Error: visualize tab "v1" was closed$/, when);
+        const { signal } = await s.asked();
+        await end(s);
+        assert.equal(signal?.aborted, true, when);
+        const { length } = s.events;
+        await stopped;
+        assert.equal(s.events.length, length, `${when}: nothing is published for the tab afterwards`);
+      } finally {
+        s.cleanup();
+      }
+    }
+  });
+}
+
+test('the check of a verify tab ends with the turn that closes the tab', async () => {
+  const s = setup();
+  try {
+    await s.service.setTurnActive(SESSION, true);
+    const opening = assert.rejects(s.run('open', { ...PAGE, verify: true }), /^Error: visualize tab "v1" was closed$/);
+    const { signal } = await s.asked();
+    await s.service.setTurnActive(SESSION, false);
+    assert.equal(signal.aborted, true);
+    await opening;
+  } finally {
+    s.cleanup();
+  }
+});

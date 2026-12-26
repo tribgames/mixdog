@@ -499,6 +499,7 @@ async function heldLoadCheck(
   if (pages ? !ctx.deps.inspectOffscreen : !(inline && ctx.deps.exportBytes)) return '';
   try {
     const { problems, findingsText } = await withDeadline(
+      tab.lifetime.signal,
       OPEN_CHECK_MS,
       () => new CheckUnfinished(),
       (signal) => checkTabOffscreen(ctx, sessionId, cwd, tab, signal)
@@ -510,6 +511,7 @@ async function heldLoadCheck(
     if (findingsText) sections.push(findingsText);
     return sections.length ? `\n${sections.join('\n')}` : '';
   } catch (error) {
+    tab.lifetime.signal.throwIfAborted();
     if (error instanceof CheckUnfinished) {
       return `\nThe tab is open, but its off-screen load check had not finished after ${OPEN_CHECK_MS / 1000} s and was stopped, so problems of the page are not known; run check on tab ${tab.id} to look again.`;
     }

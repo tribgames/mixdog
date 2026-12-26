@@ -153,6 +153,7 @@ export interface VisualizeServiceDeps {
       viewport: { width: number; height: number };
       roots: readonly string[];
       capture: boolean;
+      signal?: AbortSignal;
     }
   ): Promise<{ outcomes: ActStepOutcome[]; png?: Buffer; problems: string[] }>;
   /** PNG bytes of the displayed tab body. */

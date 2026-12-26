@@ -171,8 +171,25 @@ class FakeWindow {
     return { x: 0, y: 0, width: 1280, height: 800 };
   }
   setContentSize() {}
-  destroy() {}
+  isDestroyed() {
+    return this.gone === true;
+  }
+  destroy() {
+    if (this.gone) throw new TypeError('Object has been destroyed');
+    this.gone = true;
+    this.emit('destroyed');
+  }
 }
+
+/** `render`'s error, or that it still waits after a second. */
+const endOf = (render) =>
+  Promise.race([
+    render.then(
+      () => 'rendered',
+      (error) => error.message
+    ),
+    new Promise((resolve) => setTimeout(resolve, 1000, 'still waiting')),
+  ]);
 
 globalThis.__exportRenderElectron = { BrowserWindow: FakeWindow, net: fakeNet, session: { fromPartition } };
 registerHooks({
@@ -403,6 +420,44 @@ test('no off-screen request carries or sets a cookie, and frames of other origin
     // The render's own frames keep its origin (and their script cookies).
     assert.deepEqual(received(`${origin(a)}/a/inner.html`, 'subFrame', {}), {});
   });
+});
+
+test('a render whose window is closed under it ends at once and gives its origin back, once', async () => {
+  const fileUrl = pathToFileURL(join(tmpdir(), 'closed.html')).href;
+  const renders = {
+    inspection: () => inspectPageOffscreen('http://127.0.0.1:4100/closed/', false, 'true'),
+    snapshot: () => renderFileSnapshot({ fileUrl, root: tmpdir(), signal: new AbortController().signal }),
+  };
+  loadUrlHook = (window) => {
+    window.destroy();
+    return new Promise(() => {});
+  };
+  try {
+    for (const [name, render] of Object.entries(renders)) {
+      windows.length = 0;
+      assert.equal(await endOf(render()), "the page's window was closed", name);
+      const [{ session, loaded }] = windows;
+      const { origin } = new URL(loaded);
+      assert.equal(session.cleared.filter(({ origins }) => origins[0] === origin).length, 1, name);
+    }
+  } finally {
+    loadUrlHook = null;
+  }
+});
+
+test('a render given up before its window exists makes none', async () => {
+  const fileUrl = pathToFileURL(join(tmpdir(), 'late.html')).href;
+  for (const render of [
+    (signal) => inspectPageOffscreen('http://127.0.0.1:4100/late/', false, 'true', { signal }),
+    (signal) => renderFileSnapshot({ fileUrl, root: tmpdir(), signal }),
+  ]) {
+    windows.length = 0;
+    const controller = new AbortController();
+    const rendering = endOf(render(controller.signal));
+    controller.abort(new Error('given up'));
+    assert.equal(await rendering, 'given up');
+    assert.equal(windows.length, 0);
+  }
 });
 
 test('a finished render removes its abort listener', async () => {

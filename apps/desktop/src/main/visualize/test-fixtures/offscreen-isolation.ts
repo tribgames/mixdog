@@ -407,25 +407,33 @@ async function run() {
     (error: Error) => error.message
   );
 
-  // A page whose renderer dies holds its connections no longer than it lives.
-  let loaded!: () => void;
-  const hasLoaded = new Promise<void>((resolve) => (loaded = resolve));
-  const dying = actPageOffscreen(
-    pageA.replace(/page\.html$/, 'reloads.html'),
-    false,
-    (exec) => {
-      loaded();
-      return exec('new Promise(() => {})');
-    },
-    { viewport: { width: 800, height: 600 }, capture: () => false }
-  ).then(
-    () => 'ended',
-    (error: Error) => error.message
-  );
-  await Promise.race([hasLoaded, dying]);
-  for (const window of BrowserWindow.getAllWindows()) window.webContents.forcefullyCrashRenderer();
-  left.crashed = String(await Promise.race([dying, pause(5_000).then(() => 'still there after 5 s')]));
-  await dying;
+  // A page whose renderer dies, or whose window is closed, holds its connections no longer than it lives.
+  const endings = {
+    crashed: (window: BrowserWindow) => window.webContents.forcefullyCrashRenderer(),
+    closed: (window: BrowserWindow) => window.close(),
+  };
+  for (const [name, end] of Object.entries(endings)) {
+    let loaded!: () => void;
+    const hasLoaded = new Promise<void>((resolve) => (loaded = resolve));
+    const dying = actPageOffscreen(
+      pageA.replace(/page\.html$/, 'reloads.html'),
+      false,
+      async (exec) => {
+        // A page that asks to stay cannot keep its window, nor the app's quit, waiting.
+        await exec("addEventListener('beforeunload', (event) => event.preventDefault())");
+        loaded();
+        return exec('new Promise(() => {})');
+      },
+      { viewport: { width: 800, height: 600 }, capture: () => false }
+    ).then(
+      () => 'ended',
+      (error: Error) => error.message
+    );
+    await Promise.race([hasLoaded, dying]);
+    for (const window of BrowserWindow.getAllWindows()) end(window);
+    left[name] = String(await Promise.race([dying, pause(5_000).then(() => 'still there after 5 s')]));
+    await dying;
+  }
 
   // A snapshot closes the files its page asked for, one whose download the page cancelled too.
   await writeFile(join(second, 'large.bin'), Buffer.alloc(64 * 1024 * 1024));

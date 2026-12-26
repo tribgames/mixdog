@@ -118,6 +118,7 @@ test('off-screen renders and snapshots keep origin-scoped storage to themselves 
       unanswered: 'every render ended',
       reloaded: 'every load ended',
       crashed: "the page's renderer ended (crashed)",
+      closed: "the page's window was closed",
       snapshot: 'closed',
       outside: 'ok',
     },
