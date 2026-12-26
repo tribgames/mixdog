@@ -125,7 +125,7 @@ impl OutboundCard {
         let target = match category {
             ActionKind::Payment => details.get("merchant").cloned().filter(|v| !v.is_empty()),
             ActionKind::Trash => first_of(input, &["ids"]),
-            ActionKind::Delete => first_of(input, &["path", "name", "folder", "paths", "ids", "file_ids"]),
+            ActionKind::Delete => first_of(input, &["path", "name", "folder", "paths", "ids", "file_ids", "id"]),
             _ => None,
         }
         .unwrap_or_else(|| mcp_target(input, server));
@@ -338,6 +338,9 @@ mod tests {
         let single = OutboundCard::build("mcp__drive__delete_file", &json!({"permanent": true}), ActionKind::Delete);
         assert_eq!(single.details["count"], "1");
         assert_eq!(single.target, "drive");
+        // Regression: a delete told by its `id` alone named only the connector.
+        let by_id = OutboundCard::build("mcp__board__delete_item", &json!({"id": "card-17"}), ActionKind::Delete);
+        assert_eq!(by_id.target, "card-17");
     }
 
     #[test]

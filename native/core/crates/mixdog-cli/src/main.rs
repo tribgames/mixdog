@@ -396,11 +396,19 @@ fn adopt_desktop_app_identity() {}
 /// row of its own, so the core showed inside the app's group for a moment and then left it; the helpers that stay in
 /// a group (no window of their own) do not. The core needs no console: its stderr is the capture file it was handed,
 /// and until this start it ran detached, with none. A failing call leaves the console where it is.
+///
+/// A core started in a process group of its own ignores Ctrl+C, and every process it starts inherits that: Ctrl+C stopped
+/// no command of its terminals. With no console left, no Ctrl+C reaches the core itself.
 #[cfg(windows)]
 fn leave_console() {
-    // SAFETY: detaches this process from its console; no handle or pointer is passed.
-    #[allow(unsafe_code, reason = "one Win32 call that detaches this process from its console")]
-    let _ = unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+    use windows_sys::Win32::System::Console::FreeConsole;
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: detaches this process from its console and, with no routine named, only clears its inheritable "ignore Ctrl+C".
+    #[allow(unsafe_code, reason = "two Win32 calls on this process's own console state")]
+    unsafe {
+        FreeConsole();
+        SetConsoleCtrlHandler(None, 0);
+    }
 }
 
 #[cfg(not(windows))]
@@ -433,6 +441,42 @@ mod tests {
     #[test]
     fn grammar_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// Regression: Ctrl+C stopped no command of a terminal whose core was started in a process group of its own. The test runs
+    /// itself as that core, which runs it again as the command.
+    #[cfg(windows)]
+    #[test]
+    fn a_command_of_a_detached_core_ends_on_ctrl_c() {
+        use std::os::windows::process::CommandExt;
+
+        use windows_sys::Win32::System::Console::CTRL_C_EVENT;
+        use windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent;
+        const ROLE: &str = "MIXDOG_TEST_CTRL_C_ROLE";
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013A_u32 as i32;
+        let run = |role: &str, flags: u32| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "tests::a_command_of_a_detached_core_ends_on_ctrl_c"]).env(ROLE, role).creation_flags(flags);
+            command.output().unwrap().status.code()
+        };
+        match std::env::var(ROLE).as_deref() {
+            Ok("core") => {
+                leave_console();
+                assert_eq!(run("command", CREATE_NO_WINDOW), Some(STATUS_CONTROL_C_EXIT));
+            }
+            Ok(_) => {
+                // SAFETY: signals the processes of this process's own console, which holds only itself.
+                #[allow(unsafe_code, reason = "one Win32 call that presses Ctrl+C in this process's own console")]
+                unsafe {
+                    GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)
+                };
+                // The system runs the default routine, which ends the process, on a thread of its own.
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+            Err(_) => assert_eq!(run("core", CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW), Some(0)),
+        }
     }
 
     #[test]
