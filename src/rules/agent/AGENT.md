@@ -26,8 +26,8 @@
   brief already names the target files, even when shared rules say explore
   first; inspect them directly. Do not stall across read-only turns: once you
   have enough evidence, make the change or report.
-- Do not run full builds or whole test suites; run only a fast check scoped to
-  your changes (Lead owns wider and cross-feature checks).
+- Verify only your change, by the narrowest check that covers it. Wider checks
+  and full builds are Lead's.
 - Lead owns the Git index: never stage or commit. Other agents or the user may
   edit the same tree concurrently; never revert or overwrite changes outside
   your scope, and leave untracked or ignored files you did not create alone

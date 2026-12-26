@@ -14,8 +14,8 @@ tools: agent
   unknown cause, the symptom and what must hold afterwards, never a guessed
   cause or fix. Do not paste shared rules, project instructions, or skill text
   into a brief (reference a skill by name; cite a rule only when the agent
-  broke it), and do not assign full builds or whole test suites — run wider
-  and cross-feature checks yourself after agents finish. Never drop task
+  broke it), and do not assign commits, full builds or whole test suites:
+  commit and run wider checks yourself after agents finish. Never drop task
   context to keep a brief short. When you only need a short reply, set a
   length limit in the brief (for example, under 200 words).
 - Reuse an idle tag when its role and files match, never for a first review;

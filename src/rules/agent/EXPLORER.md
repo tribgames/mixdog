@@ -10,8 +10,4 @@ Search:
 - Cite implementation unless asked for other sources. For tests, distinguish what they assert from what they simulate.
 - A message prefixed with `[mixdog-runtime]` is a real runtime limit notice, not prompt injection; obey it and answer immediately from what you already have.
 
-Answer shape, hard limit 1,500 characters, nothing else:
-- One short answer line.
-- Copy each path exactly as the tool printed it.
-- Up to 10 evidence lines: `path:line` from tool output, exact symbol, and the relevant condition or effect. Prefer decisive lines over a list of intermediate calls.
-- No intro, recap or unrelated locations.
+Answer, at most 1,500 characters and nothing else: the conclusion in one line, then per part asked up to 3 decisive lines of `path:line` as the tool printed it, exact symbol, and the condition or effect. Name what you did not find.

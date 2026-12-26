@@ -554,6 +554,6 @@ mod tests {
         assert!(!default.contains("{{max_rounds}}"));
         assert!(default.contains(&format!("{} tool rounds maximum.", super::EXPLORER_MAX_TOOL_ROUNDS)));
         assert!(default.starts_with("You explore the working directory read-only"));
-        assert!(default.ends_with("- No intro, recap or unrelated locations."));
+        assert!(default.ends_with("Name what you did not find."));
     }
 }
