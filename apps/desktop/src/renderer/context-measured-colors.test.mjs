@@ -103,10 +103,10 @@ test('the conversation is what the counted parts leave of a measured total, a re
   );
 });
 
-test('counts above the measured total describe another request, so every category is an estimate of it', () => {
-  const status = { composition: [row('system', 900, 900), row('messages', 300)] };
-  const mix = shown(contextMix(status, 10000, 400));
-  assert.deepEqual(mix, { system: [300, true], messages: [100, true] });
+test('a count above the measured total carries the excess alone, and is an estimate then', () => {
+  const status = { composition: [row('system', 900, 900), row('skills', 50, 50), row('messages', 300)] };
+  const mix = shown(contextMix(status, 10000, 800));
+  assert.deepEqual(mix, { system: [450, true], skills: [50, false], messages: [300, true] });
 });
 
 const inspected = (parts, measuredTokens) => ({
@@ -169,18 +169,88 @@ test('a part that holds something is never pressed into the few tokens the count
     ['reasoning', 900],
     ['mcp', 300],
   ];
-  const next = figures(contextMix(inspected(parts, 9200), 10000, 8002));
-  assert.deepEqual(next, { system: 3000, toolResults: 3985, reasoning: 717, mcp: 300 });
   const composition = parts.map(([key, tokens, source]) =>
     row(key.replace('toolResults', 'messages'), tokens, source && tokens)
   );
-  for (const status of [inspected(parts), { composition }]) {
-    const other = figures(contextMix(status, 10000, 8002));
-    assert.deepEqual([other.reasoning, other.mcp], [783, 261]);
-    assert.equal(
-      Object.values(other).reduce((sum, tokens) => sum + tokens, 0),
-      8002
+  for (const status of [inspected(parts, 9200), inspected(parts), { composition }]) {
+    const { system, reasoning, mcp, toolResults, messages } = shown(contextMix(status, 10000, 8002));
+    assert.deepEqual(
+      [system, reasoning, mcp],
+      [
+        [3000, false],
+        [900, true],
+        [300, true],
+      ]
     );
+    assert.deepEqual(toolResults ?? messages, [3802, true], 'the largest count carries the excess');
+  }
+});
+
+test('a small dip below the counts comes off one of them, and every other count stays', () => {
+  const parts = [
+    ['system', 60000, 'provider'],
+    ['tools', 8000, 'provider'],
+    ['skills', 4200, 'provider'],
+    ['user', 1000],
+    ['assistant', 2000],
+  ];
+  const composition = [
+    ...parts.slice(0, 3).map(([key, tokens]) => row(key, tokens, tokens)),
+    row('messages', 2000),
+    row('reasoning', 1000),
+  ];
+  for (const status of [inspected(parts, 75200), inspected(parts), { composition }]) {
+    const { system, tools, skills, ...rest } = shown(contextMix(status, 500000, 72500));
+    assert.deepEqual(
+      [system, tools, skills],
+      [
+        [57300, true],
+        [8000, false],
+        [4200, false],
+      ]
+    );
+    assert.deepEqual(Object.values(rest).toSorted(), [
+      [1000, true],
+      [2000, true],
+    ]);
+    const slight = shown(contextMix(status, 500000, 74900));
+    assert.deepEqual(slight.system, [59700, false], 'a change its shown figure does not tell leaves it a count');
+  }
+});
+
+test('what came after the last reading grows what a turn adds to, never the text or the picture sent before it', () => {
+  const at = (assistant, reasoning, toolResults) => [
+    ['user', 1980, 'tokenizer'],
+    ['attachments', 934],
+    ['system', 12000, 'tokenizer'],
+    ['tools', 8000],
+    ['assistant', assistant, 'tokenizer'],
+    ['reasoning', reasoning, 'provider'],
+    ['toolResults', toolResults, 'tokenizer_approx'],
+  ];
+  const sum = (parts) => parts.reduce((total, [, tokens]) => total + tokens, 0);
+  const readings = [at(0, 0, 0), at(900, 300, 0), at(1400, 500, 14000), at(3000, 900, 21000), at(9000, 1200, 22000)];
+  for (const [index, parts] of readings.slice(0, -1).entries()) {
+    const total = sum(readings[index + 1]);
+    const mix = contextMix(inspected(parts, sum(parts)), 400000, total);
+    const now = shown(mix);
+    assert.deepEqual(
+      [now.user, now.attachments, now.system, now.tools],
+      [
+        [1980, false],
+        [934, true],
+        [12000, false],
+        [8000, true],
+      ]
+    );
+    const held = (key) => parts.find((part) => part[0] === key)[1];
+    const added = ['assistant', 'reasoning', 'toolResults'].filter((key) => held(key) > 0);
+    assert.equal(mix.unattributed, added.length ? 0 : total - sum(parts), 'before a reply no kind is one that grew');
+    const size = added.reduce((all, key) => all + held(key), 0);
+    for (const key of added) {
+      const share = (held(key) * (size + total - sum(parts))) / size;
+      assert.ok(Math.abs(now[key][0] - share) < 1, `${key} ${now[key][0]} of ${share}`);
+    }
   }
 });
 
