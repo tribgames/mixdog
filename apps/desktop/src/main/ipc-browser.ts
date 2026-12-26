@@ -147,10 +147,10 @@ function nativeRect(value: unknown): { x: number; y: number; width: number; heig
   return rect;
 }
 
-function nativePlacement(value: unknown): { focus: boolean | 'app'; over: OverPagePlace[] } {
+function nativePlacement(value: unknown): { focus: boolean; over: OverPagePlace[] } {
   const { focus, over } = (value ?? {}) as { focus?: unknown; over?: unknown };
   return {
-    focus: focus === 'app' ? focus : focus === true,
+    focus: focus === true,
     over: (Array.isArray(over) ? over.slice(0, 8) : []).map((place) => {
       const rect = nativeRect(place?.rect);
       if (!rect || typeof place.name !== 'string') throw new TypeError('Browser native placement is invalid.');

@@ -222,6 +222,8 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
     /** The window the viewer is in; null once it closed. */
     windowOf: (viewer: string): W | null => (isGone(viewer) ? null : (views.get(viewer)?.window ?? host.mainWindow)),
     windowOfGuest: (guest: WebContents): W => holderOf(guest)?.window ?? host.mainWindow,
+    /** Whether that window answers the app's shortcuts: one with nothing but the browser does not. */
+    hasAppKeys: (guest: WebContents): boolean => holderOf(guest)?.home !== false,
     /** Tabs were taken out into its window, and none of them is left: no page is made for want of them. */
     emptied(viewer: string): boolean {
       const tabs = views.get(viewer)?.tabs;

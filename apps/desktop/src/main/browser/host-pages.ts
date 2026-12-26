@@ -130,7 +130,11 @@ export function createBrowserHostPages(options: {
         linkedSignIns: base.linkedSignIns,
       });
       if (nativeViews)
-        watchPageKeys(guest, (key) => base.sendToWindow(views.windowOfGuest(guest), DESKTOP_IPC.browserPageKey, key));
+        watchPageKeys(guest, {
+          appKeys: () => views.hasAppKeys(guest),
+          focusWindow: () => views.windowOfGuest(guest).webContents.focus(),
+          tell: (key) => base.sendToWindow(views.windowOfGuest(guest), DESKTOP_IPC.browserPageKey, key),
+        });
       options.onGuest?.(guest);
     },
     nativeView: base.nativeView,

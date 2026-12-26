@@ -48,7 +48,7 @@ export const IsolatedBrowserView = forwardRef<
   const nativeShownRef = useRef(false);
   const wakeDisplay = useRef<() => void>(() => {});
   const recheckNative = useRef<() => void>(() => {});
-  const takeKeyboard = useRef<() => void>(() => {});
+  const giveKeyboard = useRef<() => void>(() => {});
   const image = useRef<HTMLElement | null>(null);
   const pixels = useRef<HTMLDivElement | null>(null);
   const canvasId = useId();
@@ -208,10 +208,10 @@ export const IsolatedBrowserView = forwardRef<
       shown,
     });
     recheckNative.current = presentation.recheck;
-    takeKeyboard.current = presentation.takeKeyboard;
+    giveKeyboard.current = presentation.giveKeyboard;
     return () => {
       recheckNative.current = () => {};
-      takeKeyboard.current = () => {};
+      giveKeyboard.current = () => {};
       presentation.stop();
       void present(sessionId, null).catch(() => {});
       shown(false);
@@ -220,26 +220,27 @@ export const IsolatedBrowserView = forwardRef<
   // A new page frame (tab switch, page dialog) can change what may be shown.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new frame is the trigger; the body only calls the latest recheck.
   useEffect(() => recheckNative.current(), [frame]);
-  // A key of the app's, pressed in the page itself, does what it does over the page's picture.
+  // Shortcuts pressed in the page itself, taken from it by the main process.
+  const pressKey = useRef(input.pressKey);
+  pressKey.current = input.pressKey;
   useEffect(() => {
     if (!nativeAllowed) return undefined;
-    return window.mixdogDesktop?.onBrowserPageKey?.(({ webContentsId, type, ...key }) => {
-      const line = keyboard.current;
-      if (!line || client.metadata()?.webContentsId !== webContentsId) return;
-      const before = document.activeElement;
-      let taken = true;
-      const left = () => {
-        taken = false;
-      };
-      line.addEventListener(type, left);
-      line.dispatchEvent(new window.KeyboardEvent(type, { ...key, bubbles: true, cancelable: true }));
-      line.removeEventListener(type, left);
-      const moved = document.activeElement !== before;
-      if (type === 'keyup' || !(taken || moved)) return;
-      // What it opened is typed in, though the window's keyboard is still in the page; until then the page is, from here.
-      if (!moved) line.focus({ preventScroll: true });
-      takeKeyboard.current();
+    const stop = window.mixdogDesktop?.onBrowserPageKey?.(({ webContentsId, pane, opens, ...key }) => {
+      if (client.metadata()?.webContentsId !== webContentsId) return;
+      // What opens gives the keyboard back to where it was: here, and so to the page.
+      if (opens) keyboard.current?.focus({ preventScroll: true });
+      if (pane) pressKey.current(key);
+      else document.body.dispatchEvent(new window.KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }));
     });
+    // The shortcut is over, and nothing took the keyboard: the page has it again.
+    const ended = ({ ctrlKey, metaKey }: KeyboardEvent) => {
+      if (!ctrlKey && !metaKey && document.activeElement === keyboard.current) giveKeyboard.current();
+    };
+    window.addEventListener('keyup', ended, true);
+    return () => {
+      stop?.();
+      window.removeEventListener('keyup', ended, true);
+    };
   }, [nativeAllowed, client]);
 
   useEffect(() => {

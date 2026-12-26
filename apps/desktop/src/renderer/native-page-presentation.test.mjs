@@ -173,14 +173,15 @@ test('what asks the person takes the place at once, though the page gives no pic
   assert.equal(p.names().at(-1), 'park');
 });
 
-test('the app takes the keyboard from the page, and a host that gives native pages up ends it', async (t) => {
+test('a page shown already gets the keyboard back, and a host that gives native pages up ends it', async (t) => {
   const p = await pane(t);
   p.cover(false);
   await waitFor(() => p.views.length === 1 && p.steps.at(-1)[1].over.length === 1);
   p.steps.length = 0;
-  p.presentation.takeKeyboard();
+  p.at('keyboard').focus();
+  p.presentation.giveKeyboard();
   await waitFor(() => p.steps.length === 1);
-  assert.equal(p.steps[0][1].focus, 'app');
+  assert.equal(p.steps[0][1].focus, true);
   p.steps.length = 0;
   p.page.nativeOff = true;
   p.presentation.recheck();

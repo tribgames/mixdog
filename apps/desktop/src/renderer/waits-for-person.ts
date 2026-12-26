@@ -19,11 +19,14 @@ export const whatAsksPerson = (): Element[] =>
       (element) => !element.closest(PARKED_SURFACE_SELECTOR) && element.checkVisibility({ visibilityProperty: true })
     );
 
-/** Whether one takes the place of `face`: a dialog all of its window or pane, anything else where it stands. */
+/** Whether one takes the place of the page in `face`: a dialog all of its window or conversation, anything else where it
+ *  stands. A conversation's pages are drawn outside its pane, over the slot that it keeps for them. */
 export function personAskedOver(face: HTMLElement): boolean {
+  const session = face.closest<HTMLElement>('[data-browser-session-id]')?.dataset.browserSessionId;
   return whatAsksPerson().some((element) => {
-    const cell = element.closest('.pane-cell');
-    if (cell && !cell.contains(face)) return false;
+    const pane = element.closest('.pane-cell');
+    const slots = pane && [...pane.querySelectorAll<HTMLElement>('[data-browser-session-id]')];
+    if (slots && !pane.contains(face) && !slots.some((slot) => slot.dataset.browserSessionId === session)) return false;
     if (element.matches(DIALOG)) return true;
     const [one, other] = [element.getBoundingClientRect(), face.getBoundingClientRect()];
     return one.left < other.right && other.left < one.right && one.top < other.bottom && other.top < one.bottom;

@@ -131,7 +131,7 @@ export function useBrowserPageInput(
   };
   /** A key or chord for the page: the browser shortcuts first (reload, zoom,
    *  address, back / forward), else the key itself. */
-  const pressKey = (press: SendBarKey) => {
+  const pressKey = (press: Pick<SendBarKey, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>) => {
     const command = press.ctrlKey || press.metaKey;
     const key = press.key.toLowerCase();
     if (key === 'f5' || (command && key === 'r')) {
@@ -177,6 +177,7 @@ export function useBrowserPageInput(
     }
   };
   return {
+    pressKey,
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => pointer(event, 'mousePressed'),
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => pointer(event, 'mouseMoved'),
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => pointer(event, 'mouseReleased'),

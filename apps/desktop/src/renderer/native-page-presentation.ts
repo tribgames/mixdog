@@ -27,12 +27,12 @@ export function presentPageNatively(options: {
   page(): { webContentsId: number; dialog?: unknown; fileChooser?: unknown; nativeOff?: boolean } | null;
   present(
     rect: Rect | null,
-    placement?: { focus: boolean | 'app'; over: OverPagePlace[] }
+    placement?: { focus: boolean; over: OverPagePlace[] }
   ): Promise<{ enabled: boolean; shown: boolean; focused?: boolean }>;
   /** Settles with the page's picture drawn in the pane. */
   picture(): Promise<unknown>;
   shown(shown: boolean): void;
-}): { recheck(): void; takeKeyboard(): void; stop(): void } {
+}): { recheck(): void; giveKeyboard(): void; stop(): void } {
   const { face } = options;
   let stopped = false;
   let clear = false;
@@ -40,9 +40,9 @@ export function presentPageNatively(options: {
   let animation = 0;
   let shown = false;
   let sent = '';
-  let wanted: { rect: Rect | null; over: OverPagePlace[]; leaves: boolean; asked: boolean } | null = null;
-  /** The keyboard goes from the page to the app. */
-  let leaves = false;
+  let wanted: { rect: Rect | null; over: OverPagePlace[]; gives: boolean; asked: boolean } | null = null;
+  /** The page is to have the keyboard, though it is shown already. */
+  let gives = false;
   /** Ends the wait for the page's picture. */
   let hurry = () => {};
   let inFlight = false;
@@ -107,18 +107,18 @@ export function presentPageNatively(options: {
     // Typing goes on in the picture, unless what opened took the focus.
     if (focused && !document.activeElement?.closest(TAKES_FOCUS)) options.keyboard()?.focus({ preventScroll: true });
   };
-  const place = async (rect: Rect, over: OverPagePlace[], leaves: boolean) => {
-    const focus = leaves ? 'app' : !shown && document.hasFocus() && document.activeElement === options.keyboard();
+  const place = async (rect: Rect, over: OverPagePlace[], gives: boolean) => {
+    const focus = (gives || !shown) && document.hasFocus() && document.activeElement === options.keyboard();
     const result = await options.present(rect, { focus, over });
     if (stopped) return;
     report(result.shown);
   };
   const flush = () => {
     if (stopped || inFlight || !wanted) return;
-    const { rect, over, leaves, asked } = wanted;
+    const { rect, over, gives, asked } = wanted;
     wanted = null;
     inFlight = true;
-    (rect ? place(rect, over, leaves) : park(asked))
+    (rect ? place(rect, over, gives) : park(asked))
       .catch(() => {
         if (!stopped) report(false);
       })
@@ -143,10 +143,10 @@ export function presentPageNatively(options: {
     const rect = freeRect();
     const over = rect && shown ? places() : [];
     const key = rect ? JSON.stringify([page?.webContentsId, rect, over]) : '';
-    if (key === sent && !(rect && leaves)) return;
+    if (key === sent && !(rect && gives)) return;
     sent = key;
-    wanted = { rect, over, leaves, asked };
-    leaves = false;
+    wanted = { rect, over, gives, asked };
+    gives = false;
     flush();
   };
   function schedule() {
@@ -215,8 +215,8 @@ export function presentPageNatively(options: {
   }
   return {
     recheck: schedule,
-    takeKeyboard() {
-      leaves = shown;
+    giveKeyboard() {
+      gives = shown;
       schedule();
     },
     stop,

@@ -52,8 +52,8 @@ interface BrowserNativeViewHost {
 
 /** What the pane asks with a rectangle. */
 export interface BrowserNativePlacement {
-  /** The page takes the keyboard: it was typed on in its picture. `app`: the app takes it from the page. */
-  focus?: boolean | 'app';
+  /** The page takes the keyboard: it was typed on in its picture. */
+  focus?: boolean;
   /** What floats over the page. */
   over?: readonly OverPagePlace[];
 }
@@ -224,9 +224,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       presented.set(viewer, entry);
       const shown = settle(viewer, entry);
       placeOverPage(shell, over);
-      if (focus === 'app') {
-        if (guest.isFocused()) shell.webContents.focus();
-      } else if (shown && focus && shell.isFocused()) guest.focus();
+      if (shown && focus && shell.isFocused()) guest.focus();
       return { shown, focused };
     },
     /** Pages went to another window, or came back from it. */
