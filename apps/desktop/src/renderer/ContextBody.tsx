@@ -190,7 +190,7 @@ function estimatedCategories(semantic: Row, schema: Row, request: Row, agent = f
 
 /** `total` divided among the items in their estimated proportions, in whole tokens that add up to it. */
 function dividedAmong<T extends { tokens: number }>(estimated: T[], total: number, categorized: number): T[] {
-  const exact = estimated.map((category) => (category.tokens / categorized) * total);
+  const exact = estimated.map((category) => (nonNegativeNumber(category.tokens) / categorized) * total);
   const whole = exact.map(Math.floor);
   let left = Math.round(total) - whole.reduce((sum, tokens) => sum + tokens, 0);
   const byFraction = exact.map((tokens, index) => ({ index, fraction: tokens - whole[index] }));
@@ -202,19 +202,24 @@ function dividedAmong<T extends { tokens: number }>(estimated: T[], total: numbe
   return estimated.map((category, index) => ({ ...category, tokens: whole[index] }));
 }
 
+/** Estimated parts that what the counts leave holds less of than this describe another request, as the core judges a
+ *  reading (`CALIBRATION_MIN`). */
+const LEAST_REST = 0.25;
+
 /** `rows` as they add up to `total`: counts stay beside the estimates, which divide what the counts leave. Counts that
- *  are not `kept` cannot be right, so every row is an estimated share of `total`. */
+ *  are not `kept`, or that leave the estimates no room, cannot be right: every row is an estimated share of `total`. */
 function fittedTo<T extends { tokens: number; estimatedTokens?: number; tokenSource?: string }>(
   rows: T[],
   total: number,
-  kept: boolean
+  kept = true
 ): T[] {
   if (!tokenTotal(rows)) return rows;
   const stays = (row: T) => kept && isCounted(row);
   const open = rows.filter((row) => !stays(row));
+  const estimates = tokenTotal(open);
   const left = total - tokenTotal(rows.filter(stays));
-  if (left < 0 || !tokenTotal(open)) return kept ? fittedTo(rows, total, false) : rows;
-  const divided = dividedAmong(open, left, tokenTotal(open)).values();
+  if (kept && (!estimates || left < estimates * LEAST_REST)) return fittedTo(rows, total, false);
+  const divided = dividedAmong(open, left, estimates).values();
   return rows.map((row) => {
     const share = stays(row) ? undefined : divided.next().value;
     if (!share) return row;
@@ -228,25 +233,47 @@ function fittedTo<T extends { tokens: number; estimatedTokens?: number; tokenSou
   });
 }
 
+type Categories = ContextInspection['categories'];
+
+/** `inspection` with `categories` in place of the ones of their keys, and the entries of each changed one adding up to it. */
+function withCategories(inspection: ContextInspection, categories: Categories): ContextInspection {
+  const placed = new Map(categories.map((category) => [category.key, category]));
+  const entries = new Map<Entry, Entry>();
+  for (const category of categories) {
+    if (inspection.categories.includes(category)) continue;
+    const own = inspection.entries.filter((entry) => entry.category === category.key && !entry.pending);
+    for (const [at, entry] of fittedTo(own, category.tokens).entries()) entries.set(own[at], entry);
+  }
+  const all = inspection.categories.map((category) => placed.get(category.key) ?? category);
+  return {
+    ...inspection,
+    categories: all,
+    entries: inspection.entries.map((entry) => entries.get(entry) ?? entry),
+    estimatedTokens: tokenTotal(all),
+  };
+}
+
+/** The inspection for a reading taken after its own (`calibration.measuredTokens`), whose breakdown is still to come.
+ *  From one request to the next it is the conversation that changes: its kinds take the difference, the standing ones keep
+ *  their sizes. A conversation this would leave next to nothing of is another one, and stays for `inspectionWithin`. */
+function inspectionAt(inspection: ContextInspection, used: number): ContextInspection {
+  const read = inspection.calibration?.measuredTokens;
+  if (!read || read === used) return inspection;
+  const conversation = inspection.categories.filter(
+    (category) => category.key !== 'host' && !STANDING_KEYS.has(category.key)
+  );
+  const size = tokenTotal(conversation);
+  const room = size + used - read;
+  if (!size || room < size * LEAST_REST) return inspection;
+  return withCategories(inspection, fittedTo(conversation, room));
+}
+
 /** The inspection within the provider's measured total: parts taken to weigh more than it are fitted to it, categories
  *  and their entries alike. What it holds beyond them stays unattributed. */
 function inspectionWithin(inspection: ContextInspection, used: number): ContextInspection {
   const categories = inspection.categories.filter((category) => category.key !== 'host');
   if (tokenTotal(categories) <= used) return inspection;
-  const kept = tokenTotal(categories.filter(isCounted)) <= used;
-  const fitted = fittedTo(categories, used, kept);
-  const entries = new Map<Entry, Entry>();
-  for (const [index, category] of fitted.entries()) {
-    if (category === categories[index]) continue;
-    const own = inspection.entries.filter((entry) => entry.category === category.key && !entry.pending);
-    for (const [at, entry] of fittedTo(own, category.tokens, kept).entries()) entries.set(own[at], entry);
-  }
-  return {
-    ...inspection,
-    categories: fitted,
-    entries: inspection.entries.map((entry) => entries.get(entry) ?? entry),
-    estimatedTokens: used,
-  };
+  return withCategories({ ...inspection, categories }, fittedTo(categories, used));
 }
 
 /** What a compaction left the window holding (`usedSource: post_compact`), until a request measures it. */
@@ -260,12 +287,12 @@ export function postCompactTokens(status: unknown): number | null {
 function shownInspection(status: unknown, used: number | null, agent: boolean): ContextInspection | undefined {
   const inspection = record(status).inspection as ContextInspection | undefined;
   if (inspection && agent) return reconcileAgentInspection(inspection, used);
-  return inspection && used !== null ? inspectionWithin(inspection, used) : inspection;
+  return inspection && used !== null ? inspectionWithin(inspectionAt(inspection, used), used) : inspection;
 }
 
 /** `used` divided beside the counted parts, which stay as they are: the estimates say only how the rest divides. Of a
- *  measured total, a lone estimate is what the counts leave, a real figure too. Counts above the total describe another
- *  request, so everything is estimated then. */
+ *  measured total, a lone estimate is what the counts leave, a real figure too. Counts above the total, or that leave the
+ *  estimates no room, describe another request, so everything is estimated then. */
 function dividedBesideCounts(
   categories: MixCategory[],
   used: number,
@@ -273,7 +300,7 @@ function dividedBesideCounts(
   measured: boolean
 ): MixCategory[] {
   const counted = categories.reduce((sum, category) => sum + category.counted, 0);
-  if (counted > used)
+  if (used - counted < (categorized - counted) * LEAST_REST)
     return dividedAmong(categories, used, categorized).map((category) => ({
       ...category,
       estimated: category.tokens > 0,
@@ -288,7 +315,7 @@ function dividedBesideCounts(
   }));
 }
 
-const STANDING_AGENT_KEYS = new Set(['system', 'tools', 'mcp', 'agents', 'memory', 'skills']);
+const STANDING_KEYS = new Set(['system', 'tools', 'mcp', 'agents', 'memory', 'skills']);
 
 function tokenTotal(rows: readonly { tokens: number }[]): number {
   return rows.reduce((sum, row) => sum + nonNegativeNumber(row.tokens), 0);
@@ -301,8 +328,8 @@ function zeroed<T extends { tokens: number }>(rows: T[]): T[] {
 /** `used` divided after an external agent compacted its own history below the local estimate: standing inputs keep
  *  their sizes and the conversation divides what is left; standing inputs above `used` alone divide all of it. */
 function dividedAfterAgentCompaction<T extends { key: string; tokens: number }>(categories: T[], used: number): T[] {
-  const standing = categories.filter((category) => STANDING_AGENT_KEYS.has(category.key));
-  const conversation = categories.filter((category) => !STANDING_AGENT_KEYS.has(category.key));
+  const standing = categories.filter((category) => STANDING_KEYS.has(category.key));
+  const conversation = categories.filter((category) => !STANDING_KEYS.has(category.key));
   const standingTotal = tokenTotal(standing);
   const conversationTotal = tokenTotal(conversation);
   if (standingTotal <= used) {

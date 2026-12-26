@@ -13,6 +13,7 @@ use mixdog_core_api::domain::provider::DocumentSource;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_js::JsRegex;
+use mixdog_js::math::ROUNDS_TO_A_MILLION;
 use mixdog_js::math::round;
 use mixdog_js::token_estimate::estimate_tokens;
 use serde_json::Map;
@@ -980,9 +981,63 @@ fn take_provider_counts(drafts: &mut [Draft], fixed: &[FixedPart]) {
     }
 }
 
+/// `sizes` as they sum to `total` below their own sum: the excess comes off the largest, and off the next as well once the
+/// largest is level with it.
+fn off_the_largest(sizes: &[f64], total: f64) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by(|&a, &b| sizes[b].total_cmp(&sizes[a]));
+    let mut out = sizes.to_vec();
+    let mut smaller: f64 = sizes.iter().sum();
+    for level in 1..=order.len() {
+        smaller -= sizes[order[level - 1]];
+        let next = order.get(level).map_or(0.0, |&i| sizes[i]);
+        if (total - smaller) / level as f64 >= next {
+            for (&i, share) in order.iter().zip(context_shares(&vec![1.0; level], total - smaller)) {
+                out[i] = share;
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// Whether the views write both figures alike: from 1,000 in tenths of a thousand, from 10,000 in thousands, then in millions.
+fn shown_alike(a: f64, b: f64) -> bool {
+    let unit = |tokens: f64| match tokens {
+        t if t >= 10_000_000.0 => 1_000_000.0,
+        t if t >= ROUNDS_TO_A_MILLION => 100_000.0,
+        t if t >= 10_000.0 => 1_000.0,
+        t if t >= 1_000.0 => 100.0,
+        _ => 1.0,
+    };
+    unit(a) == unit(b) && round(a / unit(a)) == round(b / unit(b))
+}
+
+/// Takes what the drafts at `own` hold beyond `total` off the largest of them: the estimates together, or a category's counts.
+/// Beside counts that fill the reading the estimates stay as they are, and only the count that carries the excess changes; it
+/// is an estimate from there on when its shown figure tells.
+fn take_excess(drafts: &mut [Draft], own: &[usize], total: f64) {
+    let is_count = |d: &Draft| matches!(d.source, Source::Counted | Source::Measured | Source::Reported);
+    let mut parts: Vec<Vec<usize>> = vec![own.iter().copied().filter(|&i| !is_count(&drafts[i])).collect()];
+    parts.extend(CATEGORIES.iter().map(|(key, _)| own.iter().copied().filter(|&i| is_count(&drafts[i]) && drafts[i].category() == *key).collect()));
+    let sizes: Vec<f64> = parts.iter().map(|part: &Vec<usize>| part.iter().map(|&i| drafts[i].tokens).sum()).collect();
+    for ((part, size), left) in parts.iter().zip(&sizes).zip(off_the_largest(&sizes, total)) {
+        if left == *size {
+            continue;
+        }
+        let shares = context_shares(&part.iter().map(|&i| drafts[i].tokens).collect::<Vec<_>>(), left);
+        for (&i, share) in part.iter().zip(shares) {
+            drafts[i].tokens = share;
+            if is_count(&drafts[i]) && !shown_alike(*size, left) {
+                drafts[i].source = Source::Estimate;
+            }
+        }
+    }
+}
+
 /// `calibrateDrafts(drafts, coverage)`: the drafts the provider's count covers redistributed to sum to it. A draft that is
 /// a count already (an attachment's allowance, counted text, reported reasoning) or an estimate in the provider's tokens
-/// (sealed reasoning) keeps it; the rest share what the count leaves.
+/// (sealed reasoning) keeps it; the rest share what the count leaves. Where that is less than they are, see [`take_excess`].
 fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
     let in_provider_tokens = |d: &Draft| matches!(d.source, Source::Counted | Source::Measured | Source::Reported | Source::Sealed);
     let fixed_draft = |d: &Draft| d.attachment || in_provider_tokens(d);
@@ -1005,10 +1060,10 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
     // describes this request is judged on the whole, and the estimates past its coverage follow the whole too.
     let counted = drafts.iter().any(in_provider_tokens);
     let judged = if counted { coverage.tokens / (fixed + scalable_raw) } else { ratio };
-    // The reading is the request's size whatever its parts are taken to weigh: above it they are its shares, and no count
-    // among them can be right.
-    if coverage.measured && (ratio < 0.0 || judged < CALIBRATION_MIN) {
-        let own: Vec<usize> = (0..drafts.len()).filter(|&i| covered(&drafts[i])).collect();
+    let own: Vec<usize> = (0..drafts.len()).filter(|&i| covered(&drafts[i])).collect();
+    // The reading is the request's size whatever its parts are taken to weigh: far above it they are its shares, and no
+    // count among them can be right.
+    if coverage.measured && judged < CALIBRATION_MIN {
         let shares = context_shares(&own.iter().map(|&i| drafts[i].tokens).collect::<Vec<_>>(), round(coverage.tokens));
         for (&i, share) in own.iter().zip(shares) {
             drafts[i].tokens = share;
@@ -1022,13 +1077,17 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
             "estimatedTokens": num(raw_total),
         });
     }
-    if ratio < 0.0 || !(CALIBRATION_MIN..=CALIBRATION_MAX).contains(&judged) {
+    if !(CALIBRATION_MIN..=CALIBRATION_MAX).contains(&judged) {
         return json!({ "source": "estimate", "estimatedTokens": num(raw_total), "rejectedRatio": num(round(judged * 1000.0) / 1000.0) });
     }
-    let weights: Vec<f64> = scalable.iter().map(|&i| drafts[i].tokens).collect();
-    let shares = context_shares(&weights, round(coverage.tokens) - fixed);
-    for (at, &i) in scalable.iter().enumerate() {
-        drafts[i].tokens = shares[at];
+    if fixed + scalable_raw > round(coverage.tokens) {
+        take_excess(drafts, &own, round(coverage.tokens));
+    } else {
+        let weights: Vec<f64> = scalable.iter().map(|&i| drafts[i].tokens).collect();
+        let shares = context_shares(&weights, round(coverage.tokens) - fixed);
+        for (at, &i) in scalable.iter().enumerate() {
+            drafts[i].tokens = shares[at];
+        }
     }
     for draft in drafts.iter_mut() {
         if draft.message_index.is_some_and(|i| i >= count) && !fixed_draft(draft) {

@@ -109,6 +109,81 @@ test('counts above the measured total describe another request, so every categor
   assert.deepEqual(mix, { system: [300, true], messages: [100, true] });
 });
 
+const inspected = (parts, measuredTokens) => ({
+  inspection: {
+    revision: 'parts',
+    entries: [],
+    categories: parts.map(([key, tokens, tokenSource]) => ({ key, label: key, tokens, tokenSource, count: 1 })),
+    estimatedTokens: parts.reduce((sum, [, tokens]) => sum + tokens, 0),
+    calibration: measuredTokens && { source: 'provider', measuredTokens },
+  },
+});
+const figures = (mix) => Object.fromEntries(Object.entries(shown(mix)).map(([key, [tokens]]) => [key, tokens]));
+
+test('a total read before its breakdown is taken by the conversation: the same kinds, the standing ones as they were', () => {
+  const parts = [
+    ['toolResults', 114000],
+    ['assistant', 63000],
+    ['system', 60000, 'mixed'],
+    ['tools', 8000, 'provider'],
+    ['skills', 4200, 'provider'],
+    ['attachments', 3100],
+    ['agents', 1500, 'provider'],
+    ['user', 806],
+    ['memory', 96, 'provider'],
+    ['reasoning', 0],
+    ['mcp', 0],
+  ];
+  const read = 254702;
+  for (const used of [264000, 250000]) {
+    const mix = contextMix(inspected(parts, read), 500000, used);
+    const now = figures(mix);
+    assert.deepEqual(Object.keys(now), Object.keys(figures(contextMix(inspected(parts, read), 500000, read))));
+    assert.deepEqual([now.system, now.tools, now.skills, now.agents, now.memory], [60000, 8000, 4200, 1500, 96]);
+    assert.ok(Math.abs(now.user - 806) < 806 * 0.1, `${now.user}`);
+    assert.deepEqual([mix.unattributed, Object.values(now).reduce((sum, tokens) => sum + tokens, 0)], [0, used]);
+  }
+  // What the core could not attribute of its own reading is said of the next as well.
+  assert.equal(contextMix(inspected(parts, read + 5000), 500000, 264000).unattributed, 5000);
+  assert.equal(contextMix(inspected(parts), 500000, 264000).unattributed, 264000 - read);
+});
+
+test('a kind that holds nothing gets no part of a division, whatever stands below zero beside it', () => {
+  const parts = [
+    ['toolResults', 150000],
+    ['assistant', 80000],
+    ['system', 60000],
+    ['user', -700],
+    ['reasoning', 0],
+    ['mcp', 0],
+  ];
+  const now = figures(contextMix(inspected(parts), 500000, 264000));
+  assert.deepEqual(Object.keys(now), ['toolResults', 'assistant', 'system']);
+  assert.equal(now.toolResults + now.assistant + now.system, 264000);
+});
+
+test('a part that holds something is never pressed into the few tokens the counts leave over', () => {
+  const parts = [
+    ['system', 3000, 'provider'],
+    ['toolResults', 5000, 'tokenizer'],
+    ['reasoning', 900],
+    ['mcp', 300],
+  ];
+  const next = figures(contextMix(inspected(parts, 9200), 10000, 8002));
+  assert.deepEqual(next, { system: 3000, toolResults: 3985, reasoning: 717, mcp: 300 });
+  const composition = parts.map(([key, tokens, source]) =>
+    row(key.replace('toolResults', 'messages'), tokens, source && tokens)
+  );
+  for (const status of [inspected(parts), { composition }]) {
+    const other = figures(contextMix(status, 10000, 8002));
+    assert.deepEqual([other.reasoning, other.mcp], [783, 261]);
+    assert.equal(
+      Object.values(other).reduce((sum, tokens) => sum + tokens, 0),
+      8002
+    );
+  }
+});
+
 test('a core that states no composition still shows its categories, all as estimates', () => {
   const status = {
     messages: { semantic: { system: { tokens: 100 }, chat: { tokens: 300 } } },
