@@ -4,14 +4,20 @@
 // a report, a message or a wake comes before the next begins. Read as painted, frame by frame, in Chrome over the real
 // workspace.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { launchSwitchBrowser, openSwitchPage, paneFrames } from './test-support/session-switch-rig.mjs';
 
 let browser;
-test.before(async () => {
+before(async () => {
   browser = await launchSwitchBrowser({ virtualTime: true });
 });
-test.after(() => browser?.close());
+after(() => browser?.close());
+
+/** Cases under way at once, each in a page and on a clock of its own: a frame of the clock mostly waits for the screen's
+ *  next one, which every page is drawn in. */
+const AT_ONCE = 3;
+const cases = [];
+const test = (name, run) => cases.push([name, run]);
 
 /** What a case is called whose turns fold their work (`replyStyle`). */
 const folded = (replyStyle) => (replyStyle === 'full' ? '' : `, their work folded (${replyStyle})`);
@@ -767,3 +773,7 @@ for (const [what, before, sequence] of [
     assert.equal(await p.run(() => getSelection().toString()), selected);
   });
 }
+
+describe('the rows at the followed end', { concurrency: AT_ONCE }, () => {
+  for (const [name, run] of cases) it(name, run);
+});
