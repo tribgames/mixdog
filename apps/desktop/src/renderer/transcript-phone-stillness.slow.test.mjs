@@ -9,6 +9,10 @@ import { launchSwitchBrowser, openSwitchPage } from './test-support/session-swit
 const RATIO = 2.6277;
 /** Under this a place is the same: a fraction of a device pixel. */
 const SAME = 0.05;
+/** How far a group's header stands over the seat of the working line under a text. */
+const JOIN = 8;
+/** What a group keeps over its header. */
+const OVER_HEADER = 2;
 
 const browsers = new Map();
 const chrome = (dpr) => {
@@ -19,8 +23,9 @@ test.after(async () => {
   for (const browser of browsers.values()) await (await browser).close();
 });
 
-/** Where the text of the working line (`line`), of the line a turn or a compaction ended in (`status`, the last one) and
- *  of each row in view (its key) stands, as each of `count` frames paints it, `act(rig)` running in the first. */
+/** Where the working line (`line`), the line a turn or a compaction ended in (`status`, the last one, of the row
+ *  `endedIn`) and the text of each row in view (its key) stand, as each of `count` frames paints them, `act(rig)` running in
+ *  the first. The two lines are read at their middle: while a reply is written the working line shows its mark alone. */
 const painted = (p, act, count = 40) =>
   p.run(
     (source, total) =>
@@ -37,6 +42,10 @@ const painted = (p, act, count = 40) =>
           }
           return undefined;
         };
+        const middle = (element) => {
+          const { top, height } = element.getBoundingClientRect();
+          return top + height / 2;
+        };
         const read = () => {
           const box = view.getBoundingClientRect();
           const places = {};
@@ -44,11 +53,11 @@ const painted = (p, act, count = 40) =>
             const { top, bottom, height } = row.getBoundingClientRect();
             if (height <= 0 || bottom <= box.top || top >= box.bottom) continue;
             const line = row.querySelector('.live-activity-status');
-            const at = textTop(line ?? row);
             if (line && getComputedStyle(line).visibility === 'hidden') continue;
+            const at = line ? middle(line) : textTop(row);
             if (at !== undefined) places[line ? 'line' : row.dataset.timelineKey] = at;
             const status = row.querySelector('.turn-status, .compaction-divider');
-            if (status) places.status = textTop(status);
+            if (status) Object.assign(places, { status: middle(status), endedIn: row.dataset.timelineKey });
           }
           return places;
         };
@@ -83,14 +92,22 @@ const painted = (p, act, count = 40) =>
 async function working(t, { desktop = false, before } = {}) {
   const ratio = desktop ? 1.25 : RATIO;
   const size = desktop ? { width: 1180, height: 820 } : { width: 411, height: 870 };
-  const p = await openSwitchPage(await chrome(ratio), { ...size, phone: !desktop, phoneApp: !desktop, virtualTime: true });
+  const p = await openSwitchPage(await chrome(ratio), {
+    ...size,
+    phone: !desktop,
+    phoneApp: !desktop,
+    virtualTime: true,
+  });
   if (desktop) await p.page.setViewport({ ...size, deviceScaleFactor: 0 });
   t.after(async () => {
     const { errors } = p;
     await p.close();
     assert.deepEqual(errors, []);
   });
-  assert.ok(Math.abs((await p.run(() => window.devicePixelRatio)) - ratio) < 0.001, "the page has the screen's own ratio");
+  assert.ok(
+    Math.abs((await p.run(() => window.devicePixelRatio)) - ratio) < 0.001,
+    "the page has the screen's own ratio"
+  );
   if (before) await p.run(before);
   await p.act(({ rig } = window) => {
     rig.core.seed('A', 8, { tools: 2 });
@@ -109,7 +126,10 @@ function assertStill(frames, key, label) {
   const path = pathOf(frames, key);
   assert.equal(path.length, frames.length, `${label}: ${key} is painted in every frame`);
   const moved = Math.max(...path) - Math.min(...path);
-  assert.ok(moved < SAME, `${label}: ${key} moved ${moved.toFixed(2)}px (${path.map((top) => top.toFixed(2)).join(' ')})`);
+  assert.ok(
+    moved < SAME,
+    `${label}: ${key} moved ${moved.toFixed(2)}px (${path.map((top) => top.toFixed(2)).join(' ')})`
+  );
 }
 
 /** What `key` moves by, frame to frame, all in one direction; the whole way. */
@@ -122,6 +142,15 @@ function assertOneWay(frames, key, label) {
     `${label}: ${key} went back: ${steps.map((step) => step.toFixed(2)).join(' ')}`
   );
   return { whole: Math.abs(path.at(-1) - path[0]), most: Math.max(...steps.map(Math.abs)) };
+}
+
+/** The working line goes into the header of the group a call opens, or back to its seat as the call goes: one eased move
+ *  over the step between the two. */
+function assertJoins(frames, before, label) {
+  const { whole, most } = assertOneWay([before, ...frames], 'line', label);
+  assert.ok(whole < JOIN + SAME, `${label}: the line went ${whole.toFixed(2)}px`);
+  assert.ok(most < JOIN, `${label}: the line went ${most.toFixed(2)}px at once`);
+  assert.equal(pathOf(frames, 'line').length, frames.length, `${label}: the line is painted in every frame`);
 }
 
 test('rows easing open and shut above the working line hold it still', async (t) => {
@@ -137,7 +166,20 @@ test('rows easing open and shut above the working line hold it still', async (t)
     'a waiting message': ({ core }) => core.queue('A', ['And this one too']),
     'the message taken back': ({ core }) => core.queue('A', []),
   };
-  for (const [label, act] of Object.entries(steps)) assertStill(await painted(p, act), 'line', label);
+  let last;
+  let seat;
+  for (const [label, act] of Object.entries(steps)) {
+    const frames = await painted(p, act);
+    if (label === 'a tool row') {
+      seat = last;
+      assertJoins(frames, last, label);
+    } else if (label === 'a second text') {
+      // The group keeps its header and the line has a row of its own again, which opens under the text.
+      assertOneWay(frames, 'line', label);
+      assertStill([seat, frames.at(-1)], 'line', label);
+    } else assertStill(frames, 'line', label);
+    last = frames.at(-1);
+  }
 });
 
 test('each line a streamed reply takes leaves the working line where it stands', async (t) => {
@@ -199,7 +241,8 @@ test('the list holds a row at the height it takes on the page, whatever part of 
         for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
         const taken = row.getBoundingClientRect().height + (Number.parseFloat(row.style.marginBottom) || 0);
         const held = Number.parseFloat(row.style.getPropertyValue('--transcript-measured-height'));
-        if (Math.abs(taken - held) > 0.05) found.push(`${pixels + part}: ${taken.toFixed(3)} held at ${held.toFixed(3)}`);
+        if (Math.abs(taken - held) > 0.05)
+          found.push(`${pixels + part}: ${taken.toFixed(3)} held at ${held.toFixed(3)}`);
       }
     }
     return found;
@@ -263,32 +306,36 @@ test('a line a reply takes is laid out whole before the list hears of it, and ro
     },
   });
   await painted(p, ({ core }) => core.stream('A', 'The answer starts here.', undefined, 'A-s1'));
+  const height = () =>
+    p.run(() => document.querySelector('[data-timeline-key="A:A-s1"]').getBoundingClientRect().height);
+  const oneLine = await height();
   await p.run(() => window.work.reset());
   await painted(
     p,
     ({ core }) => core.stream('A', ' It goes on over several lines of a narrow phone screen.'.repeat(5)),
     100
   );
+  const lines = Math.round((await height()) / oneLine) - 1;
+  assert.ok(lines >= 4, `the reply took ${lines} more lines`);
   await painted(p, ({ core }) => core.started('A', 'c1', { name: 'read', input: { path: 'src/app.ts' } }), 4);
   await painted(p, ({ core }) => core.started('A', 'c2', { name: 'edit' }));
+  await painted(p, ({ core }) => core.stream('A', 'And on it goes.', undefined, 'A-s2'));
   const { heard, written, skippedRead, laidOutAgain } = await p.run(() => window.work);
-  assert.ok(heard >= 10, `the list hears of each line and of the rows easing open (${heard})`);
+  assert.ok(heard > lines, `the list hears of each of ${lines} lines and of the row that opens after them (${heard})`);
   assert.deepEqual({ written, skippedRead, laidOutAgain }, { written: 0, skippedRead: 0, laidOutAgain: 0 });
 });
 
-test('a started call the model withdraws goes in one eased move', async (t) => {
+test('a started call the model withdraws gives the working line back in one eased move, and the reply stays', async (t) => {
   const p = await working(t);
   await painted(p, ({ core }) => core.stream('A', 'Now the fix.', undefined, 'A-s1'));
   const shown = await painted(p, ({ core }) => core.started('A', 'c1', { name: 'edit' }));
   const frames = await painted(p, ({ core }) => core.withdraw('A', 'c1'));
-  assertStill(frames, 'line', 'the call withdrawn');
-  const { whole, most } = assertOneWay([shown.at(-1), ...frames], 'A:A-s1', 'the call withdrawn');
-  assert.ok(whole > 20, `the reply comes down by the row that went (${whole.toFixed(2)}px)`);
-  assert.ok(most < whole / 2, `it comes down in steps (${most.toFixed(2)}px of ${whole.toFixed(2)}px at once)`);
+  assertJoins(frames, shown.at(-1), 'the call withdrawn');
+  assertStill([shown.at(-1), ...frames], 'A:A-s1', 'the call withdrawn');
 });
 
 for (const desktop of [false, true])
-  test(`${desktop ? 'desktop at 125%' : 'phone'}: the line a turn ends in stands where the working line stood, and nothing above it moves`, async (t) => {
+  test(`${desktop ? 'desktop at 125%' : 'phone'}: the line a turn ends in stands where the working line stood, and what is above it stays or makes room one way`, async (t) => {
     const p = await working(t, { desktop });
     const call = ({ core }) => {
       core.started('A', 'c1', { name: 'read' });
@@ -305,7 +352,7 @@ for (const desktop of [false, true])
       core.end('A');
     };
     const ends = {
-      'a call last': { said: [call], end: finish },
+      'a call last': { said: [call], end: finish, hosted: true },
       'a reply last': {
         said: [(rig) => rig.core.tool('A', 'c2'), say],
         end: ({ core }) => {
@@ -324,16 +371,26 @@ for (const desktop of [false, true])
         },
       },
     };
-    for (const [label, { said, end }] of Object.entries(ends)) {
+    for (const [label, { said, end, hosted }] of Object.entries(ends)) {
       let frames;
       for (const act of said) frames = await painted(p, act);
       const before = frames.at(-1);
-      const above = Object.keys(before).filter((key) => key !== 'line' && key !== 'status');
+      const above = Object.keys(before).filter((key) => !['line', 'status', 'endedIn'].includes(key));
       const ended = await painted(p, end);
-      const seat = ended.map((places) => ({ ...places, seat: places.line ?? places.status }));
-      assertStill([{ ...before, seat: before.line }, ...seat], 'seat', label);
+      if (hosted) {
+        // The line stood in the header of the call's group, which stays: the end opens a room of its own under it.
+        const own = ended.filter(({ endedIn }) => endedIn !== before.endedIn);
+        assert.ok(own.length >= ended.length - 1, `${label}: the end stands from the second frame on`);
+        assertOneWay(own, 'status', label);
+        const off = Math.abs(own.at(-1).status - before.line);
+        assert.ok(off < OVER_HEADER + SAME, `${label}: the end stands ${off.toFixed(2)}px off the line`);
+      } else {
+        const seat = ended.map((places) => ({ ...places, seat: places.line ?? places.status }));
+        assertStill([{ ...before, seat: before.line }, ...seat], 'seat', label);
+      }
       assert.equal(ended.at(-1).line, undefined, `${label}: the working line has gone`);
-      for (const key of above) if (ended.at(-1)[key] !== undefined) assertStill([before, ...ended], key, label);
+      const holds = hosted ? assertOneWay : assertStill;
+      for (const key of above) if (ended.at(-1)[key] !== undefined) holds([before, ...ended], key, label);
       await painted(p, next);
     }
   });
@@ -363,7 +420,7 @@ test('a question asked, then answered or withdrawn, leaves the working line stil
   for (const [label, act] of Object.entries(steps)) {
     const frames = await painted(p, act);
     if (label !== 'the next turn') {
-      const { line, ...above } = last.at(-1);
+      const { line, endedIn: _endedIn, ...above } = last.at(-1);
       assertStill([{ line }, ...frames], 'line', label);
       for (const key of Object.keys(above)) assertOneWay([last.at(-1), ...frames], key, label);
     }
@@ -376,16 +433,18 @@ test('a compaction starting and ending leaves the working line still, and its di
   let last = await painted(p, ({ core }) => core.stream('A', 'A long way so far.', undefined, 'A-s1'));
   const steps = {
     'the reply stored': ({ core }) => core.reply('A'),
-    'compacting': ({ core }) =>
-      core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'compacting', compactingStartedAt: Date.now() } }),
-    'compacted': ({ core }) => core.compacted('A'),
+    compacting: ({ core }) =>
+      core.runtime('A', {
+        spinner: { active: true, startedAt: Date.now(), mode: 'compacting', compactingStartedAt: Date.now() },
+      }),
+    compacted: ({ core }) => core.compacted('A'),
     'the work going on': ({ core }) =>
       core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'requesting' } }),
     'a text after it': ({ core }) => core.stream('A', 'Going on.', undefined, 'A-s2'),
   };
   for (const [label, act] of Object.entries(steps)) {
     const frames = await painted(p, act);
-    const { line, status: _status, ...above } = last.at(-1);
+    const { line, status: _status, endedIn: _endedIn, ...above } = last.at(-1);
     assertStill([{ line }, ...frames], 'line', label);
     for (const key of Object.keys(above)) assertOneWay([last.at(-1), ...frames], key, label);
     last = frames;
@@ -404,5 +463,9 @@ test('a compaction starting and ending leaves the working line still, and its di
     core.runtime('A', { commandBusy: false, commandStatus: null });
   });
   const { line } = command.at(-1);
-  assertStill([{ seat: line }, ...done.map((places) => ({ seat: places.line ?? places.status }))], 'seat', 'the command done');
+  assertStill(
+    [{ seat: line }, ...done.map((places) => ({ seat: places.line ?? places.status }))],
+    'seat',
+    'the command done'
+  );
 });
