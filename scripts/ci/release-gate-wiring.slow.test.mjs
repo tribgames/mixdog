@@ -3772,6 +3772,18 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.equal(releaseWorkflow.jobs.identity.outputs.own_runners, '${{ steps.own-runners.outputs.online }}');
   for (const call of ['mixdogd-linux-x64', 'mixdogd-macos-arm64', 'mixdogd-unix-extra', 'mixdogd-windows'])
     assert.equal(releaseWorkflow.jobs[call].with.online_runners, '${{ needs.identity.outputs.own_runners }}', call);
+  // The programs people get know the statistics server (shared_stats/mod.rs); no other build does, or it would be counted.
+  const released = Object.entries(releaseWorkflow.jobs).filter(([, job]) => job.with?.released === true);
+  assert.deepEqual(
+    released.map(([name]) => name),
+    ['mixdogd-linux-x64', 'mixdogd-macos-arm64', 'mixdogd-unix-extra', 'mixdogd-windows']
+  );
+  assert.equal(linuxVerifyWorkflow.jobs.mixdogd.with.released, undefined);
+  for (const [name, build] of Object.entries(mixdogdBuild.jobs).filter(([, job]) => job.strategy)) {
+    assert.equal(build.env.MIXDOG_STATS_RELEASE, "${{ (inputs.released || inputs.warm) && '1' || '' }}", name);
+    const container = build.steps.find((step) => /docker run --rm -e MIXDOG_GOOGLE/.test(step.run ?? ''));
+    assert.match(container.run, / -e MIXDOG_STATS_RELEASE /, name);
+  }
   const unix = ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu'];
   const all = [...unix, 'x86_64-pc-windows-msvc'].sort();
   for (const [platforms, expected] of [

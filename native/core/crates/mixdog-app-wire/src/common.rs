@@ -63,6 +63,7 @@ pub enum OpDomain {
     Approval,
     Host,
     Storage,
+    Stats,
 }
 
 impl OpDomain {
@@ -102,6 +103,7 @@ impl OpDomain {
             Self::Approval => "approval",
             Self::Host => "host",
             Self::Storage => "storage",
+            Self::Stats => "stats",
         }
     }
 }

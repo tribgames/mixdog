@@ -1213,6 +1213,9 @@ impl Shared {
         if edit.mode == ConfigWriteMode::InitializeIfMissing && get_in(doc, &parts).is_some() {
             return Ok(());
         }
+        if matches!(key.kind, schema::Kind::Highest) && get_in(doc, &parts).and_then(schema::version) >= schema::version(&edit.value) {
+            return Ok(());
+        }
         // A control that is already on predates its install marker: keep that fact before the
         // control can be turned off, so off never turns back into Install.
         if let ["desktop", control @ ("computerControl" | "browserControl")] = parts[..] {

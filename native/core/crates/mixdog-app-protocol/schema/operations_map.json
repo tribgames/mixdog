@@ -4020,6 +4020,30 @@
     },
     {
       "list": "actions",
+      "name": "getSharedStats",
+      "target": {
+        "kind": "method",
+        "target": "stats/getSharedStats"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "previewStatsReport",
+      "target": {
+        "kind": "method",
+        "target": "stats/previewStatsReport"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "setStatsSharing",
+      "target": {
+        "kind": "method",
+        "target": "stats/setStatsSharing"
+      }
+    },
+    {
+      "list": "actions",
       "name": "getToolModuleSettings",
       "target": {
         "kind": "method",

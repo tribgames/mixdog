@@ -123,6 +123,8 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
         json!({ "path": "agent.autoClear.enabled", "value": false }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions", "agents"] }),
         json!({ "path": "desktop.diskNoticeDismissedAt", "value": 1_800_000_000_000_i64 }),
+        json!({ "path": "desktop.statsAsked", "value": true }),
+        json!({ "path": "desktop.releaseSeen", "value": "1.5.0" }),
         json!({ "path": "quotaAutoResume", "value": false }),
         json!({ "path": "notifications.devices.dev1", "value": { "scope": "off" }, "mode": "mergePatch" }),
         json!({ "path": "notifications.overrides", "value": { "target": { "kind": "session", "id": "s1" }, "setting": { "mode": "always" } }, "mode": "setConversation" }),
@@ -130,6 +132,35 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
         let params = json!({ "opId": "op-2", "path": edit["path"], "value": edit["value"], "mode": edit.get("mode"), "announce": edit.get("announce") });
         value_write(&config, &params, true).await.unwrap_or_else(|error| panic!("{edit}: a phone's own write failed: {error:?}"));
     }
+}
+
+/// Two notices every client shows once: what one of them wrote stands for all, is pushed to all, and only goes up.
+#[tokio::test]
+async fn a_question_answered_and_news_seen_on_one_device_are_so_on_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mixdog-config.json");
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+    let publisher = Arc::new(MockStatePublisher::default());
+    let (config, _) = Config::open(file.clone(), publisher.clone(), lanes).await.unwrap();
+    let write = async |path: &str, value: Value| value_write(&config, &json!({ "opId": "op-1", "path": path, "value": value }), true).await;
+    for (value, seen) in
+        [("1.5.0", "1.5.0"), ("1.10.0-beta.2", "1.10.0-beta.2"), ("1.10.0-beta.1", "1.10.0-beta.2"), ("1.9.9", "1.10.0-beta.2"), ("1.10.0", "1.10.0")]
+    {
+        let answer = write("desktop.releaseSeen", json!(value)).await.unwrap();
+        assert_eq!(answer["values"], json!([seen]), "{value}");
+    }
+    write("desktop.statsAsked", json!(true)).await.unwrap();
+    for (path, value) in [("desktop.statsAsked", json!(false)), ("desktop.releaseSeen", json!(null)), ("desktop.releaseSeen", json!("new"))] {
+        assert!(matches!(write(path, value).await, Err(CoreError::InvalidParams { .. })), "{path}");
+    }
+    let stands = json!({ "releaseSeen": "1.10.0", "statsAsked": true });
+    let (section, key, change) = publisher.published().last().unwrap().clone();
+    let mixdog_core_api::state::SectionChange::Set(pushed) = change else { panic!("{change:?}") };
+    assert_eq!((section, key.as_deref()), (mixdog_protocol::SectionName::Config, Some("desktop")));
+    assert_eq!(serde_json::from_slice::<Value>(&pushed).unwrap(), stands);
+    let (reopened, _) = Config::open(file, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
+    assert_eq!(reopened.get("desktop"), Some(stands));
 }
 
 /// `ui/providerModels/announce` tells every client the trimmed origin, once; an origin that is not a string, is blank or is longer than

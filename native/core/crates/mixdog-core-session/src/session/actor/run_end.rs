@@ -286,6 +286,7 @@ impl SessionActor {
         // A wait on the person the run ended in (its requests were just taken) closes with it.
         let ended_at = self.deps.clock.now_ms();
         slot.paused.close(ended_at);
+        mixdog_rt::uses::task_ended(turn.as_str(), ended_at, matches!(outcome, RunOutcome::Completed(_)));
         slot.live.unbilled(slot.live_output.unbilled_tokens());
         for (_, hold) in slot.sends {
             hold.end_at(u64::try_from(ended_at).unwrap_or_default());

@@ -9,7 +9,7 @@ import { relaunchWithoutSessionLink } from './session-link-scheme';
 import type { AutoUpdatePreference, UpdaterReadyRecord } from './updater-controller';
 import { createCoreUpdateGate, ctlWaitExit } from './updater-core';
 
-const UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 type UpdaterController = ReturnType<typeof import('./updater-controller').createUpdaterController>;
 let controller: UpdaterController | undefined;
@@ -73,6 +73,7 @@ export const desktopUpdater = {
 export function startAutoUpdater(
   stop: () => Promise<void>,
   readAutoUpdate: () => Promise<AutoUpdatePreference>,
+  onCheck: () => void,
   report?: UpdaterLog
 ): void {
   if (controller || checkInterval || startPromise) return;
@@ -101,7 +102,7 @@ export function startAutoUpdater(
     const [
       electronUpdaterModule,
       { createUpdaterController, startUnattendedInstall },
-      { normalizeUpdaterDevFeed },
+      { isRehearsal, normalizeUpdaterDevFeed },
     ] = await Promise.all([import('electron-updater'), import('./updater-controller'), import('./updater-feed')]);
     const electronUpdater = electronUpdaterModule.default;
     const { autoUpdater } = electronUpdater;
@@ -140,6 +141,8 @@ export function startAutoUpdater(
         app.exit(0);
       },
       automaticAllowed,
+      // The statistics' server counts every look as a PC that is on.
+      onCheck: isRehearsal(devFeed, process.env) ? undefined : onCheck,
       // The packaged app's own core (extraResources `core/`) reports the old core's exit.
       core: createCoreUpdateGate({
         waitExit: ctlWaitExit(

@@ -538,6 +538,7 @@ jobs:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
       platforms: linux-x64
+      released: true
     secrets: &build-secrets
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
@@ -552,6 +553,7 @@ jobs:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
       platforms: macos-arm64
+      released: true
     secrets: *build-secrets
 
   mixdogd-unix-extra:
@@ -563,6 +565,7 @@ jobs:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
       platforms: unix-extra
+      released: true
     secrets: *build-secrets
 
   mixdogd-windows:
@@ -574,6 +577,7 @@ jobs:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
       platforms: windows
+      released: true
     secrets: *build-secrets
 
   # The four server bundles (Linux and macOS only: server cores are Unix-only). The call starts once the four Unix

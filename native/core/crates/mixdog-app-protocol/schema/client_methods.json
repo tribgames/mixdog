@@ -17415,6 +17415,49 @@
       ],
       "type": "object"
     },
+    "SharedStats": {
+      "description": "Result of `stats/getSharedStats`.",
+      "properties": {
+        "checkedAt": {
+          "description": "When the server last said that `figures` are the newest.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "figures": {
+          "description": "The published figures as the server signed them (`kind: \"mixdog-stats\"`; the shape is that of the server's `sample/`). Absent while there are none."
+        },
+        "sharing": {
+          "$ref": "#/definitions/StatsSharing"
+        },
+        "unreachable": {
+          "description": "The server could not be asked now; `figures`, if any, are the ones kept.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sharing",
+        "unreachable"
+      ],
+      "type": "object"
+    },
+    "SharedStatsQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "period": {
+          "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ShellPromptActParams": {
       "properties": {
         "action": {
@@ -19580,6 +19623,136 @@
       "required": [
         "id",
         "settings"
+      ],
+      "type": "object"
+    },
+    "StatsGetSharedStatsParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getSharedStats`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/SharedStatsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "StatsLookInParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/lookIn`: none; answers `null` at once.",
+      "type": "object"
+    },
+    "StatsNextReport": {
+      "description": "The next report to the statistics server.",
+      "properties": {
+        "body": {
+          "description": "Its body, JSON, letter for letter.",
+          "type": "string"
+        },
+        "closed": {
+          "description": "The day is over, and `body` is sent as it is. Otherwise it is what the day comes to so far.",
+          "type": "boolean"
+        },
+        "day": {
+          "description": "The UTC day it is about, `YYYY-MM-DD`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "closed",
+        "day"
+      ],
+      "type": "object"
+    },
+    "StatsPreviewStatsReportParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/previewStatsReport`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StatsReportPreview": {
+      "description": "Result of `stats/previewStatsReport`.",
+      "properties": {
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatsNextReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while this data folder does not take part: nothing is counted then."
+        }
+      },
+      "type": "object"
+    },
+    "StatsSetStatsSharingParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/setStatsSharing`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "StatsSharing": {
+      "description": "Whether the statistics can be joined, and whether this data folder takes part.",
+      "properties": {
+        "asked": {
+          "description": "The person answered whether to take part, or put it off, on any client: the `desktop.statsAsked` of the `config` section, written with `config/value/write` or by an answer (`stats/setStatsSharing`).",
+          "type": "boolean"
+        },
+        "joined": {
+          "type": "boolean"
+        },
+        "offered": {
+          "description": "`false`: this version has no statistics; nothing of them is shown.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Since when it takes part; absent when it does not.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "asked",
+        "joined",
+        "offered"
       ],
       "type": "object"
     },
@@ -31038,6 +31211,36 @@
         "$ref": "#/definitions/SkillsSkillsStatusParams"
       },
       "result": true
+    },
+    "stats/getSharedStats": {
+      "params": {
+        "$ref": "#/definitions/StatsGetSharedStatsParams"
+      },
+      "result": {
+        "$ref": "#/definitions/SharedStats"
+      }
+    },
+    "stats/lookIn": {
+      "params": {
+        "$ref": "#/definitions/StatsLookInParams"
+      },
+      "result": true
+    },
+    "stats/previewStatsReport": {
+      "params": {
+        "$ref": "#/definitions/StatsPreviewStatsReportParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StatsReportPreview"
+      }
+    },
+    "stats/setStatsSharing": {
+      "params": {
+        "$ref": "#/definitions/StatsSetStatsSharingParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StatsSharing"
+      }
     },
     "statusline/read": {
       "params": {

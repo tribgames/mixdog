@@ -42,7 +42,7 @@ const folds: Record<string, (items?: O[]) => SessionFold> = {
     } as unknown as Json),
 };
 const state = (s: SessionFold): O => desktopSessionState(s, []) as O;
-const rows = (s: SessionFold): O[] => state(s).items.map((row: O) => [row.kind, row.id, row.text]);
+const rows = (s: SessionFold): unknown[][] => state(s).items.map((row: O) => [row.kind, row.id, row.text]);
 const thinks = (s: SessionFold, id: string, ...deltas: string[]): SessionFold =>
   deltas.reduce(
     (fold, delta) => at(fold, 'item/reasoning/textDelta', { turnId, itemId: id, delta }),

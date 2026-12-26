@@ -56,6 +56,11 @@ on:
         required: false
         type: boolean
         default: false
+      released:
+        description: "These are the programs people get: the core knows the statistics server (shared_stats/mod.rs)"
+        required: false
+        type: boolean
+        default: false
     secrets:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID:
         required: false
@@ -111,6 +116,8 @@ jobs:
     env: &build-env
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
+      # A warm build is the release's next one, and leaves the machine for nobody.
+      MIXDOG_STATS_RELEASE: ${{ (inputs.released || inputs.warm) && '1' || '' }}
     steps: &build-steps
       # As in release-gate.yml (core-build-linux): without a ref on the kept commit the PC fetches the whole tree again (20 to 38 s).
       - name: Name the kept checkout's commit (the project's own PC)
@@ -296,7 +303,7 @@ jobs:
             jobs=(-e CARGO_BUILD_JOBS=5)
           fi
           mkdir -p out "$keep/cargo-registry" "$keep/cargo-git"
-          docker run --rm -e MIXDOG_GOOGLE_OAUTH_CLIENT_ID -e MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET \
+          docker run --rm -e MIXDOG_GOOGLE_OAUTH_CLIENT_ID -e MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET -e MIXDOG_STATS_RELEASE \
             -e MIXDOG_BUILD_RELAY=${{ matrix.relay && '1' || '' }} "${jobs[@]}" \
             -v "$PWD:/w" -v "$keep/cargo-registry:/root/.cargo/registry" -v "$keep/cargo-git:/root/.cargo/git" "${target[@]}" \
             "$IMAGE" bash /w/apps/desktop/scripts/linux-build-core-old-glibc.sh 2>&1 | tee out/build.log

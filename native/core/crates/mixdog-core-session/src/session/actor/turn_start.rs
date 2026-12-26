@@ -620,17 +620,17 @@ impl SessionActor {
         // submission id uses it; any other turn (including a wake) uses its input item id.
         // Wake turns do not pre-stamp `meta.transcript.checkpointId` before `review.start`, so a
         // wake blocked before its review begins leaves no orphan `checkpointId` on its end row.
-        let checkpoint = super::super::window::derive_turn_checkpoint_id(submission_id(&input), input_iid.as_str()).unwrap_or("");
+        let checkpoint = super::super::window::derive_turn_checkpoint_id(submission_id(&input), input_iid.as_str()).unwrap_or("").to_owned();
         if !wake
             && !checkpoint.is_empty()
             && let Some(meta) = body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut)
         {
-            meta.insert("checkpointId".into(), Value::String(checkpoint.to_owned()));
+            meta.insert("checkpointId".into(), Value::String(checkpoint.clone()));
         }
         self.stamp_input_meta(&mut body, &input, submitter.as_ref());
         self.sync_turn_chain();
         self.mint_transcript_epoch();
-        let review = super::super::turn_snapshot::TurnSnapshot::new(self.deps.turn_review.clone(), self.id.as_str(), checkpoint);
+        let review = super::super::turn_snapshot::TurnSnapshot::new(self.deps.turn_review.clone(), self.id.as_str(), &checkpoint);
         self.stamp_retry(&mut body);
         let input_body = body.clone();
         // A generated retry has no prompt row, but publishes busy immediately like any new attempt.
@@ -769,6 +769,7 @@ impl SessionActor {
             shown: shown.clone(),
             _core_abort: core_abort,
         });
+        mixdog_rt::uses::task_started(turn.as_str(), &checkpoint);
         self.sync_wake_pending();
         // `onGoalTurnStarted`: the turn takes the Goal's open clock segment.
         let (goals, thread) = (self.deps.goals.clone(), self.id.clone());

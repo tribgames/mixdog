@@ -7743,6 +7743,86 @@
     },
     {
       "class": "C1",
+      "method": "stats/getSharedStats",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsGetSharedStatsParams",
+      "result": "v2::stats::SharedStats",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "stats/lookIn",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local"
+      ],
+      "params": "v2::stats::StatsLookInParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "stats/previewStatsReport",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsPreviewStatsReportParams",
+      "result": "v2::stats::StatsReportPreview",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "stats/setStatsSharing",
+      "mutation": {
+        "domain": "stats",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "stats",
+        "kind": "domain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsSetStatsSharingParams",
+      "result": "v2::stats::StatsSharing",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
       "method": "skills/skillsStatus",
       "mutation": {
         "kind": "none"
