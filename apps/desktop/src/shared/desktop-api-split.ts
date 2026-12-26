@@ -323,6 +323,7 @@ export const HOST_KEYS = {
     'visualizeOpenFile',
     'visualizeFeedbackAttach',
     'visualizeCaptureRect',
+    'visualizeSounding',
     'visualizeConsumeGesture',
     'visualizePanelSize',
     'onBrowserSessionReleased',

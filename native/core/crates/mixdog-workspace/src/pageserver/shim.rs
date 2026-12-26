@@ -5,6 +5,9 @@
 /// The inline script text (an IIFE); plain ES5, no `</script` inside.
 pub const SHIM_SOURCE: &str = include_str!("shim.js");
 
+/// Notes what a framed page sounds before the desktop's sound script is there (`shared/visualize-sound.ts`, pinned the same way).
+pub const EARLY_SOUND_SOURCE: &str = include_str!("early-sound.js");
+
 /// `/\s/` of JavaScript: the Unicode space separators, the line terminators, tab, vertical tab, form feed and the byte order mark.
 fn js_space(ch: char) -> bool {
     (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{FEFF}'
@@ -113,6 +116,11 @@ pub fn with_sandbox_storage_shim(html: &[u8]) -> Vec<u8> {
     with_head_script(&String::from_utf8_lossy(html), SHIM_SOURCE).into_bytes()
 }
 
+/// A page document shown in a frame, with the note of its early sounds first in its head.
+pub fn with_early_sound(html: &[u8]) -> Vec<u8> {
+    with_head_script(&String::from_utf8_lossy(html), EARLY_SOUND_SOURCE).into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,7 +150,7 @@ mod tests {
     #[test]
     fn the_shim_is_one_script_without_a_closing_tag_inside() {
         assert!(SHIM_SOURCE.starts_with("(function () {"));
-        assert!(!SHIM_SOURCE.contains("</script"));
+        assert!(!SHIM_SOURCE.contains("</script") && !EARLY_SOUND_SOURCE.contains("</script"));
         let out = String::from_utf8(with_sandbox_storage_shim(b"<html><head><title>x</title></head></html>")).unwrap();
         assert_eq!(out, format!("<html><head><script>{SHIM_SOURCE}</script><title>x</title></head></html>"));
     }

@@ -30,7 +30,7 @@ const held = new Map<string, number>();
  *  the item ({@link reachedOf}): until the user acts on the item or it plays on past there (`wireMediaResume`), no element of it is
  *  recovered automatically again. */
 const recovered = new Map<string, number>();
-const wired = new WeakSet<HTMLMediaElement>();
+const wired = new WeakMap<HTMLMediaElement, () => string>();
 
 function remember(identity: string, position: Position): void {
   positions.delete(identity);
@@ -121,6 +121,15 @@ export function pageMediaPause(node: HTMLMediaElement): void {
   node.pause();
 }
 
+/** Pauses `node` as it goes out of sight: neither it nor the next element of its item plays on by itself. */
+export function pageMediaRest(node: HTMLMediaElement): void {
+  if (!node.paused) pageMediaPause(node);
+  const identity = wired.get(node)?.();
+  const position = identity === undefined ? undefined : positions.get(identity);
+  if (identity !== undefined && position)
+    remember(identity, { time: node.currentTime || position.time, playing: false });
+}
+
 /** Moves `node` to `time` for the page, not the user (a capture, a restored position): it does not count as the user's act, at
  *  once or, asked before the metadata, when the browser makes it (a start at 0 is no seek). */
 export function pageMediaSeek(node: HTMLMediaElement, time: number): void {
@@ -152,7 +161,7 @@ export function wireMediaResume(
   options: () => MediaResumeOptions
 ): void {
   if (wired.has(node)) return;
-  wired.add(node);
+  wired.set(node, identity);
   const acts = actsOf(node);
   let restoring = false;
   // The time of the last report of this element playing on by itself (no seek, no new source between), if any.
@@ -205,7 +214,8 @@ export function wireMediaResume(
     const autoplayed = node.autoplay && !playedSinceSource;
     playedSinceSource = true;
     if (acts.plays.shift() === undefined && !autoplayed) userActed();
-    remember(identity(), { time: positions.get(identity())?.time ?? node.currentTime, playing: true });
+    // One stopped at once, out of sight, is not playing.
+    remember(identity(), { time: positions.get(identity())?.time ?? node.currentTime, playing: !node.paused });
   });
   node.addEventListener('pause', () => {
     // A pause by the page leaving (the OS, the window losing focus) is no choice of the user's: the item plays on when back.

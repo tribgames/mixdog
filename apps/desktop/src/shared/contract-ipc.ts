@@ -183,6 +183,7 @@ export const DESKTOP_IPC = {
   visualizeOpenFile: 'mixdog:visualize-open-file',
   visualizeFeedbackAttach: 'mixdog:visualize-feedback-attach',
   visualizeCaptureRect: 'mixdog:visualize-capture-rect',
+  visualizeSounding: 'mixdog:visualize-sounding',
   visualizeConsumeGesture: 'mixdog:visualize-consume-gesture',
   visualizePanelSize: 'mixdog:visualize-panel-size',
   applyTitleBarTheme: 'mixdog:apply-titlebar-theme',

@@ -127,10 +127,20 @@ export type VisualizeFeedbackPageMessage =
   | { type: 'scrolled'; x: number; y: number; height: number }
   /** What the user has filled in: `held` while anything is, `fields` those the page can be given back. */
   | { type: 'filled'; held: boolean; untold: boolean; fields: VisualizePageField[] }
-  /** Whether the page plays sound, or a video the user started. */
-  | { type: 'playing'; on: boolean }
+  /** From the sound script (visualize-sound.ts), as it starts: it waits to hear whether the page is `seen`. */
+  | { type: 'sounds' }
+  /** From the same, out of sight: a frame inside the page may go on sounding out of its reach. */
+  | { type: 'late' }
+  /** From the same: where the page's players stand, and whether something in it was stopped as it went out of sight. */
+  | { type: 'media'; held: boolean; places: VisualizeMediaPlace[] }
   /** The answer to `picture`: whether a picture of the page may be kept (it shows no secret field and no other page). */
   | { type: 'pictured'; id: string; ok: boolean };
+
+/** Where the `at`-th audio or video element of a page stands, in seconds. */
+export interface VisualizeMediaPlace {
+  at: number;
+  time: number;
+}
 
 /** A form field as the user left it. */
 export type VisualizePageField = { selector: string } & (
@@ -172,6 +182,12 @@ export type VisualizeFeedbackParentMessage =
   | { type: 'scroll-to'; x: number; y: number }
   /** Fill in what the user had filled in a page that was let go. */
   | { type: 'fill'; fields: VisualizePageField[] }
+  /** To the sound script: whether the page can be seen. Out of sight it makes no sound. */
+  | { type: 'seen'; on: boolean }
+  /** To the same: that frame does sound; it is unloaded until the page is seen. */
+  | { type: 'empty' }
+  /** To the same: the players of a page that was let go stand here, paused. */
+  | { type: 'media-to'; places: VisualizeMediaPlace[] }
   /** Ask whether a picture of the page may be kept; answered as `pictured`. */
   | { type: 'picture'; id: string }
   /** Set (or, value: null, remove) the tweak overrides on the page root. */
@@ -196,6 +212,8 @@ const MAX_VISUALIZE_FIELDS = 64;
 const MAX_VISUALIZE_FIELD_CHARS = 4_000;
 /** Distinct elements a mark's sample points (5×5) can see. */
 const MAX_VISUALIZE_SEEN = 25;
+/** Most players a page is given back the place of. */
+const MAX_VISUALIZE_PLACES = 32;
 
 /** Send `message` to a pane's page script. */
 export function postToPage(
@@ -238,7 +256,8 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
   if (!value || typeof value !== 'object') return null;
   const data = value as Record<string, unknown>;
   if (data[VISUALIZE_FEEDBACK_TAG] !== 1) return null;
-  if (data.type === 'ready' || data.type === 'exit-comment') return { type: data.type };
+  if (data.type === 'ready' || data.type === 'exit-comment' || data.type === 'sounds' || data.type === 'late')
+    return { type: data.type };
   if (data.type === 'scrolled') {
     return { type: 'scrolled', x: finite(data.x), y: finite(data.y), height: finite(data.height) };
   }
@@ -246,7 +265,10 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
     const raw = Array.isArray(data.fields) ? data.fields.slice(0, MAX_VISUALIZE_FIELDS) : [];
     return { type: 'filled', held: data.held === true, untold: data.untold === true, fields: raw.flatMap(pageField) };
   }
-  if (data.type === 'playing') return { type: 'playing', on: data.on === true };
+  if (data.type === 'media') {
+    const raw = Array.isArray(data.places) ? data.places.slice(0, MAX_VISUALIZE_PLACES) : [];
+    return { type: 'media', held: data.held === true, places: raw.flatMap(mediaPlace) };
+  }
   if (data.type === 'pictured') {
     const id = clip(data.id, 64);
     return id ? { type: 'pictured', id, ok: data.ok === true } : null;
@@ -319,6 +341,13 @@ function pickedMessage(data: Record<string, unknown>): VisualizeFeedbackPageMess
       child: pageNode(pick.child),
     },
   };
+}
+
+function mediaPlace(value: unknown): VisualizeMediaPlace[] {
+  if (!value || typeof value !== 'object') return [];
+  const raw = value as Record<string, unknown>;
+  const time = finite(raw.time);
+  return Number.isInteger(raw.at) && (raw.at as number) >= 0 && time > 0 ? [{ at: raw.at as number, time }] : [];
 }
 
 function pageField(value: unknown): VisualizePageField[] {
@@ -1066,50 +1095,6 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
   }
 
-  // Whether the page plays something the user would miss: sound, or a video
-  // he started. A muted loop that starts by itself is decoration.
-  var players = [];
-  var sources = [];
-  var playing = false;
-  function heard(player) {
-    var node = player.node;
-    return !node.paused && !node.ended && (player.asked || (!node.muted && node.volume > 0));
-  }
-  function tellPlaying() {
-    var now = false;
-    players = players.filter(function (player) { return !player.node.paused && !player.node.ended; });
-    for (var i = 0; i < players.length; i++) if (heard(players[i])) now = true;
-    for (var s = 0; s < sources.length; s++) if (sources[s].context.state === 'running') now = true;
-    if (now === playing) return;
-    playing = now;
-    post({ type: 'playing', on: now });
-  }
-  function onPlay(node) {
-    for (var i = 0; i < players.length; i++) if (players[i].node === node) return tellPlaying();
-    players.push({ node: node, asked: Boolean(navigator.userActivation && navigator.userActivation.isActive) });
-    var events = ['playing', 'pause', 'ended', 'volumechange', 'emptied'];
-    for (var e = 0; e < events.length; e++) node.addEventListener(events[e], tellPlaying);
-    tellPlaying();
-  }
-  addEventListener('play', function (event) { if (event.target && event.target.nodeType === 1) onPlay(event.target); }, true);
-  // An element never put in the document, and Web Audio, tell no event here.
-  function wrap(owner, name, before) {
-    var original = owner && owner.prototype[name];
-    if (typeof original !== 'function') return;
-    owner.prototype[name] = function () {
-      var result = original.apply(this, arguments);
-      try { before(this); } catch (error) {}
-      return result;
-    };
-  }
-  wrap(window.HTMLMediaElement, 'play', onPlay);
-  wrap(window.AudioScheduledSourceNode, 'start', function (node) {
-    sources.push(node);
-    node.addEventListener('ended', function () { sources = sources.filter(function (one) { return one !== node; }); tellPlaying(); });
-    node.context.addEventListener('statechange', tellPlaying);
-    tellPlaying();
-  });
-
   // A picture of the page is kept only when nothing in it is secret: no
   // secret-looking field in view, and no other page inside, which this one cannot read.
   function picturable(scope) {
@@ -1294,9 +1279,6 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
     post({ type: 'ready' });
     post({ type: 'tweaks', raw: readTweaks() });
-    // One that started before this script was there.
-    var started = document.querySelectorAll('audio, video');
-    for (var m = 0; m < started.length; m++) if (!started[m].paused) onPlay(started[m]);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install);
   else install();

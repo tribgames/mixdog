@@ -62,6 +62,7 @@ export function registerVisualizeIpc({
     if (!visualize?.captureRect) throw new Error('Visualize capture is unavailable.');
     return visualize.captureRect(requiredVisualizeCaptureRect(rect), event.sender);
   });
+  handle(DESKTOP_IPC.visualizeSounding, async (event) => event.sender.isCurrentlyAudible());
   handle(
     DESKTOP_IPC.visualizeConsumeGesture,
     async (_event, target) => (await visualize?.consumeChoiceGesture?.(requiredVisualizeGestureTarget(target))) === true

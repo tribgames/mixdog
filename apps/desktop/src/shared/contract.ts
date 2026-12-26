@@ -1210,6 +1210,8 @@ export interface DesktopApi {
   visualizeFeedbackAttach?(sessionId: string, tabId: string): Promise<void>;
   /** Desktop only: base64 PNG of an area of this window (CSS px), a pin's crop. */
   visualizeCaptureRect?(rect: { x: number; y: number; width: number; height: number }): Promise<string>;
+  /** Desktop window: whether anything in this window is heard now. */
+  visualizeSounding?(): Promise<boolean>;
   /** Desktop only: spend one real user gesture main saw inside this pane on
    *  a `data-choice` pick; false when there is none. */
   visualizeConsumeGesture?(target: { sessionId: string; tabId: string; pane: number }): Promise<boolean>;

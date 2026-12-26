@@ -18,7 +18,7 @@ import { visualizePaneMarks } from '../shared/visualize-annotations';
 import { t } from './i18n';
 import { dismissDesktopToast } from './desktop-toasts';
 import { useMobileBack } from './mobile-back';
-import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
+import { DockOpenContext, SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { VisualizeIcon } from './visualize-icon';
 import { visualizeCommentKind } from '../shared/visualize-comment-kinds';
 import { announceVisualizeCommentMode, useVisualizeFeedbackBridge, VisualizeCommentLayer } from './VisualizeFeedback';
@@ -29,6 +29,7 @@ import { DockHeaderRow, PaneDockExpandContext } from './pane-dock-chrome';
 import { useMainPanelCovered } from './expanded-surface-flag';
 import { EntryOnScreenContext } from './use-session-entry-trace';
 import { holdsCommentText, useUnseenRelease, VISUALIZE_UNSEEN_MS } from './visualize-live-frames';
+import { restVisualizeSound, useRestOnLeave, useSeenSound } from './visualize-unseen-sound';
 import {
   hasKeptCommentDraft,
   rememberVisualizePage,
@@ -375,6 +376,7 @@ function VisualizePaneCell({
   pane,
   index,
   live,
+  seen,
   panelActive,
   solo,
   content,
@@ -391,6 +393,8 @@ function VisualizePaneCell({
   pane: VisualizePaneView;
   index: number;
   live: boolean;
+  /** Its tab is on screen. */
+  seen: boolean;
   panelActive: boolean;
   solo: number | null;
   content: ReactNode;
@@ -411,6 +415,7 @@ function VisualizePaneCell({
   // A shown image takes its own touches (pinch, pan, double tap); while
   // commenting the comment layer has them.
   const [paneContent, setPaneContent] = useState<HTMLDivElement | null>(null);
+  useSeenSound(paneContent, seen && (solo === null || solo === index));
   const pageKey = visualizePageKey(sessionId, shown.id, index, pane);
   // The pane's own scroll around a zoomed page or picture.
   // biome-ignore lint/correctness/useExhaustiveDependencies: put back once, as the pane is made
@@ -1059,12 +1064,18 @@ function VisualizeTabBody({
   // A picture, a player or a document viewer runs none of the agent's code; the viewer does not tell its place either.
   const runs = shown.panes.some((pane) => pane.kind === 'html' || pane.inline);
   const release = useCallback(() => unload(shown.id), [unload, shown.id]);
+  const open = useContext(DockOpenContext) ?? panelActive;
+  const seen = (live || waking) && onScreen;
   useUnseenRelease({
     body,
-    seen: (live || waking) && onScreen,
+    seen,
+    open,
     after: runs ? VISUALIZE_UNSEEN_MS : IDLE_RELEASE_MS,
+    // The host waits for a static pane's report of each new render.
+    goesWithPanel: runs && !shown.panes.some((pane) => pane.kind === 'inline'),
     unload: release,
   });
+  useRestOnLeave(body);
   // A choice still asked about goes with the page that made it: it holds that page's frame.
   useEffect(() => () => releaseVisualizeProposals(sessionId, shown.id), [sessionId, shown.id]);
   const attach = useCallback(
@@ -1098,6 +1109,7 @@ function VisualizeTabBody({
           pane={pane}
           index={index}
           live={live}
+          seen={seen && open}
           panelActive={panelActive}
           solo={solo}
           content={content}
@@ -1358,6 +1370,9 @@ function useStandingPanel(
             return landing ? [[key, landing] as const] : [];
           })
         ),
+      rest() {
+        if (live.current.body) restVisualizeSound(live.current.body);
+      },
       async picture() {
         for (const { key, pane, area } of shownPanes()) {
           const frame = area.querySelector('iframe');

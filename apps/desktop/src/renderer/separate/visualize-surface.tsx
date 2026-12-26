@@ -36,10 +36,24 @@ interface VisualizeHandover {
 
 const moves = (part: VisualizePart) => (tabId: string) => !part.tabIds || part.tabIds.includes(tabId);
 
+/** The parts this window stands for. */
+const standing = new Set<VisualizePart>();
+
+/** What comes back from its window stands where it was, and goes on by the user's press. */
+const paused = ({ pages, ...taken }: VisualizePagesTaken): VisualizePagesTaken => ({
+  ...taken,
+  pages: pages.map(([key, record]) => {
+    const media = record.landing?.media;
+    return [key, media ? { ...record, landing: { ...record.landing, media: { ...media, playing: false } } } : record];
+  }),
+});
+
 async function collect(part: VisualizePart): Promise<SeparateHandover> {
   const { sessionId } = part;
   const moved = moves(part);
   const panel = standingVisualizePanel(sessionId);
+  // Collected from its own window, the part leaves it, which ends only once all of it is told.
+  if (standing.size) panel?.rest();
   await panel?.picture();
   const view = panel?.view();
   const hold = visualizePanelHold(sessionId);
@@ -82,7 +96,8 @@ function restore(part: VisualizePart, handover: SeparateHandover, how: SeparateR
   const here = how === 'kept' && tabIds ? (standingVisualizePanel(sessionId)?.view().tabId ?? '') : '';
   if (here && visualizeStateFor(sessionId).active !== here) activateVisualizeTab(sessionId, here);
   takeVisualizePartBack(part);
-  takeOver(part, handover, here !== '');
+  const { pages } = handover as Partial<VisualizeHandover>;
+  takeOver(part, pages ? { ...handover, pages: paused(pages) } : handover, here !== '');
 }
 
 function end(part: VisualizePart): void {
@@ -99,8 +114,12 @@ function Surface({ part: given, handover, onClose }: SeparateSurfaceProps<Visual
   const [stood, setStood] = useState(false);
   useLayoutEffect(() => {
     const leave = standVisualizePart(part);
+    standing.add(part);
     setStood(true);
-    return leave;
+    return () => {
+      standing.delete(part);
+      leave();
+    };
   }, [part]);
   // The panel's first look at its tabs is at the ones that stand here.
   return stood ? <VisualizePane sessionId={part.sessionId} active onClose={onClose} /> : null;

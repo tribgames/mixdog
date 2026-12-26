@@ -1183,10 +1183,6 @@ test('a page rests only after its time to paint passed on screen', async (t) => 
   const pane = await keptPage(t);
   await pane.load();
   await pane.publish('q2');
-  await pane.render(false);
-  await pane.tick();
-  assert.equal(pane.kept(), '', 'the panel was closed');
-  await pane.render(true);
   await pane.hide(true);
   await pane.tick();
   assert.equal(pane.kept(), '', 'the window was hidden');
@@ -1245,16 +1241,9 @@ test('a kept page goes after a short while unseen; a return before that keeps it
   assert.equal(pane.frames('q1').length, 1);
 });
 
-test('the shown page goes once the pane was off screen for a short while, and loads again with it', async (t) => {
+test('the shown page goes as the panel closes, and loads again with it', async (t) => {
   const pane = await keptPage(t);
-  const [page] = pane.frames('q1');
   await pane.render(false);
-  await pane.tick(VISUALIZE_UNSEEN_MS - 1);
-  await pane.render(true);
-  await pane.tick(VISUALIZE_UNSEEN_MS);
-  assert.deepEqual(pane.frames('q1'), [page], 'back in time: the same page');
-  await pane.render(false);
-  await pane.tick(VISUALIZE_UNSEEN_MS);
   assert.deepEqual(pane.frames('q1'), []);
   await pane.render(true);
   assert.equal(pane.frames('q1').length, 1);

@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { DesktopApi, DesktopDocumentPreviewPages } from '../shared/contract';
 import type { VisualizePaneSource, VisualizePaneView, VisualizeResourceFailure } from '../shared/visualize';
 import { withVisualizeFeedbackScript } from '../shared/visualize-feedback';
+import { withVisualizeSoundScript } from '../shared/visualize-sound';
 import { withVisualizeOverlay } from '../shared/visualize-annotations';
 import { errorMessageText, errorSummary } from './ErrorNotice';
 import { t } from './i18n';
@@ -247,7 +248,7 @@ function mountRemotePage({
   onShown(): void;
 }): () => void {
   const bridged = (html: string): string => {
-    let page = withVisualizeOverlay(withVisualizeFeedbackScript(html), marks);
+    let page = withVisualizeOverlay(withVisualizeSoundScript(withVisualizeFeedbackScript(html)), marks);
     if (servesFetches && pagePath !== undefined) page = withPageFetchBridge(page, pagePath);
     page = withFrameZoomBridge(page);
     return networkAllowed ? withBlockedNetworkReporter(page) : withBlockedNetwork(page);

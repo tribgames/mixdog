@@ -69,6 +69,7 @@ import { DownloadSessionContext } from './project-file-download';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { DesktopLoadingSurface } from './RendererRecovery';
 import { EntryOnScreenContext } from './use-session-entry-trace';
+import { DockOpenContext } from './surface-activity';
 import { useMobileRemoteSurface } from './mobile-surface';
 import {
   WorkbenchSidePanel,
@@ -554,10 +555,14 @@ function renderPaneDockSurfaces(
   return surfaces;
 }
 
-/** An open view that a surface of the dock may cover: nothing in it is on screen then. */
-function CoverableView({ covered, children }: { covered: boolean; children: ReactNode }) {
+/** A view that a surface of the dock may cover, or that goes with the dock: nothing in it is on screen then. */
+function CoverableView({ covered, open, children }: { covered: boolean; open: boolean; children: ReactNode }) {
   const onScreen = useContext(EntryOnScreenContext) && !covered;
-  return <EntryOnScreenContext.Provider value={onScreen}>{children}</EntryOnScreenContext.Provider>;
+  return (
+    <EntryOnScreenContext.Provider value={onScreen}>
+      <DockOpenContext.Provider value={open}>{children}</DockOpenContext.Provider>
+    </EntryOnScreenContext.Provider>
+  );
 }
 
 /** The [diff | panel] row under the header: the paired diff column and the
@@ -620,7 +625,12 @@ function renderPaneDockMain(
         renderView={(id, active) => {
           if (!dockBodyMounted) return null;
           const view = renderView(id, id === 'agent-session' ? active && !surfacesActive : active);
-          return id === 'visualize' ? <CoverableView covered={surfacesActive}>{view}</CoverableView> : view;
+          if (id !== 'visualize') return view;
+          return (
+            <CoverableView covered={surfacesActive} open={openNow}>
+              {view}
+            </CoverableView>
+          );
         }}
         hiddenKey={dockBodyMounted ? 'body' : ''}
       />

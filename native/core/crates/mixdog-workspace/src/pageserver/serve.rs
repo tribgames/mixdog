@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::lease::{LOCAL_PAGE_TTL, Lease, Leases, PageScope, Pinned};
 use super::policy::{DENIED_CODE, page_asset_type, page_location};
-use super::shim::with_sandbox_storage_shim;
+use super::shim::{with_early_sound, with_sandbox_storage_shim};
 use super::virtual_pages::{INDEX, VirtualFile};
 use crate::error::{WsError, WsResult};
 use crate::lanes::{self, Lanes};
@@ -166,7 +166,7 @@ mod tests {
 
     use super::*;
     use crate::pageserver::lease::MAX_LOCAL_PAGE_LEASES;
-    use crate::pageserver::shim::SHIM_SOURCE;
+    use crate::pageserver::shim::{EARLY_SOUND_SOURCE, SHIM_SOURCE};
 
     struct Gate {
         entered: Notify,
@@ -466,6 +466,25 @@ mod tests {
         assert_eq!(fx.server.respond(&Method::GET, &headers, &path, fx.port).await.status(), StatusCode::OK);
         headers.insert("service-worker", HeaderValue::from_static("script"));
         assert_eq!(fx.server.respond(&Method::GET, &headers, &path, fx.port).await.status(), StatusCode::FORBIDDEN);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_in_a_frame_notes_its_early_sounds_before_its_own_scripts_and_no_other_response_changes() {
+        let fx = Fx::new().await;
+        std::fs::write(fx.root.join("tune.html"), "<!doctype html><script>run()</script>").unwrap();
+        let path = fx.path_of(&fx.url("tune.html", PageScope::Project).await);
+        let ask = async |path: &str, dest: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(HOST, HeaderValue::from_str(&fx.host()).unwrap());
+            headers.insert("sec-fetch-dest", HeaderValue::from_static(dest));
+            let response = fx.server.respond(&Method::GET, &headers, path, fx.port).await;
+            let length: usize = response.headers()[CONTENT_LENGTH].to_str().unwrap().parse().unwrap();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(length, body.len());
+            String::from_utf8(body.to_vec()).unwrap()
+        };
+        assert_eq!(ask(&path, "iframe").await, format!("<!doctype html><script>{EARLY_SOUND_SOURCE}</script><script>run()</script>"));
+        assert_eq!(ask(&path, "document").await, "<!doctype html><script>run()</script>");
+        assert_eq!(ask(&path.replace("tune.html", "assets/style.css"), "iframe").await, "p{color:red}");
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sandboxed_page_carries_the_storage_shim_first_with_a_matching_length() {
@@ -1113,13 +1132,15 @@ impl PageServer {
         if headers.contains_key("service-worker") {
             return refuse(StatusCode::FORBIDDEN);
         }
-        match self.serve(method, headers.get(HOST), path, port).await {
+        // The browser's own word, which no page can set.
+        let framed = headers.get("sec-fetch-dest").is_some_and(|dest| dest.as_bytes() == b"iframe");
+        match self.serve(method, headers.get(HOST), path, port, framed).await {
             Ok(response) => response,
             Err(status) => refuse(status),
         }
     }
 
-    async fn serve(&self, method: &Method, host: Option<&HeaderValue>, path: &str, port: u16) -> Result<Response<PageBody>, StatusCode> {
+    async fn serve(&self, method: &Method, host: Option<&HeaderValue>, path: &str, port: u16, framed: bool) -> Result<Response<PageBody>, StatusCode> {
         let head = *method == Method::HEAD;
         if !head && *method != Method::GET {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
@@ -1133,15 +1154,15 @@ impl PageServer {
         let lease = self.leases.active(token, self.now()).ok_or(StatusCode::NOT_FOUND)?;
         let segments = parts.map(percent_decode).collect::<Option<Vec<String>>>().ok_or(StatusCode::BAD_REQUEST)?;
         if let PageScope::Virtual { files } = &lease.scope {
-            return self.serve_virtual(head, token, &lease, files.get(&segments.join("/"))).await;
+            return self.serve_virtual(head, token, &lease, files.get(&segments.join("/")), framed).await;
         }
         let is_file_scope = matches!(lease.scope, PageScope::File { .. });
         let (file, location, size, mime) = self.open_leased_page(&lease, &segments).await?;
         self.authorize(token, &lease, &location).await?;
         // Successful GET/HEAD makes this lease most recently used. A bad path or a failed authorization never reaches this line.
         self.leases.touch(token);
-        // Only a sandboxed lease's page document is rewritten; assets stream.
-        let page = if is_file_scope && mime == HTML_TYPE {
+        // Only a page document of a sandboxed lease or in a frame is rewritten; the rest streams.
+        let page = if (is_file_scope || framed) && mime == HTML_TYPE {
             let file = file.try_clone().map_err(|_| StatusCode::NOT_FOUND)?;
             let bytes = lanes::run_fallible(self.lanes.interactive, &CancellationToken::new(), move || {
                 let mut bytes = Vec::new();
@@ -1154,7 +1175,8 @@ impl PageServer {
             if !self.is_active(token) {
                 return Err(StatusCode::NOT_FOUND);
             }
-            Some(Bytes::from(with_sandbox_storage_shim(&bytes)))
+            let bytes = if framed { with_early_sound(&bytes) } else { bytes };
+            Some(Bytes::from(if is_file_scope { with_sandbox_storage_shim(&bytes) } else { bytes }))
         } else {
             None
         };
@@ -1197,12 +1219,16 @@ impl PageServer {
 
     /// One file of a virtual lease: only the names it was made with, the same authorization and lease bookkeeping as a file, and the shim
     /// on its HTML document.
-    async fn serve_virtual(&self, head: bool, token: &str, lease: &Lease, file: Option<&VirtualFile>) -> Result<Response<PageBody>, StatusCode> {
+    async fn serve_virtual(&self, head: bool, token: &str, lease: &Lease, file: Option<&VirtualFile>, framed: bool) -> Result<Response<PageBody>, StatusCode> {
         let file = file.ok_or(StatusCode::NOT_FOUND)?;
         let content_type = HeaderValue::from_str(&file.content_type).map_err(|_| StatusCode::NOT_FOUND)?;
         self.authorize(token, lease, Path::new(INDEX)).await?;
         self.leases.touch(token);
-        let body = if file.is_html() { Bytes::from(with_sandbox_storage_shim(&file.bytes)) } else { Bytes::copy_from_slice(&file.bytes) };
+        let body = match (file.is_html(), framed) {
+            (true, true) => Bytes::from(with_sandbox_storage_shim(&with_early_sound(&file.bytes))),
+            (true, false) => Bytes::from(with_sandbox_storage_shim(&file.bytes)),
+            (false, _) => Bytes::copy_from_slice(&file.bytes),
+        };
         let length = body.len() as u64;
         let body = if head { empty_body() } else { full_body(body) };
         Ok(page_response(body, content_type, length, true))

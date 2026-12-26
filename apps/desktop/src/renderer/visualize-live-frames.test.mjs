@@ -20,7 +20,7 @@ window.mixdogDesktop = { visualizeCommand: async () => ({}) };
 
 const { VisualizePane } = await import('./VisualizePane.tsx');
 const { applyVisualizeEvent, releaseVisualizeSession } = await import('./visualize-store.ts');
-const { SurfaceActiveContext } = await import('./surface-activity.ts');
+const { DockOpenContext, SurfaceActiveContext } = await import('./surface-activity.ts');
 const { syncExpandedSurfaceFlag } = await import('./expanded-surface-flag.ts');
 const { PaneSideDock } = await import('./pane-side-dock.tsx');
 const { visualizePageMemoryStats } = await import('./visualize-page-memory.ts');
@@ -107,10 +107,6 @@ const unseen = {
     await panels.show('u', ['u1', 'u2'], 'u2');
     return ['u2'];
   },
-  'the side panel is closed': async (panels) => {
-    await panels.render({ u: 'closed' });
-    return [];
-  },
   'the conversation is parked': async (panels) => {
     await panels.render({ u: 'parked' });
     return [];
@@ -163,7 +159,7 @@ test('what is shown stays through an idle reclaim', async (t) => {
 
 const field = { selector: '#name', value: 'half a letter' };
 for (const [name, message, end] of [
-  ['plays sound', { type: 'playing', on: true }, { type: 'playing', on: false }],
+  ['had its video stopped', { type: 'media', held: true, places: [] }, { type: 'media', held: false, places: [] }],
   [
     'holds what the user filled in',
     { type: 'filled', held: true, untold: false, fields: [field] },
@@ -191,7 +187,7 @@ for (const [name, message, end] of [
   });
 }
 
-test('the cap takes a filled page last; a password or a sound it never takes', async (t) => {
+test('the cap takes a filled page last; a password it never takes', async (t) => {
   const panels = await openWindow(t, ['u', 'x']);
   const [left, right] = [
     ['u1', 'u2', 'u3'],
@@ -207,11 +203,170 @@ test('the cap takes a filled page last; a password or a sound it never takes', a
   assert.deepEqual(names(), ['u1', 'u3', 'x1', 'x2'], 'the plain page went, though seen after the filled one');
 
   await panels.say('x2', { type: 'filled', held: true, untold: true, fields: [] });
-  await panels.say('u3', { type: 'playing', on: true });
+  await panels.say('u3', { type: 'media', held: true, places: [] });
   await panels.show('x', right, 'x3');
   assert.deepEqual(names(), ['u1', 'u3', 'x2', 'x3']);
   await panels.show('u', left, 'u2');
   assert.deepEqual(names(), ['u2', 'u3', 'x2', 'x3']);
+});
+
+const stopped = { type: 'media', held: true, places: [{ at: 0, time: 42 }] };
+for (const [name, message, stays] of [
+  ['a page whose video was stopped', stopped, false],
+  ['a half-filled form', { type: 'filled', held: true, untold: false, fields: [field] }, true],
+]) {
+  test(`closed with its panel, ${name} ${stays ? 'stays' : 'goes'}`, async (t) => {
+    const panels = await openWindow(t, ['u']);
+    await panels.show('u', ['u1'], 'u1');
+    await panels.render();
+    await panels.say('u1', message);
+    const heard = hearSeen('u1');
+    await panels.render({ u: 'closed' });
+    assert.equal(count(), stays ? 1 : 0, 'at once');
+    if (!stays) return;
+    assert.deepEqual(heard, [false], 'held, it is silent');
+    await panels.tick(REST_MS);
+    assert.equal(count(), 1);
+  });
+}
+
+/** What frame `id` is told of being seen, from now on. */
+function hearSeen(id) {
+  const heard = [];
+  frame(id).contentWindow.postMessage = ({ type, on }) => type === 'seen' && heard.push(on);
+  return heard;
+}
+
+for (const [name, hide] of Object.entries(unseen)) {
+  test(`${name}: its page is told at once, and a page that starts then hears it as it asks`, async (t) => {
+    const panels = await openWindow(t, ['u']);
+    await panels.show('u', ['u1', 'u2'], 'u1');
+    await panels.render();
+    const heard = hearSeen('u1');
+    await hide(panels, t);
+    assert.deepEqual(heard, [false]);
+    await panels.say('u1', { type: 'sounds' });
+    assert.deepEqual(heard, [false, false]);
+  });
+}
+
+for (const sounding of [true, false]) {
+  test(`a frame out of reach is unloaded only while something ${sounding ? 'still sounds' : 'would sound'}`, async (t) => {
+    const panels = await openWindow(t, ['u']);
+    window.mixdogDesktop.visualizeSounding = async () => sounding;
+    t.after(() => delete window.mixdogDesktop.visualizeSounding);
+    await panels.show('u', ['u1', 'u2'], 'u1');
+    await panels.render();
+    const sent = [];
+    frame('u1').contentWindow.postMessage = ({ type }) => type === 'empty' && sent.push(type);
+    await panels.show('u', ['u1', 'u2'], 'u2');
+    await panels.say('u1', { type: 'late' });
+    await panels.tick(REST_MS / 10);
+    assert.deepEqual(sent, sounding ? ['empty'] : []);
+  });
+}
+
+test('a pane hidden by another one shown alone is told too', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  const split = { ...tab('left'), panes: [...tab('left').panes, ...tab('right').panes] };
+  await act(async () =>
+    applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs: [split], active: 'left' } })
+  );
+  await panels.render();
+  const [left, right] = [hearSeen('left'), hearSeen('right')];
+  await act(async () => document.querySelector('.visualize-pane-chip').click());
+  assert.deepEqual([left, right], [[], [false]]);
+});
+
+test('a phone sheet that still slides away is silent already', async (t) => {
+  const panels = await openWindow(t, []);
+  await panels.show('u', ['u1'], 'u1');
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  t.after(() => act(async () => root.unmount()));
+  const pane = React.createElement(VisualizePane, { sessionId: 'u', active: true, onClose() {} });
+  const render = (open) =>
+    act(async () => root.render(React.createElement(DockOpenContext.Provider, { value: open }, pane)));
+  await render(true);
+  const heard = hearSeen('u1');
+  await render(false);
+  assert.deepEqual(heard, [false]);
+});
+
+test('a page let go in the middle of a video is given its place as it starts again', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  await panels.show('u', ['v1'], 'v1');
+  await panels.render();
+  await panels.load('v1');
+  await panels.say('v1', { type: 'ready' });
+  await panels.say('v1', { type: 'scrolled', x: 0, y: 0, height: 500 });
+  await panels.say('v1', stopped);
+  await panels.render({ u: 'gone' });
+  await panels.render({ u: true });
+  const sent = [];
+  frame('v1').contentWindow.postMessage = ({ type, places }) => type === 'media-to' && sent.push(places);
+  await panels.say('v1', { type: 'sounds' });
+  assert.deepEqual(sent, [stopped.places]);
+});
+
+test('the panel’s own player stops unseen, whatever starts it, and stands where it was', async (t) => {
+  const media = window.HTMLMediaElement.prototype;
+  const running = new WeakSet();
+  const at = new WeakMap();
+  const before = Object.getOwnPropertyDescriptors(media);
+  Object.defineProperties(media, {
+    paused: {
+      configurable: true,
+      get() {
+        return !running.has(this);
+      },
+    },
+    currentTime: {
+      configurable: true,
+      get() {
+        return at.get(this) ?? 0;
+      },
+      set(time) {
+        at.set(this, time);
+      },
+    },
+  });
+  media.play = async function () {
+    running.add(this);
+    this.dispatchEvent(new window.Event('play'));
+  };
+  media.pause = function () {
+    if (running.delete(this)) this.dispatchEvent(new window.Event('pause'));
+  };
+  t.after(() => Object.defineProperties(media, before));
+  const panels = await openWindow(t, ['m']);
+  const clip = {
+    id: 'clip',
+    label: 'clip',
+    revision: 0,
+    panes: [{ kind: 'video', label: 'c', target: 'c.mp4', url: 'x://c' }],
+  };
+  await act(async () =>
+    applyVisualizeEvent({ sessionId: 'm', state: { sessionId: 'm', tabs: [clip], active: 'clip' } })
+  );
+  await panels.render();
+  const video = document.querySelector('video');
+  await act(async () => video.play());
+  video.currentTime = 42;
+  await panels.render({ m: 'closed' });
+  assert.equal(video.paused, true);
+  await act(async () => video.play());
+  assert.equal(video.paused, true);
+  await panels.render({ m: true });
+  assert.deepEqual([video.paused, video.currentTime], [true, 42]);
+
+  // Its conversation left and shown again makes the player anew.
+  await act(async () => video.play());
+  await panels.render({ m: 'gone' });
+  await panels.render({ m: true });
+  const again = document.querySelector('video');
+  assert.notEqual(again, video);
+  await act(async () => again.dispatchEvent(new window.Event('loadedmetadata')));
+  assert.equal(again.paused, true);
 });
 
 const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));

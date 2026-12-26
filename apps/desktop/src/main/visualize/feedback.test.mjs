@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { JSDOM } from 'jsdom';
 
 import { visualizeFeedbackScript } from '../../shared/visualize-feedback.ts';
+import { visualizeSoundScript } from '../../shared/visualize-sound.ts';
 import { requiredVisualizeCaptureRect, requiredVisualizeGestureTarget } from '../ipc-validation.ts';
 import { createVisualizeGestureTokens, VISUALIZE_GESTURE_TTL_MS, visualizeGestureTarget } from './gestures.ts';
 import { createCoreLocalPages, setCoreLocalPages } from '../core-local-pages.ts';
@@ -67,6 +68,14 @@ function fakeWindow() {
     hit.points.push([x, y]);
     return hit.element;
   };
+  const cdp = Object.assign(new EventEmitter(), {
+    attached: false,
+    isAttached: () => cdp.attached,
+    attach: () => {
+      cdp.attached = true;
+    },
+    sendCommand: async () => ({}),
+  });
   const window = {
     isDestroyed: () => false,
     isMinimized: () => false,
@@ -74,6 +83,7 @@ function fakeWindow() {
     // The window's content area on screen (DIP).
     getContentBounds: () => ({ x: 100, y: 50, width: 1200, height: 800 }),
     webContents: Object.assign(new EventEmitter(), {
+      debugger: cdp,
       isDestroyed: () => false,
       session: { webRequest: { onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} } },
       focusedFrame: null,
@@ -95,7 +105,7 @@ function fakeWindow() {
       mainFrame,
     }),
   };
-  return { window, mainFrame, pane, nested, injected, captures, events, renderer: renderer.window.document, hit };
+  return { window, mainFrame, pane, nested, injected, captures, events, renderer: renderer.window.document, hit, cdp };
 }
 
 async function withDesktopService(run, extra = {}) {
@@ -140,6 +150,25 @@ test('the desktop runs the feedback script in the panel’s own HTML frames', ()
     // Unknown tabs inject nothing.
     await service.attachFeedback('s1', 'v9');
     assert.equal(fake.injected.length, 1);
+  }));
+
+test('the sound script runs in a pane page and in every frame inside it as each comes, with no debugger on the window', () =>
+  withDesktopService(async ({ cwd, fake, service }) => {
+    const input = { targets: [join(cwd, 'site', 'index.html')] };
+    await service.execute({ sessionId: 's1', cwd, action: 'open', input });
+    fake.nested.url = 'https://video.test/embed';
+    const other = { ...fake.nested, url: 'https://other.test/', parent: fake.mainFrame };
+    fake.mainFrame.framesInSubtree.push(other);
+    for (const [routingId, frame] of [fake.pane, fake.nested, other].entries())
+      Object.assign(frame, { processId: 1, routingId });
+    for (const { url, routingId } of [fake.pane, fake.nested, other])
+      fake.window.webContents.emit('did-frame-navigate', {}, url, 200, '', false, 1, routingId);
+    await service.attachFeedback('s1', 'v1');
+    assert.deepEqual(
+      fake.injected.filter(({ script }) => script === visualizeSoundScript()).map(({ frame }) => frame),
+      [fake.pane, fake.nested]
+    );
+    assert.equal(fake.cdp.attached, false);
   }));
 
 test('the desktop crops window areas, one at a time', () =>
@@ -236,7 +265,6 @@ test('a page that redirects at once is held in every window, before that has ask
 
       assert.equal(redirectsAtOnce(fake, url), true, 'the main window');
       assert.equal(apart.window.webContents.listenerCount('did-frame-finish-load'), 1);
-
     },
     { separateWindows: () => windows }
   );

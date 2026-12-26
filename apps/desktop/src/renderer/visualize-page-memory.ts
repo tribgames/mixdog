@@ -1,5 +1,5 @@
 import type { VisualizePaneView, VisualizeTabView } from '../shared/visualize';
-import type { VisualizePageField } from '../shared/visualize-feedback';
+import type { VisualizeMediaPlace, VisualizePageField } from '../shared/visualize-feedback';
 import { registerIdleReclaim } from './idle-reclaim';
 import { registerBudgetedCache } from './renderer-cache-budget';
 import { RendererLruCache } from './renderer-lru-cache';
@@ -16,6 +16,8 @@ interface PageRecord {
   fields: readonly VisualizePageField[];
   /** The revision of the file `fields` were filled in: another one may be a different form. */
   revision?: number;
+  /** Where its players stood, and in which revision of the file. */
+  media?: { places: readonly VisualizeMediaPlace[]; revision?: number };
   /** What came with the page from another window, for the element that shows it here first. */
   landing?: VisualizePageLanding;
 }
@@ -36,7 +38,8 @@ const pages = new Map<string, PageRecord>();
 
 const fieldChars = (record: PageRecord): number =>
   record.fields.reduce((sum, field) => sum + field.selector.length + ('value' in field ? field.value.length : 8), 0);
-const recordChars = (key: string, record: PageRecord): number => key.length + 40 + fieldChars(record);
+const recordChars = (key: string, record: PageRecord): number =>
+  key.length + 40 + fieldChars(record) + (record.media?.places.length ?? 0) * 16;
 
 /** Where a pane's page is remembered: one entry per file and kept version, so another file never takes its place. */
 export function visualizePageKey(
@@ -56,6 +59,12 @@ export function visualizePageRecord(key: string): PageRecord | undefined {
 export function visualizePageFields(key: string, revision: number | undefined): readonly VisualizePageField[] {
   const record = pages.get(key);
   return record && record.revision === revision ? record.fields : EMPTY.fields;
+}
+
+/** Where the players of this very `revision` of the page stood. */
+export function visualizePagePlaces(key: string, revision: number | undefined): readonly VisualizeMediaPlace[] {
+  const media = pages.get(key)?.media;
+  return media && media.revision === revision ? media.places : [];
 }
 
 export function rememberVisualizePage(key: string, part: Partial<PageRecord>): void {
