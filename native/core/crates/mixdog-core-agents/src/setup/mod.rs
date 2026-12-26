@@ -340,6 +340,7 @@ fn from_modules(error: ToolModulesError) -> PortError {
     match error {
         ToolModulesError::InvalidArgument(message) | ToolModulesError::Refused { message, .. } => invalid("args", message),
         ToolModulesError::Failed(message) => PortError::Failed { capability: "setup".into(), message },
+        error @ ToolModulesError::LocalProviderDiskCritical(_) => PortError::Failed { capability: "setup".into(), message: error.to_string() },
         ToolModulesError::Config(error) => PortError::Failed { capability: "config".into(), message: error.to_string() },
     }
 }

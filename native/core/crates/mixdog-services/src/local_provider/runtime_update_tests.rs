@@ -1309,10 +1309,43 @@ async fn a_runtime_refused_by_a_full_disk_says_so_on_its_job_by_code() {
     set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
 
     let (_, refused) = provider.start_runtime_installation(None);
-    assert!(wait_install(refused).await.unwrap_err().contains("The disk is almost full (2.0 GB free)."));
+    assert!(wait_install(refused).await.unwrap_err().message.contains("The disk is almost full (2.0 GB free)."));
     let status = provider.status().await.unwrap();
     let job = status["installations"].as_array().unwrap().iter().find(|job| job["phase"] == "runtime").unwrap();
     assert_eq!((&job["errorCode"], &job["freeBytes"]), (&json!("LOCAL_PROVIDER_DISK_CRITICAL"), &json!(2 * GIB)));
+}
+
+/// A model install the caller waits on answers the full disk by its code and free bytes, as its job row does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waited_model_install_refused_by_a_full_disk_answers_its_code_and_free_bytes() {
+    use mixdog_fsio::space::{GIB, Space, testing::set_space};
+    struct StubSettings;
+    #[async_trait]
+    impl LocalProviderSettings for StubSettings {
+        async fn persist_idle_ttl(&self, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+        async fn catalog_changed(&self) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    seed_runtime_at(dir.path(), "b12977");
+    let manifest = synthetic_manifest("b12977", "v1.1.1", b"pinned-llama-12977", b"cudart-12.4");
+    let (fetcher, procs) = (Arc::new(FakeFetcher::default()), FakeProcesses::new());
+    let provider = build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher, procs, Arc::new(FakeLauncher::default()), Some(manifest));
+    provider.wait_startup_ready().await;
+    set_space(dir.path(), Some(Space { free: 2 * GIB, total: 1000 * GIB }));
+
+    let service = LocalProviderService::new(provider, Arc::new(StubSettings));
+    let request = CoreRequest {
+        method: Method("localProvider/installLocalProviderModel"),
+        params: json!({ "modelId": "test-model" }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    let error = service.call(request).await.unwrap_err();
+    let CoreError::DomainError { code, detail, message, .. } = error else { panic!("{error:?}") };
+    assert_eq!(code.as_deref(), Some("LOCAL_PROVIDER_DISK_CRITICAL"), "{message:?}");
+    assert_eq!(detail.as_deref(), Some(&mixdog_protocol::DomainErrorDetail::DiskCritical { free_bytes: 2 * GIB }));
 }
 
 /// Finding 1: cancelling an update or dropping an in-flight check restores the state before it.
@@ -1350,7 +1383,7 @@ async fn cancel_update_and_dropped_check_restore_prior_update_state() {
 
     provider.installs.cancel(&job_id).unwrap();
     dl_release.notify_one();
-    assert_eq!(wait_install(done).await.unwrap_err(), "aborted");
+    assert_eq!(wait_install(done).await.unwrap_err().message, "aborted");
 
     let after_cancel = provider.status().await.unwrap();
     assert_eq!(after_cancel["runtime"]["update"]["state"], "available");
@@ -1538,7 +1571,7 @@ async fn paused_user_update_exposes_kind_and_resumes_same_job_across_pause_and_r
     }
     provider.installs.cancel(&job_id).unwrap();
     chunk_release.notify_one();
-    assert_eq!(wait_install(done).await.unwrap_err(), "aborted");
+    assert_eq!(wait_install(done).await.unwrap_err().message, "aborted");
 
     let paused_status = provider.status().await.unwrap();
     let paused_row = paused_status["installations"].as_array().unwrap().iter().find(|i| i["phase"] == "runtime").unwrap();
@@ -1569,7 +1602,7 @@ async fn paused_user_update_exposes_kind_and_resumes_same_job_across_pause_and_r
     }
     provider.installs.cancel(&job2_id).unwrap();
     chunk_release2.notify_one();
-    assert_eq!(wait_install(done2).await.unwrap_err(), "aborted");
+    assert_eq!(wait_install(done2).await.unwrap_err().message, "aborted");
     drop(provider);
 
     let fetcher2 = Arc::new(FakeFetcher::default());

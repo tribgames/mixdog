@@ -28,6 +28,8 @@ use mixdog_core_api::state::StatePublisher;
 use mixdog_protocol::SectionName;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::TaskClass;
+use mixdog_services::local_provider::installations::InstallFailure;
+use mixdog_services::local_provider::provider::ProviderError;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -71,8 +73,8 @@ pub trait ToolModulesHost: Send + Sync + 'static {
     /// `prepareBuiltinFeature(name, options)`: model pre-download, component verification.
     /// Tidy returns the settled outcome of this request's engines.
     async fn prepare_builtin_feature(&self, name: &str, engines: Option<&[String]>) -> Result<Option<Value>, String>;
-    async fn prepare_local_provider(&self, _epoch: u64) -> Result<(), String> {
-        self.prepare_builtin_feature("localProvider", None).await.map(drop)
+    async fn prepare_local_provider(&self, _epoch: u64) -> Result<(), InstallFailure> {
+        Ok(self.prepare_builtin_feature("localProvider", None).await.map(drop)?)
     }
     async fn stop_local_provider_server(&self);
     async fn sync_local_provider_registry(&self, enabled: bool);
@@ -140,6 +142,8 @@ pub enum ToolModulesError {
     },
     /// The preparation or another step failed.
     Failed(String),
+    /// The local provider's install was refused by a disk too full to start it; the free bytes.
+    LocalProviderDiskCritical(u64),
     Config(ConfigError),
 }
 
@@ -147,6 +151,7 @@ impl std::fmt::Display for ToolModulesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ToolModulesError::InvalidArgument(message) | ToolModulesError::Refused { message, .. } | ToolModulesError::Failed(message) => f.write_str(message),
+            ToolModulesError::LocalProviderDiskCritical(free) => write!(f, "{}", ProviderError::DiskCritical(*free)),
             ToolModulesError::Config(error) => error.fmt(f),
         }
     }
@@ -155,6 +160,12 @@ impl std::fmt::Display for ToolModulesError {
 impl From<ConfigError> for ToolModulesError {
     fn from(error: ConfigError) -> Self {
         ToolModulesError::Config(error)
+    }
+}
+
+impl From<InstallFailure> for ToolModulesError {
+    fn from(failure: InstallFailure) -> Self {
+        failure.free_bytes.map_or(ToolModulesError::Failed(failure.message), ToolModulesError::LocalProviderDiskCritical)
     }
 }
 
@@ -397,7 +408,7 @@ impl ToolModules {
         if name == "localProvider" {
             if enabled {
                 let epoch = self.local_provider_off.load(Ordering::SeqCst);
-                self.host.prepare_local_provider(epoch).await.map_err(ToolModulesError::Failed)?;
+                self.host.prepare_local_provider(epoch).await?;
                 self.activate_local_provider(epoch).await?;
             } else {
                 let _write = self.local_provider_write.acquire().await.expect("the write gate is never closed");
@@ -479,7 +490,7 @@ impl ToolModules {
         }
         if name == "localProvider" {
             let epoch = self.local_provider_off.load(Ordering::SeqCst);
-            self.host.prepare_local_provider(epoch).await.map_err(ToolModulesError::Failed)?;
+            self.host.prepare_local_provider(epoch).await?;
             self.activate_local_provider(epoch).await?;
             return Ok(self.refresh().await);
         }

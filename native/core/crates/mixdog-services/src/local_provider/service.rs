@@ -116,7 +116,7 @@ impl LocalProviderService {
         tokio::spawn(async move {
             match super::installations::wait(done).await {
                 Ok(_) => settings.catalog_changed().await,
-                Err(message) => {
+                Err(failure) => {
                     // A status that cannot be read cannot show a pause, so the failure is recorded.
                     let paused = this.status().await.is_ok_and(|status| {
                         status["installations"].as_array().into_iter().flatten().any(|e| {
@@ -124,7 +124,7 @@ impl LocalProviderService {
                         })
                     });
                     if !paused {
-                        *error_slot.lock().unwrap() = Some(message);
+                        *error_slot.lock().unwrap() = Some(failure.message);
                     }
                 }
             }

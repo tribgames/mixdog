@@ -38,6 +38,7 @@ use crate::tool_modules::ToolModulesError;
 use mixdog_core_base::support::coded;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::wrong_method;
+use mixdog_services::local_provider::provider::ProviderError;
 
 /// What [`ConfigService`] serves: `dispatch` handles the first thirteen, `settings_call` the rest.
 /// The compaction and network-proxy methods are their services' own.
@@ -427,6 +428,7 @@ fn tool(result: Result<Value, ToolModulesError>) -> Result<Value, CoreError> {
     result.map_err(|error| match error {
         ToolModulesError::InvalidArgument(message) | ToolModulesError::Failed(message) => failed("config", message),
         ToolModulesError::Refused { code, message } => coded("config", code, message),
+        ToolModulesError::LocalProviderDiskCritical(free) => ProviderError::DiskCritical(free).into(),
         ToolModulesError::Config(error) => core_error(error),
     })
 }

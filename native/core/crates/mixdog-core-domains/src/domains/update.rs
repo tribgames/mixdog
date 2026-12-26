@@ -129,6 +129,7 @@ impl AutoUpdateSwitch for Settings {
                 CoreError::InvalidParams { path: "params".into(), expected: message.into() }
             }
             ToolModulesError::Failed(message) => failed("config", message),
+            error @ ToolModulesError::LocalProviderDiskCritical(_) => failed("config", error.to_string()),
             ToolModulesError::Config(error) => failed("config", error.to_string()),
         })
     }

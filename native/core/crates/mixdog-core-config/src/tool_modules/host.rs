@@ -19,6 +19,7 @@ use mixdog_secrets::SecretStore;
 use mixdog_services::effort_judge::install::Manifest;
 use mixdog_services::effort_judge::judge::EffortJudgeModel;
 use mixdog_services::local_provider::assets::Fetcher;
+use mixdog_services::local_provider::installations::InstallFailure;
 use mixdog_services::local_provider::installations::wait;
 use mixdog_services::local_provider::provider::LocalProvider;
 use mixdog_services::memory::embed::config::EmbedEnv;
@@ -214,7 +215,7 @@ impl ToolModulesHost for ServicesToolModulesHost {
         self.parts.local_provider.stop().await;
     }
 
-    async fn prepare_local_provider(&self, epoch: u64) -> Result<(), String> {
+    async fn prepare_local_provider(&self, epoch: u64) -> Result<(), InstallFailure> {
         let (_, done) = self.parts.local_provider.start_runtime_installation(Some(epoch));
         wait(done).await.map(drop)
     }
