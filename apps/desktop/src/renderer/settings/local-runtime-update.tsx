@@ -7,9 +7,9 @@ import type {
 } from '../../../../../packages/protocol/src/index';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
+import { Button, IconButton } from '../ui/primitives';
 import { record } from '../record-utils';
 import type { RecordValue } from './capability-data';
-import { ExtensionAction } from './extension-detail';
 import type { LocalProviderActions, LocalRuntimeCommand } from './local-provider-actions';
 import {
   installationActive,
@@ -174,30 +174,26 @@ export function LocalRuntimeUpdate({
     line = { text: t('{{version}} is available.', { version: update.latestVersion }) };
   else if (update.state === 'up_to_date') line = { text: t('Already up to date.') };
   const revert = runtime.canRevert === true && (
-    <ExtensionAction disabled={actions.busy} onClick={() => void command('revert')}>
+    <Button disabled={actions.busy} onClick={() => void command('revert')}>
       {t('Use previous version')}
-    </ExtensionAction>
+    </Button>
   );
   let controls: ReactNode = null;
   if (updating) {
     controls = updateJob?.jobId ? (
-      <span className="local-provider-actions">
-        <ExtensionAction
-          ariaLabel={t('Stop')}
-          tooltip={t('Stop')}
-          disabled={actions.busy || updateJob.state === 'cancelling'}
-          onClick={() => void command('stop', String(updateJob.jobId))}
-        >
-          <Square aria-hidden="true" />
-        </ExtensionAction>
-      </span>
+      <IconButton
+        icon={<Square size={14} aria-hidden="true" />}
+        label={t('Stop')}
+        disabled={actions.busy || updateJob.state === 'cancelling'}
+        onClick={() => void command('stop', String(updateJob.jobId))}
+      />
     ) : null;
   } else if (paused) {
     controls = (
       <>
-        <ExtensionAction disabled={actions.busy} onClick={() => void command('resume')}>
+        <Button disabled={actions.busy} onClick={() => void command('resume')}>
           {t('Resume')}
-        </ExtensionAction>
+        </Button>
         {revert}
       </>
     );
@@ -205,13 +201,13 @@ export function LocalRuntimeUpdate({
     controls = (
       <>
         {update.available === true ? (
-          <ExtensionAction disabled={actions.busy} onClick={() => void command('update')}>
+          <Button disabled={actions.busy} onClick={() => void command('update')}>
             {t('Update')}
-          </ExtensionAction>
+          </Button>
         ) : (
-          <ExtensionAction disabled={actions.busy} onClick={() => void command('check')}>
+          <Button disabled={actions.busy} onClick={() => void command('check')}>
             {t('Check for update')}
-          </ExtensionAction>
+          </Button>
         )}
         {revert}
       </>

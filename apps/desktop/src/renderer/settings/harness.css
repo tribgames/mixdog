@@ -31,9 +31,7 @@
   gap: 8px;
 }
 
-.harness-row-trigger:focus-visible,
-.harness-input:focus-visible,
-.harness-textarea:focus-visible {
+.harness-row-trigger:focus-visible {
   outline: 1.5px solid var(--mx-focus);
   outline-offset: -1px;
 }
@@ -43,10 +41,6 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-}
-
-.harness-add-btn {
-  margin: -2px -4px -2px 0;
 }
 
 .harness-block {
@@ -154,73 +148,6 @@
   color: var(--mx-text-muted);
 }
 
-.harness-choice {
-  appearance: none;
-  -webkit-appearance: none;
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 40px;
-  width: 40px;
-  height: 40px;
-  margin: 0 -11px 0 auto;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.harness-choice::before,
-.harness-choice::after {
-  content: "";
-  grid-area: 1 / 1;
-  border-radius: 50%;
-}
-
-.harness-choice::before {
-  width: 16px;
-  height: 16px;
-  box-shadow: inset 0 0 0 1.5px var(--mx-bg-contrast);
-  transition: box-shadow var(--mx-motion-ink);
-}
-
-.harness-choice::after {
-  width: 8px;
-  height: 8px;
-  background: var(--mx-accent);
-  transform: scale(0);
-  transition: transform var(--mx-motion-ink);
-}
-
-.harness-choice:hover:not(:disabled)::before {
-  box-shadow: inset 0 0 0 1.5px var(--mx-text-muted);
-}
-
-.harness-choice:checked::before {
-  box-shadow: inset 0 0 0 1.5px var(--mx-accent);
-}
-
-.harness-choice:checked::after {
-  transform: scale(1);
-}
-
-.harness-choice:focus-visible {
-  outline: none;
-}
-
-.harness-choice:focus-visible::before {
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 2px;
-}
-
-.harness-choice:disabled {
-  cursor: default;
-}
-
-.harness-choice:disabled::before,
-.harness-choice:disabled::after {
-  opacity: 0.48;
-}
-
 .harness-block-body {
   min-width: 0;
   padding: 2px 0 14px;
@@ -252,17 +179,6 @@
   gap: 10px;
 }
 
-.harness-editor-field textarea {
-  width: 100%;
-  min-width: 0;
-  min-height: clamp(200px, 32dvh, 300px);
-  white-space: pre-wrap;
-}
-
-.harness-block.is-disabled .harness-editor-field textarea {
-  color: var(--mx-text-soft);
-}
-
 .harness-editor-foot {
   display: flex;
   align-items: center;
@@ -291,90 +207,11 @@
   padding-top: 12px;
 }
 
-/* Modal dialog & shared form controls */
-.harness-modal-dialog {
-  width: min(460px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  display: flex;
-  flex-direction: column;
-}
-
-.harness-modal-body {
-  min-height: 0;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 4px 20px 18px;
-  overflow-y: auto;
-}
-
-.harness-field {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .harness-field-label {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-medium);
   line-height: var(--mx-line-meta);
-}
-
-.harness-field-error {
-  margin: 0;
-  color: var(--mx-danger);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-
-.harness-input,
-.harness-textarea {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-button);
-  font: inherit;
-  transition:
-    background-color var(--mx-motion-ink),
-    box-shadow var(--mx-motion-ink);
-}
-
-.harness-input {
-  height: 34px;
-  padding: 0 11px;
-  font-size: var(--mx-font-meta);
-  line-height: 1.25;
-}
-
-.harness-textarea {
-  min-height: 112px;
-  padding: 10px 12px;
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-code);
-  line-height: 1.55;
-  resize: vertical;
-  white-space: pre-wrap;
-}
-
-.harness-input::placeholder,
-.harness-textarea::placeholder {
-  color: var(--mx-text-muted);
-}
-
-.harness-input:hover:not(:disabled):not(:focus-visible),
-.harness-textarea:hover:not(:disabled):not(:focus-visible) {
-  box-shadow: var(--mx-button-contrast);
-}
-
-.harness-input:disabled,
-.harness-textarea:disabled {
-  opacity: var(--mx-op-disabled);
 }
 
 /* Preview pane */
@@ -406,10 +243,6 @@
   font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.harness-preview-copy-fallback {
-  min-height: 160px;
 }
 
 .harness-preview-code {
@@ -469,23 +302,12 @@
   white-space: nowrap;
 }
 
-html[data-mixdog-mobile-tabs] .harness-add-btn {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  flex-basis: 36px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .harness-block-body {
     animation: none;
   }
   .harness-row-trigger,
-  .harness-chevron,
-  .harness-choice::before,
-  .harness-choice::after,
-  .harness-input,
-  .harness-textarea {
+  .harness-chevron {
     transition: none;
   }
 }

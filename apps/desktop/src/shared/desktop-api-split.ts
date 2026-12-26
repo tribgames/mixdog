@@ -212,6 +212,7 @@ export const DIRECT_KEYS = {
     'readReplyStyle',
     'writeReplyStyle',
     'dismissDiskNotice',
+    'noteShownOnce',
     'getNotificationPreferences',
     'sendTestNotification',
     'listSystemFonts',

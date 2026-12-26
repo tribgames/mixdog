@@ -15,10 +15,8 @@ pub(super) const PROMPT_LOOK_MS: u64 = 15_000;
 const TAIL_BYTES: usize = 2 * 1024;
 pub(super) const LONGEST_PROMPT: usize = 300;
 
-/// A line that ends with `(y/n)`, `[Y/n]`, `(yes/no/all)` or `[Y,N]`; one that asks for a key.
-static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[\[(]\s*y(?:es)?\s*[/,|]\s*no?\b[^\])]*[\])]\s*[?:>]*$|\b(?:press|hit)\s+\W?(?:any key|a key|enter|return)\b").expect("static pattern")
-});
+/// A line that ends with `(y/n)`, `[Y/n]`, `(yes/no/all)` or `[Y,N]`.
+static CHOICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[(]\s*y(?:es)?\s*[/,|]\s*no?\b[^\])]*[\])]\s*[?:>]*$").expect("static pattern"));
 /// A question, or a request for a value.
 static ASKED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -36,16 +34,18 @@ pub(super) struct PromptLook {
     seen: Option<(u64, u64, TreeUse)>,
 }
 
-/// Whether `line` reads as a prompt.
-pub(super) fn asks(line: &str) -> bool {
-    line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || ASKED.is_match(line))
+/// Whether `line` reads as a prompt. A bare colon or arrow at its end is one of an `interactive` command alone, which was said to
+/// ask; a log ends lines so too.
+pub(super) fn asks(line: &str, interactive: bool) -> bool {
+    line.chars().count() <= LONGEST_PROMPT
+        && (CHOICE.is_match(line) || ASKED.is_match(line) || ask::ANY_KEY.is_match(line) || (interactive && line.ends_with([':', '：', '>', '›', '»'])))
 }
 
 /// The prompt `text` ends with: a last line without an end, behind which the cursor stands. A finished line is a log's, whatever
 /// it says: a program that waits for an answer reads it behind its question.
 fn prompt_line(text: &str) -> Option<String> {
     let line = mixdog_js::js_trim(text.rsplit(['\n', '\r']).next()?);
-    asks(line).then(|| line.to_owned())
+    asks(line, false).then(|| line.to_owned())
 }
 
 impl JobState {
@@ -122,6 +122,7 @@ impl ExecRuntime {
 
 #[cfg(test)]
 mod tests {
+    use super::asks;
     use super::prompt_line;
 
     #[test]
@@ -151,6 +152,7 @@ mod tests {
             "Ready to deploy?\n ",
             "Ready to deploy?\r\n",
             "Downloading: ",
+            "Name: ",
             "Did you forget to set PORT?\n",
             "Continue? (y/N) y\nworking",
             "Password: accepted\n",
@@ -159,5 +161,6 @@ mod tests {
             assert_eq!(prompt_line(log), None, "{log:?}");
         }
         assert_eq!(prompt_line("50%\rProceed? ").as_deref(), Some("Proceed?"));
+        assert!(asks("Name:", true) && !asks("Name:", false) && !asks("Downloading 10%", true));
     }
 }

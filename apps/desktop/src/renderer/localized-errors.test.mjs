@@ -274,12 +274,12 @@ test('connector login failure localizes once in Korean and keeps raw diagnostic 
         assert.notEqual(cardSmall?.textContent, ko['Something went wrong.']);
         assert.equal(cardSmall?.getAttribute('title'), rawTimeout);
 
-        const detailNote = document.querySelector('.connectors-detail-dialog .extensions-note');
+        const detailNote = document.querySelector('[data-extension-dialog="connector"] .extensions-note');
         assert.equal(detailNote?.textContent, ko['Sign-in timed out. Try again.']);
         assert.equal(detailNote?.getAttribute('title'), rawTimeout);
-        await act(async () => document.querySelector('.connectors-detail-dialog [aria-expanded]')?.click());
+        await act(async () => document.querySelector('[data-extension-dialog="connector"] [aria-expanded]')?.click());
         assert.match(
-          document.querySelector('.connectors-detail-dialog pre')?.textContent ?? '',
+          document.querySelector('[data-extension-dialog="connector"] pre')?.textContent ?? '',
           /MCP OAuth sign-in timed out/
         );
       } finally {

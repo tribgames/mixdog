@@ -140,9 +140,9 @@ export function RailUpdateSlot({ update }: { update: RailUpdate | null }) {
   );
 }
 
-/** While the left panel is closed: the news of an update that nobody saw yet (use-release-news.tsx). */
+/** While the left panel is closed: the card of an update that nobody closed yet (use-release-news.tsx). */
 export function RailNewsMark({ version, onOpen }: { version: string; onOpen(): void }) {
-  const label = t('What’s new in {{version}}', { version });
+  const label = t('Update {{version}}', { version });
   return (
     <button
       type="button"

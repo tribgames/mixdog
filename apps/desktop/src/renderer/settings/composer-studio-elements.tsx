@@ -52,7 +52,6 @@ import { t } from '../i18n';
 import { IslandSegLabel, StateMark } from '../island-marks';
 import { MxIcon } from '../MxIcon';
 import { OrchestrationModeSelect, WorkflowSelect } from '../model-controls';
-import { OpenSelect } from '../OpenSelect';
 import { ModelRouteLabel, ProviderIcon } from '../provider-display';
 import { GoalRing } from '../SessionGoalIsland';
 import { formatCompactElapsed, formatTurnDuration } from '../text-format';
@@ -61,6 +60,7 @@ import { FilesFigures } from '../turn-review-parts';
 import { usageMoney } from '../usage-format';
 import type { ProviderUsage } from '../use-provider-usage';
 import { VisualizeIcon } from '../visualize-icon';
+import { Select } from '../ui/select';
 
 export interface StudioData {
   /** Every connected provider that reports limits. */
@@ -278,14 +278,7 @@ const ELEMENTS: Record<Exclude<ElementId, `usage:${string}` | 'usage' | 'context
       picker ? (
         <div className="composer-project-context">
           <Folder size={14} />
-          <OpenSelect
-            className="context-pill-select project-context-select"
-            ariaLabel={t('Project')}
-            value=""
-            displayValue={SAMPLE.project}
-            options={[]}
-            onChange={noop}
-          />
+          <Select label={t('Project')} value="" displayValue={SAMPLE.project} options={[]} onChange={noop} />
         </div>
       ) : (
         project.control(data, picker)

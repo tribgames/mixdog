@@ -290,106 +290,70 @@
 }
 
 /* The new-room dialog and the room panel. */
-.agent-room-dialog-hero {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.agent-room-dialog-hero > .agent-room-tile,
-.agent-room-dialog-hero > .agent-room-tile-empty {
-  width: 64px;
-  height: 64px;
-  flex: none;
+.mx-row-leading > :is(.agent-room-tile, .agent-room-tile-empty) {
+  width: 40px;
+  height: 40px;
 }
 .agent-room-tile-empty {
   border: 1px dashed var(--mx-border-muted);
   border-radius: 12px;
 }
-.agent-create-field.agent-room-invite {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-.agent-room-dialog-tip {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: 1.45;
-}
 .agent-room-picks {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 320px;
-  overflow: auto;
+  gap: 8px;
+  padding-block: 12px;
 }
-html[data-mixdog-mobile-tabs] .agent-room-picks {
-  max-height: none;
-  overflow: visible;
+.agent-room-panel-body .agent-room-picks {
+  gap: 2px;
+  padding-block: 4px;
 }
 .agent-room-pick {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+button.agent-room-pick {
   width: 100%;
-  min-height: 44px;
-  padding: 6px 8px;
+  min-height: 40px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--mx-radius-md);
   background: none;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.agent-room-pick:hover {
+button.agent-room-pick:hover {
   background: var(--mx-hover);
 }
 /* Focus is the list's ring, so a focused bot never reads as picked. */
-.agent-room-pick:focus-visible {
+button.agent-room-pick:focus-visible {
   outline: none;
   box-shadow: var(--mx-list-focus-ring);
 }
-.agent-room-pick[aria-pressed="true"] {
-  background: var(--mx-hover);
-}
-.agent-room-pick:disabled {
+button.agent-room-pick:disabled {
   opacity: var(--mx-op-disabled, 0.5);
   cursor: default;
 }
 .agent-room-pick > .agent-room-face {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
-.agent-room-pick > span:last-child {
+.agent-room-pick-copy {
   min-width: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
 }
-.agent-room-pick small {
-  color: var(--mx-text-muted);
-  font-size: 11.5px;
+.agent-room-pick-note {
   overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-room-check {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: 1.5px solid var(--mx-text-muted);
-  border-radius: 5px;
-  color: var(--mx-bg-deep);
-}
-.agent-room-pick[aria-pressed="true"] > .agent-room-check {
-  background: var(--mx-text-soft, #e9e9e9);
-  border-color: var(--mx-text-soft, #e9e9e9);
-}
-/* 방 정보 (AgentRoomPanel.tsx): the agent profile panel's frame — its hero,
-   padding (routines.css .agent-profile*) — around the Routines tab's cards
-   and rows. Its actions live in the dock header's ⋯ menu. */
+/* 방 정보 (AgentRoomPanel.tsx), in the agent profile panel's frame (routines.css .agent-profile*). */
 .agent-room-panel {
   min-height: 0;
   height: 100%;
@@ -400,82 +364,20 @@ html[data-mixdog-mobile-tabs] .agent-room-picks {
   display: none;
 }
 .agent-room-panel-body {
+  --group-inset: 10px;
   flex: 1;
 }
 .agent-room-panel-body .agent-profile-name {
   overflow-wrap: anywhere;
 }
-/* Member rows: the face on the card's inner edge, the name right after it,
-   the remove button at the far end (a Routines row's 10px inset). */
-.agent-room-member {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 6px 6px 6px 10px;
-}
-.agent-room-member + .agent-room-member {
-  box-shadow: inset 0 1px 0 var(--mx-border-muted);
-}
-.agent-room-member > .agent-room-face {
-  flex: none;
+.agent-room-panel-body .mx-row-leading > .agent-room-face {
   width: 28px;
   height: 28px;
-}
-/* Setting rows: a Routines row without its tile — text full width and
-   wrapping, the control on its own line under it at the same left edge. */
-.agent-room-setting.conn-row {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  align-items: start;
-  padding: 10px;
-}
-.agent-room-setting .conn-row-title b,
-.agent-room-setting .conn-row-meta {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.agent-room-setting .conn-row-actions {
-  align-items: center;
-  padding-top: 4px;
-}
-.agent-room-member > span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-room-icon-button {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 7px;
-  background: none;
-  color: var(--mx-text-muted);
-  cursor: pointer;
-}
-.agent-room-icon-button:hover:not(:disabled),
-.agent-room-icon-button:focus-visible {
-  background: var(--mx-hover);
-  color: var(--mx-text);
-  outline: none;
-}
-.agent-room-icon-button:disabled {
-  opacity: var(--mx-op-disabled, 0.5);
-  cursor: default;
 }
 .agent-room-stepper {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--mx-chip-bg);
 }
 .agent-room-stepper > b {
   min-width: 26px;
@@ -498,34 +400,8 @@ html[data-mixdog-mobile-tabs] .agent-room-picks {
   height: 22px;
 }
 
-/* Phones: every control a 44px target, bigger faces. */
-html[data-mixdog-mobile-tabs] .agent-room-icon-button {
-  width: 44px;
-  height: 44px;
-}
-html[data-mixdog-mobile-tabs] .agent-room-member {
-  min-height: 52px;
-}
-html[data-mixdog-mobile-tabs] .agent-room-member > .agent-room-face {
-  width: 38px;
-  height: 38px;
-}
+/* Phones: every control a 44px target. */
 html[data-mixdog-mobile-tabs] .agent-room-continue,
-html[data-mixdog-mobile-tabs] .agent-room-pick {
-  min-height: 44px;
-}
-/* "추가" keeps its small look; its hit frame reaches the touch minimum
-   (the Routines rows' pseudo-element frame). */
-html[data-mixdog-mobile-tabs] .agent-room-panel-body .conn-group-head > .conn-btn {
-  position: relative;
-  min-width: var(--mx-touch-main);
-}
-html[data-mixdog-mobile-tabs] .agent-room-panel-body .conn-group-head > .conn-btn::after {
-  content: "";
-  position: absolute;
-  inset: min(0px, calc((100% - var(--mx-touch-main)) / 2));
-}
-html[data-mixdog-mobile-tabs] .agent-room-stepper > button {
-  min-width: 44px;
+html[data-mixdog-mobile-tabs] button.agent-room-pick {
   min-height: 44px;
 }

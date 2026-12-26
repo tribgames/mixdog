@@ -20,6 +20,7 @@ const ENTRY = `
   import { SessionSearchHost } from './SessionSearchDialog.tsx';
   import { SettingsView } from './settings/SettingsView.tsx';
   import { SidebarLoadingDialog } from './sidebar-dialog.tsx';
+  import { Dialog } from './ui/dialog.tsx';
   import { TextShimmer } from './transcript-primitives.tsx';
   import { useEdgeSwipeDrawers } from './use-edge-swipe-drawers.ts';
   import { UnsavedChangesDialog } from './WorkbenchOverlays.tsx';
@@ -35,7 +36,8 @@ const ENTRY = `
       finally: (handler) => answer.finally(handler),
     });
   };
-  const api = new Proxy({}, { get: (_, name) => (name === 'sections' ? undefined : reply) });
+  const readCapabilities = async (requests) => requests.map(() => ({ ok: true, value: {} }));
+  const api = new Proxy({ readCapabilities }, { get: (own, name) => (name === 'sections' ? undefined : own[name] ?? reply) });
   window.mixdogDesktop = api;
   installDecorativeMotionSync();
 
@@ -61,6 +63,7 @@ const ENTRY = `
     doctor: () => h(CommandSurface, { api, surface: 'doctor', onClose: noop }),
     usage: () => h(CommandSurface, { api, surface: 'stats', onClose: noop }),
     editor: () => h(SidebarLoadingDialog, { title: 'Agent', onClose: noop }),
+    dialog: () => h(Dialog, { size: 'middle', title: 'Agent', onClose: noop }),
     confirm: () => h(UnsavedChangesDialog, { title: 'a.ts', busy: false, error: '', onSave: noop, onDiscard: noop, onCancel: noop }),
   };
   const root = createRoot(document.getElementById('root'));
@@ -226,7 +229,8 @@ const LAYERS = {
   settings: '.mixdog-settings-v2',
   doctor: '.command-surface',
   usage: '.command-surface',
-  editor: '.schedules-dialog-layer',
+  editor: '.mx-dialog-room',
+  dialog: '.mx-dialog-room',
   search: '.workbench-quick-access-layer',
   screen: '.remote-screen-overlay',
 };
@@ -322,7 +326,7 @@ test('a card over the conversation leaves it running', async (t) => {
   const page = await launch(t);
   const frames = await page.evaluate(() =>
     record(
-      '.settings-confirm-layer',
+      '.mx-dialog-room',
       () => show('confirm'),
       () => false,
       40

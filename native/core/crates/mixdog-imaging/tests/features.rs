@@ -137,6 +137,32 @@ fn the_exif_orientation_is_reported_and_the_stored_size_is_not_rotated() {
 }
 
 #[test]
+fn a_portrait_photo_re_encoded_for_the_model_stands_upright() {
+    // Stored on its side: the left half red, the right half blue. Orientation 6 turns the red to the top.
+    let sideways = |width: u32, height: u32| jpeg_with_orientation(&rgb(width, height, |x, _| if x < width / 2 { [220, 20, 20] } else { [20, 20, 220] }), 6);
+    let photo = sideways(2400, 1200);
+    let resized = resize_image_buffer(&photo, "jpg", ResizeOptions::default()).unwrap().unwrap();
+    assert_eq!((resized.dimensions.original_width, resized.dimensions.original_height), (1200, 2400));
+    let budgeted = resize_image_buffer(&photo, "jpg", ResizeOptions { max_tokens: 1, ..ResizeOptions::default() }).unwrap().unwrap();
+    let fitted = mixdog_imaging::fit_tool_image_jpeg(&photo, |_| true).unwrap();
+    assert_eq!(probe(&photo).unwrap(), (1200, 2400));
+    let compacted = mixdog_imaging::encode_tool_image_jpeg(&photo, 600, 1200, false, 85).unwrap();
+    assert_eq!((compacted.width, compacted.height), (600, 1200));
+    let (_, attached) = import(&photo).expect("imported").rendition.expect("a rendition");
+    for (route, bytes) in [("resize", resized.data), ("budget", budgeted.data), ("tool", fitted.data), ("compact", compacted.data), ("attachment", attached)] {
+        let shown = decode(&bytes, DECODE_PIXEL_LIMIT).unwrap();
+        assert!(shown.height > shown.width && shown.orientation == 1, "{route}: {}x{}", shown.width, shown.height);
+        let rgba = shown.raster.to_rgba();
+        let (top, bottom) = (pixel(&rgba, shown.width, shown.width / 2, 10), pixel(&rgba, shown.width, shown.width / 2, shown.height - 10));
+        assert!(top[0] > 150 && bottom[2] > 150, "{route}: {top:?} over {bottom:?}");
+    }
+    let small = sideways(400, 300);
+    let kept = resize_image_buffer(&small, "jpg", ResizeOptions::default()).unwrap().unwrap();
+    assert_eq!((kept.branch, kept.data == small), (Branch::Original, true));
+    assert!(import(&small).expect("imported").rendition.is_none());
+}
+
+#[test]
 fn svg_text_is_rasterised_at_its_declared_size_with_exact_fill_colour() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#336699"/></svg>"##;
     let decoded = decode(svg, DECODE_PIXEL_LIMIT).unwrap();

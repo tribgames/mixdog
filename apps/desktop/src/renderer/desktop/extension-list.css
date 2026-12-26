@@ -177,6 +177,7 @@
 }
 .session-sidebar-panels .extensions-pane .settings-group-body {
   gap: 4px;
+  overflow: visible;
 }
 .session-sidebar-panels .extensions-pane .schedules-row.utilities-row.extensions-row {
   height: 31px;
@@ -215,32 +216,9 @@
   display: grid;
   gap: var(--mx-rail-list-gap, 4px);
 }
-/* "All / Same names only": the Schedules sort chips' face (routines.css). */
 .skills-pane .skills-filter {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   margin-bottom: 8px;
-}
-.skills-pane .skills-filter > button {
-  height: 24px;
-  padding: 0 10px;
-  border: var(--mx-hairline) solid var(--mx-border-muted);
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font: inherit;
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.skills-pane .skills-filter > button[aria-pressed="true"] {
-  border-color: transparent;
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-}
-.skills-pane .skills-filter > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
 }
 /* A skill row: the open button (icon, name, status tag, status line) and the
    source's switch on the trailing edge. One line unless a status line names
@@ -265,8 +243,6 @@
   color: inherit;
   font: inherit;
   text-align: left;
-}
-.skills-row-open {
   flex: 1 1 auto;
   align-self: stretch;
   padding: 0;
@@ -291,21 +267,24 @@
 .skills-row[data-enabled="false"] :is(.extensions-row-icon, .sidebar-resource-title > b) {
   opacity: var(--mx-op-disabled);
 }
-/* Phone: touch-size rows; the switch and chips keep their faces and grow
-   their hit frames. */
+/* Phone: touch-size rows; the switch keeps its face and grows its hit frame. */
 html[data-mixdog-mobile-tabs] .session-sidebar-panels .skills-pane .schedules-row.skills-row {
   min-height: var(--mx-touch, 44px);
 }
-html[data-mixdog-mobile-tabs] .skills-pane .skills-row > .compact-switch::after,
-html[data-mixdog-mobile-tabs] .skills-pane .skills-filter > button::after {
+html[data-mixdog-mobile-tabs] .skills-pane .skills-row > .compact-switch::after {
   content: "";
   position: absolute;
   inset: -12px -6px;
 }
-html[data-mixdog-mobile-tabs] .skills-pane .skills-filter > button {
-  position: relative;
-  height: 32px;
+/* "In use" and "Add" (extension-detail.tsx UseButton) are as wide as the wider
+   of the two in every language: the other word stands under, unseen. */
+.extensions-use {
+  display: inline-grid;
+  justify-items: center;
 }
-html[data-mixdog-mobile-tabs] .skills-pane .skills-filter > button::after {
-  inset: -6px -3px;
+.extensions-use::after {
+  content: attr(data-other);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
 }

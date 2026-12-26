@@ -1,6 +1,0 @@
-/* Layout helpers for the Harness roles panel. */
-
-.harness-modal-body .settings-select {
-  width: 100%;
-  min-width: 0;
-}

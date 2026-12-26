@@ -22,9 +22,6 @@
   box-shadow: var(--mx-popup-shadow);
   animation: mx-menu-in var(--mx-motion-chrome);
 }
-.mx-menu[data-trigger-style="settings"] {
-  min-width: 160px;
-}
 /* The chosen option is a plain plate — no ring (polish pass). */
 .mx-menu-item[aria-selected="true"] {
   color: var(--mx-text);

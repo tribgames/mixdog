@@ -485,6 +485,15 @@ pub enum LocalInstallState {
     Complete,
 }
 
+/// Why an installation failed, where a surface words it itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LocalInstallErrorCode {
+    /// The disk has too little room to start; `freeBytes` is what it has.
+    LocalProviderDiskCritical,
+}
+
 /// A live installation job, or a paused partial download found on disk (no `jobId`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -509,6 +518,11 @@ pub struct LocalInstallation {
     pub updated_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "null_or_value")]
     pub error: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<LocalInstallErrorCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub free_bytes: Option<u64>,
     /// Paused partial downloads only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]

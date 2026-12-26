@@ -9,6 +9,7 @@ import { TurnReviewDigestDiff } from './turn-review-digest-diff';
 import { TurnReviewFilesMenu } from './turn-review-files-menu';
 import { statusLabel, statusCode, type TurnReviewFileEntry, type TurnReviewSummary } from './turn-review-model';
 import { composerRevertLeftAlone } from './use-session-diff-revert';
+import { Segmented } from './ui/segments';
 
 type HeadlineStats = { hasLineStats: boolean; additions: number; deletions: number };
 type TurnReviewSource = { key: string; label: string; summary: TurnReviewSummary };
@@ -87,14 +88,16 @@ export function turnReviewHead({
       </button>
       {expanded && (
         <div className="turn-review-controls">
-          <div className="review-style-toggle turn-review-style" role="radiogroup" aria-label={t('Diff style')}>
-            <button type="button" aria-pressed={diffStyle === 'unified'} onClick={() => setDiffStyle('unified')}>
-              {t('Unified')}
-            </button>
-            <button type="button" aria-pressed={diffStyle === 'split'} onClick={() => setDiffStyle('split')}>
-              {t('Split')}
-            </button>
-          </div>
+          <Segmented
+            size="sm"
+            label={t('Diff style')}
+            value={diffStyle}
+            options={[
+              { value: 'unified', label: t('Unified') },
+              { value: 'split', label: t('Split') },
+            ]}
+            onChange={setDiffStyle}
+          />
         </div>
       )}
     </div>

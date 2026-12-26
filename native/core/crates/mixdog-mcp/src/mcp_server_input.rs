@@ -81,9 +81,49 @@ fn transport_type(kind: &Value) -> Value {
     if kind.as_str() == Some("streamable-http") { json!("http") } else { kind.clone() }
 }
 
-/// `mergedServerInput(input, existing, originalName)`: UI editors send complete transports;
-/// setup may send a partial patch, which is merged over the existing entry, keeping omitted
-/// fields (credentials included) unless the transport itself changed.
+/// Every field the MCP editor sends for a command server and for a URL one, empty or not.
+const EDITOR_FIELDS: [&[&str]; 2] =
+    [&["command", "args", "env", "env_vars", "cwd"], &["url", "headers", "bearer_token_env_var", "env_http_headers", "oauthClientId"]];
+
+/// Set by the setup tool on its input: omitted keys are kept, whatever else the input names.
+pub(crate) const PATCH: &str = "patch";
+
+/// Whether `input` names its whole transport, as the editor does and a patch does not.
+fn names_whole_transport(input: &Value) -> bool {
+    input.get(PATCH) != Some(&json!(true)) && EDITOR_FIELDS.iter().any(|fields| fields.iter().all(|key| input.get(key).is_some()))
+}
+
+/// What a paired phone is shown in place of a stored environment or header value.
+pub const HIDDEN_VALUE: &str = "••••••••";
+
+/// A server config without the values of its environment and headers, its accounts' included.
+pub fn hide_values(config: &mut Value) {
+    for key in ["env", "headers"] {
+        if let Some(map) = config.get_mut(key).and_then(Value::as_object_mut) {
+            map.values_mut().for_each(|value| *value = json!(HIDDEN_VALUE));
+        }
+    }
+    if let Some(accounts) = config.get_mut("accounts").and_then(Value::as_array_mut) {
+        accounts.iter_mut().for_each(hide_values);
+    }
+}
+
+/// `input` with each value sent back as it was shown ([`HIDDEN_VALUE`]) read from `existing` again.
+pub fn restore_hidden_values(input: &Value, existing: &Value) -> Result<Value, McpFailure> {
+    let mut out = input.clone();
+    for key in ["env", "headers"] {
+        let Some(map) = out.get_mut(key).and_then(Value::as_object_mut) else { continue };
+        for (name, value) in map.iter_mut().filter(|(_, value)| value.as_str() == Some(HIDDEN_VALUE)) {
+            let stored = existing.get(key).and_then(|stored| stored.get(name));
+            *value = stored.cloned().ok_or_else(|| McpFailure::coded(McpErrorCode::InvalidConfig, format!("Enter the value of {name} again")))?;
+        }
+    }
+    Ok(out)
+}
+
+/// `mergedServerInput(input, existing, originalName)`: UI editors send complete transports, which
+/// replace the stored one; setup may send a partial patch, which is merged over the existing entry,
+/// keeping omitted fields (credentials included) unless the transport itself changed.
 pub fn merged_server_input(input: &Value, existing: &Value, original_name: &str) -> Value {
     let existing_kind = {
         let kind = field(existing, "type");
@@ -99,7 +139,7 @@ pub fn merged_server_input(input: &Value, existing: &Value, original_name: &str)
         || (truthy(field(input, "command")) && truthy(field(existing, "url")))
         || (truthy(field(input, "url")) && !truthy(field(existing, "url")));
     let mut maps = Map::new();
-    if !transport_changed {
+    if !transport_changed && !names_whole_transport(input) {
         for key in ["env", "headers", "env_http_headers"] {
             if let Some(patch) = input.get(key) {
                 let current = field(existing, key);

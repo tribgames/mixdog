@@ -804,6 +804,27 @@ async fn the_fifth_concurrent_command_of_a_session_is_refused() {
     assert_eq!(shared.budget.pending_of("s1"), 0, "the slots came back");
 }
 
+/// Every request tells the helper what to hide for its session, and carries nothing where there is nothing to hide.
+#[tokio::test]
+async fn a_request_names_the_secrets_of_its_session_to_the_helper() {
+    let manager = Arc::new(Answering::default());
+    let shared = ComputerShared {
+        secrets: Arc::new(|session: &str| if session == "s1" { vec![("Tr0ub4dor&3".to_owned(), "[redacted]")] } else { Vec::new() }),
+        ..ComputerShared::default()
+    };
+    for session in ["s1", "s2"] {
+        let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", session), manager.clone()).with_shared(shared.clone());
+        let read = ComputerRequest { action: ComputerAction::Clipboard, input: json!({"operation":"read"}) };
+        backend.run(read, CancellationToken::new()).await.unwrap();
+        assert!(backend.end_execution().await);
+    }
+    let lines = locked(&manager.lines).clone();
+    let of = |session: &str| lines.iter().filter(|line| line["session_id"] == session).map(|line| line.get("secrets").cloned()).collect::<Vec<_>>();
+    let (held, none) = (of("s1"), of("s2"));
+    assert!(!held.is_empty() && held.iter().all(|secrets| *secrets == Some(json!([["Tr0ub4dor&3", "[redacted]"]]))), "{held:?}");
+    assert!(!none.is_empty() && none.iter().all(Option::is_none), "{none:?}");
+}
+
 /// One marker per backend, in the helper's range: the resident helper, its `--abort-cleanup` run and the helper started
 /// again after the abort all carry it, so the cleanup releases exactly what the helper injected.
 #[tokio::test]

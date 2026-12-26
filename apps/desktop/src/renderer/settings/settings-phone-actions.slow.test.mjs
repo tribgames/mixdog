@@ -92,7 +92,7 @@ test('a phone Settings page lines its actions up: an icon action square, one hei
 
   await page.waitForSelector('.mixdog-settings__rail-group button[aria-label="Worktrees"]', { timeout: 5000 });
   await page.tap('.mixdog-settings__rail-group button[aria-label="Worktrees"]');
-  await page.waitForSelector('.worktree-list-actions .settings-action', { timeout: 5000 });
+  await page.waitForSelector('.worktree-list-actions .mx-button', { timeout: 5000 });
   const actions = await page.evaluate(async () => {
     await document.fonts.ready;
     // Wait for Settings' entrance animation (mx-dialog-in scales from 0.98) to finish before reading boxes.
@@ -119,8 +119,8 @@ test('a phone Settings page lines its actions up: an icon action square, one hei
       };
     };
     return {
-      icon: measure(document.querySelector('.worktree-list-actions .extensions-action')),
-      labelled: measure(document.querySelector('.worktree-list-actions .settings-action')),
+      icon: measure(document.querySelector('.worktree-list-actions .mx-icon-button')),
+      labelled: measure(document.querySelector('.worktree-list-actions .mx-button')),
     };
   });
   assert.equal(actions.icon.width, actions.icon.height, 'the icon action is square');

@@ -63,7 +63,7 @@ async function toggle(label, developer = view) {
     data: { developer },
     snapshot: null,
     pending: '',
-    run: async (capability, args) => {
+    save: async (capability, args) => {
       runs.push([capability, args]);
       return view;
     },

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 
+import { rowTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { useConnectionsCore } from '../test-support/connections-core-mock.mjs';
 
@@ -72,13 +73,13 @@ async function mount(t, { host = HOST, logins = SERVER_LOGINS, ...extra } = {}) 
   return { ...dom, api, calls, closed: () => closed };
 }
 
-const radio = (document, value) => document.querySelector(`.ssh-login-choice input[value="${value}"]`);
+const radio = (document, value) => document.querySelector(`.mx-choices input[value="${value}"]`);
 
 test("model login: this PC's accounts by default, with the provider list; nothing to confirm when it is kept", async (t) => {
   const { document, calls } = await mount(t, { logins: { ...SERVER_LOGINS, modelLogin: 'pc', providers: null } });
-  assert.equal(document.querySelector('.ssh-login-choice > legend').textContent, 'Model login');
+  assert.ok(document.querySelector('[role="radiogroup"][aria-label="Model login"]'));
   assert.equal(radio(document, 'pc').checked, true);
-  assert.ok(document.querySelector('.ssh-providers'), 'the models this server can use stay as they are');
+  assert.ok(rowTitled('Models this server can use'), 'the models this server can use stay as they are');
   assert.equal(buttonNamed(document, 'Manage server logins'), undefined);
   await click(buttonNamed(document, 'Save'));
   await settle();
@@ -91,13 +92,13 @@ test('model login: switching to server accounts asks once, naming the running se
     logins: { connected: true, modelLogin: 'pc', busySessions: 1, providers: null },
   });
   await click(radio(document, 'server'));
-  assert.equal(document.querySelector('.ssh-providers'), null, "this PC's provider list belongs to this PC's accounts");
-  assert.match(document.querySelector('.ssh-choice-sub .conn-note').textContent, /After saving/);
+  assert.equal(rowTitled('Models this server can use'), null, "this PC's provider list belongs to this PC's accounts");
+  assert.match(rowTitled('Server accounts').textContent, /After saving/);
   assert.equal(buttonNamed(document, 'Manage server logins').disabled, true);
   await click(buttonNamed(document, 'Save'));
-  const dialog = document.querySelector('.conn-dialog');
+  const dialog = document.querySelector('.mx-dialog-card');
   assert.equal(dialog.getAttribute('role'), 'alertdialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Switch to server accounts?');
+  assert.equal(dialog.querySelector('h2').textContent, 'Switch to server accounts?');
   assert.match(
     dialog.querySelector('.ssh-warn').textContent,
     /The app on the server restarts, and 1 running session stops\./
@@ -107,6 +108,7 @@ test('model login: switching to server accounts asks once, naming the running se
     false,
     'nothing is saved before the answer'
   );
+  assert.equal(document.activeElement, buttonNamed(document, 'Cancel'), 'a stray Enter stops no running work');
   // Cancel goes back to the settings with the choice kept.
   await click(buttonNamed(document, 'Cancel'));
   assert.equal(radio(document, 'server').checked, true);
@@ -121,10 +123,10 @@ test('model login: switching to server accounts asks once, naming the running se
 test("model login: switching back to this PC's accounts asks too", async (t) => {
   const { document, calls } = await mount(t, { host: { ...HOST, settings: { modelLogin: 'server' } } });
   assert.equal(radio(document, 'server').checked, true);
-  assert.equal(document.querySelector('.ssh-choice-sub .conn-note').textContent, '2 server logins · Claude, OpenAI');
+  assert.match(rowTitled('Server accounts').textContent, /2 server logins · Claude, OpenAI/);
   await click(radio(document, 'pc'));
   await click(buttonNamed(document, 'Save'));
-  assert.equal(document.querySelector('.conn-dialog h3').textContent, 'Switch to this PC’s accounts?');
+  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'Switch to this PC’s accounts?');
   assert.match(document.querySelector('.ssh-warn').textContent, /any running sessions stop/);
   await click(buttonNamed(document, 'Change'));
   await settle();
@@ -140,14 +142,14 @@ async function openServerLogins(t, extra = {}) {
   return mounted;
 }
 
-const loginRow = (document, index) => document.querySelectorAll('.ssh-login-row')[index];
+const loginRow = (document, index) => document.querySelectorAll('.mx-row')[index];
 
 test('server logins: each provider lists its state and the actions that fit it', async (t) => {
   const { document } = await openServerLogins(t);
-  assert.equal(document.querySelector('.conn-dialog h3').textContent, 'build-box logins');
-  const rows = [...document.querySelectorAll('.ssh-login-row')].map((row) => [
-    row.querySelector('b').textContent,
-    row.querySelector('small').textContent,
+  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'build-box logins');
+  const rows = [...document.querySelectorAll('.mx-row')].map((row) => [
+    row.querySelector('.mixdog-settings__row-title').textContent,
+    row.querySelector('.mixdog-settings__row-desc').textContent,
     [...row.querySelectorAll('button')].map((button) => button.textContent),
   ]);
   assert.deepEqual(rows, [
@@ -207,7 +209,9 @@ test('server logins: a subscription login opens the steps, and the pasted addres
   await settle();
   assert.deepEqual(flows.at(-1), ['complete', 'h1', 'f1', 'http://localhost:1455/auth/callback?code=x']);
   assert.equal(document.querySelector('.ssh-login-codebox'), null, 'the steps close once the login is done');
-  const details = [...document.querySelectorAll('.ssh-login-row small')].map((small) => small.textContent);
+  const details = [...document.querySelectorAll('.mx-row .mixdog-settings__row-desc')].map(
+    (small) => small.textContent
+  );
   assert.deepEqual(details, ['Subscription · you@example.com', 'API key', 'Subscription']);
 });
 
@@ -219,7 +223,7 @@ test('server logins: an API key typed here is stored on the server, trimmed', as
     },
   });
   await click(loginRow(document, 1).querySelector('button'));
-  const key = document.querySelector('.ssh-login-codebox input[type="password"]');
+  const key = document.querySelector('.mx-dialog-card form input[type="password"]');
   await typeInto(key, ' sk-new ');
   await submit(key.form);
   await settle();
@@ -241,7 +245,7 @@ test('server logins: a log-out goes to the server', async (t) => {
 test('server logins: closing goes back to the settings without saving them', async (t) => {
   const { document, calls } = await openServerLogins(t);
   await click(buttonNamed(document, 'Close'));
-  assert.equal(document.querySelector('.conn-dialog h3').textContent, 'build-box settings');
+  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'build-box settings');
   assert.equal(
     calls.some((call) => call[0] === 'settings'),
     false
@@ -261,7 +265,7 @@ test('server logins: closing with a login pending cancels it on the server', asy
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   assert.match(document.querySelector('.ssh-login-codebox').textContent, /or the code it shows/);
   await click(buttonNamed(document, 'Close'));
@@ -286,7 +290,7 @@ test('server logins: a login whose start answers after the dialog closed is canc
   const { document } = dom;
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   assert.equal(typeof answerBegin, 'function', 'the start is still on its way');
   // The whole dialog goes before the server answers.
   await act(async () => dom.root.unmount());
@@ -328,7 +332,7 @@ test('server logins: a status rejection before dispatch keeps the owning flow un
     },
   });
   await click(buttonNamed(document, 'Manage server logins'));
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   assert.equal(reads, 1);
   assert.ok(document.querySelector('.ssh-login-codebox'));
   assert.deepEqual(cancelled, []);
@@ -364,7 +368,7 @@ test('server logins: a server that disconnects mid-login closes the steps and sh
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   assert.ok(document.querySelector('.ssh-login-codebox'));
   // The initial read sees a pending flow; the next read sees the disconnect.
@@ -373,7 +377,7 @@ test('server logins: a server that disconnects mid-login closes the steps and sh
   await act(async () => void view.dispatchEvent(new view.Event('focus')));
   await settle();
   assert.equal(document.querySelector('.ssh-login-codebox'), null, 'the steps close');
-  assert.equal(document.querySelector('.ssh-login-list'), null, 'no provider list or Log in buttons');
+  assert.equal(document.querySelector('.mx-row'), null, 'no provider list or Log in buttons');
   assert.equal(buttonNamed(document, 'Log in'), undefined);
   assert.equal(document.querySelector('[role="alert"]'), null, 'the note replaces the raw error');
   assert.ok(
@@ -416,12 +420,12 @@ test('server logins: a late answer for an earlier login does not end the one sta
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.ssh-login-row')[0].querySelector('button'));
+  await click(loginRow(document, 0).querySelector('button'));
   await settle();
   const address = document.querySelector('.ssh-login-codebox input');
   await typeInto(address, 'http://localhost:1455/cb?code=x');
   await submit(address.form);
-  await click(document.querySelectorAll('.ssh-login-row')[1].querySelector('button'));
+  await click(loginRow(document, 1).querySelector('button'));
   await settle();
   assert.match(document.querySelector('.ssh-login-codebox li').textContent, /sign in to Beta/);
   await act(async () => release());
@@ -452,7 +456,7 @@ test('server logins: a device code is shown, and paste controls only where manua
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   const steps = [...document.querySelectorAll('.ssh-login-codebox li')].map((item) => item.textContent);
   assert.deepEqual(steps, [
@@ -476,7 +480,7 @@ test('server logins: the status read settles a flow even if a pending push arriv
     },
   });
   await click(buttonNamed(document, 'Manage server logins'));
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   assert.ok(document.querySelector('.ssh-login-codebox'));
   await act(async () => push({ id: 'h1', flow: { ...pending, forwarded: true } }));
   const reads = calls.filter(([name]) => name === 'logins').length;
@@ -498,7 +502,7 @@ test('server logins: a refusal shows without the IPC envelope', async (t) => {
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.ssh-login-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   assert.equal(
     document.querySelector('[role="alert"]').textContent,
@@ -519,7 +523,7 @@ test('server logins: an API key kept in the server’s private file says so', as
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  const rows = [...document.querySelectorAll('.ssh-login-row small')].map((small) => small.textContent);
+  const rows = [...document.querySelectorAll('.mx-row .mixdog-settings__row-desc')].map((small) => small.textContent);
   assert.deepEqual(rows, ['API key · stored in a private file', 'API key']);
 });
 
@@ -544,27 +548,30 @@ async function openCustomProviders(t) {
 
 test('server logins: keyless and environment-key providers have no key action', async (t) => {
   const { document } = await openCustomProviders(t);
-  const rows = [...document.querySelectorAll('.ssh-login-row')];
+  const rows = [...document.querySelectorAll('.mx-row')];
   const labels = (row) => [...row.querySelectorAll('button')].map((button) => button.textContent);
   assert.deepEqual(labels(rows[0]), ['Change', 'Delete']);
   assert.deepEqual(labels(rows[1]), ['Delete'], 'a keyless custom provider can be removed but has no key controls');
-  assert.equal(rows[1].querySelector('small').textContent, 'No API key needed');
+  assert.equal(rows[1].querySelector('.mixdog-settings__row-desc').textContent, 'No API key needed');
   assert.deepEqual(labels(rows[2]), ['Log in']);
   assert.deepEqual(labels(rows[3]), [], 'an environment key has no key action');
-  assert.equal(rows[3].querySelector('small').textContent, 'API key · from the server’s environment');
+  assert.equal(
+    rows[3].querySelector('.mixdog-settings__row-desc').textContent,
+    'API key · from the server’s environment'
+  );
   assert.deepEqual(labels(rows[4]), ['Change', 'Log out']);
 });
 
 test('server logins: a custom provider is deleted only after the answer', async (t) => {
   const { document, removed } = await openCustomProviders(t);
   await click(buttonNamed(loginRow(document, 0), 'Delete'));
-  assert.equal(document.querySelector('.conn-dialog h3').textContent, 'Delete custom provider?');
-  assert.match(document.querySelector('.conn-dialog').textContent, /Remove Acme and its saved API key/);
+  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'Delete custom provider?');
+  assert.match(document.querySelector('.mx-dialog-card').textContent, /Remove Acme and its saved API key/);
   assert.deepEqual(removed, [], 'nothing is deleted before the answer');
   await click(buttonNamed(document, 'Cancel'));
   await settle();
   assert.deepEqual(removed, [], 'cancel keeps the provider');
-  assert.equal(document.querySelectorAll('.ssh-login-row').length, 5);
+  assert.equal(document.querySelectorAll('.mx-row').length, 5);
   await click(buttonNamed(loginRow(document, 0), 'Delete'));
   await click(buttonNamed(document, 'Delete'));
   await settle();
@@ -574,7 +581,7 @@ test('server logins: a custom provider is deleted only after the answer', async 
 test('server logins: a keyless custom provider is removed after confirmation', async (t) => {
   const { document, removed } = await openCustomProviders(t);
   await click(buttonNamed(loginRow(document, 1), 'Delete'));
-  assert.match(document.querySelector('.conn-dialog').textContent, /Remove Gateway and its saved API key/);
+  assert.match(document.querySelector('.mx-dialog-card').textContent, /Remove Gateway and its saved API key/);
   await click(buttonNamed(document, 'Delete'));
   await settle();
   assert.deepEqual(removed, [['remove', HOST.id, 'custom-b']]);
@@ -635,14 +642,14 @@ test('server logins: only an environment key with nothing stored is read-only; a
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  const [env, file, shadowed] = document.querySelectorAll('.ssh-login-row');
+  const [env, file, shadowed] = document.querySelectorAll('.mx-row');
   assert.deepEqual(
     [...shadowed.querySelectorAll('button')].map((b) => b.textContent),
     ['Change', 'Log out']
   );
-  assert.equal(env.querySelector('small').textContent, 'API key · from the server’s environment');
+  assert.equal(env.querySelector('.mixdog-settings__row-desc').textContent, 'API key · from the server’s environment');
   assert.equal(env.querySelectorAll('button').length, 0, 'the environment key is read-only');
-  assert.equal(file.querySelector('small').textContent, 'API key · stored in a private file');
+  assert.equal(file.querySelector('.mixdog-settings__row-desc').textContent, 'API key · stored in a private file');
   assert.deepEqual(
     [...file.querySelectorAll('button')].map((b) => b.textContent),
     ['Change', 'Log out']

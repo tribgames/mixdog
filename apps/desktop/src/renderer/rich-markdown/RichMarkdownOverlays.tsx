@@ -6,6 +6,9 @@ import { copyTextToClipboard } from '../text-format';
 import type { RichMarkdownBlockCommand, RichMarkdownPromptKind } from './rich-markdown-commands';
 import { frontMatterLines } from './rich-markdown-frontmatter';
 import { emptyStateHost } from '../empty-state-host';
+import { Field } from '../ui/field';
+import { TextArea, TextField } from '../ui/fields';
+import { Button, IconButton } from '../ui/primitives';
 
 /** Content-relative anchor of a floating panel (scrolls with the text). */
 export interface OverlayPoint {
@@ -152,39 +155,39 @@ export function RichMarkdownPrompt({
         }
       }}
     >
-      {/* biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the textarea or input chosen below */}
-      <label>
-        <span>{t(PROMPT_LABELS[kind])}</span>
+      <Field label={t(PROMPT_LABELS[kind])}>
         {kind === 'blockMath' ? (
-          <textarea
+          <TextArea
             ref={input as RefObject<HTMLTextAreaElement>}
+            size="sm"
+            mono
             rows={3}
             spellCheck={false}
             value={values.value}
-            onChange={(event) => setValues({ ...values, value: event.target.value })}
+            onChange={(value) => setValues({ ...values, value })}
           />
         ) : (
-          <input
+          <TextField
             ref={input as RefObject<HTMLInputElement>}
+            size="sm"
             spellCheck={false}
             value={values.value}
-            onChange={(event) => setValues({ ...values, value: event.target.value })}
+            onChange={(value) => setValues({ ...values, value })}
           />
         )}
-      </label>
+      </Field>
       {withText ? (
-        <label>
-          <span>{kind === 'image' ? t('Alt text') : t('Link text')}</span>
-          <input value={values.text} onChange={(event) => setValues({ ...values, text: event.target.value })} />
-        </label>
+        <Field label={kind === 'image' ? t('Alt text') : t('Link text')}>
+          <TextField size="sm" value={values.text} onChange={(text) => setValues({ ...values, text })} />
+        </Field>
       ) : null}
       <div className="rich-markdown-prompt-actions">
-        <button type="button" className="rich-markdown-button" onClick={onCancel}>
+        <Button variant="quiet" size="sm" onClick={onCancel}>
           {t('Cancel')}
-        </button>
-        <button type="submit" className="rich-markdown-button is-primary">
+        </Button>
+        <Button variant="primary" size="sm" type="submit">
           {t('Apply')}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -236,44 +239,33 @@ export function RichMarkdownLinkBubble({
       <span className="rich-markdown-link-href" title={href}>
         {href}
       </span>
-      <button
-        type="button"
-        className="rich-markdown-tool"
-        aria-label={t('Open link')}
-        title={t('Open link ({{shortcut}}+click)', { shortcut: mod })}
+      <IconButton
+        size="sm"
+        icon={<ExternalLink size={14} aria-hidden="true" />}
+        label={t('Open link')}
+        data-tooltip={t('Open link ({{shortcut}}+click)', { shortcut: mod })}
         onClick={onOpen}
-      >
-        <ExternalLink size={14} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="rich-markdown-tool"
-        aria-label={t('Copy link')}
-        title={t('Copy link')}
+      />
+      <IconButton
+        size="sm"
+        icon={<Copy size={14} aria-hidden="true" />}
+        label={t('Copy link')}
         onClick={() => void copyTextToClipboard(href)}
-      >
-        <Copy size={14} aria-hidden="true" />
-      </button>
+      />
       {readOnly ? null : (
         <>
-          <button
-            type="button"
-            className="rich-markdown-tool"
-            aria-label={t('Edit link')}
-            title={t('Edit link')}
+          <IconButton
+            size="sm"
+            icon={<Pencil size={14} aria-hidden="true" />}
+            label={t('Edit link')}
             onClick={onEdit}
-          >
-            <Pencil size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="rich-markdown-tool"
-            aria-label={t('Remove link')}
-            title={t('Remove link')}
+          />
+          <IconButton
+            size="sm"
+            icon={<Unlink size={14} aria-hidden="true" />}
+            label={t('Remove link')}
             onClick={onRemove}
-          >
-            <Unlink size={14} aria-hidden="true" />
-          </button>
+          />
         </>
       )}
     </div>
@@ -311,14 +303,14 @@ export function RichMarkdownSearchBar({
   return (
     // biome-ignore lint/a11y/useSemanticElements: keeps the div the stylesheet and layout expect
     <div className="rich-markdown-search" role="search">
-      <input
+      <TextField
         ref={input}
-        className="rich-markdown-search-input"
-        aria-label={t('Find')}
+        size="sm"
+        label={t('Find')}
         placeholder={t('Find')}
         spellCheck={false}
         value={query}
-        onChange={(event) => onQuery(event.target.value)}
+        onChange={onQuery}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
@@ -333,45 +325,36 @@ export function RichMarkdownSearchBar({
       <span className="rich-markdown-search-count" aria-live="polite">
         {countLabel}
       </span>
-      <button
-        type="button"
-        className="rich-markdown-tool"
-        aria-label={t('Match case')}
-        title={t('Match case')}
-        aria-pressed={caseSensitive}
+      <IconButton
+        size="sm"
+        icon={<CaseSensitive size={16} aria-hidden="true" />}
+        label={t('Match case')}
+        pressed={caseSensitive}
         onClick={() => onCaseSensitive(!caseSensitive)}
-      >
-        <CaseSensitive size={16} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="rich-markdown-tool"
-        aria-label={t('Previous match')}
-        title={t('Previous match (Shift+Enter)')}
+      />
+      <IconButton
+        size="sm"
+        icon={<ArrowUp size={16} aria-hidden="true" />}
+        label={t('Previous match')}
+        data-tooltip={t('Previous match (Shift+Enter)')}
         disabled={!count}
         onClick={() => onStep(-1)}
-      >
-        <ArrowUp size={16} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="rich-markdown-tool"
-        aria-label={t('Next match')}
-        title={t('Next match (Enter)')}
+      />
+      <IconButton
+        size="sm"
+        icon={<ArrowDown size={16} aria-hidden="true" />}
+        label={t('Next match')}
+        data-tooltip={t('Next match (Enter)')}
         disabled={!count}
         onClick={() => onStep(1)}
-      >
-        <ArrowDown size={16} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="rich-markdown-tool"
-        aria-label={t('Close')}
-        title={t('Close (Escape)')}
+      />
+      <IconButton
+        size="sm"
+        icon={<X size={16} aria-hidden="true" />}
+        label={t('Close')}
+        data-tooltip={t('Close (Escape)')}
         onClick={onClose}
-      >
-        <X size={16} aria-hidden="true" />
-      </button>
+      />
     </div>
   );
 }

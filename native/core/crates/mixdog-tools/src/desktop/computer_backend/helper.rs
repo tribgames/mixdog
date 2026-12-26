@@ -43,6 +43,7 @@ use super::bridge_unavailable;
 use super::computer_env;
 use super::is_lifecycle;
 use super::locked;
+use super::name_secrets;
 use super::reply::HOST_EXITED_TEXT;
 use super::reply::LineSplitter;
 use super::reply::Waiter;
@@ -476,6 +477,7 @@ impl ProcessComputerBackend {
             computer_feedback::mark(&mut command, self.desktop.as_ref());
         }
         let lifecycle = is_lifecycle(text(&command, "action"));
+        name_secrets(&mut command, &self.shared.secrets, &self.config.session_id);
         let line = Value::Object(command).to_string();
         if line.len() > MAX_REQUEST_BYTES {
             return Err(ComputerError::InvalidInput { reason: "computer request exceeds byte limit; no input was dispatched".into() });

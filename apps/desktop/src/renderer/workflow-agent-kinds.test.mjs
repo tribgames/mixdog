@@ -123,9 +123,7 @@ test('the Lead agent row sits above the built-in agents and edits the Main route
   await act(async () => row.click());
   const dialog = document.querySelector('[role="dialog"]');
   assert.equal(dialog.querySelector('input[type="checkbox"]'), null, 'Lead has no on/off');
-  await act(async () =>
-    dialog.querySelector('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
-  );
+  await act(async () => dialog.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })));
   assert.equal(routes.length, 1);
   assert.equal(routes[0].provider, 'anthropic');
   assert.equal(routes[0].model, 'claude-test');

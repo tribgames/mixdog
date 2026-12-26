@@ -178,6 +178,26 @@ fn collect(data: &Path) -> Result<BlobReapReport, BlobReapError> {
     collect_blobs_inner(data, &ownership, &CancellationToken::new(), &mut NoopHooks)
 }
 
+/// A pass over chosen blobs takes those of them nothing references; one a session still names and one not chosen stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_over_chosen_blobs_takes_no_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().to_path_buf();
+    let blobs = BlobStore::new(&data);
+    let kept = meta_rec("kept", &big("kept"));
+    let shared = kept.blobs()[0].digest.clone();
+    write_log_records(&data, &data.join("sessions").join("s1"), vec![session_rec("s1", None), kept]);
+    let (chosen, other) = (publish_header_change(&data, "chosen"), publish_header_change(&data, "other"));
+    let of = [&chosen, &shared].map(|digest| hex(digest).to_owned()).into_iter().collect();
+    let folder = data.clone();
+    let job = tokens()
+        .maintenance_io
+        .submit(&CancellationToken::new(), move |lane| collect_chosen_blobs(lane, &folder, &MockOwnership::default(), &of, &CancellationToken::new()).unwrap());
+    let report = job.unwrap().await.unwrap();
+    assert_eq!((report.skipped, report.deleted_files), (None, 1));
+    assert!(!blobs.path(&chosen).exists() && blobs.path(&shared).exists() && blobs.path(&other).exists());
+}
+
 /// Phase 1 reclaims all 4 strict JSON slot schemas when unreferenced, keeps referenced ones, and
 /// conservatively leaves non-JSON blobs, small blobs, and untyped JSON blobs untouched.
 #[test]

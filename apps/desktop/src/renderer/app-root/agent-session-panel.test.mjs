@@ -565,8 +565,9 @@ test('an ended sub-agent stays read-only from the panel’s own copy, and a fres
     frameSource: 'live',
   });
   store.apply(frame(10));
-  const seen = { held: undefined };
+  const seen = { held: undefined, renders: 0 };
   function Probe() {
+    seen.renders += 1;
     seen.held = useHeldSessionLane('sub', store);
     return null;
   }
@@ -576,9 +577,15 @@ test('an ended sub-agent stays read-only from the panel’s own copy, and a fres
     await act(async () => root.unmount());
   });
   assert.equal(seen.held, null, 'live: no held copy, the composer is enabled');
+  const { renders } = seen;
+  await act(async () => {
+    store.apply(frame(10.5));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.equal(seen.renders, renders, 'the panel does not draw again with each state of its conversation');
 
   await act(async () => store.apply({ sessionId: 'sub', snapshot: null, frameSource: 'live', laneEnd: 'gone' }));
-  assert.deepEqual(seen.held?.items, [{ id: 'r10' }], 'the last transcript is kept');
+  assert.deepEqual(seen.held?.items, [{ id: 'r10.5' }], 'the last transcript is kept');
   assert.equal(store.get('sub'), null, 'the shared store is not written');
   assert.equal(store.liveSessionIds().has('sub'), false);
   assert.equal(store.approvalSessionIds().has('sub'), false);

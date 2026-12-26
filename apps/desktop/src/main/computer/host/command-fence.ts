@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ComputerCommand } from '../shared/types';
 
 /** What a relayed command is admitted through (a scope's `ScopeContext` is one). */
 export interface CommandEndpoint {
@@ -8,6 +9,8 @@ export interface CommandEndpoint {
   commit(): void;
   /** Counts one submitted request until it settled. */
   track(reply: Promise<unknown>): void;
+  /** What the command's worker requests hide (`ComputerCommand.secrets`). */
+  readonly secrets?: ComputerCommand['secrets'];
 }
 
 const fence = new AsyncLocalStorage<CommandEndpoint>();

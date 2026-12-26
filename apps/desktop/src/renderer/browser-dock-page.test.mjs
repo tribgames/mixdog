@@ -95,15 +95,18 @@ function Pane({ id, slot, approval, question, settled, dialog }) {
           h(AskUserRecord, { item: HANDOFF }),
           h(AgentRoutineCard, { runs: [ROUTINE], sessionId: 'task' })
         ),
-      question &&
-        h('div', { 'data-over-the-page': '' }, h(QuestionCard, { questions: [QUESTION], resolve: question }))
+      question && h('div', { 'data-over-the-page': '' }, h(QuestionCard, { questions: [QUESTION], resolve: question }))
     ),
     slot,
     approval &&
       h(
         'div',
         approval === 'over' ? { 'data-over-the-page': '' } : null,
-        h(ApprovalPrompt, { title: 'Run it?', kind: 'tool', buttons: [{ label: 'Allow', tone: 'primary', onPress() {} }] })
+        h(ApprovalPrompt, {
+          title: 'Run it?',
+          kind: 'tool',
+          buttons: [{ label: 'Allow', tone: 'primary', onPress() {} }],
+        })
       ),
     dialog && h(ComposerPastedTextDialog, { anchor, text: '', onSave: () => '', onClose() {}, returnFocus() {} })
   );
@@ -281,7 +284,11 @@ test('the app does its own shortcuts from the page; the keyboard goes where they
     await dock.release();
   }
   assert.deepEqual(dock.asked, ['focus'], 'the address is typed in');
-  assert.deepEqual(dock.sent.filter((type) => type === 'key' || type === 'text'), [], 'nothing is sent back to the page');
+  assert.deepEqual(
+    dock.sent.filter((type) => type === 'key' || type === 'text'),
+    [],
+    'nothing is sent back to the page'
+  );
   assert.equal(await dock.key('F5'), 'taken');
   await act(async () => waitFor(() => dock.sent.includes('reload')));
 });

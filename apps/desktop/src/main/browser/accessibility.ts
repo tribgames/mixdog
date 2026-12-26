@@ -65,7 +65,7 @@ export interface AccessibilityTargetSnapshot {
   nodes: AccessibilityNode[];
   bounds: Map<number, number[]>;
   fileInputs?: Map<number, FileInputFacts>;
-  /** Password inputs by backend node: the tree marks them by no property. */
+  /** Password inputs and fields filled with a secret, by backend node: the tree marks them by no property. */
   passwordInputs?: Set<number>;
   error?: string;
   layoutError?: string;

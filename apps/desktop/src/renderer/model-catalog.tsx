@@ -1,4 +1,4 @@
-import { Check, Info, Plus, Search, X } from 'lucide-react';
+import { Check, Info, Plus } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { DesktopModelOption } from '../shared/contract';
@@ -24,6 +24,8 @@ import {
 } from './provider-display';
 import type { RecordValue } from './desktop-types';
 import { emptyStateHost } from './empty-state-host';
+import { SearchField } from './ui/fields';
+import { IconButton } from './ui/primitives';
 
 const RECENT_MODELS_KEY = 'mixdog.desktop-recent-models';
 const RECENT_MODELS_LIMIT = 7;
@@ -330,56 +332,24 @@ function ModelSearchBar({
 }) {
   return (
     <div className="model-search-wrapper">
-      <div className="model-search">
-        <div className="model-search-container">
-          <Search size={16} aria-hidden="true" />
-          <input
-            ref={search}
-            type="text"
-            value={query}
-            placeholder={t('Search models…')}
-            aria-label={t('Search models')}
-            autoComplete="off"
-            spellCheck={false}
-            onInput={(event) => setQuery(event.currentTarget.value)}
-            onKeyDown={onKeyDown}
-          />
-        </div>
-        {query && (
-          <button
-            type="button"
-            data-component="icon-button"
-            onClick={() => {
-              setQuery('');
-              search.current?.focus();
-            }}
-            aria-label={t('Clear picker search')}
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
+      <SearchField
+        ref={search}
+        value={query}
+        placeholder={t('Search models…')}
+        label={t('Search models')}
+        onChange={setQuery}
+        onKeyDown={onKeyDown}
+      />
       {onOpenModelManagement && (
-        <button
-          type="button"
-          className="model-provider-add model-management-open"
-          aria-label={t('Open model management')}
+        <IconButton
+          icon={<Info size={16} aria-hidden="true" />}
+          label={t('Open model management')}
           data-tooltip={t('Model management')}
           onClick={() => onOpenModelManagement()}
-        >
-          <Info size={16} aria-hidden="true" />
-        </button>
+        />
       )}
       {onOpenProviders && (
-        <button
-          type="button"
-          className="model-provider-add"
-          aria-label={t('Add provider')}
-          data-tooltip={t('Add provider')}
-          onClick={onOpenProviders}
-        >
-          <Plus size={16} aria-hidden="true" />
-        </button>
+        <IconButton icon={<Plus size={16} aria-hidden="true" />} label={t('Add provider')} onClick={onOpenProviders} />
       )}
     </div>
   );

@@ -10,9 +10,14 @@ import { record } from './record-utils';
 import { SETTINGS_TOUR_ENDED_EVENT, settingsHaveWindow, type SettingsTour } from './separate/settings-window';
 import { SettingsConfirmDialog } from './settings/capability-controls';
 import { getCachedConnectionInfo } from './settings/connection-info';
+import { hasOpenModal, subscribeModals } from './settings/dialog-modality';
 import { invokeOrHeld } from './section-capabilities';
 import { useSidebarReferences } from './sidebar-reference-cache';
-import { STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY, setStarterGuideBlocking } from './starter-guide-gate';
+import {
+  announceStarterGuideGone,
+  STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY,
+  setStarterGuideBlocking,
+} from './starter-guide-gate';
 import { StarterTour, StarterWelcome, type TourStop } from './StarterTour';
 import { useStableEvent } from './use-stable-event';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
@@ -196,7 +201,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
         // The picker below needs a folder to offer, so the tour steps aside
         // for the add form and carries on once it closes — added or not.
         action: true,
-        resume: '.projects-add-dialog',
+        resume: 'input[name="project-name"]',
       },
       // Adding a folder is only half of it: each task then runs in the
       // project picked here, and that choice is what loads its instructions.
@@ -246,7 +251,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
       // Pairing starts from Connect a device (QR, browser or code), so the
       // tour ends on that live control and hands over to its dialog.
       {
-        target: ['.conn-connect-device', '.mixdog-settings__body'],
+        target: ['[data-connect-device]', '.mixdog-settings__body'],
         title: t('Connect a device'),
         body: t('Click Connect a device to pair with a QR code, browser, or pairing code.'),
         action: true,
@@ -276,7 +281,7 @@ export function starterTours(): Record<StepId, TourStop[]> {
     // button and hands over when it is clicked.
     mixy: [
       {
-        target: '.mixy-empty-create',
+        target: '[data-mixy-create]',
         title: t('Create representative bot'),
         body: t(
           'The representative bot handles automations like schedules and webhooks. Click to set its name and model.'
@@ -321,6 +326,22 @@ function useGuideDiskSync(
       live = false;
     };
   }, [api, hadLocalState, setState, setDiskRead]);
+}
+
+/** What a live control opened has the person now. The guide is gone for him with the first press, or dialog closed, that
+ *  leaves nothing over the window. */
+function announceOnceThrough(): void {
+  let told = false;
+  const look = () =>
+    setTimeout(() => {
+      if (told || hasOpenModal()) return;
+      told = true;
+      document.removeEventListener('click', look, true);
+      stop();
+      announceStarterGuideGone();
+    });
+  document.addEventListener('click', look, true);
+  const stop = subscribeModals(look);
 }
 
 export function StarterGuide({
@@ -473,12 +494,16 @@ export function StarterGuide({
   const endTour = (finished: boolean, handedOff: boolean) => {
     const current = tour;
     setTour(null);
-    if (!current || !finished) return;
-    visit(current.step);
-    if (!current.chain || handedOff) return;
+    if (!current) return;
+    if (finished) visit(current.step);
+    if (handedOff) {
+      announceOnceThrough();
+      return;
+    }
     const after = steps.slice(steps.findIndex((entry) => entry.id === current.step) + 1);
-    const next = after.find((entry) => !entry.done);
+    const next = finished && current.chain ? after.find((entry) => !entry.done) : undefined;
     if (next) startTour(next.id, true);
+    else announceStarterGuideGone();
   };
   const settingsTour = (tour?.step === 'provider' || tour?.step === 'remote') && settingsHaveWindow();
   const settingsTourEnded = useStableEvent((event: Event) => {
@@ -525,6 +550,11 @@ export function StarterGuide({
   const noticeLabel = notice ? steps.find((step) => step.id === notice.step)?.label : undefined;
   // The last step's notice plays over the pill, which folds away as it ends.
   const lastNotice = notice !== null && notice.to === steps.length;
+  const lastNoticeShown = useRef(false);
+  useEffect(() => {
+    if (lastNoticeShown.current && !lastNotice) announceStarterGuideGone();
+    lastNoticeShown.current = lastNotice;
+  }, [lastNotice]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is the window bridge read each render, listed so the save follows a replaced bridge
   useEffect(() => {
@@ -688,7 +718,10 @@ export function StarterGuide({
               title: t('Close the getting started guide?'),
               description: t('It will not appear again.'),
               confirmLabel: t('Close'),
-              onConfirm: () => update((current) => ({ ...current, closed: true })),
+              onConfirm: () => {
+                update((current) => ({ ...current, closed: true }));
+                announceStarterGuideGone();
+              },
             }}
             onClose={() => setConfirmClose(false)}
           />,

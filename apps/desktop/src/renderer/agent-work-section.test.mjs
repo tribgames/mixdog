@@ -165,7 +165,7 @@ test('search finds a task Lead by its title, not by the bot that created it', as
   await act(async () => search.click());
   const type = (value) =>
     act(async () => {
-      const input = document.querySelector('.agent-pane-search');
+      const input = document.querySelector('.agent-search input');
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
     });
@@ -305,7 +305,7 @@ test('search filters the Leads block, and nothing running leaves no block or div
   assert.ok(leadSection(m.document));
   await act(async () => m.document.querySelector('.session-panel-header-actions [aria-pressed]').click());
   await act(async () => {
-    const input = m.document.querySelector('.agent-pane-search');
+    const input = m.document.querySelector('.agent-search input');
     Object.getOwnPropertyDescriptor(m.window.HTMLInputElement.prototype, 'value').set.call(input, 'zzz');
     input.dispatchEvent(new m.window.Event('input', { bubbles: true }));
   });
@@ -387,7 +387,7 @@ test('a Lead row menu still offers Appearance (the face shows in approvals); a p
   await act(async () =>
     [...m.document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === 'Appearance').click()
   );
-  const dialog = m.document.querySelector('[data-lead-appearance]');
+  const dialog = m.document.querySelector('.mx-dialog-card');
   assert.ok(dialog?.querySelector('.agent-avatar-picker'), "the bots' own picker");
   await act(async () => dialog.querySelector('[data-color="#5b9bff"]').click());
   assert.equal(host.stored.color, '#5b9bff', 'saved on the host');

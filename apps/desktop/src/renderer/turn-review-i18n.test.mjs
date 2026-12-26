@@ -90,8 +90,8 @@ test('the files menu and its Delete history dialog read in Korean', async (t) =>
     ['a.ts+1', '기록 삭제', '변경 사항 보기']
   );
   await act(async () => items[1].click());
-  const dialog = document.querySelector('.settings-confirm-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, '이 세션의 변경 기록을 삭제할까요?');
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, '이 세션의 변경 기록을 삭제할까요?');
   assert.equal(
     dialog.querySelector('p').textContent,
     '저장된 12개 턴의 변경 내역과 되돌리기·다시 적용이 영구 삭제됩니다. 현재 파일, 대화, Git 기록은 그대로입니다.'

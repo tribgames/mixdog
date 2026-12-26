@@ -128,7 +128,12 @@ export async function openSwitchPage(
   });
   const onPage = (promise) => Promise.race([promise, reached]);
   if (phone) await page.setUserAgent('Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36');
-  await page.setViewport({ width, height, hasTouch: phone, ...(phoneApp ? { deviceScaleFactor: 0, isMobile: true } : {}) });
+  await page.setViewport({
+    width,
+    height,
+    hasTouch: phone,
+    ...(phoneApp ? { deviceScaleFactor: 0, isMobile: true } : {}),
+  });
   // A real origin: stores that persist (font settings, panel state) refuse an opaque one.
   await page.setRequestInterception(true);
   page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
@@ -176,14 +181,17 @@ export async function openSwitchPage(
   /** `act(rig)` in the page, then the views once the panes are at rest. */
   const act = async (fn, ...args) => {
     await run(fn, ...args);
-    return run(async (paints) => {
-      await window.rig.settle();
-      const rested = window.rig.view();
-      // The panes trace a visit as painted two frames after it is shown (use-session-entry-trace.ts): the frames pass
-      // here, as none do between two runs in virtual time.
-      for (let frame = 0; frame < paints; frame += 1) await new Promise(requestAnimationFrame);
-      return rested;
-    }, virtualTime ? 2 : 0);
+    return run(
+      async (paints) => {
+        await window.rig.settle();
+        const rested = window.rig.view();
+        // The panes trace a visit as painted two frames after it is shown (use-session-entry-trace.ts): the frames pass
+        // here, as none do between two runs in virtual time.
+        for (let frame = 0; frame < paints; frame += 1) await new Promise(requestAnimationFrame);
+        return rested;
+      },
+      virtualTime ? 2 : 0
+    );
   };
   /** The frames Chrome composites while `during()` runs (a screencast: what is painted, every layer and veil included,
    *  not a reading of the DOM), each `{ at, png }` with `at` its time on the page's wall clock (`rig.wallNow`). The first

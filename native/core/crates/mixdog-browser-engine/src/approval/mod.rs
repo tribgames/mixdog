@@ -14,7 +14,10 @@ pub mod requester;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRules {
+    /// Words that publish or answer in public: a native form submit named so is a post too.
     pub post_control_name: String,
+    /// Words that submit or send.
+    pub send_control_name: String,
     pub commit_control_label: String,
     pub card_page_pay_label: String,
     pub checkout_entry_label: String,

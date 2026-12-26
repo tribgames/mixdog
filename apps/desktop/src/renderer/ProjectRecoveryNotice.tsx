@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { recoveryFailureCode, recoveryFailureRecord } from '../shared/project-recovery';
 import { ProjectRecoverySurface } from './ProjectRecoverySurface';
 import { t } from './i18n';
+import { Button } from './ui/primitives';
 
 /** Error markers locate a record for inspection, not authorization to restore. */
 export function ProjectRecoveryNotice({
@@ -19,9 +20,9 @@ export function ProjectRecoveryNotice({
   if (!id && !code) return null;
   return (
     <aside>
-      <button type="button" onClick={() => setOpen(true)}>
+      <Button size="sm" onClick={() => setOpen(true)}>
         {t('Inspect file recovery')}
-      </button>
+      </Button>
       {open && (
         <ProjectRecoverySurface
           initiallyOpen

@@ -3072,6 +3072,88 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
+    /// Session read action `getStorageSummary`: what the app's data takes on disk, by kind, from the last measurement.
+    StorageGetStorageSummary => "storage/getStorageSummary" {
+        params: v2::storage::StorageGetStorageSummaryParams,
+        result: v2::storage::StorageSummary,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `listStorageItems`: what can be deleted, largest first.
+    StorageListStorageItems => "storage/listStorageItems" {
+        params: v2::storage::StorageListStorageItemsParams,
+        result: v2::storage::StorageItems,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `previewStorageClean`: what the deletion of a choice would come to.
+    StoragePreviewStorageClean => "storage/previewStorageClean" {
+        params: v2::storage::StoragePreviewStorageCleanParams,
+        result: v2::storage::StorageCleanPreview,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `cleanStorage`: deletes the chosen items; answers once the run is recorded, and the run is told by
+    /// `storage/clean/updated`.
+    StorageCleanStorage => "storage/cleanStorage" {
+        params: v2::storage::StorageCleanStorageParams,
+        result: v2::storage::StorageCleanStarted,
+        scope: none,
+        class: C2,
+        mutation: op(Storage),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `cancelStorageClean`: the item at work is finished, the ones after it stay.
+    StorageCancelStorageClean => "storage/cancelStorageClean" {
+        params: v2::storage::StorageCancelStorageCleanParams,
+        result: v2::storage::StorageCleanCancelled,
+        scope: none,
+        class: C2,
+        mutation: op(Storage),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `getSharedStats`: the statistics people share, and whether this data folder takes part.
+    StatsGetSharedStats => "stats/getSharedStats" {
+        params: v2::stats::StatsGetSharedStatsParams,
+        result: v2::stats::SharedStats,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// The desktop looks for an update: the core asks for the published statistics with it, in the background.
+    StatsLookIn => "stats/lookIn" {
+        params: v2::stats::StatsLookInParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local],
+    },
+    /// Session read action `previewStatsReport`: what the next report to the statistics server holds.
+    StatsPreviewStatsReport => "stats/previewStatsReport" {
+        params: v2::stats::StatsPreviewStatsReportParams,
+        result: v2::stats::StatsReportPreview,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `setStatsSharing`: takes part in the shared statistics, or no more.
+    StatsSetStatsSharing => "stats/setStatsSharing" {
+        params: v2::stats::StatsSetStatsSharingParams,
+        result: v2::stats::StatsSharing,
+        scope: none,
+        class: C2,
+        mutation: op(Stats),
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session read action `skillsStatus`.
     SkillsSkillsStatus => "skills/skillsStatus" {
         params: SkillsSkillsStatusParams,

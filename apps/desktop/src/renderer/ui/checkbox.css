@@ -1,0 +1,91 @@
+/* The checkbox (checkbox.tsx): the select's field and edge, the primary button's fill. `:not(#_)`: see field.css. */
+.mx-checkbox:not(#_) {
+  --check-edge: color-mix(in srgb, var(--mx-text) 42%, transparent);
+  --check-edge-hover: color-mix(in srgb, var(--mx-text) 62%, transparent);
+  --check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5.25 6.5 10.75 4 8.25'/%3E%3C/svg%3E");
+  position: relative;
+  box-sizing: border-box;
+  display: inline-grid;
+  flex: none;
+  width: 16px;
+  min-width: 0;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  appearance: none;
+  color: var(--mx-accent-fg, var(--mx-grey-50));
+  background: var(--mx-bg-base);
+  box-shadow: inset 0 0 0 1px var(--check-edge);
+  cursor: pointer;
+  transition:
+    background-color var(--mx-motion-ink),
+    box-shadow var(--mx-motion-ink);
+}
+:root[data-mixdog-theme="light"] .mx-checkbox:not(#_) {
+  --check-edge: color-mix(in srgb, var(--mx-text) 50%, transparent);
+  --check-edge-hover: color-mix(in srgb, var(--mx-text) 68%, transparent);
+}
+.mx-checkbox::before {
+  content: "";
+  background: currentColor;
+  mask: var(--check-mark) center / 100% 100% no-repeat;
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path var(--mx-motion-ink);
+}
+.mx-checkbox:is(:checked, :indeterminate)::before {
+  clip-path: inset(0);
+}
+.mx-checkbox:not(#_):indeterminate {
+  --check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.75 8h6.5'/%3E%3C/svg%3E");
+}
+.mx-checkbox:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
+  box-shadow: inset 0 0 0 1px var(--check-edge-hover);
+}
+.mx-checkbox[aria-invalid="true"]:not(#_):not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--mx-danger);
+}
+.mx-checkbox:not(#_):is(:checked, :indeterminate) {
+  background: var(--mx-accent-bg);
+  box-shadow: none;
+}
+.mx-checkbox:not(#_):is(:checked, :indeterminate):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(
+  :disabled
+) {
+  background: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
+  box-shadow: none;
+}
+.mx-checkbox[aria-invalid="true"]:not(#_):is(:checked, :indeterminate) {
+  box-shadow: 0 0 0 1px var(--mx-danger);
+}
+.mx-checkbox:not(#_):disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.mx-checkbox[aria-disabled="true"]:not(#_):not(:checked, :indeterminate, :disabled) {
+  background: none;
+  box-shadow: none;
+  cursor: default;
+}
+.mx-checkbox:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+/* The box keeps its size on the phone; what takes the touch reaches the minimum around it. */
+html[data-mixdog-mobile-tabs] .mx-checkbox::after {
+  content: "";
+  position: absolute;
+  inset: calc((100% - var(--mx-touch-min)) / 2);
+}
+/* The system's own box, whose colours the person set. */
+@media (forced-colors: active) {
+  .mx-checkbox:not(#_) {
+    appearance: auto;
+  }
+  .mx-checkbox::before {
+    content: none;
+  }
+}

@@ -121,10 +121,16 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
             hidden_agent,
             now_ms: clock.now_ms() as f64,
         };
-        let reminders = match turn_reminders::build(&facts) {
+        let mut reminders = match turn_reminders::build(&facts) {
             Ok(reminders) => reminders,
             Err(text) => return Err(failed(text, input_body)),
         };
+        // An agent outside the loop runs its commands itself.
+        if config.is_some()
+            && let Some(notice) = turn_reminders::scratch_notice(header, prior)
+        {
+            reminders.push(&notice);
+        }
         // `prefixUserTurnContent(prompt, contextBlock)` (`buildUserTurn`): the turn's context leads the prompt, the reminders
         // trail it. A retried turn resends its message as it was built (`retainedUserTurn` reads no context).
         let Some(carried) = lifecycle_hooks::with_turn_context(&input_body, turn_context).and_then(|message| reminders.carry(&message)) else {

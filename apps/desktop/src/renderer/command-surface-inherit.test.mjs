@@ -94,7 +94,7 @@ test('the fork model picker names a custom provider by its registered name, not 
       models: [{ provider: custom, model: 'gw-model', display: 'Gateway model', effortOptions: [] }],
     }
   );
-  await act(async () => host.querySelector('.model-trigger').click());
+  await act(async () => host.querySelector('.mx-pick-room button').click());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 30)));
   const sheet = document.querySelector('.route-sheet');
   await act(async () => sheet.querySelector('.route-sheet-row').click());

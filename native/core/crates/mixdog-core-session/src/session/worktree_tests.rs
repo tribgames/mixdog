@@ -1019,6 +1019,10 @@ mod raw_git_worktree_guard_tests {
             Vec::new()
         }
 
+        async fn terminal_folders(&self) -> Vec<String> {
+            Vec::new()
+        }
+
         async fn shell_job_count(&self, _session_ids: &[String]) -> u64 {
             0
         }

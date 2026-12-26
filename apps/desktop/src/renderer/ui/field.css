@@ -1,0 +1,276 @@
+/* The plate every field stands on (fields.tsx, select.tsx) and the label, help and error around one (field.tsx).
+   `:not(#_)` matches everything; its id lifts a rule over each screen's own input rules, whatever their depth or order. */
+:root {
+  --mx-field-height: var(--mx-control-md);
+  --mx-field-height-sm: var(--mx-control-sm);
+  --mx-field-ring-focus: 0 0 0 1px var(--mx-text);
+  --mx-field-ring-invalid: 0 0 0 1px var(--mx-danger);
+  /* The ring the keyboard draws around whatever is no text field. */
+  --mx-key-ring: 2px solid var(--mx-accent);
+}
+html[data-mixdog-mobile-tabs] {
+  --mx-field-height: var(--mx-touch);
+  --mx-field-height-sm: var(--mx-touch-row);
+}
+.mx-field {
+  width: 100%;
+}
+.mx-field:not(#_) {
+  --field-inset: var(--mx-space-3);
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--mx-field-height);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--field-inset);
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+  font: var(--mx-weight-regular) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
+  text-align: start;
+  cursor: text;
+  transition:
+    background-color var(--mx-motion-ink),
+    box-shadow var(--mx-motion-ink);
+}
+.mx-field.is-sm:not(#_) {
+  --field-inset: var(--mx-space-2);
+  height: var(--mx-field-height-sm);
+  gap: 6px;
+}
+.mx-field.is-own:not(#_) {
+  flex: 0 1 auto;
+  width: calc(var(--own) * var(--mx-content-scale, 1));
+}
+.mx-field:not(#_) > :is(input, textarea) {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  letter-spacing: 0;
+  text-align: start;
+  appearance: none;
+  opacity: 1;
+  -webkit-text-fill-color: currentColor;
+}
+.mx-field.is-mono:not(#_) > :is(input, textarea) {
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-code);
+}
+.mx-field:not(#_) > :is(input, textarea)::placeholder {
+  color: var(--mx-text-faint);
+  -webkit-text-fill-color: currentColor;
+  opacity: 1;
+}
+.mx-field:not(#_) > input::-webkit-search-cancel-button,
+.mx-field:not(#_) > input::-webkit-inner-spin-button,
+.mx-field:not(#_) > input::-webkit-calendar-picker-indicator {
+  appearance: none;
+  display: none;
+}
+.mx-field:not(#_) > input::-ms-reveal {
+  display: none;
+}
+.mx-field:not(#_) > input[type="number"] {
+  -moz-appearance: textfield;
+}
+.mx-field:not(#_) > svg {
+  flex: none;
+  color: var(--mx-icon-muted);
+}
+.mx-field:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
+}
+.mx-field:not(#_):focus-within {
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-field-ring-focus);
+}
+.mx-field[data-invalid]:not(#_) {
+  box-shadow: var(--mx-field-ring-invalid);
+}
+.mx-field[data-invalid]:not(#_):focus-within {
+  box-shadow: 0 0 0 2px var(--mx-danger);
+}
+.mx-field[data-off]:not(#_) {
+  opacity: var(--mx-op-disabled);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+  cursor: default;
+}
+.mx-field.is-area:not(#_) {
+  height: auto;
+  align-items: stretch;
+  padding: 0;
+}
+.mx-field.is-area:not(#_) > textarea {
+  height: auto;
+  min-height: calc(var(--mx-line-ui) + 16px);
+  padding: 8px var(--field-inset);
+  border-radius: inherit;
+  resize: vertical;
+}
+.mx-field.is-area[data-off]:not(#_) > textarea {
+  resize: none;
+}
+html[data-mixdog-mobile-tabs] .mx-field.is-area:not(#_) > textarea {
+  padding-block: 12px;
+}
+
+/* Inside a field: a unit, a button (clear, reveal, pick), a number's steps. */
+.mx-field-unit:not(#_) {
+  flex: none;
+  color: var(--mx-text-muted);
+}
+.mx-field-button:not(#_),
+.mx-field-steps:not(#_) > button {
+  position: relative;
+  flex: none;
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: var(--mx-icon-muted);
+  background: none;
+  box-shadow: none;
+  cursor: pointer;
+}
+.mx-field-button:not(#_) {
+  margin-inline-end: calc(8px - var(--field-inset));
+}
+.mx-field.is-sm:not(#_) > .mx-field-button {
+  width: 20px;
+  height: 20px;
+  margin-inline-end: calc(4px - var(--field-inset));
+}
+/* The whole height of the field takes the press. */
+.mx-field-button::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((24px - var(--mx-field-height)) / 2));
+}
+.mx-field.is-sm > .mx-field-button::after {
+  inset: min(0px, calc((20px - var(--mx-field-height-sm)) / 2));
+}
+.mx-field-button:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled),
+.mx-field-steps:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.mx-field-button:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: -1px;
+}
+.mx-field-button:not(#_):disabled,
+.mx-field-steps:not(#_) > button:disabled {
+  cursor: default;
+}
+.mx-field:not(#_) > input:placeholder-shown ~ .mx-field-button.is-clear {
+  display: none;
+}
+.mx-field-steps:not(#_) {
+  flex: none;
+  display: grid;
+  margin-inline-end: calc(4px - var(--field-inset));
+}
+.mx-field-steps:not(#_) > button {
+  height: 12px;
+  border-radius: 3px;
+}
+html[data-mixdog-mobile-tabs] .mx-field-steps:not(#_) {
+  grid-auto-flow: column;
+}
+html[data-mixdog-mobile-tabs] .mx-field-steps:not(#_) > button {
+  width: 40px;
+  height: var(--mx-field-height);
+}
+html[data-mixdog-mobile-tabs] .mx-field.is-sm .mx-field-steps:not(#_) > button {
+  width: 32px;
+  height: var(--mx-field-height-sm);
+}
+html[data-mixdog-mobile-tabs] .mx-field-steps:not(#_) > button:first-child {
+  order: 2;
+}
+html[data-mixdog-mobile-tabs] .mx-field.is-own:not(#_):has(> .mx-field-steps) {
+  width: calc(var(--own) * var(--mx-content-scale, 1) + 56px);
+}
+
+.mx-field-row {
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mx-field-row > .mx-field {
+  flex: 1 1 0;
+}
+.mx-field-item {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.mx-field-label {
+  color: var(--mx-text);
+  font: var(--mx-weight-label) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
+  overflow-wrap: anywhere;
+}
+.mx-field-label > small {
+  margin-inline-start: 6px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+}
+.mx-field-note {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--mx-text-muted);
+  font: var(--mx-weight-regular) var(--mx-font-meta) / var(--mx-line-meta) var(--mx-font-sans);
+  overflow-wrap: anywhere;
+}
+.mx-field-item > .mx-field-note {
+  margin-top: -2px;
+}
+.mx-field-note > svg {
+  flex: none;
+  margin-top: calc((var(--mx-line-meta) - 14px) / 2);
+}
+.mx-field-note[data-error] {
+  color: var(--mx-danger);
+}
+
+/* The system's palette drops shadows, and the edges with them. */
+@media (forced-colors: active) {
+  .mx-field:not(#_) {
+    outline: 1px solid;
+  }
+  .mx-field:not(#_):focus-within {
+    outline: 2px solid Highlight;
+  }
+}

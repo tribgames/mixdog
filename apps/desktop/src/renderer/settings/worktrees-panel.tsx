@@ -4,7 +4,6 @@
 import { useSyncExternalStore } from 'react';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
-import { ActionButton } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { WorktreeList } from './worktree-list';
 import { WorktreeAdvancedSettings, WorktreeSettings } from './worktree-settings';
@@ -14,6 +13,7 @@ import {
   subscribeWorktreeSettingsProblems,
 } from './worktree-settings-store';
 import './worktrees-panel.css';
+import { Button } from '../ui/primitives';
 
 export function WorktreesPanel({ active = true }: Pick<PanelContext, 'active'>) {
   const problems = useSyncExternalStore(
@@ -28,7 +28,7 @@ export function WorktreesPanel({ active = true }: Pick<PanelContext, 'active'>) 
         <ErrorNotice
           failed={t('Could not refresh worktree settings.')}
           error={problems.read}
-          action={<ActionButton onClick={() => void refreshWorktreeSettings()}>{t('Retry')}</ActionButton>}
+          action={<Button onClick={() => void refreshWorktreeSettings()}>{t('Retry')}</Button>}
         />
       )}
       <WorktreeSettings active={active} />

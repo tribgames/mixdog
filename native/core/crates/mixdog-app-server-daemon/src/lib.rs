@@ -119,13 +119,16 @@ pub mod session_retention;
 pub mod session_sweep;
 pub mod setup_host;
 pub mod setup_status;
+pub mod shared_stats;
 pub mod shell_name;
 #[cfg(test)]
 mod ssh_origin_tests;
 pub mod statusline_port;
+pub mod storage;
 pub mod sweep_store;
 pub mod system_proxy_claim;
 pub mod takeover_port;
+pub mod temp_sweep;
 pub mod terminal_folder_release;
 pub mod update_installer;
 #[cfg(test)]
@@ -429,6 +432,14 @@ fn start_after_ready_tasks(
     }
     // Node's idle cleanup starts with the session runtime (`runtime-bootstrap.mjs:97`): first cycle one interval after the start, then every interval; it ends with the run token.
     mixdog_rt::spawn("idle-sweep", mixdog_rt::TaskClass::Work, session_sweep::run(started.clone(), sweep, session_sweep::CLEANUP_INTERVAL, stop.clone()));
+    // Not on the idle-time maintenance schedule: a core that is never idle as a whole is the one that fills the disk.
+    let temps = core.temp_sweeper(sweep_dir, started.ownership().clone(), migration_ready.clone());
+    mixdog_rt::spawn("temp-sweep", mixdog_rt::TaskClass::Work, temps.clone().run(started.clone(), stop.clone()));
+    let storage = (core.clone(), started.ownership().clone(), migration_ready.clone(), stop.clone());
+    mixdog_rt::spawn("storage-open", mixdog_rt::TaskClass::Work, async move {
+        let (core, ownership, migration_ready, stop) = storage;
+        core.open_storage(temps, ownership, migration_ready, stop).await;
+    });
     // The sub-agent retention is part of that same cycle in Node (`_retainSubAgents`): same start, same first delay, ended by the stop procedure before the directory shuts down.
     // While the earlier version's sessions convert it would judge a tree by the members converted so far (an old parent before its recently used child): it starts when
     // the conversion has run to its completion marker, and a conversion that ends early leaves it to the start that resumes it.

@@ -58,6 +58,10 @@ const PARALLEL_READS = new Set([
   // unknown-method barrier it waited for a 3.7s catalog read and held the
   // thirteen resume reads queued after it.
   'getQuotaAutoResume',
+  // `mutation: none` on the core.
+  'storage/getStorageSummary',
+  'storage/listStorageItems',
+  'storage/previewStorageClean',
   // A log line: it must not hold the reads a start still has out.
   'reportConnectionTimeline',
 ]);

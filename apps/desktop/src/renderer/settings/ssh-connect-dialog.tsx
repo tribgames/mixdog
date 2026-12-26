@@ -95,7 +95,6 @@ export function SshConnectDialog({
           summary={summary}
           onConfirm={attempt.confirmHostKey}
           onCancel={cancelAndClose}
-          onClose={onClose}
         />
       );
     case 'changed':

@@ -68,14 +68,6 @@ function fakeWindow() {
     hit.points.push([x, y]);
     return hit.element;
   };
-  const cdp = Object.assign(new EventEmitter(), {
-    attached: false,
-    isAttached: () => cdp.attached,
-    attach: () => {
-      cdp.attached = true;
-    },
-    sendCommand: async () => ({}),
-  });
   const window = {
     isDestroyed: () => false,
     isMinimized: () => false,
@@ -83,7 +75,6 @@ function fakeWindow() {
     // The window's content area on screen (DIP).
     getContentBounds: () => ({ x: 100, y: 50, width: 1200, height: 800 }),
     webContents: Object.assign(new EventEmitter(), {
-      debugger: cdp,
       isDestroyed: () => false,
       session: { webRequest: { onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} } },
       focusedFrame: null,
@@ -105,7 +96,7 @@ function fakeWindow() {
       mainFrame,
     }),
   };
-  return { window, mainFrame, pane, nested, injected, captures, events, renderer: renderer.window.document, hit, cdp };
+  return { window, mainFrame, pane, nested, injected, captures, events, renderer: renderer.window.document, hit };
 }
 
 async function withDesktopService(run, extra = {}) {
@@ -152,7 +143,7 @@ test('the desktop runs the feedback script in the panel’s own HTML frames', ()
     assert.equal(fake.injected.length, 1);
   }));
 
-test('the sound script runs in a pane page and in every frame inside it as each comes, with no debugger on the window', () =>
+test('the sound script runs in a pane page and in every frame inside it as each comes', () =>
   withDesktopService(async ({ cwd, fake, service }) => {
     const input = { targets: [join(cwd, 'site', 'index.html')] };
     await service.execute({ sessionId: 's1', cwd, action: 'open', input });
@@ -168,7 +159,6 @@ test('the sound script runs in a pane page and in every frame inside it as each 
       fake.injected.filter(({ script }) => script === visualizeSoundScript()).map(({ frame }) => frame),
       [fake.pane, fake.nested]
     );
-    assert.equal(fake.cdp.attached, false);
   }));
 
 test('the desktop crops window areas, one at a time', () =>

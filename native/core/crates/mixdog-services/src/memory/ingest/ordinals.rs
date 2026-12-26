@@ -90,6 +90,11 @@ impl SessionState {
     }
 }
 
+/// Drops the durable high-water of a deleted session.
+pub async fn forget_durable(db: &Db, session_id: &str) -> Result<()> {
+    db.execute("DELETE FROM meta WHERE key = $1", &[&format!("{KEY_PREFIX}{session_id}")]).await.map(drop)
+}
+
 /// The sessions' states, least recently used first.
 #[derive(Default)]
 pub struct OrdinalStore {

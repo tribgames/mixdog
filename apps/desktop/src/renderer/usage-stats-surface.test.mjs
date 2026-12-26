@@ -32,7 +32,7 @@ test('statistics open before the response and repaint cached figures immediately
   };
   await render(props);
   assert.equal(document.querySelector('[role="dialog"]').getAttribute('aria-busy'), 'true');
-  const anchors = ['.stats-controls', '.stats-cards', '.stats-mix', '.stats-trend', '.usage-table-shell'];
+  const anchors = ['.stats-controls', '.stats-cards', '.stats-mix', '.stats-trend', '.mx-table-card'];
   const initial = anchors.map((selector) => document.querySelector(selector));
   assert.equal(initial.every(Boolean), true);
   assert.equal(document.querySelector('.stats-surface').dataset.loading, 'true');
@@ -139,7 +139,7 @@ test('statistics show warmed figures in the first committed frame, including aft
   await render(props);
   assert.equal(commits[0], '2.4K', 'the old 1.2K value is never committed on entry');
   assert.equal(document.querySelector('.stats-surface').dataset.loading, undefined);
-  assert.ok(document.querySelector('.stats-provider-row').textContent.includes('2.4K'));
+  assert.ok(document.querySelector('tr[data-heading]').textContent.includes('2.4K'));
   assert.ok(document.querySelector('.stats-trend').textContent.includes('2.4K'));
 });
 
@@ -167,10 +167,10 @@ test('entry during usage warmup paints the last figures at once and swaps in the
   assert.equal(resolvers.length, 2, 'entry shares the background read');
   assert.equal(document.querySelector('.stats-surface').dataset.loading, undefined);
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '1.2K', 'no placeholder on entry');
-  assert.ok(document.querySelector('.stats-provider-row').textContent.includes('1.2K'));
+  assert.ok(document.querySelector('tr[data-heading]').textContent.includes('1.2K'));
   await act(async () => resolvers[1]({ value: snapshot('hour', 2400) }));
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '2.4K');
-  assert.ok(document.querySelector('.stats-provider-row').textContent.includes('2.4K'));
+  assert.ok(document.querySelector('tr[data-heading]').textContent.includes('2.4K'));
 });
 
 test('switching statistics hosts during a read cannot display the previous host response', async (context) => {
@@ -296,7 +296,7 @@ test('only a confirmed empty response uses the compact empty state', async (cont
   empty.daily = [];
   await render({ data: { getUsageStats: empty }, request: async () => ({}), loading: false });
   assert.equal(document.querySelector('.stats-surface').dataset.empty, 'true');
-  assert.equal(document.querySelector('.usage-empty').textContent, t('No usage recorded yet.'));
+  assert.equal(document.querySelector('.mx-table-empty').textContent, t('No usage recorded yet.'));
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '0');
   await render({ data: { getUsageStats: snapshot() }, request: async () => ({}), loading: false });
   assert.equal(document.querySelector('.stats-surface').dataset.empty, undefined);

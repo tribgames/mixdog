@@ -133,7 +133,7 @@ test('late save outcomes preserve a newer same-name row and report rejection out
   });
   assert.equal(name().value, 'replacement-draft');
   assert.equal(name().disabled, false);
-  assert.doesNotMatch(document.querySelector('.schedules-editor-dialog').textContent, /already exists/);
+  assert.doesNotMatch(document.querySelector('.mx-dialog-card').textContent, /already exists/);
   assert.deepEqual(
     toasts.map(({ tone, text }) => [tone, text]),
     [['error', 'A schedule named "daily-report" already exists.']]
@@ -158,7 +158,7 @@ test('a refused Enabled switch in the editor flips back, so Save keeps the store
     return { value: null };
   });
   await act(async () => document.querySelector('.routines-open').click());
-  const enabled = document.querySelector('.schedules-editor-dialog [aria-label="Enabled"]');
+  const enabled = document.querySelector('.mx-dialog-card [aria-label="Use"]');
   await act(async () => enabled.click());
   assert.deepEqual(toggles, [['daily-report', false]]);
   assert.equal(enabled.checked, true);
@@ -170,10 +170,10 @@ test('a refused Enabled switch in the editor flips back, so Save keeps the store
 });
 
 function frequencyControls(document, window) {
-  const trigger = () => document.querySelector('button[aria-label="Schedule frequency"]');
+  const trigger = () => document.querySelector('button[aria-label="Frequency"]');
   const cron = () => document.querySelector('input[aria-label="Cron expression"]');
   const clock = () => document.querySelector('input[name="schedule-clock"]');
-  const saveButton = () => document.querySelector('.schedules-editor-dialog button[type="submit"]');
+  const saveButton = () => document.querySelector('.mx-dialog-card button[type="submit"]');
   const choose = async (label) => {
     await act(async () => trigger().click());
     const option = [...document.querySelectorAll('[role="option"]')].find((item) => item.textContent === label);
@@ -252,7 +252,7 @@ test('choosing Custom saves the typed expression, and an empty one cannot be sav
     saves.map((entry) => [entry.name, entry.time]),
     [['build-watch', '*/15 9-18 * * 1-5']]
   );
-  assert.equal(document.querySelector('.schedules-editor-dialog'), null, 'an accepted save closes the editor');
+  assert.equal(document.querySelector('.mx-dialog-card'), null, 'an accepted save closes the editor');
 });
 
 test('an expression the engine refuses shows its localized sentence under the field and keeps the saved schedule', async (t) => {
@@ -284,21 +284,21 @@ test('an expression the engine refuses shows its localized sentence under the fi
   await type(cron(), '*/15 9-18 * 1-5');
   await act(async () => submit());
 
-  const dialog = document.querySelector('.schedules-editor-dialog');
+  const dialog = document.querySelector('.mx-dialog-card');
   assert.ok(dialog, 'the editor stays open');
   assert.equal(
-    dialog.querySelector('.schedules-field [role="alert"]').textContent,
+    dialog.querySelector('.mx-row [role="alert"]').textContent,
     'Invalid cron expression. Use 5 or 6 fields.'
   );
   assert.equal(cron().getAttribute('aria-invalid'), 'true');
   assert.equal(cron().value, '*/15 9-18 * 1-5', 'the refused expression stays to be corrected');
-  assert.doesNotMatch(dialog.querySelector('footer').textContent, /Couldn't save|Invalid cron/);
+  assert.doesNotMatch(dialog.querySelector('.mx-dialog-notes')?.textContent ?? '', /Couldn't save|Invalid cron/);
 
   await type(cron(), '61 9 * * *');
   await act(async () => submit());
-  assert.equal(dialog.querySelector('.schedules-field [role="alert"]').textContent, 'Invalid cron expression.');
+  assert.equal(dialog.querySelector('.mx-row [role="alert"]').textContent, 'Invalid cron expression.');
   assert.equal(cron().getAttribute('aria-invalid'), 'true');
-  assert.doesNotMatch(dialog.querySelector('footer').textContent, /Couldn't save|Invalid cron/);
+  assert.doesNotMatch(dialog.querySelector('.mx-dialog-notes')?.textContent ?? '', /Couldn't save|Invalid cron/);
   assert.deepEqual(
     writes.map(([capability, entry]) => [capability, entry.time]),
     [
@@ -327,11 +327,11 @@ test('an uncoded refusal while Custom is selected goes to the footer, not under 
   assert.equal(cron().value, '*/30 * * * *');
   await act(async () => submit());
 
-  const dialog = document.querySelector('.schedules-editor-dialog');
+  const dialog = document.querySelector('.mx-dialog-card');
   assert.ok(dialog, 'the editor stays open');
-  assert.equal(dialog.querySelector('.schedules-field [role="alert"]'), null);
+  assert.equal(dialog.querySelector('.mx-row [role="alert"]'), null);
   assert.equal(cron().getAttribute('aria-invalid'), null);
-  const footer = dialog.querySelector('footer');
+  const footer = dialog.querySelector('.mx-dialog-notes');
   assert.match(footer.textContent, /Couldn't save the schedule\./);
   await act(async () => footer.querySelector('[aria-expanded]').click());
   assert.match(footer.querySelector('.error-notice-details').textContent, /schedule name contains invalid character/);
@@ -356,7 +356,7 @@ test('a reopened schedule shows its audio and video as chips and saves them agai
     return { value: capability === 'saveSchedule' ? mediaSchedule() : null };
   });
   await act(async () => document.querySelector('.routines-open').click());
-  const cards = [...document.querySelectorAll('.schedules-editor-dialog .attachment-card')];
+  const cards = [...document.querySelectorAll('.mx-dialog-card .attachment-card')];
   assert.deepEqual(
     cards.map((card) => card.querySelector('svg.lucide').getAttribute('class')),
     ['lucide lucide-music', 'lucide lucide-video']
@@ -392,7 +392,7 @@ async function mountStoredFiles(t, save = () => null) {
     },
   };
   await act(async () => document.querySelector('.routines-open').click());
-  const cards = () => [...document.querySelectorAll('.schedules-editor-dialog .attachment-card')];
+  const cards = () => [...document.querySelectorAll('.mx-dialog-card .attachment-card')];
   const argsOf = (name) => calls.filter(([capability]) => capability === name).map(([, args]) => args);
   return { ...view, reads, cards, argsOf };
 }
@@ -437,7 +437,7 @@ test('a save naming a file the PC no longer has says which one to take out', asy
     throw Object.assign(new Error('blobNotFound'), { detail: { kind: 'rpc', reason: data.reason, data } });
   });
   await act(async () => submit());
-  const notice = document.querySelector('.schedules-editor-dialog footer .error-notice');
+  const notice = document.querySelector('.mx-dialog-notes .error-notice');
   assert.match(notice.textContent, /Couldn't save the schedule\./);
   assert.equal(
     notice.querySelector('.error-notice-recovery')?.textContent,
@@ -477,7 +477,7 @@ test("the editor says when the model a schedule's files go to takes none of them
   for (const { name } of schedules) {
     const open = [...document.querySelectorAll('.routines-open')].find((item) => item.textContent.includes(name));
     await act(async () => open.click());
-    said[name] = document.querySelector('.schedules-editor-dialog .schedules-field-error')?.textContent ?? '';
+    said[name] = document.querySelector('.mx-dialog-card .mx-field-note[data-error]')?.textContent ?? '';
     await act(async () => document.querySelector('[aria-label="Close schedule editor"]').click());
   }
   const refusal = (model) => `${model} can't take audio or video. Choose another model or remove memo.mp3, clip.mp4.`;
@@ -502,7 +502,7 @@ test('Mixy without a model of its own is judged by the Main model', async (t) =>
   await act(async () => document.querySelector('.routines-open').click());
   await act(async () => new Promise(setImmediate));
   assert.equal(
-    document.querySelector('.schedules-editor-dialog .schedules-field-error')?.textContent,
+    document.querySelector('.mx-dialog-card .mx-field-note[data-error]')?.textContent,
     "deaf can't take audio. Choose another model or remove memo.mp3."
   );
 });
@@ -519,7 +519,7 @@ test("a save the core refuses shows the core's reason under the headline, once",
   });
   await act(async () => document.querySelector('.routines-open').click());
   await act(async () => submit());
-  const notice = document.querySelector('.schedules-editor-dialog footer .error-notice');
+  const notice = document.querySelector('.mx-dialog-notes .error-notice');
   assert.match(notice.textContent, /Couldn't save the schedule\./);
   assert.equal(notice.querySelector('.error-notice-recovery')?.textContent, words);
   assert.equal(notice.querySelector('[aria-expanded]'), null, 'nothing more is held back');
@@ -572,7 +572,7 @@ test('an interval opens with its values, follows its fields and saves its minute
     return { value: null };
   });
   const { trigger, saveButton, choose, type } = frequencyControls(document, window);
-  const field = (label) => document.querySelector(`.schedules-editor-dialog input[aria-label="${label}"]`);
+  const field = (label) => document.querySelector(`.mx-dialog-card input[aria-label="${label}"]`);
   assert.match(document.querySelector('.routines-open').textContent, /Every 5 hours 5 minutes/);
   await act(async () => document.querySelector('.routines-open').click());
   assert.equal(trigger().textContent, 'Interval');
@@ -580,7 +580,7 @@ test('an interval opens with its values, follows its fields and saves its minute
     [field('Hours').value, field('Minutes').value, field('First run').value.slice(0, 16)],
     ['5', '5', '2030-01-01T15:00']
   );
-  assert.equal(document.querySelector('.schedules-editor-dialog form small'), null, 'the fields carry no notes');
+  assert.equal(document.querySelector('.mx-dialog-card form small'), null, 'the fields carry no notes');
   await act(async () => submit());
   assert.deepEqual([saves[0].everyMinutes, saves[0].firstAt], [305, firstAt], 'an untouched first run stays whole');
   assert.equal('time' in saves[0] || 'at' in saves[0], false);

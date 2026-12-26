@@ -13,6 +13,7 @@ import { linkRangeAt, PROGRAMMATIC } from './rich-markdown-document';
 import { createRichMarkdownExtensions } from './rich-markdown-extensions';
 import { headingForAnchor, readHeadings } from '../editor-markdown-outline';
 import { openWebLinkInSystemBrowser } from '../MarkdownLink';
+import { Button } from '../ui/primitives';
 import { richMarkdownLinkTarget } from './rich-markdown-links';
 import type { RichMarkdownModelSync } from './rich-markdown-model-sync';
 import { pasteRichMarkdown } from './rich-markdown-paste';
@@ -345,9 +346,9 @@ export default function RichMarkdownEditor(props: RichMarkdownEditorProps) {
         {held !== null ? (
           <div className="rich-markdown-held" role="alert">
             <span>{held}</span>
-            <button type="button" onClick={discardHeld}>
+            <Button size="sm" onClick={discardHeld}>
               {t('Discard edit')}
-            </button>
+            </Button>
           </div>
         ) : null}
         {search ? (

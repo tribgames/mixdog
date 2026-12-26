@@ -1,0 +1,406 @@
+/* The frame of every popup (dialog.tsx). The scrim is the one of desktop/30-dialogs.css. `:not(#_)`: see field.css. */
+.mx-dialog-room {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+/* Over an open popover (standAbove): what the dialog itself opens comes after it, and over it. */
+.mx-dialog-layer[data-raised] ~ * {
+  --mx-menu-z-index: 10030;
+}
+.mx-dialog-card {
+  --edge: 40px;
+  --head: 64px;
+  box-sizing: border-box;
+  width: min(var(--card), 100%);
+  min-width: 0;
+  min-height: 0;
+  max-height: min(720px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: var(--mx-popup-border);
+  border-radius: var(--mx-sheet-radius);
+  outline: 0;
+  color: var(--mx-text);
+  background: var(--mx-popup-bg);
+  box-shadow: var(--mx-popup-shadow);
+  font: var(--mx-weight-regular) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
+  text-align: start;
+  animation: mx-dialog-in var(--mx-motion-chrome);
+}
+.mx-dialog-card.is-large {
+  --card: 1040px;
+  --edge: 20px;
+}
+.mx-dialog-card.is-middle {
+  --card: 800px;
+}
+.mx-dialog-card:is(.is-large, .is-tall) {
+  height: min(760px, 100%);
+  max-height: none;
+}
+.mx-dialog-card:is(.is-small, .is-question) {
+  --card: 520px;
+  --edge: 24px;
+  --head: 60px;
+  --group-inset: 16px;
+}
+.mx-dialog-card.is-question {
+  --card: 400px;
+}
+
+.mx-dialog-head {
+  flex: none;
+  box-sizing: border-box;
+  min-height: var(--head);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: var(--edge) 16px;
+}
+.is-large > .mx-dialog-head {
+  gap: 16px;
+}
+.mx-dialog-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.is-large > .mx-dialog-head > .mx-dialog-name {
+  gap: 16px;
+}
+.mx-dialog-name > h2 {
+  min-width: 0;
+  margin: 0;
+  color: var(--mx-text);
+  font: var(--mx-weight-semibold) var(--mx-font-page-title) / var(--mx-line-page-title) var(--mx-font-sans);
+  letter-spacing: var(--mx-tracking-tight);
+  overflow-wrap: anywhere;
+}
+.is-large > .mx-dialog-head > .mx-dialog-name > h2 {
+  flex: none;
+}
+.mx-dialog-name > h2 > button:not(#_) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  text-decoration: underline dotted 1.5px color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 6px;
+}
+.mx-dialog-name > h2 > button:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+:is(.is-small, .is-question) > .mx-dialog-head {
+  align-items: flex-start;
+  padding-block: 16px 9px;
+}
+:is(.is-small, .is-question) > .mx-dialog-head > :is(.mx-dialog-name, .mx-dialog-tools) {
+  min-height: 32px;
+}
+:is(.is-small, .is-question) > .mx-dialog-head > .mx-dialog-name > h2 {
+  font-size: calc(16px * var(--mx-content-scale, 1));
+  line-height: calc(24px * var(--mx-content-scale, 1));
+}
+.mx-dialog-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--mx-icon-muted);
+}
+.mx-dialog-icon > svg {
+  width: 18px;
+  height: 18px;
+}
+.mx-dialog-tools {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mx-dialog-close:not(#_) {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-icon-muted);
+  background: none;
+  cursor: pointer;
+}
+.mx-dialog-close:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.mx-dialog-close:not(#_):disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: -1px;
+}
+
+.mx-dialog-main {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.mx-dialog-main:not(.is-flush) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 8px calc(var(--edge) - var(--mx-scrollbar-gutter)) 28px var(--edge);
+}
+.mx-dialog-main:not(.is-flush):dir(rtl) {
+  padding-inline: var(--edge) calc(var(--edge) - var(--mx-scrollbar-gutter));
+}
+.mx-dialog-main.is-flush {
+  display: flex;
+  flex-direction: column;
+}
+.is-large > .mx-dialog-main:not(.is-flush) {
+  padding-block: 4px 20px;
+}
+:is(.is-small, .is-question) > .mx-dialog-main:not(.is-flush) {
+  padding-block: 2px 24px;
+}
+:is(.is-small, .is-question) > .mx-dialog-main:not(.is-flush):not(:last-child) {
+  padding-bottom: 4px;
+}
+.mx-dialog-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+:is(.is-small, .is-question) > .mx-dialog-main > .mx-dialog-content {
+  gap: 20px;
+}
+.mx-dialog-text {
+  margin: 0;
+  color: var(--mx-text-muted);
+  overflow-wrap: anywhere;
+  /* A text built as lines (a list of files) keeps them. */
+  white-space: pre-line;
+}
+.mx-dialog-text:lang(ko) {
+  word-break: keep-all;
+}
+
+.mx-dialog-notes {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  display: grid;
+  gap: 8px;
+  padding: 12px var(--edge) 0;
+}
+.mx-dialog-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 16px var(--edge) 24px;
+}
+.mx-dialog-gap {
+  flex: 1 1 0;
+}
+:is(.is-large, .is-middle) > .mx-dialog-foot {
+  padding-block: 14px;
+}
+.is-middle > :is(.mx-dialog-notes, .mx-dialog-foot),
+.mx-dialog-card[data-more] > :is(.mx-dialog-notes, .mx-dialog-foot) {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.mx-dialog-notes + .mx-dialog-foot.mx-dialog-foot {
+  border-top: 0;
+}
+
+/* The list beside a large one's page, as the settings' own. */
+.mx-dialog-card.has-rail {
+  --edge: 40px;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto auto / 240px minmax(0, 1fr);
+}
+.has-rail > :not(.mx-dialog-rail) {
+  grid-column: 2;
+}
+.mx-dialog-rail {
+  grid-area: 1 / 1 / -1 / 2;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+  border-inline-end: var(--mx-hairline) solid var(--mx-border-muted);
+  background: var(--mx-window-band);
+}
+
+/* Its children lie under its head, to the card's edges; the title is only read out. */
+.mx-dialog-card.is-poster {
+  --top: 12px;
+  position: relative;
+}
+.mx-dialog-card.is-poster > .mx-dialog-head {
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  align-items: center;
+  min-height: 0;
+  padding: var(--top);
+  pointer-events: none;
+}
+.mx-dialog-card.is-poster > .mx-dialog-head > .mx-dialog-name {
+  min-height: 0;
+}
+.mx-dialog-card.is-poster > .mx-dialog-head button {
+  pointer-events: auto;
+}
+.is-poster > .mx-dialog-head > .mx-dialog-name > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.is-poster > .mx-dialog-main {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  /* What scrolls gives the finger to the browser every way again, whatever the card around it says. */
+  touch-action: inherit;
+}
+
+/* The ground stands already, and so does the plate: only what lies on it comes. */
+.mx-dialog-room[data-follows]:not(#_),
+.mx-dialog-room[data-follows] > .mx-dialog-card {
+  animation: none;
+}
+.mx-dialog-room[data-follows] > .mx-dialog-card > * {
+  animation: mx-scrim-in var(--mx-motion-slow) var(--mx-ease-standard);
+}
+/* LEAVES_MS. */
+.mx-dialog-room[data-leaving]:not(#_) {
+  animation: mx-dialog-out 180ms var(--mx-ease-exit) both;
+}
+@keyframes mx-dialog-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* A phone: everything but a question is a page of its own behind a back arrow. */
+html[data-mixdog-mobile-tabs] .mx-dialog-room[data-fill]:not(#_) {
+  bottom: auto;
+  height: var(--mx-visible-height);
+  place-items: stretch;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
+  background: var(--mx-popup-bg);
+}
+html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .mx-dialog-room[data-fill]:not(#_) {
+  padding-bottom: 0;
+}
+[data-fill] > .mx-dialog-card.mx-dialog-card {
+  --edge: 16px;
+  --head: 64px;
+  --group-inset: 14px;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-head {
+  align-items: center;
+  gap: 4px;
+  padding-block: 12px 0;
+  padding-inline: 4px 16px;
+}
+[data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-head > .mx-dialog-name > h2 {
+  font-size: var(--mx-font-page-title);
+  line-height: var(--mx-line-page-title);
+}
+[data-fill] > .mx-dialog-card .mx-dialog-close:not(#_) {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+}
+[data-fill] > .mx-dialog-card .mx-dialog-close:not(#_):dir(rtl) > svg {
+  transform: scaleX(-1);
+}
+[data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-main:not(.is-flush) {
+  padding-block: 20px 32px;
+}
+[data-fill] > .mx-dialog-card > .mx-dialog-main > .mx-dialog-content.mx-dialog-content {
+  gap: 28px;
+}
+[data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-foot {
+  padding: 12px 16px 16px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+[data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-notes + .mx-dialog-foot {
+  border-top: 0;
+}
+[data-fill] > .mx-dialog-card > .mx-dialog-notes {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+[data-fill] > .mx-dialog-card > .mx-dialog-foot > .mx-dialog-gap {
+  display: none;
+}
+[data-fill] > .mx-dialog-card > .mx-dialog-foot > :last-child:not(#_) {
+  flex: 1 1 0;
+  min-width: max-content;
+}
+html[data-mixdog-mobile-tabs] .is-question > .mx-dialog-head {
+  padding-inline-end: 8px;
+}
+html[data-mixdog-mobile-tabs] .is-question > .mx-dialog-head > .mx-dialog-close:not(#_) {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+  margin-block: -6px;
+}
+/* A sheet at the foot of the screen. Up and down the finger scrolls it, or pulls it away (pull-away.ts). */
+html[data-mixdog-mobile-tabs] .mx-dialog-room[data-poster]:not(#_) {
+  place-items: end stretch;
+  padding: 0;
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
+  --top: 16px;
+  width: 100%;
+  max-height: calc(var(--mx-visible-height) * 0.9);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border: 0;
+  border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
+  box-shadow: 0 -8px 28px rgb(0 0 0 / 32%);
+  touch-action: pan-y;
+  animation: mx-sheet-in var(--mx-motion-slow) var(--mx-ease-emphasized);
+  transition: translate var(--mx-motion-slow) var(--mx-ease-emphasized);
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster[data-pulled] {
+  transition: none;
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-room[data-leaving] > .mx-dialog-card.is-poster {
+  animation: mx-dialog-sink 180ms var(--mx-ease-exit) both;
+}
+@keyframes mx-dialog-sink {
+  to {
+    transform: translateY(100%);
+  }
+}

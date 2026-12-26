@@ -4,7 +4,8 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { caughtNotice, ErrorNotice, screenNoticeProps } from '../ErrorNotice';
 import { t } from '../i18n';
 import { sshDiagnosticsCopy, sshDiagnosticsLog, sshServerLog } from '../connections-core-api';
-import { ConnDialog } from './connection-dialogs';
+import { Dialog } from '../ui/dialog';
+import { Button } from '../ui/primitives';
 
 type Mode = 'connection' | 'server';
 
@@ -95,44 +96,27 @@ export function SshLogDialog({ reference, name, onClose }: { reference: string; 
   const { loaded, copied, copy } = useSshLog(reference, mode);
 
   return (
-    <ConnDialog
+    <Dialog
+      size="middle"
       title={logTitle(mode)}
-      description={name}
-      onEscape={onClose}
-      footer={
+      text={name}
+      onClose={onClose}
+      left={
         <>
-          {mode === 'connection' ? (
-            <button type="button" className="conn-link" onClick={() => setMode('server')}>
-              {t('Fetch server log')}
-            </button>
-          ) : (
-            <button type="button" className="conn-link" onClick={() => setMode('connection')}>
-              {t('Connection log')}
-            </button>
-          )}
-          <span className="conn-grow" />
+          <Button variant="quiet" onClick={() => setMode(mode === 'connection' ? 'server' : 'connection')}>
+            {mode === 'connection' ? t('Fetch server log') : t('Connection log')}
+          </Button>
           {mode === 'connection' && (
-            <button
-              type="button"
-              className="conn-btn"
-              onClick={() => copy('diagnostics', sshDiagnosticsCopy(reference))}
-            >
+            <Button variant="quiet" onClick={() => copy('diagnostics', sshDiagnosticsCopy(reference))}>
               {t('Copy diagnostics')}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            className="conn-btn"
-            disabled={!loaded?.copyText}
-            onClick={() => copy('log', loaded?.copyText ?? '')}
-          >
+          <Button variant="quiet" disabled={!loaded?.copyText} onClick={() => copy('log', loaded?.copyText ?? '')}>
             {t('Copy')}
-          </button>
-          <button type="button" className="conn-btn conn-btn--primary" onClick={onClose}>
-            {t('Close')}
-          </button>
+          </Button>
         </>
       }
+      cancel={t('Close')}
     >
       <p className="conn-note">
         {t('Server addresses and user names are hidden when you copy. Check the content before sharing.')}
@@ -141,6 +125,6 @@ export function SshLogDialog({ reference, name, onClose }: { reference: string; 
       <div className="conn-field-msg" role="status">
         {copiedMessage(copied)}
       </div>
-    </ConnDialog>
+    </Dialog>
   );
 }

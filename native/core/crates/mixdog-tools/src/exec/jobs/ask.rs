@@ -7,6 +7,8 @@
 use std::sync::OnceLock;
 
 use mixdog_core_api::domain::process::OutputFilter;
+use mixdog_core_api::domain::process::PtyInput;
+use mixdog_rt::LaneToken;
 use tokio::time::Instant;
 
 use super::super::invocation::POWERSHELL_LAST_EXIT_MARKER_PREFIX;
@@ -20,6 +22,8 @@ const QUIET: Duration = Duration::from_millis(700);
 /// The time between the two looks at what the processes use, while they work doubled up to [`LOOK_LONGEST`].
 const LOOK: Duration = Duration::from_millis(300);
 const LOOK_LONGEST: Duration = Duration::from_secs(5);
+/// The system tells whether a program reads its terminal ([`ProcessManager::pty_is_read`]).
+const TELLS_READS: bool = cfg!(target_os = "linux");
 /// How soon lines that may still change are looked at again.
 const SETTLING: Duration = Duration::from_millis(250);
 /// How long a person may take for one answer; a sign-in the user is handed waits as long.
@@ -30,8 +34,8 @@ const LONGEST_ANSWER: usize = 4_096;
 /// The ended prompts kept to tell a late reply what became of its prompt.
 const ENDED_KEPT: usize = 64;
 
-static YES_NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[(]\s*(y|yes)\s*[/,|]\s*no?\s*[\])]").expect("static pattern"));
-static ANY_KEY: LazyLock<Regex> =
+static YES_NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[(]\s*(?:y|yes)\s*[/,|]\s*no?\s*[\])]").expect("static pattern"));
+pub(super) static ANY_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:press|hit)\s+\W?(?:any key|a key|enter|return)\b|아무\s*키|엔터").expect("static pattern"));
 static CODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:otp|2fa|mfa|totp)\b|\b(?:one[- ]time|verification|authenticat\w+|security|two[- ]factor|\d{1,2}[- ]digit)\b.*\b(?:code|password|pin)\b|\bcode\b.*\b\d{1,2}[- ]digits?\b|인증\s*(?:코드|번호)|認証コード|验证码")
@@ -41,8 +45,7 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)pass\s?(?:word|phrase|code)|\b(?:pin|secret|token|api[ _-]?key|private key)\b|비밀\s*번호|암호|패스워드|パスワード|密码|密碼")
         .expect("static pattern")
 });
-static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(\d{1,2})(?:[- ]?digits?\b|\s*자리)").expect("static pattern"));
-/// `choice`'s own list (`[Y,N]?`): it takes one key, without an Enter.
+/// `choice`'s own list (`[Y,N]?`).
 static ONE_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\w(?:,\w)+\]\?$").expect("static pattern"));
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,7 +91,6 @@ pub struct ShellPrompt {
     /// What the command said to the previous answer.
     pub reply: Option<String>,
     pub kind: PromptKind,
-    pub digits: Option<u8>,
     /// It takes an answer; `false` for an ordinary command, which can only be stopped or run again.
     pub interactive: bool,
     /// [`PromptReply::RunInteractively`] is offered.
@@ -214,31 +216,27 @@ struct Book {
 }
 
 /// The open prompts of a runtime, one a command at the most.
+#[derive(Default)]
 pub(super) struct PromptBook {
     book: Mutex<Book>,
     changed: watch::Sender<u64>,
 }
 
-impl Default for PromptBook {
-    fn default() -> Self {
-        Self { book: Mutex::default(), changed: watch::channel(0).0 }
-    }
-}
-
 impl Book {
-    fn close(&mut self, at: usize, end: PromptEnd, by: Option<&str>) -> ShellPrompt {
+    fn close(&mut self, at: usize, end: PromptEnd, by: Option<&str>) -> EndedPrompt {
         let prompt = self.open.remove(at).prompt;
-        self.ended.push_back(EndedPrompt { id: prompt.id.clone(), owner: prompt.owner.clone(), end, by: by.map(str::to_owned) });
+        let ended = EndedPrompt { id: prompt.id, owner: prompt.owner, end, by: by.map(str::to_owned) };
+        self.ended.push_back(ended.clone());
         if self.ended.len() > ENDED_KEPT {
             self.ended.pop_front();
         }
-        prompt
+        ended
     }
 }
 
 /// How far the look at an interactive command's last line came.
 #[derive(Default)]
-pub(super) struct Look {
+struct Look {
     revision: u64,
     used: Option<(Instant, Option<TreeUse>)>,
     pause: Duration,
@@ -293,7 +291,7 @@ impl Job {
     }
 
     pub(in crate::exec) fn offer_rerun(&self, rerun: Rerun) {
-        let _ = self.rerun.set(rerun);
+        let _ = self.rerun.set(Arc::new(rerun));
     }
 }
 
@@ -342,9 +340,8 @@ impl ExecRuntime {
                 id: format!("{}:{}", job.id, book.asked),
                 task_id: job.id.clone(),
                 owner: job.owner.clone(),
-                command: mixdog_js::slice_utf16(&job.shown_command(), SHOWN_COMMAND),
+                command: shown_command(job),
                 cwd: job.cwd.clone(),
-                digits: (kind == PromptKind::Code).then(|| DIGITS.captures(&question).and_then(|found| found[1].parse().ok())).flatten(),
                 question,
                 reply: line.reply,
                 kind,
@@ -368,7 +365,7 @@ impl ExecRuntime {
             let Some(at) = book.open.iter().position(|open| open.prompt.task_id == job.id && seen != Some(open.seen)) else { return false };
             book.close(at, end, None);
         }
-        job.replied(None);
+        job.replied((end == PromptEnd::Expired).then_some(InputNote::Expired));
         self.prompts_changed();
         true
     }
@@ -391,52 +388,58 @@ impl ExecRuntime {
 
     /// A person's reply to prompt `id`, from the device `by`. The first one for a prompt that still stands takes it.
     pub async fn reply_to_prompt(&self, processes: &Arc<dyn ProcessManager>, id: &str, reply: PromptReply, by: &str) -> Result<PromptOutcome, PromptRefusal> {
-        let (job, note, typed) = {
+        let (mut typed, mut again) = (None, None);
+        let (job, ended, note) = {
             let mut book = lock(&self.prompts.book);
             let Some(at) = book.open.iter().position(|open| open.prompt.id == id) else {
                 return Ok(book.ended.iter().find(|ended| ended.id == id).cloned().map_or(PromptOutcome::Gone, PromptOutcome::Ended));
             };
             let Some(job) = self.get_by_id(&book.open[at].prompt.task_id) else { return Ok(PromptOutcome::Gone) };
             let open = &book.open[at];
-            let (end, note, typed) = match reply {
-                PromptReply::Dismiss => (PromptEnd::Dismissed, None, None),
-                PromptReply::Stop => (PromptEnd::Stopped, Some(InputNote::Stopped), None),
+            let (end, note) = match reply {
+                PromptReply::Dismiss => (PromptEnd::Dismissed, None),
+                PromptReply::Stop => (PromptEnd::Stopped, Some(InputNote::Stopped)),
                 PromptReply::RunInteractively => {
                     let Some(rerun) = job.rerun.get().filter(|_| open.prompt.can_rerun) else { return Err(PromptRefusal::NotOffered) };
-                    (PromptEnd::RunAgain, Some(InputNote::RunAgain(rerun.task_id.clone())), None)
+                    again = Some(rerun.clone());
+                    (PromptEnd::RunAgain, Some(InputNote::RunAgain(rerun.task_id.clone())))
                 }
-                PromptReply::Text(answer) | PromptReply::Secret(answer) if !open.prompt.interactive => {
-                    drop(answer);
-                    return Err(PromptRefusal::NotOffered);
-                }
+                PromptReply::Text(_) | PromptReply::Secret(_) if !open.prompt.interactive => return Err(PromptRefusal::NotOffered),
                 PromptReply::Text(_) if open.prompt.kind.secret() => return Err(PromptRefusal::SecretOnly),
                 PromptReply::Text(ref answer) | PromptReply::Secret(ref answer) => {
                     if answer.0.chars().any(char::is_control) || mixdog_js::utf16_len(&answer.0) > LONGEST_ANSWER {
                         return Err(PromptRefusal::BadAnswer);
                     }
-                    let answer = as_typed(&open.prompt, &answer.0);
+                    let input = processes.pty_input(&job.handle);
                     let secret = matches!(reply, PromptReply::Secret(_)).then_some(answer.0.as_str());
-                    if !job.pty.get().is_some_and(|pty| pty.text.answer_at(open.seen, secret)) {
-                        book.close(at, PromptEnd::Withdrawn, None);
-                        let ended = book.ended.back().cloned();
+                    // The terminal began to hide what is typed after the question was shown.
+                    if secret.is_none() && input.is_some_and(|input| input.hidden) {
+                        book.open[at].prompt.kind = PromptKind::Password;
                         drop(book);
-                        job.replied(None);
                         self.prompts_changed();
-                        return Ok(ended.map_or(PromptOutcome::Gone, PromptOutcome::Ended));
+                        return Err(PromptRefusal::SecretOnly);
                     }
-                    (PromptEnd::Answered, Some(InputNote::Answered), Some(keys(&open.prompt, answer)))
+                    if job.pty.get().is_some_and(|pty| pty.text.answer_at(open.seen, secret)) {
+                        let enter = if takes_enter(input, &open.prompt.question, &answer.0) { "\r" } else { "" };
+                        typed = Some(format!("{}{enter}", answer.0).into_bytes());
+                        (PromptEnd::Answered, Some(InputNote::Answered))
+                    } else {
+                        (PromptEnd::Withdrawn, None)
+                    }
                 }
             };
-            book.close(at, end, Some(by));
+            let ended = book.close(at, end, (end != PromptEnd::Withdrawn).then_some(by));
             if end == PromptEnd::Dismissed {
                 job.state().closed_to_prompts = true;
             }
-            (job, note, typed)
+            (job, ended, note)
         };
         let ends = note.as_ref().is_some_and(InputNote::ended);
-        let run_again = matches!(note, Some(InputNote::RunAgain(_)));
         job.replied(note);
         self.prompts_changed();
+        if ended.end == PromptEnd::Withdrawn {
+            return Ok(PromptOutcome::Ended(ended));
+        }
         if let Some(typed) = typed {
             // A program that ended meanwhile takes no answer; its end is told by itself.
             let _ = processes.write_stdin_whole(&job.handle, typed).await;
@@ -445,17 +448,16 @@ impl ExecRuntime {
             // A kill of a process that just exited is not an error.
             let _ = processes.kill(&job.handle);
         }
-        if run_again {
-            self.run_again(job);
+        if let Some(rerun) = again {
+            self.run_again(job, rerun);
         }
         Ok(PromptOutcome::Accepted)
     }
 
     /// Starts `job`'s command again once its process is gone; its owner is told when that fails.
-    fn run_again(&self, job: Arc<Job>) {
+    fn run_again(&self, job: Arc<Job>, rerun: Arc<Rerun>) {
         let (notifier, settled) = (self.config.notifier.clone(), self.kill_verify());
         mixdog_rt::spawn("shell-run-again", TaskClass::Work, async move {
-            let Some(rerun) = job.rerun.get() else { return };
             let started = match mixdog_rt::time::timeout(settled, job.settled()).await {
                 Ok(()) => (rerun.start)().await,
                 Err(_) => Err("the first run could not be ended".to_owned()),
@@ -526,11 +528,9 @@ impl ExecRuntime {
 
     /// Nobody answered `job` in time: it is ended, unless a person's reply took the prompt first.
     pub(in crate::exec) fn expire_prompt(&self, job: &Job, processes: &Arc<dyn ProcessManager>) {
-        if !self.end_prompt(job, PromptEnd::Expired, None) {
-            return;
+        if self.end_prompt(job, PromptEnd::Expired, None) {
+            let _ = processes.kill(&job.handle);
         }
-        job.replied(Some(InputNote::Expired));
-        let _ = processes.kill(&job.handle);
     }
 
     /// One look at an interactive command's last line: when to look again without output.
@@ -556,16 +556,41 @@ impl ExecRuntime {
             return None;
         }
         let (line, quiet) = text.last_line().filter(|(line, _)| line.revision == revision)?;
-        let reads_as_question = prompt::asks(&line.text) || line.text.ends_with([':', '：', '?', '？', '>', '›', '»']);
-        let needed = match (line.open, reads_as_question) {
-            (true, true) => QUIET,
-            // The command was said to ask: a line left open, or a question with its end, is one after a while.
-            (true, false) | (false, true) => Duration::from_millis(prompt::PROMPT_QUIET_MS),
-            (false, false) => return None,
-        };
-        if quiet < needed {
-            return Some(needed - quiet);
+        let first = if TELLS_READS { LOOK } else { Duration::ZERO };
+        if quiet < first {
+            return Some(first - quiet);
         }
+        if !(TELLS_READS && self.terminal_is_read(job, processes).await) {
+            let needed = match (line.open, prompt::asks(&line.text, true)) {
+                (true, true) => QUIET,
+                // The command was said to ask: a line left open, or a question with its end, is one after a while.
+                (true, false) | (false, true) => Duration::from_millis(prompt::PROMPT_QUIET_MS),
+                (false, false) => return None,
+            };
+            if quiet < needed {
+                return Some(needed - quiet);
+            }
+            if let Some(pause) = self.still_works(job, look).await {
+                return Some(pause);
+            }
+        }
+        look.asked = Some(Instant::now());
+        let hidden = processes.pty_input(&job.handle).is_some_and(|input| input.hidden);
+        self.ask(job, line, true, hidden);
+        Some(self.answer_wait())
+    }
+
+    /// Whether a program blocks reading `job`'s terminal: it waits for input, whatever its last line says.
+    async fn terminal_is_read(&self, job: &Job, processes: &Arc<dyn ProcessManager>) -> bool {
+        let (processes, handle) = (processes.clone(), job.handle.clone());
+        match self.config.lanes.maintenance.submit(&CancellationToken::new(), move |_| processes.pty_is_read(&handle)) {
+            Ok(reading) => reading.await.unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
+    /// When to look again at a command that worked since the last look; `None` once it was idle.
+    async fn still_works(&self, job: &Arc<Job>, look: &mut Look) -> Option<Duration> {
         let used = self.read_activity(std::slice::from_ref(job)).await.pop().flatten();
         let now = Instant::now();
         let before = look.used.replace((now, used));
@@ -574,16 +599,11 @@ impl ExecRuntime {
             // What it uses cannot be told: its silence decides.
             _ => true,
         });
-        if !idle {
-            let pause = look.pause;
-            if before.is_some() {
-                look.pause = (pause * 2).min(LOOK_LONGEST);
-            }
-            return Some(pause);
+        let pause = look.pause;
+        if !idle && before.is_some() {
+            look.pause = (pause * 2).min(LOOK_LONGEST);
         }
-        look.asked = Some(now);
-        self.ask(job, line, true, processes.pty_hides_input(&job.handle));
-        Some(self.answer_wait())
+        (!idle).then_some(pause)
     }
 }
 
@@ -613,32 +633,22 @@ fn take_last_exit_code(output: &mut String) -> Option<i32> {
     None
 }
 
-/// `answer` as it is typed at `prompt`: a bare `y` or `n` spelled out where the question asks for the word.
-fn as_typed(prompt: &ShellPrompt, answer: &str) -> TypedSecret {
-    let mut typed = answer.to_owned();
-    let words = YES_NO.captures(&prompt.question).is_some_and(|found| found[1].eq_ignore_ascii_case("yes"));
-    if prompt.kind == PromptKind::YesNo && words {
-        match typed.as_str() {
-            "y" => typed.push_str("es"),
-            "n" => typed.push('o'),
-            _ => {}
-        }
-    }
-    TypedSecret(typed)
+/// The command of `job` as a person is shown it; a cut is told.
+fn shown_command(job: &Job) -> String {
+    let command = job.written_command();
+    let shown = mixdog_js::slice_utf16(&command, SHOWN_COMMAND);
+    if shown.len() < command.len() { format!("{shown}…") } else { shown }
 }
 
-/// The keys of `answer`: Enter behind it unless one key is read.
-fn keys(prompt: &ShellPrompt, answer: TypedSecret) -> Vec<u8> {
-    let mut typed = answer.0;
-    if !ONE_KEY.is_match(&prompt.question) {
-        typed.push('\r');
-    }
-    typed.into_bytes()
+/// Whether Enter goes behind `answer` to a program with this `input`; an empty answer is the key itself. A pseudo-console does not
+/// tell its mode: there only `choice`'s own list is known to be read as one key.
+fn takes_enter(input: Option<PtyInput>, question: &str, answer: &str) -> bool {
+    answer.is_empty() || input.map_or_else(|| !ONE_KEY.is_match(question), |input| !input.single_keys)
 }
 
 /// The pseudo-terminal, its prompts' switches and the way to run again that a [`Job`] keeps.
 pub(super) type PtySlot = OnceLock<PtyJob>;
-pub(super) type RerunSlot = OnceLock<Rerun>;
+pub(super) type RerunSlot = OnceLock<Arc<Rerun>>;
 
 #[cfg(test)]
 mod tests {
@@ -664,8 +674,16 @@ mod tests {
         ] {
             assert_eq!(PromptKind::of(line), kind, "{line}");
         }
-        for (line, digits) in [("인증 코드 6자리:", Some("6")), ("Enter the 8-digit code:", Some("8")), ("OTP:", None)] {
-            assert_eq!(DIGITS.captures(line).map(|found| found[1].to_owned()).as_deref(), digits, "{line}");
+    }
+
+    #[test]
+    fn enter_goes_behind_an_answer_unless_one_key_is_read() {
+        let input = |single_keys| Some(PtyInput { hidden: false, single_keys });
+        for (input, question, enter) in
+            [(input(false), "Proceed [Y,N]?", true), (input(true), "Name:", false), (None, "Proceed [Y,N]?", false), (None, "Proceed? [y/n]", true)]
+        {
+            assert_eq!(takes_enter(input, question, "y"), enter, "{input:?} {question}");
+            assert!(takes_enter(input, question, ""), "{input:?} {question}");
         }
     }
 

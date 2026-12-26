@@ -23,11 +23,16 @@ import {
 import { subscribeUserTheme, userThemeBubble } from '../appearance/user-theme';
 import { t } from '../i18n';
 import { ACCENT_SWATCHES } from '../skin-manifest';
-import { ActionButton, CompactSwitch, Group } from './capability-controls';
+import { Segmented } from '../ui/segments';
 import type { PanelContext } from './capability-data';
 import { AppearanceChoice } from './appearance-choice';
-import { FontsGroup, SkinRow, ThemeFilesGroup } from './appearance-panel';
+import { FontsGroup, ThemeFilesGroup } from './appearance-panel';
 import './skin-panel.css';
+import { ChipButton } from '../ui/chip';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Slider } from '../ui/slider';
+import { Switch } from '../ui/switch';
 
 /** One bundle of everything the skin page shows, so one subscription re-renders it. */
 function useSkinState() {
@@ -112,61 +117,7 @@ function SkinPreview({
   );
 }
 
-/** A row of pressed/unpressed buttons. */
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange(value: T): void;
-}) {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
-    <div className="skin-seg" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          type="button"
-          key={option.value}
-          aria-pressed={option.value === value}
-          data-value={option.value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function TransparencySlider({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  onChange(value: number): void;
-}) {
-  return (
-    <div className="skin-slider">
-      <input
-        type="range"
-        min={0}
-        max={100}
-        step={1}
-        value={value}
-        aria-label={label}
-        aria-valuetext={`${value}%`}
-        onChange={(event) => onChange(Number(event.currentTarget.value))}
-      />
-      <output className="skin-slider-value">{value}%</output>
-    </div>
-  );
-}
+const percent = (value: number) => `${value}%`;
 
 export function SkinPanel(_props: Partial<PanelContext>) {
   const state = useSkinState();
@@ -182,15 +133,14 @@ export function SkinPanel(_props: Partial<PanelContext>) {
       <Group
         title={t('Appearance')}
         description={t('Saved on this device only. Other devices keep their own skin.')}
-        actions={<ActionButton onClick={resetSkin}>{t('Reset to defaults')}</ActionButton>}
+        actions={<Button onClick={resetSkin}>{t('Reset to defaults')}</Button>}
       >
         <AppearanceChoice onPreview={setHover} />
       </Group>
       {active && (
         <Group title={t('Fine tuning')}>
-          <SkinRow title={t('Panel color')} description={t('Color of sidebar and message panels.')}>
+          <Row title={t('Panel color')} description={t('Color of sidebar and message panels.')} layout="auto">
             <Segmented<SkinPlate>
-              label={t('Panel color')}
               value={state.plate}
               options={[
                 { value: 'light', label: t('Light glass') },
@@ -199,38 +149,26 @@ export function SkinPanel(_props: Partial<PanelContext>) {
               ]}
               onChange={setSkinPlate}
             />
-          </SkinRow>
-          <SkinRow
+          </Row>
+          <Row
             title={t('Outer panels transparency')}
             description={t('Transparency of the frame, sidebar, and side dock.')}
           >
-            <TransparencySlider
-              label={t('Outer panels transparency')}
-              value={state.outerTransparency}
-              onChange={setSkinOuterTransparency}
-            />
-          </SkinRow>
-          <SkinRow
-            title={t('Main panel transparency')}
-            description={t('Transparency of the conversation area and cards.')}
+            <Slider value={state.outerTransparency} format={percent} onChange={setSkinOuterTransparency} />
+          </Row>
+          <Row title={t('Main panel transparency')} description={t('Transparency of the conversation area and cards.')}>
+            <Slider value={state.mainTransparency} format={percent} onChange={setSkinMainTransparency} />
+          </Row>
+          <Row
+            title={t('Accent color')}
+            description={t('Colors New task, send buttons, and input border.')}
+            layout="auto"
           >
-            <TransparencySlider
-              label={t('Main panel transparency')}
-              value={state.mainTransparency}
-              onChange={setSkinMainTransparency}
-            />
-          </SkinRow>
-          <SkinRow title={t('Accent color')} description={t('Colors New task, send buttons, and input border.')}>
             {/* biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the swatch row; only the group role is wanted */}
             <div className="skin-swatches" role="group" aria-label={t('Accent color')}>
-              <button
-                type="button"
-                className="skin-swatch-auto"
-                aria-pressed={state.accent === null}
-                onClick={() => setSkinAccent(null)}
-              >
+              <ChipButton pressed={state.accent === null} onChange={() => setSkinAccent(null)}>
                 {t('From the picture')}
-              </button>
+              </ChipButton>
               {ACCENT_SWATCHES.map((swatch) => (
                 <button
                   type="button"
@@ -244,15 +182,10 @@ export function SkinPanel(_props: Partial<PanelContext>) {
                 />
               ))}
             </div>
-          </SkinRow>
-          <SkinRow title={t('Background photo')}>
-            <CompactSwitch
-              label={t('Background photo')}
-              checked={state.photo}
-              optimistic={false}
-              onChange={setSkinPhoto}
-            />
-          </SkinRow>
+          </Row>
+          <Row title={t('Background photo')} layout="auto">
+            <Switch checked={state.photo} optimistic={false} onChange={setSkinPhoto} />
+          </Row>
         </Group>
       )}
       <ThemeFilesGroup />

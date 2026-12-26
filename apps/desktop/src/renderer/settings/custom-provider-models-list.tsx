@@ -1,6 +1,9 @@
-import { ChevronDown, Plus, X } from 'lucide-react';
+import { X } from 'lucide-react';
 
 import { t } from '../i18n';
+import { TextField } from '../ui/fields';
+import { Fold, Row } from '../ui/group';
+import { Button, IconButton } from '../ui/primitives';
 
 export interface CustomModel {
   id: string;
@@ -42,21 +45,21 @@ export function CustomProviderModelsList({
   onRemove(model: CustomModel): void;
   onRefresh(): void;
 }) {
+  const listed = editable ? [...rows, ...models.filter((model) => !rows.some((row) => row.id === model.id))] : models;
   return (
-    <details className="settings-custom-models" open={open} onToggle={(event) => onToggle(event.currentTarget.open)}>
-      <summary>
-        <span>{t('Add models manually')}</span>
-        <ChevronDown size={14} aria-hidden="true" />
-      </summary>
-      <p>{t('Optional. Leave empty to discover models automatically.')}</p>
-      <div className="settings-custom-models-add">
-        <input
+    <Fold
+      title={t('Add models manually')}
+      description={t('Optional. Leave empty to discover models automatically.')}
+      open={open}
+      onToggle={onToggle}
+    >
+      <Row title={t('Model ID')} layout="auto">
+        <TextField
+          width={260}
           value={modelDraft}
           disabled={disabled}
           autoComplete="off"
-          aria-label={t('Model ID')}
-          placeholder={t('Model ID')}
-          onChange={(event) => onDraftChange(event.target.value)}
+          onChange={onDraftChange}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -64,64 +67,41 @@ export function CustomProviderModelsList({
             }
           }}
         />
-        <button
-          type="button"
-          className="provider-account-add-button"
-          aria-label={t('Add model')}
-          title={t('Add model')}
-          disabled={disabled || !modelDraft.trim()}
-          onClick={onAdd}
-        >
-          <Plus size={16} aria-hidden="true" />
-        </button>
-      </div>
-      <ul>
-        {(editable ? [...rows, ...models.filter((model) => !rows.some((row) => row.id === model.id))] : models).map(
-          (model) => {
-            const explicit = models.find((item) => item.id === model.id);
-            const backed = rows.some((row) => row.id === model.id);
-            return (
-              <li className={`extensions-mcp-list-row${model.hidden ? ' settings-model-hidden' : ''}`} key={model.id}>
-                <span title={model.id}>
-                  {model.id}
-                  {model.hidden ? ` (${t('Hidden')})` : ''}
-                </span>
-                {editable && backed && (
-                  <button
-                    type="button"
-                    className="settings-action"
-                    disabled={disabled}
-                    aria-label={t('Edit model {{name}}', { name: model.id })}
-                    onClick={() => onEdit(model.id)}
-                  >
-                    {t('Edit')}
-                  </button>
-                )}
-                {explicit && (
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    aria-label={t('Remove {{name}}', { name: model.id })}
-                    onClick={() => onRemove(explicit)}
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </li>
-            );
-          }
-        )}
-      </ul>
+        <Button aria-label={t('Add model')} disabled={disabled || !modelDraft.trim()} onClick={onAdd}>
+          {t('Add')}
+        </Button>
+      </Row>
+      {listed.map((model) => {
+        const explicit = models.find((item) => item.id === model.id);
+        return (
+          <Row key={model.id} title={model.id} description={model.hidden ? t('Hidden') : undefined} layout="auto">
+            {editable && rows.some((row) => row.id === model.id) && (
+              <Button
+                disabled={disabled}
+                aria-label={t('Edit model {{name}}', { name: model.id })}
+                onClick={() => onEdit(model.id)}
+              >
+                {t('Edit')}
+              </Button>
+            )}
+            {explicit && (
+              <IconButton
+                icon={<X size={16} aria-hidden="true" />}
+                label={t('Remove {{name}}', { name: model.id })}
+                disabled={disabled}
+                onClick={() => onRemove(explicit)}
+              />
+            )}
+          </Row>
+        );
+      })}
       {editable && (
-        <button
-          type="button"
-          className="settings-action settings-custom-models-refresh"
-          disabled={disabled}
-          onClick={onRefresh}
-        >
-          {t('Refresh models')}
-        </button>
+        <Row title={t('Refresh models')} titleHidden layout="auto">
+          <Button disabled={disabled} onClick={onRefresh}>
+            {t('Refresh models')}
+          </Button>
+        </Row>
       )}
-    </details>
+    </Fold>
   );
 }

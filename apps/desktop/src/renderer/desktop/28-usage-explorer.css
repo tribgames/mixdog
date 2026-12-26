@@ -46,27 +46,6 @@
 .usage-table tbody tr:last-child td {
   border-bottom: 0;
 }
-.usage-provider-cell {
-  min-width: 0;
-}
-.usage-provider-cell b,
-.usage-provider-cell span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.usage-provider-cell b {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-minor);
-}
-.usage-provider-cell span {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
 /* A small tag, not a pill: the plan (OAuth / API) and a window in progress. */
 .usage-plan {
   display: inline-flex;
@@ -108,14 +87,6 @@
   border-radius: var(--mx-radius-pill);
   background: var(--mx-bg-layer-2);
   animation: usage-skeleton-breathe 1.4s ease-in-out infinite;
-}
-.usage-provider-cell .usage-skeleton {
-  display: block;
-}
-.usage-provider-cell .usage-skeleton + .usage-skeleton {
-  margin-top: 6px;
-  height: 8px;
-  opacity: var(--mx-op-dim);
 }
 @keyframes usage-skeleton-breathe {
   0%,
@@ -381,26 +352,6 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 }
 .stats-table td:not(:first-child) {
   text-align: right;
-}
-.stats-sort {
-  padding: 0;
-  border: 0;
-  color: inherit;
-  background: none;
-  font: inherit;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-}
-.stats-sort:hover {
-  color: var(--mx-text);
-}
-.stats-sort[data-active="true"] {
-  color: var(--mx-text);
-  font-weight: var(--mx-weight-semibold);
-}
-.stats-sort[data-active="true"]::after {
-  content: " ↓";
 }
 .stats-table td:not(:first-child) {
   color: var(--mx-text);
@@ -1521,25 +1472,12 @@ button.quota-chart-slot[aria-expanded="true"] {
 .quota-history-open:hover {
   text-decoration: underline;
 }
-/* The conversations stand under the providers in the same columns (useColumnsOf). */
-.stats-conversations:not(.usage-two-line) {
-  table-layout: fixed;
-}
-.stats-conversations span.stats-sort {
-  cursor: default;
-}
-.stats-conversations .quota-history-open {
-  max-width: 100%;
-}
-.stats-conversation-name {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.stats-conversation-name[data-deleted="true"] {
+.stats-conversation-deleted {
   color: var(--mx-text-muted);
+}
+/* "Name · Fast" reads as one: a word space before the dot, not the gap of a badge. */
+.mx-table-name > .usage-model-fast {
+  margin-inline-start: -4px;
 }
 
 /* Narrow shells — the web build on a phone, or a split window. Ten columns

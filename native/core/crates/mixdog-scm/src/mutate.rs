@@ -21,6 +21,9 @@ use crate::repo::operation_verb;
 /// The reset the pane asks for a dirty work tree to confirm.
 pub const RESET_DIRTY_CODE: &str = "git-reset-dirty-worktree";
 
+/// The git option that takes every path given as the file of that name, never as a pattern.
+pub(crate) const LITERAL: &str = "--literal-pathspecs";
+
 /// Holds the work tree's write lock; the repository's cached inspections go stale when it
 /// drops, whether the step succeeded or not.
 pub struct WriteScope<'a> {
@@ -149,7 +152,7 @@ impl Repo {
             return Ok(());
         }
         let _scope = self.write_scope().await?;
-        let mut args = vec!["add", "-A", "--"];
+        let mut args = vec![LITERAL, "add", "-A", "--"];
         args.extend(paths.iter().map(String::as_str));
         self.run(&args).await.map(drop)
     }
@@ -160,12 +163,12 @@ impl Repo {
         }
         let _scope = self.write_scope().await?;
         let with_head = self.has_head().await?;
-        let mut args = if with_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "--cached", "-r", "--ignore-unmatch", "--"] };
+        let mut args = if with_head { vec![LITERAL, "restore", "--staged", "--"] } else { vec![LITERAL, "rm", "--cached", "-r", "--ignore-unmatch", "--"] };
         args.extend(paths.iter().map(String::as_str));
         match self.run(&args).await {
             // git-mutations.ts:75-79: a git without `restore` falls back to `reset HEAD`.
             Err(_) if with_head => {
-                let mut reset = vec!["reset", "HEAD", "--"];
+                let mut reset = vec![LITERAL, "reset", "HEAD", "--"];
                 reset.extend(paths.iter().map(String::as_str));
                 self.run(&reset).await.map(drop)
             }
@@ -178,7 +181,7 @@ impl Repo {
             return Err(ScmFailure::invalid("patch", "a Git patch"));
         }
         let _scope = self.write_scope().await?;
-        let include = format!("--include={path}");
+        let include = format!("--include={}", escape_ignore_literal(path));
         let mut args = vec!["apply", "--cached", "--recount", "--whitespace=nowarn"];
         if reverse {
             args.push("--reverse");
@@ -296,20 +299,20 @@ impl Repo {
         };
         let _scope = self.write_scope().await?;
         if untracked {
-            return self.run(&["clean", "-f", "-d", "--", path]).await.map(drop);
+            return self.run(&[LITERAL, "clean", "-f", "-d", "--", path]).await.map(drop);
         }
         if !whole {
             // git-mutations.ts:195-200: a git without `restore` falls back to `checkout --`.
-            return match self.run(&["restore", "--worktree", "--", path]).await {
-                Err(_) => self.run(&["checkout", "--", path]).await.map(drop),
+            return match self.run(&[LITERAL, "restore", "--worktree", "--", path]).await {
+                Err(_) => self.run(&[LITERAL, "checkout", "--", path]).await.map(drop),
                 other => other.map(drop),
             };
         }
         if self.has_head().await? {
-            return self.run(&["restore", "--source=HEAD", "--staged", "--worktree", "--", path]).await.map(drop);
+            return self.run(&[LITERAL, "restore", "--source=HEAD", "--staged", "--worktree", "--", path]).await.map(drop);
         }
-        self.run(&["rm", "--cached", "-r", "--ignore-unmatch", "--", path]).await?;
-        self.run(&["clean", "-f", "-d", "--", path]).await.map(drop)
+        self.run(&[LITERAL, "rm", "--cached", "-r", "--ignore-unmatch", "--", path]).await?;
+        self.run(&[LITERAL, "clean", "-f", "-d", "--", path]).await.map(drop)
     }
 
     async fn config_value(&self, key: &str) -> Result<Option<String>, ScmFailure> {

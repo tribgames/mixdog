@@ -36,13 +36,13 @@ pub use page_header::safe_data_image_url;
 
 mod page_header;
 
-/// Accessible names of non-native controls that send or publish (word match, any case; `\b` is ASCII-only as in V8).
-/// Conservative: includes `reply` and `comment`; nothing about the control exempts a send word.
+/// Accessible names of controls that publish or answer (word match, any case; `\b` is ASCII-only as in V8): they classify even
+/// a native form submit control (`<button type="submit">Post comment</button>`) as `Post` rather than an ordinary form `Submit`.
+/// Conservative: includes `reply` and `comment`.
 static POST_CONTROL_NAME: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(&approval_rules().post_control_name, "i"));
 
-/// Publishing/posting words that classify even a native form submit control (`<button type="submit">Post comment</button>`)
-/// as `Post` rather than an ordinary form `Submit`.
-static SUBMIT_POST_CONTROL_NAME: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\b(?:post|publish|tweet|reply|comment)\b", "i"));
+/// Accessible names of non-native controls that send; nothing about the control exempts a send word.
+static SEND_CONTROL_NAME: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(&approval_rules().send_control_name, "i"));
 
 /// Field labels/names that hold secrets whose entered values must be masked in step descriptions and details.
 static SENSITIVE_FIELD_NAME: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(&approval_rules().sensitive_field_name, "i"));
@@ -309,12 +309,15 @@ pub fn step_kind(step: &StepFacts) -> Option<Remember> {
         let dom = step.dom.as_ref()?;
         let candidates = [dom.text.as_str(), dom.label.as_str()];
         if dom.resolved && dom.is_submit_control {
-            if any_named(&candidates, &SUBMIT_POST_CONTROL_NAME) {
+            if any_named(&candidates, &POST_CONTROL_NAME) {
                 return Some(Remember::Post);
             }
             return Some(Remember::Submit);
         }
-        if dom.resolved && (dom.is_button_like || dom.role.eq_ignore_ascii_case("button")) && any_named(&candidates, &POST_CONTROL_NAME) {
+        if dom.resolved
+            && (dom.is_button_like || dom.role.eq_ignore_ascii_case("button"))
+            && (any_named(&candidates, &POST_CONTROL_NAME) || any_named(&candidates, &SEND_CONTROL_NAME))
+        {
             return Some(Remember::Post);
         }
         return None;
@@ -326,12 +329,12 @@ pub fn step_kind(step: &StepFacts) -> Option<Remember> {
         let candidates =
             [step.target_name.as_str(), step.dom.as_ref().map_or("", |dom| dom.text.as_str()), step.dom.as_ref().map_or("", |dom| dom.label.as_str())];
         if step.dom.as_ref().is_some_and(|dom| dom.resolved && dom.is_submit_control) {
-            if any_named(&candidates, &SUBMIT_POST_CONTROL_NAME) {
+            if any_named(&candidates, &POST_CONTROL_NAME) {
                 return Some(Remember::Post);
             }
             return Some(Remember::Submit);
         }
-        if any_named(&candidates, &POST_CONTROL_NAME) {
+        if any_named(&candidates, &POST_CONTROL_NAME) || any_named(&candidates, &SEND_CONTROL_NAME) {
             return Some(Remember::Post);
         }
     }
@@ -1638,9 +1641,88 @@ mod tests {
         assert_eq!(bad.prompt.favicon, None);
     }
 
+    /// A page script's button asks by the words of each language the payment labels have; what only opens, lists or
+    /// searches in them does not.
+    #[test]
+    fn a_send_word_of_each_language_asks_and_one_that_opens_or_searches_does_not() {
+        for name in [
+            "보내기",
+            "메시지 보내기",
+            "전송",
+            "등록",
+            "등록하기",
+            "댓글 등록",
+            "게시",
+            "게시하기",
+            "제출",
+            "발행하기",
+            "Senden",
+            "Nachricht senden",
+            "Absenden",
+            "Veröffentlichen",
+            "Enviar",
+            "Publicar",
+            "Postar",
+            "Envoyer",
+            "Publier",
+            "Soumettre",
+            "送信",
+            "送信する",
+            "投稿する",
+            "ポストする",
+            "公開する",
+            "发送",
+            "发布文章",
+            "发表评论",
+            "提交",
+            "發送",
+            "發佈",
+            "傳送訊息",
+        ] {
+            assert_eq!(kinds_of(&click(name)), Some(vec![Remember::Post]), "{name}");
+        }
+        for name in [
+            "검색",
+            "열기",
+            "글쓰기",
+            "내보내기",
+            "보낸 메일함",
+            "게시판",
+            "게시물 보기",
+            "게시글 검색",
+            "등록일",
+            "등록된 카드",
+            "등록 내역",
+            "전송 기록",
+            "Suchen",
+            "Gesendet",
+            "Öffnen",
+            "Buscar",
+            "Enviados",
+            "Publicaciones",
+            "Rechercher",
+            "Envoyés",
+            "検索",
+            "開く",
+            "送信済み",
+            "投稿一覧",
+            "投稿日",
+            "搜索",
+            "打开",
+            "已发送",
+            "发布时间",
+            "提交记录",
+            "發送記錄",
+        ] {
+            assert_eq!(kinds_of(&click(name)), None, "{name}");
+        }
+    }
+
     #[test]
     fn post_labelled_native_submit_control_is_classified_as_post() {
-        for label in ["Post comment", "Publish", "Reply", "Comment", "Tweet"] {
+        for label in
+            ["Post comment", "Publish", "Reply", "Comment", "Tweet", "게시", "댓글 등록", "Veröffentlichen", "Publicar", "Publier", "投稿する", "发布", "發佈"]
+        {
             let cmd = ApprovalCommand {
                 step: StepFacts {
                     action: "click".into(),

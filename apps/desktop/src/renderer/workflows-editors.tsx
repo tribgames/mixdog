@@ -13,10 +13,10 @@ import { showDesktopToast, showErrorToast } from './notifications';
 import type { ScreenNotice } from './ErrorNotice';
 import { record } from './record-utils';
 import { announceSetupChange } from './setup-change-refresh';
-import { SidebarLoadingDialog } from './sidebar-dialog';
 import { acknowledgeLeadRoute } from './sidebar-reference-cache';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import { routeWithEditedFallbacks } from './RouteChainEditor';
+import { SidebarLoadingDialog } from './sidebar-dialog';
 import { useEditorModelCatalog } from './use-editor-model-catalog';
 import type { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import {
@@ -202,8 +202,10 @@ export function useWorkflowEditors({
     agentEditor,
     routeEditor,
     loadingEditor,
-    openEditor: (id: string, title: string, deletable: boolean, armDelete = false) =>
-      loadDetail('workflow', 'getWorkflowPack', id, title, (pack) => setEditor({ pack, deletable, armDelete })),
+    openEditor: (id: string, title: string, deletable: boolean, armDelete = false, overridesBuiltIn = false) =>
+      loadDetail('workflow', 'getWorkflowPack', id, title, (pack) =>
+        setEditor({ pack: { ...pack, overridesBuiltIn }, deletable, armDelete })
+      ),
     openAgentEditor: (id: string, title: string, deletable: boolean, armDelete = false) =>
       loadDetail('agent', 'getAgentDefinition', id, title, (agent) =>
         setAgentEditor({ agent: { ...agent, route: ownRoute(agent) }, deletable, armDelete })
@@ -289,8 +291,8 @@ export function WorkflowEditorDialogs({
       {loadingEditor && (
         <SidebarLoadingDialog
           title={loadingEditor.title}
-          dataAttributes={{ 'data-sidebar-loading': loadingEditor.kind }}
           onClose={editors.cancelLoading}
+          dataAttributes={{ 'data-sidebar-loading': loadingEditor.kind }}
         />
       )}
       {editor && (

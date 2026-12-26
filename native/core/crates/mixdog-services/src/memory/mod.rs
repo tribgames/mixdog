@@ -7,6 +7,7 @@ pub mod boot;
 pub mod clean;
 pub mod core;
 pub mod cycles;
+pub mod deleted;
 pub mod embed;
 pub mod error;
 pub mod ingest;

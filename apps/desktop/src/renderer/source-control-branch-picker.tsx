@@ -12,6 +12,8 @@ import { touchPrimaryPointer } from './surface-input-focus';
 import { actionTitle, type ScmContextMenuItem } from './ScmContextMenu';
 import { operationInProgressReason } from './source-control-actions';
 import { emptyStateHost } from './empty-state-host';
+import { SearchField } from './ui/fields';
+import { Button } from './ui/primitives';
 
 interface BranchCapabilities {
   list: boolean;
@@ -202,25 +204,23 @@ export function SourceControlBranchPicker({
             <header>
               {/* Touch devices browse the list first; autofocus would raise the
             software keyboard over it. */}
-              <input
-                type="search"
+              <SearchField
+                size="sm"
                 value={query}
-                // biome-ignore lint/a11y/noAutofocus: the filter box is the point of the opened picker; touch devices are excluded
                 autoFocus={!touchPrimaryPointer()}
-                aria-label={t('Filter branches')}
+                label={t('Filter branches')}
                 placeholder={t('Filter')}
-                onInput={(event) => onQueryChange(event.currentTarget.value)}
+                onChange={onQueryChange}
               />
-              <button
-                type="button"
-                className="dock-scm-branch-new"
+              <Button
+                size="sm"
+                icon={<Plus size={14} aria-hidden="true" />}
                 disabled={Boolean(busy) || !capabilities.create || Boolean(status.operation)}
                 title={operationReason || undefined}
                 onClick={onCreate}
               >
-                <Plus size={12} aria-hidden="true" />
-                <span>{t('New branch')}</span>
-              </button>
+                {t('New branch')}
+              </Button>
             </header>
             <div className="dock-scm-branch-list">
               {loading && (
@@ -285,28 +285,28 @@ export function SourceControlBranchPicker({
                               <MenuCheck checked={branch.current} />
                             </button>
                             {!branch.remote && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="dock-scm-branch-action"
+                              <span className="dock-scm-branch-actions">
+                                <Button
+                                  variant="quiet"
+                                  size="sm"
                                   aria-label={t('Rename branch {{value0}}', { value0: branch.name })}
                                   disabled={Boolean(busy)}
                                   onClick={() => onRename(branch)}
                                 >
                                   {t('Rename')}
-                                </button>
+                                </Button>
                                 {!branch.current && (
-                                  <button
-                                    type="button"
-                                    className="dock-scm-branch-action danger"
+                                  <Button
+                                    variant="quiet-danger"
+                                    size="sm"
                                     aria-label={t('Delete branch {{value0}}', { value0: branch.name })}
                                     disabled={Boolean(busy)}
                                     onClick={() => onDelete(branch)}
                                   >
                                     {t('Delete')}
-                                  </button>
+                                  </Button>
                                 )}
-                              </>
+                              </span>
                             )}
                           </div>
                         );

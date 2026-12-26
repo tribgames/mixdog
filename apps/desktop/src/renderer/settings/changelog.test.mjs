@@ -81,7 +81,14 @@ test('a language takes its own words for the items, and all of them in English w
     { ...ITEMS[0], title: 'Ihr Eingabefeld', text: 'Ziehen Sie.', alt: 'Ein Knopf' },
     { title: 'Bereiche', text: 'Auch Bereiche.' },
   ]);
-  for (const items of [[], [{ title: 'Bereiche', text: 'Auch Bereiche.' }], [{ title: 'A', text: 'B' }, { title: 'C', text: '' }]]) {
+  for (const items of [
+    [],
+    [{ title: 'Bereiche', text: 'Auch Bereiche.' }],
+    [
+      { title: 'A', text: 'B' },
+      { title: 'C', text: '' },
+    ],
+  ]) {
     assert.deepEqual(words(items).items, ITEMS);
     assert.equal(words(items).body, 'neu');
   }

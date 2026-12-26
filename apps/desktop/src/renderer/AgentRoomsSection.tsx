@@ -1,8 +1,8 @@
 // The Agents pane's group rooms: their rows under the contacts (same row look:
 // a tiled face, name, last speaker and line, time, unread), the pane's "+"
 // menu (new agent / new room) and the new-room dialog.
-import { Check, Plus } from 'lucide-react';
-import { type FormEvent, useId, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { useId, useMemo, useRef, useState } from 'react';
 import {
   ROOM_MAX_MEMBERS,
   ROOM_MIN_MEMBERS,
@@ -12,13 +12,16 @@ import { agentChatTimeLabel } from './agent-chat-summary';
 import { RoomAvatar, RoomMemberFace, type RoomMemberLabel, useRoomContacts } from './agent-room-parts';
 import { type AgentRoomRowModel, agentRoomRows, roomRowLabel } from './agent-rooms-model';
 import { showDesktopToast } from './desktop-toasts';
-import { ErrorNotice, errorMessageText } from './ErrorNotice';
+import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { ProgressSpinner } from './ProgressSpinner';
 import { agentRoomMenuItems } from './agent-profile-actions';
 import { ScmContextMenu, type ScmContextMenuState, contextMenuRowProps } from './ScmContextMenu';
-import { SidebarDialogLayer } from './sidebar-dialog';
-import { DialogCloseGlyphs } from './ui/primitives';
+import { Checkbox } from './ui/checkbox';
+import { Choice } from './ui/choice';
+import { Dialog } from './ui/dialog';
+import { TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
 
 type OpenSession = (sessionId: string, title: string, ownerSessionId: string) => void;
 
@@ -165,20 +168,15 @@ export function AgentRoomsSection({
 
 /** "새 대화방": a name and two to six members from the contacts (Mixy too). */
 function NewRoomDialog({ onClose, onCreated }: { onClose(): void; onCreated?: OpenSession }) {
-  const titleId = useId();
   const { contacts, label } = useRoomContacts();
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const ready = name.trim().length > 0 && picked.length >= ROOM_MIN_MEMBERS && picked.length <= ROOM_MAX_MEMBERS;
-  // A contact's line is its job description; the empty-thread placeholder says nothing here.
-  const noMessages = t('No messages yet');
   const toggle = (id: string) =>
     setPicked((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]));
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!ready || busy) return;
+  const submit = async () => {
     setBusy(true);
     setError('');
     try {
@@ -194,92 +192,63 @@ function NewRoomDialog({ onClose, onCreated }: { onClose(): void; onCreated?: Op
     }
   };
   return (
-    <SidebarDialogLayer onClose={onClose}>
-      <section
-        className="schedules-dialog agent-create-dialog agent-room-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
+    <Dialog
+      size="small"
+      title={t('New group room')}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      main={{ label: t('Create'), busy, disabled: !ready }}
+      error={error ? { error } : ''}
+    >
+      <Group>
+        <Row
+          title={t('Room name')}
+          leading={
+            picked.length >= ROOM_MIN_MEMBERS ? (
+              <RoomAvatar members={picked.map(label)} />
+            ) : (
+              <span className="agent-room-tile-empty" aria-hidden="true" />
+            )
+          }
+        >
+          <TextField name="room-name" value={name} maxLength={80} disabled={busy} onChange={setName} />
+        </Row>
+      </Group>
+      <Group
+        title={`${t('Invite bots')} · ${t('{{count}} selected', { count: picked.length })}`}
+        description={t('{{min}} to {{max}} members; the room face shows the first four.', {
+          min: ROOM_MIN_MEMBERS,
+          max: ROOM_MAX_MEMBERS,
+        })}
       >
-        <header>
-          <h2 id={titleId}>{t('New group room')}</h2>
-          <div className="schedules-dialog-header-actions">
-            <button type="button" aria-label={t('Close')} onClick={onClose}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form onSubmit={(event) => void submit(event)}>
-          <div className="agent-create-body">
-            <div className="agent-room-dialog-hero">
-              {picked.length >= ROOM_MIN_MEMBERS ? (
-                <RoomAvatar members={picked.map(label)} />
-              ) : (
-                <span className="agent-room-tile-empty" aria-hidden="true" />
-              )}
-              <input
-                className="agent-create-name"
-                name="room-name"
-                value={name}
-                placeholder={t('Room name')}
-                aria-label={t('Room name')}
-                // biome-ignore lint/a11y/noAutofocus: the name is the dialog's first field
-                autoFocus
-                maxLength={80}
-                disabled={busy}
-                onChange={(event) => setName(event.currentTarget.value)}
-              />
-            </div>
-            <section className="agent-create-section">
-              <div className="agent-create-field agent-room-invite">
-                <span>
-                  {t('Invite bots')} · {t('{{count}} selected', { count: picked.length })}
+        <div className="agent-room-picks">
+          {contacts.map((contact) => {
+            const on = picked.includes(contact.agentId);
+            return (
+              <Choice
+                key={contact.agentId}
+                control={
+                  <Checkbox
+                    checked={on}
+                    disabled={busy || (!on && picked.length >= ROOM_MAX_MEMBERS)}
+                    onChange={() => toggle(contact.agentId)}
+                  />
+                }
+              >
+                <span className="agent-room-pick">
+                  <RoomMemberFace member={label(contact.agentId)} />
+                  <span className="agent-room-pick-copy">
+                    {contact.name}
+                    {/* A contact's line is its job description; the empty-thread placeholder says nothing here. */}
+                    {!contact.previewEmpty && <span className="agent-room-pick-note">{contact.preview}</span>}
+                  </span>
                 </span>
-                <div className="agent-room-picks">
-                  {contacts.map((contact) => {
-                    const on = picked.includes(contact.agentId);
-                    return (
-                      <button
-                        key={contact.agentId}
-                        type="button"
-                        className="agent-room-pick"
-                        aria-pressed={on}
-                        disabled={busy || (!on && picked.length >= ROOM_MAX_MEMBERS)}
-                        onClick={() => toggle(contact.agentId)}
-                      >
-                        <span className="agent-room-check" aria-hidden="true">
-                          {on && <Check size={12} strokeWidth={3} />}
-                        </span>
-                        <RoomMemberFace member={label(contact.agentId)} />
-                        <span>
-                          <b>{contact.name}</b>
-                          {contact.preview && contact.preview !== noMessages && <small>{contact.preview}</small>}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <small className="agent-room-dialog-tip">
-                  {t('{{min}} to {{max}} members; the room face shows the first four.', {
-                    min: ROOM_MIN_MEMBERS,
-                    max: ROOM_MAX_MEMBERS,
-                  })}
-                </small>
-              </div>
-            </section>
-          </div>
-          <footer>
-            {error && <ErrorNotice error={error} />}
-            <button type="button" className="secondary" disabled={busy} onClick={onClose}>
-              {t('Cancel')}
-            </button>
-            <button type="submit" disabled={busy || !ready}>
-              {t('Create')}
-            </button>
-          </footer>
-        </form>
-      </section>
-    </SidebarDialogLayer>
+              </Choice>
+            );
+          })}
+        </div>
+      </Group>
+    </Dialog>
   );
 }
 

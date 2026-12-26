@@ -492,13 +492,12 @@ impl Inner {
         }
         let mut ignored = IndexSet::new();
         let args: Vec<String> = ["check-ignore", "-z", "--stdin"].map(String::from).to_vec();
-        let mut input = paths.join("\0").into_bytes();
-        input.push(0);
+        let input = super::ports::check_ignore_input(paths);
         // 0: some are ignored, 1: none; anything else (no repository) flags none.
         if let Ok(result) = self.git.run_with(root, &args, input, &GitOptions::timeout(IGNORED_PATHS_TIMEOUT)).await
             && result.code == 0
         {
-            ignored = String::from_utf8_lossy(&result.stdout).split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+            ignored = super::ports::ignored_paths(&result.stdout).map(str::to_owned).collect();
         }
         let mut cache = self.ignored.lock().unwrap_or_else(|e| e.into_inner());
         cache.insert(key.to_owned(), ignored.clone());

@@ -294,6 +294,11 @@ impl UsageReader {
     pub async fn quota_history(self: &Arc<Self>, options: QuotaHistoryOptions, in_use: std::collections::BTreeMap<String, String>, now: i64) -> Result<Value> {
         self.run_named("quota_history", ReadLane::Interactive, move |conn| get_quota_history(conn, &options, &in_use, now)).await
     }
+
+    /// A read of the shared statistics (`crate::share`): for a screen that waits for it, or below normal priority.
+    pub async fn share<T: Send + 'static>(self: &Arc<Self>, waited_for: bool, read: impl FnOnce(&Connection) -> Result<T> + Send + 'static) -> Result<T> {
+        self.run_named("share", if waited_for { ReadLane::Interactive } else { ReadLane::Maintenance }, read).await
+    }
 }
 
 #[cfg(test)]

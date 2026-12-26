@@ -180,14 +180,16 @@ export function originOfUrl(url: string): string {
   }
 }
 
-/** Accessible names of non-native controls that send or publish (word match,
- *  any case). Conservative: keeps `reply` and `comment`; nothing about the
- *  control exempts a send word. */
+/** Accessible names of controls that publish or answer (word match, any case):
+ *  they classify even a native form submit control
+ *  (`<button type="submit">Post comment</button>`) as `post` rather than
+ *  `submit`. Conservative: keeps `reply` and `comment`. */
 const POST_CONTROL_NAME = new RegExp(APPROVAL_RULES.postControlName, 'i');
 
-/** Publishing/posting words that classify even a native form submit control
- *  (`<button type="submit">Post comment</button>`) as `post` rather than `submit`. */
-const SUBMIT_POST_CONTROL_NAME = /\b(?:post|publish|tweet|reply|comment)\b/i;
+/** Accessible names of non-native controls that send; nothing about the control
+ *  exempts a send word. */
+const SEND_CONTROL_NAME = new RegExp(APPROVAL_RULES.sendControlName, 'i');
+const postsOrSends = (name: string): boolean => POST_CONTROL_NAME.test(name) || SEND_CONTROL_NAME.test(name);
 
 const SENSITIVE_FIELD_NAME = new RegExp(APPROVAL_RULES.sensitiveFieldName, 'i');
 const CARD_NUMBER_VALUE = new RegExp(APPROVAL_RULES.cardNumberValue);
@@ -525,7 +527,7 @@ function stepKind(step: ApprovalStepInput): 'submit' | 'post' | null {
     if (!dom) return null;
     const candidates = [dom.text || '', dom.label || ''];
     if (dom.resolved === true && dom.isSubmitControl === true) {
-      if (candidates.some((text) => text.trim() && SUBMIT_POST_CONTROL_NAME.test(text))) {
+      if (candidates.some((text) => text.trim() && POST_CONTROL_NAME.test(text))) {
         return 'post';
       }
       return 'submit';
@@ -533,7 +535,7 @@ function stepKind(step: ApprovalStepInput): 'submit' | 'post' | null {
     if (
       dom.resolved === true &&
       (dom.isButtonLike === true || (dom.role || '').toLowerCase() === 'button') &&
-      candidates.some((text) => text.trim() && POST_CONTROL_NAME.test(text))
+      candidates.some((text) => text.trim() && postsOrSends(text))
     ) {
       return 'post';
     }
@@ -544,12 +546,12 @@ function stepKind(step: ApprovalStepInput): 'submit' | 'post' | null {
     const dom = step.dom;
     const candidates = [step.target?.name || '', dom?.text || '', dom?.label || ''];
     if (dom?.resolved === true && dom.isSubmitControl === true) {
-      if (candidates.some((text) => text.trim() && SUBMIT_POST_CONTROL_NAME.test(text))) {
+      if (candidates.some((text) => text.trim() && POST_CONTROL_NAME.test(text))) {
         return 'post';
       }
       return 'submit';
     }
-    if (candidates.some((text) => text.trim() && POST_CONTROL_NAME.test(text))) {
+    if (candidates.some((text) => text.trim() && postsOrSends(text))) {
       return 'post';
     }
   }
@@ -719,8 +721,7 @@ function computeSubmitRisk(
     submitSteps.length === 0 ||
     submitSteps.some(
       (step) =>
-        !step.dom ||
-        step.dom.resolved !== true ||
+        step.dom?.resolved !== true ||
         step.dom.unresolved === true ||
         step.dom.inIframe === true ||
         step.dom.role === 'document'

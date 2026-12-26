@@ -11,6 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mixdog_rt::time::{Instant, timeout};
 use regex::Regex;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::Leg;
 use super::wire::{Failure, Wire, connect};
@@ -21,7 +22,7 @@ static AUTH_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[ -]AUTH\b
 static FAILURE_REPLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[45]\d{2}[ -]").expect("a fixed pattern"));
 
 /// A server reply as nodemailer holds it: the reply's lines joined with a line feed.
-async fn reply(wire: &mut Wire) -> Result<String, Failure> {
+async fn reply<S: AsyncRead + AsyncWrite + Unpin>(wire: &mut Wire<S>) -> Result<String, Failure> {
     let mut lines: Vec<String> = Vec::new();
     loop {
         let Some(raw) = wire.line().await? else { return Err(closed(wire.pending())) };
@@ -170,41 +171,57 @@ pub(crate) struct Envelope<'a> {
     pub recipients: &'a [String],
 }
 
-/// `transport.sendMail()` after the login: MAIL FROM, one RCPT TO per recipient, DATA, the message with its dots
-/// stuffed, QUIT. A recipient the server refuses is skipped; the send fails when none is accepted.
-pub(crate) async fn send(leg: &Leg<'_>, name: &str, email: &str, password: &str, envelope: &Envelope<'_>, message: &[u8]) -> Result<(), Failure> {
+/// A recipient the server did not accept, and its reply.
+pub(crate) struct Refused {
+    pub recipient: String,
+    pub reply: String,
+}
+
+/// `a@x.org (550 5.1.1 No such user), b@y.org (…)`.
+pub(crate) fn refusals(refused: &[Refused]) -> String {
+    refused.iter().map(|one| format!("{} ({})", one.recipient, super::shown(&one.reply))).collect::<Vec<_>>().join(", ")
+}
+
+/// `transport.sendMail()`: the login, then [`deliver`].
+pub(crate) async fn send(leg: &Leg<'_>, name: &str, email: &str, password: &str, envelope: &Envelope<'_>, message: &[u8]) -> Result<Vec<Refused>, Failure> {
     let mut wire = open(leg, name, email, password).await?;
+    deliver(&mut wire, envelope, message).await
+}
+
+/// MAIL FROM, one RCPT TO per recipient, DATA, the message with its dots stuffed, QUIT. A recipient the server refuses is
+/// skipped and returned; the send fails when none is accepted.
+async fn deliver<S: AsyncRead + AsyncWrite + Unpin>(wire: &mut Wire<S>, envelope: &Envelope<'_>, message: &[u8]) -> Result<Vec<Refused>, Failure> {
     wire.send(format!("MAIL FROM:<{}>\r\n", envelope.from).as_bytes()).await?;
-    let from = reply(&mut wire).await?;
+    let from = reply(wire).await?;
     if !from.starts_with('2') {
         return Err(Failure::smtp("Mail command failed", "EENVELOPE", Some(&from)));
     }
-    let mut accepted = 0usize;
-    let mut refused = String::new();
+    let mut refused: Vec<Refused> = Vec::new();
     for recipient in envelope.recipients {
         wire.send(format!("RCPT TO:<{recipient}>\r\n").as_bytes()).await?;
-        let answer = reply(&mut wire).await?;
-        if answer.starts_with('2') {
-            accepted += 1;
-        } else {
-            refused = answer;
+        let answer = reply(wire).await?;
+        if !answer.starts_with('2') {
+            refused.push(Refused { recipient: recipient.clone(), reply: answer });
         }
     }
-    if accepted == 0 {
-        let message = if refused.is_empty() { "No recipients defined" } else { "Can't send mail - all recipients were rejected" };
-        return Err(Failure::smtp(message, "EENVELOPE", Some(&refused)));
+    if refused.len() == envelope.recipients.len() {
+        let Some(last) = refused.last() else { return Err(Failure::new("EENVELOPE", "No recipients defined")) };
+        let message = format!("Can't send mail - all recipients were rejected: {}", refusals(&refused));
+        return Err(Failure { message, response: None, ..Failure::smtp("", "EENVELOPE", Some(&last.reply)) });
     }
     wire.send(b"DATA\r\n").await?;
-    let data = reply(&mut wire).await?;
+    let data = reply(wire).await?;
     if !data.starts_with("354") {
         return Err(Failure::smtp("Data command failed", "EPROTOCOL", Some(&data)));
     }
     wire.send(&stuffed(message)).await?;
-    let done = reply(&mut wire).await?;
+    let done = reply(wire).await?;
     if !done.starts_with('2') {
         return Err(Failure::smtp("Message failed", "EMESSAGE", Some(&done)));
     }
-    wire.send(b"QUIT\r\n").await
+    // The server has taken the message: how the connection ends no longer changes that.
+    let _ = wire.send(b"QUIT\r\n").await;
+    Ok(refused)
 }
 
 /// The message as DATA carries it: a dot starting a line doubled, the terminating line added.
@@ -223,4 +240,42 @@ fn stuffed(message: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(b".\r\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_message_the_server_took_is_sent_even_when_quit_cannot_be_written() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let serving = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            let mut line = String::new();
+            let mut in_data = false;
+            loop {
+                line.clear();
+                server.read_line(&mut line).await.unwrap();
+                let answer = match line.trim_end() {
+                    "DATA" => {
+                        in_data = true;
+                        "354 Go ahead\r\n"
+                    }
+                    // The connection ends with the acceptance.
+                    "." => return server.write_all(b"250 2.0.0 OK\r\n").await.unwrap(),
+                    _ if in_data => continue,
+                    _ => "250 2.1.0 OK\r\n",
+                };
+                server.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let mut wire = Wire::new(client, Duration::from_secs(5), ("ETIMEDOUT", "Timeout"), Some("ESOCKET"), MAX_RESPONSE);
+        let recipients = ["a@x.org".to_owned()];
+        let sent = deliver(&mut wire, &Envelope { from: "user@gmail.com", recipients: &recipients }, b"Subject: Hi\r\n\r\nbody\r\n").await;
+        serving.await.unwrap();
+        assert!(sent.unwrap().is_empty());
+        assert!(wire.send(b"NOOP\r\n").await.is_err(), "the connection was gone");
+    }
 }

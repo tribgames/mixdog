@@ -258,99 +258,33 @@ html[data-mixdog-mobile-tabs] .skin-card {
   border: 1.5px dashed color-mix(in srgb, var(--mx-text) 30%, transparent);
   color: var(--mx-text-muted);
 }
-
-.skin-row-desc {
-  color: var(--mx-text-muted);
-  font-size: 12.5px;
-}
 /* A segmented group is wider than the shared 140-220px control column, so its
    row sizes the control to the buttons and wraps: the description shrinks
    first, and a row too narrow for both puts the group below it, left-aligned. */
-.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .skin-seg) {
+.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .mx-segments) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
 }
-.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .skin-seg) > .mixdog-settings__copy {
+.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .mx-segments) > .mixdog-settings__copy {
   flex: 1 1 240px;
   min-width: 0;
 }
-.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .skin-seg) > .settings-row-control {
+.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .mx-segments) > .settings-row-control {
   flex: none;
   width: auto;
   max-width: 100%;
   justify-content: flex-start;
 }
-.skin-seg {
-  display: inline-flex;
-  flex: none;
-  padding: 2px;
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-chip-bg);
-}
-.skin-seg > button {
-  min-height: 30px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-text-muted);
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.skin-seg > button[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-2);
-}
-.skin-slider {
-  display: flex;
-  /* Shrinks with a narrow row (phone) instead of overflowing onto the label. */
-  flex: 0 1 220px;
-  align-items: center;
-  gap: 10px;
-  width: 220px;
-  min-width: 0;
-  max-width: 100%;
-}
-.skin-slider > input[type="range"] {
-  flex: 1;
-  min-width: 0;
-  accent-color: var(--mx-accent-bg);
-  cursor: pointer;
-}
-.skin-slider-value {
-  min-width: 6ch;
-  color: var(--mx-text-muted);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.skin-seg > button:focus-visible,
-.skin-swatch:focus-visible,
-.skin-swatch-auto:focus-visible {
+.skin-swatch:focus-visible {
   outline: 1px solid var(--mx-focus);
 }
-.skin-swatches,
-.skin-picked {
+.skin-swatches {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-.skin-swatch-auto {
-  min-height: 30px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--mx-text) 15%, transparent);
-  border-radius: 999px;
-  background: none;
-  color: var(--mx-text-muted);
-  font: inherit;
-  cursor: pointer;
-}
-.skin-swatch-auto[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-2);
 }
 .skin-swatch {
   width: 24px;
@@ -372,24 +306,8 @@ html[data-mixdog-mobile-tabs] .skin-card {
   color: var(--mx-text-muted);
   font-size: 12.5px;
 }
-
-.skin-custom-dialog {
-  width: min(520px, 100%);
-}
-/* A tall picture scrolls inside the dialog's height cap so the footer stays
-   on screen; the picture is not shrunk to fit, since the subject point is read
-   from where it is clicked. */
-.skin-custom-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0 var(--mx-dialog-inset, 20px) 8px;
-}
-.skin-custom-body > p {
-  margin: 0 0 10px;
-  color: var(--mx-text-muted);
-  font-size: 12.5px;
-}
+/* A tall picture is not shrunk to fit, since the subject point is read from
+   where it is clicked: the dialog's page scrolls. */
 .skin-focal {
   position: relative;
   overflow: hidden;
@@ -430,25 +348,4 @@ html[data-mixdog-mobile-tabs] .skin-card {
   border: 2.5px solid #fff;
   box-shadow: 0 0 0 2px rgb(0 0 0 / 0.35);
   pointer-events: none;
-}
-.skin-focal-axes {
-  display: grid;
-  gap: 6px;
-  min-inline-size: 0;
-  margin: 12px 0 0;
-  padding: 0;
-  border: 0;
-}
-.skin-focal-axis {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--mx-text-muted);
-  font-size: 12.5px;
-}
-.skin-picked {
-  margin-top: 12px;
-  color: var(--mx-text-muted);
-  font-size: 12.5px;
 }

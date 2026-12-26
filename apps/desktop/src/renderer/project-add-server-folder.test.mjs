@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { dialogTitled, rowTitled } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -80,13 +81,16 @@ test('Add project in a server window picks the folder on the server, not with th
   await settle();
   assert.deepEqual(chosen, [], 'the native chooser is never opened');
   assert.deepEqual(listed, ['']);
-  assert.equal(document.querySelector('.conn-dialog header p').textContent, 'These folders are on My VPS.');
+  assert.equal(
+    dialogTitled('Choose a Mixdog project folder').querySelector('.mx-dialog-text').textContent,
+    'These folders are on My VPS.'
+  );
   const demo = [...document.querySelectorAll('.conn-list .conn-row')].find((row) => row.textContent.startsWith('demo'));
   await act(async () => demo.click());
   await settle();
   await act(async () => button('Choose').click());
-  assert.equal(document.querySelector('.conn-dialog'), null, 'the server dialog closes once chosen');
-  assert.equal(document.querySelector('.projects-folder-row code').textContent, '/root/demo');
+  assert.equal(dialogTitled('Choose a Mixdog project folder'), null, 'the server dialog closes once chosen');
+  assert.equal(rowTitled('Folder', dialogTitled('Add project')).querySelector('input').value, '/root/demo');
   await act(async () => button('Add').click());
   await settle();
   assert.deepEqual(created, [['/root/demo', 'demo']]);
@@ -98,8 +102,8 @@ test('Add project in a local window keeps the native chooser', async (t) => {
   await settle();
   assert.deepEqual(chosen, [true]);
   assert.deepEqual(listed, []);
-  assert.equal(document.querySelector('.conn-dialog'), null);
-  assert.equal(document.querySelector('.projects-folder-row code').textContent, '/c/native');
+  assert.equal(dialogTitled('Choose a Mixdog project folder'), null);
+  assert.equal(rowTitled('Folder', dialogTitled('Add project')).querySelector('input').value, '/c/native');
 });
 
 test('Add project on a remote surface browses the host in-app, not the native chooser', async (t) => {

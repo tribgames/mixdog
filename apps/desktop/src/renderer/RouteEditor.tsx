@@ -22,6 +22,7 @@ import { isPersistentEffort } from './persistent-effort';
 import type { RouteAutoEffort, RouteSessionChoice } from './route-editor-panes';
 import { RouteRow, RouteSheetRows, RouteTrigger, routeMorphStyle } from './route-editor-sheet';
 import { useSubmenu } from './submenu';
+import type { ControlSize } from './ui/field';
 
 // The rule between the model rows and the conversation's own settings.
 const ROUTE_SEPARATOR_HEIGHT = 9;
@@ -103,6 +104,9 @@ interface RouteEditorProps {
   accountChoice?: RouteSessionChoice;
   /** The trigger is the session panel's row of this name (RouteTrigger). */
   triggerRowLabel?: string;
+  /** The trigger is a form's field (RouteTrigger). */
+  field?: ControlSize;
+  fieldLabel?: string;
 }
 
 /** What the sheet shows for the current route: its labels, its rows and the
@@ -230,6 +234,8 @@ export function RouteEditor({
   sessionChoices = [],
   accountChoice,
   triggerRowLabel,
+  field,
+  fieldLabel,
 }: RouteEditorProps) {
   const surfaceActive = useSurfaceActive();
   const sheetId = useId().replace(/:/g, '');
@@ -390,7 +396,7 @@ export function RouteEditor({
   );
 
   return (
-    <div className="route-editor">
+    <div className={field ? 'route-field' : 'route-editor'}>
       <RouteTrigger
         triggerRef={trigger}
         disabled={modelDisabled}
@@ -405,6 +411,8 @@ export function RouteEditor({
         blue={daybreakOn}
         effortLabel={effortLabel}
         rowLabel={triggerRowLabel}
+        field={field}
+        fieldLabel={fieldLabel}
         onShow={show}
         onToggle={toggle}
       />

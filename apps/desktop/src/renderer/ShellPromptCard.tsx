@@ -8,13 +8,8 @@ import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { ownedFocus } from './own-scroll-writes';
 import { useSessionTitle } from './session-glance-store';
-import { replyToShellPrompt, type ShellPromptOutput, type ShellPromptReply } from './shell-prompts';
+import { replyToShellPrompt, type ShellPromptReply } from './shell-prompts';
 import { useSurfaceActive } from './surface-activity';
-
-/** The longest answer the core takes. */
-const LONGEST_ANSWER = 4_096;
-
-const canKeepPrivate = () => typeof window.mixdogDesktop?.provideShellPromptSecret === 'function';
 
 /** What is typed for the command. A value is never React state: the field holds it until `send` reads it once, and a private
  *  one is cleared as it is sent, as the conversation is left and as the card goes. */
@@ -45,17 +40,16 @@ function promptTitle({ interactive, kind }: ShellPrompt, elsewhere: boolean): st
   return kind === 'yesNo' ? t('Answer yes or no') : t("Answer the command's question");
 }
 
-/** The question without its end, which the field or the buttons stand for: "[y/n]", the colon. */
-const askedWords = (question: string): string =>
-  question.replace(/\s*(?:[([]\s*y(?:es)?\s*[/,|]\s*no?\s*[)\]])?\s*[:：]?$/i, '') || question;
+/** The two words a `yesNo` question names in its brackets, as it spells them: that is what each button types. */
+const yesNoWords = (question: string): string[] =>
+  /[[(]\s*(y\w*)\s*[/,|]\s*(n\w*)\s*[)\]]/i.exec(question)?.slice(1) ?? [];
 
-function fieldName({ kind, digits }: ShellPrompt, hidden: boolean): string {
+function fieldName(kind: ShellPrompt['kind'], hidden: boolean): string {
   if (kind === 'password') return t('Password');
-  if (kind === 'code') return digits ? t('Verification code, {{n}} digits', { n: digits }) : t('Verification code');
+  if (kind === 'code') return t('Verification code');
   return hidden ? t('Private answer') : t('Answer');
 }
 
-/** A running command that waits for the person, in the approval card's place and shape. */
 export function ShellPromptCard({
   prompt,
   output,
@@ -64,16 +58,16 @@ export function ShellPromptCard({
   hostSessionId,
 }: {
   prompt: ShellPrompt;
-  output: ShellPromptOutput;
+  output: readonly string[];
   queue?: string;
   agentMode?: boolean;
   hostSessionId: string;
 }) {
-  const { promptId, kind, interactive, digits = 0 } = prompt;
+  const { promptId, kind, interactive } = prompt;
   const questionId = useId();
   const phone = usePhoneSurfaceMarked();
   const secret = kind === 'password' || kind === 'code';
-  const lockable = canKeepPrivate();
+  const lockable = Boolean(window.mixdogDesktop?.provideShellPromptSecret);
   const elsewhere = interactive && secret && !lockable;
   const [locked, setLocked] = useState(false);
   const hidden = secret || locked;
@@ -88,15 +82,11 @@ export function ShellPromptCard({
     }
   };
   const decision = useApprovalDecision(promptId, reply, null);
-  const { decide, resolving, resolvingRef, error } = decision;
+  const { decide, resolving, error } = decision;
   const act = (action: ShellPromptAction) => () => void decide({ act: action });
   const answer = (text: string) => () => void decide({ answer: text });
   const send = () => {
-    const input = field.ref.current;
-    if (!input || resolvingRef.current) return;
-    const { value } = input;
-    // An empty line is an answer (the program's own default), but no password and no half of a code.
-    if ((hidden && !value) || value.length < digits) return void ownedFocus(input);
+    const value = field.ref.current?.value ?? '';
     if (!hidden) return void decide({ answer: value });
     field.clear();
     void decide({ secret: value });
@@ -104,33 +94,28 @@ export function ShellPromptCard({
 
   const stop: ApprovalButton = { label: t('Stop command'), onClick: act('stop') };
   const close: ApprovalButton = { label: t('Close'), deny: true, onClick: act('dismiss') };
-  const asksField = interactive && !elsewhere && (secret || (kind === 'text' && !output.choices.length));
+  const asksField = interactive && !elsewhere && (secret || kind === 'text');
   let buttons: ApprovalButton[] = [stop, close];
   if (!interactive) {
     if (prompt.canRunInteractively)
       buttons.push({ label: t('Run again'), tone: 'primary', onClick: act('runInteractively') });
   } else if (kind === 'yesNo') {
+    const [yes, no] = yesNoWords(prompt.question);
     buttons = [
       stop,
-      { label: t('No'), deny: true, onClick: answer('n') },
-      { label: t('Yes'), tone: 'primary', onClick: answer('y') },
+      { label: t('No'), deny: true, onClick: answer(no) },
+      { label: t('Yes'), tone: 'primary', onClick: answer(yes) },
     ];
   } else if (kind === 'key') buttons.push({ label: t('Continue'), tone: 'primary', onClick: answer('') });
   else if (asksField) buttons.push({ label: t('Enter'), tone: 'primary', onClick: send });
-  else
-    for (const choice of output.choices) buttons.push({ label: spelled(choice.label), onClick: answer(choice.answer) });
 
   const other = prompt.originThreadId && prompt.originThreadId !== hostSessionId ? prompt.originThreadId : '';
   const requester = useSessionTitle(other, t('Session'));
-  // The promise stands first: a long command is cut at its end.
-  const quiet = [secret ? t('The agent never sees this.') : '', prompt.cwd, prompt.command].filter(Boolean);
-  const typed = (input: HTMLInputElement) => {
-    if (!digits) return;
-    const code = input.value.replace(/[^0-9A-Za-z]/g, '').slice(0, digits);
-    if (code !== input.value) input.value = code;
-    if (code.length === digits) send();
-  };
-  const name = fieldName(prompt, hidden);
+  // Where the answer goes stands first: a long command is cut at its end.
+  const quiet = spelled(
+    [secret ? t('Goes to this command only') : '', prompt.cwd, prompt.command].filter(Boolean).join(' · ')
+  );
+  const name = fieldName(kind, hidden);
   const LockMark = hidden ? Lock : LockOpen;
   return (
     <ApprovalPrompt
@@ -149,17 +134,18 @@ export function ShellPromptCard({
       agentMode={agentMode}
     >
       <ApprovalTop>
-        <p className="approval-quiet" title={quiet.join('\n')}>
-          {spelled(quiet.join(' · '))}
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard reaches what the line cuts, as a press does. */}
+        <p className="approval-quiet" data-tooltip={quiet} data-tooltip-press="" tabIndex={0}>
+          {quiet}
         </p>
       </ApprovalTop>
-      {output.lines.length > 0 && (
+      {output.length > 0 && (
         <ApprovalWords form="mono">
-          <pre className="approval-detail">{spelled(output.lines.join('\n'))}</pre>
+          <pre className="approval-detail">{spelled(output.join('\n'))}</pre>
         </ApprovalWords>
       )}
       <p id={questionId} className="approval-text">
-        {spelled(askedWords(prompt.question))}
+        {spelled(prompt.question)}
       </p>
       {!interactive && (
         <p className="approval-note">
@@ -178,14 +164,12 @@ export function ShellPromptCard({
               type={hidden ? 'password' : 'text'}
               inputMode={kind === 'code' ? 'numeric' : undefined}
               autoComplete={kind === 'code' ? 'one-time-code' : 'off'}
-              maxLength={LONGEST_ANSWER}
               // Not disabled: it keeps the keyboard for another try.
               readOnly={resolving}
               placeholder={name}
               aria-label={name}
               aria-describedby={questionId}
               spellCheck={false}
-              onInput={(event) => typed(event.currentTarget)}
             />
             {lockable && (
               <button
@@ -193,7 +177,7 @@ export function ShellPromptCard({
                 className="approval-lock"
                 aria-label={t('Private')}
                 aria-pressed={hidden}
-                title={`${t('Private')} · ${t('The agent never sees this.')}`}
+                title={`${t('Private')} · ${t('Goes to this command only')}`}
                 disabled={secret}
                 onClick={() => {
                   setLocked(!locked);

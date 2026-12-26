@@ -54,6 +54,7 @@ async function mount(props, rect = { left: 300, right: 588, top: 100, bottom: 13
           entries: ENTRIES,
           lane: 'alpha',
           model: 'alpha-1',
+          ariaLabel: 'Model',
           onSelect() {},
           ...props,
           ...next,

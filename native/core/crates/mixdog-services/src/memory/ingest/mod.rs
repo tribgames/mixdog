@@ -13,6 +13,7 @@
 pub mod embed_flush;
 pub mod ordinals;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +57,8 @@ struct Inner {
     /// The lane the project marker files are read on.
     lane: DurabilityIo,
     ordinals: Mutex<OrdinalStore>,
+    /// Deleted sessions: nothing is stored for them any more.
+    deleted: Mutex<HashSet<String>>,
     /// The tail of the background flush chain: every flush waits for the one
     /// before it, so bursts never run concurrent full-backlog scans. Each is scope work; this only waits on it.
     flush_tail: Mutex<Option<Shared<BoxFuture<'static, ()>>>>,
@@ -183,6 +186,7 @@ impl SessionIngest {
             cancel: CancellationToken::new(),
             lane,
             ordinals: Mutex::new(OrdinalStore::default()),
+            deleted: Mutex::default(),
             flush_tail: Mutex::new(None),
             #[cfg(test)]
             statements: Mutex::new(Vec::new()),
@@ -217,6 +221,25 @@ impl SessionIngest {
         }
     }
 
+    /// From here on no ingest stores anything of `session_id` (its close still sends its messages after the delete).
+    pub fn mark_deleted(&self, session_id: &str) {
+        self.0.deleted.lock().expect("deleted sessions").insert(session_id.to_owned());
+    }
+
+    pub fn is_deleted(&self, session_id: &str) -> bool {
+        self.0.deleted.lock().expect("deleted sessions").contains(session_id)
+    }
+
+    /// A deleted session's entries, once the ingest it has running ended. What was saved on purpose stays: an entry of
+    /// `manage add` names no session, and the core memories are a table of their own.
+    pub async fn delete_session(&self, session_id: &str) -> Result<u64> {
+        self.mark_deleted(session_id);
+        let _turn = self.0.chains.enter(session_id, &self.0.cancel).await.map_err(|_| MemoryError::Cancelled)?;
+        self.0.ordinals.lock().expect("ordinal store").take(session_id);
+        ordinals::forget_durable(&self.0.db, session_id).await?;
+        self.0.db.execute("DELETE FROM entries WHERE session_id = $1", &[&session_id]).await
+    }
+
     /// Shutdown: ingests waiting for their session's turn, and the ones running, end cancelled.
     pub fn close(&self) {
         self.0.cancel.cancel();
@@ -226,6 +249,7 @@ impl SessionIngest {
         if args.get("memoryEligible") == Some(&Value::Bool(false))
             || args.get("memory_maintenance") == Some(&Value::Bool(true))
             || args.get("sourceType").and_then(Value::as_str) == Some("memory-cycle")
+            || self.is_deleted(session_id)
         {
             return Ok(format!("ingest_session: considered=0 inserted=0 session={session_id}"));
         }

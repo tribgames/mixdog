@@ -54,6 +54,9 @@ function makeApi() {
   };
 }
 
+const clearAll = (doc) =>
+  [...doc.querySelectorAll('button')].find((button) => button.textContent === 'Clear all saved logins');
+
 test('the page renders one row per site from the vault and cookies, with no secret values', async (t) => {
   const dom = installTestDom(t, DOM);
   await act(async () => dom.root.render(React.createElement(AuthPanel, { api: makeApi() })));
@@ -69,12 +72,21 @@ test('the page renders one row per site from the vault and cookies, with no secr
   assert.equal(rows.length, 2, 'the default option lists github and notion (saved passwords)');
   // Pills: a password and an authenticator key on github, a cookie count, and
   // notion is signed out (password, no cookies).
-  assert.ok(main.querySelector('.auth-pill-key'), 'a password pill');
-  assert.ok(main.querySelector('.auth-pill-otp'), 'an authenticator-key pill');
-  assert.ok(main.querySelector('.auth-pill-off'), 'a signed-out pill');
+  assert.ok(
+    [...main.querySelectorAll('.mx-chip')].some((chip) => chip.textContent.trim() === 'Password'),
+    'a password pill'
+  );
+  assert.ok(
+    [...main.querySelectorAll('.mx-chip')].some((chip) => chip.textContent === 'Authenticator key'),
+    'an authenticator-key pill'
+  );
+  assert.ok(
+    [...main.querySelectorAll('.mx-chip')].some((chip) => chip.textContent === 'Signed out'),
+    'a signed-out pill'
+  );
   assert.ok(text.includes('31'), 'the github cookie count');
   // Segmented switch counts: 2 with a password, 1 cookie-only.
-  const filters = [...main.querySelectorAll('.auth-seg button')].map((button) => button.textContent.trim());
+  const filters = [...main.querySelectorAll('.auth-filter [role="radio"]')].map((button) => button.textContent.trim());
   assert.equal(filters.length, 2);
   assert.ok(filters[0].endsWith('2'), filters[0]);
   assert.ok(filters[1].endsWith('1'), filters[1]);
@@ -91,12 +103,12 @@ test('editing a saved key: typing a replacement then emptying it never wipes the
   const doc = dom.window.document;
   // Open the github row's ⋯ menu and choose 수정.
   const githubRow = [...doc.querySelectorAll('.auth-row')].find((row) => row.textContent.includes('github.com'));
-  await act(async () => githubRow.querySelector('.auth-row-menu').click());
+  await act(async () => githubRow.querySelector('button[aria-label="Edit login"]').click());
   await settle();
   await act(async () => doc.querySelector('button[data-action-id="edit"]').click());
   await settle();
   // The dialog's inputs: site, username, password, authenticator key, note.
-  const totp = [...doc.querySelectorAll('.conn-dialog .conn-input')][3];
+  const totp = doc.querySelectorAll('.mx-dialog-card .mx-field > input')[3];
   const setNativeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
   const typeKey = (value) =>
     act(async () => {
@@ -105,7 +117,7 @@ test('editing a saved key: typing a replacement then emptying it never wipes the
     });
   await typeKey('JBSWY3DPEHPK3PXP'); // the user types a replacement key
   await typeKey(''); // then clears the field, WITHOUT pressing 인증 키 삭제
-  await act(async () => doc.querySelector('.conn-dialog .conn-btn--primary').click());
+  await act(async () => doc.querySelector('.mx-dialog-card').requestSubmit());
   await settle();
   assert.equal(saved.length, 1, 'the edit was saved');
   assert.equal(saved[0].id, 'a'.repeat(24));
@@ -125,17 +137,17 @@ test('the segmented switch filters the list and hides "stay signed in only" at z
   const dom = await mount(t, makeApi());
   const doc = dom.window.document;
   assert.deepEqual(rowHosts(doc), ['github.com', 'notion.so']);
-  const [passwordOption, cookiesOption] = doc.querySelectorAll('.auth-seg button');
-  assert.equal(passwordOption.getAttribute('aria-pressed'), 'true');
+  const [passwordOption, cookiesOption] = doc.querySelectorAll('.auth-filter [role="radio"]');
+  assert.equal(passwordOption.getAttribute('aria-checked'), 'true');
   await act(async () => cookiesOption.click());
   assert.deepEqual(rowHosts(doc), ['naver.com']);
-  assert.equal(doc.querySelectorAll('.auth-seg button')[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(doc.querySelectorAll('.auth-filter [role="radio"]')[1].getAttribute('aria-checked'), 'true');
 });
 
 test('a search that matches nothing says so instead of claiming there are no logins', async (t) => {
   const dom = await mount(t, makeApi());
   const doc = dom.window.document;
-  const search = doc.querySelector('.auth-search input');
+  const search = doc.querySelector('.auth-filter input');
   const setNativeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
   await act(async () => {
     setNativeValue.call(search, 'no-such-site');
@@ -147,7 +159,7 @@ test('a search that matches nothing says so instead of claiming there are no log
 
 test('the "stay signed in only" option is hidden when its count is zero', async (t) => {
   const second = await mount(t, { ...makeApi(), browserSignedInSites: async () => [] });
-  const options = second.window.document.querySelectorAll('.auth-seg button');
+  const options = second.window.document.querySelectorAll('.auth-filter [role="radio"]');
   assert.equal(options.length, 1, 'no cookie-only logins: the second option is hidden');
   assert.ok(options[0].textContent.endsWith('2'));
 });
@@ -163,11 +175,10 @@ test('with no logins: primary Import, an import hint, no switch or search, setti
   const doc = dom.window.document;
   const buttons = [...doc.querySelectorAll('.auth-tools button')];
   assert.equal(buttons.length, 2);
-  assert.ok(buttons[0].classList.contains('primary'), 'Import is the primary button');
-  assert.ok(!buttons[1].classList.contains('primary'));
-  assert.equal(doc.querySelector('.auth-seg'), null);
-  assert.equal(doc.querySelector('.auth-search'), null);
-  assert.equal(doc.querySelector('.auth-clear-all'), null);
+  assert.ok(buttons[0].classList.contains('is-primary'), 'Import is the primary button');
+  assert.ok(!buttons[1].classList.contains('is-primary'));
+  assert.equal(doc.querySelector('.auth-filter'), null);
+  assert.equal(clearAll(doc), undefined);
   assert.match(doc.querySelector('.settings-empty').textContent, /Chrome/);
   assert.equal(doc.querySelectorAll('.mixdog-settings__row').length, 3, 'the toggles remain');
 });
@@ -306,9 +317,9 @@ test('with logins Import is not primary, and the text button opens the clear-all
   const api = { ...makeApi(), browserClearSignIns: async () => undefined };
   const dom = await mount(t, api);
   const doc = dom.window.document;
-  assert.ok(!doc.querySelector('.auth-tools button').classList.contains('primary'));
+  assert.ok(!doc.querySelector('.auth-tools button').classList.contains('is-primary'));
   assert.equal(doc.querySelectorAll('.mixdog-settings__row').length, 3);
-  await act(async () => doc.querySelector('.auth-clear-all').click());
+  await act(async () => clearAll(doc).click());
   await settle();
   assert.ok(doc.body.textContent.includes('Clear all saved logins?'), 'the existing confirm opens');
 });
@@ -351,7 +362,7 @@ async function mountLinked(t) {
   };
   const dom = await mount(t, api);
   const doc = dom.window.document;
-  const filterOptions = () => doc.querySelectorAll('.auth-seg button');
+  const filterOptions = () => doc.querySelectorAll('.auth-filter [role="radio"]');
   const row = (host) =>
     [...doc.querySelectorAll('.auth-row')].find((entry) => entry.querySelector('b').textContent === host);
   return { state, dom, doc, filterOptions, row };
@@ -364,18 +375,18 @@ test('linked sign-ins list with the cookie-only logins: provider pill, identity 
   await act(async () => filterOptions()[1].click());
   assert.deepEqual(rowHosts(doc), ['chatgpt.com', 'naver.com', 'vercel.com']);
   const chatgpt = row('chatgpt.com');
-  assert.equal(chatgpt.querySelector('.auth-pill-linked').textContent, 'Google');
+  assert.equal(chatgpt.querySelector('.mx-chip[data-tone="key"]').textContent, 'Google');
   assert.equal(chatgpt.querySelector('.auth-user').textContent, 'sample.user1@gmail.com');
   assert.match(chatgpt.querySelector('.auth-source').textContent, /Linked sign-in/);
-  assert.equal(row('vercel.com').querySelector('.auth-pill-linked').textContent, 'GitHub');
+  assert.equal(row('vercel.com').querySelector('.mx-chip[data-tone="key"]').textContent, 'GitHub');
   assert.equal(row('vercel.com').querySelector('.auth-user'), null, 'no account named: none shown');
-  assert.equal(row('naver.com').querySelector('.auth-pill-linked'), null);
+  assert.equal(row('naver.com').querySelector('.mx-chip[data-tone="key"]'), null);
 });
 
 test('search finds a linked sign-in by its identity, its site or its provider', async (t) => {
   const { dom, doc, filterOptions } = await mountLinked(t);
   await act(async () => filterOptions()[1].click());
-  const search = doc.querySelector('.auth-search input');
+  const search = doc.querySelector('.auth-filter input');
   const setNativeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
   const type = (value) =>
     act(async () => {
@@ -393,7 +404,7 @@ test('search finds a linked sign-in by its identity, its site or its provider', 
 test('the row menu of a linked sign-in deletes that one link', async (t) => {
   const { state, doc, filterOptions, row } = await mountLinked(t);
   await act(async () => filterOptions()[1].click());
-  await act(async () => row('chatgpt.com').querySelector('.auth-row-menu').click());
+  await act(async () => row('chatgpt.com').querySelector('button[aria-label="Edit login"]').click());
   await settle();
   const items = [...doc.querySelectorAll('button[data-action-id]')].map((button) => button.dataset.actionId);
   assert.deepEqual(items, ['delete']);
@@ -406,7 +417,7 @@ test('the row menu of a linked sign-in deletes that one link', async (t) => {
 test('clear all saved logins also clears linked sign-ins (the host forgets every link)', async (t) => {
   const { state, doc, filterOptions } = await mountLinked(t);
   await act(async () => filterOptions()[1].click());
-  await act(async () => doc.querySelector('.auth-clear-all').click());
+  await act(async () => clearAll(doc).click());
   await settle();
   const confirm = [...doc.querySelectorAll('footer button')].find((button) => button.textContent === 'Clear all');
   await act(async () => confirm.click());
@@ -499,14 +510,12 @@ test('automatic cookie import: toggle, status line and forget-key act on the hos
   assert.deepEqual(configured, [{ enabled: true, profileId: 'Default' }], 'the first listed profile is used');
   assert.equal(toggle().checked, true);
   assert.ok(doc.body.textContent.includes('Chrome key saved on this PC'), 'the saved key is shown');
-  const forget = [...doc.querySelectorAll('.settings-action')].find(
-    (button) => button.textContent === 'Forget saved key'
-  );
+  const forget = [...doc.querySelectorAll('button')].find((button) => button.textContent === 'Forget saved key');
   await act(async () => forget.click());
   await settle();
   assert.equal(forgotten, 1);
   assert.ok(doc.body.textContent.includes('Needs one manual import'), 'the status line asks for one manual import');
-  assert.ok(![...doc.querySelectorAll('.settings-action')].some((button) => button.textContent === 'Forget saved key'));
+  assert.ok(![...doc.querySelectorAll('button')].some((button) => button.textContent === 'Forget saved key'));
 });
 
 test('automatic cookie import on by default shows no status line before the first import', async (t) => {

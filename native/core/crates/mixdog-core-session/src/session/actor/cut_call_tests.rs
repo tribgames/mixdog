@@ -223,8 +223,7 @@ impl Stage {
         let directory = SessionDirectory::new(Arc::new(deps));
         let handle = start_thread(&directory).await;
         let mut stage = Self { rig, directory, handle, runs, run: None, clients: Vec::new(), text: None, ids: 0, attempt: 0, _data: data };
-        stage.attach(true).await;
-        stage.attach(false).await;
+        stage.attach_both().await;
         stage.turn().await;
         stage
     }
@@ -237,6 +236,12 @@ impl Stage {
     async fn attach(&mut self, positioned: bool) {
         let number = self.id();
         self.clients.push(Client::attach(&self.directory, &self.handle, number, positioned).await);
+    }
+
+    /// A client of each kind comes in.
+    async fn attach_both(&mut self) {
+        self.attach(true).await;
+        self.attach(false).await;
     }
 
     async fn turn(&mut self) {
@@ -341,6 +346,10 @@ impl Stage {
         if !calls.is_empty() {
             body["toolCalls"] = json!(calls);
         }
+        self.reply(iid, body).await;
+    }
+
+    async fn reply(&self, iid: ItemId, body: Value) {
         self.port().commit_item(ItemCommit { iid, role: Some("assistant".into()), model: true, visible: true, body, prompt: None }).await.expect("a message");
     }
 
@@ -389,6 +398,12 @@ impl Stage {
         .await
     }
 
+    /// The items a read of the stored thread gives.
+    async fn history(&self) -> Vec<Value> {
+        let stored = self.directory.history_items(&self.handle.id).await.expect("history");
+        stored.iter().map(|item| serde_json::to_value(item).expect("an item is JSON")).collect()
+    }
+
     /// Waits until the cards show `inputs` to every client.
     async fn shows_inputs(&mut self, inputs: &[Value]) {
         let (handle, clients) = (&self.handle, std::sync::Mutex::new(&mut self.clients));
@@ -416,8 +431,7 @@ async fn the_calls_of_a_retry_take_the_cards_of_the_cut_attempt_in_their_order()
     assert_eq!(stage.rows().await, ["call:a read a", "call:b grep b"]);
     stage.cut().await;
     assert_eq!(stage.rows().await, ["call:a read a", "call:b grep b"], "the cards wait for the retry");
-    stage.attach(true).await;
-    stage.attach(false).await;
+    stage.attach_both().await;
     assert_eq!(stage.rows().await, ["call:a read a", "call:b grep b"], "a client that comes in between holds them too");
 
     stage.rig.clock.0.store(20_000, SeqCst);
@@ -437,8 +451,7 @@ async fn the_calls_of_a_retry_take_the_cards_of_the_cut_attempt_in_their_order()
     }
     assert_eq!(stage.rows().await, ["call:a shell c done", "call:b read d done", "call:e:1 read e done"]);
     stage.ends(RunOutcome::Completed(Default::default())).await;
-    let stored = stage.directory.history_items(&stage.handle.id).await.expect("history");
-    let stored: Vec<String> = stored.iter().filter_map(|item| row_of(&serde_json::to_value(item).expect("an item is JSON"))).collect();
+    let stored: Vec<String> = stage.history().await.iter().filter_map(row_of).collect();
     assert_eq!(stored, ["call:a shell c", "call:b read d", "call:e:1 read e"], "the history names the cards the same");
 }
 
@@ -455,8 +468,7 @@ async fn a_thought_between_two_texts_keeps_its_place_for_every_client() {
     stage.says("Done.").await;
     let expected = ["Reading.", "thinking weighing", "Done."];
     assert_eq!(stage.rows().await, expected);
-    stage.attach(true).await;
-    stage.attach(false).await;
+    stage.attach_both().await;
     assert_eq!(stage.rows().await, expected);
     let (last, _) = stage.settles().await.expect("the last text");
     let segments = json!([
@@ -465,12 +477,10 @@ async fn a_thought_between_two_texts_keeps_its_place_for_every_client() {
         { "id": last.as_str(), "len": "Done.".len(), "after": 0 },
     ]);
     let body = json!({ "role": "assistant", "content": "Reading.Done.", "meta": { "segments": segments } });
-    let reply = ItemCommit { iid: first, role: Some("assistant".into()), model: true, visible: true, body, prompt: None };
-    stage.port().commit_item(reply).await.expect("the reply");
+    stage.reply(first, body).await;
     assert_eq!(stage.rows().await, expected);
     stage.ends(RunOutcome::Completed(Default::default())).await;
-    let stored = stage.directory.history_items(&stage.handle.id).await.expect("history");
-    let stored: Vec<Value> = stored.iter().map(|item| serde_json::to_value(item).expect("an item is JSON")).collect();
+    let stored = stage.history().await;
     assert_eq!(stored.iter().filter_map(row_of).collect::<Vec<_>>(), expected);
     let told = stored.iter().find(|item| item["type"] == "reasoning").expect("the thought");
     assert_eq!((&told["meta"]["at"], &told["meta"]["ext"]["startedAt"]), (&json!(12_000), &json!(10_000)), "{told}");
@@ -487,8 +497,7 @@ async fn what_follows_the_calls_of_a_reply_stands_below_them_for_every_client() 
     stage.port().thought_settled(thought.clone()).await.expect("the thought settles");
     let mut expected = vec!["call:a read a", "call:b grep b", "thinking weighing"];
     for step in ["c", "Done.", "d"] {
-        stage.attach(true).await;
-        stage.attach(false).await;
+        stage.attach_both().await;
         assert_eq!(stage.rows().await, expected);
         match step {
             "c" => {
@@ -507,8 +516,7 @@ async fn what_follows_the_calls_of_a_reply_stands_below_them_for_every_client() 
         }
         assert_eq!(stage.rows().await, expected);
     }
-    stage.attach(true).await;
-    stage.attach(false).await;
+    stage.attach_both().await;
     assert_eq!(stage.rows().await, expected);
     let (text, _) = stage.text.take().expect("the text");
     let calls: Vec<Value> =
@@ -518,16 +526,10 @@ async fn what_follows_the_calls_of_a_reply_stands_below_them_for_every_client() 
         { "id": text.as_str(), "len": "Done.".len(), "after": 3 },
     ]);
     let body = json!({ "role": "assistant", "content": "Done.", "toolCalls": calls, "meta": { "segments": segments } });
-    stage
-        .port()
-        .commit_item(ItemCommit { iid: text, role: Some("assistant".into()), model: true, visible: true, body, prompt: None })
-        .await
-        .expect("the reply");
+    stage.reply(text, body).await;
     assert_eq!(stage.rows().await, expected);
     stage.ends(RunOutcome::Completed(Default::default())).await;
-    let stored = stage.directory.history_items(&stage.handle.id).await.expect("history");
-    let stored: Vec<String> = stored.iter().filter_map(|item| row_of(&serde_json::to_value(item).expect("an item is JSON"))).collect();
-    assert_eq!(stored, expected);
+    assert_eq!(stage.history().await.iter().filter_map(row_of).collect::<Vec<_>>(), expected);
 }
 
 /// A turn that ends in the middle of a thought, stopped or failed (a watchdog's stop), and one whose response never came to be
@@ -551,9 +553,8 @@ async fn the_thoughts_of_a_turn_cut_short_stay_below_the_work_before_them() {
         let failed = mixdog_protocol::TurnError { message: "stalled".into(), data: json!({}), provider_error: None };
         stage.ends(if stopped { RunOutcome::Interrupted } else { RunOutcome::Failed(failed) }).await;
         assert_eq!(stage.rows().await, expected, "stopped: {stopped}");
-        let stored = stage.directory.history_items(&stage.handle.id).await.expect("history");
-        let stored: Vec<String> = stored.iter().filter_map(|item| row_of(&serde_json::to_value(item).expect("an item is JSON"))).collect();
-        assert_eq!(stored, ["call:a read a", "Reading.", "thinking first", "Hm.", "thinking second"], "stopped: {stopped}");
+        let stored = ["call:a read a", "Reading.", "thinking first", "Hm.", "thinking second"];
+        assert_eq!(stage.history().await.iter().filter_map(row_of).collect::<Vec<_>>(), stored, "stopped: {stopped}");
     }
 }
 
@@ -582,8 +583,7 @@ async fn a_retry_that_thinks_first_shows_its_call_below_the_thought() {
     assert_eq!(stage.rows().await, ["thinking once more"]);
     stage.port().reasoning_completed(thought.id, thought.text).await.expect("the thought ends");
     stage.starts("b", "read").await;
-    stage.attach(true).await;
-    stage.attach(false).await;
+    stage.attach_both().await;
     assert_eq!(stage.rows().await, ["thinking once more", "call:b:1 read b"]);
     stage.commits(&[("b", "read")]).await;
     assert_eq!(stage.rows().await, ["thinking once more", "call:b:1 read b"]);

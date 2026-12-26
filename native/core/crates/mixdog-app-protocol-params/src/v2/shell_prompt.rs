@@ -9,7 +9,7 @@ use serde::Serialize;
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ShellPromptKind {
-    /// Answered with `y` or `n`; the core spells the word out where the question asks for it.
+    /// The question offers its yes and no itself: the answer is typed as it is given, so one that asks for `yes` is sent `yes`.
     YesNo,
     Text,
     /// A secret, by its wording or because the terminal hides what is typed: `shell/prompt/provideSecret` alone answers it.
@@ -43,9 +43,6 @@ pub struct ShellPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     pub kind: ShellPromptKind,
-    /// How many digits a `code` has, when the question says so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digits: Option<u8>,
     /// `false`: an ordinary command found waiting. It takes no answer and is only stopped or, with `canRunInteractively`, run again.
     pub interactive: bool,
     pub can_run_interactively: bool,

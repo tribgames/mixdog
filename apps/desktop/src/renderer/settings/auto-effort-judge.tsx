@@ -4,12 +4,14 @@ import type { DesktopModelSelection } from '../../shared/contract';
 import { t } from '../i18n';
 import { customProviderDisplayNames, filterConfiguredModels } from '../model-catalog';
 import { ModelRouteEditor } from '../ModelRouteEditor';
-import { OpenSelect } from '../OpenSelect';
 import { normalizeModelOptions } from '../provider-display';
 import { record } from '../record-utils';
 import { useSidebarReferences } from '../sidebar-reference-cache';
 import type { CapabilityApi, RecordValue } from './capability-data';
-import { ExtensionAction, ExtensionItemRow } from './extension-detail';
+import { ExtensionItemRow } from './extension-detail';
+import { PasswordField, TextField } from '../ui/fields';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
 
 /** Saves the changed fields, and the API key where one is given. `refused`: why the address was not taken, in words; any
  *  other failure is told by its toast. */
@@ -91,15 +93,15 @@ function JudgeText({
   };
   return (
     <span className="auto-effort-judge-field">
-      <input
-        aria-label={label}
+      <TextField
+        label={label}
         value={draft ?? value}
         placeholder={placeholder}
         spellCheck={false}
         autoComplete="off"
         disabled={disabled}
-        onChange={(event) => {
-          setDraft(event.currentTarget.value);
+        onChange={(next) => {
+          setDraft(next);
           onEdit?.();
         }}
         onBlur={save}
@@ -138,26 +140,22 @@ function JudgeKey({
   if (saved && !replacing) {
     return (
       <span key="saved" className="auto-effort-judge-field">
-        <input type="text" value="••••••••••••" aria-label={t('Saved API key')} disabled readOnly />
-        <ExtensionAction disabled={disabled} ariaLabel={t('Replace API key')} onClick={() => setReplacing(true)}>
+        <TextField value="••••••••••••" label={t('Saved API key')} disabled readOnly />
+        <Button disabled={disabled} aria-label={t('Replace API key')} onClick={() => setReplacing(true)}>
           {t('Replace')}
-        </ExtensionAction>
+        </Button>
       </span>
     );
   }
   return (
     <span key="editing" className="auto-effort-judge-field">
-      <input
-        type="password"
-        aria-label={t('API key')}
+      <PasswordField
+        label={t('API key')}
         placeholder={t('API key')}
-        autoComplete="off"
-        spellCheck={false}
-        // biome-ignore lint/a11y/noAutofocus: the key field is what the Replace button just asked for.
         autoFocus={replacing}
         disabled={disabled}
         value={key}
-        onChange={(event) => setKey(event.currentTarget.value)}
+        onChange={setKey}
         onBlur={() => {
           if (!key) setReplacing(false);
         }}
@@ -169,9 +167,9 @@ function JudgeKey({
           }
         }}
       />
-      <ExtensionAction disabled={disabled || !key.trim()} onClick={save}>
+      <Button disabled={disabled || !key.trim()} onClick={save}>
         {t('Save')}
-      </ExtensionAction>
+      </Button>
     </span>
   );
 }
@@ -213,9 +211,9 @@ export function AutoEffortJudgeRows({
             : undefined
         }
         control={
-          <OpenSelect
-            className="extensions-select"
-            ariaLabel={t('Judge model')}
+          <Select
+            label={t('Judge model')}
+            width={150}
             value={external ? 'external' : 'local'}
             disabled={disabled}
             options={[
@@ -230,9 +228,9 @@ export function AutoEffortJudgeRows({
         <ExtensionItemRow
           title={t('Connection method')}
           control={
-            <OpenSelect
-              className="extensions-select"
-              ariaLabel={t('Connection method')}
+            <Select
+              label={t('Connection method')}
+              width={150}
               value={usesApi ? 'api' : 'model'}
               disabled={disabled}
               options={[

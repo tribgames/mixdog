@@ -363,7 +363,7 @@ test('all four hidden: a short hint instead of a blank pane; a search still find
   assert.deepEqual(m.layout(), []);
   assert.match(m.document.querySelector('.agent-activity-page').textContent, /All groups are hidden/);
   await act(async () => m.document.querySelector('.agent-activity-page [aria-label="Search"]').click());
-  const input = m.document.querySelector('.agent-pane-search');
+  const input = m.document.querySelector('.agent-search input');
   const setter = Object.getOwnPropertyDescriptor(m.window.HTMLInputElement.prototype, 'value').set;
   await act(async () => {
     setter.call(input, 'Release');
@@ -378,7 +378,7 @@ test('a search no row matches says so instead of leaving a blank pane', async (t
   await m.render();
   assert.deepEqual(m.layout(), ['bots', 'hr', 'rooms', 'hr', 'agents']);
   await act(async () => m.document.querySelector('.agent-activity-page [aria-label="Search"]').click());
-  const input = m.document.querySelector('.agent-pane-search');
+  const input = m.document.querySelector('.agent-search input');
   const setter = Object.getOwnPropertyDescriptor(m.window.HTMLInputElement.prototype, 'value').set;
   await act(async () => {
     setter.call(input, 'nothing is called this');
@@ -393,11 +393,11 @@ test('Escape closes the search field and hands focus back to the Search button',
   await m.render();
   const button = m.document.querySelector('.agent-activity-page [aria-label="Search"]');
   await act(async () => button.click());
-  const input = m.document.querySelector('.agent-pane-search');
+  const input = m.document.querySelector('.agent-search input');
   await act(async () => {
     input.dispatchEvent(new m.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
-  assert.equal(m.document.querySelector('.agent-pane-search'), null);
+  assert.equal(m.document.querySelector('.agent-search input'), null);
   assert.equal(m.document.activeElement, button);
 });
 

@@ -159,14 +159,16 @@ fn batch<P: WriteProof>(
         deck_checkpoint = actions.temporary_name("mixdog-pptx-batch", path_extension(&state.path));
         save_document_copy(&document, &format, &deck_checkpoint).map_err(text)?;
     }
-    let outcome = run_batch(actions, state, &document, &format, request);
-    if outcome.is_err() {
+    let mut outcome = run_batch(actions, state, &document, &format, request);
+    if let Err(failure) = &mut outcome {
         if !excel_checkpoint.is_empty() {
-            let _ = if owned_background(state) {
-                reopen_background_excel_session(actions, state, "")
-            } else {
-                restore_excel_checkpoint(actions, &document, &excel_checkpoint).map_err(text)
-            };
+            if owned_background(state) {
+                let _ = reopen_background_excel_session(actions, state, "");
+            } else if let Err(error) = restore_excel_checkpoint(&document, &excel_checkpoint) {
+                // The message names the checkpoint, which is then kept.
+                *failure = format!("{failure}. {}", error.message());
+                excel_checkpoint.clear();
+            }
         }
         // This handle is the reference the batch took to the deck. A reload that falls back to a full reopen quits the
         // application and waits for its process to end, and an application that something still holds a reference to does
@@ -248,13 +250,15 @@ fn post_save_validate<P: WriteProof>(
 }
 
 /// `render`: PowerPoint honours only the first PDF export of an open presentation, so a repeat render saves the deck and
-/// reopens it to get a fresh export slot; the other formats leave the document looking as saved as it was.
+/// reopens it to get a fresh export slot; the other formats leave the document looking as saved as it was. `wroteDocument`
+/// tells whether the deck was saved for it.
 fn render<P: WriteProof>(actions: &Actions<'_, P>, out: &mut Emitter, state: &mut SessionState, request: &Value) -> std::result::Result<Value, String> {
     let format = state.format.clone();
     let mut document = document_of(state)?;
     let output = output_path(request)?;
+    let wrote_document = format == "pptx" && !saved(&document).map_err(text)?;
     if format == "pptx" {
-        if !saved(&document).map_err(text)? {
+        if wrote_document {
             save_document(Some(&document), &format).map_err(text)?;
         }
         if state.pptx_exports > 0 && owned_background(state) {
@@ -270,7 +274,7 @@ fn render<P: WriteProof>(actions: &Actions<'_, P>, out: &mut Emitter, state: &mu
         render_document(actions, &document, &format, &output)?;
         restore_saved(&document, was_saved).map_err(text)?;
     }
-    session_response(state, &actions.env, &fields(vec![("output", Value::String(output))]))
+    session_response(state, &actions.env, &fields(vec![("output", Value::String(output)), ("wroteDocument", Value::Bool(wrote_document))]))
 }
 
 /// `Invoke-SessionAction`: an action of the open session, answered through `Session-Response`.
@@ -346,7 +350,7 @@ pub fn invoke_session_action<P: WriteProof>(
                 document = document_of(state)?;
             } else {
                 let undo_units = convert::to_int(&payload::property(request, "undoUnits"))?;
-                rollback_live_document(actions, &document, &format, &checkpoint, undo_units).map_err(text)?;
+                rollback_live_document(&document, &format, &checkpoint, undo_units).map_err(text)?;
             }
             let value = actions.session_snapshot(&document, &format, request).map_err(text)?;
             if state.mode == Mode::Background {

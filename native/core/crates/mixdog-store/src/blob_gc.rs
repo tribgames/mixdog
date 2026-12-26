@@ -316,6 +316,19 @@ pub fn collect_blobs(
     collect_blobs_inner(data, ownership, cancel, &mut NoopHooks)
 }
 
+/// [`collect_blobs`] of `chosen` alone, digests as 64 lowercase hex: what a deleted session held out of line. Every other
+/// blob stays, referenced or not.
+pub fn collect_chosen_blobs(
+    _lane: &InLane<MaintenanceIo>,
+    data: &Path,
+    ownership: &dyn Ownership,
+    chosen: &HashSet<String>,
+    cancel: &CancellationToken,
+) -> Result<BlobReapReport, BlobReapError> {
+    let chosen = chosen.iter().filter_map(|digest| parse_hex_32(digest)).collect();
+    collect_blobs_of(data, ownership, cancel, Some(&chosen), &mut NoopHooks)
+}
+
 #[cfg(test)]
 pub(crate) fn collect_blobs_for_test(data: &Path) -> Result<BlobReapReport, BlobReapError> {
     let ownership = mixdog_core_api::domain::mock::MockOwnership::default();
@@ -333,6 +346,16 @@ struct NoopHooks;
 impl Hooks for NoopHooks {}
 
 fn collect_blobs_inner(data: &Path, ownership: &dyn Ownership, cancel: &CancellationToken, hooks: &mut dyn Hooks) -> Result<BlobReapReport, BlobReapError> {
+    collect_blobs_of(data, ownership, cancel, None, hooks)
+}
+
+fn collect_blobs_of(
+    data: &Path,
+    ownership: &dyn Ownership,
+    cancel: &CancellationToken,
+    chosen: Option<&HashSet<Key>>,
+    hooks: &mut dyn Hooks,
+) -> Result<BlobReapReport, BlobReapError> {
     if cancel.is_cancelled() {
         return Ok(BlobReapReport::skipped(BlobReapSkip::Cancelled));
     }
@@ -367,7 +390,7 @@ fn collect_blobs_inner(data: &Path, ownership: &dyn Ownership, cancel: &Cancella
     hooks.after_scan();
 
     let mut report = BlobReapReport { live_digests: marks.live.len(), ..BlobReapReport::default() };
-    sweep_blobs(data, collection.epoch, &marks.live, ownership, cancel, hooks, &mut report)?;
+    sweep_blobs(data, collection.epoch, &marks.live, chosen, ownership, cancel, hooks, &mut report)?;
     Ok(report)
 }
 
@@ -771,10 +794,12 @@ fn tombstone_path(shard_path: &Path) -> PathBuf {
     shard_path.join(format!("{TOMBSTONE_PREFIX}{:016x}", rand::random::<u64>()))
 }
 
+#[allow(clippy::too_many_arguments, reason = "one pass's marks, its bounds and its report are independent inputs")]
 fn sweep_blobs(
     data: &Path,
     epoch: u64,
     live: &HashSet<Key>,
+    chosen: Option<&HashSet<Key>>,
     ownership: &dyn Ownership,
     cancel: &CancellationToken,
     hooks: &mut dyn Hooks,
@@ -834,7 +859,7 @@ fn sweep_blobs(
                 continue;
             }
             let Some(key) = parse_hex_32(&name_str) else { continue };
-            if live.contains(&key) {
+            if live.contains(&key) || chosen.is_some_and(|chosen| !chosen.contains(&key)) {
                 continue;
             }
             let path = entry.path();

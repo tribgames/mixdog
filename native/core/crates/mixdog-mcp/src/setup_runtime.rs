@@ -73,6 +73,10 @@ impl SetupRuntime for ServiceSetupRuntime {
     }
 
     async fn save_mcp_server(&self, input: &Value) -> Result<Value, String> {
+        let mut input = input.clone();
+        if let Some(input) = input.as_object_mut() {
+            input.insert(crate::mcp_server_input::PATCH.to_owned(), json!(true));
+        }
         call(self.mcp.as_ref(), "mcp/saveMcpServer", as_caller_params(json!({"input": input}))).await
     }
 

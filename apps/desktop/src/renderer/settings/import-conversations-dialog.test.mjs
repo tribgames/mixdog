@@ -98,10 +98,13 @@ test('engine codes map to messages and an unknown code falls back', () => {
     'needsNewerNode',
   ];
   for (const code of codes) {
-    assert.equal(model.importCodeFromError(new Error(`x ${code} y`)), code);
+    assert.equal(model.importCodeFromError(Object.assign(new Error('refused'), { code })), code);
     assert.notEqual(model.importCodeMessage(code), model.importCodeMessage('mystery'));
   }
-  assert.equal(model.importCodeFromError(new Error('import failed: malformed')), 'malformed');
+  assert.equal(
+    model.importCodeFromError(Object.assign(new Error('import failed'), { code: 'malformed' })),
+    'malformed'
+  );
 });
 
 test('progress snapshots never move a tracked job backwards', () => {
@@ -155,11 +158,11 @@ async function mount(t, { rows, calls, api = {}, invoke, complete = true }) {
     host.remove();
     window.mixdogDesktop = previous;
   });
-  return host;
 }
 
 const click = (element) => act(async () => element.click());
-const primary = (host) => host.querySelector('footer button.primary');
+const rowBoxes = () => [...document.querySelectorAll('.settings-import-item > input')];
+const primary = () => document.querySelector('.mx-dialog-foot .is-primary');
 
 test('a single import joins early app progress to its start response and ignores acknowledged replay', async (t) => {
   const { announcedEvent } = await import('../../shared/core-announcements.ts');
@@ -186,7 +189,7 @@ test('a single import joins early app progress to its start response and ignores
     ],
   });
   const unrelated = { ...completed, jobId: 'unrelated' };
-  const host = await mount(t, {
+  await mount(t, {
     calls: [],
     rows: [row('a')],
     api: {
@@ -202,8 +205,8 @@ test('a single import joins early app progress to its start response and ignores
       return job();
     },
   });
-  await click(host.querySelector('.settings-import-item > input'));
-  await click(primary(host));
+  await click(rowBoxes()[0]);
+  await click(primary());
   await act(async () => publish(completed));
   assert.deepEqual(opened, ['chosen']);
   assert.equal(importJobStore.get()?.jobId, 'unrelated');
@@ -219,7 +222,7 @@ test('a terminal start reply stays available when the dialog closes before the s
   });
   let releaseProjects;
   await t.test('close while preparing the project', async (dialog) => {
-    const host = await mount(dialog, {
+    await mount(dialog, {
       rows: [row('a')],
       calls: [],
       api: {
@@ -230,33 +233,33 @@ test('a terminal start reply stays available when the dialog closes before the s
       },
       invoke: (capability) => (capability === 'startConversationImport' ? completed : undefined),
     });
-    await click(host.querySelector('.settings-import-item > input'));
-    await click(primary(host));
-    await click(host.querySelector('header button'));
+    await click(rowBoxes()[0]);
+    await click(primary());
+    await click(document.querySelector('.mx-dialog-close'));
   });
   await act(async () => releaseProjects([]));
-  const reopened = await mount(t, { rows: [row('a')], calls: [] });
-  assert.match(reopened.textContent, /Imported 1 conversation(?!s)/);
+  await mount(t, { rows: [row('a')], calls: [] });
+  assert.match(document.body.textContent, /Imported 1 conversation(?!s)/);
 });
 
 test('dialog: labels follow the selection, select-all is mixed', async (t) => {
   const calls = [];
-  const host = await mount(t, { rows: [row('a'), row('b'), row('c')], calls });
-  const boxes = [...host.querySelectorAll('.settings-import-item > input')];
+  await mount(t, { rows: [row('a'), row('b'), row('c')], calls });
+  const boxes = rowBoxes();
   assert.equal(boxes.length, 3);
-  assert.doesNotMatch(host.textContent, /already imported/);
-  assert.equal(primary(host).disabled, true);
+  assert.doesNotMatch(document.body.textContent, /already imported/);
+  assert.equal(primary().disabled, true);
 
   await click(boxes[0]);
-  assert.equal(primary(host).textContent, 'Import and continue');
-  const selectAll = host.querySelector('.settings-import-select-all input');
+  assert.equal(primary().textContent, 'Import and continue');
+  const selectAll = document.querySelector('.settings-import-select-all input');
   assert.equal(selectAll.indeterminate, true);
 
   await click(boxes[1]);
-  assert.equal(primary(host).textContent, 'Import 2');
+  assert.equal(primary().textContent, 'Import 2');
   assert.equal(selectAll.indeterminate, true);
   await click(boxes[2]);
-  assert.equal(primary(host).textContent, 'Import 3');
+  assert.equal(primary().textContent, 'Import 3');
   assert.equal(selectAll.indeterminate, false);
   assert.equal(selectAll.checked, true);
 
@@ -268,17 +271,17 @@ test('dialog: labels follow the selection, select-all is mixed', async (t) => {
   );
 
   await click(boxes[0]);
-  await click(primary(host));
+  await click(primary());
   const start = calls.find((call) => call[1] === 'startConversationImport');
   assert.deepEqual(start[2].selection, { viewId: 'view-1', excludeIds: ['a'] });
 });
 
 test('dialog: an empty scan names the searched folder', async (t) => {
   const calls = [];
-  const host = await mount(t, { rows: [], calls });
-  assert.match(host.textContent, /No Codex conversations to import/);
-  assert.match(host.textContent, /\.codex\\sessions/);
-  assert.match(host.textContent, /Choose file…/);
+  await mount(t, { rows: [], calls });
+  assert.match(document.body.textContent, /No Codex conversations to import/);
+  assert.match(document.body.textContent, /\.codex\\sessions/);
+  assert.match(document.body.textContent, /Choose file…/);
 });
 
 test('dialog: Cowork is a source and a starred row is marked', async (t) => {
@@ -287,12 +290,12 @@ test('dialog: Cowork is a source and a starred row is marked', async (t) => {
     { ...row('a'), source: 'cowork', starred: true },
     { ...row('b'), source: 'cowork', starred: false },
   ];
-  const host = await mount(t, { rows, calls });
-  const button = [...host.querySelectorAll('.settings-import-seg button')].find((el) => el.textContent === 'Cowork');
+  await mount(t, { rows, calls });
+  const button = [...document.querySelectorAll('[role="radio"]')].find((el) => el.textContent === 'Cowork');
   assert.ok(button);
   await click(button);
   assert.equal(calls.filter((call) => call[1] === 'listImportableConversations').at(-1)[2].source, 'cowork');
-  const marks = [...host.querySelectorAll('.settings-import-item')].map((el) =>
+  const marks = [...document.querySelectorAll('.settings-import-item')].map((el) =>
     el.querySelector('[aria-label="Starred"]')
   );
   assert.ok(marks[0]);
@@ -300,9 +303,9 @@ test('dialog: Cowork is a source and a starred row is marked', async (t) => {
 });
 
 test('dialog: nothing selected reads "Import" and a null message count is omitted', async (t) => {
-  const host = await mount(t, { rows: [row('a'), row('c')], calls: [] });
-  assert.equal(primary(host).textContent, 'Import');
-  const meta = [...host.querySelectorAll('.settings-import-item-meta')].map((el) => el.textContent);
+  await mount(t, { rows: [row('a'), row('c')], calls: [] });
+  assert.equal(primary().textContent, 'Import');
+  const meta = [...document.querySelectorAll('.settings-import-item-meta')].map((el) => el.textContent);
   assert.match(meta[0], /12 messages/);
   assert.doesNotMatch(meta[1], /—|·/);
 });
@@ -313,8 +316,8 @@ test('dialog: a row shows why history is missing without hovering, and not for h
     { ...row('b'), warnings: ['needsNewerNode'] },
     row('c'),
   ];
-  const host = await mount(t, { rows, calls: [] });
-  const notices = [...host.querySelectorAll('.settings-import-item')].map((item) =>
+  await mount(t, { rows, calls: [] });
+  const notices = [...document.querySelectorAll('.settings-import-item')].map((item) =>
     [...item.querySelectorAll('.settings-import-item-notice')].map((el) => el.textContent)
   );
   assert.deepEqual(notices, [
@@ -327,36 +330,36 @@ test('dialog: a row shows why history is missing without hovering, and not for h
 test('dialog: choose file from the empty state pins the returned row and imports it by id', async (t) => {
   const calls = [];
   const picked = { ...row('picked'), title: 'Picked file' };
-  const host = await mount(t, {
+  await mount(t, {
     rows: [],
     calls,
     api: { chooseConversationImportFile: async () => 'C:\\x\\picked.jsonl' },
     invoke: (capability) => (capability === 'registerConversationImportFile' ? { row: picked } : undefined),
   });
-  await click(host.querySelector('.settings-import-secondary'));
+  await click(document.querySelector('.settings-import-empty button'));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  const items = host.querySelectorAll('.settings-import-item');
+  const items = document.querySelectorAll('.settings-import-item');
   assert.equal(items.length, 1);
   assert.match(items[0].textContent, /Picked file/);
   assert.equal(items[0].querySelector('input').checked, true);
-  assert.equal(primary(host).textContent, 'Import and continue');
-  await click(primary(host));
+  assert.equal(primary().textContent, 'Import and continue');
+  await click(primary());
   const start = calls.find((call) => call[1] === 'startConversationImport');
   assert.deepEqual(start[2].selection, { ids: ['picked'] });
 });
 
 test('dialog: choosing an already-imported file shows a notice and pins nothing', async (t) => {
-  const host = await mount(t, {
+  await mount(t, {
     rows: [],
     calls: [],
     api: { chooseConversationImportFile: async () => 'C:\\x\\done.jsonl' },
     invoke: (capability) =>
       capability === 'registerConversationImportFile' ? { row: row('done', 'session-1') } : undefined,
   });
-  await click(host.querySelector('.settings-import-secondary'));
+  await click(document.querySelector('.settings-import-empty button'));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  assert.equal(host.querySelectorAll('.settings-import-item').length, 0);
-  assert.match(host.querySelector('.settings-import-error').textContent, /This conversation was already imported\./);
+  assert.equal(document.querySelectorAll('.settings-import-item').length, 0);
+  assert.match(document.querySelector('.mx-dialog-notes').textContent, /This conversation was already imported\./);
 });
 
 test('dialog: reopening shows an unacknowledged finished job until dismissed', async (t) => {
@@ -383,10 +386,10 @@ test('dialog: reopening shows an unacknowledged finished job until dismissed', a
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(projects, [{ path: 'C:\\Project\\new' }]);
-  const host = await mount(t, { rows: [row('a')], calls: [] });
-  assert.match(host.textContent, /Imported 1 conversation(?!s)/);
-  assert.match(host.textContent, /Connect a model in Settings → Providers first\./);
-  await click(host.querySelector('header button'));
+  await mount(t, { rows: [row('a')], calls: [] });
+  assert.match(document.body.textContent, /Imported 1 conversation(?!s)/);
+  assert.match(document.body.textContent, /Connect a model in Settings → Providers first\./);
+  await click(document.querySelector('.mx-dialog-close'));
   assert.equal(importJobStore.get(), null);
   importJobStore.dispose();
 });
@@ -464,17 +467,17 @@ test('dialog: a long failure list is folded behind a toggle that shows the rest'
     })
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const host = await mount(t, { rows: [row('a')], calls: [] });
-  const items = () => host.querySelectorAll('.settings-import-failed > li').length;
+  await mount(t, { rows: [row('a')], calls: [] });
+  const items = () => document.querySelectorAll('.settings-import-failed > li').length;
   assert.equal(items(), model.IMPORT_FAILURES_SHOWN);
-  assert.match(host.textContent, /The conversation has no messages\. \(25\)/);
-  const toggle = host.querySelector('.settings-import-failed-toggle');
+  assert.match(document.body.textContent, /The conversation has no messages\. \(25\)/);
+  const toggle = document.querySelector('.settings-import-failed + button');
   assert.match(toggle.textContent, /\(25\)/);
   await click(toggle);
   assert.equal(items(), 25);
-  await click(host.querySelector('.settings-import-failed-toggle'));
+  await click(document.querySelector('.settings-import-failed + button'));
   assert.equal(items(), model.IMPORT_FAILURES_SHOWN);
-  await click(host.querySelector('header button'));
+  await click(document.querySelector('.mx-dialog-close'));
   importJobStore.dispose();
 });
 
@@ -520,11 +523,11 @@ test('dialog: a finished job lists which conversations failed under each reason'
     })
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const host = await mount(t, { rows: [row('a')], calls: [] });
-  const items = [...host.querySelectorAll('.settings-import-failed > li')].map((item) => item.textContent);
+  await mount(t, { rows: [row('a')], calls: [] });
+  const items = [...document.querySelectorAll('.settings-import-failed > li')].map((item) => item.textContent);
   assert.deepEqual(items, ['rollout-a.jsonl', 'Named thread']);
-  assert.match(host.textContent, /The conversation has no messages\. \(2\)/);
-  await click(host.querySelector('header button'));
+  assert.match(document.body.textContent, /The conversation has no messages\. \(2\)/);
+  await click(document.querySelector('.mx-dialog-close'));
   importJobStore.dispose();
 });
 
@@ -542,7 +545,7 @@ test('dialog: a selection made before a query refresh is dropped and cannot be s
     nextCursor: null,
   });
   let reads = 0;
-  const host = await mount(t, {
+  await mount(t, {
     rows: [row('a'), row('b')],
     calls,
     api: {
@@ -556,46 +559,46 @@ test('dialog: a selection made before a query refresh is dropped and cannot be s
       },
     },
   });
-  await click(host.querySelector('.settings-import-item > input'));
-  assert.equal(primary(host).textContent, 'Import and continue');
+  await click(rowBoxes()[0]);
+  assert.equal(primary().textContent, 'Import and continue');
 
-  const search = host.querySelector('.settings-import-search');
+  const search = document.querySelector('input[type="search"]');
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, 'zzz');
     search.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
-  assert.equal(primary(host).disabled, true);
-  assert.equal(primary(host).textContent, 'Import');
+  assert.equal(primary().disabled, true);
+  assert.equal(primary().textContent, 'Import');
   await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
   // The refresh is in flight: nothing is selected and nothing can be picked or submitted.
-  assert.equal(primary(host).disabled, true);
+  assert.equal(primary().disabled, true);
   assert.equal(
-    [...host.querySelectorAll('.settings-import-item > input')].every((box) => box.disabled),
+    rowBoxes().every((box) => box.disabled),
     true
   );
-  await click(primary(host));
+  await click(primary());
   assert.equal(
     calls.some((call) => call[1] === 'startConversationImport'),
     false
   );
   await act(async () => release());
-  assert.equal(host.querySelector('.settings-import-item > input').checked, false);
-  assert.equal(host.querySelector('.settings-import-item > input').disabled, false);
+  assert.equal(rowBoxes()[0].checked, false);
+  assert.equal(rowBoxes()[0].disabled, false);
 });
 
 test('dialog: "Import and continue" is only for exactly one conversation, never a partial select-all', async (t) => {
-  const host = await mount(t, { rows: [row('a'), row('b')], calls: [], complete: false });
-  const selectAll = host.querySelector('.settings-import-select-all input');
+  await mount(t, { rows: [row('a'), row('b')], calls: [], complete: false });
+  const selectAll = document.querySelector('.settings-import-select-all input');
   assert.equal(selectAll.disabled, true);
-  const boxes = [...host.querySelectorAll('.settings-import-item > input')];
+  const boxes = rowBoxes();
   await click(boxes[0]);
-  assert.equal(primary(host).textContent, 'Import and continue');
+  assert.equal(primary().textContent, 'Import and continue');
   await click(boxes[1]);
-  assert.equal(primary(host).textContent, 'Import 2');
+  assert.equal(primary().textContent, 'Import 2');
 });
 
 test('progress view shows the job current title', async (t) => {
-  const host = await mount(t, {
+  await mount(t, {
     rows: [row('a')],
     calls: [],
     invoke: (capability) =>
@@ -603,6 +606,63 @@ test('progress view shows the job current title', async (t) => {
         ? { jobs: [job({ current: { candidateId: 'a', title: 'Working on this' }, processed: 1 })] }
         : undefined,
   });
-  assert.match(host.textContent, /1 \/ 2/);
-  assert.match(host.textContent, /Working on this/);
+  assert.match(document.body.textContent, /1 \/ 2/);
+  assert.match(document.body.textContent, /Working on this/);
+});
+
+for (const picked of ['one', 'several']) {
+  test(`dialog: an import of ${picked} that a restarted core no longer knows is over, and is told as interrupted`, async (t) => {
+    const { importJobStore } = await import('../import-job-store.ts');
+    t.after(() => importJobStore.dispose());
+    await mount(t, { rows: [row('a'), row('b')], calls: [] });
+    const boxes = rowBoxes();
+    await click(boxes[0]);
+    if (picked === 'several') await click(boxes[1]);
+    await click(primary());
+    const read = () => act(async () => window.dispatchEvent(new window.Event('focus')));
+    await read();
+    assert.match(document.body.textContent, /Interrupted by app restart/);
+    assert.equal(document.querySelector('.mx-dialog-close').disabled, false);
+    assert.equal(document.querySelector('.settings-import-progress'), null);
+  });
+}
+
+test('dialog: a read that fails or gives no list leaves a running import running', async (t) => {
+  let answer = { jobs: null };
+  await mount(t, {
+    rows: [row('a'), row('b')],
+    calls: [],
+    invoke: (capability) => {
+      if (capability !== 'getConversationImportJobs') return undefined;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+  for (const box of rowBoxes()) await click(box);
+  await click(primary());
+  const read = () => act(async () => window.dispatchEvent(new window.Event('focus')));
+  await read();
+  answer = new Error('unreachable');
+  await read();
+  assert.match(document.body.textContent, /Importing conversations/);
+});
+
+test('dialog: the core connection coming back asks after a running import, with nothing pressed', async (t) => {
+  const { importJobStore } = await import('../import-job-store.ts');
+  t.after(() => importJobStore.dispose());
+  let tell;
+  const sections = {
+    subscribe(listener) {
+      tell = listener;
+      return () => {};
+    },
+  };
+  await mount(t, { rows: [row('a'), row('b')], calls: [], api: { sections } });
+  for (const box of rowBoxes()) await click(box);
+  await click(primary());
+  assert.match(document.body.textContent, /Importing conversations/);
+  await act(async () => tell?.({ kind: 'status', status: 'connecting' }));
+  assert.match(document.body.textContent, /Importing conversations/);
+  await act(async () => tell?.({ kind: 'status', status: 'ready' }));
+  assert.match(document.body.textContent, /Interrupted by app restart/);
 });

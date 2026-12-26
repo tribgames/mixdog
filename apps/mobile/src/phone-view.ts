@@ -43,13 +43,25 @@ function newGate() {
   };
 }
 
-function threadGone(error: unknown): boolean {
+/** The refusals by which the core says "not now": the state it names ends by itself, or the next question starts whole. What is
+ *  refused for load (-32001) the library has waited out already. */
+const NOT_NOW: ReadonlySet<string> = new Set([
+  'threadClosing',
+  'catalogRebuilding',
+  'coreMigrating',
+  'serverShuttingDown',
+  'cursorInvalidated',
+  'cancelled',
+]);
+
+/** The reason the core gave for a refusal ('' when it gave none); undefined for any other failure. */
+function refusal(error: unknown): string | undefined {
   const detail = ((error as { detail?: unknown } | null)?.detail ?? error) as {
     kind?: string;
     reason?: string;
     data?: { reason?: string };
   } | null;
-  return detail?.kind === 'rpc' && (detail.reason === 'threadNotFound' || detail.data?.reason === 'threadNotFound');
+  return detail?.kind === 'rpc' ? (detail.reason ?? detail.data?.reason ?? '') : undefined;
 }
 
 export type ViewClient = Pick<
@@ -198,6 +210,9 @@ export function createViewManager(
     gone.add(id);
     options.gone(id);
   };
+  // Threads the core has but cannot open: one of them holds back neither the others nor the start. Their pane says so; the next
+  // connection asks for them again, as naming one anew does.
+  const refused = new Set<string>();
   let appOpen = false;
   let refresh = false;
   // The library's re-attachment of what was open on the connection that is up: owed by every sync until each restore was answered,
@@ -213,7 +228,7 @@ export function createViewManager(
   let wakes = 0;
   const live = (): boolean => opened;
   const readyWaiters = new Set<() => void>();
-  const target = (): Set<string> => new Set([...wanted, ...restored].filter((id) => !gone.has(id)));
+  const target = (): Set<string> => new Set([...wanted, ...restored].filter((id) => !gone.has(id) && !refused.has(id)));
   const keyOf = (ids: Iterable<string>): string => JSON.stringify([...new Set(ids)].sort());
   let requestedKey = keyOf(target());
 
@@ -233,7 +248,7 @@ export function createViewManager(
         if (change.state === 'lost') {
           if (change.feedId === APP_FEED) appOpen = false;
           else open.delete(change.feedId);
-          if (change.feedId !== APP_FEED && threadGone(change.error)) noteGone(change.feedId);
+          if (change.feedId !== APP_FEED && refusal(change.error) === 'threadNotFound') noteGone(change.feedId);
           else refused ??= change.error;
         }
         if (pending.size === 0) finish();
@@ -247,7 +262,7 @@ export function createViewManager(
   };
 
   const strays = releaseStrays(client, {
-    wants: (id) => target().has(id) || open.has(id),
+    wants: (id) => target().has(id) || open.has(id) || (refused.has(id) && wanted.includes(id)),
     live,
     stopped: () => stopped,
   });
@@ -285,8 +300,10 @@ export function createViewManager(
           },
           (error: unknown) => {
             // A thread deleted on the PC is gone, not a failed sync: the rest is delivered.
-            if (!threadGone(error)) throw error;
-            noteGone(id);
+            const reason = refusal(error);
+            if (reason === 'threadNotFound') noteGone(id);
+            else if (reason && !NOT_NOW.has(reason)) refused.add(id);
+            else throw error;
             open.delete(id);
             restored = restored.filter((kept) => kept !== id);
           }
@@ -394,6 +411,7 @@ export function createViewManager(
   const begin = (): void => {
     connection += 1;
     opened = true;
+    refused.clear();
     reattach = appOpen || open.size > 0 ? reattached() : undefined;
     reattach?.catch(() => undefined);
     appGate = newGate();
@@ -439,7 +457,7 @@ export function createViewManager(
     async set(threadIds) {
       wanted = [...new Set(threadIds)];
       for (const id of wanted) strays.forget(id);
-      for (const id of [...gone]) if (!wanted.includes(id)) gone.delete(id);
+      for (const left of [gone, refused]) for (const id of [...left]) if (!wanted.includes(id)) left.delete(id);
       await connected();
       const key = keyOf(target());
       // Already named by the latest sync: wait for it instead of asking again (remote-shim-api.ts:306-307).

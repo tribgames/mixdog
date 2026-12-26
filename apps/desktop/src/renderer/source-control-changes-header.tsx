@@ -13,6 +13,8 @@ import { elementMenuPoint, type ScmContextMenuItem } from './ScmContextMenu';
 import type { sourceControlRemoteActions } from './source-control-remote-actions';
 import type { MenuPoint } from './source-control-history-list';
 import type { ScmSortKey } from './source-control-support';
+import { Checkbox } from './ui/checkbox';
+import { Button, IconButton } from './ui/primitives';
 
 type RemoteEntry = ReturnType<typeof sourceControlRemoteActions>['pushEntry'];
 
@@ -99,11 +101,11 @@ export function OperationBanner({
           {conflictCount ? t('{{count}} unresolved conflicts', { count: conflictCount }) : t('All conflicts resolved')}
         </small>
       </div>
-      <button type="button" disabled={Boolean(busy) || conflictCount > 0} onClick={onContinue}>
+      <Button size="sm" disabled={Boolean(busy) || conflictCount > 0} onClick={onContinue}>
         {t('Continue')}
-      </button>
-      <button
-        type="button"
+      </Button>
+      <Button
+        size="sm"
         disabled={Boolean(busy)}
         onClick={() => {
           void confirmAction(t('Abort the {{operation}} operation?', { operation: label }), {
@@ -115,7 +117,7 @@ export function OperationBanner({
         }}
       >
         {t('Abort')}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -135,36 +137,6 @@ export function viewSortMenuItems(sortKey: string, chooseSortKey: (key: SortKey)
       onSelect: () => chooseSortKey('status'),
     },
   ];
-}
-
-function IconAction({
-  label,
-  title = label,
-  className,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string;
-  title?: string;
-  className?: string;
-  disabled: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      className={className}
-      aria-label={label}
-      title={title}
-      data-tooltip={title}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  );
 }
 
 export function ChangedFilesHeader({
@@ -208,56 +180,56 @@ export function ChangedFilesHeader({
   return (
     <div className="dock-scm-list-header">
       <div className="dock-scm-check-all">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={includableVisible > 0 && includedVisible === includableVisible}
+          mixed={includedVisible > 0 && includedVisible < includableVisible}
           disabled={files.length === 0 || Boolean(busy)}
-          // Tri-state: partially included lists render mixed, exactly like
-          // the reference's CheckboxValue.Mixed.
-          ref={(node) => {
-            if (node) node.indeterminate = includedVisible > 0 && includedVisible < includableVisible;
-          }}
-          aria-label={checkAllLabel}
+          label={checkAllLabel}
           title={checkAllLabel}
-          onChange={(event) => onSetAllIncluded(event.currentTarget.checked)}
+          onChange={(checked) => onSetAllIncluded(checked)}
         />
         <span className="dock-scm-list-actions">
-          <IconAction label={t('Stage All')} disabled={disabled} onClick={() => onSetAllIncluded(true, files)}>
-            <Check size={14} aria-hidden="true" />
-          </IconAction>
-          <IconAction label={t('Unstage All')} disabled={disabled} onClick={() => onSetAllIncluded(false, files)}>
-            <Minus size={14} aria-hidden="true" />
-          </IconAction>
-          <IconAction
+          <IconButton
+            size="xs"
+            icon={<Check size={14} aria-hidden="true" />}
+            label={t('Stage All')}
+            disabled={disabled}
+            onClick={() => onSetAllIncluded(true, files)}
+          />
+          <IconButton
+            size="xs"
+            icon={<Minus size={14} aria-hidden="true" />}
+            label={t('Unstage All')}
+            disabled={disabled}
+            onClick={() => onSetAllIncluded(false, files)}
+          />
+          <IconButton
+            size="xs"
+            icon={<Undo2 size={14} aria-hidden="true" />}
             label={t('Discard All')}
-            className="danger"
             disabled={disabled || unlistedCount > 0}
             onClick={onDiscardAll}
-          >
-            <Undo2 size={14} aria-hidden="true" />
-          </IconAction>
-          <IconAction
+          />
+          <IconButton
+            size="xs"
+            icon={<Archive size={14} aria-hidden="true" />}
             label={t('Stash Changes')}
-            title={stashReason || t('Stash Changes')}
+            data-tooltip={stashReason || t('Stash Changes')}
             disabled={Boolean(stashReason)}
             onClick={onStash}
-          >
-            <Archive size={14} aria-hidden="true" />
-          </IconAction>
-          <IconAction
+          />
+          <IconButton
+            size="xs"
+            icon={<ArchiveRestore size={14} aria-hidden="true" />}
             label={t('Pop Stash')}
-            title={popStashReason || t('Pop Stash')}
+            data-tooltip={popStashReason || t('Pop Stash')}
             disabled={Boolean(popStashReason)}
             onClick={onPopStash}
-          >
-            <ArchiveRestore size={14} aria-hidden="true" />
-          </IconAction>
-          <button
-            type="button"
-            className="dock-scm-sort"
-            aria-label={t('View & Sort')}
-            title={t('View & Sort')}
-            data-tooltip={t('View & Sort')}
+          />
+          <IconButton
+            size="xs"
+            icon={<ArrowUpDown size={14} aria-hidden="true" />}
+            label={t('View & Sort')}
             aria-haspopup="menu"
             aria-expanded={viewSortOpen}
             onPointerEnter={rememberPoint}
@@ -273,9 +245,7 @@ export function ChangedFilesHeader({
               onToggleViewSort(viewSortMenuPoint.current ?? elementMenuPoint(event.currentTarget));
             }}
             onPointerCancel={viewSortClickGuard.clearPointerActivation}
-          >
-            <ArrowUpDown size={14} aria-hidden="true" />
-          </button>
+          />
         </span>
       </div>
     </div>

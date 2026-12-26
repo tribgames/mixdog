@@ -106,6 +106,13 @@ pub fn cleanup_summary(report: &Value) -> Option<String> {
     Some(format!("worktree cleanup: removed {removed}{freed}, incomplete {}{ids}, errors {errors}", incomplete.len()))
 }
 
+#[async_trait::async_trait]
+impl mixdog_core_base::disk_watch::Reclaim for WorktreeMaintenance {
+    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+        Self::reclaim_for_space(self, cancel).await
+    }
+}
+
 impl WorktreeMaintenance {
     pub fn new(worktrees: Arc<Worktrees>, sessions: Arc<dyn SessionSource>, live: LiveSessions, cancel_snapshot_cleanups: CancelSnapshotCleanups) -> Self {
         let first_removal: FirstRemovalNotice =

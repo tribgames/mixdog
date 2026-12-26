@@ -221,6 +221,7 @@ export const VALUE_ONLY_CAPABILITIES: ReadonlySet<string> = new Set([
   'runDoctor',
   'getProjectUndoSnapshots',
   'clearProjectUndoSnapshots',
+  'setStatsSharing',
 ]);
 
 const hasRpcReason = (error: unknown, ...reasons: string[]): boolean => {

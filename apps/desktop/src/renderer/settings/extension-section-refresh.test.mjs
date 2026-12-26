@@ -175,7 +175,7 @@ test('a mutation refreshes extension sections before the full sweep finishes', a
     state.skillCount = 7;
     api.invokeCapability = async () => ({ value: { ok: true }, snapshot: null });
     const button =
-      document.querySelector('.extensions-plugin-detail-dialog input[type=checkbox]') ||
+      document.querySelector('[data-extension-dialog="plugin"] input[type=checkbox]') ||
       document.querySelector('input[type=checkbox]');
     assert.ok(button, 'plugin toggle rendered');
     await act(async () => {

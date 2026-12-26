@@ -19,6 +19,8 @@ export interface AgentContact {
   /** The home thread, once it holds a conversation. */
   session: DesktopSessionSummary | null;
   preview: string;
+  /** `preview` only says that there is nothing to show yet. */
+  previewEmpty: boolean;
   at: number;
   indicator: AgentChatIndicator;
   /** The home thread holds an unread reply, whatever status the badge shows
@@ -84,15 +86,16 @@ function contactPreview(
   mixy: boolean,
   disabled: boolean,
   asking: boolean
-) {
-  if (disabled) return t('Off');
-  if (indicator?.kind === 'attention') return asking ? t('Answer needed') : t('Waiting for approval');
-  if (indicator?.kind === 'running') return t('Working');
+): Pick<AgentContact, 'preview' | 'previewEmpty'> {
+  const says = (preview: string) => ({ preview, previewEmpty: false });
+  if (disabled) return says(t('Off'));
+  if (indicator?.kind === 'attention') return says(asking ? t('Answer needed') : t('Waiting for approval'));
+  if (indicator?.kind === 'running') return says(t('Working'));
   const shown =
     plainPreviewText(
       localizedRoutinePreview(text(session?.lastMessagePreview), session?.lastMessageRoutine) || text(session?.preview)
     ) || plainPreviewText(fallback);
-  return shown || (mixy ? '' : t('No messages yet'));
+  return shown ? says(shown) : { preview: mixy ? '' : t('No messages yet'), previewEmpty: true };
 }
 
 function contactApprovals(
@@ -156,7 +159,7 @@ export function agentContacts(
       ...waits,
       avatar: agentAvatar(agentId, storedAvatar),
       session,
-      preview: contactPreview(indicator, session, description, mixy, disabled, waits.asking),
+      ...contactPreview(indicator, session, description, mixy, disabled, waits.asking),
       at: session ? Number(session.activityAt) || session.updatedAt : 0,
       indicator,
       unread: session ? unreadSessionIds?.has(session.id) === true : false,

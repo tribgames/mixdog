@@ -118,6 +118,18 @@ impl ComputerConfig {
 /// Whether observation-only mode is on (`desktop.computerObserveOnly`), read afresh on every call.
 pub type ObserveOnly = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// The secrets a session's replies hide, the longest first, each with the marker shown for it: every backend hides them before it cuts
+/// a text, where a part of one could no longer be known.
+pub type SecretsOf = Arc<dyn Fn(&str) -> Vec<(String, &'static str)> + Send + Sync>;
+
+/// Names the `secrets` of `session` in `command`, for whoever serves it to hide.
+pub(super) fn name_secrets(command: &mut Map<String, Value>, secrets: &SecretsOf, session: &str) {
+    let secrets = secrets(session);
+    if !secrets.is_empty() {
+        command.insert("secrets".into(), json!(secrets));
+    }
+}
+
 /// What the backends of one pool share: the desktop's one keyboard and pointer, the person's control of it, the live
 /// observation-only setting and the pending-command budget.
 #[derive(Clone)]
@@ -125,6 +137,7 @@ pub struct ComputerShared {
     pub lane: Arc<Lane>,
     pub user_control: Arc<UserControlState>,
     pub observe_only: ObserveOnly,
+    pub secrets: SecretsOf,
     /// The commands pending across the sessions (4 each, 32 in all).
     pub budget: Arc<CommandBudget>,
     /// The helper processes alive across the sessions (8 at most).
@@ -148,6 +161,7 @@ impl Default for ComputerShared {
             lane: Arc::default(),
             user_control: Arc::default(),
             observe_only: Arc::new(|| false),
+            secrets: Arc::new(|_: &str| Vec::new()),
             budget: Arc::default(),
             live: Arc::default(),
             in_flight: Arc::default(),

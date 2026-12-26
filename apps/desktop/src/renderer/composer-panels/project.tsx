@@ -1,4 +1,4 @@
-import { Check, Folder, FolderX, type LucideIcon, Plus, Search, X } from 'lucide-react';
+import { Check, Folder, FolderX, type LucideIcon, Plus, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { fileErrorCode, PROJECT_UNAVAILABLE } from '../../shared/file-error-codes';
 import { projectIdentity, sessionProjectKey } from '../../shared/project-identity';
@@ -11,6 +11,7 @@ import { displayProjectTitle } from '../project-folder-label';
 import { defaultSessionLaneStore, useSessionLaneSelector } from '../session-lane-store';
 import { sessionProjectMove } from '../session-project-move';
 import { useSidebarReferences } from '../sidebar-reference-cache';
+import { SearchField } from '../ui/fields';
 import type { ComposerPanelProps } from './contract';
 import { usePanelArrows } from './others-list';
 import { openProjectAdd } from './project-add';
@@ -202,18 +203,16 @@ export default function ProjectPanel({ sessionId, projectPath, projectLabel, rea
       />
       <div ref={body} className="composer-island-pbody composer-island-branch-panel">
         <div className="branch-menu-body">
-          <div className="schedules-search branch-menu-search-frame">
-            <Search size={14} aria-hidden="true" />
-            <input
-              type="search"
-              className="branch-menu-search"
+          <div className="branch-menu-search-frame">
+            <SearchField
+              size="sm"
               value={query}
-              aria-label={t('Search projects')}
+              label={t('Search projects')}
               placeholder={t('Search projects')}
-              onChange={(event) => {
+              onChange={(next) => {
                 // The panel grows up from the composer: at its first height, the search stays under the caret.
                 if (!query) setHeight(list.current?.offsetHeight);
-                setQuery(event.currentTarget.value);
+                setQuery(next);
               }}
             />
           </div>

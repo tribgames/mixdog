@@ -101,6 +101,7 @@ mod tests {
                         "browser/bridge/turn",
                         "browser/bridge/abort",
                         "remoteHosts/touch",
+                        "stats/lookIn",
                         "transfer/serverDownload/begin",
                         "transfer/serverDownload/step",
                         "transfer/serverDownload/finish",

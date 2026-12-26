@@ -1,103 +1,37 @@
-/* Import conversations: rides the shared settings-confirm layer/dialog skin;
-   only the picker, progress and summary bodies are styled here. */
-.settings-import-dialog {
-  width: min(600px, 100%);
-  --mx-dialog-max-height: 720px;
+/* The picker, progress and summary of an import. */
+.settings-import {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
-.settings-import-toolbar,
-.settings-import-filters {
+.settings-import-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 0 var(--mx-dialog-inset) 12px;
+}
+.settings-import-toolbar > .mx-field {
+  flex: 1 1 200px;
+  width: auto;
 }
 .settings-import-filters {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.settings-import-filters > .settings-select.mx-select-root {
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-}
-.settings-import-seg {
-  display: inline-flex;
-  min-width: 0;
-  margin: 0;
-  border: 0;
-  padding: 2px;
-  border-radius: var(--mx-radius-lg);
-  background: var(--mx-chip-bg);
-}
-.settings-import-seg > button {
-  min-height: 30px;
-  padding: 5px 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font: inherit;
-  cursor: pointer;
-}
-.settings-import-seg > button[aria-pressed="true"] {
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-2);
-}
-.settings-import-seg > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-}
-.settings-import-seg > button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.settings-import-search {
-  flex: 1;
-  min-width: 160px;
-  box-sizing: border-box;
-  height: 34px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: 1px solid transparent;
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  font: inherit;
-}
-.settings-import-search:focus {
-  outline-color: var(--mx-focus);
-}
-.settings-import-search::placeholder {
-  color: var(--mx-text-faint);
+  gap: 8px;
 }
 .settings-import-select-all {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px var(--mx-dialog-inset);
-  border-top: 1px solid var(--mx-border-muted);
+  padding-inline: 12px;
+}
+.settings-import-count {
+  margin-inline-start: auto;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
-.settings-import-select-all > label,
-.settings-import-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  cursor: pointer;
-}
-.settings-import-select-all input,
-.settings-import-item > input {
-  flex: none;
-  margin: 0;
-  accent-color: var(--mx-accent-bg);
-}
-.settings-import-count {
-  margin-left: auto;
-}
-/* Reserved list height (the mockup's 330px): the loading line, the first page
-   and a filtered-down list all fill the same box, so the dialog never resizes
-   when the scan result arrives. A short window still shrinks it. */
+/* One height for the loading line, the first page and a filtered list: the dialog keeps its size as a scan ends. */
 .settings-import-list {
   flex: 0 1 330px;
   min-height: 120px;
@@ -109,9 +43,11 @@
 .settings-import-item {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
   gap: 2px 12px;
   padding: 10px 12px;
   border-radius: var(--mx-radius-lg);
+  cursor: pointer;
 }
 .settings-import-item > input {
   grid-row: 1 / span 2;
@@ -129,7 +65,7 @@
 .settings-import-item-time {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
-  text-align: right;
+  text-align: end;
 }
 .settings-import-item-meta {
   grid-column: 2 / -1;
@@ -164,7 +100,6 @@
 .settings-import-note:not(.mx-empty-state),
 .settings-import-error {
   margin: 0;
-  padding: 8px var(--mx-dialog-inset);
 }
 .settings-import-list > .settings-import-note:not(.mx-empty-state) {
   padding: 12px;
@@ -172,19 +107,13 @@
 .settings-import-error {
   color: var(--mx-danger);
 }
-/* The scan status row keeps its line whether or not a scan is running. */
+/* The scan status keeps its line whether or not a scan is running. */
 .settings-import-scanning {
-  min-height: 36px;
-  box-sizing: border-box;
+  min-height: var(--mx-line-meta);
 }
+/* As high as the filters and the list it stands for. */
 .settings-import-empty {
-  /* Filters (~44) + select-all (~38) + reserved list (330): the empty result
-     takes the loading layout's height instead of collapsing the dialog. In a
-     short window it gives that height back and scrolls, so the footer stays. */
-  flex: 0 1 412px;
-  min-height: 0;
-  overflow-y: auto;
-  border-top: 1px solid var(--mx-border-muted);
+  min-height: 412px;
 }
 .settings-import-empty > b {
   color: var(--mx-text);
@@ -203,31 +132,6 @@
   color: var(--mx-text);
   font-family: var(--mx-font-mono);
   font-size: 12px;
-}
-.settings-import-secondary {
-  min-height: 32px;
-  padding: 6px 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  font: inherit;
-  cursor: pointer;
-}
-.settings-import-progress,
-.settings-import-result {
-  padding: 24px;
-  border-top: 1px solid var(--mx-border-muted);
-}
-html[data-mixdog-mobile-tabs] .settings-import-progress,
-html[data-mixdog-mobile-tabs] .settings-import-result {
-  padding: var(--mx-dialog-inset);
-}
-html[data-mixdog-mobile-tabs] .settings-import-empty {
-  flex-basis: auto;
-}
-html[data-mixdog-mobile-tabs] .settings-import-seg > button {
-  min-height: var(--mx-touch);
 }
 .settings-import-progress-line {
   margin-bottom: 8px;
@@ -272,40 +176,6 @@ html[data-mixdog-mobile-tabs] .settings-import-seg > button {
   padding-left: 18px;
   overflow-y: auto;
 }
-.settings-import-result .settings-import-failed-toggle {
-  margin-top: 4px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.settings-import-dialog > footer {
-  justify-content: space-between;
-  gap: 12px;
-}
-.settings-import-dialog > footer > small {
-  min-width: 0;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.settings-import-actions {
-  display: flex;
-  flex: none;
-  gap: 8px;
-}
-/* "Import" / "Import 12" / "Import and continue" share one width. */
-.settings-import-actions > .primary {
-  min-width: 152px;
-}
-@media (max-width: 520px) {
-  .settings-import-dialog > footer {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .settings-import-actions {
-    justify-content: flex-end;
-  }
+html[data-mixdog-mobile-tabs] .settings-import-empty {
+  min-height: 0;
 }

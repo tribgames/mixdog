@@ -23,7 +23,8 @@ import { errorMessageText } from '../ErrorNotice';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import { SidebarResourceTitle, type SidebarResourceTag } from '../sidebar-resource-row';
-import { ExtensionAction } from './extension-detail';
+import { Button } from '../ui/primitives';
+import { UseButton } from './extension-detail';
 import { mcpErrorSummary, mcpStatus } from './mcp-editor-dialog';
 import type { RecordValue as Row } from './capability-data';
 
@@ -114,7 +115,7 @@ function useJustConnected(justConnected: boolean): boolean {
   return on;
 }
 
-/** What a server row's actions do: 연결, 다시 인증, 다시 켜기, and the retry
+/** What a server row's actions do: 추가, 다시 인증, 다시 켜기, and the retry
  *  of a failed attempt in its own mode. Null where the row has none. */
 interface RowActions {
   connect: (() => void) | null;
@@ -155,9 +156,9 @@ function useRowState({
   }, [state.finished, state.justConnected, listConnected, serverName]);
   const button = (label: string, onClick: (() => void) | null) =>
     onClick ? (
-      <ExtensionAction disabled={locked} onClick={onClick}>
+      <Button size="sm" disabled={locked} onClick={onClick}>
         {label}
-      </ExtensionAction>
+      </Button>
     ) : null;
   const identity = connectorIdentity(server);
   switch (view.status) {
@@ -168,15 +169,17 @@ function useRowState({
         line: '',
         step: <ConnectorStep view={view} connector={connector} compact />,
         action: (
-          <ExtensionAction onClick={() => cancelConnectorLogin(serverName, connector)}>{t('Cancel')}</ExtensionAction>
+          <Button size="sm" onClick={() => cancelConnectorLogin(serverName, connector)}>
+            {t('Cancel')}
+          </Button>
         ),
       };
     case 'connected':
       return {
         view,
-        tag: { label: t('Connected'), tone: 'ok' as const },
+        tag: null,
         line: identity,
-        action: <ExtensionAction onClick={onOpen}>{t('Manage')}</ExtensionAction>,
+        action: <UseButton used onClick={onOpen} />,
       };
     case 'failed': {
       const errorText = view.error || view.reason ? connectorLoginErrorText(view.error, view.reason) : '';
@@ -214,11 +217,17 @@ function useRowState({
       return {
         view,
         // Never signed in (a sign-in that was started and not finished included): the row reads as any other
-        // unconnected one, with 연결 alone.
+        // unconnected one, with 추가 alone.
         tag: view.status === 'needs-connect' ? null : serverTag(server),
         line: server ? mcpReason(server) : '',
         lineTitle: server?.error ? errorMessageText(server.error) : '',
-        action: button(t('Connect'), actions.connect),
+        // A server of the user's own is there already: it only waits for its connection.
+        action:
+          connector && actions.connect ? (
+            <UseButton used={false} disabled={locked} onClick={actions.connect} />
+          ) : (
+            button(t('Connect'), actions.connect)
+          ),
       };
   }
 }

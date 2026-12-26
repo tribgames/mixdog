@@ -111,12 +111,12 @@ test("Restore all restores a deleted bot's archived chat with its bot, like its 
 
 test("a deleted bot's archived chat is deleted only for good, after a plain question", async (t) => {
   const { document, row, calls } = await mountDeletedBot(t);
-  const dialog = () => document.querySelector('.settings-confirm-dialog[role="alertdialog"]');
+  const dialog = () => document.querySelector('.mx-dialog-card[role="alertdialog"]');
   const press = (label) =>
     act(async () => [...dialog().querySelectorAll('button')].find((el) => el.textContent === label).click());
   await act(async () => row.querySelector('.session-row-delete').click());
   await settle();
-  assert.equal(dialog().querySelector('h3').textContent, 'Delete Probe for good?');
+  assert.equal(dialog().querySelector('h2').textContent, 'Delete Probe for good?');
   assert.match(
     dialog().querySelector('p').textContent,
     /^Its conversation history, its schedules and webhooks, and the bot's remaining data are deleted/
@@ -127,7 +127,11 @@ test("a deleted bot's archived chat is deleted only for good, after a plain ques
   assert.deepEqual(calls, [], 'declined: nothing deleted');
   await act(async () => row.querySelector('.session-row-delete').click());
   await settle();
-  assert.equal(dialog().querySelector('button.danger').textContent, 'Delete', 'destructive confirm is danger-styled');
+  assert.equal(
+    dialog().querySelector('button.is-danger').textContent,
+    'Delete',
+    'destructive confirm is danger-styled'
+  );
   await press('Delete');
   await settle();
   assert.equal(dialog(), null);

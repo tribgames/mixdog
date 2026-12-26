@@ -95,27 +95,54 @@ function preserveRawHtmlAsText() {
   };
 }
 
+const cellText = (node: SyntaxNode): string =>
+  node.type === 'text' ? String(node.value ?? '') : (node.children ?? []).map(cellText).join('');
+
+// A number with its sign, currency, percent or short unit. A date, a time and a version have more than one number.
+const FIGURE =
+  /^[~≈<>≤≥±+−–-]*\s?\p{Sc}?\s?[+−-]?(?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:[.,]\d*)?\s?(?:%|°|\p{Sc}|\p{L}{1,5}(?:\/\p{L}{1,5})?)?$/u;
+// Nothing to tell, or a figure still being written: neither makes a column of figures, nor breaks one.
+const NO_FIGURE = /^(?:[~≈<>≤≥±+−–—-]*\s?\p{Sc}?|n\/a)$/iu;
+
+/** Says what a column holds the author gave no alignment: only figures, or the count of the rows in the first one
+ *  (ui/table.css draws the same kinds). `cells` starts with the head. */
+function markColumnKind(cells: SyntaxNode[], first: boolean): void {
+  if (cells.length < 2 || cells.some((cell) => (cell.properties as Record<string, unknown> | undefined)?.align)) return;
+  const words = cells.slice(1).map((cell) => cellText(cell).trim());
+  let kind = '';
+  if (first && words.every((word, index) => word === String(index + 1))) kind = 'rank';
+  else if (words.some((word) => FIGURE.test(word)) && words.every((word) => FIGURE.test(word) || NO_FIGURE.test(word)))
+    kind = 'figure';
+  if (!kind) return;
+  for (const cell of cells) cell.properties = { ...(cell.properties as object | undefined), dataKind: kind };
+}
+
 // A table states its width, so its style needs no :has() over its rows
 // (22-markdown.css): one of those, matching any cell, made every node a
 // stream inserts a :has() trigger.
 function markTableColumns() {
   const visit = (node: SyntaxNode) => {
     if (node.type === 'element' && node.tagName === 'table') {
-      let columns = 0;
+      const lines: SyntaxNode[][] = [];
       const rows = (parent: SyntaxNode) => {
         for (const child of parent.children ?? []) {
           if (child.type !== 'element') continue;
-          if (child.tagName === 'tr') {
-            const cells = (child.children ?? []).filter((cell) => cell.type === 'element').length;
-            columns = Math.max(columns, cells);
-          } else rows(child);
+          if (child.tagName === 'tr') lines.push((child.children ?? []).filter((cell) => cell.type === 'element'));
+          else rows(child);
         }
       };
       rows(node);
+      const columns = Math.max(0, ...lines.map((cells) => cells.length));
       const properties = (node.properties ?? {}) as Record<string, unknown>;
       if (columns >= 6) properties.dataWide = true;
       if (columns < 4) properties.dataNarrow = true;
       node.properties = properties;
+      for (let column = 0; column < columns; column++) {
+        markColumnKind(
+          lines.flatMap((cells) => cells[column] ?? []),
+          column === 0
+        );
+      }
     }
     for (const child of node.children ?? []) visit(child);
   };

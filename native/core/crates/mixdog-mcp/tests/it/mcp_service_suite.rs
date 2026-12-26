@@ -141,7 +141,7 @@ impl McpRuntime for Runtime {
     }
 
     async fn server_config(&self, name: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
-        self.catalog().await.servers.get(name).cloned().ok_or_else(|| {
+        self.catalog().await.servers.get(name).map(|config| json!({"name": name, "config": config})).ok_or_else(|| {
             mixdog_mcp::mcp_error_codes::McpFailure::coded(
                 mixdog_mcp::mcp_error_codes::McpErrorCode::NotConfigured,
                 format!("MCP server not configured: {name}"),
@@ -289,7 +289,13 @@ fn fixture(servers: Value, declared: Vec<Declared>, signed_in: bool, login_state
 }
 
 async fn call(f: &Fixture, method: &'static str, params: Value) -> Result<Value, String> {
-    match f.service.call(CoreRequest { method: Method(method), params, op: None, ctx: CallContext::internal("test") }).await {
+    call_from(f, mixdog_protocol::Origin::Local, method, params).await
+}
+
+async fn call_from(f: &Fixture, origin: mixdog_protocol::Origin, method: &'static str, params: Value) -> Result<Value, String> {
+    let mut ctx = CallContext::internal("test");
+    ctx.origin = origin;
+    match f.service.call(CoreRequest { method: Method(method), params, op: None, ctx }).await {
         Ok(Reply::Value(value)) => Ok(value),
         Ok(_) => panic!("not a value"),
         Err(CoreError::DomainError { message: Some(message), .. }) => Err(message.to_string()),
@@ -359,6 +365,64 @@ async fn a_saved_server_keeps_what_the_edit_leaves_alone_and_a_rename_drops_the_
         call(&f, "mcp/saveMcpServer", json!({"input": {"originalName": "renamed", "name": "remote", "command": "x"}})).await.unwrap_err(),
         "MCP server already exists: remote"
     );
+}
+
+/// The editor's save: every field of the transport, as `mcp-editor-dialog.tsx` shapes it.
+fn edited(fields: Value) -> Value {
+    let mut input = if fields.get("url").is_some() {
+        json!({"type": "http", "headers": {}, "bearer_token_env_var": "", "env_http_headers": {}, "oauthClientId": ""})
+    } else {
+        json!({"type": "stdio", "args": [], "env": {}, "env_vars": [], "cwd": ""})
+    };
+    input.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    json!({"input": input})
+}
+
+fn with_credentials() -> Fixture {
+    let servers = json!({
+        "local": {"type": "stdio", "command": "node", "env": {"TOKEN": "t-secret", "OLD": "o-secret"}},
+        "remote": {"type": "http", "url": "https://x.example/mcp", "headers": {"Authorization": "h-secret", "X-Old": "x"}, "env_http_headers": {"X-Env": "VAR"}},
+    });
+    fixture(servers, Vec::new(), true, "pending", false)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_editor_no_longer_lists_is_gone_and_a_patch_still_merges() {
+    let f = with_credentials();
+    let local = json!({"originalName": "local", "name": "local", "command": "node", "env": {"TOKEN": "t-secret"}});
+    call(&f, "mcp/saveMcpServer", edited(local)).await.unwrap();
+    assert_eq!(stored(&f)["local"]["env"], json!({"TOKEN": "t-secret"}));
+    let remote = json!({"originalName": "remote", "name": "remote", "url": "https://x.example/mcp", "headers": {"Authorization": "h-secret"}});
+    call(&f, "mcp/saveMcpServer", edited(remote)).await.unwrap();
+    assert_eq!(stored(&f)["remote"]["headers"], json!({"Authorization": "h-secret"}));
+    assert!(stored(&f)["remote"].get("env_http_headers").is_none(), "an emptied list is gone too");
+
+    call(&f, "mcp/saveMcpServer", json!({"input": {"name": "local", "env": {"NEW": "n"}}})).await.unwrap();
+    assert_eq!(stored(&f)["local"]["env"], json!({"TOKEN": "t-secret", "NEW": "n"}));
+    let mut patch = edited(json!({"name": "local", "command": "node", "env": {"NEW": "m"}}));
+    patch["input"]["patch"] = json!(true);
+    call(&f, "mcp/saveMcpServer", patch).await.unwrap();
+    assert_eq!(stored(&f)["local"]["env"], json!({"TOKEN": "t-secret", "NEW": "m"}), "the setup tool's patch keeps what it omits");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_sees_that_a_value_is_set_and_can_keep_or_change_it() {
+    use mixdog_protocol::Origin::Relay;
+    let f = with_credentials();
+    let read = || call_from(&f, Relay, "mcp/getMcpServerConfig", json!({"name": "local"}));
+    let shown = read().await.unwrap();
+    assert!(!shown.to_string().contains("secret"), "{shown}");
+    let mut env = shown["config"]["env"].clone();
+    assert_eq!(env.as_object().unwrap().keys().collect::<Vec<_>>(), ["TOKEN", "OLD"]);
+    let local = call(&f, "mcp/getMcpServerConfig", json!({"name": "local"})).await.unwrap();
+    assert_eq!(local["config"]["env"]["TOKEN"], "t-secret", "the PC's editor reads the value as before");
+
+    env["OLD"] = json!("typed");
+    call_from(&f, Relay, "mcp/saveMcpServer", edited(json!({"originalName": "local", "name": "local", "command": "node", "env": env}))).await.unwrap();
+    assert_eq!(stored(&f)["local"]["env"], json!({"TOKEN": "t-secret", "OLD": "typed"}));
+
+    let renamed = json!({"originalName": "local", "name": "local", "command": "node", "env": {"RENAMED": shown["config"]["env"]["TOKEN"]}});
+    assert_eq!(call_from(&f, Relay, "mcp/saveMcpServer", edited(renamed)).await.unwrap_err(), "Enter the value of RENAMED again");
 }
 
 #[tokio::test(flavor = "multi_thread")]

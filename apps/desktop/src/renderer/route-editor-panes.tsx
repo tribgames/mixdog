@@ -10,6 +10,8 @@ import { ROUTE_SPEED_NAMES, type RouteSpeed } from './model-route-utils';
 import { formatContextWindow } from './provider-display';
 import { paneBounds } from './anchored-panel';
 import { ROUTE_SHEET_ROW_HEIGHT, type RouteSheetPane } from './route-editor-logic';
+import { TextField } from './ui/fields';
+import { Slider } from './ui/slider';
 
 // Leave one paint of headroom beyond the 110ms CSS exit so the surface and
 // trigger reach their final frame before their fixed widths are released.
@@ -407,39 +409,37 @@ function RouteContextPane({
   const atDefault = shownContextPercent === contextDefaultPercent && !contextCustom;
   const tokensLabel = contextWindowSize(shownContextTokens);
   const unitSuffix = /m$/i.test(text.trim()) ? '' : 'k';
-  const tokensClassName = contextCustom ? 'route-context-tokens is-custom' : undefined;
+  const tokensClassName = contextCustom ? 'route-context-tokens is-custom' : 'route-context-tokens';
   return (
     <>
       <div className="route-context-head">
-        <strong aria-hidden="true">{shownContextPercent}%</strong>
-        <small>
-          {editing ? (
-            <label className="route-context-num">
-              <input
-                ref={fieldRef}
-                inputMode="decimal"
-                value={text}
-                aria-label={t('Context size')}
-                onChange={(event) => setText(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') endEdit(true);
-                  if (event.key === 'Escape') {
-                    event.stopPropagation();
-                    endEdit(false);
-                  }
-                }}
-                onBlur={() => endEdit(true)}
-              />
-              <em>{unitSuffix}</em>
-            </label>
-          ) : (
-            <span aria-hidden="true" className={tokensClassName}>
-              {tokensLabel}
-            </span>
-          )}
-          <span aria-hidden="true">{atDefault ? ` · ${t('Default')}` : ''}</span>
-        </small>
-        {!atDefault && (
+        {editing ? (
+          <TextField
+            ref={fieldRef}
+            size="sm"
+            width={76}
+            inputMode="decimal"
+            value={text}
+            unit={unitSuffix}
+            label={t('Context size')}
+            onChange={setText}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') endEdit(true);
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                endEdit(false);
+              }
+            }}
+            onBlur={() => endEdit(true)}
+          />
+        ) : (
+          <span aria-hidden="true" className={tokensClassName}>
+            {tokensLabel}
+          </span>
+        )}
+        {atDefault ? (
+          <small aria-hidden="true">{t('Default')}</small>
+        ) : (
           <button
             type="button"
             className="route-context-reset"
@@ -451,20 +451,17 @@ function RouteContextPane({
           </button>
         )}
       </div>
-      <div className="route-context-slider">
-        <input
-          type="range"
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: hears where the slider's drag ends, which saves what it showed */}
+      <div className="route-context-slider" onPointerUp={onCommitDraft} onKeyUp={onCommitDraft} onBlur={onCommitDraft}>
+        <Slider
           min={10}
           max={100}
           step={contextCustom ? 0.1 : 10}
           value={shownContextPercent}
+          format={(percent) => `${percent}%`}
           disabled={tuningDisabled}
-          aria-label={t('Context')}
-          aria-valuetext={`${shownContextPercent}%`}
-          onChange={(event) => onDraftChange(Math.round(Number(event.currentTarget.value) / 10) * 10)}
-          onPointerUp={onCommitDraft}
-          onKeyUp={onCommitDraft}
-          onBlur={onCommitDraft}
+          label={t('Context')}
+          onChange={(percent) => onDraftChange(Math.round(percent / 10) * 10)}
         />
       </div>
     </>

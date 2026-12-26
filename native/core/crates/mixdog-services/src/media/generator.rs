@@ -94,6 +94,7 @@ impl StudioGenerator {
             refusal: None,
             wait: None,
             definite: false,
+            free_bytes: None,
         })
     }
 
@@ -124,7 +125,7 @@ fn lane_failure(error: LaneError) -> MediaFailure {
 }
 
 fn fetch_failure(error: FetchError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None, wait: None, definite: false }
+    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None, wait: None, definite: false, free_bytes: None }
 }
 
 fn adapter_failure(error: AdapterError) -> MediaFailure {
@@ -136,6 +137,7 @@ fn adapter_failure(error: AdapterError) -> MediaFailure {
         refusal: error.refusal,
         wait: error.wait,
         definite: false,
+        free_bytes: None,
     }
 }
 

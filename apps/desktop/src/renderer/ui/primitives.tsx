@@ -1,31 +1,20 @@
 import { ArrowLeft, X } from 'lucide-react';
-import {
-  forwardRef,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type ButtonHTMLAttributes,
-  type HTMLAttributes,
-  type InputHTMLAttributes,
-  type ReactNode,
-  type Ref,
-  type SelectHTMLAttributes,
-} from 'react';
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useLayoutEffect, useRef } from 'react';
 
 import { coverConversation } from '../conversation-cover';
 import { t } from '../i18n';
-import { useMobileBack } from '../mobile-back';
 import { usePhoneSurfaceMarked } from '../mobile-surface';
 import { MxIcon } from '../MxIcon';
-import { acquireTitleBarDim } from '../titlebar-dim';
+import { classes } from './classes';
+import type { ControlSize } from './field';
 
-function classes(...values: Array<string | false | null | undefined>): string {
-  return values.filter(Boolean).join(' ');
-}
+const drawn = (icon: ReactNode, size: number) => (typeof icon === 'string' ? <MxIcon name={icon} size={size} /> : icon);
 
+/** A press that says what it does. One `primary` (or `danger`) to a place; `secondary` for the rest; `quiet` beside
+ *  them (Cancel, Delete with `quiet-danger`). */
 export function Button({
   variant = 'secondary',
-  size = 'sm',
+  size = 'md',
   icon,
   busy = false,
   className,
@@ -33,108 +22,61 @@ export function Button({
   disabled,
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
-  size?: 'xs' | 'sm' | 'md';
-  icon?: string;
+  variant?: 'primary' | 'secondary' | 'quiet' | 'danger' | 'quiet-danger';
+  size?: ControlSize;
+  /** The name of an `MxIcon`, or an icon of 14 px. */
+  icon?: ReactNode;
+  /** Its work runs: it turns and takes no press. */
   busy?: boolean;
+  /** Only for a face of the screen's own (a toast's action): with a class the screen's rules reach it, without one none. */
+  className?: string;
   ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
       {...props}
       type={props.type || 'button'}
-      className={classes('mx-button', `is-${variant}`, `is-${size}`, className)}
+      className={classes('mx-button', !className && 'is-set', `is-${variant}`, `is-${size}`, className)}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
     >
-      {icon && <MxIcon name={busy ? 'loading' : icon} size={14} />}
+      {busy ? <MxIcon name="loading" size={14} /> : drawn(icon, 14)}
       {children}
     </button>
   );
 }
 
+/** A press whose sign says enough; `label` is its name and its tooltip. */
 export function IconButton({
   icon,
   label,
   size = 'md',
+  pressed,
   className,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
-  icon: string;
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'aria-pressed'> & {
+  /** The name of an `MxIcon`, or an icon of 16 px. */
+  icon: ReactNode;
   label: string;
-  size?: 'sm' | 'md';
+  /** `xs` closes a strip or a toast. */
+  size?: ControlSize | 'xs';
+  /** For one that stays down (a pin, a filter). */
+  pressed?: boolean;
+  /** As `Button`'s. */
+  className?: string;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
       data-tooltip={label}
       {...props}
       type={props.type || 'button'}
-      className={classes('mx-icon-button', size === 'sm' && 'is-sm', className)}
+      className={classes('mx-icon-button', !className && 'is-set', `is-${size}`, className)}
       aria-label={label}
+      aria-pressed={pressed}
     >
-      <MxIcon name={icon} size={16} />
+      {drawn(icon, 16)}
     </button>
-  );
-}
-
-export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function TextInput(
-  { className, ...props },
-  ref
-) {
-  return <input {...props} ref={ref} className={classes('mx-input', className)} />;
-});
-
-export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <select {...props} className={classes('mx-select', className)}>
-      {children}
-    </select>
-  );
-}
-
-export function Toolbar({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div {...props} className={classes('mx-toolbar', className)} />;
-}
-
-export function Tabs<T extends string>({
-  items,
-  value,
-  onChange,
-  className,
-  tabClassName,
-  listRef,
-}: {
-  items: ReadonlyArray<{ id: T; label: ReactNode; badge?: ReactNode }>;
-  value: T;
-  onChange(value: T): void;
-  className?: string;
-  tabClassName?: string;
-  listRef?: Ref<HTMLDivElement>;
-}) {
-  return (
-    <div ref={listRef} className={classes('mx-tabs', className)} role="tablist">
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="tab"
-          aria-selected={item.id === value}
-          className={classes('mx-tab', tabClassName, item.id === value && 'is-active')}
-          onClick={() => onChange(item.id)}
-        >
-          {item.label}
-          {item.badge}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function MenuList({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
-  return (
-    <div role="menu" aria-label={label} className={classes('mx-menu', className)}>
-      {children}
-    </div>
   );
 }
 
@@ -142,7 +84,7 @@ export function MenuList({ label, children, className }: { label: string; childr
 function filledLayer(arrow: Element | null): HTMLElement | null {
   const dialog = arrow?.closest('header')?.parentElement;
   const layer = dialog?.getAttribute('role') === 'dialog' ? dialog.parentElement : null;
-  return layer?.matches('.schedules-dialog-layer, .settings-confirm-layer, .settings-oauth-layer') ? layer : null;
+  return layer?.matches('.schedules-dialog-layer, .mx-dialog-layer') ? layer : null;
 }
 
 function DialogBackArrow() {
@@ -165,41 +107,12 @@ export function DialogCloseGlyphs() {
 
 /** The back arrow heading a dialog that fills a phone screen, for a dialog
  *  whose card has no close control of its own. */
-export function DialogBackButton({ onClick, disabled }: { onClick(): void; disabled?: boolean }) {
+export function DialogBackButton({ onClick }: { onClick(): void }) {
   const phone = usePhoneSurfaceMarked();
   if (!phone) return null;
   return (
-    <button type="button" className="dialog-back-button" aria-label={t('Close')} disabled={disabled} onClick={onClick}>
+    <button type="button" className="dialog-back-button" aria-label={t('Close')} onClick={onClick}>
       <DialogBackArrow />
     </button>
-  );
-}
-
-export function DialogFrame({
-  title,
-  onClose,
-  children,
-  footer,
-}: {
-  title: string;
-  onClose(): void;
-  children: ReactNode;
-  footer?: ReactNode;
-}) {
-  // The scrim below cannot cover the NATIVE caption controls — hold the
-  // titlebar dim claim for as long as this dialog layer is mounted.
-  useEffect(() => acquireTitleBarDim(), []);
-  useMobileBack(true, onClose);
-  return (
-    <div className="mx-dialog-layer" role="presentation">
-      <section className="mx-dialog" role="dialog" aria-modal="true" aria-label={title}>
-        <header>
-          <h2>{title}</h2>
-          <IconButton icon="close-small" label={t('Close')} size="sm" onClick={onClose} />
-        </header>
-        <div className="mx-dialog-body">{children}</div>
-        {footer && <footer>{footer}</footer>}
-      </section>
-    </div>
   );
 }

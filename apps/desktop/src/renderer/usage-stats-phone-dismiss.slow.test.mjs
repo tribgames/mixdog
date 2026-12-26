@@ -130,7 +130,7 @@ async function runPhone(t, body) {
     await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
     const label = `${viewport.width}x${viewport.height}`;
 
-    const open = async (ready = '.command-surface .stats-provider-row') => {
+    const open = async (ready = '.command-surface tr[data-heading]') => {
       await page.tap('#open-usage');
       await page.waitForSelector(ready);
       await page.evaluate(async () => {

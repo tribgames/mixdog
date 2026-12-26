@@ -45,34 +45,6 @@
   vertical-align: -1px;
 }
 
-/* Two columns once the dialog body is wide enough for both triggers' summaries. */
-.harness-core-target {
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.harness-core-target-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  min-width: 0;
-}
-
-.harness-core-target-grid .settings-select.mx-select-root {
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-}
-
-@container (min-width: 380px) {
-  .harness-core-target-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 .harness-core-warn-dot {
   width: 6px;
   height: 6px;
@@ -85,21 +57,6 @@
   display: flex;
   gap: 6px;
   padding: 2px 4px 4px;
-}
-
-.harness-core-pattern-row .settings-action {
-  flex: none;
-  white-space: nowrap;
-}
-
-.harness-core-pattern-row .harness-input {
-  height: 30px;
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-micro);
-}
-
-.harness-core-pattern-error {
-  padding: 0 10px 4px;
 }
 
 .harness-core-reach {
@@ -157,10 +114,6 @@
   color: var(--mx-text-muted);
 }
 
-.harness-core-model-dialog > footer {
-  flex-wrap: wrap;
-}
-
 .harness-core-model-note {
   margin-right: auto;
   color: var(--mx-text-muted);
@@ -203,18 +156,6 @@
 /* Badges centre on the switch, not the title baseline (the changed dot shifts a badge's baseline). */
 .harness-core-tool-row .harness-row-badges {
   align-self: center;
-}
-
-.harness-core-tool-row .settings-status svg {
-  flex: none;
-}
-
-.harness-core-tool-row .settings-status[title] {
-  cursor: help;
-}
-
-.harness-core-tool-changed i {
-  background: var(--mx-accent);
 }
 
 .harness-core-tool-details {

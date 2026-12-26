@@ -213,6 +213,7 @@ while ($true) {
     try {
         $req = $line | ConvertFrom-Json
         $id = [int]$req.id
+        $script:Secrets = [string[][]]$req.secrets
         [MixWin32]::PointerEventsGenerated = 0
         [MixWin32]::PointerEventsFailed = 0
         if ($req.pointer_feedback -eq $true) {

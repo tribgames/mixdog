@@ -2,14 +2,13 @@
    Loaded in fixed order from ../desktop.css; the cascade depends on that
    order, so rules must never move between layers or be re-sorted. */
 /* ── Dialog system ─────────────────────────────────────────────────────────
-   ONE grammar for every modal card: guided setup, the panel editors
-   (schedules/webhooks/workflows/projects), settings confirmations, the OAuth
-   sheet and the mx-dialog primitive. Same scrim, card, title ladder, footer
-   plate and button variants — each family keeps only its size and hero
-   deltas. Appended last so the older per-family rules settle in one place. */
+   ONE grammar for the modal cards that do not wear the shared Dialog's frame
+   (ui/dialog.css): guided setup, the composer's goal and pasted-text editors
+   (.schedules-dialog) and the .mx-dialog prompts. The scrim is the shared
+   Dialog's too. Appended last so the older per-family rules settle in one
+   place. */
 .onboarding-layer,
 .schedules-dialog-layer,
-.settings-confirm-layer,
 .mx-dialog-layer {
   position: fixed;
   /* The scrim covers the window band too, so the DOM titlebar dims with the
@@ -34,8 +33,7 @@
    sibling panes stay clear and interactive, and the caption band is not in
    play, so no titlebar reserve is needed. Sits above the pane's dock overlay
    (30) and below the transient file-drop overlay (240). The card centres in
-   the room the pane's conversation keeps (--pane-dialog-*, sidebar-dialog.tsx
-   centreOnPaneSurface), clear of the tab strip and the side panels. */
+   the room the pane's conversation keeps (--pane-dialog-*, pane-dialog-room.ts), clear of the tab strip and the side panels. */
 .pane-dialog-layer {
   --pane-dialog-gutter: clamp(12px, 3vw, 24px);
   position: absolute;
@@ -51,34 +49,23 @@
   backdrop-filter: blur(2px);
   animation: mx-scrim-in var(--mx-motion-chrome);
 }
-/* A confirmation always paints above the card that raised it. */
-.settings-confirm-layer,
-.settings-oauth-layer[data-over-dialog] {
-  z-index: calc(var(--mx-dialog-z-index) + 10);
-}
 /* The topbar's drag region ignores paint order: a scrim covering it still
    hands presses in that band to the OS as window drags, so a backdrop press
    there never reached the dismiss handler. Fullscreen layers opt out. */
 .onboarding-layer,
 .schedules-dialog-layer,
 .mixdog-settings-layer,
-.settings-confirm-layer,
 .mx-dialog-layer,
-.settings-oauth-layer,
 .workbench-quick-access-layer {
   -webkit-app-region: no-drag;
 }
 .onboarding-dialog,
 .schedules-dialog,
-.settings-confirm-dialog,
-.settings-oauth-dialog,
 .mx-dialog {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
-  /* Each family caps its card through --mx-dialog-max-height; the
-     layer's own height still wins on a short window. Unset fills the layer. */
-  max-height: min(var(--mx-dialog-max-height, 100%), 100%);
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -164,7 +151,9 @@
   border: 0;
 }
 .mx-dialog-body {
+  min-height: 0;
   flex: 1 1 auto;
+  overflow: auto;
   padding: 4px var(--mx-dialog-inset) var(--mx-dialog-inset);
   /* Spend the reserved track inside the gutter, not inside the field axis.
      The runtime measures zero for overlay scrollbars. */
@@ -175,21 +164,9 @@
 }
 @media (max-width: 640px) {
   .schedules-dialog,
-  .settings-confirm-dialog,
-  .settings-oauth-dialog,
   .mx-dialog {
     --mx-dialog-inset: 16px;
   }
-}
-/* The panel editors portal to document.body, OUTSIDE the rails that declare
-   the item plate tokens (layer 10). Every Extensions card that reused the
-   rail row skin — identity plate, item rows, the Add-skill choices — resolved
-   them to nothing and painted bare text on the card. The card declares the
-   same three values, so a rail row and its dialog twin read as one surface. */
-.schedules-dialog {
-  --mx-rail-item-surface: color-mix(in srgb, var(--mx-text) 4.5%, transparent);
-  --mx-rail-item-outline: color-mix(in srgb, var(--mx-text) 6%, transparent);
-  --mx-rail-item-outline-active: color-mix(in srgb, var(--mx-text) 18%, transparent);
 }
 /* Cards drop their plate and keep only their hairline, so settings groups,
    usage tables, dialog lists, tool output and notices all read as framed
@@ -198,10 +175,6 @@
 :root
   :is(
     .settings-group-body,
-    .core-memory-list,
-    .projects-memory-viewport,
-    .extensions-dialog-facts,
-    .extensions-item-list,
     .usage-table-shell,
     .tool-panel,
     .notice,
@@ -211,48 +184,11 @@
   ) {
   background: var(--mx-item-surface);
 }
-.sidebar-loading-dialog {
-  --mx-editor-width: 520px;
-}
 .sidebar-dialog-loading {
   min-height: 72px;
   flex-direction: row;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
-}
-/* Inline actions beside a field (Browse…, Regenerate secret) arrive on the
-   Settings page's base-plate button — the CARD's own colour here, so they
-   vanished into it and sat 4px shorter than the 32px field next to them.
-   They take the popup's quiet plate at field height. (The Extensions cards'
-   in-body actions wear the same plate at 28px as .extensions-action —
-   extension-dialog.css.) */
-.schedules-dialog .settings-action {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-popup-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-  transition:
-    background-color var(--mx-motion-ink),
-    color var(--mx-motion-ink);
-}
-.schedules-dialog .settings-action:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  box-shadow: var(--mx-popup-action-ring-hover);
-}
-.schedules-dialog .settings-action:active:not(:disabled) {
-  background: var(--mx-flat-press);
-  box-shadow: var(--mx-popup-action-ring);
-}
-.schedules-dialog .settings-action:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 0;
 }
 .sidebar-dialog-loading > svg {
   animation: var(--mx-motion-spin);
@@ -287,24 +223,17 @@
   .onboarding-layer,
   .schedules-dialog-layer,
   .pane-dialog-layer,
-  .settings-confirm-layer,
   .mx-dialog-layer,
   .onboarding-dialog,
   .schedules-dialog,
-  .settings-confirm-dialog,
-  .settings-oauth-dialog,
   .mx-dialog {
     animation: none;
   }
 }
 /* Header: one title ladder (16/600, the rail panel-title tier) over an
-   optional muted description. The
-   title and its trailing controls (status switch, close) share ONE
-   centerline; only a card whose header carries a description under the title
-   keeps them pinned to the first line. */
+   optional muted description. The title and its close control share ONE
+   centerline. */
 .schedules-dialog > header,
-.settings-confirm-dialog > header,
-.settings-oauth-dialog > header,
 .mx-dialog > header {
   flex: 0 0 auto;
   display: flex;
@@ -312,12 +241,7 @@
   gap: 12px;
   padding: 16px var(--mx-dialog-inset) 12px;
 }
-.settings-oauth-dialog > header {
-  align-items: flex-start;
-}
 .schedules-dialog > header h2,
-.settings-confirm-dialog > header h3,
-.settings-oauth-dialog > header h3,
 .mx-dialog > header h2,
 .mx-dialog > header h3 {
   min-width: 0;
@@ -330,34 +254,13 @@
   letter-spacing: var(--mx-tracking-tight);
   overflow-wrap: anywhere;
 }
-.settings-oauth-dialog > header p,
-.settings-confirm-dialog > p {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-code);
-  line-height: var(--mx-line-minor);
-}
-.settings-confirm-dialog > p {
-  margin: 0;
-  padding: 0 var(--mx-dialog-inset) 18px;
-  overflow-wrap: anywhere;
-  overflow-y: auto;
-  /* Messages built as lines (reset modes, file lists) keep their breaks. */
-  white-space: pre-line;
-}
 /* Close affordance: the same 24px ghost square on every card (the onboarding
-   top actions keep 28px). The panel editors group it with a status switch, so
-   the close box is matched by DESCENT — a child-only selector skipped every
-   card that has that group and left those buttons on the platform default.
-   The built-in feature card's Install/Retry (.extensions-action) shares that
-   group and keeps its own plate; the square would clip its label. */
+   top actions keep 28px). */
 /* The back arrow is a phone's face for a dialog that fills the screen (07-mobile-chrome.css). */
 .dialog-close-back {
   display: none;
 }
-.schedules-dialog > header button:not(.extensions-action),
-.settings-confirm-dialog > header > button,
-.settings-oauth-dialog > header > button,
-.conn-dialog > header > button,
+.schedules-dialog > header button,
 .mx-dialog > header > button,
 .onboarding-top-actions > button {
   width: 24px;
@@ -376,10 +279,7 @@
   width: 28px;
   height: 28px;
 }
-.schedules-dialog > header button:not(.extensions-action):hover:not(:disabled),
-.settings-confirm-dialog > header > button:hover:not(:disabled),
-.settings-oauth-dialog > header > button:hover:not(:disabled),
-.conn-dialog > header > button:hover:not(:disabled),
+.schedules-dialog > header button:hover:not(:disabled),
 .mx-dialog > header > button:hover:not(:disabled),
 .onboarding-top-actions > button:hover:not(:disabled) {
   color: var(--mx-icon);
@@ -387,8 +287,6 @@
 }
 /* Footer joins the card body: no hairline, no separate plate — the button row alone closes the card.
    The schedules family keeps its own sticky geometry in its layer. */
-.settings-confirm-dialog > footer,
-.settings-oauth-dialog > footer,
 .mx-dialog > footer {
   flex: 0 0 auto;
   display: flex;
@@ -397,18 +295,9 @@
   gap: 8px;
   padding: 12px var(--mx-dialog-inset) var(--mx-dialog-inset);
 }
-/* Read-only details keep actions outside their scrolling body. */
-.schedules-dialog > footer {
-  position: static;
-  flex: 0 0 auto;
-  margin: 0;
-}
 /* Footer buttons wear the shared text-button spec (--mx-btn-*, ui/tokens.css):
    secondary plate, accent primary, danger plate. */
 .schedules-dialog footer button,
-.settings-confirm-dialog > footer button,
-.settings-oauth-dialog > footer button,
-.onboarding-dialog > footer button,
 .mx-dialog > footer button {
   min-height: var(--mx-btn-height);
   padding: 0 var(--mx-btn-pad);
@@ -429,28 +318,18 @@
     color var(--mx-motion-ink);
 }
 .schedules-dialog footer button:hover:not(:disabled),
-.settings-confirm-dialog > footer button:hover:not(:disabled),
-.settings-oauth-dialog > footer button:hover:not(:disabled),
-.onboarding-dialog > footer button:hover:not(:disabled),
 .mx-dialog > footer button:hover:not(:disabled) {
   color: var(--mx-btn-fg);
   background: var(--mx-btn-bg-hover);
   box-shadow: var(--mx-btn-ring);
 }
 .schedules-dialog footer button:active:not(:disabled),
-.settings-confirm-dialog > footer button:active:not(:disabled),
-.settings-oauth-dialog > footer button:active:not(:disabled),
-.onboarding-dialog > footer button:active:not(:disabled),
 .mx-dialog > footer button:active:not(:disabled) {
   background: var(--mx-btn-bg-press);
   box-shadow: var(--mx-btn-ring);
 }
-/* Submit IS the primary action of the panel editors. */
+/* Submit IS the primary action of the composer's editors. */
 .schedules-dialog footer button[type="submit"],
-.schedules-dialog footer button.primary,
-.settings-confirm-dialog > footer button.primary,
-.settings-oauth-dialog > footer button.primary,
-.onboarding-dialog > footer button.primary,
 .mx-dialog > footer button.primary {
   color: var(--mx-btn-primary-fg);
   background: var(--mx-btn-primary-bg);
@@ -458,47 +337,27 @@
   font-weight: var(--mx-btn-primary-weight);
 }
 .schedules-dialog footer button[type="submit"]:hover:not(:disabled),
-.schedules-dialog footer button.primary:hover:not(:disabled),
-.settings-confirm-dialog > footer button.primary:hover:not(:disabled),
-.settings-oauth-dialog > footer button.primary:hover:not(:disabled),
-.onboarding-dialog > footer button.primary:hover:not(:disabled),
 .mx-dialog > footer button.primary:hover:not(:disabled) {
   color: var(--mx-btn-primary-fg);
   background: var(--mx-btn-primary-bg-hover);
   box-shadow: none;
 }
 .schedules-dialog footer button[type="submit"]:active:not(:disabled),
-.schedules-dialog footer button.primary:active:not(:disabled),
-.settings-confirm-dialog > footer button.primary:active:not(:disabled),
-.settings-oauth-dialog > footer button.primary:active:not(:disabled),
-.onboarding-dialog > footer button.primary:active:not(:disabled),
 .mx-dialog > footer button.primary:active:not(:disabled) {
   background: var(--mx-btn-primary-bg-press);
   box-shadow: none;
 }
-.schedules-dialog footer button.danger,
-.settings-confirm-dialog > footer button.danger,
-.settings-oauth-dialog > footer button.danger,
-.onboarding-dialog > footer button.danger,
 .mx-dialog > footer button.danger {
   color: var(--mx-btn-danger-fg);
   background: var(--mx-btn-danger-bg);
   box-shadow: none;
 }
-.schedules-dialog footer button.danger:hover:not(:disabled),
-.settings-confirm-dialog > footer button.danger:hover:not(:disabled),
-.settings-oauth-dialog > footer button.danger:hover:not(:disabled),
-.onboarding-dialog > footer button.danger:hover:not(:disabled),
 .mx-dialog > footer button.danger:hover:not(:disabled) {
   color: var(--mx-btn-danger-fg);
   background: var(--mx-btn-danger-bg-hover);
   box-shadow: none;
 }
 /* The solid pressed plate carries the danger read — drop the resting ring. */
-.schedules-dialog footer button.danger:active:not(:disabled),
-.settings-confirm-dialog > footer button.danger:active:not(:disabled),
-.settings-oauth-dialog > footer button.danger:active:not(:disabled),
-.onboarding-dialog > footer button.danger:active:not(:disabled),
 .mx-dialog > footer button.danger:active:not(:disabled) {
   background: var(--mx-btn-danger-bg-press);
   box-shadow: none;
@@ -507,49 +366,28 @@
    (3.84:1 dark, 4.09:1 light), so the button takes the ink and plate the theme guard fits for them. A colour theme
    is fitted by that guard and a skin brings its own. The press plate is re-declared here so it takes this plate. */
 :root[data-mixdog-theme="basic"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
-  :is(
-    .schedules-dialog footer button.danger,
-    .settings-confirm-dialog > footer button.danger,
-    .settings-oauth-dialog > footer button.danger,
-    .onboarding-dialog > footer button.danger,
-    .mx-dialog > footer button.danger
-  ) {
+  :is(.mx-dialog > footer button.danger, .mx-button:is(.is-danger, .is-quiet-danger)) {
   --mx-danger: #ff7d78;
   --mx-danger-bg: color-mix(in srgb, #4a1618 70%, #111113);
   --mx-flat-press-danger: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-danger-bg);
 }
 :root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin])
-  :is(
-    .schedules-dialog footer button.danger,
-    .settings-confirm-dialog > footer button.danger,
-    .settings-oauth-dialog > footer button.danger,
-    .onboarding-dialog > footer button.danger,
-    .mx-dialog > footer button.danger
-  ) {
+  :is(.mx-dialog > footer button.danger, .mx-button:is(.is-danger, .is-quiet-danger)) {
   --mx-danger: #b61d1c;
   --mx-danger-bg: color-mix(in srgb, #fdeaea 70%, #fcfcfc);
   --mx-flat-press-danger: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-danger-bg);
 }
 .schedules-dialog footer button:disabled,
-.settings-confirm-dialog > footer button:disabled,
-.settings-oauth-dialog > footer button:disabled,
-.onboarding-dialog > footer button:disabled,
-.mx-dialog > footer button:disabled,
-.conn-dialog > header > button:disabled {
+.mx-dialog > footer button:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
-/* Multi-line fields keep the 8px text axis of the single-line plates; their
-   plate, ring and focus live with each editor (composer / Markdown field). */
-.schedules-dialog textarea,
-.settings-oauth-dialog textarea,
-.mx-dialog textarea {
+/* Multi-line fields keep the 8px text axis of the single-line plates. */
+.schedules-dialog textarea {
   padding-inline: 8px;
 }
-/* A textarea WITHOUT an editor skin of its own (a bare field inside a feature
-   dialog) takes the single-line plate's look at element specificity, so every
-   dedicated editor skin (composer card, Markdown field) still wins. */
-:where(.schedules-dialog, .settings-oauth-dialog, .mx-dialog) textarea {
+/* At element specificity, so each editor's own size still wins. */
+:where(.schedules-dialog) textarea {
   box-sizing: border-box;
   min-height: 64px;
   padding-block: 8px;
@@ -562,20 +400,15 @@
   box-shadow: var(--mx-button);
   resize: vertical;
 }
-:where(.schedules-dialog, .settings-oauth-dialog, .mx-dialog) textarea:focus {
+:where(.schedules-dialog) textarea:focus {
   outline-color: var(--mx-focus);
 }
 /* Dialog chrome buttons answer hover with a wash only — no frame appears on
    hover, and the keyboard ring stays a hairline. */
 .schedules-dialog > header button:focus-visible,
-.settings-confirm-dialog > header > button:focus-visible,
-.settings-oauth-dialog > header > button:focus-visible,
-.conn-dialog > header > button:focus-visible,
 .mx-dialog > header > button:focus-visible,
 .onboarding-top-actions > button:focus-visible,
 .schedules-dialog footer button:focus-visible,
-.settings-confirm-dialog > footer button:focus-visible,
-.settings-oauth-dialog > footer button:focus-visible,
 .onboarding-dialog > footer button:focus-visible,
 .mx-dialog > footer button:focus-visible {
   outline: 1px solid var(--mx-focus);
@@ -585,7 +418,6 @@
    ring tucked one pixel off the field instead of floating around it. The
    guided-setup fields declare the same skin in their own layer. */
 .schedules-dialog input:where(:not([type="checkbox"], [type="radio"])),
-.settings-oauth-dialog input:where(:not([type="checkbox"], [type="radio"])),
 .mx-dialog input:where(:not([type="checkbox"], [type="radio"])) {
   box-sizing: border-box;
   height: 32px;
@@ -602,12 +434,10 @@
   font-weight: var(--mx-weight-regular);
 }
 .schedules-dialog input:where(:not([type="checkbox"], [type="radio"])):hover:not(:disabled),
-.settings-oauth-dialog input:where(:not([type="checkbox"], [type="radio"])):hover:not(:disabled),
 .mx-dialog input:where(:not([type="checkbox"], [type="radio"])):hover:not(:disabled) {
   box-shadow: var(--mx-button-contrast);
 }
 .schedules-dialog input:where(:not([type="checkbox"], [type="radio"])):focus,
-.settings-oauth-dialog input:where(:not([type="checkbox"], [type="radio"])):focus,
 .mx-dialog input:where(:not([type="checkbox"], [type="radio"])):focus {
   /* Quiet focus: a single hairline ring
      tight to the field instead of a thick detached halo. */
@@ -616,7 +446,6 @@
   box-shadow: var(--mx-button);
 }
 .schedules-dialog input::placeholder,
-.settings-oauth-dialog input::placeholder,
 .mx-dialog input::placeholder {
   color: var(--mx-text-faint);
 }
@@ -916,14 +745,6 @@ html:not([data-mixdog-mobile-tabs])
 html:not([data-mixdog-mobile-tabs])
   :is(.workbench-side-panel[data-side="left"], .side-panel-part)
   .utility-dock
-  .utility-dock-project-row
-  .dock-project-select
-  .mx-select-trigger {
-  padding-inline: 8px;
-}
-html:not([data-mixdog-mobile-tabs])
-  :is(.workbench-side-panel[data-side="left"], .side-panel-part)
-  .utility-dock
   :is(.workbench-explorer-search, .dock-scm-view-controls) {
   padding-inline: 8px 14px;
 }
@@ -1125,11 +946,4 @@ html:not([data-mixdog-mobile-tabs])
 .route-sheet[data-drilled] > .route-sheet-pane > .model-catalog-panel,
 .route-sheet[data-drilled] > .route-sheet-pane > .model-catalog-list {
   margin-top: 2px;
-}
-
-/* The name field of a prompt (promptAction) under the confirm dialog's text. */
-.settings-confirm-dialog > .settings-confirm-input {
-  margin: 0 16px 12px;
-  width: calc(100% - 32px);
-  box-sizing: border-box;
 }

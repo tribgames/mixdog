@@ -29,6 +29,7 @@ pub mod requests;
 pub mod rollup;
 mod route_merge;
 pub mod schema;
+pub mod share;
 pub mod stats;
 pub mod sums;
 // Calendar-day keys and `NaiveDate` adapters over `mixdog_js::time`, which owns the zone and

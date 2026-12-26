@@ -27,9 +27,8 @@ use crate::docx_styles::document_style_id;
 use crate::docx_tracked_edits::{PhraseMarkers, anchor_phrase_in_paragraph, tracked_paragraph_rewrite};
 use crate::docx_xml::{
     Numbering, align_word_table_columns, blank_table_cells, check_docx_column, docx_table, insert_docx_block_at, missing_docx_cell_error,
-    missing_docx_row_error, paragraph_format_xml, replace_docx_table, replace_word_properties, rewrite_table_columns, row_cell_matches, section_text_width,
-    table_row_matches, with_first_run_text, word_justification, word_paragraph, word_run_properties, word_table_properties, word_table_xml, word_text_content,
-    word_text_element,
+    missing_docx_row_error, paragraph_format_xml, replace_word_properties, rewrite_table_columns, row_cell_matches, section_text_width, table_row_matches,
+    with_first_run_text, word_justification, word_paragraph, word_run_properties, word_table_properties, word_table_xml, word_text_content, word_text_element,
 };
 use crate::opc::{PIXELS_TO_POINTS, add_package_relationship, part_relationship_path, provenance_citation};
 use crate::slide_shapes::replace_first_with;
@@ -599,7 +598,7 @@ pub fn set_docx_table_style(zip: &mut Package, requested: &Value) -> Result<Valu
     let alignments: Vec<Value> = properties.get("columnAlignments").and_then(Value::as_array).cloned().unwrap_or_default();
     let next_table =
         align_word_table_columns(&replace_word_properties(&table.xml, "tbl", "tblPr", &word_table_properties(properties, declared_width)), &alignments);
-    zip.set(DOCUMENT_PART, replace_docx_table(&current, &table, &next_table));
+    zip.set(DOCUMENT_PART, table.replaced_in(&current, &next_table));
     let mut result = result_of(&op);
     result.insert("changed".to_owned(), json!(next_table != table.xml));
     result.insert("table".to_owned(), json_number(number_of(op.get("table"))));
@@ -652,7 +651,7 @@ pub fn edit_docx_table_rows_or_columns(zip: &mut Package, op: &Value) -> Result<
         let column_index = check_docx_column(op, &table.xml)?;
         next_table = rewrite_table_columns(&table.xml, column_index, is_op(op, "delete_table_column"))?;
     }
-    zip.set(DOCUMENT_PART, replace_docx_table(&current, &table, &next_table));
+    zip.set(DOCUMENT_PART, table.replaced_in(&current, &next_table));
     let mut result = result_of(op);
     result.insert("changed".to_owned(), json!(next_table != table.xml));
     result.insert("table".to_owned(), json_number(number_of(op.get("table"))));

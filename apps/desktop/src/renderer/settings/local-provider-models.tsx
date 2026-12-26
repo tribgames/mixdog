@@ -1,11 +1,11 @@
 import { t } from '../i18n';
 import { ErrorNotice } from '../ErrorNotice';
 import type { RecordValue } from './capability-data';
-import { OpenSelect } from '../OpenSelect';
 import { ExtensionItemList, ExtensionItemRow, ExtensionNote, ExtensionSection } from './extension-detail';
 import type { LocalProviderActions } from './local-provider-actions';
 import { LocalProviderTable, localProviderTableRows } from './local-provider-table';
 import { localProviderInstallations, runtimeLineJob } from './local-provider-status';
+import { Select } from '../ui/select';
 
 function localIdleLabel(seconds: number): string {
   if (seconds === 0) return t('Never');
@@ -44,9 +44,9 @@ export function LocalProviderModels({ status, actions }: { status: RecordValue; 
             title={t('Auto-unload when idle')}
             description={t('Active requests and queued work keep the model loaded.')}
             control={
-              <OpenSelect
-                className="extensions-select"
-                ariaLabel={t('Auto-unload when idle')}
+              <Select
+                label={t('Auto-unload when idle')}
+                width={150}
                 value={String(ttl)}
                 disabled={actions.busy}
                 options={presets.map((seconds) => ({ value: String(seconds), label: localIdleLabel(seconds) }))}

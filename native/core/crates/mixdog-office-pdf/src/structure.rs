@@ -1,7 +1,7 @@
 //! `pdf/pdf-batch-structure.mjs`. An operation that writes a file of its own (an extraction, a split, an extracted
 //! attachment) reports `documentChanged: false` and leaves the document whole.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mixdog_fsio::WriteProof;
@@ -17,7 +17,9 @@ use serde_json::{Map, Value, json};
 use crate::adapter::{BatchState, OperationSet};
 use crate::analysis::round2;
 use crate::document::AnalysisError;
-use crate::edit_document::{edit_error, js_string, load_pdf, present, read_file, resolve_beside, selected_edit_pages, write_sibling};
+use crate::edit_document::{
+    edit_error, js_string, load_pdf, present, read_file, resolve_beside, selected_edit_pages, sibling_target, write_output, write_sibling,
+};
 
 /// The operations this module runs.
 const OPERATIONS: [&str; 12] = [
@@ -192,7 +194,7 @@ fn extract_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value
     if let Some(target) = operation.get("output").filter(|output| truthy(output)) {
         // With an output the session document stays whole; the subset is a new file.
         let next = state.document.copy_to_new_document(&indexes).map_err(edit_error)?;
-        let output = write_sibling(state.proof, state.note, state.path, &value_to_string(target), &save_bytes(&next))?;
+        let output = write_sibling(state.proof, state.note, state.path, &value_to_string(target), operation, &save_bytes(&next))?;
         return Ok(json!({
             "op": op_name(operation),
             "changed": true,
@@ -218,13 +220,24 @@ fn split_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value) 
         _ => ".".to_owned(),
     };
     let directory = resolve_beside(state.path, &directory);
-    let mut files = Vec::new();
+    // Every part's file is settled before the first is written: a refused split leaves nothing behind. A page named again gives a
+    // part of the same label, which is numbered.
+    let mut parts: Vec<(&[usize], PathBuf)> = Vec::new();
     for group in indexes.chunks(group_size) {
-        let part = state.document.copy_to_new_document(group).map_err(edit_error)?;
         let first = format!("{:03}", group[0] + 1);
         let label = if group.len() == 1 { first } else { format!("{first}-{:03}", group[group.len() - 1] + 1) };
-        let target = directory.join(format!("{stem}-{label}.pdf"));
-        let output = write_sibling(state.proof, state.note, state.path, &target.to_string_lossy(), &save_bytes(&part))?;
+        let mut target = directory.join(format!("{stem}-{label}.pdf"));
+        let mut number = 1;
+        while parts.iter().any(|(_, taken)| *taken == target) {
+            number += 1;
+            target = directory.join(format!("{stem}-{label}-{number}.pdf"));
+        }
+        parts.push((group, sibling_target(state.proof, state.path, &target.to_string_lossy(), operation)?));
+    }
+    let mut files = Vec::new();
+    for (group, output) in parts {
+        let part = state.document.copy_to_new_document(group).map_err(edit_error)?;
+        write_output(state.proof, state.note, &output, &save_bytes(&part))?;
         files.push(json!({
             "output": output.to_string_lossy(),
             "pages": group.iter().map(|index| index + 1).collect::<Vec<_>>(),
@@ -476,7 +489,7 @@ fn extract_attachment<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &
         _ if !wanted.name.is_empty() => wanted.name.clone(),
         _ => format!("attachment-{}", wanted.index),
     };
-    let output = write_sibling(state.proof, state.note, state.path, &target, &bytes)?;
+    let output = write_sibling(state.proof, state.note, state.path, &target, operation, &bytes)?;
     Ok(json!({
         "op": op_name(operation),
         "changed": true,

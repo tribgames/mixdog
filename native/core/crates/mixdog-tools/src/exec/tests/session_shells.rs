@@ -69,17 +69,20 @@ async fn a_task_list_counts_the_shell_work_other_sessions_hold() {
     assert_eq!(rig.runtime.other_owner_shell_work(&ThreadId::from("sess_elsewhere")), (0, 0));
 }
 
+/// Session `t` leads `sess_agent`, and nobody leads another.
+struct Leads;
+
+#[async_trait::async_trait]
+impl AgentLeads for Leads {
+    async fn leads(&self, lead: &ThreadId, agent: &ThreadId) -> bool {
+        (lead.as_str(), agent.as_str()) == ("t", "sess_agent")
+    }
+}
+
 /// A lead ends a command its agent left running, by the id the agent's report names; it reads as unknown to any other session,
 /// the agent's own agents and siblings among them, and only a cancel reaches it.
 #[tokio::test]
 async fn a_lead_cancels_the_shell_of_its_own_agent_and_no_other_session_does() {
-    struct Leads;
-    #[async_trait::async_trait]
-    impl AgentLeads for Leads {
-        async fn leads(&self, lead: &ThreadId, agent: &ThreadId) -> bool {
-            (lead.as_str(), agent.as_str()) == ("t", "sess_agent")
-        }
-    }
     let rig = rig();
     let task = TaskTool::new(rig.runtime.clone()).with_leads(Arc::new(Leads));
     background_of(&rig, "a1", "sess_agent", "sleep 100").await;
@@ -102,13 +105,6 @@ async fn a_lead_cancels_the_shell_of_its_own_agent_and_no_other_session_does() {
 /// it without a turn; the agent's own cancel names nobody.
 #[tokio::test]
 async fn a_command_its_lead_cancelled_says_so_beside_the_agents_notice() {
-    struct Leads;
-    #[async_trait::async_trait]
-    impl AgentLeads for Leads {
-        async fn leads(&self, lead: &ThreadId, _: &ThreadId) -> bool {
-            lead.as_str() == "t"
-        }
-    }
     let rig = rig();
     let task = TaskTool::new(rig.runtime.clone()).with_leads(Arc::new(Leads));
     for (call, canceller, ended_by) in [("n1", "t", serde_json::json!("lead")), ("n2", "sess_agent", serde_json::Value::Null)] {

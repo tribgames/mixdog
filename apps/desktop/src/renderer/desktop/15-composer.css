@@ -3156,22 +3156,6 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
     transform: none;
   }
 }
-.model-provider-add {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-icon-muted);
-  cursor: pointer;
-}
-.model-provider-add:hover,
-.model-provider-add:focus-visible {
-  color: var(--mx-icon);
-  outline: none;
-}
 .model-catalog-body {
   width: 100%;
   position: relative;
@@ -3386,15 +3370,6 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   align-self: stretch;
   margin: 0;
   background: transparent;
-}
-.model-provider-add {
-  background: transparent;
-  box-shadow: none;
-}
-.model-provider-add:hover,
-.model-provider-add:focus-visible {
-  background: var(--mx-hover);
-  box-shadow: none;
 }
 .model-provider-heading {
   display: inline-flex;
@@ -3943,26 +3918,6 @@ button.attachment-card-file {
   text-align: left;
   cursor: default;
 }
-.mx-select-root[data-trigger-style="settings"] .mx-select-trigger {
-  height: 32px;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 6px 6px 12px;
-  background: var(--mx-bg-base);
-  box-shadow: var(--mx-button);
-}
-.mx-select-root[data-trigger-style="settings"] .mx-select-trigger:hover:not(:disabled),
-.mx-select-root[data-trigger-style="settings"] .mx-select-trigger[aria-expanded="true"] {
-  background: var(--mx-bg-layer-1);
-  box-shadow: var(--mx-button);
-}
-/* A bare chevron in muted ink, like every other select (polish pass: the
-   boxed up/down grabber read as a native stepper). */
-.mx-select-root[data-trigger-style="settings"] .mx-select-trigger svg {
-  width: 16px;
-  height: 16px;
-  color: var(--mx-icon-muted);
-}
 .mx-select-trigger:hover:not(:disabled),
 .mx-select-trigger[aria-expanded="true"] {
   background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
@@ -3974,8 +3929,7 @@ button.attachment-card-file {
 }
 /* Settings/action triggers press like the buttons they read as; the composer
    and schedules ghost variants keep their own transparent treatment. */
-.mx-select-trigger:active:not(:disabled),
-.mx-select-root[data-trigger-style="settings"] .mx-select-trigger:active:not(:disabled) {
+.mx-select-trigger:active:not(:disabled) {
   background: var(--mx-flat-press);
 }
 .mx-select-trigger:disabled {

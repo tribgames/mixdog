@@ -83,10 +83,10 @@ test('all selectable languages render source control and slash labels without a 
           })
         )
       );
-      assert.equal(document.querySelectorAll('.dock-scm-tab-label')[1].textContent, catalog.History, language);
+      assert.equal(document.querySelectorAll('[role="radio"]')[1].textContent, catalog.History, language);
       assert.equal(document.querySelector('input[type=search]').placeholder, catalog.Filter, language);
       assert.equal(
-        document.querySelector('.dock-scm-commit-summary').placeholder,
+        document.querySelector('.dock-scm-commit input').placeholder,
         catalog['Summary (required)'],
         language
       );

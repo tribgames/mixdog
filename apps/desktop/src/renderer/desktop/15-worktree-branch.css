@@ -76,13 +76,8 @@
   box-shadow: var(--mx-popup-shadow);
 }
 .branch-menu-search-frame {
-  flex: 0 0 28px;
+  flex: none;
   margin: 0 0 6px;
-}
-/* Inside a popup the field sits on the popup surface, like the model picker's
-   search; the rail's sunken sheet fill read as a black hole here. */
-.schedules-search.branch-menu-search-frame {
-  background: transparent;
 }
 /* The "…" trigger takes the end mark's place on hover or focus, the name
    staying where it is; right-click opens the same menu. */
@@ -301,9 +296,6 @@ html[data-mixdog-mobile-tabs] .branch-menu-item > span {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-html[data-mixdog-mobile-tabs] .branch-menu-search-frame {
-  padding-inline: 7px;
-}
 .composer-island-panel-foot.branch-menu-foot .composer-island-button[data-icon-only] > span {
   display: none;
 }
@@ -358,19 +350,6 @@ html[data-mixdog-mobile-tabs] .branch-menu-search-frame {
 .branch-menu-body {
   display: flex;
   flex-direction: column;
-}
-.composer-island .composer-island-branch-panel .branch-menu-search-frame {
-  flex: 0 0 auto;
-  min-height: 32px;
-  margin: 0 0 6px;
-}
-.composer-island .composer-island-branch-panel .branch-menu-search-frame > .branch-menu-search {
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-meta);
-}
-html[data-mixdog-mobile-tabs] .composer-island .composer-island-branch-panel .branch-menu-search-frame {
-  min-height: var(--mx-touch, 44px);
 }
 .branch-menu-body > .branch-menu-list {
   max-height: min(320px, 40dvh);
@@ -521,7 +500,7 @@ html[data-mixdog-mobile-tabs]
    preview of the paths, then what each choice does. */
 .worktree-carry-paths {
   max-height: 96px;
-  margin: 0 20px 10px;
+  margin: 0;
   padding: 6px 10px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -539,7 +518,7 @@ html[data-mixdog-mobile-tabs]
 }
 .worktree-carry-choices {
   margin: 0;
-  padding: 0 20px 4px;
+  padding: 0;
   list-style: none;
   display: grid;
   gap: 8px;

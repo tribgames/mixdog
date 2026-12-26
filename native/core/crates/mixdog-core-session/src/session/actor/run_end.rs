@@ -1,5 +1,6 @@
 //! Run end: outcome handling, closing a turn as failed or done, and amending the last row.
 
+use super::super::run::Thought;
 use super::*;
 
 impl SessionActor {
@@ -136,9 +137,7 @@ impl SessionActor {
                 live.turn == turn
                     && match &live.item {
                         ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } => !text.trim().is_empty(),
-                        ThreadItem::Reasoning { content, meta, .. } => {
-                            super::super::run::Thought::redacted_in(meta) || content.iter().any(|text| !text.trim().is_empty())
-                        }
+                        ThreadItem::Reasoning { content, meta, .. } => Thought::redacted_in(meta) || content.iter().any(|text| !text.trim().is_empty()),
                         _ => false,
                     }
             });
@@ -161,8 +160,8 @@ impl SessionActor {
                             None => (meta.at.unwrap_or(now), now),
                         };
                         let text = content.concat();
-                        let redacted = text.is_empty() && super::super::run::Thought::redacted_in(meta);
-                        let ended = super::super::run::Thought { id: id.clone(), text, started_at, at, redacted };
+                        let redacted = text.is_empty() && Thought::redacted_in(meta);
+                        let ended = Thought { id: id.clone(), text, started_at, at, redacted };
                         self.show_stored(Some(&turn), ended.id.as_str(), ended.row());
                     }
                     _ => {}
@@ -286,6 +285,7 @@ impl SessionActor {
         // A wait on the person the run ended in (its requests were just taken) closes with it.
         let ended_at = self.deps.clock.now_ms();
         slot.paused.close(ended_at);
+        mixdog_rt::uses::task_ended(turn.as_str(), ended_at, matches!(outcome, RunOutcome::Completed(_)));
         slot.live.unbilled(slot.live_output.unbilled_tokens());
         for (_, hold) in slot.sends {
             hold.end_at(u64::try_from(ended_at).unwrap_or_default());

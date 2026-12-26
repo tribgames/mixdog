@@ -1,0 +1,584 @@
+//! What the shared statistics keep in the ledger while the person takes part: the consent, the requests counted for the
+//! next reports, the reports waiting to be sent and the last published files.
+//!
+//! All of it is rows of `metadata` under `share:`, so an earlier release opens the ledger as before and leaves them alone.
+//! A request is counted by one insert inside the transaction that records it, which adds nothing while there is no consent.
+//! Every change here is one immediate transaction: several cores may share the ledger, and each decides from what is stored.
+
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::append::UsageRecord;
+use crate::db::Connection;
+use crate::db::OptionalExtension;
+use crate::db::Transaction;
+use crate::db::TransactionBehavior;
+use crate::db::params;
+use crate::error::Result;
+use crate::measure::is_unmeasuring_provider;
+
+pub const DAY_MS: i64 = 86_400_000;
+/// The server takes a report up to this many days after its day.
+pub const LATE_DAYS: i64 = 7;
+/// A lease nobody renewed for this long is free: its holder ended without giving it back.
+const LEASE_MS: i64 = 120_000;
+
+const STATE: &str = "share:ctl:state";
+const RETRY: &str = "share:ctl:retry";
+const LEASE: &str = "share:ctl:lease";
+const DROP: &str = "share:ctl:drop:";
+const REPORT: &str = "share:out:";
+const PUBLISHED: &str = "share:pub:";
+/// [`Asked`]
+const ASKED: &str = "share:asked:";
+const ROW: &str = "share:row:";
+/// [`Written`], by day.
+const CODE: &str = "share:code:";
+/// The tasks of a closed day that wrote code: turn -> [`Spent`].
+const SPENT: &str = "share:spent:";
+/// What an agent wrote is looked at again this many days later.
+pub const KEPT_DAYS: i64 = 7;
+
+/// What the accounting of a send knows for the statistics beside its record.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShareTag {
+    pub role: String,
+    pub effort: String,
+    /// The effort is the automatic adjustment's, not one a person fixed.
+    pub auto: bool,
+    /// The session the request is of.
+    pub thread: String,
+    /// The task the request belongs to.
+    pub turn: String,
+    /// The change record of the task's turn is kept under it.
+    pub checkpoint: String,
+    /// The row is the request's outcome, not an attempt it gave up or one the user cancelled.
+    pub request: bool,
+    /// How long the task has taken so far.
+    pub task_ms: Option<f64>,
+}
+
+/// A request as it is counted; a figure that was not measured is absent. With `ended` it is none, but the end a task came to
+/// by itself, after `task_ms`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Counted {
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// Stays on this PC, as all but the figures and the names of the built-in catalogues does.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub thread: String,
+    pub turn: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub checkpoint: String,
+    pub request: bool,
+    pub failed: bool,
+    /// Input the model had not read before, and output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<f64>,
+    /// What it is worth at API prices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usd: Option<f64>,
+    /// Output and run time of a request that measured both (the pair tokens per second are made of).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<(f64, f64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_ms: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+    /// The extensions and connectors used since the request counted before it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<String>,
+}
+
+impl Counted {
+    fn of(row: &UsageRecord, tag: &ShareTag, used: Vec<&'static str>) -> Self {
+        let rates = row.rates.as_deref().and_then(|rates| serde_json::from_str::<Value>(rates).ok());
+        let output_known = rates.as_ref().and_then(|rates| rates.get("outputTokensKnown")) != Some(&Value::Bool(false));
+        let tokens = row.input + row.cache_write + row.output;
+        Self {
+            role: tag.role.clone(),
+            provider: row.provider.clone(),
+            model: row.model.clone(),
+            effort: tag.effort.clone(),
+            auto: tag.auto,
+            thread: tag.thread.clone(),
+            turn: tag.turn.clone(),
+            checkpoint: tag.checkpoint.clone(),
+            request: tag.request,
+            failed: row.status == "failed",
+            tokens: (output_known && tokens > 0.0 && !is_unmeasuring_provider(&row.provider)).then_some(tokens),
+            usd: row.cost_usd,
+            speed: (output_known && row.output > 0.0 && row.duration_ms > 0.0).then_some((row.output, row.duration_ms)),
+            ttft_ms: row.ttft_ms.filter(|ms| *ms > 0.0),
+            task_ms: tag.task_ms,
+            ended: false,
+            used: used.into_iter().map(str::to_owned).collect(),
+        }
+    }
+}
+
+fn row_key(ts: i64) -> String {
+    format!("{ROW}{:015}", ts.max(0))
+}
+
+/// Counts a record that is new in the ledger, while there is a consent.
+pub(crate) fn count(tx: &Transaction, row: &UsageRecord) -> Result<()> {
+    let Some(tag) = row.share.as_ref().filter(|_| row.origin == "live") else { return Ok(()) };
+    let joined = tx.prepare_cached("SELECT 1 FROM metadata WHERE key=?1")?.exists([STATE])?;
+    mixdog_rt::uses::listen(joined);
+    if joined {
+        insert(tx, row.ts, &row.id, &Counted::of(row, tag, mixdog_rt::uses::take()))?;
+        count_ends(tx, mixdog_rt::uses::take_ended())?;
+    }
+    Ok(())
+}
+
+fn insert(tx: &Transaction, ts: i64, id: &str, counted: &Counted) -> Result<()> {
+    tx.prepare_cached("INSERT OR IGNORE INTO metadata VALUES (?1,?2)")?.execute(params![format!("{}:{id}", row_key(ts)), serde_json::to_string(counted)?])?;
+    Ok(())
+}
+
+/// The tasks that ended since: their run ends after its last request is counted, so they ride on the next write.
+fn count_ends(tx: &Transaction, ended: Vec<mixdog_rt::uses::Ended>) -> Result<()> {
+    ended.into_iter().try_for_each(|end| {
+        let id = format!("end:{}", end.turn);
+        insert(tx, end.at, &id, &Counted { turn: end.turn, ended: true, task_ms: Some(end.ms as f64), ..Counted::default() })
+    })
+}
+
+/// Notes them when the core stops and no write comes after.
+pub fn note_ends(conn: &mut Connection) -> Result<()> {
+    let ended = mixdog_rt::uses::take_ended();
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get::<State>(&tx, STATE)?.is_some() {
+        count_ends(&tx, ended)?;
+    }
+    Ok(tx.commit()?)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ticket {
+    pub id: String,
+    pub secret: String,
+}
+
+/// The consent; it is there exactly while the person takes part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    /// Tells this consent from one given after it was withdrawn.
+    pub epoch: String,
+    pub since: i64,
+    #[serde(default)]
+    pub ticket: Option<Ticket>,
+    /// The server's clock minus this PC's, from the server's last answer.
+    #[serde(default)]
+    pub skew: i64,
+    /// What agents wrote is noted up to here.
+    #[serde(default)]
+    pub noted: i64,
+    /// The last day (UTC, by the server's clock) that is closed: nothing of it is counted or reported again.
+    pub sealed: i64,
+}
+
+impl State {
+    pub fn day_of(&self, ts: i64) -> i64 {
+        (ts + self.skew).div_euclid(DAY_MS)
+    }
+
+    /// When `day` ends, by this PC's clock.
+    pub fn end_of(&self, day: i64) -> i64 {
+        (day + 1) * DAY_MS - self.skew
+    }
+}
+
+/// A report as it is sent, byte for byte at every attempt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sealed {
+    pub body: String,
+    pub due: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    /// Nothing is asked of the server before.
+    pub at: i64,
+    pub tries: u32,
+}
+
+/// The lines an agent wrote into a file in one task.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub turn: String,
+    /// The task was at work since.
+    pub at: i64,
+    /// The repository's common Git folder, and the branch and commit that were checked out.
+    pub repo: String,
+    pub branch: String,
+    pub base: String,
+    /// Below the top of the work tree.
+    pub path: String,
+    /// A short hash of each line, no text of it.
+    pub lines: String,
+}
+
+/// What a task took, whoever's names it has.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Spent {
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    #[serde(default)]
+    pub auto: bool,
+    pub usd: Option<f64>,
+    pub ms: Option<f64>,
+    pub tokens: Option<f64>,
+}
+
+/// The tasks of a day, by turn.
+pub type Tasks = std::collections::BTreeMap<String, Spent>;
+
+/// What a day leaves behind when it closes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Closed {
+    pub report: Option<Sealed>,
+    /// Those that wrote code.
+    pub tasks: Tasks,
+}
+
+/// Everything but the counted rows, the code and the published files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Control {
+    pub state: Option<State>,
+    pub retry: Retry,
+    /// Tickets of a withdrawn consent the server has not confirmed deleting.
+    pub drops: Vec<Ticket>,
+    /// The reports not taken yet, the oldest day first.
+    pub reports: Vec<(i64, Sealed)>,
+}
+
+/// The server's last answer for a published file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    /// When it last spoke for a file that was taken.
+    pub at: i64,
+    /// Its `ETag` as it came: the server tells from it when this data folder asked last.
+    pub etag: String,
+    /// The `etag` is of a file that was not taken: its signature is wrong.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+}
+
+fn get<T: for<'de> Deserialize<'de>>(conn: &Connection, key: &str) -> Result<Option<T>> {
+    let text: Option<String> = conn.prepare_cached("SELECT value FROM metadata WHERE key=?1")?.query_row([key], |r| r.get(0)).optional()?;
+    // A value that cannot be read is one nothing can be done with.
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+fn put(conn: &Connection, key: &str, value: &impl Serialize) -> Result<()> {
+    conn.prepare_cached("INSERT INTO metadata VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?
+        .execute(params![key, serde_json::to_string(value)?])?;
+    Ok(())
+}
+
+fn delete(conn: &Connection, key: &str) -> Result<()> {
+    conn.prepare_cached("DELETE FROM metadata WHERE key=?1")?.execute([key])?;
+    Ok(())
+}
+
+/// Every key that begins with `prefix`, which ends in a colon.
+fn delete_all(conn: &Connection, prefix: &str) -> Result<()> {
+    delete_range(conn, prefix, &after(prefix))
+}
+
+fn delete_range(conn: &Connection, from: &str, to: &str) -> Result<()> {
+    conn.prepare_cached("DELETE FROM metadata WHERE key>=?1 AND key<?2")?.execute([from, to])?;
+    Ok(())
+}
+
+fn after(prefix: &str) -> String {
+    format!("{};", prefix.trim_end_matches(':'))
+}
+
+fn under(conn: &Connection, prefix: &str) -> Result<Vec<(String, String)>> {
+    let mut rows = conn.prepare_cached("SELECT key,value FROM metadata WHERE key>=?1 AND key<?2 ORDER BY key")?;
+    let rows = rows.query_map([prefix, after(prefix).as_str()], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+    Ok(rows.map(|row| row.map(|(key, value)| (key[prefix.len()..].to_owned(), value))).collect::<std::result::Result<_, _>>()?)
+}
+
+pub fn control(conn: &Connection) -> Result<Control> {
+    let drops = under(conn, DROP)?.into_iter().map(|(id, secret)| Ticket { id, secret }).collect();
+    let reports = under(conn, REPORT)?.into_iter().filter_map(|(day, sealed)| Some((day.parse().ok()?, serde_json::from_str(&sealed).ok()?))).collect();
+    Ok(Control { state: get(conn, STATE)?, retry: get(conn, RETRY)?.unwrap_or_default(), drops, reports })
+}
+
+/// Hands `each` what was counted from `from` up to `to`, with its time, the oldest first.
+fn counted_between(conn: &Connection, from: i64, to: i64, mut each: impl FnMut(i64, Counted)) -> Result<()> {
+    let mut statement = conn.prepare_cached("SELECT key,value FROM metadata WHERE key>=?1 AND key<?2 ORDER BY key")?;
+    let mut rows = statement.query([row_key(from), row_key(to)])?;
+    while let Some(row) = rows.next()? {
+        let (key, value) = (row.get_ref(0)?, row.get_ref(1)?);
+        let ts = key.as_str().ok().and_then(|key| key.get(ROW.len()..)?.split(':').next()?.parse().ok());
+        let counted = value.as_str().ok().and_then(|value| serde_json::from_str(value).ok());
+        if let (Some(ts), Some(counted)) = (ts, counted) {
+            each(ts, counted);
+        }
+    }
+    Ok(())
+}
+
+/// Hands `each` the rows of the open days up to `last`, with their day.
+pub fn counted(conn: &Connection, state: &State, last: i64, mut each: impl FnMut(i64, Counted)) -> Result<()> {
+    counted_between(conn, state.end_of(state.sealed), state.end_of(last), |ts, row| each(state.day_of(ts), row))
+}
+
+/// A request of a turn whose changes are recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub at: i64,
+    pub session: String,
+    pub turn: String,
+    pub checkpoint: String,
+}
+
+/// Those counted from `from` up to `to`, in their order.
+pub fn sent(conn: &Connection, from: i64, to: i64) -> Result<Vec<Sent>> {
+    let mut sent = Vec::new();
+    counted_between(conn, from, to, |at, row| {
+        if !row.thread.is_empty() && !row.checkpoint.is_empty() {
+            sent.push(Sent { at, session: row.thread, turn: row.turn, checkpoint: row.checkpoint });
+        }
+    })?;
+    Ok(sent)
+}
+
+/// The code noted of `day`, or of every day.
+pub fn code(conn: &Connection, day: Option<i64>) -> Result<Vec<(i64, Written)>> {
+    let prefix = day.map_or_else(|| CODE.to_owned(), |day| format!("{CODE}{day:07}:"));
+    let day_of = |key: &str| day.or_else(|| key.split(':').next()?.parse().ok());
+    Ok(under(conn, &prefix)?.into_iter().filter_map(|(key, value)| Some((day_of(&key)?, serde_json::from_str(&value).ok()?))).collect())
+}
+
+/// What the tasks that wrote code on `day` took.
+pub fn spent(conn: &Connection, day: i64) -> Result<Tasks> {
+    Ok(get(conn, &format!("{SPENT}{day:07}"))?.unwrap_or_default())
+}
+
+/// Notes the code written between `from` and `to`, unless another core has, and the tasks of this one that ended.
+pub fn note_code(conn: &mut Connection, epoch: &str, from: i64, to: i64, files: &[(i64, Written)]) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        count_ends(tx, mixdog_rt::uses::take_ended())?;
+        if state.noted != from {
+            return Ok(());
+        }
+        state.noted = to;
+        for (n, (day, file)) in files.iter().enumerate() {
+            put(tx, &format!("{CODE}{day:07}:{to:015}:{n:05}"), file)?;
+        }
+        Ok(())
+    })
+}
+
+/// The published file of `period` as it was received, and the last answer for it.
+pub fn kept(conn: &Connection, period: u32) -> Result<(Option<String>, Option<Asked>)> {
+    Ok((get(conn, &format!("{PUBLISHED}{period}"))?, get(conn, &format!("{ASKED}{period}"))?))
+}
+
+/// The server answered for the file of `period`, with `file` where it is another than the one kept.
+pub fn keep(conn: &mut Connection, period: u32, file: Option<&str>, asked: &Asked) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(file) = file {
+        put(&tx, &format!("{PUBLISHED}{period}"), &file)?;
+    }
+    put(&tx, &format!("{ASKED}{period}"), asked)?;
+    Ok(tx.commit()?)
+}
+
+/// Runs `change` on the stored consent of `epoch` in one transaction; does nothing when it was withdrawn.
+fn within(conn: &mut Connection, epoch: &str, change: impl FnOnce(&Transaction, &mut State) -> Result<()>) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut state) = get::<State>(&tx, STATE)?.filter(|state| state.epoch == epoch) else { return Ok(()) };
+    let before = state.clone();
+    change(&tx, &mut state)?;
+    if state != before {
+        put(&tx, STATE, &state)?;
+    }
+    Ok(tx.commit()?)
+}
+
+/// Records the consent; one that stands is left as it is. Yesterday stays open too, for a server whose day is behind this
+/// PC's: with nothing counted of it, it has no report.
+pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get::<State>(&tx, STATE)?.is_none() {
+        forget(&tx)?;
+        delete(&tx, RETRY)?;
+        put(&tx, STATE, &State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed: now.div_euclid(DAY_MS) - 2 })?;
+    }
+    Ok(tx.commit()?)
+}
+
+/// Withdraws the consent: what was counted and not sent goes, and the ticket waits for its deletion on the server.
+pub fn leave(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(ticket) = get::<State>(&tx, STATE)?.and_then(|state| state.ticket) {
+        owe_deletion(&tx, &ticket)?;
+    }
+    delete(&tx, STATE)?;
+    delete(&tx, RETRY)?;
+    forget(&tx)?;
+    delete_all(&tx, REPORT)?;
+    Ok(tx.commit()?)
+}
+
+fn forget(conn: &Connection) -> Result<()> {
+    [ROW, CODE, SPENT].iter().try_for_each(|prefix| delete_all(conn, prefix))
+}
+
+fn owe_deletion(conn: &Connection, ticket: &Ticket) -> Result<()> {
+    conn.prepare_cached("INSERT OR REPLACE INTO metadata VALUES (?1,?2)")?.execute([format!("{DROP}{}", ticket.id), ticket.secret.clone()])?;
+    Ok(())
+}
+
+/// Keeps a ticket the server issued. One that came after its consent was withdrawn, or beside another, is to be deleted.
+pub fn issued(conn: &mut Connection, epoch: &str, ticket: &Ticket) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match get::<State>(&tx, STATE)?.filter(|state| state.epoch == epoch && state.ticket.is_none()) {
+        Some(state) => put(&tx, STATE, &State { ticket: Some(ticket.clone()), ..state })?,
+        None => owe_deletion(&tx, ticket)?,
+    }
+    Ok(tx.commit()?)
+}
+
+/// The server does not know the ticket any more; the next report asks for another.
+pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
+    within(conn, epoch, |_, state| {
+        state.ticket.take_if(|ticket| ticket.id == id);
+        Ok(())
+    })
+}
+
+pub fn dropped(conn: &mut Connection, id: &str) -> Result<()> {
+    delete(conn, &format!("{DROP}{id}"))
+}
+
+/// Closes the days up to `last`: their reports wait to be sent, and what was counted of them goes, as does the code that was
+/// due to be looked at again. Where another core has closed some of them, nothing is done.
+pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i64, Closed)]) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        if state.sealed != from || last <= from {
+            return Ok(());
+        }
+        for (day, Closed { report, tasks }) in days {
+            if let Some(report) = report {
+                put(tx, &format!("{REPORT}{day:07}"), report)?;
+            }
+            if !tasks.is_empty() {
+                put(tx, &format!("{SPENT}{day:07}"), tasks)?;
+            }
+        }
+        state.sealed = last;
+        for prefix in [CODE, SPENT] {
+            delete_range(tx, prefix, &format!("{prefix}{:07}", last - KEPT_DAYS + 1))?;
+        }
+        delete_range(tx, ROW, &row_key(state.end_of(last)))
+    })
+}
+
+/// The report of `day` is done with.
+pub fn settled(conn: &mut Connection, epoch: &str, day: i64) -> Result<()> {
+    within(conn, epoch, |tx, _| delete(tx, &format!("{REPORT}{day:07}")))
+}
+
+/// Follows the server's clock. While this PC's ran ahead, days were closed too early. The report of the server's own day waits
+/// for its end, without what is still to come of it: a closed day is not opened again. Those of days after it go.
+pub fn follow_clock(conn: &mut Connection, epoch: &str, server_now: i64, now: i64) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        // The server tells whole seconds, and its answer took its time.
+        if (server_now - now - state.skew).abs() <= 60_000 {
+            return Ok(());
+        }
+        state.skew = server_now - now;
+        let today = server_now.div_euclid(DAY_MS);
+        if state.sealed >= today {
+            state.sealed = today;
+            delete_range(tx, &format!("{REPORT}{:07}", today + 1), &after(REPORT))?;
+            let early = format!("{REPORT}{today:07}");
+            if let Some(report) = get::<Sealed>(tx, &early)? {
+                put(tx, &early, &Sealed { due: report.due.max(state.end_of(today)), ..report })?;
+            }
+        }
+        delete_range(tx, &row_key(state.end_of(today)), &after(ROW))
+    })
+}
+
+pub fn retry(conn: &mut Connection, retry: Retry) -> Result<()> {
+    if retry == Retry::default() { delete(conn, RETRY) } else { put(conn, RETRY, &retry) }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Lease {
+    by: String,
+    until: i64,
+}
+
+/// Takes or renews the right to talk to the server; `false` while another core has it.
+pub fn claim(conn: &mut Connection, by: &str, now: i64) -> Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // One that ends later than a lease can was written by a clock that has been set since.
+    let taken = get::<Lease>(&tx, LEASE)?.is_some_and(|lease| lease.by != by && lease.until > now && lease.until <= now + LEASE_MS);
+    if !taken {
+        put(&tx, LEASE, &Lease { by: by.to_owned(), until: now + LEASE_MS })?;
+    }
+    tx.commit()?;
+    Ok(!taken)
+}
+
+pub fn release(conn: &mut Connection, by: &str) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get::<Lease>(&tx, LEASE)?.is_some_and(|lease| lease.by == by) {
+        delete(&tx, LEASE)?;
+    }
+    Ok(tx.commit()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn output_is_unmeasured_only_by_the_flag_of_the_rates_however_they_are_written() {
+        let counted = |rates: serde_json::Value| {
+            let row: UsageRecord = serde_json::from_value(json!({
+                "id": "a", "ts": 1, "day": "2026-01-01", "provider": "openai", "model": "m", "kind": "api", "sessionId": "s", "sourceType": "lead",
+                "input": 10.0, "output": 5.0, "cacheRead": 0.0, "cacheWrite": 0.0, "costUsd": null, "costSource": "catalog", "rates": rates,
+                "origin": "live", "durationMs": 100.0,
+            }))
+            .unwrap();
+            let counted = Counted::of(&row, &ShareTag::default(), Vec::new());
+            (counted.tokens, counted.speed)
+        };
+        let measured = (Some(15.0), Some((5.0, 100.0)));
+        for unmeasured in [r#"{"outputTokensKnown":false}"#, r#"{ "input": 1, "outputTokensKnown" : false }"#] {
+            assert_eq!(counted(json!(unmeasured)), (None, None), "{unmeasured}");
+        }
+        for rates in [json!(null), json!(r#"{"outputTokensKnown":true}"#), json!(r#"{"asked":{"outputTokensKnown":false}}"#), json!("not JSON")] {
+            assert_eq!(counted(rates.clone()), measured, "{rates}");
+        }
+    }
+}

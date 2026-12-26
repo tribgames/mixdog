@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mixdog_fsio::WriteProof;
-use mixdog_js::{js_to_lowercase, nodepath, to_number, value_to_string};
+use mixdog_js::{js_to_lowercase, js_trim, nodepath, to_number, value_to_string};
 use mixdog_office_base::values::truthy;
 use mixdog_office_base::write_note::WriteNote;
 use mixdog_pdf::codec_glue::CodecFilters;
@@ -210,8 +210,8 @@ mod tests {
     fn a_target_is_resolved_beside_the_document_and_never_is_the_document() {
         let resolved = resolve_beside(Path::new("work/a.pdf"), "out/b.pdf");
         assert!(resolved.ends_with(Path::new("work").join("out").join("b.pdf")));
-        let error =
-            write_sibling(&mixdog_fsio::Unlaned, &mixdog_office_base::write_note::NoWriteNote, Path::new("work/a.pdf"), "A.PDF", b"x").expect_err("same file");
+        let note = mixdog_office_base::write_note::NoWriteNote;
+        let error = write_sibling(&mixdog_fsio::Unlaned, &note, Path::new("work/a.pdf"), "A.PDF", &json!({}), b"x").expect_err("same file");
         assert_eq!(error.message, "output must differ from the document being edited");
     }
 }
@@ -222,20 +222,45 @@ pub(crate) fn resolve_beside(path: &Path, target: &str) -> PathBuf {
     let directory = if directory.is_empty() { ".".to_owned() } else { directory };
     PathBuf::from(nodepath::resolve_host(&[&directory, target]))
 }
-/// `writeSibling(path, target, bytes)`: the file `target` names (beside the document when it is relative), which must
-/// not be the document itself. Its folder is made, the write is reported to the call's note before it happens, and the
-/// absolute path comes back.
-pub fn write_sibling<P: WriteProof>(proof: &P, note: &dyn WriteNote, path: &Path, target: &str, bytes: &[u8]) -> Result<PathBuf, AnalysisError> {
+
+/// The file `target` names for `operation`, which must not be the document itself. It is in the document's folder unless the
+/// operation's own `output` is a full path, and it is not there yet unless the operation says `overwrite:true`.
+pub(crate) fn sibling_target<P: WriteProof>(proof: &P, path: &Path, target: &str, operation: &Value) -> Result<PathBuf, AnalysisError> {
     let output = resolve_beside(path, target);
     let document = nodepath::resolve_host(&[&path.to_string_lossy()]);
     if js_to_lowercase(&output.to_string_lossy()) == js_to_lowercase(&document) {
         return Err(AnalysisError::plain("output must differ from the document being edited"));
     }
+    let chosen = operation.get("output").is_some_and(|output| Path::new(js_trim(&value_to_string(output))).is_absolute());
+    if !chosen && !output.starts_with(resolve_beside(path, ".")) {
+        return Err(AnalysisError::plain(format!("{target} is outside the document's folder; pass output with the full path to write there")));
+    }
+    if operation.get("overwrite") != Some(&Value::Bool(true)) && mixdog_fsio::exists(proof, &output).map_err(|error| AnalysisError::plain(error.to_string()))? {
+        return Err(AnalysisError::plain(format!("{} already exists; pass another output, or overwrite:true to replace it", output.display())));
+    }
+    Ok(output)
+}
+
+/// `writeSibling(path, target, bytes)`: the bytes written to the file [`sibling_target`] allows; its path comes back.
+pub fn write_sibling<P: WriteProof>(
+    proof: &P,
+    note: &dyn WriteNote,
+    path: &Path,
+    target: &str,
+    operation: &Value,
+    bytes: &[u8],
+) -> Result<PathBuf, AnalysisError> {
+    let output = sibling_target(proof, path, target, operation)?;
+    write_output(proof, note, &output, bytes)?;
+    Ok(output)
+}
+
+/// The bytes written to `output`: its folder is made, and the write is reported to the call's note before it happens.
+pub(crate) fn write_output<P: WriteProof>(proof: &P, note: &dyn WriteNote, output: &Path, bytes: &[u8]) -> Result<(), AnalysisError> {
     let io = |error: std::io::Error| AnalysisError::plain(error.to_string());
     if let Some(folder) = output.parent().filter(|folder| !folder.as_os_str().is_empty()) {
         mixdog_fsio::create_dir_all(proof, folder).map_err(io)?;
     }
-    note.note_write(&output);
-    mixdog_fsio::write(proof, &output, bytes).map_err(io)?;
-    Ok(output)
+    note.note_write(output);
+    mixdog_fsio::write(proof, output, bytes).map_err(io)
 }

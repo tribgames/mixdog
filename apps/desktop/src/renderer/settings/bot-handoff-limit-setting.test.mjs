@@ -100,7 +100,7 @@ for (const [stored, expected] of [
 test('the row is a settings select like its neighbours, offering 1 to 20', async (t) => {
   const { api } = fakeCore(5);
   const window = await mount(t, api);
-  assert.ok(select(window).closest('.settings-select'), 'the shared settings select');
+  assert.ok(select(window).closest('.mx-pick'), 'the shared settings select');
   assert.equal(window.document.querySelector('input'), null, 'no free entry');
   await act(async () => select(window).click());
   assert.deepEqual(

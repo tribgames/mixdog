@@ -1,8 +1,9 @@
 // The window of main's confirm surface (developer-risk-confirm.ts): a hidden, frameless modal child of the asking
 // window with its own narrow preload, no node integration, sandboxed, and no navigation or popups. Loaded on demand,
 // so the IPC registration graph stays free of Electron values.
-import { BrowserWindow, nativeTheme } from 'electron';
+import { nativeTheme } from 'electron';
 import { builtPreloadPath } from './browser/preload-path';
+import { BrowserWindow } from './browser-window';
 import { tagRendererSurface } from './process-memory-diagnostics';
 
 export const HOST_CONFIRM_WIDTH = 440;

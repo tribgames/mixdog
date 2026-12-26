@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { flushEditorBackups } from './editor-backup-flush.ts';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
 import { createUpdaterController, startUnattendedInstall } from './updater-controller.ts';
-import { normalizeUpdaterDevFeed } from './updater-feed.ts';
+import { isRehearsal, normalizeUpdaterDevFeed } from './updater-feed.ts';
 
 /** The local core as the controller sees it; each answer defaults to an idle core. */
 const coreOf = ({
@@ -21,6 +21,7 @@ function setup({
   latestVersion = '2.0.0',
   busy,
   automaticAllowed,
+  onCheck,
 } = {}) {
   const calls = [];
   const scheduledInstalls = [];
@@ -44,6 +45,7 @@ function setup({
       enabled,
       currentVersion,
       automaticAllowed,
+      onCheck,
       service,
       persistence: {
         get: () => ready,
@@ -540,6 +542,60 @@ test('an install launch that fails after the core stopped and the app was dispos
   assert.deepEqual(controller.getState(), { status: 'ready', version: '2.0.0' });
 });
 
+test('a check is told when the feed is asked, once however many ask, and never where nothing is', async () => {
+  let told = 0;
+  const onCheck = () => {
+    told += 1;
+  };
+  const updater = setup({ onCheck });
+  await Promise.all([updater.controller.start(), updater.controller.check(true), updater.controller.check()]);
+  assert.deepEqual([told, updater.calls.filter((call) => call === 'check').length], [1, 1]);
+  await updater.controller.check(true);
+  assert.equal(told, 2);
+
+  await setup({ onCheck, enabled: false }).controller.start();
+  await setup({ onCheck, automaticAllowed: async () => false }).controller.start();
+  assert.equal(told, 2);
+});
+
+test('an automatic check that finds nothing new tells the windows nothing', async () => {
+  let failure;
+  const states = [];
+  const controller = createUpdaterController({
+    enabled: true,
+    currentVersion: '2.0.0',
+    service: {
+      checkForUpdates: async () => {
+        if (failure) throw new Error(failure);
+        return { isUpdateAvailable: false, updateInfo: { version: '2.0.0' } };
+      },
+      downloadUpdate: async () => {},
+      quitAndInstall() {},
+    },
+    persistence: { get: () => undefined, set() {}, clear() {} },
+    stop: async () => {},
+  });
+  controller.subscribe((state) => states.push(state.status));
+  const told = async (check) => {
+    states.length = 0;
+    await check();
+    return [...states];
+  };
+  assert.deepEqual(await told(() => controller.start()), ['checking', 'up-to-date']);
+  assert.deepEqual(await told(() => controller.check(true)), []);
+  assert.deepEqual(await told(() => controller.check()), ['checking', 'up-to-date'], 'somebody asked');
+  assert.deepEqual(
+    await told(() => Promise.all([controller.check(true), controller.check()])),
+    ['checking', 'up-to-date'],
+    'somebody asked while it ran'
+  );
+  failure = 'offline';
+  assert.deepEqual(await told(() => controller.check(true)), ['error']);
+  assert.deepEqual(await told(() => controller.check(true)), []);
+  failure = undefined;
+  assert.deepEqual(await told(() => controller.check(true)), ['up-to-date']);
+});
+
 test('disabled and unreachable update feeds are safe no-ops', async () => {
   const disabled = setup({ enabled: false });
   assert.deepEqual(await disabled.controller.start(), { status: 'disabled' });
@@ -559,6 +615,16 @@ test('disabled and unreachable update feeds are safe no-ops', async () => {
     stop: async () => {},
   });
   assert.deepEqual(await unavailable.start(), { status: 'error', message: 'publish feed unavailable' });
+});
+
+test('the statistics are not looked at from a rehearsal: a dev feed, or a profile of its own', () => {
+  const feed = 'http://127.0.0.1:9123/feed';
+  const own = '/home/u/.config/mixdog-desktop';
+  assert.equal(isRehearsal(null, {}, own), false);
+  assert.equal(isRehearsal(feed, {}, own), true);
+  assert.equal(isRehearsal(null, { MIXDOG_DESKTOP_USER_DATA: '/tmp/mixdog-smoke/user-data' }, own), true);
+  // An app started from a shell of its own core inherits the name of the profile it has anyway.
+  assert.equal(isRehearsal(null, { MIXDOG_DESKTOP_USER_DATA: own }, own), false);
 });
 
 test('packaged updater dev feeds are limited to credential-free loopback HTTP', () => {

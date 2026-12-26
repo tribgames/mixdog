@@ -198,7 +198,6 @@ fn a_workers_prompt_is_shown_in_its_owners_conversation() {
         question: "인증 코드 6자리:".into(),
         reply: None,
         kind: PromptKind::Code,
-        digits: Some(6),
         interactive: true,
         can_rerun: false,
         asked_ms: 5,
@@ -208,7 +207,7 @@ fn a_workers_prompt_is_shown_in_its_owners_conversation() {
         serde_json::to_value(shown(prompt, ThreadId::from("lead"))).unwrap(),
         json!({
             "promptId": "task-c1:1", "threadId": "lead", "originThreadId": "worker", "taskId": "task-c1", "command": "./publish.ps1",
-            "cwd": "C:\\site", "question": "인증 코드 6자리:", "kind": "code", "digits": 6, "interactive": true, "canRunInteractively": false,
+            "cwd": "C:\\site", "question": "인증 코드 6자리:", "kind": "code", "interactive": true, "canRunInteractively": false,
             "askedAt": 5, "expiresAt": 9
         })
     );

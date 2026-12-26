@@ -1,11 +1,8 @@
 // Shared OAuth login flow: the begin/follow/cancel state machine and the
-// `.settings-oauth-dialog` wait window used by the provider login and the MCP
-// server login.
+// wait window used by the provider, agent, connector and MCP server sign-ins.
 import { Copy, ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 
-import '../desktop/github-device-code.css';
 import {
   caughtNotice,
   ErrorNotice,
@@ -21,12 +18,14 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
 import { localizeCodedError } from '../localized-error';
 import { localizeOAuthFailure } from '../oauth-failure-copy';
-import { scrimDismiss } from '../scrim-dismiss';
-import { registerMobileBack } from '../mobile-back';
 import { record } from '../record-utils';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { settingsStatus } from './capability-controls';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { IconButton } from '../ui/primitives';
 import type { PanelContext, RecordValue } from './capability-data';
 import { openExternalUrl } from './desktop-bridge';
 
@@ -51,9 +50,6 @@ type OAuthLoginFlowOptions = {
   remote?: boolean;
   /** The client owns the page, which may arrive after the start reply. */
   deferredPage?: boolean;
-  /** The caller's dialog when it spans several flows (a sign-in of steps): Back closes it with the caller's close
-   *  while it is open, between two flows too. */
-  dialog?: { open: boolean; close(): void };
 };
 
 const STICKY_FLOW_FIELDS = ['url', 'manualUrl', 'userCode'] as const;
@@ -122,7 +118,6 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     setPasteErrorState('');
     setPastedKey(null);
   }, [flowId]);
-  const flowOpen = Boolean(flow);
   const flowState = String(flow?.state || '');
   // A remote client signs in on its own machine.
   const remote = options.remote ?? isRemoteHostRenderer();
@@ -271,13 +266,6 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     setPastedKey(null);
     if (flowId && flowState === 'pending') cancel(flowId);
   };
-  const closeRef = useRef(close);
-  closeRef.current = options.dialog?.close ?? close;
-  const backCloses = options.dialog ? options.dialog.open : flowOpen;
-  useEffect(() => {
-    if (!backCloses) return undefined;
-    return registerMobileBack(() => closeRef.current());
-  }, [backCloses]);
   const mergeFlow = (next: RecordValue) =>
     setFlow((current) =>
       current && current.state === 'pending' && current.flowId === next.flowId
@@ -345,13 +333,11 @@ export function failureReasonSummary(raw: string): string {
 type OAuthPaste = {
   title: string;
   placeholder: string;
-  ariaLabel: string;
   error: ScreenNotice;
   onSubmit(value: string, form: HTMLFormElement): void;
 };
 
 export function OAuthLoginDialog({
-  id,
   closeLabel,
   flow,
   error,
@@ -359,7 +345,6 @@ export function OAuthLoginDialog({
   pasted: pastedProp,
   disabled,
   onClose,
-  portal = false,
   step,
   startingLabel,
   waitingLabel,
@@ -367,7 +352,6 @@ export function OAuthLoginDialog({
   showFailureReason = false,
   children,
 }: {
-  id: string;
   closeLabel: string;
   flow: RecordValue;
   error: ScreenNotice;
@@ -387,10 +371,6 @@ export function OAuthLoginDialog({
   pasted?: boolean;
   disabled: boolean;
   onClose(): void;
-  /** Render into document.body above the Extensions cards (a sidebar host
-   *  clips fixed layers, and its cards paint over the settings scrim). Then
-   *  Escape closes it here, as no settings dialog owns the key. */
-  portal?: boolean;
   /** Provider-only steps (verification) after the waiting line. */
   children?: ReactNode;
 }) {
@@ -430,161 +410,87 @@ export function OAuthLoginDialog({
       () => undefined
     );
   };
-  const layer = (
-    // biome-ignore lint/a11y/noStaticElementInteractions: scrim click-to-dismiss; keyboard dismissal is the dialog's close button and Escape.
-    <div
-      className="settings-oauth-layer"
-      data-over-dialog={portal ? '' : undefined}
-      {...scrimDismiss(onClose)}
-      onKeyDown={
-        portal
-          ? (event) => {
-              if (event.key !== 'Escape') return;
-              event.preventDefault();
-              event.stopPropagation();
-              onClose();
-            }
-          : undefined
-      }
+  const open = pending && !settling;
+  const pasteShown = paste && open ? paste : undefined;
+  const state = pending ? waitText : t(status.label);
+  const host = url ? loginHost(url) : '';
+  const place = [step && host, host && !waitingLabel && t('Sign in in the browser')].filter(Boolean);
+  return (
+    <Dialog
+      size="small"
+      title={t('Sign in')}
+      badge={step?.position && <Chip>{step.position}</Chip>}
+      closeLabel={closeLabel}
+      // Dismissal writes nothing, so a settings mutation or provider refresh in flight (`disabled`) must never lock it.
+      onClose={onClose}
+      cancel={open && flow.state === 'pending' ? t('Cancel') : t('Close')}
+      main={pasteShown && { label: t('Complete'), disabled }}
+      onSubmit={(form) => {
+        if (!pasteShown) return;
+        const code = String(new FormData(form).get('code') ?? '');
+        if (pastedProp === undefined && code.trim()) setLocalPastedKey(pasteKey);
+        pasteShown.onSubmit(code, form);
+      }}
     >
-      <section
-        className="settings-oauth-dialog"
-        role="dialog"
-        aria-modal="true"
-        data-settings-nested-dialog
-        aria-labelledby={`settings-oauth-title-${id}`}
-      >
-        <header>
-          <div>
-            <h3 id={`settings-oauth-title-${id}`}>{t('Sign in')}</h3>
-          </div>
-          <button
-            type="button"
-            aria-label={closeLabel}
-            data-settings-nested-close
-            // biome-ignore lint/a11y/noAutofocus: the dialog's close button takes focus on open.
-            autoFocus
-            onClick={onClose}
-          >
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        <div className="settings-oauth-body">
-          {step && (
-            <div className="settings-oauth-step" data-oauth-step>
-              {step.position && <small>{step.position}</small>}
-              <b>{step.title}</b>
-            </div>
-          )}
-          {Boolean(url) && (
-            <div className="settings-oauth-domain">
-              <div>
-                <span className="settings-oauth-host">{loginHost(url)}</span>
-                <span className="settings-oauth-hint">{t('Sign in in the browser')}</span>
-              </div>
-              <div className="settings-oauth-domain-actions">
-                <button
-                  type="button"
-                  aria-label={t('Open again')}
-                  data-tooltip={t('Open again')}
-                  title={t('Open again')}
-                  onClick={() => openSignInPage(url)}
-                >
-                  <ExternalLink size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={copied ? t('Copied') : t('Copy link')}
-                  data-tooltip={copied ? t('Copied') : t('Copy link')}
-                  title={copied ? t('Copied') : t('Copy link')}
-                  onClick={copyLink}
-                >
-                  <Copy size={14} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          )}
-          {Boolean(flow.userCode) && flow.state !== 'complete' && (
-            <label className="settings-oauth-url">
-              {t('Enter this code on the sign-in page')}
-              <input readOnly value={String(flow.userCode)} />
-            </label>
-          )}
-          {paste && pending && !settling && (
-            <form
-              className="settings-oauth-code"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = event.currentTarget;
-                const code = String(new FormData(form).get('code') ?? '');
-                if (pastedProp === undefined && code.trim()) setLocalPastedKey(pasteKey);
-                paste.onSubmit(code, form);
-              }}
-            >
-              <b>{paste.title}</b>
-              <div className="settings-oauth-code-row">
-                <input
-                  name="code"
-                  placeholder={paste.placeholder}
-                  aria-label={paste.ariaLabel}
-                  aria-invalid={paste.error ? true : undefined}
-                  required
-                />
-                <button type="submit" className="primary" disabled={disabled}>
-                  {t('Complete')}
-                </button>
-              </div>
-              {Boolean(paste.error) &&
-                (typeof paste.error === 'string' ? (
-                  <p className="settings-oauth-paste-error" role="alert">
-                    {paste.error}
-                  </p>
-                ) : (
-                  <ErrorNotice className="settings-oauth-paste-error" {...screenNoticeProps(paste.error)} />
-                ))}
-            </form>
-          )}
-          <div className="settings-oauth-wait" role="status">
-            {pending ? (
-              <>
-                <span className="github-device-code-spinner" aria-hidden="true" />
-                {waitText}
-              </>
-            ) : (
-              <span className={`tone-${status.tone}`}>{t(status.label)}</span>
-            )}
-          </div>
-          {children}
-          {flow.state === 'expired' ? (
-            <ErrorNotice
-              summary={t('This sign-in expired before it was finished.')}
-              recovery={t('Close this dialog and sign in again.')}
-              errors={flowError ? [flowError] : undefined}
-            />
-          ) : showFailureReason && flowFailureSummary ? (
-            <ErrorNotice summary={flowFailureSummary} errors={flowError ? [flowError] : undefined} />
-          ) : (
-            <ErrorNotice failed={t("Sign-in didn't finish.")} errors={flowError ? [flowError] : undefined} />
-          )}
-          {/* While a flow is open the hook's error is its own status or refresh sentence, or a failure. */}
-          {Boolean(error) &&
-            (showFailureReason ? (
-              <ErrorNotice
-                summary={failureReasonSummary(screenNoticeText(error))}
-                errors={[typeof error === 'string' ? error : error.error]}
+      <Group>
+        <Row
+          title={step?.title || host || t('Sign in')}
+          description={
+            <>
+              {place.map((part) => `${part} · `)}
+              <span role="status">{state}</span>
+            </>
+          }
+          layout="auto"
+        >
+          {host && (
+            <>
+              <IconButton
+                icon={<ExternalLink size={16} aria-hidden="true" />}
+                label={t('Open again')}
+                onClick={() => openSignInPage(url)}
               />
-            ) : (
-              <ErrorNotice {...screenNoticeProps(error)} />
-            ))}
-        </div>
-        <footer>
-          {/* Dismissal writes nothing, so a settings mutation or provider refresh in flight (`disabled`) must never lock it. */}
-          <button type="button" onClick={onClose}>
-            {flow.state === 'pending' && !settling ? t('Cancel') : t('Close')}
-          </button>
-        </footer>
-      </section>
-    </div>
+              <IconButton
+                icon={<Copy size={16} aria-hidden="true" />}
+                label={copied ? t('Copied') : t('Copy link')}
+                onClick={copyLink}
+              />
+            </>
+          )}
+        </Row>
+        {Boolean(flow.userCode) && flow.state !== 'complete' && (
+          <Row title={t('Enter this code on the sign-in page')} layout="wide">
+            <TextField readOnly mono value={String(flow.userCode)} />
+          </Row>
+        )}
+        {pasteShown && (
+          <Row title={pasteShown.title} layout="wide" error={pasteShown.error}>
+            <TextField name="code" mono placeholder={pasteShown.placeholder} required />
+          </Row>
+        )}
+      </Group>
+      {children}
+      {flow.state === 'expired' ? (
+        <ErrorNotice
+          summary={t('This sign-in expired before it was finished.')}
+          recovery={t('Close this dialog and sign in again.')}
+          errors={flowError ? [flowError] : undefined}
+        />
+      ) : showFailureReason && flowFailureSummary ? (
+        <ErrorNotice summary={flowFailureSummary} errors={flowError ? [flowError] : undefined} />
+      ) : (
+        <ErrorNotice failed={t("Sign-in didn't finish.")} errors={flowError ? [flowError] : undefined} />
+      )}
+      {/* While a flow is open the hook's error is its own status or refresh sentence, or a failure. */}
+      {Boolean(error) &&
+        (showFailureReason ? (
+          <ErrorNotice
+            summary={failureReasonSummary(screenNoticeText(error))}
+            errors={[typeof error === 'string' ? error : error.error]}
+          />
+        ) : (
+          <ErrorNotice {...screenNoticeProps(error)} />
+        ))}
+    </Dialog>
   );
-  return portal ? createPortal(layer, document.body) : layer;
 }

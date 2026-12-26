@@ -67,7 +67,7 @@ async function mount(t, props) {
     host.remove();
   });
   await act(async () => root.render(React.createElement(ModelRouteEditor, { composerParity: true, ...props })));
-  await act(async () => document.querySelector('.model-trigger').click());
+  await act(async () => document.querySelector('.mx-pick-room button').click());
   return host;
 }
 
@@ -174,7 +174,7 @@ test('a newly chosen model preserves savedEffortAuto and omits effortAuto when u
     }
     const row = [...document.querySelectorAll('.model-option-row')].find((node) => node.textContent.includes(name));
     await act(async () => row.click());
-    await act(async () => document.querySelector('.model-trigger').click());
+    await act(async () => document.querySelector('.mx-pick-room button').click());
   };
   await pick('saved-off');
   await pick('saved-on');
@@ -206,13 +206,13 @@ test('master switch off or judge uninstalled hides Auto in the picker and preser
   assert.equal(autoItem(), null, 'master switch off hides Auto in the picker');
 
   await setMaster({ installed: false, enabled: true, supported: true });
-  await act(async () => document.querySelector('.model-trigger').click());
-  await act(async () => document.querySelector('.model-trigger').click());
+  await act(async () => document.querySelector('.mx-pick-room button').click());
+  await act(async () => document.querySelector('.mx-pick-room button').click());
   await openEffort();
   assert.equal(autoItem(), null, 'uninstalled judge hides Auto');
   await setMaster({ installed: true, enabled: true, supported: true });
-  await act(async () => document.querySelector('.model-trigger').click());
-  await act(async () => document.querySelector('.model-trigger').click());
+  await act(async () => document.querySelector('.mx-pick-room button').click());
+  await act(async () => document.querySelector('.mx-pick-room button').click());
   await openEffort();
   assert.equal(autoItem().getAttribute('aria-checked'), 'false', 'the route kept its own off value');
 });
@@ -253,7 +253,7 @@ test('RouteEditor shows the turn resolved effort alongside Auto in trigger, row,
     turnEffort: 'high',
     onChange() {},
   });
-  assert.match(document.querySelector('.model-trigger').textContent, /Auto \(High\)/);
+  assert.match(document.querySelector('.mx-pick-room button').textContent, /Auto \(High\)/);
   assert.match(
     [...document.querySelectorAll('.route-sheet-row[role="menuitem"]')].find((node) =>
       node.textContent.startsWith('Reasoning effort')

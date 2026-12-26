@@ -1,26 +1,44 @@
-/* Changelog popup: rides the shared settings-confirm layer/dialog skin; only
-   the release list is styled here. */
-.settings-changelog-dialog {
-  width: min(560px, 100%);
-  --mx-dialog-max-height: 720px;
+/* A release's notes: groups of plain lines, set as the settings' pages (whats-new-dialog.tsx, changelog-dialog.tsx). */
+.markdown.release-notes {
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
 }
+.markdown.release-notes h3 {
+  margin: 24px 0 10px;
+  font-size: var(--mx-font-body);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-ui);
+  letter-spacing: var(--mx-tracking-tight);
+}
+.markdown.release-notes > h3:first-child {
+  margin-top: 0;
+}
+.markdown.release-notes > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.markdown.release-notes > ul > li + li {
+  margin-top: 8px;
+}
+.markdown.release-notes > ul > li {
+  margin-bottom: 0;
+}
+
+/* The releases one under the other, each behind its number. */
 .settings-changelog-list {
-  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-content: start;
   gap: 4px;
-  padding: 4px var(--mx-dialog-inset) 20px;
-  overflow-y: auto;
-  outline: none;
 }
 .settings-changelog-release {
   min-width: 0;
 }
-.settings-changelog-release > h4 {
+.settings-changelog-release > h3 {
   margin: 0;
 }
-.settings-changelog-release > h4 > button {
+.settings-changelog-release > h3 > button {
   box-sizing: border-box;
   width: 100%;
   margin: 0;
@@ -37,13 +55,13 @@
   font-size: var(--mx-font-category);
   font-weight: var(--mx-weight-semibold);
   line-height: var(--mx-line-emphasis);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
-.settings-changelog-release > h4 > button:hover {
+.settings-changelog-release > h3 > button:hover {
   background: var(--mx-hover);
 }
-.settings-changelog-release > h4 > button:focus-visible {
+.settings-changelog-release > h3 > button:focus-visible {
   outline: 1px solid var(--mx-focus);
   outline-offset: 0;
 }
@@ -52,22 +70,18 @@
   color: var(--mx-text-muted);
   transition: transform var(--mx-motion-chrome);
 }
-.settings-changelog-release > h4 > button[aria-expanded="true"] .settings-changelog-chevron {
+.settings-changelog-release > h3 > button[aria-expanded="true"] .settings-changelog-chevron {
   transform: rotate(90deg);
 }
-.settings-changelog-release > .markdown {
-  padding: 4px 8px 12px 30px;
+.settings-changelog-release > .release-notes {
+  padding: 6px 8px 20px 30px;
+}
+.settings-changelog-release > .markdown.release-notes h3 {
+  margin-bottom: 8px;
+  font-size: var(--mx-font-ui);
 }
 .settings-changelog-date {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
-}
-.settings-changelog-current {
-  padding: 0 6px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-accent);
-  box-shadow: inset 0 0 0 1px currentColor;
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-medium);
 }

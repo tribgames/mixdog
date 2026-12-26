@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ChartPie, ChevronDown, ChevronLeft, ChevronRight, Gauge, Hash, type LucideIcon } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Gauge, Hash, type LucideIcon } from 'lucide-react';
 import { Coin } from './composer-usage-readout';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
@@ -31,9 +31,10 @@ import {
 import type { Row, SortKey, StatsRequest, StatsView } from './usage-stats-model';
 import { UsagePeriodControls, usagePeriodOptions } from './UsagePeriodControls';
 import { UsageTrend } from './UsageTrend';
-import { emptyStateHost } from './empty-state-host';
+import { PHONE_TABLE_QUERY, Table, type TableColumn, type TableSort } from './ui/table';
 
 export { resolveUsageTrendGrouping } from './usage-stats-model';
+export { PHONE_TABLE_QUERY };
 
 export function StatCard({
   label,
@@ -116,6 +117,14 @@ function TokenMix({ totals, loading }: { totals: Row; loading: boolean }) {
   );
 }
 
+/** What several rows cost together. */
+const moneyOf = (group: Row[]): string =>
+  statsMoney({
+    costUsd: group.reduce((sum, row) => sum + statsNumber(row.costUsd), 0),
+    turns: group.reduce((sum, row) => sum + statsNumber(row.turns), 0),
+    costUnpricedTurns: group.reduce((sum, row) => sum + unpricedTurns(row), 0),
+  });
+
 /** What the period's cost went to, each part with the ink it takes from the token mix. */
 function UsesCard({ uses }: { uses: Row[] }) {
   const words: Record<string, { ink: string; label: string }> = {
@@ -132,7 +141,9 @@ function UsesCard({ uses }: { uses: Row[] }) {
     <section className="stats-mix">
       <header>
         <h4>{t('Usage purpose')}</h4>
-        <span>{t('Cost')}</span>
+        <span>
+          {t('Cost')} {moneyOf(uses)}
+        </span>
       </header>
       <div className="stats-mix-bar" role="img" aria-label={t('Usage purpose')}>
         {total > 0 ? (
@@ -164,25 +175,28 @@ function UsesCard({ uses }: { uses: Row[] }) {
 
 type ModelNameProps = { row: Row; provider: string };
 
-export function UsageModelName({ row, provider }: ModelNameProps) {
-  const name = modelDisplayName(usageModelId(row), provider);
+/** The mode a model ran in, where a row stands for one of them. */
+function ModelTier({ row }: { row: Row }) {
   const badge = usageTierBadge(row);
-  // The name alone truncates on a phone, so the tier marker stays readable.
+  if (!badge) return null;
   return (
-    <span className="usage-model-label">
-      <span className="usage-model-name">{name}</span>
-      {badge && (
-        <span className="usage-model-fast">
-          {' · '}
-          <span className={badge.className}>{badge.label}</span>
-        </span>
-      )}
+    <span className="usage-model-fast">
+      {' · '}
+      <span className={badge.className}>{badge.label}</span>
     </span>
   );
 }
 
-/** The width below which the usage tables narrow (the stylesheet's 680px block); keep both in step. */
-export const PHONE_TABLE_QUERY = '(max-width: 680px)';
+export function UsageModelName({ row, provider }: ModelNameProps) {
+  const name = modelDisplayName(usageModelId(row), provider);
+  // The name alone truncates on a phone, so the tier marker stays readable.
+  return (
+    <span className="usage-model-label">
+      <span className="usage-model-name">{name}</span>
+      <ModelTier row={row} />
+    </span>
+  );
+}
 
 /** A model row's name cell. On a phone the name truncates, so a tap (or Enter/Space) unclips it in place. */
 export function ModelNameCell({ row, provider }: ModelNameProps) {
@@ -230,27 +244,28 @@ export function figureName(figures: boolean | undefined, label: string, value: s
   return figures ? `${label} ${value}` : undefined;
 }
 
+/** Why a cost is short of the whole, or missing. */
+function priceNote(route: Row): string | undefined {
+  const missing = unpricedTurns(route);
+  if (missing <= 0) return undefined;
+  return missing >= statsNumber(route.turns) ? t('Price unavailable') : t('Partial cost');
+}
+
 export function RouteCells({
   route,
   costValue,
-  costLabel,
   speed,
   figures,
 }: {
   route: Row;
   costValue?: string;
-  /** Names the value column as its header does; the subscription tables' is the estimate. */
-  costLabel?: string;
   speed?: boolean;
   /** The row reads as two lines: each figure carries its mark and names itself. */
   figures?: boolean;
 }) {
   const incomplete = statsNumber(route.unmeasuredTurns) > 0;
-  const priceMissing = unpricedTurns(route);
-  const priceUnavailable = priceMissing > 0 && priceMissing >= statsNumber(route.turns);
-  let priceTitle: string | undefined;
-  if (priceUnavailable) priceTitle = t('Price unavailable');
-  else if (priceMissing > 0) priceTitle = t('Partial cost');
+  const priceTitle = priceNote(route);
+  const priceUnavailable = priceTitle !== undefined && statsMoney(route) === '—';
   const requests = statsCount(route.turns);
   const tokensValue = statsTokens(route.tokens, incomplete);
   const speedValue = statsSpeed(route.outputTokensPerSecond);
@@ -283,7 +298,7 @@ export function RouteCells({
         className="stats-cost-cell"
         data-price={priceUnavailable ? 'unavailable' : undefined}
         title={priceTitle}
-        aria-label={figureName(figures, costLabel ?? t('Est. value'), cost)}
+        aria-label={figureName(figures, t('Est. value'), cost)}
       >
         {cost}
       </td>
@@ -303,110 +318,6 @@ export function BlankRouteCells() {
       <td className="stats-optional" />
       <td className="stats-total-cell" />
     </>
-  );
-}
-
-function SortHeader({
-  label,
-  column,
-  sort,
-  onSort,
-  className,
-  mark,
-}: {
-  label: string;
-  column: SortKey;
-  sort: SortKey;
-  /** Absent on a table of one fixed order. */
-  onSort?: (next: SortKey) => void;
-  className?: string;
-  /** The column's mark on a two-line table's header band. */
-  mark?: FigureMarkKind;
-}) {
-  const active = sort === column;
-  if (!onSort) {
-    return (
-      <th scope="col" className={className} aria-sort={active ? 'descending' : undefined}>
-        {mark && <FigureMark mark={mark} label={label} />}
-        {active ? (
-          <span className="stats-sort" data-active="true">
-            {label}
-          </span>
-        ) : (
-          label
-        )}
-      </th>
-    );
-  }
-  return (
-    <th scope="col" className={className} aria-sort={active ? 'descending' : 'none'}>
-      {mark && <FigureMark mark={mark} label={label} />}
-      <button
-        type="button"
-        className="stats-sort"
-        data-active={active ? 'true' : 'false'}
-        onClick={() => onSort(column)}
-      >
-        {label}
-      </button>
-    </th>
-  );
-}
-
-/** The header of a table of RouteCells rows: what its rows are, then their columns. */
-function RouteHead({
-  name,
-  sort,
-  onSort,
-  figures,
-}: {
-  name: string;
-  sort: SortKey;
-  onSort?: (next: SortKey) => void;
-  figures: boolean;
-}) {
-  return (
-    <thead>
-      <tr>
-        <th scope="col">{name}</th>
-        <th scope="col" className="stats-share-col">
-          {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
-          {t('Share')}
-        </th>
-        <SortHeader
-          label={t('Requests')}
-          column="turns"
-          sort={sort}
-          onSort={onSort}
-          mark={figures ? Hash : undefined}
-        />
-        <th scope="col" className="stats-optional" title={t('Speed')}>
-          {figures && <FigureMark mark={Gauge} label="tok/s" />}
-          tok/s
-        </th>
-        <th scope="col" className="stats-breakdown" title={t('Fresh input plus cache writes')}>
-          {t('Input')}
-        </th>
-        <th scope="col" className="stats-breakdown">
-          {t('Output')}
-        </th>
-        <th scope="col" className="stats-breakdown">
-          {t('Cache hits')}
-        </th>
-        <th scope="col" className="stats-optional">
-          {t('Hit rate')}
-        </th>
-        <SortHeader
-          label={t('Tokens')}
-          column="tokens"
-          sort={sort}
-          onSort={onSort}
-          className="stats-total-cell"
-          mark={figures ? Coin : undefined}
-        />
-        <SortHeader label={t('Cost')} column="costUsd" sort={sort} onSort={onSort} className="stats-cost-cell" />
-      </tr>
-    </thead>
   );
 }
 
@@ -493,65 +404,6 @@ function useUsageConversations(request: StatsRequest, question: Row, stats: Row)
   };
 }
 
-function ProviderRows({
-  provider,
-  open,
-  share,
-  providerNames,
-  figures,
-  onToggle,
-}: {
-  provider: Row;
-  open: boolean;
-  share: number | null;
-  providerNames: ReturnType<typeof customProviderDisplayNames>;
-  /** Two-line rows (a phone): each figure carries its mark and names itself. */
-  figures: boolean;
-  onToggle: (id: string) => void;
-}) {
-  const id = String(provider.provider || '');
-  const models = rows(provider.models);
-  const plan = statsPlan(id, String(provider.providerKind || ''));
-  const shareText = share === null ? '—' : `${share}%`;
-  return (
-    <tbody className="stats-provider" data-usage-provider={id} data-open={open ? 'true' : 'false'}>
-      <tr className="stats-provider-row">
-        <td className="stats-provider-cell">
-          <button
-            type="button"
-            className="stats-provider-toggle"
-            aria-expanded={open}
-            disabled={!models.length}
-            onClick={() => onToggle(id)}
-          >
-            <b>{usageProviderLabel(resolveProviderDisplayName(id, providerNames))}</b>
-            <ChevronDown className="stats-provider-chevron" aria-hidden="true" />
-            {plan && <span className="usage-plan">{statsPlanLabel(plan)}</span>}
-          </button>
-          <div className="stats-provider-share" aria-hidden="true">
-            <i className="stats-share">
-              <i style={{ width: `${share ?? 0}%` }} />
-            </i>
-          </div>
-        </td>
-        <td className="stats-share-cell" aria-label={figureName(figures, t('Share'), shareText)}>
-          {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
-          {shareText}
-        </td>
-        <RouteCells route={provider} costLabel={t('Cost')} speed figures={figures} />
-      </tr>
-      {open &&
-        models.map((model) => (
-          <tr className="stats-model-row" key={usageModelKey(model)}>
-            <ModelNameCell row={model} provider={id} />
-            <td className="stats-share-cell" />
-            <RouteCells route={model} costLabel={t('Cost')} speed figures={figures} />
-          </tr>
-        ))}
-    </tbody>
-  );
-}
-
 /** A table's pages below its rows; none while they fit one. */
 export function TablePager({
   label,
@@ -569,7 +421,7 @@ export function TablePager({
     <nav className="quota-history-pager" aria-label={label}>
       <button
         type="button"
-        className="mx-icon-button is-sm stats-period-arrow"
+        className="mx-icon-button is-xs stats-period-arrow"
         aria-label={t('Previous')}
         title={t('Previous')}
         disabled={page <= 0}
@@ -580,7 +432,7 @@ export function TablePager({
       <span>{`${page + 1} / ${pageCount}`}</span>
       <button
         type="button"
-        className="mx-icon-button is-sm stats-period-arrow"
+        className="mx-icon-button is-xs stats-period-arrow"
         aria-label={t('Next')}
         title={t('Next')}
         disabled={page >= pageCount - 1}
@@ -592,95 +444,167 @@ export function TablePager({
   );
 }
 
-/** Holds a table's columns on the edges of the one above it, which sizes them by its content. */
-function useColumnsOf(source: RefObject<HTMLTableElement | null>, figures: boolean) {
-  const table = useRef<HTMLTableElement>(null);
-  useLayoutEffect(() => {
-    const [from, to] = [source.current?.tHead?.rows[0], table.current?.tHead?.rows[0]];
-    if (figures || !from || !to) return undefined;
-    const heads = [...from.cells];
-    const align = () => {
-      heads.forEach((head, index) => {
-        const cell = to.cells[index];
-        if (cell) cell.style.width = `${head.getBoundingClientRect().width}px`;
-      });
-    };
-    align();
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(align);
-    for (const head of heads) observer.observe(head);
-    return () => observer.disconnect();
-  }, [source, figures]);
-  return table;
+/** A line of the two route tables: a provider, a model of one, or a conversation. */
+interface RouteLine {
+  key: string;
+  route: Row;
+  name: ReactNode;
+  title?: string;
+  /** The provider whose colour the line's bar wears. */
+  provider?: string;
+  /** The share as told, '' where the line has none of its own. */
+  share: string;
+  tag?: ReactNode;
+  heading?: boolean;
+  press?: { run(): void; expanded?: boolean };
 }
 
-function UsageConversations({
-  conversations,
-  page,
-  turning,
-  figures,
-  above,
-  onPage,
-  onOpen,
-}: {
-  conversations: Row;
-  page: number;
-  /** The rows are still the page before the one asked for. */
-  turning: boolean;
-  figures: boolean;
-  /** The providers' table, whose columns these stand under. */
-  above: RefObject<HTMLTableElement | null>;
-  onPage: (page: number) => void;
-  onOpen: (sessionId: string) => void;
-}) {
-  const table = useColumnsOf(above, figures);
-  return (
-    <section className="usage-table-shell quota-history" aria-busy={turning ? 'true' : undefined}>
-      <table
-        key={figures ? 'lines' : 'columns'}
-        className={`usage-table stats-table stats-conversations${figures ? ' usage-two-line' : ''}`}
-        aria-label={t('Conversations')}
-        ref={table}
-      >
-        <RouteHead name={t('Conversation')} sort="costUsd" figures={figures} />
-        <tbody>
-          {rows(conversations.rows).map((row) => {
-            const id = String(row.sessionId);
-            const deleted = row.deleted === true;
-            const name = String(row.title || '') || (deleted ? t('Deleted conversation') : t('Untitled session'));
-            const share = usageNumber(row.share);
-            const shareText = share === null ? '—' : `${Math.round(share * 100)}%`;
-            return (
-              <tr key={id}>
-                <td title={name}>
-                  {row.openable === true ? (
-                    <button type="button" className="quota-history-open" onClick={() => onOpen(id)}>
-                      <span className="stats-conversation-name">{name}</span>
-                    </button>
-                  ) : (
-                    <span className="stats-conversation-name" data-deleted={deleted ? 'true' : undefined}>
-                      {name}
-                    </span>
-                  )}
-                </td>
-                <td className="stats-share-cell" aria-label={figureName(figures, t('Share'), shareText)}>
-                  {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
-                  {shareText}
-                </td>
-                <RouteCells route={row} costLabel={t('Cost')} speed figures={figures} />
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      <TablePager
-        label={t('Conversations')}
-        page={page}
-        pageCount={statsNumber(conversations.pageCount)}
-        onPage={onPage}
-      />
-    </section>
-  );
+type RouteColumn = 'name' | 'share' | 'speed' | 'input' | 'output' | 'cacheRead' | 'hitRate' | SortKey;
+
+/** The conversations come from the host in this one order. */
+const BY_COST: TableSort<RouteColumn> = { id: 'costUsd' };
+
+const percent = (value: unknown): string => {
+  const share = usageNumber(value);
+  return share === null ? '—' : `${Math.round(share * 100)}%`;
+};
+
+function routeColumns(name: string): TableColumn<RouteLine, RouteColumn>[] {
+  const incomplete = ({ route }: RouteLine) => statsNumber(route.unmeasuredTurns) > 0;
+  return [
+    {
+      id: 'name',
+      kind: 'name',
+      label: name,
+      value: (line) => line.name,
+      title: (line) => line.title,
+      tag: (line) => line.tag,
+      press: (line) => line.press,
+    },
+    {
+      id: 'share',
+      kind: 'share',
+      label: t('Share'),
+      value: (line) => line.share,
+      parts: (line) => Math.round(statsNumber(line.route.share) * 100),
+      ink: (line) => (line.provider ? 'var(--stats-provider-color)' : undefined),
+    },
+    {
+      id: 'turns',
+      kind: 'figure',
+      label: t('Requests'),
+      sort: true,
+      value: (line) => statsCount(line.route.turns),
+    },
+    {
+      id: 'speed',
+      kind: 'figure',
+      label: 'tok/s',
+      hint: t('Speed'),
+      value: (line) => statsSpeed(line.route.outputTokensPerSecond),
+      under: (line) => `${statsSpeed(line.route.outputTokensPerSecond)} tok/s`,
+    },
+    {
+      id: 'input',
+      kind: 'figure',
+      label: t('Input'),
+      hint: t('Fresh input plus cache writes'),
+      fold: true,
+      value: (line) => statsTokens(promptTokens(line.route), incomplete(line)),
+      title: (line) => promptDetail(line.route, incomplete(line)),
+    },
+    {
+      id: 'output',
+      kind: 'figure',
+      label: t('Output'),
+      fold: true,
+      value: (line) => statsTokens(line.route.output),
+    },
+    {
+      id: 'cacheRead',
+      kind: 'figure',
+      label: t('Cache hits'),
+      fold: true,
+      value: (line) => statsTokens(line.route.cacheRead, incomplete(line)),
+    },
+    {
+      id: 'hitRate',
+      kind: 'figure',
+      label: t('Hit rate'),
+      value: (line) => statsPercent(line.route.cacheHitRate),
+      title: (line) => partialHitNote(line.route),
+      under: false,
+    },
+    {
+      id: 'tokens',
+      kind: 'figure',
+      label: t('Tokens'),
+      sort: true,
+      strong: true,
+      value: (line) => statsTokens(line.route.tokens, incomplete(line)),
+    },
+    {
+      id: 'costUsd',
+      kind: 'figure',
+      label: t('Cost'),
+      sort: true,
+      strong: true,
+      value: (line) => statsMoney(line.route),
+      title: (line) => priceNote(line.route),
+      under: (line) => statsMoney(line.route),
+    },
+  ];
+}
+
+/** The providers and, under each one open, its models. */
+function providerLines(
+  providers: Row[],
+  names: ReturnType<typeof customProviderDisplayNames>,
+  collapsed: ReadonlySet<string>,
+  ordered: (list: Row[]) => Row[],
+  onToggle: (id: string) => void
+): RouteLine[] {
+  return providers.flatMap((route): RouteLine[] => {
+    const provider = String(route.provider || '');
+    const models = rows(route.models);
+    const plan = statsPlan(provider, String(route.providerKind || ''));
+    const open = !collapsed.has(provider);
+    return [
+      {
+        key: provider,
+        route,
+        provider,
+        heading: true,
+        name: usageProviderLabel(resolveProviderDisplayName(provider, names)),
+        tag: plan && <span className="usage-plan">{statsPlanLabel(plan)}</span>,
+        share: percent(route.share),
+        press: models.length ? { run: () => onToggle(provider), expanded: open } : undefined,
+      },
+      ...(open ? ordered(models) : []).map((model) => ({
+        key: `${provider} ${usageModelKey(model)}`,
+        route: model,
+        provider,
+        name: modelDisplayName(usageModelId(model), provider),
+        tag: <ModelTier row={model} />,
+        title: usageModelTitle(model, provider),
+        share: '',
+      })),
+    ];
+  });
+}
+
+function conversationLine(row: Row, onOpen: (sessionId: string) => void): RouteLine {
+  const id = String(row.sessionId);
+  const deleted = row.deleted === true;
+  const name = String(row.title || '') || (deleted ? t('Deleted conversation') : t('Untitled session'));
+  return {
+    key: id,
+    route: row,
+    name: deleted ? <span className="stats-conversation-deleted">{name}</span> : name,
+    title: name,
+    share: percent(row.share),
+    press: row.openable === true ? { run: () => onOpen(id) } : undefined,
+  };
 }
 
 export function UsageStatsBody({
@@ -706,9 +630,7 @@ export function UsageStatsBody({
     const toMs = Date.now();
     return { fromMs: toMs - 24 * 60 * 60 * 1000, toMs };
   }, []);
-  const [sort, setSort] = useState<SortKey>('tokens');
-  // On a phone each row reads as two lines, as the subscription tables do.
-  const figures = useMediaBand(PHONE_TABLE_QUERY);
+  const [sort, setSort] = useState<TableSort<RouteColumn>>({ id: 'tokens' });
   // Models start visible, including providers arriving with a new period.
   // Only explicit collapses are retained.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -725,7 +647,9 @@ export function UsageStatsBody({
   const daily = rows(stats.daily);
   const hourly = rows(stats.hourly);
   const providerRows = rows(stats.providers);
-  const providers = [...providerRows].sort((a, b) => statsNumber(b[sort]) - statsNumber(a[sort]));
+  const ordered = (list: Row[]) =>
+    [...list].sort((a, b) => (statsNumber(b[sort.id]) - statsNumber(a[sort.id])) * (sort.up ? -1 : 1));
+  const providers = ordered(providerRows);
   // Traffic determines band order. Provider identity owns its fixed colour.
   const providerOrder = [...providerRows]
     .sort((a, b) => statsNumber(b.tokens) - statsNumber(a.tokens))
@@ -736,12 +660,6 @@ export function UsageStatsBody({
   const apiRows = providers.filter(
     (row) => statsPlan(String(row.provider || ''), String(row.providerKind || '')) === 'api'
   );
-  const moneyFor = (group: Row[]) =>
-    statsMoney({
-      costUsd: group.reduce((sum, row) => sum + statsNumber(row.costUsd), 0),
-      turns: group.reduce((sum, row) => sum + statsNumber(row.turns), 0),
-      costUnpricedTurns: group.reduce((sum, row) => sum + unpricedTurns(row), 0),
-    });
   const tokens = statsNumber(totals.tokens);
   const turns = statsNumber(totals.turns);
   const historyDays = statsNumber(coverage.historyDays);
@@ -756,6 +674,12 @@ export function UsageStatsBody({
   // where "now" is, and tests pin it.
   const today = localDayKey(statsNumber(stats.generatedAt) || Date.now());
   const firstDay = String(record(stats.range).firstDay || '');
+  const conversations = rows(listed.conversations?.rows).map((row) =>
+    conversationLine(row, (id) => {
+      onClose?.();
+      requestOpenSession(id);
+    })
+  );
   return (
     <div
       className="stats-surface"
@@ -783,13 +707,13 @@ export function UsageStatsBody({
       <div className="stats-cards">
         <StatCard
           label={t('Est. value')}
-          value={moneyFor(subscriptionRows)}
+          value={moneyOf(subscriptionRows)}
           detail={t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}
           loading={loading}
         />
         <StatCard
           label={t('API cost')}
-          value={moneyFor(apiRows)}
+          value={moneyOf(apiRows)}
           detail={t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}
           loading={loading}
         />
@@ -813,69 +737,39 @@ export function UsageStatsBody({
         loading={loading}
       />
       {error && <ErrorNotice error={error} failed={t("Couldn't load usage.")} className="stats-error" />}
-      <div className="usage-table-shell">
-        <table
-          className={`usage-table stats-table${figures ? ' usage-two-line' : ''}`}
-          aria-label={t('Token usage')}
-          inert={loading ? true : undefined}
-          ref={providerTable}
-        >
-          {/* The sort buttons stay reachable, so the header band is never hidden from assistive technology. */}
-          <RouteHead name={t('Provider')} sort={sort} onSort={setSort} figures={figures} />
-          {providers.map((provider) => {
-            const id = String(provider.provider || '');
-            const shareValue = usageNumber(provider.share);
-            return (
-              <ProviderRows
-                key={id}
-                provider={provider}
-                open={!collapsed.has(id)}
-                share={shareValue === null ? null : Math.round(shareValue * 100)}
-                providerNames={providerNames}
-                figures={figures}
-                onToggle={toggleExpanded}
-              />
-            );
-          })}
-          {loading && (
-            <tbody aria-hidden="true">
-              {[0, 1, 2].map((row) => (
-                <tr className="usage-skeleton-row" key={row}>
-                  <td colSpan={10}>
-                    <span className="usage-skeleton" style={{ width: '35%' }} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          )}
-          {!loading && !providers.length && (
-            <tbody>
-              <tr>
-                <td className="usage-empty" colSpan={10}>
-                  <div className="mx-empty-state" ref={emptyStateHost}>
-                    {t('No usage recorded yet.')}
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          )}
-        </table>
-      </div>
+      <Table
+        ref={providerTable}
+        label={t('Token usage')}
+        columns={routeColumns(t('Provider'))}
+        rows={providerLines(providers, providerNames, collapsed, ordered, toggleExpanded)}
+        rowKey={(line) => line.key}
+        heading={(line) => line.heading === true}
+        rowData={(line) => ({ 'data-usage-provider': line.provider })}
+        sort={sort}
+        onSort={setSort}
+        loading={loading}
+        empty={t('No usage recorded yet.')}
+      />
       {listed.error && !error && (
         <ErrorNotice error={listed.error} failed={t("Couldn't load usage.")} className="stats-error" />
       )}
-      {!loading && rows(listed.conversations?.rows).length > 0 && (
-        <UsageConversations
-          conversations={record(listed.conversations)}
-          page={listed.page}
-          turning={listed.turning}
-          figures={figures}
+      {!loading && conversations.length > 0 && (
+        <Table
+          label={t('Conversations')}
+          columns={routeColumns(t('Conversation'))}
+          rows={conversations}
+          rowKey={(line) => line.key}
+          sort={BY_COST}
           above={providerTable}
-          onPage={listed.turn}
-          onOpen={(id) => {
-            onClose?.();
-            requestOpenSession(id);
-          }}
+          busy={listed.turning}
+          footer={
+            <TablePager
+              label={t('Conversations')}
+              page={listed.page}
+              pageCount={statsNumber(listed.conversations?.pageCount)}
+              onPage={listed.turn}
+            />
+          }
         />
       )}
     </div>

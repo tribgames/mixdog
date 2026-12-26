@@ -1,4 +1,3 @@
-import { X } from 'lucide-react';
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -9,18 +8,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import { createPortal } from 'react-dom';
 
 import { IslandTab, pressInIsland, useComposerIslandTab } from './composer-island-state';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps, WordedError } from './ErrorNotice';
 import { t } from './i18n';
-import { scrimDismiss } from './scrim-dismiss';
-import { trappedTabIndex } from './list-navigation';
 import { usePaneKey } from './pane-key-context';
 import { IslandPanelHead } from './IslandPanelFoot';
 import { MxIcon } from './MxIcon';
 import { useMobileBack } from './mobile-back';
-import { acquireModalLayer } from './modal-layer';
 import { RowOverflowMenu } from './RowOverflowMenu';
 import { useRowWindow, windowedRows } from './source-control-support';
 import { useSurfaceActive } from './surface-activity';
@@ -31,9 +26,9 @@ import {
   setSessionChangesSource,
   useSessionChangesSource,
 } from './session-changes-store';
-import { acquireTitleBarDim } from './titlebar-dim';
 import { bumpTurnChangesEpoch } from './turn-changes-model';
 import type { TurnReviewFileEntry } from './turn-review-model';
+import { Dialog } from './ui/dialog';
 import { emptyStateHost } from './empty-state-host';
 
 const MENU_ITEM = "[role='menuitem']:not(:disabled)";
@@ -475,9 +470,7 @@ export function TurnReviewFilesMenu({
   );
 }
 
-/** Delete history's confirmation: the settings-confirm skin as a real modal
- *  (DesktopUpdateDialog's pattern) — the app shell goes inert, Tab stays in
- *  the dialog, Escape and the scrim cancel, and Cancel is the default. */
+/** Delete history's confirmation. */
 export function DeleteHistoryDialog({
   turns,
   returnFocus,
@@ -490,79 +483,18 @@ export function DeleteHistoryDialog({
   onCancel(): void;
   onConfirm(): void;
 }) {
-  const surfaceRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-  useMobileBack(true, () => onCancelRef.current());
-  useEffect(() => {
-    const shell = document.querySelector<HTMLElement>('.app-shell');
-    const layer = acquireModalLayer(shell ? [shell] : []);
-    layer.attachSurface(surfaceRef.current);
-    cancelRef.current?.focus({ preventScroll: true });
-    // The scrim cannot reach the native caption band; this claim dims it.
-    const captionDim = acquireTitleBarDim();
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!layer.isTop()) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onCancelRef.current();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') || []);
-      const next = trappedTabIndex(
-        controls.indexOf(document.activeElement as HTMLElement),
-        controls.length,
-        event.shiftKey
-      );
-      event.preventDefault();
-      controls[next]?.focus();
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      layer.release();
-      captionDim();
-      returnFocus.current?.focus({ preventScroll: true });
-    };
-  }, [returnFocus]);
-  return createPortal(
-    // Backdrop click-to-dismiss; keyboard dismissal is handled by the Escape listener above.
-    <div ref={surfaceRef} className="settings-confirm-layer" {...scrimDismiss(onCancel)}>
-      <section
-        ref={dialogRef}
-        className="settings-confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-history-title"
-        aria-describedby="delete-history-description"
-        tabIndex={-1}
-      >
-        <header>
-          <h3 id="delete-history-title">{t("Delete this session's change history?")}</h3>
-          <button type="button" aria-label={t('Close confirmation')} onClick={onCancel}>
-            <X aria-hidden="true" size={16} />
-          </button>
-        </header>
-        <p id="delete-history-description">
-          {t(
-            'Retained changes and Undo/Reapply for {{count}} turns will be permanently removed. Current files, conversation and Git history stay unchanged.',
-            { count: turns }
-          )}
-        </p>
-        <footer>
-          <button ref={cancelRef} type="button" onClick={onCancel}>
-            {t('Cancel')}
-          </button>
-          <button type="button" className="danger" onClick={onConfirm}>
-            {t('Delete history')}
-          </button>
-        </footer>
-      </section>
-    </div>,
-    document.body
+  return (
+    <Dialog
+      size="question"
+      title={t("Delete this session's change history?")}
+      text={t(
+        'Retained changes and Undo/Reapply for {{count}} turns will be permanently removed. Current files, conversation and Git history stay unchanged.',
+        { count: turns }
+      )}
+      closeLabel={t('Close confirmation')}
+      opener={returnFocus.current}
+      onClose={onCancel}
+      main={{ label: t('Delete history'), danger: true, onClick: onConfirm }}
+    />
   );
 }

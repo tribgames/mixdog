@@ -112,6 +112,8 @@ enum Command {
         value: Option<String>,
         reply: ReplyTx<Result<Option<String>>>,
     },
+    /// A step of the shared statistics (`crate::share`), which answers its caller itself.
+    Share(Box<dyn FnOnce(&mut Connection) + Send>),
     /// Resolves once the day sums are complete.
     SumsBuilt {
         reply: ReplyTx<()>,
@@ -132,6 +134,7 @@ impl Command {
             Self::HistoryState { .. } => "history_state",
             Self::History { .. } => "history",
             Self::Note { .. } => "note",
+            Self::Share(_) => "share",
             Self::SumsBuilt { .. } => "sums_built",
             Self::Built(_) => "session_sums",
             Self::Rolled(_) => "rollup_days",
@@ -500,6 +503,7 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
             Command::Note { key, value, reply } => {
                 reply.send(read_or_write_note(&conn, key, value));
             }
+            Command::Share(step) => step(&mut conn),
             Command::SumsBuilt { reply } => {
                 if build.complete {
                     reply.send(());
@@ -640,6 +644,15 @@ impl UsageWriter {
     pub(crate) fn put_note(&self, key: &'static str, value: String) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let queued = self.enqueue(|reply| Command::Note { key, value: Some(value), reply });
         async move { queued?.await?.map(drop) }
+    }
+
+    /// Runs `step` of the shared statistics behind every write queued before.
+    pub fn share<T: Send + 'static>(
+        &self,
+        step: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> impl Future<Output = Result<T>> + Send + 'static {
+        let queued = self.enqueue(|reply: ReplyTx<Result<T>>| Command::Share(Box::new(move |conn| reply.send(step(conn)))));
+        async move { queued?.await? }
     }
 
     /// The commit stamp (`changeStamp`): moves when any connection commits to the ledger.

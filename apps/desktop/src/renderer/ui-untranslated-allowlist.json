@@ -1,6 +1,11 @@
 {
   "terms": {
     "--argument": "CLI flag",
+    "> npm run dev": "command in a drawn picture (release-scenes.tsx)",
+    "localhost:5173": "address in a drawn picture (release-scenes.tsx)",
+    "docs": "folder name in a drawn picture (release-scenes.tsx)",
+    "src": "folder name in a drawn picture (release-scenes.tsx)",
+    "Claude Opus 5.6": "model name in a drawn picture (release-scenes.tsx)",
     "Aa": "match-case toggle glyph, the same in every editor's find (terminal find bar)",
     "LibreOffice": "product name (the built-in features row)",
     "Antigravity ACP": "product name (its Developer option and its Providers section)",
@@ -137,6 +142,7 @@
   "localeExceptions": {
     "de": {
       "Tab {{value0}}": "established software term for a tab in German UI",
+      "Update {{version}}": "established software term for an update in German UI",
       "Position": "same spelling for a position in German UI",
       "Definition": "same spelling for a symbol's definition in German UI",
       "Ports": "same spelling for network ports in German UI",
@@ -237,6 +243,7 @@
       "Releases": "established GitHub feature name in German UI"
     },
     "es": {
+      "{{points}} pts": "same abbreviation of points in Spanish",
       "Simple": "same spelling in Spanish",
       "Collar": "same spelling in Spanish (avatar accessory)",
       "1 error": "same spelling in Spanish",
@@ -293,6 +300,7 @@
       "{{count}} worktrees": "established Git term in Spanish UI"
     },
     "fr": {
+      "{{points}} pts": "same abbreviation of points in French",
       "option": "same spelling for a list option in French",
       "Menu": "same spelling in French",
       "Suggestions": "same spelling in French",
@@ -491,6 +499,7 @@
       "Web": "established loanword in Japanese UI"
     },
     "pt-BR": {
+      "{{points}} pts": "same abbreviation of points in Portuguese",
       "link": "established web loanword in Brazilian Portuguese UI",
       "Downloads": "established loanword for the downloads folder in Brazilian Portuguese UI",
       "Menu": "same spelling in Portuguese",

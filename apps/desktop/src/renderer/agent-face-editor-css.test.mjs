@@ -13,7 +13,7 @@ test('the avatar editor brings its own sheet, the one home of its rules', () => 
   assert.match(source, /^import '\.\/agent-face-editor\.css';$/m);
   const selectors = [];
   postcss.parse(readFileSync(sheet, 'utf8')).walkRules((rule) => selectors.push(rule.selector));
-  for (const selector of ['.agent-avatar-states > ul', '.agent-avatar-state', '.agent-avatar-state-actions > button'])
+  for (const selector of ['.agent-avatar-states > ul', '.agent-avatar-state', '.agent-avatar-state-actions'])
     assert.ok(selectors.includes(selector), `${selector} is in agent-face-editor.css`);
 
   const others = [renderer, new URL('./desktop/', renderer), new URL('./settings/', renderer)]

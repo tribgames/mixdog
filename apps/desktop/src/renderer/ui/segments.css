@@ -1,0 +1,117 @@
+/* Segments and tabs (segments.tsx). `:not(#_)`: see field.css. */
+.mx-segments:not(#_) {
+  box-sizing: border-box;
+  flex: none;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--mx-field-height);
+  display: grid;
+  grid: 1fr / auto-flow 1fr;
+  padding: 3px;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-hover);
+}
+.mx-segments.is-sm:not(#_) {
+  min-height: var(--mx-field-height-sm);
+  padding: 2px;
+}
+.mx-segments.is-fill:not(#_) {
+  width: 100%;
+}
+.mx-segments:not(#_) > button,
+.mx-tabs.is-set:not(#_) > button {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--mx-text-muted);
+  background: none;
+  box-shadow: none;
+  font: var(--mx-weight-regular) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mx-segments.is-sm:not(#_) > button {
+  font-size: var(--mx-font-meta);
+}
+/* A finger gets its whole size, past the plate where the segment is lower. */
+html[data-mixdog-mobile-tabs] .mx-segments:not(#_) > button {
+  position: relative;
+}
+html[data-mixdog-mobile-tabs] .mx-segments > button::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--mx-touch-min)) / 2)) 0;
+}
+/* A name longer than its share ends in an ellipsis; the segments never wrap or run out of their row. */
+.mx-segments:not(#_) > button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mx-tabs {
+  display: flex;
+  align-items: center;
+}
+.mx-tab {
+  color: inherit;
+}
+.mx-tabs.is-set {
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mx-tabs.is-set:not(#_) > button {
+  flex: none;
+  height: var(--mx-field-height);
+  padding: 0 var(--mx-space-3);
+  border-radius: var(--mx-radius-md);
+}
+.mx-tabs.is-set.is-sm:not(#_) > button {
+  height: var(--mx-field-height-sm);
+  padding: 0 var(--mx-space-2);
+}
+:is(.mx-segments, .mx-tabs.is-set) small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+.mx-segments:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled),
+.mx-tabs.is-set:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.mx-segments:not(#_) > button[aria-checked="true"],
+.mx-tabs.is-set:not(#_) > button[aria-selected="true"] {
+  color: var(--mx-text);
+  background: var(--mx-pressed);
+  font-weight: var(--mx-weight-medium);
+}
+.mx-segments:not(#_) > button[aria-checked="true"] {
+  font-weight: var(--mx-weight-semibold);
+}
+.mx-segments:not(#_) > button:focus-visible,
+.mx-tabs.is-set:not(#_) > button:focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: -2px;
+}
+.mx-segments:not(#_) > button:disabled,
+.mx-tabs.is-set:not(#_) > button:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+@media (forced-colors: active) {
+  .mx-segments:not(#_) > button[aria-checked="true"],
+  .mx-tabs.is-set:not(#_) > button[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

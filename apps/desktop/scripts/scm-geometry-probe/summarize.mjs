@@ -280,7 +280,8 @@ for (const scenario of report) {
   } else {
     const halves = tabs.map((tab) => tab.width);
     const equal = Math.abs(halves[0] - halves[1]) <= 1;
-    const span = scenario.tabBar && Math.abs(tabs[1].right - tabs[0].left - scenario.tabBar.width) <= 1;
+    // The segmented control keeps 2px of its plate around the halves.
+    const span = scenario.tabBar && Math.abs(tabs[1].right - tabs[0].left - scenario.tabBar.width) <= 5;
     const stacked = sameEdges(scenario.tabBar, scenario.changesFilter);
     console.log(
       `   tab bar      ${box(scenario.tabBar)}  halves=${halves.join(' / ')}` +
@@ -450,9 +451,9 @@ for (const scenario of report) {
       ` (${stackInset(scenario.changesFilter)} / ${stackInset(scenario.historySearch)})`
   );
 
-  // ONE component grammar: both dock boxes render from .workbench-search-input,
-  // so they agree on height, padding, hairline, radius, glyph box and where
-  // the text starts — no panel may restyle its own field.
+  // ONE component grammar: both dock boxes are the shared SearchField, so they
+  // agree on height, padding, hairline, radius, glyph box and where the text
+  // starts — no panel may restyle its own field.
   const insets = (field) =>
     field
       ? `h=${field.height} pad=${field.paddingLeft}/${field.paddingRight}` +

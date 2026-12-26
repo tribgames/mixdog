@@ -18,7 +18,6 @@ import { RETIRED_APPROVAL_MS } from './use-retired-approval';
 const SECTION = 'shellPrompts';
 const NO_PROMPTS: readonly ShellPrompt[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
-const none = () => undefined;
 
 /** The sessions a prompt belongs to: the conversation that shows it, and the sub-agent's own whose command asks. */
 const sessionsOf = (prompt: ShellPrompt): string[] =>
@@ -33,71 +32,37 @@ export function shellPromptSessionIds(): ReadonlySet<string> {
 }
 
 export const subscribeShellPrompts = (listener: () => void): (() => void) =>
-  windowSectionStore()?.subscribe(SECTION, listener) ?? none;
-
-/** One of the numbered answers the program lists: what is typed for it, and its line as the program wrote it. */
-export interface ShellPromptChoice {
-  answer: string;
-  label: string;
-}
-
-/** What the command wrote before it asked. */
-export interface ShellPromptOutput {
-  lines: readonly string[];
-  /** Empty when the question is no pick from a numbered list. */
-  choices: readonly ShellPromptChoice[];
-}
+  windowSectionStore()?.subscribe(SECTION, listener) ?? (() => undefined);
 
 const SHOWN_LINES = 5;
-/** Lines enough to show, with a list of choices under them. */
 const TAIL_BYTES = 4_096;
-const MOST_CHOICES = 9;
-const NUMBERED = /^\s*[[(]?(\d)[\]).:]\s+\S/;
-/** A question that asks for a number of the list above it. Any other keeps its field: a list may only happen to stand there. */
-const ASKS_FOR_NUMBER =
-  /#\?|\b(?:select|choose|choice|option|pick)\b|\benter (?:a|the) number\b|\b[01]\s*(?:[-–~/,]|to)\s*\d|선택|번호|고르|골라|選|选|番号|编号|編號/i;
-const ASKS_FOR_SEVERAL = /\b(?:multiple|several|separated)\b|여러|쉼표|複数|多个|多個/i;
 
-/** The numbered list that ends `lines`, counted up from 0 or 1 without a gap. */
-function numberedList(lines: readonly string[]): ShellPromptChoice[] {
-  const list: ShellPromptChoice[] = [];
-  for (const line of [...lines].reverse()) {
-    const answer = NUMBERED.exec(line)?.[1];
-    if (!answer || (list.length > 0 && Number(answer) !== Number(list[0].answer) - 1)) break;
-    list.unshift({ answer, label: line.trim() });
-  }
-  return list.length > 1 && list.length <= MOST_CHOICES && Number(list[0].answer) <= 1 ? list : [];
-}
-
-export function shellPromptOutput(text: string, prompt: Pick<ShellPrompt, 'kind' | 'question'>): ShellPromptOutput {
+function lastLines(text: string, question: string): string[] {
   const written = appendViewerText(EMPTY_VIEWER_TEXT, text, true)
     .text.split('\n')
     .map((line) => line.trimEnd())
     .filter(Boolean);
   // An ordinary command's output ends with the question itself.
-  if (written.at(-1)?.endsWith(prompt.question)) written.pop();
-  const picks =
-    prompt.kind === 'text' && ASKS_FOR_NUMBER.test(prompt.question) && !ASKS_FOR_SEVERAL.test(prompt.question);
-  const choices = picks ? numberedList(written) : [];
-  return { lines: written.slice(0, written.length - choices.length).slice(-SHOWN_LINES), choices };
+  if (written.at(-1)?.endsWith(question)) written.pop();
+  return written.slice(-SHOWN_LINES);
 }
 
-async function readOutput(prompt: ShellPrompt): Promise<ShellPromptOutput> {
+async function readOutput(prompt: ShellPrompt): Promise<readonly string[]> {
   const read = window.mixdogDesktop?.readShellJobOutput;
   const owner = prompt.originThreadId ?? prompt.threadId;
   try {
     // A read past the end says where the output ends; the whole of it can be half a megabyte.
     const end = await read?.(owner, prompt.taskId, Number.MAX_SAFE_INTEGER);
     const tail = end?.found ? await read?.(owner, prompt.taskId, Math.max(0, end.nextOffset - TAIL_BYTES)) : undefined;
-    if (tail?.found) return shellPromptOutput(tail.text, prompt);
+    if (tail?.found) return lastLines(tail.text, prompt.question);
   } catch {
     // The question stands without the lines above it.
   }
-  return { lines: prompt.reply ? [prompt.reply] : [], choices: [] };
+  return prompt.reply ? [prompt.reply] : [];
 }
 
 // Read once for each prompt as it is asked, wherever it is shown: a conversation opened on one has it at its first frame.
-const outputs = new Map<string, ShellPromptOutput>();
+const outputs = new Map<string, readonly string[]>();
 const reading = new Set<string>();
 const outputListeners = new Set<() => void>();
 const subscribeOutputs = (listener: () => void) => {
@@ -126,7 +91,7 @@ function readOutputs(prompts: readonly ShellPrompt[]): void {
  *  undefined until it is read, so its card comes up whole. */
 export function useShellPrompts(sessionId: string): {
   prompts: readonly ShellPrompt[];
-  output: ShellPromptOutput | undefined;
+  output: readonly string[] | undefined;
 } {
   const value = useSection<ShellPrompts>(SECTION);
   useEffect(() => readOutputs(value?.prompts ?? NO_PROMPTS), [value]);
@@ -174,7 +139,6 @@ function endText({ reason, device }: ShellPromptEnded, viewerDevice: string | nu
   return word && elsewhere ? `${word} · ${t('from {{device}}', { device: elsewhere })}` : word;
 }
 
-/** The island's one-shot notice of the prompt that just left `sessionId`'s conversation. */
 export function useShellPromptFlash(sessionId: string, viewerDevice: string | null): ComposerIslandFlash | null {
   const value = useSection<ShellPrompts>(SECTION);
   const shown = useRef<{ sessionId: string; ids: ReadonlySet<string> }>({ sessionId: '', ids: NO_IDS });
@@ -185,7 +149,6 @@ export function useShellPromptFlash(sessionId: string, viewerDevice: string | nu
     shown.current = { sessionId, ids: new Set(open.map((prompt) => prompt.promptId)) };
     const ended = value?.lastEnded;
     if (!ended || before.sessionId !== sessionId || !before.ids.has(ended.promptId)) return;
-    if (shown.current.ids.has(ended.promptId)) return;
     const text = endText(ended, viewerDevice);
     setFlash(
       text

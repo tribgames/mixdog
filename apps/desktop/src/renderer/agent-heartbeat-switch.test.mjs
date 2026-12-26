@@ -27,8 +27,7 @@ function createHelpers(dom, root, api, defaultAgentId) {
     act(async () => root.render(React.createElement(HeartbeatSwitch, { api, agentId, active })));
   const toggle = () => dom.window.document.querySelector(`input[aria-label="${translate('Regular check-ins')}"]`);
   const picker = () => dom.window.document.querySelector(`[aria-label="${translate('Check-in interval')}"]`);
-  const intervalRow = () => dom.window.document.querySelector('[data-heartbeat-interval="true"]');
-  const description = () => dom.window.document.querySelector('.agent-profile-heartbeat small')?.textContent?.trim();
+  const description = () => dom.window.document.querySelector('.mixdog-settings__row-desc')?.textContent;
   const options = () => [...dom.window.document.querySelectorAll('[role="option"]')].map((o) => o.textContent.trim());
   const pick = async (label) => {
     await act(async () => picker().click());
@@ -39,7 +38,7 @@ function createHelpers(dom, root, api, defaultAgentId) {
     await act(async () => item.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true })));
     await act(async () => item.click());
   };
-  return { render, toggle, picker, intervalRow, description, options, pick, document: dom.window.document };
+  return { render, toggle, picker, description, options, pick, document: dom.window.document };
 }
 
 function mount(t, byAgent, defaultAgentId = 'marketer') {
@@ -69,7 +68,7 @@ function mount(t, byAgent, defaultAgentId = 'marketer') {
   return { ...createHelpers(dom, root, api, defaultAgentId), calls };
 }
 
-test('each bot reads and writes its own check-ins switch and interval; interval is disabled and dimmed while off', async (t) => {
+test('each bot reads and writes its own check-ins switch and interval; interval is disabled while off', async (t) => {
   const store = { marketer: { heartbeat: false, intervalMinutes: 120 } };
   const view = mount(t, store, 'marketer');
   await view.render();
@@ -78,7 +77,6 @@ test('each bot reads and writes its own check-ins switch and interval; interval 
   assert.equal(view.toggle().checked, false);
   assert.equal(view.picker().textContent.trim(), translate('2 hours'));
   assert.equal(view.picker().disabled, true);
-  assert.equal(view.intervalRow().hasAttribute('data-dim'), true);
 
   await act(async () => view.picker().click());
   assert.deepEqual(view.options(), [], 'disabled picker does not open');
@@ -88,7 +86,6 @@ test('each bot reads and writes its own check-ins switch and interval; interval 
   assert.deepEqual(view.calls.at(-1), ['setHeartbeatEnabled', [true, 'marketer']]);
   assert.equal(view.toggle().checked, true);
   assert.equal(view.picker().disabled, false);
-  assert.equal(view.intervalRow().hasAttribute('data-dim'), false);
 
   await act(async () => view.picker().click());
   assert.deepEqual(view.options(), [

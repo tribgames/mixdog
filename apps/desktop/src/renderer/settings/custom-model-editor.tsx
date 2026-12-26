@@ -1,16 +1,15 @@
-import { type ReactNode, useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 
 import { t } from '../i18n';
-import { scrimDismiss } from '../scrim-dismiss';
-import { OpenSelect } from '../OpenSelect';
-import { CompactSwitch } from './capability-controls';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Segmented } from '../ui/segments';
 import type { RecordValue } from './capability-data';
 import { record } from '../record-utils';
-import { useMobileBack } from '../mobile-back';
-import { acquireTitleBarDim } from '../titlebar-dim';
 import { errorMessage } from '../editor-pane-session-errors';
-import { ErrorNotice, WordedError } from '../ErrorNotice';
+import { WordedError } from '../ErrorNotice';
 import { pairRecord, pairRows, type PairRow } from './pair-list-rows';
 import {
   blockedModelHeader,
@@ -20,6 +19,8 @@ import {
   requestBodyText,
   RequestOptionsSection,
 } from './custom-request-options';
+import { Switch } from '../ui/switch';
+import { Select } from '../ui/select';
 
 const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 type ReasoningLevel = (typeof REASONING_LEVELS)[number];
@@ -148,11 +149,6 @@ export function CustomModelEditor({
   const [headerRows, setHeaderRows] = useState<PairRow[]>(storedHeaders);
   const bodyError = parseRequestBody(bodyText).error;
   const requestInvalid = bodyError !== '' || blockedModelHeader(headerRows) !== '';
-  const close = () => {
-    if (!saving) onClose();
-  };
-  useMobileBack(true, close);
-  useEffect(() => acquireTitleBarDim(), []);
 
   const has = (patchObj: Patch, key: string) => key in patchObj;
   const set = (key: string, value: unknown) => {
@@ -212,56 +208,15 @@ export function CustomModelEditor({
   // A field's reset action exists only while the model overrides that field.
   const reset = (apply: () => void, isOverride: boolean, label: string) =>
     isOverride && (
-      <button
-        type="button"
-        className="settings-action settings-model-reset"
+      <Button
+        variant="quiet"
         disabled={saving}
         aria-label={t('Reset {{name}} to inherited', { name: label })}
         onClick={apply}
       >
         {t('Reset')}
-      </button>
+      </Button>
     );
-  // A field's title row: label (or plain title) at the left, its control and reset at the right.
-  const head = (label: string, htmlFor: string | null, resetButton: ReactNode, control?: ReactNode) => (
-    <div className="settings-custom-provider-key-row">
-      {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span className="settings-model-label">{label}</span>}
-      <div className="settings-model-actions">
-        {control}
-        {resetButton}
-      </div>
-    </div>
-  );
-  // A few options, one chosen: the shared segmented control (pressed = chosen).
-  const segmented = (
-    label: string,
-    options: ReadonlyArray<{ value: string; label: string }>,
-    chosen: string,
-    onChoose: (value: string) => void
-  ) => (
-    // biome-ignore lint/a11y/useSemanticElements: a div button group, same as the API key source picker.
-    <div className="mx-segmented mx-segmented-compact" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={chosen === option.value}
-          disabled={saving}
-          onClick={() => onChoose(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-  // On / off: the title at the left, its reset and the settings switch at the right.
-  const switchRow = (label: string, checked: boolean, onChange: (value: boolean) => void, resetButton?: ReactNode) => (
-    <div className="settings-model-check">
-      <span>{label}</span>
-      {resetButton}
-      <CompactSwitch label={label} checked={checked} disabled={saving} optimistic={false} onChange={onChange} />
-    </div>
-  );
 
   const save = async () => {
     const built = buildModelOverridePatch({
@@ -301,160 +256,118 @@ export function CustomModelEditor({
     }
   };
 
-  const idp = `${uid}-`;
-  const numberField = (key: 'contextWindow' | 'maxOutputTokens', label: string) => (
-    <>
-      {head(
-        label,
-        idp + key,
-        reset(() => set(key, null), overrides(patch, ov, key), label)
-      )}
-      <input
-        id={idp + key}
-        inputMode="numeric"
+  const textRow = (key: 'name' | 'contextWindow' | 'maxOutputTokens', label: string) => (
+    <Row title={label} layout="auto">
+      {reset(() => set(key, null), overrides(patch, ov, key), label)}
+      <TextField
+        width={220}
+        inputMode={key === 'name' ? undefined : 'numeric'}
         value={text(key)}
         placeholder={inheritedText(key)}
         disabled={saving}
         autoComplete="off"
-        onChange={(event) => set(key, event.target.value)}
+        onChange={(value) => set(key, value)}
       />
-    </>
+    </Row>
   );
   return (
-    // Scrim click-to-dismiss; keyboard dismissal is the close button and Escape.
-    <div className="settings-oauth-layer" {...scrimDismiss(close)}>
-      <section
-        className="settings-oauth-dialog settings-custom-provider-dialog settings-model-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${idp}title`}
-        data-settings-nested-dialog
-      >
-        <header>
-          <div>
-            <h3 id={`${idp}title`}>{t('Edit model {{name}}', { name: modelId })}</h3>
-          </div>
-          <button type="button" aria-label={t('Close')} data-settings-nested-close disabled={saving} onClick={close}>
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        <div className="settings-custom-provider-form settings-model-form">
-          {switchRow(t('Hide this model'), hidden, (next) => set('hidden', next))}
-          {head(
-            t('Display name'),
-            `${idp}name`,
-            reset(() => set('name', null), overrides(patch, ov, 'name'), t('Display name'))
-          )}
-          <input
-            id={`${idp}name`}
-            value={text('name')}
-            placeholder={inheritedText('name')}
+    <Dialog
+      size="middle"
+      title={t('Edit model {{name}}', { name: modelId })}
+      locked={saving}
+      onClose={onClose}
+      onSubmit={() => void save()}
+      main={{ label: t('Save'), disabled: requestInvalid }}
+      error={error ? { error } : undefined}
+    >
+      <Group>
+        <Row title={t('Hide this model')} layout="auto">
+          <Switch checked={hidden} disabled={saving} optimistic={false} onChange={(next) => set('hidden', next)} />
+        </Row>
+        {textRow('name', t('Display name'))}
+        {textRow('contextWindow', t('Context window'))}
+        {textRow('maxOutputTokens', t('Max output tokens'))}
+        <Row title={t('Image input')} layout="auto">
+          {reset(() => set('supportsVision', null), overrides(patch, ov, 'supportsVision'), t('Image input'))}
+          <Segmented
+            value={visionChoice}
+            options={visionOptions}
             disabled={saving}
-            autoComplete="off"
-            onChange={(event) => set('name', event.target.value)}
+            onChange={(value) => set('supportsVision', value === 'on' ? true : value === 'off' ? false : null)}
           />
-          {numberField('contextWindow', t('Context window'))}
-          {numberField('maxOutputTokens', t('Max output tokens'))}
-          {head(
-            t('Image input'),
-            null,
-            reset(() => set('supportsVision', null), overrides(patch, ov, 'supportsVision'), t('Image input')),
-            segmented(t('Image input'), visionOptions, visionChoice, (value) =>
-              set('supportsVision', value === 'on' ? true : value === 'off' ? false : null)
-            )
+        </Row>
+        <Row title={t('Reasoning levels')} layout="auto">
+          {reset(() => setR('levels', null), overrides(reasoning, ovReasoning, 'levels'), t('Reasoning levels'))}
+          {/* A checklist menu: the app's select menu in multi-select mode. */}
+          <Select
+            width={220}
+            multiple
+            values={levels}
+            displayValue={levelsSummary}
+            disabled={saving}
+            menuMinWidth={180}
+            options={REASONING_LEVELS.map((level) => ({ value: level, label: level }))}
+            onChange={(level) => setR('levels', toggleLevel(levels, level as ReasoningLevel))}
+          />
+        </Row>
+      </Group>
+      <RequestOptionsSection
+        hasValue={
+          storedBody !== '' ||
+          storedHeaders.length > 0 ||
+          ['wireFormat', 'wireValues', 'replay'].some((key) => overridden(ovReasoning[key]))
+        }
+        hasError={requestInvalid}
+      >
+        <Row title={t('Wire format')} description={t('Reasoning format')} layout="auto">
+          {reset(() => setR('wireFormat', null), overrides(reasoning, ovReasoning, 'wireFormat'), t('Wire format'))}
+          <Segmented
+            value={wireFormat}
+            options={wireFormatOptions(protocol)}
+            disabled={saving}
+            onChange={(value) => setR('wireFormat', value)}
+          />
+        </Row>
+        {levels.map((level, index) => (
+          <Row key={level} title={t('Wire value for {{level}}', { level })} layout="auto">
+            {index === 0 &&
+              reset(() => setR('wireValues', null), overrides(reasoning, ovReasoning, 'wireValues'), t('Wire values'))}
+            <TextField
+              width={220}
+              value={wireValues[level] ?? ''}
+              disabled={saving}
+              autoComplete="off"
+              onChange={(value) => setR('wireValues', { ...wireValues, [level]: value })}
+            />
+          </Row>
+        ))}
+        <Row title={t('Replay reasoning content')} layout="auto">
+          {reset(
+            () => setR('replay', null),
+            overrides(reasoning, ovReasoning, 'replay'),
+            t('Replay reasoning content')
           )}
-          {head(
-            t('Reasoning levels'),
-            null,
-            reset(() => setR('levels', null), overrides(reasoning, ovReasoning, 'levels'), t('Reasoning levels')),
-            // A checklist menu: the app's select menu in multi-select mode.
-            <OpenSelect
-              className="settings-select"
-              ariaLabel={t('Reasoning levels')}
-              multiple
-              values={levels}
-              displayValue={levelsSummary}
-              disabled={saving}
-              menuMinWidth={180}
-              options={REASONING_LEVELS.map((level) => ({ value: level, label: level }))}
-              onChange={(level) => setR('levels', toggleLevel(levels, level as ReasoningLevel))}
-            />
-          )}
-          <RequestOptionsSection
-            hasValue={
-              storedBody !== '' ||
-              storedHeaders.length > 0 ||
-              ['wireFormat', 'wireValues', 'replay'].some((key) => overridden(ovReasoning[key]))
-            }
-            hasError={requestInvalid}
-          >
-            <span className="settings-model-label">{t('Reasoning format')}</span>
-            {head(
-              t('Wire format'),
-              null,
-              reset(() => setR('wireFormat', null), overrides(reasoning, ovReasoning, 'wireFormat'), t('Wire format')),
-              segmented(t('Wire format'), wireFormatOptions(protocol), wireFormat, (value) => setR('wireFormat', value))
-            )}
-            {levels.length > 0 &&
-              head(
-                t('Wire values'),
-                null,
-                reset(() => setR('wireValues', null), overrides(reasoning, ovReasoning, 'wireValues'), t('Wire values'))
-              )}
-            {levels.map((level) => (
-              <div className="settings-custom-provider-key-row" key={level}>
-                <label htmlFor={`${idp}wire-${level}`}>{t('Wire value for {{level}}', { level })}</label>
-                <input
-                  id={`${idp}wire-${level}`}
-                  value={wireValues[level] ?? ''}
-                  disabled={saving}
-                  autoComplete="off"
-                  onChange={(event) => setR('wireValues', { ...wireValues, [level]: event.target.value })}
-                />
-              </div>
-            ))}
-            {switchRow(
-              t('Replay reasoning content'),
-              replay,
-              (next) => setR('replay', next),
-              reset(
-                () => setR('replay', null),
-                overrides(reasoning, ovReasoning, 'replay'),
-                t('Replay reasoning content')
-              )
-            )}
-            <span className="settings-model-label">{t('Extra request')}</span>
-            <RequestBodyField
-              id={`${idp}request`}
-              text={bodyText}
-              disabled={saving}
-              error={bodyError}
-              hint={t('JSON merged into this request; overrides provider.')}
-              onChange={(next) => {
-                setBodyText(next);
-                setError('');
-              }}
-            />
-            <ModelRequestHeaders
-              rows={headerRows}
-              disabled={saving}
-              onChange={(next) => {
-                setHeaderRows(next);
-                setError('');
-              }}
-            />
-          </RequestOptionsSection>
-          <div aria-live="polite">{error ? <ErrorNotice error={error} /> : null}</div>
-        </div>
-        <footer>
-          <button type="button" className="secondary" disabled={saving} onClick={close}>
-            {t('Cancel')}
-          </button>
-          <button type="button" disabled={saving || requestInvalid} onClick={() => void save()}>
-            {t('Save')}
-          </button>
-        </footer>
-      </section>
-    </div>
+          <Switch checked={replay} disabled={saving} optimistic={false} onChange={(next) => setR('replay', next)} />
+        </Row>
+        <RequestBodyField
+          text={bodyText}
+          disabled={saving}
+          error={bodyError}
+          hint={t('JSON merged into this request; overrides provider.')}
+          onChange={(next) => {
+            setBodyText(next);
+            setError('');
+          }}
+        />
+        <ModelRequestHeaders
+          rows={headerRows}
+          disabled={saving}
+          onChange={(next) => {
+            setHeaderRows(next);
+            setError('');
+          }}
+        />
+      </RequestOptionsSection>
+    </Dialog>
   );
 }

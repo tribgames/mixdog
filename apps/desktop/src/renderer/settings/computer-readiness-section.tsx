@@ -5,19 +5,14 @@ import type { DesktopApi, DesktopComputerReadiness } from '../../shared/contract
 import type { DesktopComputerInputAccess, DesktopPcAccessApproval } from '../../shared/contract-computer';
 import { ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { t } from '../i18n';
+import { Button } from '../ui/primitives';
 import {
   computerReadinessPending,
   computerReadinessRows,
   type ComputerReadinessIcon,
   type ComputerReadinessRow,
 } from './computer-readiness';
-import {
-  ExtensionAction,
-  ExtensionItemList,
-  ExtensionItemRow,
-  ExtensionNote,
-  ExtensionSection,
-} from './extension-detail';
+import { ExtensionItemList, ExtensionItemRow, ExtensionNote, ExtensionSection } from './extension-detail';
 
 type ReadinessApi = Partial<
   Pick<
@@ -181,9 +176,9 @@ export function ComputerReadinessSection({
             dataAttributes={{ 'data-readiness-row': row.id }}
             control={
               row.action ? (
-                <ExtensionAction disabled={busy !== null} onClick={() => void run(row)}>
+                <Button disabled={busy !== null} onClick={() => void run(row)}>
                   {row.action.kind === 'retry' ? t('Refresh') : row.action.label}
-                </ExtensionAction>
+                </Button>
               ) : undefined
             }
           />

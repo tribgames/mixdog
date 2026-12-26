@@ -1,0 +1,72 @@
+/* What lies on a release's picture and on its small card is pressed as glass: a pill, the X in a round of it. */
+:is(.release-glass, .is-poster .mx-dialog-close):not(#_) {
+  --h: 28px;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--h);
+  min-height: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  margin: 0;
+  padding: 0 8px 0 12px;
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  color: var(--glass-ink);
+  background: var(--glass);
+  box-shadow: var(--glass-edge);
+  font: var(--mx-weight-medium) var(--mx-font-meta) / 20px var(--mx-font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--mx-tracking-tight);
+  white-space: nowrap;
+  transition:
+    background-color var(--mx-motion-ink),
+    box-shadow var(--mx-motion-ink);
+}
+:is(.release-glass, .is-poster .mx-dialog-close):not(#_):hover {
+  color: var(--glass-ink);
+  background: var(--glass-hover);
+}
+:is(.release-glass, .is-poster .mx-dialog-close):not(#_):active {
+  background: var(--glass-press);
+}
+/* A long language gives way to the X beside it. */
+.release-glass:not(.mx-icon-button):not(#_) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.release-glass > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.release-glass b {
+  font-weight: var(--mx-weight-semibold);
+}
+.release-glass:not(.mx-icon-button) > svg {
+  flex: none;
+  color: var(--glass-sign);
+}
+:is(.release-glass.mx-icon-button, .is-poster .mx-dialog-close):not(#_) {
+  width: var(--h);
+  padding: 0;
+}
+:is(.release-glass.mx-icon-button, .is-poster .mx-dialog-close):not(#_) > svg {
+  width: 14px;
+  height: 14px;
+}
+html[data-mx-input="keyboard"] :is(.release-glass, .is-poster .mx-dialog-close):not(#_):focus-visible {
+  outline: 2px solid var(--glass-key);
+  outline-offset: 2px;
+}
+html[data-mixdog-mobile-tabs] :is(.release-glass, .is-poster .mx-dialog-close):not(#_) {
+  --h: 32px;
+}
+/* A finger's room around it. */
+html[data-mixdog-mobile-tabs] :is(.release-glass, .is-poster .mx-dialog-close)::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}

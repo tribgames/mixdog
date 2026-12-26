@@ -48,6 +48,13 @@ impl Inner {
         Ok(result)
     }
 
+    /// Gives the session root `folder` of a worktree made again its project's identity.
+    pub(super) async fn identify_restored(&self, record: &WorktreeRecord, folder: &str) {
+        if let Err(error) = self.host.copy_project_identity(&record.project_path, folder).await {
+            tracing::warn!(id = %record.id, "the restored worktree has no project identity: {error}");
+        }
+    }
+
     /// The turn runs in the folder it had: one the idle cleanup took is made again there, and one that cannot be refuses
     /// the turn as a session in recovery does.
     async fn ensure_checkout(&self, session: &str, view: &SessionView, cancel: &CancellationToken) -> Result<(), ScmFailure> {
@@ -57,9 +64,7 @@ impl Inner {
         match self.ops.wt.checkout_for_turn(std::path::Path::new(cwd), &self.ops.owner(session), cancel).await {
             Ok(restore::Checkout::Restored(record)) => {
                 self.ops.make_dir(cwd, cancel).await?;
-                if let Err(error) = self.host.copy_project_identity(&record.project_path, cwd).await {
-                    tracing::warn!(id = %record.id, "the restored worktree has no project identity: {error}");
-                }
+                self.identify_restored(&record, cwd).await;
                 self.host.checkout_restored(session).await;
                 Ok(())
             }

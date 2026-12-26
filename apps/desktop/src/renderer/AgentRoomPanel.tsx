@@ -1,5 +1,5 @@
 import { LogOut, Minus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import { type ReactNode, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ROOM_LIMITS,
   ROOM_MAX_MEMBERS,
@@ -8,15 +8,16 @@ import {
 import type { DesktopAgentRoomSummary } from '../shared/contract';
 import { confirmAction } from './app-confirm';
 import { RoomAvatar, RoomMemberFace, useRoomContacts } from './agent-room-parts';
-import { useAgentRoom } from './agent-room-store';
+import { takeAgentRoom, useAgentRoom } from './agent-room-store';
 import { closeRoomTabs, resetConversation } from './agent-profile-actions';
 import { usePublishDockPanelActions } from './dock-panel-actions';
 import type { DockAction } from './pane-dock-chrome';
 import { showLocalizedErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
-import { CompactSwitch } from './settings/capability-controls';
-import './settings/settings.css';
+import { Group, Row } from './ui/group';
+import { Button, IconButton } from './ui/primitives';
+import { Switch } from './ui/switch';
 import './routines.css';
 
 type LimitKey = 'maxRounds' | 'maxMessages';
@@ -38,36 +39,37 @@ function Stepper({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a <fieldset> brings its own border and padding into the row
     <span className="agent-room-stepper" role="group" aria-label={label}>
-      <button
-        type="button"
-        className="agent-room-icon-button"
-        aria-label={t('Decrease')}
+      <IconButton
+        size="sm"
+        icon={<Minus size={14} aria-hidden="true" />}
+        label={t('Decrease')}
         disabled={disabled || value <= min}
         onClick={() => onChange(value - 1)}
-      >
-        <Minus size={14} aria-hidden="true" />
-      </button>
+      />
       <b aria-live="polite">{value}</b>
-      <button
-        type="button"
-        className="agent-room-icon-button"
-        aria-label={t('Increase')}
+      <IconButton
+        size="sm"
+        icon={<Plus size={14} aria-hidden="true" />}
+        label={t('Increase')}
         disabled={disabled || value >= max}
         onClick={() => onChange(value + 1)}
-      >
-        <Plus size={14} aria-hidden="true" />
-      </button>
+      />
     </span>
   );
 }
 
 /** The room's mutations and its dock header menu (reset, leave, delete). */
-function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | undefined, active: boolean) {
+function useRoomPanelActions(
+  sessionId: string,
+  room: DesktopAgentRoomSummary,
+  leafId: string | undefined,
+  active: boolean
+) {
   const [busy, setBusy] = useState(false);
-  const act = async (action: string, args: unknown[]): Promise<boolean> => {
+  const act = async (action: string, args: unknown[], take?: (answer: unknown) => void): Promise<boolean> => {
     setBusy(true);
     try {
-      await window.mixdogDesktop?.agentRoomAction?.(action, args);
+      take?.(await window.mixdogDesktop?.agentRoomAction?.(action, args));
       return true;
     } catch (error) {
       showLocalizedErrorToast(error);
@@ -76,7 +78,12 @@ function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | und
       setBusy(false);
     }
   };
-  const update = (patch: Record<string, unknown>) => void act('update', [room.id, patch]);
+  const update = (patch: Record<string, unknown>) =>
+    act('update', [room.id, patch], (answer) => {
+      if (answer) takeAgentRoom(sessionId, answer as DesktopAgentRoomSummary);
+      // A change another device made of it meanwhile may leave the catalog as it was, and then none is sent.
+      window.dispatchEvent(new window.Event('mixdog:sessions-refresh'));
+    });
   const closeRoom = async (action: 'leave' | 'remove') => {
     if (await act(action, [room.id])) closeRoomTabs(room.id);
   };
@@ -133,25 +140,22 @@ function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | und
   return { busy, update };
 }
 
-function RoomPanelBody({ room, leafId, active }: { room: DesktopAgentRoomSummary; leafId?: string; active: boolean }) {
+function RoomPanelBody({
+  sessionId,
+  room,
+  leafId,
+  active,
+}: {
+  sessionId: string;
+  room: DesktopAgentRoomSummary;
+  leafId?: string;
+  active: boolean;
+}) {
   const { contacts, label } = useRoomContacts(true, room.memberNames);
   const [adding, setAdding] = useState(false);
-  const { busy, update } = useRoomPanelActions(room, leafId, active);
+  const { busy, update } = useRoomPanelActions(sessionId, room, leafId, active);
   const members = room.members.map(label);
   const invitable = contacts.filter((contact) => !room.members.includes(contact.agentId));
-  // A setting row, as on the Routines tab: the text takes the full width and
-  // wraps; the control sits on its own line under it, on the same left edge.
-  const setting = (title: string, description: string, control: ReactNode) => (
-    <div className="conn-row agent-room-setting">
-      <div className="conn-row-text">
-        <div className="conn-row-title">
-          <b>{title}</b>
-        </div>
-        <div className="conn-row-meta">{description}</div>
-      </div>
-      <div className="conn-row-actions">{control}</div>
-    </div>
-  );
   return (
     <div className="agent-profile agent-room-panel-body">
       <div className="agent-profile-hero">
@@ -161,41 +165,32 @@ function RoomPanelBody({ room, leafId, active }: { room: DesktopAgentRoomSummary
         <b className="agent-profile-name">{room.name}</b>
         <p className="agent-profile-description">{t('{{count}} members', { count: members.length })}</p>
       </div>
-      <section className="conn-group">
-        <div className="conn-group-head">
-          <h4>
-            {t('Members')}
-            <span>{members.length}</span>
-          </h4>
-          <button
-            type="button"
-            className="conn-btn conn-btn--sm"
+      <Group
+        title={`${t('Members')} ${members.length}`}
+        actions={
+          <Button
+            size="sm"
             aria-expanded={adding}
             disabled={busy || members.length >= ROOM_MAX_MEMBERS || invitable.length === 0}
             onClick={() => setAdding((open) => !open)}
           >
             {t('Add')}
-          </button>
-        </div>
-        <div className="conn-list">
-          {members.map((member) => (
-            <div key={member.id} className="agent-room-member">
-              <RoomMemberFace member={member} />
-              <span>{member.name}</span>
-              <button
-                type="button"
-                className="agent-room-icon-button"
-                aria-label={t('Remove {{name}}', { name: member.name })}
-                disabled={busy || members.length <= ROOM_MIN_MEMBERS}
-                onClick={() => update({ members: room.members.filter((id) => id !== member.id) })}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          ))}
-        </div>
+          </Button>
+        }
+      >
+        {members.map((member) => (
+          <Row key={member.id} size="sm" layout="auto" title={member.name} leading={<RoomMemberFace member={member} />}>
+            <IconButton
+              size="sm"
+              icon={<X size={14} aria-hidden="true" />}
+              label={t('Remove {{name}}', { name: member.name })}
+              disabled={busy || members.length <= ROOM_MIN_MEMBERS}
+              onClick={() => update({ members: room.members.filter((id) => id !== member.id) })}
+            />
+          </Row>
+        ))}
         {adding && (
-          <div className="conn-list agent-room-picks">
+          <div className="agent-room-picks">
             {invitable.map((contact) => (
               <button
                 key={contact.agentId}
@@ -204,57 +199,54 @@ function RoomPanelBody({ room, leafId, active }: { room: DesktopAgentRoomSummary
                 disabled={busy}
                 onClick={() => {
                   setAdding(false);
-                  update({ members: [...room.members, contact.agentId] });
+                  void update({ members: [...room.members, contact.agentId] });
                 }}
               >
                 <RoomMemberFace member={label(contact.agentId)} />
-                <span>
-                  <b>{contact.name}</b>
-                </span>
+                {contact.name}
               </button>
             ))}
           </div>
         )}
-      </section>
-      <section className="conn-group">
-        <div className="conn-group-head">
-          <h4>{t('Safety limits')}</h4>
-        </div>
-        <div className="conn-list">
-          {setting(
-            t('Turns per message'),
-            t('After you speak once, the bots go around at most this many times.'),
-            <Stepper
-              label={t('Turns per message')}
-              value={room.maxRounds}
-              limit="maxRounds"
-              disabled={busy}
-              onChange={(value) => update({ maxRounds: value })}
-            />
-          )}
-          {setting(
-            t('Replies at a time'),
-            t('Past this number, the room stops and asks whether to continue.'),
-            <Stepper
-              label={t('Replies at a time')}
-              value={room.maxMessages}
-              limit="maxMessages"
-              disabled={busy}
-              onChange={(value) => update({ maxMessages: value })}
-            />
-          )}
-          {setting(
-            t("See each other's work"),
-            t('On: bots also see the tool results the others got.'),
-            <CompactSwitch
-              label={t("See each other's work")}
-              checked={room.shareTools}
-              disabled={busy}
-              onChange={(value) => update({ shareTools: value })}
-            />
-          )}
-        </div>
-      </section>
+      </Group>
+      <Group title={t('Safety limits')}>
+        <Row
+          size="sm"
+          layout="auto"
+          title={t('Turns per message')}
+          description={t('After you speak once, the bots go around at most this many times.')}
+        >
+          <Stepper
+            label={t('Turns per message')}
+            value={room.maxRounds}
+            limit="maxRounds"
+            disabled={busy}
+            onChange={(value) => update({ maxRounds: value })}
+          />
+        </Row>
+        <Row
+          size="sm"
+          layout="auto"
+          title={t('Replies at a time')}
+          description={t('Past this number, the room stops and asks whether to continue.')}
+        >
+          <Stepper
+            label={t('Replies at a time')}
+            value={room.maxMessages}
+            limit="maxMessages"
+            disabled={busy}
+            onChange={(value) => update({ maxMessages: value })}
+          />
+        </Row>
+        <Row
+          size="sm"
+          layout="auto"
+          title={t("See each other's work")}
+          description={t('On: bots also see the tool results the others got.')}
+        >
+          <Switch checked={room.shareTools} disabled={busy} onChange={(value) => update({ shareTools: value })} />
+        </Row>
+      </Group>
     </div>
   );
 }
@@ -272,7 +264,7 @@ export function AgentRoomPanel({
   const room = useAgentRoom(sessionId);
   return (
     <div className="agent-room-panel" hidden={!active || undefined}>
-      {room ? <RoomPanelBody room={room} leafId={leafId} active={active} /> : <InitialSurface />}
+      {room ? <RoomPanelBody sessionId={sessionId} room={room} leafId={leafId} active={active} /> : <InitialSurface />}
     </div>
   );
 }

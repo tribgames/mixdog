@@ -1776,18 +1776,14 @@ impl Inner {
         if paths.is_empty() || clean(root).is_empty() {
             return Some(HashSet::new());
         }
-        let mut input = Vec::new();
-        for p in paths {
-            input.extend_from_slice(p.as_bytes());
-            input.push(0);
-        }
+        let input = super::ports::check_ignore_input(paths);
         let args = vec!["--no-optional-locks".to_owned(), "check-ignore".to_owned(), "--no-index".to_owned(), "-z".to_owned(), "--stdin".to_owned()];
         let opts = readonly_git_options(None);
         let out = self.git.run_with(root, &args, input, &opts).await.ok()?;
         if out.code != 0 && out.code != 1 {
             return None;
         }
-        Some(out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()).filter_map(|s| std::str::from_utf8(s).ok()).map(native_path_lookup_key).collect())
+        Some(super::ports::ignored_paths(&out.stdout).map(native_path_lookup_key).collect())
     }
 
     /// Check whether `paths` matched ALL `.gitignore` files (root and nested `sub/.gitignore`)

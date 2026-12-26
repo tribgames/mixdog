@@ -252,8 +252,8 @@ test('the swipe closes the panel from its tabs and from its routine list', async
   await page.evaluate(() => setSheet(true));
   await page.evaluate(() => settle());
   await page.evaluate(() => openRoutinesTab());
-  assert.ok(await page.evaluate(() => waitFor('.routines-pane .conn-list')), 'the routine list rendered');
-  const row = await page.evaluate(() => centerOf('.routines-pane .conn-list > *'));
+  assert.ok(await page.evaluate(() => waitFor('.routines-pane .routines-row')), 'the routine list rendered');
+  const row = await page.evaluate(() => centerOf('.routines-pane .routines-row'));
   await touch(cdp, row, [row[0] + 300, row[1]], 6, 15);
   await page.evaluate(() => settle());
   assert.equal((await page.evaluate(() => state())).open, 'false', 'started over the routine list');
@@ -291,8 +291,8 @@ test('a vertical drag inside the panel scrolls it and never closes it', async (t
   const page = await launch(t, { phone: true });
   const cdp = await page.createCDPSession();
   await page.evaluate(() => openRoutinesTab());
-  await page.evaluate(() => waitFor('.routines-pane .conn-list'));
-  const row = await page.evaluate(() => centerOf('.routines-pane .conn-list > *'));
+  await page.evaluate(() => waitFor('.routines-pane .routines-row'));
+  const row = await page.evaluate(() => centerOf('.routines-pane .routines-row'));
   await touch(cdp, row, [row[0] + 15, row[1] - 300], 8, 15);
   await page.evaluate(() => settle());
   const after = await page.evaluate(() => state());

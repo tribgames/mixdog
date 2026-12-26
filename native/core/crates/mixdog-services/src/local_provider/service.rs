@@ -15,6 +15,7 @@ use super::provider::{LocalProvider, ProviderError};
 use super::request_queue::local_idle_ttl_seconds;
 use crate::params;
 use mixdog_core_base::support::failed;
+use mixdog_protocol::DomainErrorDetail;
 
 /// Where the provider's persisted settings live (the config layer).
 #[async_trait]
@@ -46,13 +47,20 @@ impl From<RuntimeUpdateError> for CoreError {
 
 impl From<ProviderError> for CoreError {
     fn from(e: ProviderError) -> Self {
+        let message = e.to_string();
         match e {
             // Node's `TypeError` text is what the window shows; `invalidParams` would drop it.
-            ProviderError::Invalid(m) => failed("localProvider", m),
+            ProviderError::Invalid(_) => failed("localProvider", message),
             // The `[local-provider] …` text is what Node's error carries to the caller.
-            ProviderError::Failed(message) => {
+            ProviderError::Failed(_) => {
                 CoreError::DomainError { domain: "localProvider".into(), code: Some("localProviderFailed".into()), message: Some(message.into()), detail: None }
             }
+            ProviderError::DiskCritical(free_bytes) => CoreError::DomainError {
+                domain: "localProvider".into(),
+                code: Some("LOCAL_PROVIDER_DISK_CRITICAL".into()),
+                message: Some(message.into()),
+                detail: Some(Box::new(DomainErrorDetail::DiskCritical { free_bytes })),
+            },
         }
     }
 }

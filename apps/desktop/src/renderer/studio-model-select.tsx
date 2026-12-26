@@ -1,9 +1,9 @@
 // The Studio's model picker: the model catalog opened straight from its trigger. In the session panel the
-// trigger reads like the panel's other selects and the catalog stands on the row's own edges (onAnchorEdges);
+// trigger is a field named by its row and the catalog stands on the row's own edges (onAnchorEdges);
 // under the composer it is the model button and the catalog opens over it; in Settings it is a settings select
 // and the catalog opens under it. A phone shows it as a sheet.
 import { ChevronDown, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type MouseEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { onAnchorEdges } from './anchored-panel';
@@ -18,6 +18,7 @@ import { currentViewport, preferredFlyoutWidth, ROUTE_MODEL_FLYOUT_MAX_HEIGHT } 
 import type { StudioAutoChoice, StudioModelEntry } from './studio-route-menu-model';
 import { StudioModelPane } from './studio-route-menu-panes';
 import { useSurfaceActive } from './surface-activity';
+import { PickerTrigger } from './ui/select';
 import { useStudioViewportRelayout } from './use-studio-route-menu-panels';
 
 export function StudioModelSelect({
@@ -67,7 +68,7 @@ export function StudioModelSelect({
       setBox(routeSheetBox(rect, ROUTE_MODEL_FLYOUT_MAX_HEIGHT, currentViewport(node), width, placement, 'end'));
       return;
     }
-    const row = { left: rect.left, width: rect.width };
+    const row = (node.closest('.mx-row') ?? node).getBoundingClientRect();
     setBox(
       onAnchorEdges(
         routeSheetBox(rect, ROUTE_MODEL_FLYOUT_MAX_HEIGHT, currentViewport(node), row.width, 'below', 'start'),
@@ -118,80 +119,97 @@ export function StudioModelSelect({
   }, [open, sheet]);
 
   const label = auto?.selected ? auto.label : current?.label || model || placeholder || t('Select model');
-  let rootClass = 'mx-select-root session-rail-select studio-rail-model';
-  if (composer) rootClass = 'studio-model-menu';
-  else if (place === 'settings') rootClass = 'mx-select-root extensions-select studio-settings-model';
-  return (
-    <div className={rootClass} data-trigger-style={composer ? undefined : 'default'}>
-      <button
-        ref={trigger}
-        type="button"
-        className={composer ? 'studio-model-trigger' : 'mx-select-trigger'}
-        disabled={disabled}
-        aria-label={ariaLabel || t('Generation model')}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          clickGuard.markPointerActivation();
-          toggle();
-        }}
-        onClick={(event) => {
-          if (clickGuard.consumePointerClick()) return;
-          if (event.detail !== 0) return;
-          toggle();
-        }}
-        onPointerCancel={clickGuard.clearPointerActivation}
+  const provider = current && !current.unavailable && !auto?.selected ? current.laneLabel : '';
+  const press = {
+    ref: trigger,
+    disabled,
+    onPointerDown: (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      clickGuard.markPointerActivation();
+      toggle();
+    },
+    onClick: (event: MouseEvent) => {
+      if (clickGuard.consumePointerClick()) return;
+      if (event.detail !== 0) return;
+      toggle();
+    },
+    onPointerCancel: clickGuard.clearPointerActivation,
+  };
+  const catalog =
+    box &&
+    createPortal(
+      <div
+        ref={panel}
+        className="route-sheet-flyout route-sheet-flyout--model model-catalog-panel"
+        role="menu"
+        aria-label={t('Model')}
+        style={sheet ? undefined : routePanelStyle(box)}
+        data-placement={box.placement}
+        data-state="open"
+        data-phone-sheet={sheet ? 'tall' : undefined}
       >
-        {composer ? (
-          <>
-            <span>{label}</span>
-            <ChevronDown size={14} aria-hidden="true" />
-          </>
-        ) : (
-          <>
-            <span className="mx-select-leading">
-              <Sparkles size={14} aria-hidden="true" />
-            </span>
-            <span className="mx-select-value">{label}</span>
-            {current && !current.unavailable && !auto?.selected && (
-              <span className="studio-rail-value">{current.laneLabel}</span>
-            )}
-            <MxIcon name="chevron-down" size={16} />
-          </>
-        )}
+        {sheet && <PhoneSheetHead title={t('Model')} />}
+        <StudioModelPane
+          entries={entries}
+          lane={lane}
+          model={model}
+          auto={auto}
+          emptyText={emptyText}
+          modelQuery={modelQuery}
+          setModelQuery={setModelQuery}
+          onSelect={onSelect}
+          closeAll={picked}
+          catalogBox={sheet ? null : box}
+          trigger={trigger}
+          brandPanel={brandPanel}
+          brandEscape={brandEscape}
+        />
+      </div>,
+      document.body
+    );
+  if (place === 'rail') {
+    return (
+      <>
+        <PickerTrigger
+          {...press}
+          size="sm"
+          label={ariaLabel}
+          open={open}
+          data-tooltip={provider ? `${label} · ${provider}` : undefined}
+        >
+          {label}
+        </PickerTrigger>
+        {catalog}
+      </>
+    );
+  }
+  const name = {
+    'aria-label': ariaLabel || t('Generation model'),
+    'aria-haspopup': 'menu',
+    'aria-expanded': open,
+  } as const;
+  if (composer) {
+    return (
+      <div className="studio-model-menu">
+        <button {...press} {...name} type="button" className="studio-model-trigger">
+          <span>{label}</span>
+          <ChevronDown size={14} aria-hidden="true" />
+        </button>
+        {catalog}
+      </div>
+    );
+  }
+  return (
+    <div className="mx-select-root extensions-select studio-settings-model" data-trigger-style="default">
+      <button {...press} {...name} type="button" className="mx-select-trigger">
+        <span className="mx-select-leading">
+          <Sparkles size={14} aria-hidden="true" />
+        </span>
+        <span className="mx-select-value">{label}</span>
+        {provider && <span className="studio-rail-value">{provider}</span>}
+        <MxIcon name="chevron-down" size={16} />
       </button>
-      {box &&
-        createPortal(
-          <div
-            ref={panel}
-            className="route-sheet-flyout route-sheet-flyout--model model-catalog-panel"
-            role="menu"
-            aria-label={t('Model')}
-            style={sheet ? undefined : routePanelStyle(box)}
-            data-placement={box.placement}
-            data-state="open"
-            data-phone-sheet={sheet ? 'tall' : undefined}
-          >
-            {sheet && <PhoneSheetHead title={t('Model')} />}
-            <StudioModelPane
-              entries={entries}
-              lane={lane}
-              model={model}
-              auto={auto}
-              emptyText={emptyText}
-              modelQuery={modelQuery}
-              setModelQuery={setModelQuery}
-              onSelect={onSelect}
-              closeAll={picked}
-              catalogBox={sheet ? null : box}
-              trigger={trigger}
-              brandPanel={brandPanel}
-              brandEscape={brandEscape}
-            />
-          </div>,
-          document.body
-        )}
+      {catalog}
     </div>
   );
 }

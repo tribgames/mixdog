@@ -68,22 +68,8 @@
   align-items: center;
   gap: 12px;
 }
-/* Switching policy: "Switch <policy> ⌄" opens the policy menu below. */
-.provider-accounts-policy {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px 0 10px !important;
-  font-size: var(--mx-font-meta);
-  white-space: nowrap;
-}
-.provider-accounts-policy .k {
+.provider-accounts-policy-lead {
   color: var(--mx-text-muted);
-}
-.provider-accounts-policy svg {
-  width: 14px;
-  height: 14px;
-  flex: none;
 }
 .row-overflow-menu.provider-accounts-policy-menu {
   width: 320px;
@@ -116,30 +102,6 @@
   line-height: 16px;
   white-space: normal;
   overflow-wrap: anywhere;
-}
-.provider-account-add-button {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-icon-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.provider-account-add-button:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.provider-account-add-button:active:not(:disabled) {
-  background: var(--mx-pressed);
-}
-.provider-account-add-button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 
 .provider-accounts-list {
@@ -241,9 +203,6 @@
   align-items: center;
   gap: 8px;
 }
-.provider-account-title > .settings-status {
-  flex: none;
-}
 .provider-account-name {
   min-width: 0;
   max-width: 100%;
@@ -316,18 +275,6 @@
   width: auto;
   max-width: none;
   margin-left: auto;
-}
-/* An account's actions are the app's secondary button: the hairline ring on
-   the sheet's own surface, one line at the compact 28px step on every width. */
-.provider-account-row > .settings-resource-actions .settings-action {
-  min-height: var(--mx-control-sm);
-  padding-inline: var(--mx-space-2);
-  background: var(--mx-btn-bg);
-  box-shadow: var(--mx-btn-ring);
-  white-space: nowrap;
-}
-.provider-account-row > .settings-resource-actions .settings-action:hover:not(:disabled) {
-  background: var(--mx-btn-bg-hover);
 }
 /* Usage: its own block under the name line, aligned with the name. Each quota
    window reads like the rail usage popup's meter: label · reset · percent on
@@ -466,13 +413,10 @@
     min-width: 0;
   }
 }
-/* Narrowest card: drop the account count, the "Switch" prefix, the refresh
-   button (only with several accounts, where the policy menu carries it) and
-   per-row "Use" (tapping the row still selects). */
+/* Narrowest card: drop the account count and the "Switch" prefix. */
 @container (max-width: 380px) {
   .provider-accounts-heading > small,
-  .provider-accounts-policy .k,
-  .provider-account-use {
+  .provider-accounts-policy-lead {
     display: none !important;
   }
   .provider-accounts-heading,
@@ -482,10 +426,6 @@
 }
 .settings-custom-providers .settings-group-head {
   align-items: center;
-}
-.settings-custom-providers .settings-group-head > .extensions-action {
-  width: 28px;
-  padding: 0;
 }
 /* Providers without a connected account: one card, one compact row each. */
 .provider-accounts-sublabel {

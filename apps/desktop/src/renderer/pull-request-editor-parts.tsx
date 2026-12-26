@@ -18,6 +18,7 @@ import {
   splitPrDiff,
 } from './pull-requests-model';
 import { emptyStateHost } from './empty-state-host';
+import type { tabPanel } from './ui/segments';
 
 /** The pull request's detail, its per-file diffs and the checked-out branch,
  *  reloaded when eload is called or an action run through un succeeds. */
@@ -78,13 +79,17 @@ export function usePullRequestDetail(projectPath: string, number: number, active
   return { detail, detailError, diffs, currentBranch, openFile, setOpenFile, busy, run, reload };
 }
 
+type Panel = ReturnType<typeof tabPanel>;
+
 export function PullRequestConversationPanel({
+  panel,
   detail,
   projectPath,
   number,
   active,
   onSubmitted,
 }: {
+  panel: Panel;
   detail: DesktopPullRequestDetail;
   projectPath: string;
   number: number;
@@ -92,7 +97,7 @@ export function PullRequestConversationPanel({
   onSubmitted(): void;
 }) {
   return (
-    <div className="dock-pr-panel dock-pr-conversation-panel" role="tabpanel" data-pr-detail-panel="conversation">
+    <div {...panel} className="dock-pr-panel dock-pr-conversation-panel">
       <section className="dock-pr-description">
         <header>
           <AuthorIcon login={detail.author} />
@@ -156,7 +161,7 @@ export function PullRequestConversationPanel({
   );
 }
 
-export function PullRequestChecksPanel({ detail }: { detail: DesktopPullRequestDetail }) {
+export function PullRequestChecksPanel({ panel, detail }: { panel: Panel; detail: DesktopPullRequestDetail }) {
   let checksTone: 'pending' | 'failing' | 'passing' = 'passing';
   if (detail.checks.pending > 0) checksTone = 'pending';
   else if (detail.checks.failing > 0) checksTone = 'failing';
@@ -165,7 +170,7 @@ export function PullRequestChecksPanel({ detail }: { detail: DesktopPullRequestD
   else if (detail.checks.failing > 0) checksLabel = t('{{count}} checks failing', { count: detail.checks.failing });
   else if (detail.checks.pending > 0) checksLabel = t('{{count}} checks pending', { count: detail.checks.pending });
   return (
-    <div className="dock-pr-panel dock-pr-checks-panel" role="tabpanel" data-pr-detail-panel="checks">
+    <div {...panel} className="dock-pr-panel dock-pr-checks-panel">
       <section className="dock-pr-check-card">
         <header>
           <span className="dock-pr-check-state" data-checks={checksTone} aria-hidden="true" />
@@ -238,18 +243,20 @@ export function PullRequestChecksPanel({ detail }: { detail: DesktopPullRequestD
 }
 
 export function PullRequestFilesPanel({
+  panel,
   detail,
   diffs,
   openFile,
   onOpenFile,
 }: {
+  panel: Panel;
   detail: DesktopPullRequestDetail;
   diffs: Map<string, string> | null;
   openFile: string;
   onOpenFile(path: string): void;
 }) {
   return (
-    <div className="dock-pr-files-panel" role="tabpanel" data-pr-detail-panel="files">
+    <div {...panel} className="dock-pr-files-panel">
       <header className="dock-pr-files-summary">
         <div>
           <b>{t('Files changed')}</b>

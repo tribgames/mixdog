@@ -86,38 +86,10 @@
   background: var(--mx-hover);
   outline: 0;
 }
-/* Preview | Rich | Source: one compact segmented control in the file header
-   (main-tab breadcrumb row and side-dock file header alike). */
+/* Preview | Rich | Source in the file header (main-tab breadcrumb row and side-dock file header alike). */
 .editor-view-switch {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 1px;
-  gap: 1px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-hover);
-}
-.editor-view-switch button {
-  height: 20px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  background: transparent;
-  color: var(--mx-text-muted);
-  font: inherit;
-  font-size: var(--mx-font-minor);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.editor-view-switch button:hover,
-.editor-view-switch button:focus-visible {
-  color: var(--mx-text);
-  outline: 0;
-}
-.editor-view-switch button[aria-checked="true"] {
-  color: var(--mx-text);
-  background: var(--mx-sheet-ink, var(--mx-workspace-sheet));
+  display: flex;
 }
 .editor-view-switch + .editor-breadcrumb-actions {
   margin-left: 4px;
@@ -198,21 +170,6 @@
 .editor-pane-rich-notice span {
   flex: 1;
   min-width: 0;
-}
-.editor-pane-rich-notice button {
-  border: 0;
-  padding: 0 6px;
-  height: 20px;
-  border-radius: var(--mx-radius-sm);
-  background: transparent;
-  color: var(--mx-text);
-  font: inherit;
-  cursor: pointer;
-}
-.editor-pane-rich-notice button:hover,
-.editor-pane-rich-notice button:focus-visible {
-  background: var(--mx-hover);
-  outline: 0;
 }
 .editor-breadcrumbs {
   height: 30px;
@@ -406,14 +363,6 @@
 .editor-pane-recovery > span {
   min-width: 0;
   flex: 1;
-}
-.editor-pane-recovery button {
-  border: var(--mx-hairline) solid transparent;
-  background: var(--mx-action-bg);
-  font-size: var(--mx-font-minor);
-  padding: 2px 8px;
-  border-radius: var(--mx-radius-md);
-  cursor: pointer;
 }
 .editor-pane-body {
   flex: 1;
@@ -934,18 +883,6 @@
   background: var(--mx-sheet-ink, var(--mx-workspace-sheet));
   font-size: var(--mx-font-code);
 }
-.editor-pane-preview-error button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: var(--mx-hairline) solid transparent;
-  background: var(--mx-action-bg);
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  padding: 4px 10px;
-  border-radius: var(--mx-radius-md);
-  cursor: pointer;
-}
 /* Document pages: one scroller of images, sized before they arrive so the
    scrollbar never jumps as a page paints. */
 .editor-pane-document {
@@ -1001,15 +938,6 @@
   background: var(--mx-grey-50);
   border: var(--mx-hairline) solid var(--mx-border-muted);
 }
-.editor-pane-document-page-error button {
-  border: var(--mx-hairline) solid transparent;
-  background: var(--mx-action-bg);
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  padding: 4px 10px;
-  border-radius: var(--mx-radius-md);
-  cursor: pointer;
-}
 .editor-pane-document-page img {
   display: block;
   width: 100%;
@@ -1019,35 +947,11 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-code);
 }
-.editor-pane-notice button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: var(--mx-hairline) solid transparent;
-  background: var(--mx-action-bg);
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  padding: 4px 10px;
-  border-radius: var(--mx-radius-md);
-  cursor: pointer;
-}
 .editor-pane-notice-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-}
-.editor-pane-notice button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  font-weight: var(--mx-weight-semibold);
-}
-.editor-pane-notice button.primary:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
-}
-.editor-pane-notice button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 .editor-pane-password {
   display: flex;
@@ -1059,19 +963,6 @@
 }
 .editor-pane-password p {
   margin: 0;
-}
-.editor-pane-password input {
-  width: 100%;
-  min-width: 220px;
-  padding: 5px 8px;
-  border: var(--mx-hairline) solid var(--mx-border-strong);
-  border-radius: var(--mx-radius-md);
-  background: transparent;
-  color: var(--mx-text);
-  font: inherit;
-}
-.editor-pane-password-wrong {
-  color: var(--mx-danger);
 }
 .editor-pane-spinner {
   animation: var(--mx-motion-spin);
@@ -1225,10 +1116,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.workbench-unsaved-dialog > footer button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
 @media (max-width: 760px) {
   .workbench-quick-access-layer {
     padding-top: max(8px, calc(env(titlebar-area-height, 0px) + 8px));
@@ -1279,39 +1166,6 @@ html[data-mixdog-mobile-tabs] .editor-call-hierarchy {
 html[data-mixdog-mobile-tabs] .editor-call-hierarchy-tree > [role="treeitem"],
 html[data-mixdog-mobile-tabs] .editor-call-hierarchy-row {
   height: var(--mx-touch, 44px);
-}
-/* ReviewPane header Git actions (push, clean push). */
-.dock-git-sync {
-  padding: 2px 7px;
-  border: 0;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: var(--mx-pressed);
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.dock-git-sync:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.dock-git-sync:disabled {
-  cursor: default;
-}
-.dock-git-clean-push {
-  align-self: center;
-  min-height: 26px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-regular);
-  cursor: pointer;
-}
-.dock-git-clean-push:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 /* Session terminal roots keep one stable xterm tree parked outside the pane.
    Unlike Browser Use, the terminal preserves its last measured grid while

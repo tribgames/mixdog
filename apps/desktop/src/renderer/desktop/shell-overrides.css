@@ -262,21 +262,12 @@ html[data-mixdog-mobile-tabs] .workbench-side-panel-tabs button,
 html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-pane .schedules-row.utilities-row,
 html[data-mixdog-mobile-tabs] .session-sidebar-panels .schedules-row.utilities-row,
 html[data-mixdog-mobile-tabs] .sidebar-section-toolbar button,
-html[data-mixdog-mobile-tabs] .review-style-toggle button,
 html[data-mixdog-mobile-tabs] .dock-scm-branch-button,
 html[data-mixdog-mobile-tabs] .dock-scm-remote-button,
-html[data-mixdog-mobile-tabs] .extensions-action,
-html[data-mixdog-mobile-tabs] .dock-scm-commit-summary,
 html[data-mixdog-mobile-tabs] .schedules-dialog input:not([type="checkbox"]):not([type="radio"]),
-html[data-mixdog-mobile-tabs] .settings-oauth-dialog button,
 html[data-mixdog-mobile-tabs] .stats-grains > button,
 html[data-mixdog-mobile-tabs] .doctor-surface-actions > button,
 html[data-mixdog-mobile-tabs] .doctor-check-fix,
-html[data-mixdog-mobile-tabs] .settings-custom-models > summary,
-html[data-mixdog-mobile-tabs] .settings-model-check,
-html[data-mixdog-mobile-tabs] .agent-instruction-head > button,
-html[data-mixdog-mobile-tabs] .settings-feedback-attach,
-html[data-mixdog-mobile-tabs] .settings-feedback-kinds label,
 html[data-mixdog-mobile-tabs] .settings-changelog-list button[aria-expanded],
 html[data-mixdog-mobile-tabs] .mx-routine-older button,
 html[data-mixdog-mobile-tabs] .dock-scm-branch-main,
@@ -311,8 +302,7 @@ html[data-mixdog-mobile-tabs]
     .dock-scm-context-pin,
     .changes-file-open,
     .starter-guide-close,
-    .stats-period-arrow,
-    .dock-scm-branch-action
+    .stats-period-arrow
   ) {
   min-width: var(--mx-touch-min);
   min-height: var(--mx-touch-min);
@@ -322,11 +312,6 @@ html[data-mixdog-mobile-tabs]
    that hangs past the face. */
 html[data-mixdog-mobile-tabs]
   :is(
-    .settings-action,
-    .extensions-action,
-    .settings-form-controls button,
-    .settings-provider-secret button,
-    .provider-account-add-button,
     .mx-routine-more,
     .mx-routine-trigger-name,
     .mx-routine-action,
@@ -350,11 +335,6 @@ html[data-mixdog-mobile-tabs]
 }
 html[data-mixdog-mobile-tabs]
   :is(
-    .settings-action,
-    .extensions-action,
-    .settings-form-controls button,
-    .settings-provider-secret button,
-    .provider-account-add-button,
     .mx-routine-more,
     .mx-routine-trigger-name,
     .mx-routine-action,
@@ -385,18 +365,7 @@ html[data-mixdog-mobile-tabs] :is(.visualize-media-pin, .session-outputs-close):
 html[data-mixdog-mobile-tabs] .live-activity-reasoning .thinking-disclosure summary::after {
   inset: calc(100% + 4px - var(--mx-touch-min)) min(0px, calc((100% - var(--mx-touch-min)) / 2)) -4px;
 }
-/* On the Settings page a row's action, an icon action and an account's + sit
-   beside the row's content: the face takes the 36px row tier (the icons
-   square), the frame above the 40dp hit. */
-html[data-mixdog-mobile-tabs] .mixdog-settings :is(.settings-action, .extensions-action) {
-  min-height: var(--mx-touch-row);
-}
-html[data-mixdog-mobile-tabs] .mixdog-settings :is(.provider-account-add-button, .extensions-action[data-tooltip]) {
-  width: var(--mx-touch-row);
-  height: var(--mx-touch-row);
-}
-html[data-mixdog-mobile-tabs] .browser-tab-new,
-html[data-mixdog-mobile-tabs] .settings-feedback-attach {
+html[data-mixdog-mobile-tabs] .browser-tab-new {
   min-width: var(--mx-touch-min);
 }
 html[data-mixdog-mobile-tabs] .starter-guide-close {
@@ -482,15 +451,6 @@ html[data-mixdog-mobile-tabs] .settings-resource-control .settings-resource-acti
   width: 100%;
   justify-content: flex-start;
 }
-html[data-mixdog-mobile-tabs] .settings-resource-control .settings-provider-secret {
-  width: 100%;
-  flex-wrap: nowrap;
-  justify-content: flex-start;
-}
-html[data-mixdog-mobile-tabs] .settings-resource-control .settings-provider-secret input {
-  flex: 1 1 0;
-  width: auto;
-}
 html[data-mixdog-mobile-tabs] .provider-account-row {
   flex-wrap: wrap;
   row-gap: 4px;
@@ -525,7 +485,7 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .mixdog-settings__row-title {
 }
 
 /* Dialog text fields take the same touch minimum as the settings fields. */
-html[data-mixdog-mobile-tabs] .mx-dialog :is(.mx-input, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+html[data-mixdog-mobile-tabs] .mx-dialog input:not([type="checkbox"], [type="radio"], [type="range"]) {
   min-height: var(--mx-touch-min);
 }
 
@@ -611,28 +571,4 @@ html[data-mixdog-mobile-tabs] .remote-pc-menu {
 }
 html[data-mixdog-mobile-tabs] .remote-pc-item {
   min-height: var(--mx-touch-min);
-}
-
-/* Source Control / Search / Explorer dock, dialogs: phone tap targets. */
-html[data-mixdog-mobile-tabs] .dock-scm-tab-bar,
-html[data-mixdog-mobile-tabs] .workbench-search-mode {
-  height: var(--mx-touch-min);
-}
-html[data-mixdog-mobile-tabs] .dock-scm-tab,
-html[data-mixdog-mobile-tabs] .workbench-search-mode button {
-  height: 100%;
-  min-height: var(--mx-touch-min);
-}
-html[data-mixdog-mobile-tabs] .dock-scm-tab[aria-checked="true"]::after,
-html[data-mixdog-mobile-tabs] .workbench-search-mode button[aria-selected="true"]::after {
-  bottom: 0;
-}
-
-/* OAuth login dialog: in phone landscape the card is taller than the viewport, so scroll it instead of clipping the footer. */
-html[data-mixdog-mobile-tabs] .settings-oauth-dialog {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-dialog > * {
-  flex-shrink: 0;
 }

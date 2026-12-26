@@ -17,6 +17,10 @@ import {
   type GithubSection,
 } from './github-model';
 import { emptyStateHost } from '../empty-state-host';
+import { Field } from '../ui/field';
+import { TextField } from '../ui/fields';
+import { Button } from '../ui/primitives';
+import { Select } from '../ui/select';
 import './github.css';
 
 export function GithubPanel({
@@ -231,26 +235,27 @@ export function GithubPanel({
           setHostname(hostDraft.trim() || 'github.com');
         }}
       >
-        <label>
-          <span>{t('Repository (owner/name)')}</span>
-          <input
+        <Field label={t('Repository (owner/name)')}>
+          <TextField
+            size="sm"
             value={repoDraft}
             placeholder={t('Current Project')}
             disabled={busy}
-            onChange={(event) => setRepoDraft(event.currentTarget.value)}
+            onChange={setRepoDraft}
           />
-        </label>
-        <label>
-          <span>{t('GitHub host')}</span>
-          <input value={hostDraft} disabled={busy} onChange={(event) => setHostDraft(event.currentTarget.value)} />
-        </label>
-        <button type="submit" disabled={busy}>
-          {t('Apply')}
-        </button>
+        </Field>
+        <Field label={t('GitHub host')}>
+          <TextField size="sm" value={hostDraft} disabled={busy} onChange={setHostDraft} />
+        </Field>
+        <div className="github-form-actions">
+          <Button size="sm" type="submit" disabled={busy}>
+            {t('Apply')}
+          </Button>
+        </div>
       </form>
       <div className="github-actions">
-        <button
-          type="button"
+        <Button
+          size="sm"
           disabled={busy || loading}
           onClick={() => {
             setDetail(null);
@@ -258,47 +263,50 @@ export function GithubPanel({
           }}
         >
           {t('Refresh')}
-        </button>
+        </Button>
         {section === 'repositories' && (
           <>
-            <button type="button" disabled={busy} onClick={() => beginForm({ action: 'repo.create', repo: '' })}>
+            <Button size="sm" disabled={busy} onClick={() => beginForm({ action: 'repo.create', repo: '' })}>
               {t('Create repository')}
-            </button>
-            <button type="button" disabled={busy} onClick={() => beginForm({ action: 'repo.clone' })}>
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => beginForm({ action: 'repo.clone' })}>
               {t('Clone repository')}
-            </button>
+            </Button>
           </>
         )}
         {section === 'issues' && (
           <>
-            <select
-              aria-label={t('Issue state')}
+            <Select
+              size="sm"
+              width={96}
+              label={t('Issue state')}
               value={state}
               disabled={busy}
-              onChange={(event) => {
+              options={[
+                { value: 'open', label: t('State: Open') },
+                { value: 'closed', label: t('Closed') },
+                { value: 'all', label: t('All') },
+              ]}
+              onChange={(value) => {
                 setPage(1);
-                setState(event.currentTarget.value as typeof state);
+                setState(value);
                 setDetail(null);
               }}
-            >
-              <option value="open">{t('State: Open')}</option>
-              <option value="closed">{t('Closed')}</option>
-              <option value="all">{t('All')}</option>
-            </select>
-            <button type="button" disabled={busy} onClick={() => beginForm({ action: 'issue.create' })}>
+            />
+            <Button size="sm" disabled={busy} onClick={() => beginForm({ action: 'issue.create' })}>
               {t('Create issue')}
-            </button>
+            </Button>
           </>
         )}
         {section === 'releases' && (
-          <button type="button" disabled={busy} onClick={() => beginForm({ action: 'release.create' })}>
+          <Button size="sm" disabled={busy} onClick={() => beginForm({ action: 'release.create' })}>
             {t('Create release')}
-          </button>
+          </Button>
         )}
         {section === 'workflows' && (
-          <button type="button" disabled={busy} onClick={() => beginForm({ action: 'workflow.run' })}>
+          <Button size="sm" disabled={busy} onClick={() => beginForm({ action: 'workflow.run' })}>
             {t('Run workflow')}
-          </button>
+          </Button>
         )}
       </div>
       {error && <ErrorNotice {...screenNoticeProps(error)} alone={!form && !detail && items.length === 0} />}
@@ -333,9 +341,9 @@ export function GithubPanel({
             }}
           />
           {moreComments && (
-            <button type="button" disabled={busy} onClick={() => loadMoreComments(detail)}>
+            <Button size="sm" disabled={busy} onClick={() => loadMoreComments(detail)}>
               {t('Load more comments')}
-            </button>
+            </Button>
           )}
           {logs !== null && (
             <section>
@@ -377,13 +385,13 @@ export function GithubPanel({
             </div>
           )}
           <div className="github-actions">
-            <button type="button" disabled={busy || loading || page <= 1} onClick={() => setPage((value) => value - 1)}>
+            <Button size="sm" disabled={busy || loading || page <= 1} onClick={() => setPage((value) => value - 1)}>
               {t('Previous')}
-            </button>
+            </Button>
             <span>{t('Page {{page}}', { page })}</span>
-            <button type="button" disabled={busy || loading || !hasMore} onClick={() => setPage((value) => value + 1)}>
+            <Button size="sm" disabled={busy || loading || !hasMore} onClick={() => setPage((value) => value + 1)}>
               {t('Next')}
-            </button>
+            </Button>
           </div>
         </>
       )}

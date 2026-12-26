@@ -10,7 +10,7 @@ use mixdog_js::value_to_string;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::JsonPost;
+use super::adapter_http::{JsonPost, read_status, with_job};
 use super::download::{AdapterError, Limits, PublicFetch, download_gemini_media, parse_json_body};
 use super::gemini_image::encode_uri_component;
 use super::image_api::truthy;
@@ -26,9 +26,7 @@ const BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const OMNI_TIMEOUT: Duration = Duration::from_secs(600);
 const POLL_INTERVAL_MS: u64 = 8_000;
 const TOTAL_TIMEOUT_MS: i64 = 900_000;
-/// Submission and each poll need their own ceiling: an unbounded request keeps the 15-minute
-/// budget from ever starting (or ever ending).
-const REQUEST_TIMEOUT_MS: i64 = 60_000;
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What a generation returns.
 #[derive(Debug, Clone, PartialEq)]
@@ -226,12 +224,10 @@ async fn via_veo(
         parameters.insert("durationSeconds".into(), json!(duration));
     }
 
-    // The budget starts at submission, not after it: a hung predictLongRunning POST would
-    // otherwise run without any ceiling of its own.
+    // The budget starts at submission, not after it.
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
-    let bounded = || Duration::from_millis((deadline - pacer.now()).clamp(1, REQUEST_TIMEOUT_MS) as u64);
     let body = json!({ "instances": [Value::Object(instance)], "parameters": Value::Object(parameters.clone()) });
-    let started = http.post(&endpoint, &headers, &body, bounded(), cancel).await.map_err(AdapterError::from_http)?;
+    let started = http.post(&endpoint, &headers, &body, START_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !is_ok(started.status) {
         return Err(upstream_error("Veo video", started.status, &started.body).into());
     }
@@ -239,20 +235,14 @@ async fn via_veo(
     let Some(name) = operation.get("name").filter(|n| truthy(Some(n))).map(value_to_string) else {
         return Err(media("Veo returned no operation name".to_owned(), "MEDIA_UPSTREAM_FAILED", 502));
     };
+    let url = format!("{BASE_URL}/{name}");
 
     loop {
-        if cancel.is_cancelled() {
-            return Err(media("canceled".to_owned(), "MEDIA_CANCELED", 499));
-        }
-        if pacer.now() > deadline {
-            return Err(media("Veo poll budget exceeded".to_owned(), "MEDIA_TIMEOUT", 504));
-        }
-        pacer.sleep(POLL_INTERVAL_MS).await;
-        let poll = http.get(&format!("{BASE_URL}/{name}"), &headers, bounded(), cancel).await.map_err(AdapterError::from_http)?;
+        let poll = read_status(http, pacer, (&url, &headers), (POLL_INTERVAL_MS, deadline), ("Veo", &name), cancel).await?;
         if !is_ok(poll.status) {
-            return Err(upstream_error("Veo poll", poll.status, &poll.body).into());
+            return Err(with_job(upstream_error("Veo poll", poll.status, &poll.body).into(), &name));
         }
-        let data = parse_json_body(&poll.body)?;
+        let data = parse_json_body(&poll.body).map_err(|error| with_job(error, &name))?;
         if !truthy(data.get("done")) {
             // The operation exposes no percentage; keep the UI moving with a coarse heartbeat
             // instead of a fake number.

@@ -1,5 +1,5 @@
 import { ArrowRight, GripVertical } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
@@ -9,14 +9,13 @@ import {
   subscribeModelManagementCatalog,
 } from '../model-catalog-cache';
 import { record } from '../record-utils';
-import { ActionButton, Group, ListEmpty, SelectRow } from './capability-controls';
+import { ListEmpty, SelectRow } from './capability-controls';
 import { label, type PanelContext, rows, sectionError } from './capability-data';
 import {
   HarnessAccordionRow,
   type HarnessAccordionRowProps,
   HarnessAddButton,
   HarnessMarkdownEditor,
-  HarnessModalDialog,
   HarnessPageShell,
   type HarnessRowRadio,
   type HarnessRowToggle,
@@ -34,6 +33,12 @@ import { InstructionBadges } from './instruction-editor';
 import { usePointerReorder } from '../pointer-reorder';
 import './harness-panels-core.css';
 import './harness-system-panel.css';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { TextArea, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
 
 export interface HarnessCatalogModel {
   provider: string;
@@ -277,7 +282,6 @@ export function HarnessInstructionRow({
   onReset,
   onDelete,
 }: HarnessInstructionRowProps) {
-  const labelId = useId();
   const [expanded, setExpanded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [state, setState] = useState<InstructionDraftState>(() => syncedDraft(file));
@@ -391,31 +395,16 @@ export function HarnessInstructionRow({
         ariaLabel={t('{{item}} instructions', { item: rowTitle })}
         header={
           labelEditable ? (
-            <div className="harness-field">
-              <label htmlFor={labelId} className="harness-field-label">
-                {t('Title')}
-              </label>
-              <input
-                id={labelId}
-                type="text"
+            <Field label={t('Title')} error={labelMissing ? t('Enter a title to save.') : undefined}>
+              <TextField
                 name="system-rule-label"
-                className="harness-input"
                 value={state.labelDraft}
                 maxLength={80}
                 autoComplete="off"
                 disabled={rowBusy}
-                aria-invalid={labelMissing}
-                onChange={(event) => {
-                  const labelDraft = event.currentTarget.value;
-                  setState((current) => ({ ...current, labelDraft, conflictFrom: null }));
-                }}
+                onChange={(labelDraft) => setState((current) => ({ ...current, labelDraft, conflictFrom: null }))}
               />
-              {labelMissing && (
-                <p className="harness-field-error" role="alert">
-                  {t('Enter a title to save.')}
-                </p>
-              )}
-            </div>
+            </Field>
           ) : undefined
         }
         bodyLabel={labelEditable ? t('Rule content') : undefined}
@@ -451,8 +440,6 @@ export function HarnessSystemPanel(context: PanelContext) {
   const [addForm, setAddForm] = useState<SystemRuleForm>(EMPTY_RULE_FORM);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [creating, setCreating] = useState(false);
-  const addTitleId = useId();
-  const addBodyId = useId();
 
   const profile = record(context.data.profile);
   const profileError = sectionError(context.data, 'profile');
@@ -538,10 +525,10 @@ export function HarnessSystemPanel(context: PanelContext) {
       <Group
         title={t('Common settings')}
         actions={
-          <button type="button" className="harness-system-preview-btn" onClick={() => setPreviewOpen(true)}>
+          <Button variant="quiet" onClick={() => setPreviewOpen(true)}>
             {t('Preview')}
             <ArrowRight aria-hidden="true" size={14} />
-          </button>
+          </Button>
         }
       >
         {profileError ? (
@@ -579,10 +566,10 @@ export function HarnessSystemPanel(context: PanelContext) {
             let statusBadge: ReactNode = null;
             let lockNote: string | undefined;
             if (lockReason === 'feature-off') {
-              statusBadge = <span className="settings-status settings-status--warning">{t('Feature off')}</span>;
+              statusBadge = <Chip tone="warn">{t('Feature off')}</Chip>;
               lockNote = t('Excluded from the prompt while the feature is off.');
             } else if (lockReason === 'tool-off') {
-              statusBadge = <span className="settings-status">{t('Tool off')}</span>;
+              statusBadge = <Chip>{t('Tool off')}</Chip>;
               lockNote = t('Excluded from the prompt while the tool is off.');
             }
             return (
@@ -595,7 +582,7 @@ export function HarnessSystemPanel(context: PanelContext) {
                   statusBadge || file.custom ? (
                     <>
                       <InstructionBadges file={badgeFileFor(file.custom ? { ...file, modified: false } : file)} />
-                      {file.custom && <span className="settings-status">{t('Custom')}</span>}
+                      {file.custom && <Chip>{t('Custom')}</Chip>}
                       {statusBadge}
                     </>
                   ) : undefined
@@ -631,75 +618,41 @@ export function HarnessSystemPanel(context: PanelContext) {
           })
         )}
       </Group>
-      <HarnessModalDialog
-        open={addOpen}
-        title={t('Add system rule')}
-        className="harness-core-model-dialog"
-        onClose={closeAddModal}
-        onSubmit={() => void handleCreate()}
-        footer={
-          <>
-            <span className="harness-core-model-note">{t('Applies from the next request')}</span>
-            <ActionButton disabled={creating} onClick={closeAddModal}>
-              {t('Cancel')}
-            </ActionButton>
-            <button type="submit" className="settings-action primary" disabled={creating}>
-              {t('Add')}
-            </button>
-          </>
-        }
-      >
-        <div className="harness-field">
-          <label htmlFor={addTitleId} className="harness-field-label">
-            {t('Title')}
-          </label>
-          <input
-            id={addTitleId}
-            type="text"
-            name="system-rule-label"
-            className="harness-input"
-            value={addForm.label}
-            placeholder={t('e.g. Write commit messages in Korean')}
-            maxLength={80}
-            autoComplete="off"
-            disabled={creating}
-            aria-invalid={Boolean(addTitleError)}
-            onChange={(event) => {
-              const ruleLabel = event.currentTarget.value;
-              setAddForm((current) => ({ ...current, label: ruleLabel }));
-            }}
-          />
-          {addTitleError && (
-            <p className="harness-field-error" role="alert">
-              {addTitleError}
-            </p>
-          )}
-        </div>
-        <div className="harness-field">
-          <label htmlFor={addBodyId} className="harness-field-label">
-            {t('Rule content')}
-          </label>
-          <textarea
-            id={addBodyId}
-            name="system-rule-body"
-            className="harness-textarea"
-            value={addForm.body}
-            rows={4}
-            placeholder={t('Enter a rule to apply to every request.')}
-            spellCheck={false}
-            disabled={creating}
-            onChange={(event) => {
-              const body = event.currentTarget.value;
-              setAddForm((current) => ({ ...current, body }));
-            }}
-          />
-          {addBodyError && (
-            <p className="harness-field-error" role="alert">
-              {addBodyError}
-            </p>
-          )}
-        </div>
-      </HarnessModalDialog>
+      {addOpen && (
+        <Dialog
+          size="small"
+          title={t('Add system rule')}
+          onClose={closeAddModal}
+          onSubmit={() => void handleCreate()}
+          main={{ label: t('Add'), busy: creating }}
+          left={<span className="harness-core-model-note">{t('Applies from the next request')}</span>}
+        >
+          <Group>
+            <Row title={t('Title')} layout="wide" error={addTitleError}>
+              <TextField
+                name="system-rule-label"
+                value={addForm.label}
+                placeholder={t('e.g. Write commit messages in Korean')}
+                maxLength={80}
+                autoComplete="off"
+                disabled={creating}
+                onChange={(ruleLabel) => setAddForm((current) => ({ ...current, label: ruleLabel }))}
+              />
+            </Row>
+            <Row title={t('Rule content')} layout="wide" error={addBodyError}>
+              <TextArea
+                name="system-rule-body"
+                value={addForm.body}
+                rows={4}
+                placeholder={t('Enter a rule to apply to every request.')}
+                spellCheck={false}
+                disabled={creating}
+                onChange={(body) => setAddForm((current) => ({ ...current, body }))}
+              />
+            </Row>
+          </Group>
+        </Dialog>
+      )}
     </HarnessPageShell>
   );
 }

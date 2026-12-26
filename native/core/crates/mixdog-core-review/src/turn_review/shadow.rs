@@ -430,10 +430,6 @@ fn unspecified_paths(listing: &[u8]) -> HashSet<String> {
     unspecified
 }
 
-fn literal_pathspec(path: &str) -> String {
-    format!(":(literal){path}")
-}
-
 /// A read-only Git run: optional locks off, so the user's `.git` is never written to.
 pub(super) fn readonly_git_options(max_bytes: Option<u64>) -> GitOptions {
     GitOptions { max_bytes, extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() }
@@ -1475,11 +1471,7 @@ impl ShadowRepos {
             return None;
         }
 
-        let mut input = Vec::new();
-        for p in paths {
-            input.extend_from_slice(p.as_bytes());
-            input.push(0);
-        }
+        let input = super::ports::check_ignore_input(paths);
         let args = vec![
             "--no-optional-locks".to_owned(),
             "--git-dir".to_owned(),
@@ -1509,13 +1501,7 @@ impl ShadowRepos {
         if out.code != 0 && out.code != 1 {
             return None;
         }
-        let matched = out
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| std::str::from_utf8(s).ok())
-            .map(|p| if cfg!(windows) { p.to_lowercase() } else { p.to_owned() })
-            .collect();
+        let matched = super::ports::ignored_paths(&out.stdout).map(|p| if cfg!(windows) { p.to_lowercase() } else { p.to_owned() }).collect();
         Some(matched)
     }
 }
@@ -2394,8 +2380,8 @@ impl Root {
                 let pathspec: Vec<String> = batch
                     .iter()
                     .flat_map(|f| {
-                        let path = f.get("path").and_then(Value::as_str).map(literal_pathspec);
-                        let old = f.get("oldPath").and_then(Value::as_str).filter(|p| !p.is_empty()).map(literal_pathspec);
+                        let path = f.get("path").and_then(Value::as_str).map(str::to_owned);
+                        let old = f.get("oldPath").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_owned);
                         [path, old].into_iter().flatten()
                     })
                     .collect();
@@ -2517,7 +2503,7 @@ impl Root {
             reply.insert("patch".into(), Value::String(String::new()));
             return Ok(reply);
         }
-        let pathspec: Vec<String> = [path, old_path].into_iter().filter(|p| !p.is_empty()).map(literal_pathspec).collect();
+        let pathspec: Vec<String> = [path, old_path].into_iter().filter(|p| !p.is_empty()).map(str::to_owned).collect();
         let sections = self.patch_sections_by_path(baseline, current, &pathspec, max_bytes).await?;
         let section =
             sections.as_ref().and_then(|s| s.get(&shadow_key(path)).or_else(|| (!old_path.is_empty()).then(|| s.get(&shadow_key(old_path))).flatten()));

@@ -218,6 +218,8 @@ impl JobState {
 pub struct Job {
     pub id: String,
     pub command: String,
+    /// What the agent wrote, where the command that runs was made from it.
+    pub(super) written: Option<String>,
     pub cwd: String,
     pub owner: ThreadId,
     pub handle: ProcessHandle,
@@ -521,6 +523,7 @@ impl Job {
         Self {
             id: "test-job".into(),
             command: "test".into(),
+            written: None,
             cwd: ".".into(),
             owner: ThreadId::from("t1"),
             handle: ProcessHandle("test-job".into()),
@@ -819,9 +822,9 @@ impl Job {
 
     /// `render`, with the silence warning of a running task read (`output_silence:`).
     pub fn render_with(&self, owner_tool: bool, body: Option<&str>, silence: Option<&str>) -> String {
-        let (status, facts, finished_ms) = {
+        let (status, facts, finished_ms, last_exit_code, input) = {
             let state = self.state();
-            (self.status_locked(&state), self.end_of(&state), state.finished_ms)
+            (self.status_locked(&state), self.end_of(&state), state.finished_ms, state.last_exit_code, state.input.clone())
         };
         let include_result = body.is_some();
         let mut lines = vec!["background task".to_owned(), format!("task_id: {}", self.id)];
@@ -836,7 +839,7 @@ impl Job {
             if let Some(code) = facts.exit_code {
                 lines.push(format!("exit_code: {code}"));
             }
-            if let Some(code) = self.last_exit_code() {
+            if let Some(code) = last_exit_code {
                 lines.push(format!("note: final $LASTEXITCODE={code}"));
             }
             if facts.timed_out {
@@ -858,7 +861,7 @@ impl Job {
             // A survivors task has no exit of its own; Node's `cancelBackgroundTask(taskId, 'cancelled by task control')` is its error.
             lines.push("error: cancelled by task control".into());
         }
-        if let Some(input) = self.input_note() {
+        if let Some(input) = input {
             lines.push(format!("input: {}", input.text()));
         }
         if let Some(silence) = silence {
@@ -945,8 +948,17 @@ impl Job {
 
     /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
     /// later masking finds.
-    pub(super) fn shown_command(&self) -> String {
-        self.mask.get().map_or_else(|| self.command.clone(), |mask| mask(&self.owner, &self.command))
+    fn shown_command(&self) -> String {
+        self.masked(&self.command)
+    }
+
+    /// The command as the agent wrote it, for a person who judges by it.
+    pub(super) fn written_command(&self) -> String {
+        self.masked(self.written.as_ref().unwrap_or(&self.command))
+    }
+
+    fn masked(&self, command: &str) -> String {
+        self.mask.get().map_or_else(|| command.to_owned(), |mask| mask(&self.owner, command))
     }
 
     pub fn label(&self) -> String {

@@ -10,7 +10,7 @@ import {
   publishCatalogApprovalSessions,
   subscribeCatalogApprovalSessions,
 } from './session-catalog-approvals.ts';
-import { useSessionGlance } from './session-glance-store.ts';
+import { publishSessionGlances, useSessionGlance, useSessionTitle } from './session-glance-store.ts';
 import {
   flushCachedSessionCatalogWrite,
   readCachedSessionCatalog,
@@ -553,4 +553,23 @@ test('an urgent refresh superseded by a running-to-unread push commits sessions 
     `unexpected quiet bounce commit: ${JSON.stringify(commits)}`
   );
   assert.deepEqual(commits.at(-1), { working: false, unread: true });
+});
+
+test('a session’s title is drawn again when it changes, not when its last message or its work does', async (t) => {
+  const row = (title, preview, working) => ({ id: 'titled', title, preview, working });
+  publishSessionGlances([row('Build', 'one', false)]);
+  const root = createRoot(document.createElement('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    publishSessionGlances([]);
+  });
+  const drawn = [];
+  function Title() {
+    drawn.push(useSessionTitle('titled', 'Session'));
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Title)));
+  await act(async () => publishSessionGlances([row('Build', 'two', true)]));
+  await act(async () => publishSessionGlances([row('Ship', 'two', true)]));
+  assert.deepEqual(drawn, ['Build', 'Ship']);
 });

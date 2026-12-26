@@ -72,5 +72,10 @@
   "{{count}} tools used": "{{count}} tool used",
   "{{count}} commands finished": "{{count}} command finished",
   "{{count}} background tasks": "{{count}} background task",
-  "{{count}} agent replies": "{{count}} agent reply"
+  "{{count}} agent replies": "{{count}} agent reply",
+  "Clean up {{count}} items · {{size}}": "Clean up {{count}} item · {{size}}",
+  "Delete {{count}} items · {{size}}": "Delete {{count}} item · {{size}}",
+  "No longer shown in {{count}} conversations": "No longer shown in {{count}} conversation",
+  "{{count}} items shown in conversations": "{{count}} item shown in conversations",
+  "{{count}} items left": "{{count}} item left"
 }

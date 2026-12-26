@@ -48,7 +48,9 @@ use super::computer_authority::Authority;
 use super::computer_backend::HOST_READ_ACTIONS;
 use super::computer_backend::ObserveOnly;
 use super::computer_backend::REPORTED_CODE;
+use super::computer_backend::SecretsOf;
 use super::computer_backend::is_lifecycle;
+use super::computer_backend::name_secrets;
 use super::computer_command::host_command;
 use super::computer_command::text;
 use super::computer_command::validate;
@@ -192,6 +194,7 @@ pub struct DesktopHostBackend {
     blobs: Arc<dyn ComputerBlobs>,
     session_id: String,
     observe_only: ObserveOnly,
+    secrets: SecretsOf,
     /// A command has been sent for this session.
     bound: AtomicBool,
     /// A typed secret's field may hold focus: no read leaves the host until the next action moves on.
@@ -1094,6 +1097,21 @@ mod tests {
         assert_eq!(sent["command"]["window_id"], "hwnd:0x2");
     }
 
+    /// Every command names what the host hides for the session, and nothing where there is nothing to hide.
+    #[tokio::test]
+    async fn a_command_names_the_secrets_of_its_session_to_the_host() {
+        let secrets: SecretsOf = Arc::new(|session: &str| if session == "thread-1" { vec![("Tr0ub4dor&3".to_owned(), "[redacted]")] } else { Vec::new() });
+        let host = FakeHost::new(vec![ok("OK"), ok("OK"), ok("OK")]);
+        let held = backend(&host).with_secrets(secrets.clone());
+        held.run(capture(), CancellationToken::new()).await.unwrap();
+        assert!(held.session_control("execution_end", Map::new(), REQUEST_TIMEOUT).await);
+        let other = DesktopHostBackend::new(host.clone(), Arc::new(Blobs::default()), "thread-2", Arc::new(|| false)).with_secrets(secrets);
+        other.run(capture(), CancellationToken::new()).await.unwrap();
+        let sent: Vec<_> = host.commands().iter().map(|sent| sent["command"].get("secrets").cloned()).collect();
+        let named = Some(json!([["Tr0ub4dor&3", "[redacted]"]]));
+        assert_eq!(sent, [named.clone(), named, None]);
+    }
+
     #[tokio::test]
     async fn an_image_that_is_not_what_the_reply_says_is_refused() {
         for blob in [
@@ -1771,6 +1789,7 @@ impl DesktopHostBackend {
             blobs,
             session_id: session_id.into(),
             observe_only,
+            secrets: Arc::new(|_: &str| Vec::new()),
             bound: AtomicBool::new(false),
             secret_focus: AtomicBool::new(false),
             screen: Default::default(),
@@ -1905,6 +1924,12 @@ impl DesktopHostBackend {
         Some(refusal_with_capture(message, window, parts))
     }
 
+    /// Names the session's `secrets` in every command, for the host to hide before it cuts a text.
+    pub fn with_secrets(mut self, secrets: SecretsOf) -> Self {
+        self.secrets = secrets;
+        self
+    }
+
     /// Hands commands to the desktop's host only under `authority`.
     pub fn with_authority(mut self, authority: Authority) -> Self {
         self.authority = authority;
@@ -1966,7 +1991,7 @@ impl DesktopHostBackend {
 
     /// One `host/computer/command` request and the host's answer, with the failures worded as the client worded them.
     /// `ComputerError::Cancelled` here only says the caller's token fired; the caller decides what that means.
-    async fn post(&self, command: Map<String, Value>, cancel: &CancellationToken, timeout: Duration) -> Result<Posted, ComputerError> {
+    async fn post(&self, mut command: Map<String, Value>, cancel: &CancellationToken, timeout: Duration) -> Result<Posted, ComputerError> {
         // Every command of the session, a secret fill's included, is handed over here: refused once the switch is off or the backend revoked,
         // whatever it waited for before. A session-level end (abort, release) still reaches a host that holds something.
         // A revoked scope sends nothing, a session-level end included: the desktop revokes its context of the scope instead.
@@ -1976,6 +2001,7 @@ impl DesktopHostBackend {
             return Err(bridge_unavailable());
         }
         let uncertain = may_have_executed(&command);
+        name_secrets(&mut command, &self.secrets, &self.session_id);
         let params = json!({ "sessionThreadId": self.session_id, "command": command });
         let timed_out = || if uncertain { uncertain_mutation() } else { reported("Error: computer bridge timed out") };
         let asked = mixdog_rt::time::timeout(timeout, self.desktop.request_scoped(HostCapability::Computer, Method(METHOD), params, cancel)).await;

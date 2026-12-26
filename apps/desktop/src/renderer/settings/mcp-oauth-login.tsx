@@ -51,8 +51,6 @@ export function useMcpOAuthLogin({ run, refreshExtensions }: Pick<PanelContext, 
   const disconnect = (serverName: string) => run('signOutMcpServer', [serverName], `mcp-oauth-signout-${serverName}`);
   const dialog = flow ? (
     <OAuthLoginDialog
-      portal
-      id={`mcp-${name}`}
       closeLabel={t('Close OAuth login')}
       flow={flow}
       error={error}
@@ -61,7 +59,6 @@ export function useMcpOAuthLogin({ run, refreshExtensions }: Pick<PanelContext, 
           ? {
               title: t('Sign-in redirect URL or code'),
               placeholder: t('Paste the final redirect URL or code'),
-              ariaLabel: t('Sign-in redirect URL or code'),
               error: pasteError,
               onSubmit: (callbackUrl, form) => {
                 setPasteError('');

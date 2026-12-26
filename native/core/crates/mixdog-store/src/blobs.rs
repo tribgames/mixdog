@@ -75,6 +75,15 @@ pub fn digest_of_reference(reference: &str) -> Option<Digest> {
     Digest::try_from(format!("{DIGEST_PREFIX}{reference}")).ok()
 }
 
+/// The copies made of one attachment, under the names it was attached by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copies {
+    pub reference: String,
+    /// Name, size and last change of each.
+    pub files: Vec<(String, u64, std::time::SystemTime)>,
+    pub folder: PathBuf,
+}
+
 /// Handle to the blob store; cheap to clone.
 #[derive(Clone)]
 pub struct BlobStore {
@@ -100,6 +109,47 @@ impl BlobStore {
     pub fn copies_dir(&self) -> PathBuf {
         let data_dir = self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root);
         data_dir.join(ATTACHMENTS_DIR).join(COPIES_DIR)
+    }
+
+    /// Every folder of [`Self::copies_dir`]: the copies made of one attachment.
+    pub fn copies(&self, proof: &impl mixdog_fsio::ReadProof) -> std::io::Result<Vec<Copies>> {
+        match mixdog_statefile::list_dir(proof, &self.copies_dir()) {
+            Ok(names) => Ok(names.iter().filter_map(|name| self.copies_of(proof, name)).collect()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The copies of attachment `reference`; `None` where there are none, or its folder is reached through a link.
+    pub fn copies_of(&self, proof: &impl mixdog_fsio::ReadProof, reference: &str) -> Option<Copies> {
+        digest_of_reference(reference)?;
+        let (all, folder) = (self.copies_dir(), self.copies_dir().join(reference));
+        if mixdog_statefile::link_below(proof, all.parent()?.parent()?, &folder).is_some() {
+            return None;
+        }
+        let mut names = mixdog_statefile::list_dir(proof, &folder).ok()?;
+        names.sort();
+        let files = names.into_iter().map(|name| {
+            let meta = mixdog_fsio::symlink_metadata(proof, folder.join(&name)).ok();
+            let changed = meta.as_ref().and_then(|meta| meta.modified().ok()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            (name, meta.map_or(0, |meta| meta.len()), changed)
+        });
+        Some(Copies { reference: reference.to_owned(), files: files.collect(), folder })
+    }
+
+    /// Removes `copies` as long as they are what was found: the attachment itself stays, and a copy is made again when its
+    /// path is read ([`Self::kept_copy`]). `false` when something else is there now.
+    pub fn remove_copies(&self, proof: &impl mixdog_fsio::WriteProof, copies: &Copies) -> std::io::Result<bool> {
+        match self.copies_of(proof, &copies.reference) {
+            Some(found) if found == *copies => {}
+            Some(_) => return Ok(false),
+            None => return Ok(true),
+        }
+        for (name, ..) in &copies.files {
+            mixdog_fsio::remove_file(proof, copies.folder.join(name))?;
+        }
+        mixdog_fsio::remove_dir(proof, &copies.folder)?;
+        Ok(true)
     }
 
     /// The file `path` names when it is a copy under [`Self::copies_dir`], made again from its blob when it is gone; `None`

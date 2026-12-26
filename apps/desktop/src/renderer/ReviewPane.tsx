@@ -19,6 +19,8 @@ import { copyTextToClipboard } from './text-format';
 import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refresh-scheduler';
 import { SourceControlErrorNotice } from './SourceControlErrorNotice';
 import { emptyStateHost } from './empty-state-host';
+import { Button, IconButton } from './ui/primitives';
+import { Segmented } from './ui/segments';
 
 interface GitPanelStatus {
   repository: boolean;
@@ -173,9 +175,9 @@ function ReviewFileSection({
             count: (file.additions + file.deletions).toLocaleString(uiFormatLocale()),
           })}
         </span>
-        <button type="button" onClick={onForce}>
+        <Button size="sm" onClick={onForce}>
           {t('Render anyway')}
-        </button>
+        </Button>
       </div>
     );
   } else if (patch === undefined || patch === null) {
@@ -237,19 +239,17 @@ function ReviewFileSection({
           <ChevronDown size={14} className="review-chevron" aria-hidden="true" />
         </button>
         {phone && (
-          <button
-            type="button"
-            className="review-file-more"
-            aria-label={t('More actions')}
+          <IconButton
+            size="sm"
+            icon={<MoreHorizontal size={16} aria-hidden="true" />}
+            label={t('More actions')}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             onClick={(event) => {
               const box = event.currentTarget.getBoundingClientRect();
               onMenu(file, box.left, box.bottom);
             }}
-          >
-            <MoreHorizontal size={16} aria-hidden="true" />
-          </button>
+          />
         )}
       </div>
       {open && <div className="review-file-body">{fileBody}</div>}
@@ -533,9 +533,8 @@ export function ReviewPane({ cwd }: { cwd: string | null }) {
             </span>
           )}
           {status.ahead > 0 && (
-            <button
-              type="button"
-              className="dock-git-sync"
+            <Button
+              size="sm"
               disabled={busy}
               title={
                 status.ahead === 1
@@ -545,19 +544,21 @@ export function ReviewPane({ cwd }: { cwd: string | null }) {
               onClick={() => void act(() => window.mixdogDesktop.gitPush?.(cwd))}
             >
               ↑{status.ahead}
-            </button>
+            </Button>
           )}
         </div>
         <div className="review-actions">
           {changed.length > 0 && (
-            <div className="review-style-toggle" role="radiogroup" aria-label={t('Diff style')}>
-              <button type="button" aria-pressed={diffStyle === 'unified'} onClick={() => setDiffStyle('unified')}>
-                {t('Unified')}
-              </button>
-              <button type="button" aria-pressed={diffStyle === 'split'} onClick={() => setDiffStyle('split')}>
-                {t('Split')}
-              </button>
-            </div>
+            <Segmented
+              size="sm"
+              label={t('Diff style')}
+              value={diffStyle}
+              options={[
+                { value: 'unified', label: t('Unified') },
+                { value: 'split', label: t('Split') },
+              ]}
+              onChange={(next) => setDiffStyle(next)}
+            />
           )}
         </div>
       </header>
@@ -569,14 +570,9 @@ export function ReviewPane({ cwd }: { cwd: string | null }) {
               {base === 'HEAD' ? t('Working tree clean.') : t('No changes vs {{base}}.', { base })}
             </p>
             {showPush && (
-              <button
-                type="button"
-                className="dock-git-clean-push"
-                disabled={busy}
-                onClick={() => void act(() => window.mixdogDesktop.gitPush?.(cwd))}
-              >
+              <Button size="sm" disabled={busy} onClick={() => void act(() => window.mixdogDesktop.gitPush?.(cwd))}>
                 {pushLabel(status.upstream, status.ahead)}
-              </button>
+              </Button>
             )}
           </div>
         )}

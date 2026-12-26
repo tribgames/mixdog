@@ -62,10 +62,11 @@ async function mount(t, run) {
   );
 }
 
-const card = () => document.querySelector('[data-model-card]');
+const card = () => document.querySelector('.mx-dialog-card');
 const button = (label, scope = document) =>
   [...scope.querySelectorAll('button')].find((node) => node.textContent === label);
 const checkbox = (model) => card().querySelector(`[data-model-row="${model}"] input[type="checkbox"]`);
+const star = (model) => card().querySelector(`[data-model-row="${model}"] button[aria-pressed]`);
 const click = (node) => act(async () => node.click());
 
 test('only connected providers are listed, with their shown count', async (t) => {
@@ -94,7 +95,7 @@ test('Cancel and X discard the pending edits; nothing is saved', async (t) => {
   assert.equal(card(), null);
   await click(document.querySelector('[data-model-provider="openai-oauth"]'));
   assert.equal(checkbox('gpt-5.5').checked, true);
-  await click(card().querySelector('[data-model-row="gpt-5.5"] .model-mgmt-star'));
+  await click(star('gpt-5.5'));
   await click(card().querySelector('[data-settings-nested-close]'));
   assert.equal(card(), null);
   assert.deepEqual(calls, []);
@@ -105,7 +106,7 @@ test('Save sends every changed model at once and closes the card', async (t) => 
   await mount(t, async (...args) => calls.push(args));
   await click(document.querySelector('[data-model-provider="openai-oauth"]'));
   await click(checkbox('gpt-5.4'));
-  await click(card().querySelector('[data-model-row="gpt-5.5"] .model-mgmt-star'));
+  await click(star('gpt-5.5'));
   assert.match(card().textContent, /2 changed/);
   await click(button('Save', card()));
   assert.equal(calls.length, 1);
@@ -194,10 +195,10 @@ test('opening a hidden custom model shows its saved favorite even outside the li
     models: [],
   });
   await click(document.querySelector('[data-model-provider="custom-team"]'));
-  const star = card().querySelector('[data-model-row="family/model"] .model-mgmt-star');
-  assert.equal(star.getAttribute('aria-pressed'), 'true');
+  const favorite = star('family/model');
+  assert.equal(favorite.getAttribute('aria-pressed'), 'true');
   assert.equal(button('Save', card()).disabled, true);
-  await click(star);
+  await click(favorite);
   assert.equal(button('Save', card()).disabled, false);
 });
 
@@ -397,12 +398,12 @@ test('Antigravity ACP models appear as one grouped card and save under each real
   assert.match(acpRow.textContent, /2 \/ 4 shown/);
 
   await click(acpRow);
-  assert.equal(card().dataset.modelCard, 'acp:antigravity-oauth');
+  assert.equal(card().querySelector('[data-model-card]').dataset.modelCard, 'acp:antigravity-oauth');
   assert.match(card().querySelector('[data-model-row="claude-opus-5-5"]').textContent, /In use/);
   assert.equal(card().querySelector('[data-model-row="gemini-4-neon"]').textContent.includes('In use'), false);
 
-  await click(card().querySelector('[data-model-row="gemini-4-neon"] .model-mgmt-star'));
-  await click(card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star'));
+  await click(star('gemini-4-neon'));
+  await click(star('claude-opus-5-5'));
   await click(checkbox('claude-sonnet-4-6'));
   assert.match(card().textContent, /3 changed/);
 
@@ -446,7 +447,7 @@ test('Open model management deep-link for a secondary ACP provider opens its gro
     __loadedSections: ['providerSetup', 'models'],
   });
   assert.deepEqual(providerIds(), ['openai-oauth', 'acp:antigravity-oauth', 'openai-api']);
-  assert.equal(card()?.dataset.modelCard, 'acp:antigravity-oauth');
+  assert.equal(card()?.querySelector('[data-model-card]').dataset.modelCard, 'acp:antigravity-oauth');
   assert.ok(card().querySelector('[data-model-row="gemini-4-neon"]'));
   assert.ok(card().querySelector('[data-model-row="claude-opus-5-5"]'));
 });
@@ -469,7 +470,7 @@ test('an open Antigravity ACP card keeps its edits when the other preset arrives
   };
   const render = await mountLive(t, initial);
   await click(document.querySelector('[data-model-provider="acp:antigravity-oauth"]'));
-  await click(card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star'));
+  await click(star('claude-opus-5-5'));
   assert.match(card().textContent, /1 changed/);
 
   // Official preset rows arrive ahead of CLI rows on a later catalog update.
@@ -484,12 +485,9 @@ test('an open Antigravity ACP card keeps its edits when the other preset arrives
       }),
     ],
   });
-  assert.equal(card()?.dataset.modelCard, 'acp:antigravity-oauth');
+  assert.equal(card()?.querySelector('[data-model-card]').dataset.modelCard, 'acp:antigravity-oauth');
   assert.ok(card().querySelector('[data-model-row="gemini-4-neon"]'));
-  assert.equal(
-    card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star').getAttribute('aria-pressed'),
-    'true'
-  );
+  assert.equal(star('claude-opus-5-5').getAttribute('aria-pressed'), 'true');
   assert.match(card().textContent, /1 changed/);
 });
 
@@ -531,8 +529,8 @@ test('a grouped card whose second provider refuses the save stays open with the 
     )
   );
   await click(document.querySelector('[data-model-provider="acp:antigravity-oauth"]'));
-  await click(card().querySelector('[data-model-row="gemini-4-neon"] .model-mgmt-star'));
-  await click(card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star'));
+  await click(star('gemini-4-neon'));
+  await click(star('claude-opus-5-5'));
 
   await click(button('Save', card()));
   assert.ok(card(), 'the card stays open');
@@ -606,7 +604,6 @@ function preferenceStore(outcomeOf) {
   return store;
 }
 
-const star = (model) => card().querySelector(`[data-model-row="${model}"] .model-mgmt-star`);
 const rowName = (model) => card().querySelector(`[data-model-row="${model}"] .model-mgmt-name`).textContent;
 const notice = () => card().querySelector('.error-notice').textContent;
 const GEMINI = ['acp-antigravity', [{ model: 'gemini-4-neon', favorite: true }]];

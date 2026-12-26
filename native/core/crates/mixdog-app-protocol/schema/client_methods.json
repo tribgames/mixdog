@@ -8596,6 +8596,18 @@
         }
       ]
     },
+    "LocalInstallErrorCode": {
+      "description": "Why an installation failed, where a surface words it itself.",
+      "oneOf": [
+        {
+          "description": "The disk has too little room to start; `freeBytes` is what it has.",
+          "enum": [
+            "LOCAL_PROVIDER_DISK_CRITICAL"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "LocalInstallKind": {
       "enum": [
         "pinned_install",
@@ -8626,6 +8638,24 @@
         "error": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LocalInstallErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freeBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -16371,6 +16401,11 @@
           "description": "Terminal resizes follow the size-owner claim.",
           "type": "boolean"
         },
+        "terminalNumbers": {
+          "default": false,
+          "description": "A session terminal's tab may have any 32-bit number (`session-terminal:<id>:<n>`). A core without it takes one of three digits and gives a terminal asked for under another id one of its own.",
+          "type": "boolean"
+        },
         "usageRequests": {
           "description": "The usage ledger's request list.",
           "type": "boolean"
@@ -17233,6 +17268,7 @@
             "routeEffortAuto": false,
             "secretInput": false,
             "termSizeOwner": false,
+            "terminalNumbers": false,
             "usageRequests": false,
             "visualize": false
           },
@@ -17407,6 +17443,49 @@
         "at",
         "id"
       ],
+      "type": "object"
+    },
+    "SharedStats": {
+      "description": "Result of `stats/getSharedStats`.",
+      "properties": {
+        "checkedAt": {
+          "description": "When the server last said that `figures` are the newest.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "figures": {
+          "description": "The published figures as the server signed them (`kind: \"mixdog-stats\"`; the shape is that of the server's `sample/`). Absent while there are none."
+        },
+        "sharing": {
+          "$ref": "#/definitions/StatsSharing"
+        },
+        "unreachable": {
+          "description": "The server could not be asked now; `figures`, if any, are the ones kept.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sharing",
+        "unreachable"
+      ],
+      "type": "object"
+    },
+    "SharedStatsQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "period": {
+          "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "ShellPromptActParams": {
@@ -19577,6 +19656,136 @@
       ],
       "type": "object"
     },
+    "StatsGetSharedStatsParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getSharedStats`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/SharedStatsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "StatsLookInParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/lookIn`: none; answers `null` at once.",
+      "type": "object"
+    },
+    "StatsNextReport": {
+      "description": "The next report to the statistics server.",
+      "properties": {
+        "body": {
+          "description": "Its body, JSON, letter for letter.",
+          "type": "string"
+        },
+        "closed": {
+          "description": "The day is over, and `body` is sent as it is. Otherwise it is what the day comes to so far.",
+          "type": "boolean"
+        },
+        "day": {
+          "description": "The UTC day it is about, `YYYY-MM-DD`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "closed",
+        "day"
+      ],
+      "type": "object"
+    },
+    "StatsPreviewStatsReportParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/previewStatsReport`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StatsReportPreview": {
+      "description": "Result of `stats/previewStatsReport`.",
+      "properties": {
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatsNextReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while this data folder does not take part: nothing is counted then."
+        }
+      },
+      "type": "object"
+    },
+    "StatsSetStatsSharingParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/setStatsSharing`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "StatsSharing": {
+      "description": "Whether the statistics can be joined, and whether this data folder takes part.",
+      "properties": {
+        "asked": {
+          "description": "The person answered whether to take part, or put it off, on any client: the `desktop.statsAsked` of the `config` section, written with `config/value/write` or by an answer (`stats/setStatsSharing`).",
+          "type": "boolean"
+        },
+        "joined": {
+          "type": "boolean"
+        },
+        "offered": {
+          "description": "`false`: this version has no statistics; nothing of them is shown.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Since when it takes part; absent when it does not.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "asked",
+        "joined",
+        "offered"
+      ],
+      "type": "object"
+    },
     "StatuslineReadParams": {
       "description": "Params of `statusline/read`.",
       "properties": {
@@ -19628,6 +19837,770 @@
       },
       "type": "object"
     },
+    "StorageCancelStorageCleanParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/cancelStorageClean`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId",
+        "runId"
+      ],
+      "type": "object"
+    },
+    "StorageCleanCancelled": {
+      "description": "Result of `storage/cancelStorageClean`.",
+      "properties": {
+        "cancelled": {
+          "description": "`false` when no such run is at work.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "type": "object"
+    },
+    "StorageCleanFailure": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the id names nothing listed."
+        },
+        "message": {
+          "description": "The owner's own words, for `refused` and `locked`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/definitions/StorageRefusal"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StorageCleanInput": {
+      "additionalProperties": false,
+      "description": "What `storage/cleanStorage` deletes.",
+      "properties": {
+        "force": {
+          "description": "Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "Ids `listStorageItems` gave, 1 to 5000.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the choice was made: the list of a kind, or without it the one of all that is safe. It is told on with the run and decides nothing."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "StorageCleanPreview": {
+      "description": "Result of `storage/previewStorageClean`: what a choice comes to, for the question before it is deleted.",
+      "properties": {
+        "bytes": {
+          "description": "What their deletion frees.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "conversations": {
+          "description": "In how many different conversations any picture, video or attachment among them is shown; absent while that is not known.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "count": {
+          "description": "Those of the ids that are still what was listed and can go as far as the last measurement knows.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "count"
+      ],
+      "type": "object"
+    },
+    "StorageCleanRun": {
+      "description": "One deletion of chosen items, as far as it is.",
+      "properties": {
+        "current": {
+          "description": "The name of the item at work.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "done": {
+          "description": "Items that had their turn, the failed ones included.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Items that stayed.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "failures": {
+          "description": "The first 200 of them.",
+          "items": {
+            "$ref": "#/definitions/StorageCleanFailure"
+          },
+          "type": "array"
+        },
+        "finishedAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "freedBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`input.kind` of the call that started it: the row it belongs to, on every device."
+        },
+        "runId": {
+          "type": "string"
+        },
+        "seq": {
+          "description": "Grows with every change of the run.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/definitions/StorageCleanState"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "failed",
+        "failures",
+        "freedBytes",
+        "runId",
+        "seq",
+        "startedAt",
+        "state",
+        "total"
+      ],
+      "type": "object"
+    },
+    "StorageCleanStarted": {
+      "description": "Result of `storage/cleanStorage`, before the first deletion; how it goes is told by `storage/clean/updated`.",
+      "properties": {
+        "left": {
+          "description": "What more could be chosen where this run was started: with `input.kind` the other items of the kind that can go, without it the other safe ones.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "run": {
+          "$ref": "#/definitions/StorageCleanRun"
+        },
+        "started": {
+          "description": "`false`: another run is at work (`run`), and nothing of this call was taken up.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "left",
+        "run",
+        "started"
+      ],
+      "type": "object"
+    },
+    "StorageCleanState": {
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Cancelled; the item at work is finished first.",
+          "enum": [
+            "stopping"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Every item had its turn.",
+          "enum": [
+            "completed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Ended by a cancel; the items after it are untouched.",
+          "enum": [
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The app ended before the run did; the items after it are untouched.",
+          "enum": [
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Ended because its record could not be written; the items after it are untouched.",
+          "enum": [
+            "failed"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "StorageCleanStorageParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/cleanStorage`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/StorageCleanInput"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "StorageGetStorageSummaryParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/getStorageSummary`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StorageItem": {
+      "properties": {
+        "bytes": {
+          "description": "What its deletion frees: nothing something else still holds is counted.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "detail": {
+          "$ref": "#/definitions/StorageItemDetail"
+        },
+        "id": {
+          "description": "Opaque. It names the item as it was listed: once the item changed, the same thing is listed under another id and this one is refused as `changed`.",
+          "type": "string"
+        },
+        "inUse": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageRefusal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it cannot go now; absent when it can."
+        },
+        "kind": {
+          "$ref": "#/definitions/StorageKind"
+        },
+        "measuring": {
+          "description": "`bytes` is not whole yet.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "A title, branch or file name; empty when it has none.",
+          "type": "string"
+        },
+        "safe": {
+          "description": "The app itself considers it disposable. Never a conversation, picture, video or attachment.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bytes",
+        "detail",
+        "id",
+        "kind",
+        "measuring",
+        "name",
+        "safe"
+      ],
+      "type": "object"
+    },
+    "StorageItemDetail": {
+      "description": "The quiet facts under an item's name; each one absent when it does not apply or is not known.",
+      "properties": {
+        "conversations": {
+          "description": "Picture, video, attachment: in how many conversations it is shown.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastUsedAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "merged": {
+          "description": "Worktree: its commits are all in the branch it came from.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageOwner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownerTitle": {
+          "description": "The title of the conversation it belongs to, where that is not the item's own name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectPath": {
+          "description": "The folder a worktree or conversation belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "setAside": {
+          "description": "Temporary: files the conversation set aside to keep, which the app itself removes only with the conversation. Otherwise it is what the conversation's commands left behind.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "uncommitted": {
+          "description": "Worktree: how many files have uncommitted changes.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StorageItems": {
+      "description": "Result of `storage/listStorageItems`, largest first.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/definitions/StorageItem"
+          },
+          "type": "array"
+        },
+        "measuring": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "All the query matches, not this page.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "measuring",
+        "total",
+        "totalBytes"
+      ],
+      "type": "object"
+    },
+    "StorageItemsQuery": {
+      "additionalProperties": false,
+      "description": "Which items `storage/listStorageItems` lists: those of `kind`, or with `safe` those of every kind the app itself considers disposable. One of the two is given.",
+      "properties": {
+        "cursor": {
+          "description": "`nextCursor` of the page before.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "description": "Default 100, at most 500.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "safe": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StorageKind": {
+      "description": "What a part of the data folder is.",
+      "oneOf": [
+        {
+          "description": "Managed worktrees.",
+          "enum": [
+            "worktrees"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The scratch folders of conversations and agents.",
+          "enum": [
+            "temporary"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Session logs, the blobs they name and their tool results.",
+          "enum": [
+            "conversations"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "What connected agent programs keep for their sessions.",
+          "enum": [
+            "agentWork"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Pictures and videos the app made.",
+          "enum": [
+            "media"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Files attached to prompts.",
+          "enum": [
+            "attachments"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The rest: shown, never cleanable as a whole.",
+          "enum": [
+            "other"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "StorageKindUsage": {
+      "properties": {
+        "bytes": {
+          "description": "What is known so far.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "cleanable": {
+          "description": "Something of the kind can be chosen for deletion.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/StorageKind"
+        },
+        "measuring": {
+          "description": "`bytes` is not whole yet.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bytes",
+        "cleanable",
+        "kind",
+        "measuring"
+      ],
+      "type": "object"
+    },
+    "StorageListStorageItemsParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/listStorageItems`.",
+      "properties": {
+        "query": {
+          "$ref": "#/definitions/StorageItemsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "StorageOwner": {
+      "description": "Whose an item is.",
+      "oneOf": [
+        {
+          "enum": [
+            "conversation"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A sub-agent of a conversation.",
+          "enum": [
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A bot or Mixy.",
+          "enum": [
+            "bot"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Its conversation is gone.",
+          "enum": [
+            "orphan"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "StoragePreviewStorageCleanParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/previewStorageClean`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/StorageCleanInput"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "StorageRefusal": {
+      "description": "Why an item is not deleted, now (`StorageItem.inUse`) or when its turn came (`StorageCleanFailure.reason`).",
+      "oneOf": [
+        {
+          "description": "A turn, command, terminal or program works with it, or a window has the conversation open.",
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Made or used moments ago.",
+          "enum": [
+            "recent"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A conversation that is still there names it.",
+          "enum": [
+            "needed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "An agent's report no parent has read yet.",
+          "enum": [
+            "unread"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The worktree holds uncommitted changes (`force` deletes it).",
+          "enum": [
+            "uncommitted"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The worktree holds commits nothing else has (`force` deletes it).",
+          "enum": [
+            "unmerged"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "It is not what was listed any more.",
+          "enum": [
+            "changed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The system did not let go of a file of it; what went before that is in `freedBytes`.",
+          "enum": [
+            "locked"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Whose it is cannot be known now (an update still converts the conversations, or a record cannot be read).",
+          "enum": [
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The owner of the store refused; `message` says why.",
+          "enum": [
+            "refused"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The app keeps it, or what holds it is not the app's to judge: it is shown for its size alone.",
+          "enum": [
+            "kept"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "StorageState": {
       "oneOf": [
         {
@@ -19651,6 +20624,65 @@
           "type": "string"
         }
       ]
+    },
+    "StorageSummary": {
+      "description": "Result of `storage/getStorageSummary`: the last measurement, at once; a stale one is measured again behind it and told by `storage/summary/updated`.",
+      "properties": {
+        "clean": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageCleanRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The deletion that runs, or the last one."
+        },
+        "kinds": {
+          "description": "Every kind, always in the same order.",
+          "items": {
+            "$ref": "#/definitions/StorageKindUsage"
+          },
+          "type": "array"
+        },
+        "measuredAt": {
+          "description": "When the last whole measurement ended; absent before the first.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "measuring": {
+          "description": "Some size is not known yet: the totals are lower bounds.",
+          "type": "boolean"
+        },
+        "safeBytes": {
+          "description": "What the items of `listStorageItems({ safe: true })` free.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "safeCount": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kinds",
+        "measuring",
+        "safeBytes",
+        "safeCount",
+        "totalBytes"
+      ],
+      "type": "object"
     },
     "SubmitOptions": {
       "additionalProperties": false,
@@ -30210,12 +31242,82 @@
       },
       "result": true
     },
+    "stats/getSharedStats": {
+      "params": {
+        "$ref": "#/definitions/StatsGetSharedStatsParams"
+      },
+      "result": {
+        "$ref": "#/definitions/SharedStats"
+      }
+    },
+    "stats/lookIn": {
+      "params": {
+        "$ref": "#/definitions/StatsLookInParams"
+      },
+      "result": true
+    },
+    "stats/previewStatsReport": {
+      "params": {
+        "$ref": "#/definitions/StatsPreviewStatsReportParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StatsReportPreview"
+      }
+    },
+    "stats/setStatsSharing": {
+      "params": {
+        "$ref": "#/definitions/StatsSetStatsSharingParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StatsSharing"
+      }
+    },
     "statusline/read": {
       "params": {
         "$ref": "#/definitions/StatuslineReadParams"
       },
       "result": {
         "$ref": "#/definitions/StatuslineReadResult"
+      }
+    },
+    "storage/cancelStorageClean": {
+      "params": {
+        "$ref": "#/definitions/StorageCancelStorageCleanParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StorageCleanCancelled"
+      }
+    },
+    "storage/cleanStorage": {
+      "params": {
+        "$ref": "#/definitions/StorageCleanStorageParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StorageCleanStarted"
+      }
+    },
+    "storage/getStorageSummary": {
+      "params": {
+        "$ref": "#/definitions/StorageGetStorageSummaryParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StorageSummary"
+      }
+    },
+    "storage/listStorageItems": {
+      "params": {
+        "$ref": "#/definitions/StorageListStorageItemsParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StorageItems"
+      }
+    },
+    "storage/previewStorageClean": {
+      "params": {
+        "$ref": "#/definitions/StoragePreviewStorageCleanParams"
+      },
+      "result": {
+        "$ref": "#/definitions/StorageCleanPreview"
       }
     },
     "system/ports/subscribe": {

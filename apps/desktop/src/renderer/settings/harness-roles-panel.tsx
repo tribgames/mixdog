@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
-import { Group } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { HarnessAccordionRow, HarnessMarkdownEditor, HarnessPageShell } from './harness-shared';
 import { type HarnessController, useHarnessController } from './harness-state';
 import type { InstructionFile } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
-import './harness-panels-flow-roles.css';
+import { Group } from '../ui/group';
 
 const ROLE_GROUPS = [
   { title: () => t('Lead and bots'), ids: ['lead'] },

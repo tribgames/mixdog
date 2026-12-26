@@ -687,7 +687,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
    the table's own; `.markdown-table table` further down sets the table's width. */
 .markdown table {
   /* Separate with no spacing reads the same as collapse (cells only draw a
-     bottom hairline) and lets the header's outer cells take a corner radius. */
+     bottom hairline). */
   border-collapse: separate;
   border-spacing: 0;
   /* A table is a data block, not prose: it keeps its own 14/22 line, which
@@ -701,12 +701,12 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 }
 .markdown th,
 .markdown td {
-  padding: var(--markdown-cell-pad-block) 12px;
+  padding: var(--markdown-cell-pad-block) 8px;
   /* No width floor: cells wrap to the column first. A per-cell floor times
      many columns would send a table that could wrap into a sideways scroll. */
   min-width: 0;
-  border-bottom: var(--mx-hairline) solid var(--mx-border);
-  text-align: left;
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+  text-align: start;
   vertical-align: top;
   /* Cells wrap between words (keep-all holds Hangul words together). Not
      `anywhere`: auto layout sizes a column's floor by its min-content, and
@@ -718,6 +718,17 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   /* Fixed-width digits: a table is where numbers stack, and proportional
      figures made the columns of counts and sizes wobble row to row. */
   font-variant-numeric: tabular-nums;
+}
+/* The kinds of the app's own tables (ui/table.css), marked by markdown-ast: a column of nothing but figures ends on
+   one edge with its head, a count of the rows is quiet. */
+.markdown :is(th, td)[data-kind="figure"] {
+  text-align: end;
+}
+.markdown table:not([data-wide]) td[data-kind="figure"] {
+  white-space: nowrap;
+}
+.markdown td[data-kind="rank"] {
+  color: var(--mx-text-muted);
 }
 /* Chinese and Japanese have no spaces: under keep-all a whole run is one
    unbreakable word, so a cell holding Han or Kana (marked by
@@ -754,6 +765,21 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
     padding-inline: 12px;
   }
 }
+/* The table's own edge is wider than the gap between two columns. */
+.markdown table:not([data-wide]) tr > :first-child {
+  padding-inline-start: 16px;
+}
+.markdown table:not([data-wide]) tr > :last-child {
+  padding-inline-end: 16px;
+}
+@container (max-width: 639px) {
+  .markdown table:not([data-wide]) tr > :first-child {
+    padding-inline-start: 12px;
+  }
+  .markdown table:not([data-wide]) tr > :last-child {
+    padding-inline-end: 12px;
+  }
+}
 /* A path or URL is one unbreakable word: as a column floor it would push the
    table past the pane, so only these tokens may break anywhere. */
 .markdown :is(th, td) a {
@@ -778,9 +804,10 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   overflow-wrap: anywhere;
 }
 .markdown th {
-  color: var(--mx-text);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-medium);
-  background: var(--mx-surface-plate);
+  vertical-align: bottom;
 }
 .markdown tbody tr:last-child td {
   border-bottom: 0;
@@ -905,12 +932,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   color: var(--mx-md-code);
   font-weight: inherit;
 }
-/* Default light look: linked inline code in a table heading sits on two washes and falls short (4.29:1), so the
-   heading's links take the value the theme guard fits for them. A colour theme is fitted by that guard and a skin
-   brings its own inks. */
-:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) .markdown th {
-  --mx-md-code: #0a5bc7;
-}
 /* A file mention that was not found (or not yet) is a span, so it stays
    plain text: an underline would promise a click that does nothing. Neither
    ink nor underline changes geometry, so verifying a mention cannot reflow
@@ -1013,8 +1034,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 .markdown-table-frame {
   max-width: 100%;
   margin: 18px 0;
-  /* Grok-web table container: rounded card with a hairline ring and a tinted
-     header band instead of a naked full-bleed grid. */
+  /* A rounded card with a hairline ring. */
   border-radius: var(--mx-radius-lg);
   box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-muted);
 }
@@ -1049,8 +1069,8 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   background: transparent;
 }
 /* A table wider than its frame scrolls inside it (MarkdownTable marks it).
-   The scroller rounds with the frame so a scrolled header band stays inside
-   its corners; only a table that scrolls pays that radius's main-thread hit
+   The scroller rounds with the frame so a scrolled line stays inside its
+   corners; only a table that scrolls pays that radius's main-thread hit
    test. */
 .markdown-table[data-overflowing] {
   overflow-x: auto;
@@ -1102,13 +1122,6 @@ html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing]:is([data-fade-st
 }
 .markdown-table:focus-visible {
   outline: none;
-}
-/* The header band's outer cells round themselves into the frame's corners. */
-.markdown-table tr:first-child > th:first-child {
-  border-top-left-radius: var(--mx-radius-lg);
-}
-.markdown-table tr:first-child > th:last-child {
-  border-top-right-radius: var(--mx-radius-lg);
 }
 .markdown-table table {
   /* Fill the pane and WRAP. `max-content` sized every column to its longest

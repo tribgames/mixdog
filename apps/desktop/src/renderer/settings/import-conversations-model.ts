@@ -99,6 +99,8 @@ export function importCodeMessage(code: string | undefined): string {
       return t('That file path is not valid.');
     case 'jobNotFound':
       return t('That import is no longer available.');
+    case 'interrupted':
+      return t('Interrupted by app restart');
     case 'unknownCandidate':
       return t('That conversation is no longer in the list.');
     case 'noModelRoute':
@@ -131,12 +133,10 @@ const OMISSION_CODES: ReadonlySet<string> = new Set([
 export const importRowNotices = (row: Pick<ConversationImportRow, 'warnings'>): string[] =>
   row.warnings.filter((code) => OMISSION_CODES.has(code)).map(importCodeMessage);
 
-/** The engine error code a rejected call's message carries, if any. */
+/** The engine error code a rejected call carries, if any. */
 export function importCodeFromError(error: unknown): string | undefined {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  return /\b(viewExpired|invalidCursor|invalidPath|unsupported|unreadable|jobNotFound|empty|malformed|unknownCandidate|importFailed|noModelRoute|cwdMissing|imageOmitted|tooLarge|internalRecord|historyPartial|historySizeLimit|historyUnavailable|needsNewerNode)\b/.exec(
-    message
-  )?.[1];
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 interface ImportFailureRecord {

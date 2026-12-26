@@ -1,0 +1,99 @@
+// What stands under the bars while the figures load: nobody reads it, it gives the page its places and the bars their
+// lengths.
+import { readStatsFigures, type StatsFigures } from './stats-figures';
+
+const MODELS = [
+  ['anthropic', 'claude-opus-5', 'high'],
+  ['openai', 'gpt-6-sol', 'high'],
+  ['google', 'gemini-3-pro', 'high'],
+  ['anthropic', 'claude-haiku-5', 'low'],
+  ['deepseek', 'deepseek-v4-flash', 'medium'],
+  ['xai', 'grok-5', 'high'],
+] as const;
+const PLANS = [
+  ['anthropic', 40, ['max', 'pro', 'ultra']],
+  ['openai', 32, ['plus', 'pro-100', 'pro-200', 'pro-500']],
+  ['antigravity', 12, ['ai-pro', 'ai-ultra-5x', 'ai-ultra-20x']],
+  ['xai', 7, ['premium', 'plus', 'super', 'ultra']],
+  ['opencode', 5, ['go', 'go-plus', 'go-teams']],
+  ['meta', 4, ['everyday', 'high', 'power', 'maximum']],
+] as const;
+const AGENTS = ['lead', 'web-search', 'explore', 'maintainer', 'worker', 'heavy-worker', 'reviewer', 'advisor'];
+const ADDONS = {
+  extensions: ['git', 'memory', 'browser', 'autoEffort', 'visualize', 'office', 'tidy', 'media', 'voice', 'computer'],
+  connectors: ['gmail', 'notion', 'google-calendar', 'google-drive', 'jira', 'linear', 'supabase', 'vercel', 'sentry'],
+};
+
+const month = (value: number) => Array.from({ length: 30 }, () => value);
+
+function placeholder(): StatsFigures | null {
+  const rows = Array.from({ length: 14 }, (_, index) => {
+    const [maker, name, effort] = MODELS[index % MODELS.length] ?? MODELS[0];
+    const model = index < MODELS.length ? name : `${name}-${index}`;
+    const share = 24 / (index + 1);
+    return { maker, model, effort, share, rank: index + 1, move: 0, course: month(share) };
+  });
+  const speeds = rows.map(({ maker, model, effort }) => ({
+    maker,
+    model,
+    effort,
+    kept: 88.8,
+    taskTokens: 188_000,
+    taskLimit: 2.2,
+    taskMs: 380_000,
+    tokS: 88,
+    ttftMs: 2200,
+  }));
+  const addons = (ids: readonly string[]) =>
+    ids.map((id, index) => ({ id, on: 88 - index * 8, used: 66 - index * 6, rank: index + 1, move: 0 }));
+  return readStatsFigures({
+    kind: 'mixdog-stats',
+    v: 1,
+    period: 30,
+    to: '2026-01-31',
+    picks: Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
+    share: { all: rows, lead: rows.map((row) => ({ ...row, gain: 3.3 })) },
+    speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
+    trend: rows.slice(0, 6).map(({ maker, model }, index) => ({
+      maker,
+      model,
+      kept: month(92 - index * 3),
+      taskMs: month(380_000 - index * 40_000),
+      tokS: month(88 - index * 8),
+    })),
+    sweet: rows.slice(0, 6).map(({ maker, model }) => ({
+      maker,
+      model,
+      sweet: 'high',
+      efforts: ['medium', 'high'].map((effort) => ({ effort, kept: 88.8, limit: 0.88, ms: 88_000, tokens: 88_000 })),
+    })),
+    plans: {
+      rows: PLANS.map(([provider, share, tiers]) => ({
+        provider,
+        share,
+        tiers: tiers.map((tier) => ({ tier, share: 25 })),
+      })),
+    },
+    mix: {
+      rows: PLANS.flatMap(([one], at) => PLANS.slice(at).map(([other]) => (one === other ? [one] : [one, other])))
+        .slice(0, 12)
+        .map((members, index) => ({ members, share: 11.1, rank: index + 1, move: 0 })),
+    },
+    extensions: addons(ADDONS.extensions),
+    connectors: addons(ADDONS.connectors),
+    value: PLANS.flatMap(([provider, share, tiers]) =>
+      tiers.map((tier, index) => ({
+        provider,
+        tier,
+        usd: 20,
+        factor: share + 10 - index * 4,
+        course: month(share + 10 - index * 4),
+      }))
+    ),
+  });
+}
+let made: StatsFigures | null = null;
+export const placeholderFigures = () => {
+  made ??= placeholder();
+  return made;
+};

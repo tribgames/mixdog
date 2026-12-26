@@ -25,6 +25,7 @@ import { t } from './i18n';
 import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { capabilityBlockedRemotely, manageOnHostNote } from './settings/remote-capability-guard';
+import { Button } from './ui/primitives';
 import './starter-guide.css';
 import './desktop/extension-dialog.css';
 
@@ -124,13 +125,9 @@ export function ConnectorChatCard({ id }: { id: string }) {
             {t('Connected')}
           </span>
         ) : waiting ? (
-          <button type="button" className="extensions-action" onClick={() => cancelConnectorLogin(name, id)}>
-            {t('Cancel')}
-          </button>
+          <Button onClick={() => cancelConnectorLogin(name, id)}>{t('Cancel')}</Button>
         ) : (
-          <button type="button" className="extensions-action" onClick={connect}>
-            {view.status === 'failed' ? t('Try again') : t('Connect')}
-          </button>
+          <Button onClick={connect}>{view.status === 'failed' ? t('Try again') : t('Connect')}</Button>
         )}
         <ConnectorLoginDialogs />
       </div>

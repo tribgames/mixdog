@@ -2,7 +2,7 @@
 // beside its chat from the Agents window (streaming, tool rows, its question
 // cards and composer), under the dock's shared header row.
 import type React from 'react';
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { PanelTop } from 'lucide-react';
 import { composerScopeHasContent } from './composer-draft';
 import { t } from './i18n';
@@ -19,22 +19,34 @@ import './agent-session-panel.css';
 
 type HeldLane = NonNullable<ReturnType<typeof useSessionLane>>;
 
+/** A lane's next state is no news to the panel, only its coming and going. */
+const anyLane = () => true;
+
 /** `sessionId`'s last live snapshot once its lane was torn down (the session
  *  ended for good or was deleted) while a panel showed it, else null. The
  *  copy is the panel's own: the shared store is never written, so nothing
  *  it derives (live or approval sessions) changes. A fresh live frame ends
  *  it. `retained` is the panel targets' map (heldAgentLanes), which outlives
  *  this component remounting on a host chat switch; its owner releases an
- *  entry with its panel target. */
+ *  entry with its panel target. The conversation inside reads the
+ *  lane's states itself. */
 export function useHeldSessionLane(
   sessionId: string,
   store = defaultSessionLaneStore,
   retained?: Map<string, HeldLane>
 ): HeldLane | null {
-  const lane = useSessionLane(sessionId, store);
+  const lane = useSessionLane(sessionId, store, anyLane);
   const own = useRef(new Map<string, HeldLane>());
   const kept = retained ?? own.current;
-  if (lane) kept.set(sessionId, lane);
+  useLayoutEffect(() => {
+    if (!sessionId) return undefined;
+    const keep = () => {
+      const latest = store.get(sessionId);
+      if (latest) kept.set(sessionId, latest);
+    };
+    keep();
+    return store.subscribe(sessionId, keep);
+  }, [kept, sessionId, store]);
   return !lane && sessionId ? (kept.get(sessionId) ?? null) : null;
 }
 

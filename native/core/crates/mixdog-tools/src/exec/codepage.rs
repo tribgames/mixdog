@@ -3,9 +3,9 @@
 //! garbles it. The encoding is decided PER STREAM: leading ASCII needs no decision; from the first
 //! non-ASCII byte a window (to the 16th non-ASCII byte or 4096 bytes) that is strictly valid
 //! UTF-8 means UTF-8, anything else the OEM page; the choice is committed and one stateful decoder
-//! decodes the rest. Supported OEM pages are the DBCS pages 932/936/949/950 and the exactly
-//! mapped single-byte pages 866, 874 and 1250–1258; others stay UTF-8. No effect off Windows
-//! (the host passes `None`).
+//! decodes the rest; a whole capture is judged whole ([`decode_shell_bytes`]). Supported OEM
+//! pages are the DBCS pages 932/936/949/950 and the exactly mapped single-byte pages 866, 874 and
+//! 1250–1258; others stay UTF-8. No effect off Windows (the host passes `None`).
 
 use encoding_rs::Decoder;
 use encoding_rs::Encoding;
@@ -59,6 +59,19 @@ pub fn host_oem() -> Option<Label> {
     None
 }
 
+/// The WHATWG label of the system ANSI code page, in which a program that is no console program writes; `None` off Windows.
+#[cfg(windows)]
+#[allow(unused_unsafe, reason = "windows-sys declares the call safe or unsafe by release")]
+pub fn host_ansi() -> Option<Label> {
+    // SAFETY: a plain query with no arguments.
+    oem_label(unsafe { windows_sys::Win32::Globalization::GetACP() })
+}
+
+#[cfg(not(windows))]
+pub fn host_ansi() -> Option<Label> {
+    None
+}
+
 fn is_dbcs_lead(label: &str, b: u8) -> Option<bool> {
     match label {
         "euc-kr" | "gbk" | "big5" => Some((0x81..=0xfe).contains(&b)),
@@ -67,10 +80,11 @@ fn is_dbcs_lead(label: &str, b: u8) -> Option<bool> {
     }
 }
 
-fn is_valid_utf8_stream(window: &[u8]) -> bool {
+/// `ended`: nothing follows `window`, so a sequence cut at its end is no UTF-8.
+fn is_valid_utf8_stream(window: &[u8], ended: bool) -> bool {
     match std::str::from_utf8(window) {
         Ok(_) => true,
-        Err(error) => error.error_len().is_none(),
+        Err(error) => !ended && error.error_len().is_none(),
     }
 }
 
@@ -93,22 +107,14 @@ pub fn evaluate_window(buffer: &[u8], oem: Option<Label>, final_: bool) -> (Opti
     };
     let decisive = count >= NON_ASCII_DECISION_BYTES || buffer.len() - first >= WINDOW_CAP;
     let window = &buffer[first..cut.min(first + WINDOW_CAP)];
-    if !is_valid_utf8_stream(window) {
+    if !is_valid_utf8_stream(window, final_ && !decisive) {
         return (oem, true);
     }
     if decisive {
         return (Some("utf-8"), true);
     }
-    // A valid prefix, possibly ending in an incomplete sequence, is never evidence of OEM.
+    // A valid prefix, before the end possibly with an incomplete sequence, is never evidence of OEM.
     (final_.then_some("utf-8"), false)
-}
-
-/// `sniffShellEncoding`.
-pub fn sniff_shell_encoding(buffer: &[u8], oem: Option<Label>, final_: bool) -> Option<Label> {
-    if oem.is_none() {
-        return Some("utf-8");
-    }
-    evaluate_window(buffer, oem, final_).0
 }
 
 fn encoding_of(label: Label) -> &'static Encoding {
@@ -121,13 +127,23 @@ fn run(decoder: &mut Decoder, bytes: &[u8], last: bool) -> String {
     out
 }
 
-/// `decodeShellBytes`: a whole stream.
+/// `decodeShellBytes`: a whole stream. One that is not UTF-8 throughout holds the output of several programs: the lines that
+/// are UTF-8 are read as such, the others in the code page (no supported page has a line feed inside a character); a byte
+/// order mark of UTF-8 speaks for the program that wrote it only.
 pub fn decode_shell_bytes(buffer: &[u8], oem: Option<Label>) -> String {
     let Some(oem) = oem else {
         return String::from_utf8_lossy(buffer).into_owned();
     };
-    let label = sniff_shell_encoding(buffer, Some(oem), true).unwrap_or("utf-8");
-    run(&mut encoding_of(label).new_decoder(), buffer, true)
+    let marked = Encoding::for_bom(buffer).map(|(encoding, _)| encoding);
+    if is_valid_utf8_stream(buffer, true) || marked.is_some_and(|encoding| encoding != encoding_rs::UTF_8) {
+        return run(&mut encoding_rs::UTF_8.new_decoder(), buffer, true);
+    }
+    let buffer = buffer.strip_prefix("\u{feff}".as_bytes()).unwrap_or(buffer);
+    let read = |line: &[u8]| {
+        let encoding = if is_valid_utf8_stream(line, true) { encoding_rs::UTF_8 } else { encoding_of(oem) };
+        run(&mut encoding.new_decoder_without_bom_handling(), line, true)
+    };
+    buffer.split_inclusive(|byte| *byte == b'\n').map(read).collect()
 }
 
 /// Smallest character boundary `>= offset` in `bytes` (the stream's retained bytes starting at
@@ -342,6 +358,34 @@ mod tests {
         assert_eq!(decode_shell_bytes("한글".as_bytes(), oem), "한글");
         // Without an OEM page the bytes are UTF-8.
         assert_eq!(decode_shell_bytes(b"abc", None), "abc");
+    }
+
+    #[test]
+    fn output_of_several_programs_is_decoded_line_by_line() {
+        let long = "가나다라마바사아자차카타파하\n";
+        for bytes in [[long.as_bytes(), &KOREAN_CP949[..]].concat(), [&KOREAN_CP949[..], long.as_bytes()].concat()] {
+            let text = decode_shell_bytes(&bytes, Some("euc-kr"));
+            assert!(text.contains(long) && text.contains("한글 출력\r\n"), "{text}");
+        }
+        assert_eq!(decode_shell_bytes(b"\xff\xfeh\0i\0", Some("euc-kr")), "hi");
+    }
+
+    #[test]
+    fn a_sequence_cut_by_the_end_of_the_output_is_no_utf8() {
+        let oem = Some("windows-1252");
+        assert_eq!(decode_shell_bytes(b"caf\xe9", oem), "café");
+        assert_eq!(decode_shell_bytes("é\ncaf".as_bytes().iter().copied().chain([0xe9]).collect::<Vec<_>>().as_slice(), oem), "é\ncafé");
+        assert_eq!(evaluate_window(b"\xe9", oem, false), (None, false));
+        assert_eq!(evaluate_window(b"\xe9", oem, true).0, oem);
+        let mut stream = ShellStreamDecoder::new(oem, None);
+        assert_eq!(stream.write(b"caf\xe9") + &stream.end(), "café");
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_make_another_programs_lines_utf8() {
+        let bytes = ["\u{feff}한글\r\n".as_bytes(), &KOREAN_CP949[..]].concat();
+        assert_eq!(decode_shell_bytes(&bytes, Some("euc-kr")), "한글\r\n한글 출력\r\n");
+        assert_eq!(decode_shell_bytes("\u{feff}한글".as_bytes(), Some("euc-kr")), "한글");
     }
 
     #[test]

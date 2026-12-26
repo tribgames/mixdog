@@ -3,21 +3,29 @@
 //!
 //! The user's own document is never written in place. A session that edits works on `<name>.mixdog-edit.<ext>` beside the
 //! source (or on the `output` the caller named); a session that only reads opens the source itself and takes the working
-//! copy when the first edit comes.
+//! copy when the first edit comes. What an earlier copy holds is kept: a new one takes the next free name
+//! (`<name>.mixdog-edit-2.<ext>`), and at a named `output` the earlier copy is set aside. Which files are copies, of which source and in
+//! which order they were edited is read from the records Mixdog keeps, never from a name or a file time: a file that does not hold what
+//! Mixdog last wrote there is the person's own.
 //!
 //! `readComSavedCopy` (the live Office document saved to a copy and read as a package) lives in the snapshot module, where the
 //! snapshot of a protected sheet needs it; it is re-exported here so open, create and the snapshot use one.
 
-use std::path::Path;
+use std::cell::LazyCell;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::{js_to_lowercase, nodepath};
+use mixdog_office_base::formats::EDIT_SUFFIX;
+use mixdog_office_base::values::sha256;
 use mixdog_office_base::write_note::WriteNote;
 use mixdog_office_design::library::Environment;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::SessionHandle;
-use super::registry::{Registry, lock};
+use super::registry::{Registry, document_session_key, lock};
 
 pub use crate::snapshot::read_com_saved_copy;
 
@@ -56,9 +64,198 @@ pub(crate) fn stem(path: &str) -> String {
 
 /// `defaultOutput(source)`: `<name>.mixdog-edit.<ext>` beside the source.
 pub fn default_output(source: &str) -> String {
-    let (folder, name) = split(source);
+    suffixed(source, EDIT_SUFFIX)
+}
+
+/// `path` with `suffix` before its extension.
+fn suffixed(path: &str, suffix: &str) -> String {
+    let (folder, name) = split(path);
     let extension = extension_of(&name);
-    join(&folder, &format!("{}.mixdog-edit{extension}", &name[..name.len() - extension.len()]))
+    join(&folder, &format!("{}{suffix}{extension}", &name[..name.len() - extension.len()]))
+}
+
+/// The working copy a session on `source` takes: the first of its names that no session holds and where no file is, or a
+/// copy of Mixdog's that holds what `source` does. With `join_session`, a name an open session on the same source holds is the
+/// answer, for that session to be joined.
+fn free_copy<P: ReadProof>(proof: &P, env: &Environment, registry: &Registry, data_dir: &Path, source: &str, join_session: bool) -> String {
+    let copies = copies_of(proof, env, data_dir, source);
+    let document = LazyCell::new(|| hash_of(proof, source));
+    let same = |target: &str| copies.iter().any(|copy| copy.is_at(env, target) && document.as_ref() == Some(&copy.hash) && copy.is_held(proof));
+    let mut target = default_output(source);
+    for number in 2.. {
+        let holder = registry.for_document(env, &target).map(|held| lock(&held).source.clone());
+        let taken = match holder {
+            Some(of) => !(join_session && document_session_key(env, &of) == document_session_key(env, source)),
+            None => exists(proof, &target) && !same(&target),
+        };
+        if !taken {
+            break;
+        }
+        target = suffixed(source, &format!("{EDIT_SUFFIX}-{number}"));
+    }
+    target
+}
+
+/// The folder of the data directory with a list for each document of the copies made of it, the one edited last at the end.
+const COPY_RECORDS: &str = "office-copies";
+
+/// Held while a list is read and written back.
+static RECORDING: Mutex<()> = Mutex::new(());
+
+/// A file Mixdog made as a copy of a document.
+#[derive(Serialize, Deserialize)]
+struct CopyRecord {
+    path: String,
+    /// The hash of what was copied.
+    from: String,
+    /// The hash of what Mixdog last wrote there.
+    hash: String,
+}
+
+impl CopyRecord {
+    fn is_at(&self, env: &Environment, target: &str) -> bool {
+        document_session_key(env, &self.path) == document_session_key(env, target)
+    }
+
+    /// Whether the file still holds what Mixdog last wrote there; else it is the person's.
+    fn is_held<P: ReadProof>(&self, proof: &P) -> bool {
+        hash_of(proof, &self.path).as_ref() == Some(&self.hash)
+    }
+}
+
+fn hash_of<P: ReadProof>(proof: &P, path: &str) -> Option<String> {
+    mixdog_fsio::read(proof, path).ok().map(sha256)
+}
+
+fn copies_file(env: &Environment, data_dir: &Path, source: &str) -> PathBuf {
+    data_dir.join(COPY_RECORDS).join(sha256(document_session_key(env, source)))
+}
+
+fn copies_of<P: ReadProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str) -> Vec<CopyRecord> {
+    let text = mixdog_fsio::read(proof, copies_file(env, data_dir, source)).unwrap_or_default();
+    serde_json::from_slice(&text).unwrap_or_default()
+}
+
+/// Not recorded, a copy is taken for a file of the person's, so nothing is lost.
+fn change_copies<P: WriteProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, change: impl FnOnce(&mut Vec<CopyRecord>)) {
+    let _recording = RECORDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut copies = copies_of(proof, env, data_dir, source);
+    change(&mut copies);
+    let _ = mixdog_fsio::create_dir_all(proof, data_dir.join(COPY_RECORDS))
+        .and_then(|()| mixdog_fsio::write(proof, copies_file(env, data_dir, source), json!(copies).to_string()));
+}
+
+/// Records that the file at `target` is a copy of `source` Mixdog just made; copies that are gone leave the list.
+pub(crate) fn remember_copy<P: WriteProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, target: &str) {
+    if let Some(hash) = hash_of(proof, target) {
+        change_copies(proof, env, data_dir, source, |copies| {
+            copies.retain(|copy| !copy.is_at(env, target) && exists(proof, &copy.path));
+            copies.push(CopyRecord { path: target.to_owned(), from: hash.clone(), hash });
+        });
+    }
+}
+
+/// Records what was just written to the session's working copy, when something was (`wrote_document`).
+pub(crate) fn remember_edit<P: WriteProof>(proof: &P, env: &Environment, handle: &SessionHandle) {
+    let (source, target, data_dir) = {
+        let mut session = lock(handle);
+        if !std::mem::take(&mut session.wrote_document) || !session.has_working_copy() {
+            return;
+        }
+        (session.source.clone(), session.target.clone(), session.data_dir.clone())
+    };
+    if !copies_of(proof, env, &data_dir, &source).iter().any(|copy| copy.is_at(env, &target)) {
+        return;
+    }
+    let Some(hash) = hash_of(proof, &target) else { return };
+    change_copies(proof, env, &data_dir, &source, |copies| {
+        if let Some(at) = copies.iter().position(|copy| copy.is_at(env, &target) && copy.hash != hash) {
+            let copy = copies.remove(at);
+            copies.push(CopyRecord { hash, ..copy });
+        }
+    });
+}
+
+/// Deletes the copy a session that ended without an edit had made, while it still holds what Mixdog wrote there. Answers whether it did.
+pub(crate) fn remove_unedited_copy<P: WriteProof>(proof: &P, env: &Environment, handle: &SessionHandle) -> bool {
+    let (source, target, data_dir) = {
+        let session = lock(handle);
+        if session.created || !session.working_copy_created || session.snapshot_version > 0 || !session.has_working_copy() {
+            return false;
+        }
+        (session.source.clone(), session.target.clone(), session.data_dir.clone())
+    };
+    let ours = copies_of(proof, env, &data_dir, &source).iter().any(|copy| copy.is_at(env, &target) && copy.is_held(proof));
+    ours && mixdog_fsio::remove_file(proof, &target).is_ok()
+}
+
+/// The file that holds the latest earlier edits of `source`: of its copies other than `target` the one edited last, or what was edited
+/// on from that one as it is now.
+fn edited_copy<P: ReadProof>(proof: &P, env: &Environment, data_dir: &Path, source: &str, target: &str) -> Option<String> {
+    let copies = copies_of(proof, env, data_dir, source);
+    let edited = |copy: &CopyRecord| copy.hash != copy.from && !copy.is_at(env, target);
+    if !copies.iter().any(edited) {
+        return None;
+    }
+    let document = hash_of(proof, source)?;
+    let mut newest = copies.into_iter().rev().find(|copy| edited(copy) && copy.hash != document && copy.is_held(proof))?;
+    let mut passed = vec![document];
+    while let Some(next) = copies_of(proof, env, data_dir, &newest.path)
+        .into_iter()
+        .rev()
+        .find(|copy| edited(copy) && copy.from == newest.hash && !passed.contains(&copy.hash) && copy.is_held(proof))
+    {
+        passed.push(std::mem::replace(&mut newest, next).hash);
+    }
+    Some(newest.path)
+}
+
+/// Puts in the session's receipt the file that holds earlier edits of its document, when there is one.
+pub(crate) fn note_earlier_edits<P: ReadProof>(proof: &P, env: &Environment, data_dir: &Path, handle: &SessionHandle) {
+    let mut session = lock(handle);
+    if let Some(copy) = edited_copy(proof, env, data_dir, &session.source, &session.target)
+        && let Some(receipt) = session.create_receipt.get_or_insert_with(|| json!({})).as_object_mut()
+    {
+        let note = format!("{copy} holds earlier edits of this document that are not in this session. To go on with them, open that file instead.");
+        receipt.insert("earlierEdits".to_owned(), Value::String(note));
+    }
+}
+
+/// Makes room at the `target` a caller named: an earlier copy of `source` that holds something else moves to the next free name,
+/// which is answered, and any other file, a copy the person changed since included, is refused.
+pub(crate) fn set_aside<P: WriteProof>(
+    proof: &P,
+    note: &dyn WriteNote,
+    env: &Environment,
+    data_dir: &Path,
+    source: &str,
+    target: &str,
+) -> Result<Option<String>, String> {
+    if !exists(proof, target) {
+        return Ok(None);
+    }
+    let held = hash_of(proof, target);
+    if held.is_some() && held == hash_of(proof, source) {
+        return Ok(None);
+    }
+    if !copies_of(proof, env, data_dir, source).iter().any(|copy| copy.is_at(env, target) && Some(&copy.hash) == held.as_ref()) {
+        return Err(format!("{target} already exists and is not a copy of {source} as Mixdog left it, so it was not replaced: pass another output"));
+    }
+    let mut aside = suffixed(target, "-2");
+    for number in 3.. {
+        if !exists(proof, &aside) {
+            break;
+        }
+        aside = suffixed(target, &format!("-{number}"));
+    }
+    note.note_write(Path::new(&aside));
+    mixdog_fsio::rename(proof, target, &aside).map_err(|error| format!("the earlier copy {target} could not be set aside: {error}"))?;
+    change_copies(proof, env, data_dir, source, |copies| {
+        for copy in copies.iter_mut().filter(|copy| copy.is_at(env, target)) {
+            copy.path.clone_from(&aside);
+        }
+    });
+    Ok(Some(aside))
 }
 
 /// `defaultRenderOutput(source)`: the preview keeps the source's extension (`stores.docx`, `stores.pdf` and `stores.xlsx` side by
@@ -98,24 +295,23 @@ pub fn materialize_working_copy<P: WriteProof>(
     registry: &Registry,
     handle: &SessionHandle,
 ) -> Result<String, String> {
-    let (reads_source, source, current) = {
+    let (reads_source, source, current, data_dir) = {
         let session = lock(handle);
-        (session.reads_source, session.source.clone(), session.target.clone())
+        (session.reads_source, session.source.clone(), session.target.clone(), session.data_dir.clone())
     };
     if !reads_source {
         return Ok(current);
     }
-    let target = default_output(&source);
-    if js_to_lowercase(&target) == js_to_lowercase(&source) {
-        return Err("portable editing requires an output path different from the source".to_owned());
-    }
+    let target = free_copy(proof, env, registry, &data_dir, &source, false);
+    let existed = exists(proof, &target);
     mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
     note.note_write(Path::new(&target));
     mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
+    remember_copy(proof, env, &data_dir, &source, &target);
     registry.retarget(env, handle, target.clone());
     let mut session = lock(handle);
     session.reads_source = false;
-    session.working_copy_created = true;
+    session.working_copy_created = !existed;
     session.known_files.copied(Path::new(&source), Path::new(&target));
     Ok(target)
 }
@@ -130,11 +326,19 @@ pub fn full_path(path: &str, cwd: &str) -> Result<String, String> {
 }
 
 /// `editableTarget(args, cwd, source)`: the file an edit lands in. It is never the source itself.
-pub fn editable_target<P: ReadProof>(proof: &P, args: &Value, cwd: &str, source: &str) -> Result<String, String> {
+pub fn editable_target<P: ReadProof>(
+    proof: &P,
+    env: &Environment,
+    registry: &Registry,
+    data_dir: &Path,
+    args: &Value,
+    cwd: &str,
+    source: &str,
+) -> Result<String, String> {
     let output = args.get("output").filter(|output| mixdog_office_base::values::truthy(output));
     let target = match output {
         Some(output) => assert_document_output(proof, full_path(&mixdog_js::value_to_string(output), cwd)?, source)?,
-        None => default_output(source),
+        None => free_copy(proof, env, registry, data_dir, source, true),
     };
     if js_to_lowercase(&target) == js_to_lowercase(source) {
         return Err("background/portable editing requires an output path different from the source".to_owned());

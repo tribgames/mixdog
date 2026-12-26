@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { OpenSelect } from '../../src/renderer/OpenSelect';
 import { SourceControlDock } from '../../src/renderer/SourceControlDock';
+import { Select } from '../../src/renderer/ui/select';
 import type { DesktopGitFile, DesktopGitStatus } from '../../src/shared/contract';
+
+const VIEW_TABS = {
+  changes: '.dock-scm-view-controls [role="radio"]:first-child',
+  history: '.dock-scm-view-controls [role="radio"]:last-child',
+};
 
 const changedFile = (path: string, overrides: Partial<DesktopGitFile> = {}): DesktopGitFile => ({
   path,
@@ -193,16 +198,18 @@ function Probe() {
         readinessKey="probe"
         onReadyChange={() => {}}
         projectSelect={
-          <OpenSelect
-            ariaLabel="Switch project"
-            className="dock-project-select"
-            value="C:\\work\\mixdog"
-            options={[
-              { value: 'C:\\work\\mixdog', label: 'mixdog' },
-              { value: 'C:\\work\\other', label: 'other' },
-            ]}
-            onChange={() => {}}
-          />
+          <span id="project-select">
+            <Select
+              size="sm"
+              label="Switch project"
+              value="C:\\work\\mixdog"
+              options={[
+                { value: 'C:\\work\\mixdog', label: 'mixdog' },
+                { value: 'C:\\work\\other', label: 'other' },
+              ]}
+              onChange={() => {}}
+            />
+          </span>
         }
       />
     </>
@@ -420,7 +427,7 @@ const measure = async (scenario: {
     labels: [
       labelReport('.dock-scm-remote-button > span'),
       labelReport('.dock-scm-branch-button > span'),
-      labelReport('.dock-project-select .mx-select-value'),
+      labelReport('#project-select .mx-select-value'),
     ],
     // Ahead rides the Push corner and behind rides the Fetch corner: each
     // badge is measured on its OWN button, with its digits and its direction
@@ -438,13 +445,13 @@ const measure = async (scenario: {
     // Changes tab: the shared filter box is the top of the dock's CONTROL
     // STACK, so it shares the Changes | History bar's edges, and it is the
     // SAME component as the History box (height + insets).
-    changesFilter: searchBoxReport('.dock-scm-search'),
+    changesFilter: searchBoxReport('.dock-scm-view-controls .mx-field'),
     changesRow: rectOf('.dock-scm-file'),
     // The select-all header checkbox and EVERY row checkbox must sit on one x
     // column: same gutter, same box width, so the left edge reads as one
     // column (jsdom cannot measure this either).
     checkAll: rectOf('.dock-scm-check-all input[type="checkbox"]'),
-    rowChecks: [...document.querySelectorAll('.dock-scm-file-check')].map(rectFrom),
+    rowChecks: [...document.querySelectorAll('.dock-scm-file input[type="checkbox"]')].map(rectFrom),
     // Path truncation (ScmPathText): jsdom cannot tell
     // whether the FILE NAME survived the narrow dock, so the name box, the
     // path column it sits in and the tooltip are measured here.
@@ -518,23 +525,21 @@ const measure = async (scenario: {
   report.branchPanelReopenSettled = rectOf('.dock-scm-branch-picker');
   await click('.dock-scm-branch-button');
 
-  // The commit split menu (and its chevron) is gone: the commit button is ONE
-  // action, so the row is measured as the single full-width control it is.
-  report.commitButton = rectOf('.dock-scm-commit-button');
-  report.commitRow = rectOf('.dock-scm-commit-split');
-  report.commitControls = document.querySelectorAll('.dock-scm-commit-split > button').length;
+  // The commit button is ONE action as wide as the fields over it.
+  report.commitButton = rectOf('.dock-scm-commit > button');
+  report.commitRow = rectOf('.dock-scm-commit > .mx-field');
+  report.commitControls = document.querySelectorAll('.dock-scm-commit > button').length;
 
   // Tab bar: two EQUAL halves spanning the panel width.
-  report.tabBar = rectOf('.dock-scm-tab-bar');
-  report.tabs = [...document.querySelectorAll('.dock-scm-tab')].map((tab) => ({
-    option: (tab as HTMLElement).dataset.reviewOption || '',
-    ...(rectOf(`[data-review-option="${(tab as HTMLElement).dataset.reviewOption}"]`) || {}),
-    label: lineReport(tab.querySelector('.dock-scm-tab-label'), 'tab-label'),
-    counter: rectOf('.dock-review-count'),
+  report.tabBar = rectOf('.dock-scm-view-controls .mx-segments');
+  report.tabs = Object.entries(VIEW_TABS).map(([option, selector]) => ({
+    option,
+    ...rectOf(selector),
+    label: lineReport(document.querySelector(`${selector} > span`), 'tab-label'),
   }));
 
   // History rows: fixed height, one-line title, byline, trailing indicators.
-  await click('[data-review-option="history"]');
+  await click(VIEW_TABS.history);
   await frames();
   await frames();
   report.historyRows = [...document.querySelectorAll('.dock-scm-commit-row')].map((row, index) => ({
@@ -554,7 +559,7 @@ const measure = async (scenario: {
     graphRail: Boolean(row.querySelector('svg.dock-scm-graph')),
   }));
   // History tab: same rule for the sticky `Search commits` box.
-  report.historySearch = searchBoxReport('.dock-scm-search');
+  report.historySearch = searchBoxReport('.dock-scm-view-controls .mx-field');
   report.historyRow = rectOf('.dock-scm-history .dock-scm-commit-row');
   report.historyRendered = document.querySelectorAll('.dock-scm-history .dock-scm-commit-row').length;
   report.historyScroll = scrollMetrics('.dock-scm-history');
@@ -587,18 +592,18 @@ const measure = async (scenario: {
   report.commitHeaderMeta = rectOf('.dock-scm-commit-meta');
   // Copying lives in the header's action cluster, not on the byline SHA
   // (source-control-commit-detail.tsx) — the Back button is its sibling.
-  report.commitCopy = rectOf('.dock-scm-commit-action:not(.dock-scm-commit-back)');
+  report.commitCopy = rectOf('.dock-scm-commit-actions > button');
   // The header's CONTENT, not just its boxes: author and short SHA, plus the
   // file rows the detail lists.
   report.commitHeaderAuthor = lineReport(document.querySelector('.dock-scm-commit-author > span'), 'detail-author');
   report.commitHeaderSha = lineReport(document.querySelector('.dock-scm-commit-sha code'), 'detail-sha');
   report.commitFileRows = document.querySelectorAll('.dock-scm-commit-file').length;
-  const back = document.querySelector<HTMLElement>('.dock-scm-commit-back');
+  const back = document.querySelector<HTMLElement>('.dock-scm-commit-actions > button:last-child');
   if (back) {
     back.click();
     await frames();
   }
-  await click('[data-review-option="changes"]');
+  await click(VIEW_TABS.changes);
   return report;
 };
 

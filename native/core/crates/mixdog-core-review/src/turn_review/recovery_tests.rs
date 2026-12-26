@@ -1765,6 +1765,27 @@ async fn regression_nested_gitignore_removal_and_autocrlf_eol_and_tool_edit_exac
     }
 }
 
+/// `[0].txt` had LF endings and `0.txt`, whose name it matches as a pattern, CRLF: undo asks Git for the size of the file it restores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_undone_file_takes_its_line_endings_from_no_file_its_name_matches() {
+    let rig = RecoveryRig::new_git();
+    rig.set_autocrlf_true();
+    rig.write_bytes("[0].txt", b"alpha\nbeta\n");
+    rig.write_bytes("0.txt", b"alpha\r\nbeta\r\n");
+    rig.commit_all();
+
+    let token = rig.begin("s1", "cp-odd-eol").await;
+    rig.wait_start_capture_done("s1").await;
+    rig.write_bytes("[0].txt", b"alpha\r\nbeta\r\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+
+    let rev = rig.changes("s1", "cp-odd-eol").await["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp-odd-eol", None, rev).await.unwrap();
+    assert_eq!(parse_undo_result(&undone).status, TurnUndoSummaryStatus::Complete);
+    assert_eq!(rig.read_bytes("[0].txt").as_deref(), Some(b"alpha\nbeta\n".as_slice()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn regression_tool_patch_merge_around_later_edit_is_not_labelled_exact_raw() {
     let rig = RecoveryRig::new_git();

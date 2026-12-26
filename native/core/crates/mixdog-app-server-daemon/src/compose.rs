@@ -751,7 +751,7 @@ mod telemetry_work_tests {
 }
 
 /// The non-thread op scopes (protocol §9.2); each has a gate over its rows in state/core.sqlite.
-pub(crate) const OP_SCOPES: [&str; 22] = [
+pub(crate) const OP_SCOPES: [&str; 24] = [
     "config",
     "account",
     "agent",
@@ -774,6 +774,8 @@ pub(crate) const OP_SCOPES: [&str; 22] = [
     "diagnostics",
     "feedback",
     "instructions",
+    "storage",
+    "stats",
 ];
 pub struct ComposeConfig {
     /// This boot's index rebuild reporter (`DiscoveryPublication::rebuild_progress`): the catalog index open advances it, and the discovery document names it.
@@ -1613,6 +1615,27 @@ impl ComposedCore {
     /// The idle sweep's store (`Real::sweep_store`).
     pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
         self.real.sweep_store(data_dir, stop)
+    }
+
+    /// The sweeps of the sessions' temporary files (`Real::temp_sweeper`).
+    pub fn temp_sweeper(
+        &self,
+        data_dir: &std::path::Path,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        migration_ready: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<crate::temp_sweep::TempSweeper> {
+        self.real.temp_sweeper(data_dir, ownership, migration_ready)
+    }
+
+    /// The storage page over the running core (`Real::open_storage`).
+    pub async fn open_storage(
+        &self,
+        temps: Arc<crate::temp_sweep::TempSweeper>,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        migration_ready: Arc<std::sync::atomic::AtomicBool>,
+        stop: tokio_util::sync::CancellationToken,
+    ) {
+        self.real.open_storage(temps, ownership, migration_ready, stop).await;
     }
 
     /// The one catalog index: the migration that converts the sessions behind the serving core takes each one in through it.

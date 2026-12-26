@@ -1,5 +1,8 @@
-//! What a document is made to do beyond reading and editing: `Save-DocumentCopy`, `Restore-ExcelCheckpoint`,
-//! `Rollback-LiveDocument` and `Render-Document` of `office-com-host.ps1`. (`Save-Document` is [`crate::office::save_document`].)
+//! What a document is made to do beyond reading and editing: `Save-DocumentCopy`, `Rollback-LiveDocument` and `Render-Document` of
+//! `office-com-host.ps1`. (`Save-Document` is [`crate::office::save_document`], `Restore-ExcelCheckpoint` is
+//! [`restore_excel_checkpoint`].)
+
+mod checkpoint;
 
 use std::time::Duration;
 
@@ -13,6 +16,8 @@ use crate::com::Obj;
 use crate::com::Result;
 use crate::com::Value as Com;
 use crate::office::save_format_for_path;
+
+pub use checkpoint::restore_excel_checkpoint;
 
 /// How long a rendered file is waited for.
 const RENDER_WAIT: Duration = Duration::from_secs(30);
@@ -69,47 +74,8 @@ fn copy_saved_file(source: &str, output: &str) -> Result<()> {
         .map_err(|error| Error::host(format!("Save-copy of {source} to {output} failed: {error}")))
 }
 
-/// The sheets of a workbook put back from a checkpoint copy: the original sheets are replaced by the checkpoint's, so
-/// every cell, name and chart is as it was when the copy was taken.
-fn replace_sheets<P: WriteProof>(actions: &Actions<'_, P>, book: &Obj, app: &Com, checkpoint: &str, source: &mut Option<Com>) -> Result<()> {
-    let opened = app.member("Workbooks")?.call_member("Open", &[Com::from(checkpoint), Com::Null, Com::Bool(true)])?;
-    let opened = source.insert(opened);
-    let original_sheets = items_of(&book.get("Worksheets")?)?;
-    let temporary = book.get("Worksheets")?.call_member("Add", &[])?;
-    let guid = actions.env.platform.new_guid_n();
-    temporary.set_member("Name", Com::Str(format!("__MixdogRestore{}", &guid[..guid.len().min(8)])))?;
-    for sheet in original_sheets {
-        sheet.call_member("Delete", &[])?;
-    }
-    for sheet in items_of(&opened.member("Worksheets")?)? {
-        let sheets = book.get("Worksheets")?;
-        let last = book.get("Worksheets")?.member("Count")?;
-        let last_sheet = item_with(&sheets, last)?;
-        sheet.call_member("Copy", &[Com::Missing, last_sheet])?;
-    }
-    temporary.call_member("Delete", &[])?;
-    book.put("Saved", Com::Bool(false))?;
-    Ok(())
-}
-
-/// `Restore-ExcelCheckpoint`: with the application's alerts off (and put back as they were), the checkpoint opened
-/// read-only, a temporary sheet so the workbook is never without one, every original sheet deleted, the checkpoint's
-/// sheets copied after the last, the temporary one deleted, and the workbook marked edited.
-pub fn restore_excel_checkpoint<P: WriteProof>(actions: &Actions<'_, P>, book: &Obj, checkpoint: &str) -> Result<()> {
-    let app = book.get("Application")?;
-    let alerts = app.member("DisplayAlerts")?;
-    app.set_member("DisplayAlerts", Com::Bool(false))?;
-    let mut source: Option<Com> = None;
-    let outcome = replace_sheets(actions, book, &app, checkpoint, &mut source);
-    if let Some(source) = &source {
-        let _ = source.call_member("Close", &[Com::Bool(false)]);
-    }
-    app.set_member("DisplayAlerts", alerts)?;
-    outcome
-}
-
 /// `Rollback-LiveDocument`: Word's undo stack, a workbook's checkpoint, or PowerPoint's Undo command, once per unit.
-pub fn rollback_live_document<P: WriteProof>(actions: &Actions<'_, P>, document: &Obj, format: &str, checkpoint: &str, undo_units: i32) -> Result<()> {
+pub fn rollback_live_document(document: &Obj, format: &str, checkpoint: &str, undo_units: i32) -> Result<()> {
     match format {
         "docx" => {
             if undo_units > 0 {
@@ -117,7 +83,7 @@ pub fn rollback_live_document<P: WriteProof>(actions: &Actions<'_, P>, document:
             }
             Ok(())
         }
-        "xlsx" => restore_excel_checkpoint(actions, document, checkpoint),
+        "xlsx" => restore_excel_checkpoint(document, checkpoint),
         "pptx" => {
             for _ in 0..undo_units {
                 document.get("Application")?.member("CommandBars")?.call_member("ExecuteMso", &[Com::from("Undo")])?;

@@ -72,12 +72,12 @@ impl RenderEngine for Fake {
         pptx_page_signatures(&Unlaned, target)
     }
 
-    async fn export_document(&self, _session: &View, output: &Path) -> Result<(), String> {
+    async fn export_document(&self, _session: &View, output: &Path) -> Result<bool, String> {
         if self.fail_export.get() {
             return Err("export failed".to_owned());
         }
         self.exports.set(self.exports.get() + 1);
-        mixdog_fsio::write(&Unlaned, output, "export").map_err(|error| error.to_string())
+        mixdog_fsio::write(&Unlaned, output, "export").map(|()| false).map_err(|error| error.to_string())
     }
 
     async fn rasterize(&self, output: &Path, pages: Option<&[f64]>, _max_width: f64, _cancel: Option<CancellationToken>) -> Result<Value, String> {

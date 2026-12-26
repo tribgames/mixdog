@@ -137,7 +137,9 @@ const typeInto = async (input, value) => {
 };
 const pressEscape = (document, window) =>
   act(async () => {
-    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    document.activeElement.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    );
   });
 
 test('a displayed device list and its cache survive until the relay answers again', async (t) => {
@@ -194,7 +196,7 @@ test('an open Connection panel follows relay descriptors and roster changes, inc
   assert.ok(document.querySelector('.conn-qr--loading'));
   assert.equal(status(), 'Offline');
   await publish([{ ...phone, online: false }], { disabled: true });
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   assert.equal(status(), 'Off');
   assert.equal(buttonNamed(document, 'Disconnect').disabled, false);
   await publish([{ ...phone, pendingRemoval: true }], { disabled: true });
@@ -402,7 +404,7 @@ test('the page has no tabs or lede: identity card, two buttons, one device list,
     heads.map((head) => head.querySelector('h4').textContent),
     ['Devices connected to this PC3', 'PCs I opened1']
   );
-  assert.equal(heads[0].querySelector('.conn-link--danger').textContent, 'Disconnect all');
+  assert.equal(heads[0].querySelector('button').textContent, 'Disconnect all');
 
   const rows = [...document.querySelectorAll('.conn-group')[0].querySelectorAll('.conn-row')];
   assert.deepEqual(
@@ -435,26 +437,25 @@ test('a renamed PC shows the Windows name in its meta line; Rename opens the nam
     'This PC · Computer name DESKTOP-IBLP835'
   );
   await click(buttonNamed(document, 'Rename'));
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'This PC’s name');
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'This PC’s name');
   assert.equal(dialog.querySelector('input').value, 'Studio PC');
   assert.equal(
-    dialog.querySelector('.conn-field-msg').textContent,
+    dialog.querySelector('.mx-dialog-text').textContent,
     'Leave empty to go back to the default name (DESKTOP-IBLP835).'
   );
   assert.deepEqual(
     [...dialog.querySelectorAll('footer button')].map((b) => b.textContent),
     ['Cancel', 'Save']
   );
-  const close = dialog.querySelector('.conn-dialog > header > button');
+  const close = dialog.querySelector('.mx-dialog-close');
   assert.equal(close?.getAttribute('aria-label'), 'Close', 'the header carries the shared close button');
-  assert.ok(close.querySelector('.dialog-close-x'), 'its desktop face is the X');
   assert.equal(document.activeElement, dialog.querySelector('input'), 'focus still opens on the name field');
   await typeInto(dialog.querySelector('input'), '');
   await click(buttonNamed(document, 'Save'));
   await settle();
   assert.deepEqual(calls, [['name', '']], 'an empty name resets to the default');
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   assert.equal(document.querySelector('.conn-card .conn-row b').textContent, 'DESKTOP-IBLP835');
 });
 
@@ -469,8 +470,8 @@ test('a connected device can be given a local alias; the default label stays as 
   assert.equal(rows().filter((row) => renameButton(row)).length, 2, 'every device has a Rename action');
 
   await click(renameButton(rows()[0]));
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Rename device');
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'Rename device');
   await typeInto(dialog.querySelector('input'), 'Mom’s iPhone');
   await click(buttonNamed(document, 'Save'));
   await settle();
@@ -480,7 +481,7 @@ test('a connected device can be given a local alias; the default label stays as 
   assert.equal(rows()[1].querySelector('b').textContent, 'iPhone');
 
   await click(renameButton(rows()[0]));
-  await typeInto(document.querySelector('.conn-dialog input'), '');
+  await typeInto(document.querySelector('.mx-dialog-card input'), '');
   await click(buttonNamed(document, 'Save'));
   await settle();
   assert.deepEqual(calls.at(-1), ['alias', 'c1', '']);
@@ -516,16 +517,16 @@ test('Disconnect all (two or more devices) confirms with the count; a single dev
     client('c2', 'Laptop · Chrome', 'Chrome', false),
   ]);
   const { document, calls } = await mount(t, { info });
-  await click(document.querySelector('.conn-link--danger'));
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Disconnect all devices');
-  assert.match(dialog.querySelector('header p').textContent, /2 devices/);
+  await click(buttonNamed(document, 'Disconnect all'));
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'Disconnect all devices');
+  assert.match(dialog.querySelector('.mx-dialog-text').textContent, /2 devices/);
   assert.deepEqual(
     [...dialog.querySelectorAll('footer button')].map((b) => b.textContent),
     ['Cancel', 'Disconnect 2']
   );
   await click(buttonNamed(document, 'Cancel'));
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   assert.deepEqual(calls, []);
 
   const rowButton = () => document.querySelector('.conn-list .conn-row button');
@@ -535,7 +536,7 @@ test('Disconnect all (two or more devices) confirms with the count; a single dev
   await click(rowButton());
   await settle();
   assert.deepEqual(calls, [['revoke', 'c1']]);
-  assert.equal(document.querySelector('.conn-link--danger'), null, 'one device left: no disconnect-all');
+  assert.equal(buttonNamed(document, 'Disconnect all'), undefined, 'one device left: no disconnect-all');
 
   await click(document.querySelector('.conn-list .conn-row button'));
   await click(document.querySelector('.conn-list .conn-row button'));
@@ -549,20 +550,20 @@ test('Disconnect all runs rotateRemoteAccess after the "Disconnect N" confirmati
     client('c2', 'Laptop · Chrome', 'Chrome', false),
   ]);
   const { document, calls } = await mount(t, { info });
-  await click(document.querySelector('.conn-link--danger'));
+  await click(buttonNamed(document, 'Disconnect all'));
   await click(buttonNamed(document, 'Disconnect 2'));
   await settle();
   assert.deepEqual(calls, [['rotate']]);
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
 });
 
 test('Connect a device: the phone view shows the install QR, the code and the approval step in one view; the code is released when it closes', async (t) => {
   const { document, calls } = await mount(t);
   await click(buttonNamed(document, 'Connect a device'));
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Connect a device');
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'Connect a device');
   assert.deepEqual(
-    [...dialog.querySelectorAll('[role="tab"]')].map((tab) => [tab.textContent, tab.getAttribute('aria-selected')]),
+    [...dialog.querySelectorAll('[role="radio"]')].map((tab) => [tab.textContent, tab.getAttribute('aria-checked')]),
     [
       ['Phone', 'true'],
       ['Browser', 'false'],
@@ -597,10 +598,10 @@ test('Connect a device: the phone view shows the install QR, the code and the ap
 test('Connect a device: browser view has the full-width address with copy plus the code; the other-PC view has only the code', async (t) => {
   const { document, calls } = await mount(t);
   await click(buttonNamed(document, 'Connect a device'));
-  const tab = (name) => [...document.querySelectorAll('[role="tab"]')].find((el) => el.textContent === name);
+  const tab = (name) => [...document.querySelectorAll('[role="radio"]')].find((el) => el.textContent === name);
   await click(tab('Browser'));
   await settle();
-  const dialog = document.querySelector('.conn-dialog');
+  const dialog = document.querySelector('.mx-dialog-card');
   assert.equal(dialog.querySelector('.conn-address code').textContent, 'relay.example/connect');
   assert.ok(dialog.querySelector('.conn-address button[aria-label="Copy"]'));
   assert.equal(dialog.querySelector('.conn-code-tile b').textContent, '716·386');
@@ -611,7 +612,6 @@ test('Connect a device: browser view has the full-width address with copy plus t
       ['2', 'Enter this code'],
     ]
   );
-  assert.equal(dialog.querySelector('.conn-seg + *') !== null, true);
   assert.equal(dialog.querySelector('footer .conn-footnote').textContent, 'Notifications only work in the app.');
   assert.equal(dialog.querySelector('footer .conn-link'), null);
 
@@ -721,7 +721,7 @@ for (const [label, answer] of [
     const { document } = await mount(t, { pairCode: () => Promise.resolve(answer) });
     await click(buttonNamed(document, 'Connect a device'));
     await settle();
-    const dialog = document.querySelector('.conn-dialog');
+    const dialog = document.querySelector('.mx-dialog-card');
     assert.equal(dialog.querySelector('.conn-code-tile--na').textContent, 'Codes aren’t available right now');
     assert.equal(dialog.querySelector('.conn-code-meta'), null);
     assert.ok(dialog.textContent.includes('This connection server doesn’t support codes.'));
@@ -733,9 +733,9 @@ test('Escape closes the Connect dialog and focus returns to the opener', async (
   const opener = buttonNamed(document, 'Connect a device');
   opener.focus();
   await click(opener);
-  assert.ok(document.querySelector('.conn-dialog').contains(document.activeElement));
+  assert.ok(document.querySelector('.mx-dialog-card').contains(document.activeElement));
   await pressEscape(document, window);
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   assert.equal(document.activeElement, opener);
 });
 
@@ -765,18 +765,17 @@ test('a request arriving while the Connect dialog is open turns it into the appr
   await settle();
   await act(async () => updateClaimQueue(() => [claim()]));
 
-  assert.equal(document.querySelectorAll('.conn-dialog').length, 1, 'the same dialog, no second window');
-  assert.equal(document.querySelector('.settings-confirm-dialog'), null);
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Connection request');
-  assert.equal(dialog.querySelector('.conn-device b').textContent, 'Galaxy Z Fold7');
+  assert.equal(document.querySelectorAll('.mx-dialog-card').length, 1, 'the same dialog, no second window');
+  const dialog = () => document.querySelector('.mx-dialog-card');
+  assert.equal(dialog().querySelector('h2').textContent, 'Connection request');
+  assert.equal(dialog().querySelector('.conn-device b').textContent, 'Galaxy Z Fold7');
   assert.deepEqual(
-    [...dialog.querySelectorAll('.conn-kv dd')].slice(0, 2).map((dd) => dd.textContent),
+    [...dialog().querySelectorAll('.conn-kv dd')].slice(0, 2).map((dd) => dd.textContent),
     ['Mixdog app · Android', 'Code']
   );
-  assert.ok(dialog.querySelector('.conn-note').textContent.includes('files, terminals and agents'));
+  assert.ok(dialog().querySelector('.conn-note').textContent.includes('files, terminals and agents'));
   assert.deepEqual(
-    [...dialog.querySelectorAll('footer button')].map((b) => b.textContent),
+    [...dialog().querySelectorAll('footer button')].map((b) => b.textContent),
     ['Deny', 'Allow']
   );
   assert.equal(calls.at(-1)[1], 'release', 'the code is withdrawn while the approval shows');
@@ -784,21 +783,21 @@ test('a request arriving while the Connect dialog is open turns it into the appr
   await click(buttonNamed(document, 'Allow'));
   await settle();
   assert.deepEqual(answers, [['k1', true]]);
-  assert.equal(dialog.querySelector('h3').textContent, 'Connected');
-  assert.equal(dialog.querySelector('b').textContent, 'Galaxy Z Fold7');
+  assert.equal(dialog().querySelector('h2').textContent, 'Connected');
+  assert.equal(dialog().querySelector('b').textContent, 'Galaxy Z Fold7');
   assert.deepEqual(
-    [...dialog.querySelectorAll('footer button')].map((b) => b.textContent),
+    [...dialog().querySelectorAll('footer button')].map((b) => b.textContent),
     ['Connect another device', 'Done']
   );
   await click(buttonNamed(document, 'Connect another device'));
-  assert.equal(dialog.querySelector('h3').textContent, 'Connect a device');
+  assert.equal(dialog().querySelector('h2').textContent, 'Connect a device');
 
   await act(async () => updateClaimQueue(() => [claim({ claimId: 'k2', clientId: 'k2', method: 'retry' })]));
-  assert.equal(dialog.querySelector('.conn-kv dd:nth-of-type(2)').textContent, 'Retry request');
+  assert.equal(dialog().querySelector('.conn-kv dd:nth-of-type(2)').textContent, 'Retry request');
   await click(buttonNamed(document, 'Deny'));
   await settle();
   assert.deepEqual(answers.at(-1), ['k2', false]);
-  assert.equal(dialog.querySelector('h3').textContent, 'Connect a device', 'denied: back to the connect view');
+  assert.equal(dialog().querySelector('h2').textContent, 'Connect a device', 'denied: back to the connect view');
 });
 
 test('Escape denies a visible approval; Tab stays inside the dialog', async (t) => {
@@ -812,11 +811,13 @@ test('Escape denies a visible approval; Tab stays inside the dialog', async (t) 
   };
   await act(async () => updateClaimQueue(() => [claim()]));
   await click(buttonNamed(document, 'Connect a device'));
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Connection request', 'a waiting request is shown on open');
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'Connection request', 'a waiting request is shown on open');
   buttonNamed(document, 'Allow').focus();
   await act(async () => {
-    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    document.activeElement.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    );
   });
   assert.equal(document.activeElement, buttonNamed(document, 'Deny'), 'Tab wraps to the first button');
   await pressEscape(document, window);
@@ -828,9 +829,9 @@ test('a request that lands while the dialog is closed leaves the dialog alone; V
   const { document, window } = await mount(t);
   window.mixdogDesktop = { resolveRemoteClientClaim: () => Promise.resolve(true) };
   await act(async () => updateClaimQueue(() => [claim()]));
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   await act(async () => requestConnectionDialog('connect'));
-  assert.equal(document.querySelector('.conn-dialog h3').textContent, 'Connection request');
+  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'Connection request');
 });
 
 test('a dialog request is ignored while the switch is off', async (t) => {
@@ -839,9 +840,9 @@ test('a dialog request is ignored while the switch is off', async (t) => {
     info: { ...readyInfo('ffffffff'), enabled: false, relayBrowserQrSvg: '', relayAppQrSvg: '' },
   });
   await act(async () => requestConnectionDialog('connect'));
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   await act(async () => requestConnectionDialog('open-pc'));
-  assert.ok(document.querySelector('.conn-dialog'), 'opening another PC works with the switch off');
+  assert.ok(document.querySelector('.mx-dialog-card'), 'opening another PC works with the switch off');
 });
 
 test('Open another PC: six boxes, auto-start on the sixth digit, waiting text, success closes', async (t) => {
@@ -852,8 +853,8 @@ test('Open another PC: six boxes, auto-start on the sixth digit, waiting text, s
     return connect.promise;
   };
   await click(buttonNamed(document, 'Open another PC'));
-  const dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Open another PC');
+  const dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'Open another PC');
   assert.equal(dialog.querySelectorAll('.conn-otp > span').length, 6);
   const input = dialog.querySelector('input[name="code"]');
   assert.ok(input);
@@ -870,16 +871,19 @@ test('Open another PC: six boxes, auto-start on the sixth digit, waiting text, s
   assert.equal(dialog.querySelector('.conn-field-msg--busy').textContent, 'Press Allow on that PC to open it');
   assert.ok(dialog.querySelector('.conn-spinner'));
   assert.equal(buttonNamed(document, 'Connecting…').disabled, true);
+  assert.equal(buttonNamed(document, 'Cancel').disabled, true, 'the attempt cannot be called back');
+  await click(dialog.querySelector('.mx-dialog-close'));
+  assert.ok(document.querySelector('.mx-dialog-card'), 'so its end is waited for');
   await act(async () => connect.resolve({}));
   await settle();
-  assert.equal(document.querySelector('.conn-dialog'), null, 'success closes the dialog');
+  assert.equal(document.querySelector('.mx-dialog-card'), null, 'success closes the dialog');
 });
 
 test('Open another PC: a wrong code turns the boxes red with a message; Enter again clears it', async (t) => {
   const { document, api } = await mount(t);
   api.connectRemoteHostByCode = () => Promise.reject(new Error('bad code'));
   await click(buttonNamed(document, 'Open another PC'));
-  const dialog = document.querySelector('.conn-dialog');
+  const dialog = document.querySelector('.mx-dialog-card');
   await typeInto(dialog.querySelector('input[name="code"]'), '482917');
   await settle();
   assert.equal(dialog.querySelectorAll('.conn-otp > span.is-error').length, 6);
@@ -892,7 +896,7 @@ test('Open another PC: a wrong code turns the boxes red with a message; Enter ag
   assert.equal(dialog.querySelectorAll('.conn-otp > span.is-error').length, 0);
   assert.equal(dialog.querySelector('input[name="code"]').value, '');
   await click(buttonNamed(document, 'Cancel'));
-  assert.equal(document.querySelector('.conn-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
 });
 
 test('saved PCs: Open focuses via openRemoteHost, Forget confirms in a dialog, Rename edits the local alias', async (t) => {
@@ -907,7 +911,7 @@ test('saved PCs: Open focuses via openRemoteHost, Forget confirms in a dialog, R
   assert.deepEqual(calls, [['open', 'h1']]);
 
   await click(rowButton('Rename'));
-  let dialog = document.querySelector('.conn-dialog');
+  let dialog = document.querySelector('.mx-dialog-card');
   assert.equal(dialog.querySelector('input').value, 'Home PC');
   await typeInto(dialog.querySelector('input'), 'Office');
   await click(buttonNamed(document, 'Save'));
@@ -916,8 +920,8 @@ test('saved PCs: Open focuses via openRemoteHost, Forget confirms in a dialog, R
   assert.equal(row().querySelector('b').textContent, 'Office');
 
   await click(rowButton('Forget'));
-  dialog = document.querySelector('.conn-dialog');
-  assert.equal(dialog.querySelector('h3').textContent, 'Forget Office');
+  dialog = document.querySelector('.mx-dialog-card');
+  assert.equal(dialog.querySelector('h2').textContent, 'Forget Office');
   assert.deepEqual(
     [...dialog.querySelectorAll('footer button')].map((b) => b.textContent),
     ['Cancel', 'Forget']
@@ -926,7 +930,7 @@ test('saved PCs: Open focuses via openRemoteHost, Forget confirms in a dialog, R
     calls.some((call) => call[0] === 'forget'),
     false
   );
-  await click(dialog.querySelector('.conn-btn--danger'));
+  await click(dialog.querySelector('.mx-button.is-danger'));
   await settle();
   assert.deepEqual(calls.at(-1), ['forget', 'h1']);
   assert.equal(document.querySelectorAll('.conn-group').length, 1, 'no saved PCs left: the group is gone');
@@ -964,7 +968,7 @@ test('a window that can connect SSH servers shows the button and opens the conne
   const button = buttonNamed(dom.document, 'Connect SSH server');
   assert.ok(button);
   await click(button);
-  assert.ok(dom.document.querySelector('.conn-dialog'));
+  assert.ok(dom.document.querySelector('.mx-dialog-card'));
 });
 
 // Last in this file: it turns the page's timeline on, which no earlier test's surface has.

@@ -173,6 +173,7 @@ mod mutation;
 pub(in crate::session) use mutation::user_title;
 pub(in crate::session) use mutation::user_titled_keys;
 mod offload_prune;
+pub(in crate::session) use offload_prune::prune_stored;
 mod owner_opens;
 mod producer;
 mod project_move;

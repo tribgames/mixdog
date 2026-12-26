@@ -55,14 +55,17 @@ import {
 import { setSessionTabMode, useSessionTabMode, type SessionTabMode } from '../session-tab-mode';
 import { useMobileRemoteSurface } from '../mobile-surface';
 import { followHostDisplay } from '../host-display-sync';
-import { ActionButton, AutoSaveRow, Group, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
+import { AutoSaveRow, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
 import { label, rows, type PanelContext, sectionError } from './capability-data';
 import { ImportConversationsDialog } from './import-conversations-dialog';
 import { SessionRetentionSettings } from './session-retention-settings';
 import { AutoCleanupSetting } from './auto-cleanup-setting';
+import { StatsSharingSetting } from './stats-sharing-setting';
 import { NARROW_SHELL_QUERY, TOUCH_POINTER_QUERY, useMediaBand } from '../use-responsive-shell-bands';
 import { reloadPage } from '../separate/reload-page';
 import { desktopBridge } from './desktop-bridge';
+import { Group } from '../ui/group';
+import { Button } from '../ui/primitives';
 
 function UiLanguageChoices({ pending }: Pick<PanelContext, 'pending'>) {
   const [preference, setPreference] = useState<UiLanguagePreference>(() => getUiLanguagePreference());
@@ -415,9 +418,9 @@ export function DisplayPanel({ pending }: PanelContext) {
             title={t('Use host computer settings')}
             meta={t('Use the connected PC’s theme and language.')}
             actions={
-              <ActionButton disabled={Boolean(pending)} onClick={() => void followHostDisplay(hostApi ?? {})}>
+              <Button disabled={Boolean(pending)} onClick={() => void followHostDisplay(hostApi ?? {})}>
                 {t('Use host settings')}
-              </ActionButton>
+              </Button>
             }
           />
         </Group>
@@ -481,9 +484,9 @@ function ImportConversationsRow({ pending }: Pick<PanelContext, 'pending'>) {
           <span className="mixdog-settings__row-desc">{t('Continue Codex, Claude Code, or Cowork chats here.')}</span>
         </div>
         <div className="settings-row-control">
-          <ActionButton disabled={Boolean(pending)} onClick={() => setOpen(true)}>
+          <Button disabled={Boolean(pending)} onClick={() => setOpen(true)}>
             {t('Import…')}
-          </ActionButton>
+          </Button>
         </div>
       </div>
       {open && <ImportConversationsDialog onClose={() => setOpen(false)} />}
@@ -541,13 +544,14 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
       <TerminalScrollbackGroup pending={pending} />
       <SessionRetentionSettings pending={pending} />
       <AutoCleanupSetting pending={pending} />
+      <StatsSharingSetting pending={pending} />
     </>
   );
 }
 
 /** Settings → Work style: how sessions work (tools, instruction files);
  *  worktrees have their own page (worktrees-panel.tsx). */
-export function WorkPanel({ data, pending, run }: PanelContext) {
+export function WorkPanel({ data, pending, run, save }: PanelContext) {
   const webSearchModule = record(record(data.toolModules).webSearch);
   const rawInstructionFiles = sectionError(data, 'toolModules') ? '' : record(data.toolModules).instructionFiles;
   const instructionFilesMode = ['all', 'agents', 'claude', 'off'].includes(String(rawInstructionFiles))
@@ -560,7 +564,7 @@ export function WorkPanel({ data, pending, run }: PanelContext) {
         title={t('Web search')}
         checked={webSearchModule.enabled !== false}
         disabled={busy}
-        onChange={(enabled) => void run('setWebSearchEnabled', [enabled])}
+        onChange={(enabled) => save('setWebSearchEnabled', [enabled])}
       />
       <SelectRow
         title={t('Load instruction files')}

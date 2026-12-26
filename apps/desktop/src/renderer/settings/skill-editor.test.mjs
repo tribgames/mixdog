@@ -45,7 +45,7 @@ test('a packaged skill can disconnect tools and restore declarations without edi
       )
     );
     assert.equal(document.querySelector('[name="skill-instructions"]').disabled, true);
-    const remove = document.querySelector('.extensions-mcp-list-row button');
+    const remove = document.querySelector('[aria-label="Remove"]');
     await act(async () => remove.click());
     await act(async () =>
       document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
@@ -59,7 +59,7 @@ test('a packaged skill can disconnect tools and restore declarations without edi
       /Restore declared tools/.test(button.textContent)
     );
     await act(async () => restore.click());
-    assert.equal(document.querySelector('.extensions-mcp-list-row input').value, 'office');
+    assert.equal(document.querySelector('.mx-entry input').value, 'office');
     await act(async () =>
       document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
     );

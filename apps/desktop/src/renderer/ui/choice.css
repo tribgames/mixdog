@@ -1,0 +1,123 @@
+/* The radio and the line of words a radio or a checkbox stands on (choice.tsx). The radio is the checkbox's round twin
+   (checkbox.css). `:not(#_)`: see field.css. */
+.mx-radio:not(#_) {
+  --radio-edge: color-mix(in srgb, var(--mx-text) 42%, transparent);
+  position: relative;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  min-width: 0;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  color: var(--mx-accent-fg, var(--mx-grey-50));
+  background: var(--mx-bg-base);
+  box-shadow: inset 0 0 0 1px var(--radio-edge);
+  cursor: pointer;
+  transition:
+    background-color var(--mx-motion-ink),
+    box-shadow var(--mx-motion-ink);
+}
+:root[data-mixdog-theme="light"] .mx-radio:not(#_) {
+  --radio-edge: color-mix(in srgb, var(--mx-text) 50%, transparent);
+}
+.mx-radio::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: scale(0);
+  transition: transform var(--mx-motion-ink);
+}
+.mx-radio:checked::before {
+  transform: none;
+}
+.mx-radio:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  --radio-edge: color-mix(in srgb, var(--mx-text) 65%, transparent);
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
+}
+.mx-radio:not(#_):checked {
+  background: var(--mx-accent-bg);
+  box-shadow: none;
+}
+.mx-radio:not(#_):checked:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  background: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
+}
+.mx-radio[aria-invalid="true"]:not(#_):not(:checked) {
+  box-shadow: inset 0 0 0 1px var(--mx-danger);
+}
+.mx-radio:not(#_):disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.mx-radio:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+html[data-mixdog-mobile-tabs] .mx-radio::after {
+  content: "";
+  position: absolute;
+  inset: calc((100% - var(--mx-touch-min)) / 2);
+}
+
+.mx-choices {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.mx-choice {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--mx-field-height-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mx-text);
+  font: var(--mx-weight-regular) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
+  cursor: pointer;
+}
+.mx-choice:has(> input:disabled) {
+  cursor: default;
+}
+.mx-choice:has(> input:disabled) > .mx-choice-copy {
+  opacity: var(--mx-op-disabled);
+}
+/* With a second line the control keeps to the first. */
+.mx-choice:has(small) {
+  align-items: flex-start;
+  padding-block: 4px;
+}
+.mx-choice:has(small) > input {
+  margin-top: calc((var(--mx-line-ui) - 16px) / 2);
+}
+.mx-choice-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.mx-choice-copy > small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+html[data-mixdog-mobile-tabs] .mx-choice {
+  min-height: var(--mx-touch);
+}
+/* The system's own dot, in the colours the person set. */
+@media (forced-colors: active) {
+  .mx-radio:not(#_) {
+    appearance: auto;
+  }
+  .mx-radio::before {
+    content: none;
+  }
+}

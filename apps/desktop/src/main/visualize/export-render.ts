@@ -705,7 +705,8 @@ async function withOffscreenPage<T>(
 ): Promise<{ data: T; problems: string[] }> {
   const roots = options.roots ?? [];
   options.signal?.throwIfAborted();
-  const { BrowserWindow, net, session } = await import('electron');
+  const { net, session } = await import('electron');
+  const { BrowserWindow } = await import('../browser-window');
   const setup = getSharedOffscreenPartition(session, net);
   const page = new URL(pageUrl);
   const window = new BrowserWindow({

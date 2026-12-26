@@ -210,6 +210,11 @@ fn header_retry_after_at(headers: &Headers<'_>, now: chrono::DateTime<chrono::Ut
     (None, None)
 }
 
+/// The wait an answer's `Retry-After` names.
+pub(super) fn retry_after_ms(headers: &Headers<'_>) -> Option<u64> {
+    header_retry_after_at(headers, chrono::Utc::now()).0.and_then(|label| label_ms(&label))
+}
+
 #[cfg(test)]
 fn header_delay_label(headers: &Headers<'_>) -> Option<String> {
     header_retry_after_at(headers, chrono::Utc::now()).0

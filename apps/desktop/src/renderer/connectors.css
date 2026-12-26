@@ -32,12 +32,13 @@
   width: 14px;
   height: 14px;
 }
-.extensions-dialog-icon > .connector-tile-dialog {
+/* A connector's mark at the head of its dialog. */
+.mx-dialog-icon > .connector-tile {
   width: 24px;
   height: 24px;
   border-radius: 6px;
 }
-.extensions-dialog-icon > .connector-tile-dialog > svg {
+.mx-dialog-icon > .connector-tile > svg {
   width: 15px;
   height: 15px;
 }
@@ -148,13 +149,6 @@
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
-.connectors-in-use {
-  padding: 1px 8px;
-  border-radius: 6px;
-  color: var(--mx-text);
-  background: var(--mx-hover);
-  font-size: var(--mx-font-meta);
-}
 .connectors-link {
   padding: 0;
   display: inline-flex;
@@ -172,16 +166,7 @@
 .connectors-link:hover {
   color: var(--mx-text);
 }
-/* Dreamina: the per-generation credit limit with Save on the input's line, and the device sign-in code. */
-.dreamina-credit-limit {
-  margin-top: 8px;
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-.dreamina-credit-limit > .schedules-field {
-  flex: 1;
-}
+/* Dreamina's device sign-in code. */
 .dreamina-sign-in {
   margin-top: 6px;
   display: flex;
@@ -220,27 +205,6 @@
 .connectors-fold:hover {
   color: var(--mx-text);
 }
-.extensions-dialog .extensions-dialog-actions .connectors-footer-advanced {
-  margin-right: auto;
-  min-height: 0;
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  color: var(--mx-text-muted);
-  font: inherit;
-  font-size: var(--mx-font-meta);
-  cursor: pointer;
-}
-.extensions-dialog .extensions-dialog-actions .connectors-footer-advanced:hover {
-  color: var(--mx-text);
-}
-.extensions-dialog
-  .extensions-dialog-actions
-  .connectors-footer-advanced:has(+ :is(.danger, .connectors-footer-advanced)) {
-  margin-right: 0;
-}
 .connectors-steps {
   margin: 0;
   padding: 0;
@@ -272,20 +236,8 @@
   gap: 8px;
   justify-items: start;
 }
-.connectors-step-body > .schedules-field {
+.connectors-step-body > .mx-group {
   justify-self: stretch;
-}
-.connectors-footer-spacer {
-  margin-right: auto;
-  gap: 14px;
-  display: flex;
-  align-items: center;
-}
-.connectors-kind-choice {
-  display: grid;
-  gap: 6px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
 }
 
 /* The chat connect card. */
@@ -502,40 +454,6 @@
 .connector-tools[data-dim] .connector-tool-select .mx-select-trigger:disabled {
   opacity: 1;
 }
-/* A bot's check-ins switch and interval picker: title over description, dimmed picker when off. */
-.agent-profile-heartbeat .connector-switch-row {
-  padding: 0;
-}
-.agent-profile-heartbeat .connector-switch-name {
-  white-space: normal;
-}
-.agent-profile-heartbeat .connector-switch-name > b {
-  display: block;
-  font-weight: var(--mx-weight-semibold);
-}
-.agent-profile-heartbeat .connector-switch-name > small {
-  display: block;
-  margin-top: 2px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-.agent-profile-heartbeat-interval {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--mx-font-ui);
-}
-.agent-profile-heartbeat-interval .mx-select-root {
-  flex: 0 0 auto;
-  min-width: 104px;
-}
-.agent-profile-heartbeat-interval[data-dim] {
-  opacity: 0.45;
-}
-.agent-profile-heartbeat-interval[data-dim] .mx-select-trigger:disabled {
-  opacity: 1;
-}
 .connector-switches-empty {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
@@ -559,10 +477,5 @@ html[data-mixdog-mobile-tabs] .connector-switch-disclosure {
   min-height: 44px;
 }
 html[data-mixdog-mobile-tabs] .connectors-row > .extensions-row {
-  min-height: 44px;
-}
-html[data-mixdog-mobile-tabs] .connectors-row-action > .extensions-action,
-html[data-mixdog-mobile-tabs] .connector-chat-card > .extensions-action {
-  min-width: 44px;
   min-height: 44px;
 }

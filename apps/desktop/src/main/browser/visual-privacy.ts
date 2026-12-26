@@ -13,6 +13,9 @@ export function protectSecretNodes(guest: WebContents, nodes: readonly number[])
   protectedNodes.set(guest, set);
 }
 
+/** The elements of the page's own target the host filled a secret into. */
+export const protectedSecretNodes = (guest: WebContents): ReadonlySet<number> => protectedNodes.get(guest) ?? new Set();
+
 /** CDP's answer when a backend node no longer exists (DOM.resolveNode). */
 const NODE_GONE =
   /No node with given id found|Could not find node with given id|Node with given id does not belong to the document/i;

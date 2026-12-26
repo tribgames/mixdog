@@ -59,6 +59,7 @@ pub mod serial;
 pub mod ticker;
 pub mod time;
 pub mod tokens;
+pub mod uses;
 mod version;
 #[cfg(feature = "virtual-clock")]
 pub mod virtual_clock;

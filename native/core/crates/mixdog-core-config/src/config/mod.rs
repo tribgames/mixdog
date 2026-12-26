@@ -150,6 +150,16 @@ pub const PUBLISHED_SUBTREES: &[&str] = &[
     "quotaAutoResume",
 ];
 
+/// What clients read of [`AGENT_SECTION`]: the settings [`PUBLISHED_SUBTREES`] names for it and the worktree settings, whose
+/// change reloads their view. The section also holds MCP server credentials, so a key is told to clients only once it is here.
+const PUBLISHED_AGENT_KEYS: [&str; 4] = ["autoClear", "compaction", "orchestrationMode", "worktree"];
+
+/// `value` of the top-level `subtree` as clients are told it.
+fn client_view(subtree: &str, value: &Value) -> Value {
+    let Some(agent) = value.as_object().filter(|_| subtree == AGENT_SECTION) else { return value.clone() };
+    Value::Object(agent.iter().filter(|(key, _)| PUBLISHED_AGENT_KEYS.contains(&key.as_str())).map(|(key, value)| (key.clone(), value.clone())).collect())
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     /// `-32602 invalidParams{path, expected}`.
@@ -1101,7 +1111,9 @@ impl Shared {
         let fresh = warnings.into_iter().filter(|w| !raised.contains(&w.path)).collect();
         *raised = now;
         let changed: Vec<&'static str> = PUBLISHED_SUBTREES.iter().copied().filter(|name| current.get(*name) != next.get(*name)).collect();
-        for name in &changed {
+        // A change of what clients are not told is no change of theirs.
+        let told = |doc: &Doc, name: &str| doc.get(name).map(|value| client_view(name, value));
+        for name in changed.iter().filter(|name| told(current, name) != told(&next, name)) {
             self.publish(name, next.get(*name));
         }
         self.doc.store(Arc::new(next));
@@ -1117,7 +1129,7 @@ impl Shared {
     }
 
     fn publish(&self, subtree: &str, value: Option<&Value>) {
-        let change = value.map_or(SectionChange::Removed, change_of);
+        let change = value.map_or(SectionChange::Removed, |value| change_of(&client_view(subtree, value)));
         self.publisher.publish(SectionName::Config, Some(subtree.to_owned()), change);
     }
 
@@ -1199,6 +1211,9 @@ impl Shared {
             return Ok(());
         }
         if edit.mode == ConfigWriteMode::InitializeIfMissing && get_in(doc, &parts).is_some() {
+            return Ok(());
+        }
+        if matches!(key.kind, schema::Kind::Highest) && get_in(doc, &parts).and_then(schema::version) >= schema::version(&edit.value) {
             return Ok(());
         }
         // A control that is already on predates its install marker: keep that fact before the

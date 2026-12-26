@@ -67,9 +67,9 @@ async function mount(t, sessions, pool) {
   const leads = () => [...window.document.querySelectorAll('[data-agent-lead]')].map((el) => el.dataset.agentLead);
   const search = async (text) => {
     const button = window.document.querySelector('button.session-panel-action[aria-label="Search"]');
-    if (!window.document.querySelector('input.agent-pane-search'))
+    if (!window.document.querySelector('.agent-search input'))
       await act(async () => button.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
-    const input = window.document.querySelector('input.agent-pane-search');
+    const input = window.document.querySelector('.agent-search input');
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, text);
       input.dispatchEvent(new window.Event('input', { bubbles: true }));

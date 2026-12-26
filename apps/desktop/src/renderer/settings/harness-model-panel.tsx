@@ -1,16 +1,15 @@
 import { ChevronRight, TriangleAlert } from 'lucide-react';
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import { OpenSelect } from '../OpenSelect';
 import { t } from '../i18n';
 import { providerDisplayName } from '../provider-display';
 import { record } from '../record-utils';
 import { subscribeSetupChanges } from '../setup-change-refresh';
 import { useSidebarReferences } from '../sidebar-reference-cache';
 import { agentRosterOf } from '../workflows-agent-rows';
-import { ActionButton, CompactSwitch, Group, ListEmpty, SettingsConfirmDialog } from './capability-controls';
+import { ListEmpty, SettingsConfirmDialog } from './capability-controls';
 import { label as entryLabel, type PanelContext, rows } from './capability-data';
-import { HarnessAddButton, HarnessModalDialog, HarnessPageShell } from './harness-shared';
+import { HarnessAddButton, HarnessPageShell } from './harness-shared';
 import { type HarnessController, type HarnessMutationOutcome, useHarnessController } from './harness-state';
 import { badgeFileFor, type HarnessCatalogModel, useHarnessModelCatalog } from './harness-system-panel';
 import {
@@ -25,6 +24,13 @@ import {
 } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
 import './harness-panels-core.css';
+import { Dialog } from '../ui/dialog';
+import { FieldError } from '../ui/field';
+import { TextArea, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { Switch } from '../ui/switch';
+import { Select } from '../ui/select';
 
 const PREVIEW_DEBOUNCE_MS = 250;
 /** The menus' "all" entry; a stored list never holds an empty value. */
@@ -420,19 +426,18 @@ function ModelPatternEntry({ onAdd }: { onAdd: (pattern: string) => void }) {
       {editing ? (
         <>
           <div className="harness-core-pattern-row">
-            <input
+            <TextField
               ref={inputRef}
-              type="text"
+              size="sm"
               name="model-rule-pattern"
-              className="harness-input"
-              aria-label={t('Model pattern')}
-              aria-invalid={Boolean(error)}
+              label={t('Model pattern')}
+              invalid={Boolean(error)}
               placeholder={PATTERN_EXAMPLE}
               autoComplete="off"
               spellCheck={false}
               value={draft}
-              onChange={(event) => {
-                setDraft(event.currentTarget.value);
+              onChange={(pattern) => {
+                setDraft(pattern);
                 setError('');
               }}
               onKeyDown={(event) => {
@@ -445,15 +450,11 @@ function ModelPatternEntry({ onAdd }: { onAdd: (pattern: string) => void }) {
                 }
               }}
             />
-            <button type="button" className="settings-action" onClick={submit}>
+            <Button size="sm" onClick={submit}>
               {t('Add')}
-            </button>
+            </Button>
           </div>
-          {error && (
-            <p className="harness-field-error harness-core-pattern-error" role="alert">
-              {error}
-            </p>
-          )}
+          {error && <FieldError error={error} />}
         </>
       ) : (
         <button ref={openerRef} type="button" className="mx-menu-item" onClick={() => setEditing(true)}>
@@ -515,8 +516,6 @@ function ModelRuleFields({
   bodyError,
 }: ModelRuleFieldsProps) {
   const baseId = useId();
-  const titleId = `${baseId}-title`;
-  const bodyId = `${baseId}-body`;
   const reachId = `${baseId}-reach`;
   const staleProviders = useMemo(() => new Set(preview?.staleProviders), [preview]);
   const staleModels = useMemo(() => new Set(preview?.staleModels), [preview]);
@@ -590,121 +589,80 @@ function ModelRuleFields({
 
   return (
     <>
-      <div className="harness-field">
-        <label htmlFor={titleId} className="harness-field-label">
-          {t('Title')}
-        </label>
-        <input
-          id={titleId}
-          type="text"
-          name="model-rule-label"
-          className="harness-input"
-          value={value.label}
-          placeholder={t('e.g. Keep responses short')}
-          maxLength={80}
-          autoComplete="off"
-          disabled={disabled}
-          aria-invalid={Boolean(titleError)}
-          onChange={(event) => onChange({ ...value, label: event.currentTarget.value })}
-        />
-        {titleError && (
-          <p className="harness-field-error" role="alert">
-            {titleError}
-          </p>
-        )}
-      </div>
-      <div className="harness-core-target">
-        <div className="harness-core-target-grid">
-          <div className="harness-field">
-            <span className="harness-field-label">{t('Model rule: Provider')}</span>
-            <OpenSelect
-              className="settings-select"
-              ariaLabel={t('Model rule: Provider')}
-              multiple
-              values={value.provider.length ? value.provider : [ANY]}
-              displayValue={firstAndMore(value.provider.map(names.provider), t('All providers'))}
-              disabled={disabled}
-              options={providerChoices}
-              onChange={pick('provider')}
-            />
-          </div>
-          <div className="harness-field">
-            <span className="harness-field-label">{t('Model')}</span>
-            <OpenSelect
-              className="settings-select"
-              ariaLabel={t('Model')}
-              multiple
-              values={value.model.length ? value.model : [ANY]}
-              displayValue={firstAndMore(value.model, t('All models'))}
-              trailing={
-                hasStaleModel ? (
-                  <i className="harness-core-warn-dot" title={t('Model not configured')} aria-hidden="true" />
-                ) : undefined
-              }
-              disabled={disabled}
-              options={modelChoices}
-              menuMinWidth={264}
-              onChange={pick('model')}
-              footer={<ModelPatternEntry onAdd={addPattern} />}
-            />
-          </div>
-          <div className="harness-field">
-            <span className="harness-field-label">{t('Role')}</span>
-            <OpenSelect
-              className="settings-select"
-              ariaLabel={t('Role')}
-              multiple
-              values={value.role}
-              displayValue={roleSummary(value.role)}
-              disabled={disabled}
-              options={roleChoices}
-              onChange={(role) => {
-                const picked = toggleIn(value.role, role);
-                onChange({ ...value, role: HARNESS_MODEL_RULE_ROLES.filter((entry) => picked.includes(entry)) });
-              }}
-            />
-          </div>
-          <div className="harness-field">
-            <span className="harness-field-label">{t('Model rule: Response language')}</span>
-            <OpenSelect
-              className="settings-select"
-              ariaLabel={t('Model rule: Response language')}
-              multiple
-              values={value.language.length ? value.language : [ANY]}
-              displayValue={firstAndMore(value.language.map(names.language), t('All languages'))}
-              disabled={disabled}
-              options={languageChoices}
-              onChange={pick('language')}
-            />
-          </div>
-        </div>
-        {value.role.length === 0 && (
-          <p className="harness-field-error" role="alert">
-            {t('Select at least one role.')}
-          </p>
-        )}
-      </div>
-      <div className="harness-field">
-        <label htmlFor={bodyId} className="harness-field-label">
-          {t('Instruction content')}
-        </label>
-        <textarea
-          id={bodyId}
-          name="model-rule-body"
-          className="harness-textarea"
-          value={value.body}
-          rows={4}
-          placeholder={t('Enter instructions to apply to this model.')}
-          spellCheck={false}
-          disabled={disabled}
-          onChange={(event) => onChange({ ...value, body: event.currentTarget.value })}
-        />
-        {bodyError && (
-          <p className="harness-field-error" role="alert">
-            {bodyError}
-          </p>
-        )}
-      </div>
+      <Group>
+        <Row title={t('Title')} layout="wide" error={titleError}>
+          <TextField
+            name="model-rule-label"
+            value={value.label}
+            placeholder={t('e.g. Keep responses short')}
+            maxLength={80}
+            autoComplete="off"
+            disabled={disabled}
+            onChange={(label) => onChange({ ...value, label })}
+          />
+        </Row>
+        <Row title={t('Model rule: Provider')}>
+          <Select
+            multiple
+            values={value.provider.length ? value.provider : [ANY]}
+            displayValue={firstAndMore(value.provider.map(names.provider), t('All providers'))}
+            disabled={disabled}
+            options={providerChoices}
+            onChange={pick('provider')}
+          />
+        </Row>
+        <Row title={t('Model')}>
+          <Select
+            multiple
+            values={value.model.length ? value.model : [ANY]}
+            displayValue={firstAndMore(value.model, t('All models'))}
+            trailing={
+              hasStaleModel ? (
+                <i className="harness-core-warn-dot" title={t('Model not configured')} aria-hidden="true" />
+              ) : undefined
+            }
+            disabled={disabled}
+            options={modelChoices}
+            menuMinWidth={264}
+            onChange={pick('model')}
+            footer={<ModelPatternEntry onAdd={addPattern} />}
+          />
+        </Row>
+        <Row title={t('Role')} error={value.role.length === 0 ? t('Select at least one role.') : undefined}>
+          <Select
+            multiple
+            values={value.role}
+            displayValue={roleSummary(value.role)}
+            disabled={disabled}
+            options={roleChoices}
+            onChange={(role) => {
+              const picked = toggleIn(value.role, role);
+              onChange({ ...value, role: HARNESS_MODEL_RULE_ROLES.filter((entry) => picked.includes(entry)) });
+            }}
+          />
+        </Row>
+        <Row title={t('Model rule: Response language')}>
+          <Select
+            multiple
+            values={value.language.length ? value.language : [ANY]}
+            displayValue={firstAndMore(value.language.map(names.language), t('All languages'))}
+            disabled={disabled}
+            options={languageChoices}
+            onChange={pick('language')}
+          />
+        </Row>
+        <Row title={t('Instruction content')} layout="wide" error={bodyError}>
+          <TextArea
+            name="model-rule-body"
+            value={value.body}
+            rows={4}
+            placeholder={t('Enter instructions to apply to this model.')}
+            spellCheck={false}
+            disabled={disabled}
+            onChange={(body) => onChange({ ...value, body })}
+          />
+        </Row>
+      </Group>
       <section className="harness-core-reach" aria-live="polite" aria-labelledby={reachId}>
         <div className="harness-core-reach-head">
           <span id={reachId} className="harness-field-label">
@@ -767,7 +725,7 @@ function ModelRuleRow({ file, disabled, busy, preview, names, onOpen, onToggle }
             {t('Inactive')}
           </span>
         )}
-        <CompactSwitch label={title} checked={!disabled} disabled={busy} optimistic={false} onChange={onToggle} />
+        <Switch label={title} checked={!disabled} disabled={busy} optimistic={false} onChange={onToggle} />
       </div>
     </article>
   );
@@ -782,7 +740,7 @@ export function HarnessModelPanel(context: PanelContext) {
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [editing, setEditing] = useState<ModelRuleEditState | null>(null);
   const [saving, setSaving] = useState(false);
-  const [confirmKind, setConfirmKind] = useState<'reset' | 'delete' | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const { previewModelRuleMatches } = controller;
 
   const rawModelFiles = controller.filesFor('model');
@@ -888,7 +846,7 @@ export function HarnessModelPanel(context: PanelContext) {
 
   const closeEdit = useCallback(() => {
     if (saving) return;
-    setConfirmKind(null);
+    setConfirmReset(false);
     setEditing(null);
   }, [saving]);
 
@@ -915,7 +873,7 @@ export function HarnessModelPanel(context: PanelContext) {
     try {
       const outcome = await run();
       if (outcome.ok) {
-        setConfirmKind(null);
+        setConfirmReset(false);
         setEditing(null);
       } else if (outcome.conflict && editingFile) {
         const latest = editingFile;
@@ -947,7 +905,7 @@ export function HarnessModelPanel(context: PanelContext) {
       preview={rowPreviews.get(targetKey(formValueFromFile(file)))}
       names={names}
       onOpen={() => {
-        setConfirmKind(null);
+        setConfirmReset(false);
         setEditing(editStateFromFile(file));
       }}
       onToggle={(enabled) => void controller.toggleBlock('model', file.id, enabled)}
@@ -976,67 +934,57 @@ export function HarnessModelPanel(context: PanelContext) {
       >
         {customFiles.length === 0 ? <ListEmpty text={t('No instructions added yet.')} /> : customFiles.map(renderRow)}
       </Group>
-      <HarnessModalDialog
-        open={addOpen}
-        title={t('Add model instruction')}
-        className="harness-core-model-dialog"
-        onClose={closeAddModal}
-        onSubmit={() => void handleCreate()}
-        footer={
-          <>
-            {note}
-            <ActionButton disabled={creating} onClick={closeAddModal}>
-              {t('Cancel')}
-            </ActionButton>
-            <button type="submit" className="settings-action primary" disabled={creating || rolesMissing}>
-              {t('Add')}
-            </button>
-          </>
-        }
-      >
-        <ModelRuleFields
-          value={addForm}
-          onChange={setAddForm}
-          disabled={creating}
-          providerOptions={providerOptions}
-          languageOptions={languageOptions}
-          catalogModels={catalogModels}
-          preview={addOpen ? dialogPreview : null}
-          names={names}
-          titleError={submitAttempted && titleMissing ? t('Enter a title.') : undefined}
-          bodyError={submitAttempted && !titleMissing && bodyMissing ? t('Enter instructions.') : undefined}
-        />
-      </HarnessModalDialog>
+      {addOpen && (
+        <Dialog
+          size="middle"
+          title={t('Add model instruction')}
+          onClose={closeAddModal}
+          onSubmit={() => void handleCreate()}
+          main={{ label: t('Add'), disabled: rolesMissing, busy: creating }}
+          left={note}
+        >
+          <ModelRuleFields
+            value={addForm}
+            onChange={setAddForm}
+            disabled={creating}
+            providerOptions={providerOptions}
+            languageOptions={languageOptions}
+            catalogModels={catalogModels}
+            preview={dialogPreview}
+            names={names}
+            titleError={submitAttempted && titleMissing ? t('Enter a title.') : undefined}
+            bodyError={submitAttempted && !titleMissing && bodyMissing ? t('Enter instructions.') : undefined}
+          />
+        </Dialog>
+      )}
       {editing && editingFile && (
-        <HarnessModalDialog
+        <Dialog
+          size="middle"
           title={t('Edit model instruction')}
-          className="harness-core-model-dialog"
           onClose={closeEdit}
-          onSubmit={() => {
-            if (!editDirty || !editValid || saving) return;
+          onSubmit={() =>
             void settleEdit(() =>
               controller.saveModelRule(draftFromForm(editing.id, editing.draft, editing.baseRevision))
-            );
-          }}
-          footer={
+            )
+          }
+          main={{ label: t('Save'), disabled: !editDirty || !editValid, busy: saving }}
+          del={
+            editing.shipped
+              ? undefined
+              : {
+                  title: t('Delete custom instruction?'),
+                  text: t('{{item}} will be permanently removed.', { item: editTitle }),
+                  onDelete: () => void settleEdit(() => controller.deleteModelRule(editing.id, editing.baseRevision)),
+                }
+          }
+          left={
             <>
-              {note}
               {editing.shipped && editingFile.userOverride && (
-                <ActionButton disabled={saving} onClick={() => setConfirmKind('reset')}>
+                <Button variant="quiet" disabled={saving} onClick={() => setConfirmReset(true)}>
                   {t('Reset to default')}
-                </ActionButton>
+                </Button>
               )}
-              {!editing.shipped && (
-                <ActionButton danger disabled={saving} onClick={() => setConfirmKind('delete')}>
-                  {t('Delete')}
-                </ActionButton>
-              )}
-              <ActionButton disabled={saving} onClick={closeEdit}>
-                {t('Cancel')}
-              </ActionButton>
-              <button type="submit" className="settings-action primary" disabled={!editDirty || !editValid || saving}>
-                {t('Save')}
-              </button>
+              {note}
             </>
           }
         >
@@ -1054,11 +1002,10 @@ export function HarnessModelPanel(context: PanelContext) {
             titleError={editDirty && editTitleMissing ? t('Enter a title to save.') : undefined}
             bodyError={editDirty && editBodyMissing ? t('Enter instructions to save.') : undefined}
           />
-        </HarnessModalDialog>
+        </Dialog>
       )}
-      {editing && confirmKind === 'reset' && (
+      {editing && confirmReset && (
         <SettingsConfirmDialog
-          portal
           options={{
             title: t('Reset to default?'),
             description: t('{{item}} instructions return to the built-in text. Your edits are removed.', {
@@ -1068,20 +1015,7 @@ export function HarnessModelPanel(context: PanelContext) {
             danger: true,
             onConfirm: () => settleEdit(() => controller.resetInstruction('model', editing.id, editing.baseRevision)),
           }}
-          onClose={() => setConfirmKind(null)}
-        />
-      )}
-      {editing && confirmKind === 'delete' && (
-        <SettingsConfirmDialog
-          portal
-          options={{
-            title: t('Delete custom instruction?'),
-            description: t('{{item}} will be permanently removed.', { item: editTitle }),
-            confirmLabel: t('Delete'),
-            danger: true,
-            onConfirm: () => settleEdit(() => controller.deleteModelRule(editing.id, editing.baseRevision)),
-          }}
-          onClose={() => setConfirmKind(null)}
+          onClose={() => setConfirmReset(false)}
         />
       )}
     </HarnessPageShell>

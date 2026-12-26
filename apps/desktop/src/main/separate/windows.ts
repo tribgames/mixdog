@@ -1,5 +1,5 @@
 // The Electron side of separate windows (registry.ts): the frame of one part, and the main window it came from.
-import { BrowserWindow, type Rectangle, screen } from 'electron';
+import { type Rectangle, screen } from 'electron';
 
 import {
   SEPARATE_IPC,
@@ -8,6 +8,7 @@ import {
   type SeparateSelfEvent,
   separateKey,
 } from '../../shared/separate-window';
+import { BrowserWindow } from '../browser-window';
 import { DESKTOP_WINDOW_OPTIONS, initialTitleBarWindowOverrides } from '../window-options';
 import { clampBoundsToWorkArea } from '../window-state';
 import { SEPARATE_SIZES } from './bounds';

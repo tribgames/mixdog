@@ -15,6 +15,9 @@ import {
 import { AccountUsage } from './provider-account-usage';
 import { AccountPolicyMenu } from './provider-account-policy-menu';
 import { usePointerReorder } from './pointer-reorder';
+import { Chip } from './ui/chip';
+import { TextField } from './ui/fields';
+import { Button, IconButton } from './ui/primitives';
 import './provider-accounts.css';
 
 export { PROVIDER_ACCOUNTS_CHANGED } from './usage-account-pools';
@@ -98,16 +101,13 @@ export function ProviderAccountsList({
               />
             )}
             {!listOnly && pool && pool.accounts.length > 0 && (
-              <button
-                type="button"
-                className="provider-account-add-button provider-accounts-refresh"
+              <IconButton
+                icon={<RefreshCw size={16} aria-hidden="true" />}
+                label={t('Refresh usage')}
                 disabled={refreshing}
-                aria-label={t('Refresh usage')}
-                title={t('Refresh usage')}
+                aria-busy={refreshing || undefined}
                 onClick={() => void refreshUsage()}
-              >
-                <RefreshCw size={16} aria-hidden="true" />
-              </button>
+              />
             )}
             {headerAction}
           </span>
@@ -186,14 +186,13 @@ export function ProviderAccountsList({
                                 commitName(account);
                               }}
                             >
-                              <input
-                                // biome-ignore lint/a11y/noAutofocus: inline rename opens from an explicit action and should take typing at once.
+                              <TextField
                                 autoFocus
+                                size="sm"
                                 value={name}
                                 maxLength={80}
-                                aria-label={t('Account name')}
-                                onChange={(event) => setName(event.target.value)}
-                                onInput={(event) => setName(event.currentTarget.value)}
+                                label={t('Account name')}
+                                onChange={setName}
                                 onKeyDown={(event) => {
                                   if (event.key === 'Escape') {
                                     event.stopPropagation();
@@ -225,30 +224,26 @@ export function ProviderAccountsList({
                             </button>
                           )}
                           {selected && (
-                            <span className="settings-status settings-status--positive">
-                              <i aria-hidden="true" />
+                            <Chip tone="ok" dot>
                               {t('In use')}
-                            </span>
+                            </Chip>
                           )}
                           {!account.reauthRequired && account.capReached && (
-                            <span className="settings-status settings-status--warning">
-                              <i aria-hidden="true" />
+                            <Chip tone="warn" dot>
                               {t('Usage cap reached')}
-                            </span>
+                            </Chip>
                           )}
                           {!account.reauthRequired && !account.capReached && account.limit && (
-                            <span className="settings-status settings-status--danger">
-                              <i aria-hidden="true" />
+                            <Chip tone="bad" dot>
                               {account.limit.scope === 'model'
                                 ? t('{{name}} limit', { name: account.limit.families.join(', ') })
                                 : t('Limit reached')}
-                            </span>
+                            </Chip>
                           )}
                           {account.reauthRequired && (
-                            <span className="settings-status settings-status--danger">
-                              <i aria-hidden="true" />
+                            <Chip tone="bad" dot>
                               {t('Reauth required')}
-                            </span>
+                            </Chip>
                           )}
                         </div>
                         {meta && (
@@ -270,14 +265,13 @@ export function ProviderAccountsList({
                     )}
                     <div className="settings-resource-actions">
                       {selectable && (
-                        <button
-                          type="button"
-                          className="settings-action provider-account-use"
+                        <Button
+                          data-account-use=""
                           disabled={pending}
                           onClick={() => void change({ selectedId: account.id })}
                         >
                           {t('Use')}
-                        </button>
+                        </Button>
                       )}
                       {renderActions?.(account)}
                     </div>

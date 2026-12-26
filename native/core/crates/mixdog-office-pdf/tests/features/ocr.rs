@@ -11,7 +11,7 @@ use mixdog_office_pdf::ocr::engine::{BoxFuture, EngineConfig, EngineProcess, Eng
 use mixdog_office_pdf::ocr::tsv::ocr_text_lines;
 use mixdog_office_pdf::ocr::{OcrContext, ocr_pdf};
 use mixdog_office_pdf::writer::create_pdf;
-use mixdog_office_pdf::{LayoutOptions, PdfSource, extract_pdf_text_layout};
+use mixdog_office_pdf::{ContentOperations, LayoutOptions, PdfSource, apply_batch, extract_pdf_text_layout};
 use mixdog_pdf::embed::FontEnv;
 use mixdog_raster::svg::SvgFonts;
 use mixdog_rt::CancellationToken;
@@ -154,4 +154,17 @@ fn recognised_words_are_placed_where_the_image_has_them_and_the_saved_page_can_b
     assert!((hello.x / page.width - 0.10).abs() < 0.03, "x {} of {}", hello.x, page.width);
     assert!((world.x / page.width - 0.40).abs() < 0.03, "x {} of {}", world.x, page.width);
     assert!((second.top / page.height - 0.30).abs() < 0.05, "top {} of {}", second.top, page.height);
+}
+
+#[test]
+fn a_batch_that_recognises_a_page_keeps_the_text_layer_and_the_edit_before_it() {
+    let path = scanned("batch");
+    let content = ContentOperations::new(FontEnv::default(), SvgFonts::none(), Some(scripted_context(path.with_file_name("data"))), None);
+    let operations = [json!({ "op": "add_text", "text": "STAMP", "page": 1, "x": 72, "y": 72 }), json!({ "op": "ocr_pages" })];
+    let rows = apply_batch(&Unlaned, &NoNote, &path, &operations, &content).expect("applied");
+    assert_eq!(rows[1]["changed"], json!(true));
+    let layout = extract_pdf_text_layout(&Unlaned, PdfSource::Path(&path), &LayoutOptions::default()).expect("layout");
+    let text = layout.pages[0].items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Hello") && text.contains("STAMP"), "{text}");
+    mixdog_testkit::remove_dir_all(path.parent().expect("folder"));
 }

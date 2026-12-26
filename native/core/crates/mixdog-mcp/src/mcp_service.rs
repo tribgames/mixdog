@@ -52,9 +52,11 @@ use crate::mcp_secrets::McpServerSecrets;
 use crate::mcp_secrets::Release;
 use crate::mcp_secrets::oauth_credential_of;
 use crate::mcp_server_input::TIMEOUT_FIELD_GROUPS;
+use crate::mcp_server_input::hide_values;
 use crate::mcp_server_input::merge_mcp_server_config;
 use crate::mcp_server_input::merged_server_input;
 use crate::mcp_server_input::normalize_mcp_server_input;
+use crate::mcp_server_input::restore_hidden_values;
 use crate::plugin_admin::clean;
 use crate::plugin_admin::truthy;
 use crate::plugin_servers::Catalog;
@@ -635,6 +637,7 @@ impl McpService {
             String::new()
         };
         let existing = if original.is_empty() { json!({}) } else { servers[&original].clone() };
+        let input = &restore_hidden_values(input, &existing)?;
         let cwd = self.host.current_cwd(None).await?;
         let (normalized_name, normalized_config) = normalize_mcp_server_input(&merged_server_input(input, &existing, &original), &cwd, &self.home)?;
         let name = if !original.is_empty() && clean(field(input, "name")) == original { original.clone() } else { normalized_name };
@@ -661,6 +664,7 @@ impl McpService {
     async fn save_connector_account(&self, mut servers: Map<String, Value>, target: AccountTarget, input: &Value) -> Result<Value, Failure> {
         let AccountTarget { server_name, cfg, account, account_cfg } = target;
         let account_name = clean(field(&account, "name"));
+        let input = &restore_hidden_values(input, &account_cfg)?;
         let cwd = self.host.current_cwd(None).await?;
         let mut patch = input.as_object().cloned().unwrap_or_default();
         patch.insert("name".to_owned(), json!(account_name));
@@ -1089,7 +1093,14 @@ impl McpService {
         let cancelled = || CoreError::Cancelled { by: "caller".into() };
         let value = match req.method.as_str() {
             "mcp/mcpStatus" => self.mcp_status(p).await,
-            "mcp/getMcpServerConfig" => self.runtime.server_config(&clean(field(p, "name"))).await,
+            "mcp/getMcpServerConfig" => self.runtime.server_config(&clean(field(p, "name"))).await.map(|mut found| {
+                if req.ctx.origin == mixdog_protocol::Origin::Relay
+                    && let Some(config) = found.get_mut("config")
+                {
+                    hide_values(config);
+                }
+                found
+            }),
             "mcp/reconnectMcp" => unreachable!("handled before scope resolution in DomainService::call"),
             "mcp/addMcpServer" => self.add_mcp_server(field(p, "input"), &req.ctx.cancel).await.map_err(|_| cancelled())?,
             "mcp/saveMcpServer" => self.save_mcp_server(field(p, "input")).await,

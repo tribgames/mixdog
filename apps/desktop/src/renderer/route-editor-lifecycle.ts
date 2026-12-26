@@ -290,7 +290,7 @@ export function useRoutePaneNavigation({
             ?.focus({ preventScroll: true });
         } else {
           refs.modelFlyout.current
-            ?.querySelector<HTMLInputElement>('.model-search input')
+            ?.querySelector<HTMLInputElement>('input[type="search"]')
             ?.focus({ preventScroll: true });
         }
         return;

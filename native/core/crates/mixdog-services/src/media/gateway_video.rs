@@ -10,7 +10,7 @@ use mixdog_js::{js_trim, slice_utf16, to_number_of, value_to_string};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::adapter_http::{JsonPost, PostReply};
+use super::adapter_http::{JsonPost, PostReply, read_status, with_job};
 use super::catalog_fetch::Auth;
 use super::download::{AdapterError, Limits, PublicFetch, download_bearer_media, download_public_media, parse_json_body};
 use super::gemini_image::encode_uri_component;
@@ -24,8 +24,6 @@ use super::xai::{GeneratedVideo, Pacer};
 const POLL_INTERVAL_MS: u64 = 4_000;
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 const TOTAL_TIMEOUT_MS: i64 = 900_000;
-/// Each poll needs its own ceiling: one hung request would otherwise keep the loop from its deadline check.
-const POLL_REQUEST_TIMEOUT_MS: i64 = 60_000;
 
 fn media(message: String, code: &'static str, status: u16) -> AdapterError {
     LaneError { message, code, status }.into()
@@ -78,36 +76,24 @@ fn with_usage(mut error: AdapterError, usage: &Value) -> AdapterError {
 }
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
-fn parse_poll_body(poll: &PostReply, label: &str) -> Result<Value, AdapterError> {
+fn parse_poll_body(poll: &PostReply, label: &str, job: &str) -> Result<Value, AdapterError> {
     parse_json_body(&poll.body).map_err(|_| {
         let snippet = read_error(poll);
         let suffix = if snippet.is_empty() { String::new() } else { format!(": {snippet}") };
-        media(format!("{label} poll returned invalid JSON{suffix}"), "MEDIA_UPSTREAM_FAILED", 502)
+        with_job(media(format!("{label} poll returned invalid JSON{suffix}"), "MEDIA_UPSTREAM_FAILED", 502), job)
     })
 }
 
-fn poll_failure(label: &str, status: Option<&str>, said: Option<String>, cost: Option<&Value>) -> AdapterError {
+/// An answer that is no more waited on: the end the provider names, or no status, which leaves the job where it is.
+fn poll_failure(label: &str, job: &str, status: Option<&str>, said: Option<String>, cost: Option<&Value>) -> AdapterError {
     let message = match (status, said) {
         (Some(status), Some(said)) => format!("{label} {status}: {said}"),
         (Some(status), None) => format!("{label} {status}"),
         (None, Some(said)) => format!("{label} poll failed: {said}"),
         (None, None) => format!("{label} poll returned no status"),
     };
-    with_usage(media(message, "MEDIA_UPSTREAM_FAILED", 502), &video_job_usage(cost, None, None))
-}
-
-/// Waits for the next poll: a canceled job or a spent budget ends the wait instead.
-#[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
-async fn next_turn(pacer: &dyn Pacer, deadline: i64, label: &str, cancel: &CancellationToken) -> Result<Duration, AdapterError> {
-    if cancel.is_cancelled() {
-        return Err(media("canceled".to_owned(), "MEDIA_CANCELED", 499));
-    }
-    if pacer.now() > deadline {
-        return Err(media(format!("{label} poll budget exceeded"), "MEDIA_TIMEOUT", 504));
-    }
-    pacer.sleep(POLL_INTERVAL_MS).await;
-    let remaining = (deadline - pacer.now()).max(1);
-    Ok(Duration::from_millis(remaining.min(POLL_REQUEST_TIMEOUT_MS) as u64))
+    let error = with_usage(media(message, "MEDIA_UPSTREAM_FAILED", 502), &video_job_usage(cost, None, None));
+    if status.is_none() { with_job(error, job) } else { error }
 }
 
 /// One video on a gateway lane. `controls` is what the model renders: only the settings it names are sent,
@@ -206,12 +192,11 @@ async fn openrouter(
     let job_url = format!("{endpoint}/{}", encode_uri_component(&job));
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
-        let timeout = next_turn(pacer, deadline, LABEL, cancel).await?;
-        let poll = http.get(&job_url, &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
+        let poll = read_status(http, pacer, (&job_url, &headers), (POLL_INTERVAL_MS, deadline), (LABEL, &job), cancel).await?;
         if !is_ok(&poll) {
-            return Err(upstream_error("OpenRouter video poll", poll.status, &read_error(&poll)).into());
+            return Err(with_job(upstream_error("OpenRouter video poll", poll.status, &read_error(&poll)).into(), &job));
         }
-        let data = parse_poll_body(&poll, LABEL)?;
+        let data = parse_poll_body(&poll, LABEL, &job)?;
         if let Some(progress) = data.get("progress").and_then(Value::as_f64) {
             on_progress(progress);
         }
@@ -229,7 +214,7 @@ async fn openrouter(
             Some("pending" | "in_progress") => {}
             status => {
                 let said = reason(data.get("error")).or_else(|| reason(data.get("message")));
-                return Err(poll_failure(LABEL, status, said, cost));
+                return Err(poll_failure(LABEL, &job, status, said, cost));
             }
         }
     }
@@ -292,12 +277,11 @@ async fn nano_gpt(
     let status_url = format!("{api}/video/status?requestId={}", encode_uri_component(&run));
     let deadline = pacer.now() + TOTAL_TIMEOUT_MS;
     loop {
-        let timeout = next_turn(pacer, deadline, LABEL, cancel).await?;
-        let poll = http.get(&status_url, &headers, timeout, cancel).await.map_err(AdapterError::from_http)?;
+        let poll = read_status(http, pacer, (&status_url, &headers), (POLL_INTERVAL_MS, deadline), (LABEL, &run), cancel).await?;
         if !is_ok(&poll) {
-            return Err(upstream_error("NanoGPT video poll", poll.status, &read_error(&poll)).into());
+            return Err(with_job(upstream_error("NanoGPT video poll", poll.status, &read_error(&poll)).into(), &run));
         }
-        let reply = parse_poll_body(&poll, LABEL)?;
+        let reply = parse_poll_body(&poll, LABEL, &run)?;
         // The run is reported under `data`, or on the reply itself.
         let run_state = reply.get("data").filter(|data| data.is_object()).unwrap_or(&reply);
         if let Some(progress) = run_state.get("progress").and_then(Value::as_f64) {
@@ -320,7 +304,7 @@ async fn nano_gpt(
             Some("in_queue" | "in_progress" | "pending" | "processing") => {}
             Some(status) => {
                 let said = reason(run_state.get("userFriendlyError")).or_else(|| reason(run_state.get("error"))).or_else(|| reason(run_state.get("message")));
-                return Err(poll_failure(LABEL, Some(status), said, cost));
+                return Err(poll_failure(LABEL, &run, Some(status), said, cost));
             }
             None => {
                 let said = reason(run_state.get("userFriendlyError"))
@@ -328,7 +312,7 @@ async fn nano_gpt(
                     .or_else(|| reason(reply.get("userFriendlyError")))
                     .or_else(|| reason(reply.get("error")))
                     .or_else(|| reason(reply.get("message")));
-                return Err(poll_failure(LABEL, None, said, cost));
+                return Err(poll_failure(LABEL, &run, None, said, cost));
             }
         }
     }
@@ -411,18 +395,18 @@ mod tests {
                 "openrouter",
                 json!({"id": "j1"}).to_string(),
                 "<html>bad gateway</html>".to_owned(),
-                "OpenRouter video poll returned invalid JSON: <html>bad gateway</html>",
+                "OpenRouter video poll returned invalid JSON: <html>bad gateway</html> (job j1)",
             ),
             (
                 "openrouter",
                 json!({"id": "j1"}).to_string(),
                 json!({"error": {"message": "job vanished"}}).to_string(),
-                "OpenRouter video poll failed: job vanished",
+                "OpenRouter video poll failed: job vanished (job j1)",
             ),
-            ("openrouter", json!({"id": "j1"}).to_string(), json!({}).to_string(), "OpenRouter video poll returned no status"),
-            ("nano-gpt", json!({"runId": "r1"}).to_string(), "not json".to_owned(), "NanoGPT video poll returned invalid JSON: not json"),
-            ("nano-gpt", json!({"runId": "r1"}).to_string(), json!({"error": "run expired"}).to_string(), "NanoGPT video poll failed: run expired"),
-            ("nano-gpt", json!({"runId": "r1"}).to_string(), json!({"data": {}}).to_string(), "NanoGPT video poll returned no status"),
+            ("openrouter", json!({"id": "j1"}).to_string(), json!({}).to_string(), "OpenRouter video poll returned no status (job j1)"),
+            ("nano-gpt", json!({"runId": "r1"}).to_string(), "not json".to_owned(), "NanoGPT video poll returned invalid JSON: not json (job r1)"),
+            ("nano-gpt", json!({"runId": "r1"}).to_string(), json!({"error": "run expired"}).to_string(), "NanoGPT video poll failed: run expired (job r1)"),
+            ("nano-gpt", json!({"runId": "r1"}).to_string(), json!({"data": {}}).to_string(), "NanoGPT video poll returned no status (job r1)"),
             (
                 "openrouter",
                 json!({"id": "j1"}).to_string(),

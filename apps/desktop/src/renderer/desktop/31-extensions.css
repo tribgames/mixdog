@@ -3,4 +3,3 @@
    pane's own rules are split by role. */
 @import "./extension-list.css";
 @import "./extension-dialog.css";
-@import "./extension-editors.css";

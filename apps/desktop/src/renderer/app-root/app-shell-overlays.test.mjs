@@ -131,6 +131,7 @@ test('AppShellOverlays renders the update dialog when an update is ready', async
   const { document, render } = await mountOverlays(t);
   await render({ updateDialogOpen: true, updaterState: { status: 'ready', version: '2.0.0' } });
   assert.match(document.body.textContent || '', /2\.0\.0/);
+  assert.equal(document.activeElement.textContent, 'Cancel', 'a stray Enter does not close the app');
 });
 
 test('AppShellOverlays unmounts a closed command surface instead of retaining hidden DOM', async (t) => {

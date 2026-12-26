@@ -226,6 +226,8 @@ pub struct ExecRuntime {
     adopted: Mutex<HashMap<String, ThreadId>>,
     /// The questions its commands ask a person ([`super::ask`]).
     pub(super) prompts: ask::PromptBook,
+    /// The calls starting or running a command, by the session whose TEMP it uses.
+    pub(in crate::exec) temp_uses: Arc<super::super::temp_use::TempUses>,
     /// Off: a test looks at the owners' shells itself instead of their watchers.
     #[cfg(test)]
     pub(crate) check_in_watchers: std::sync::atomic::AtomicBool,
@@ -415,6 +417,7 @@ impl ExecRuntime {
             check_in_gate: tokio::sync::Mutex::new(()),
             adopted: Mutex::new(HashMap::new()),
             prompts: ask::PromptBook::default(),
+            temp_uses: Arc::default(),
             #[cfg(test)]
             check_in_watchers: std::sync::atomic::AtomicBool::new(true),
         })
@@ -604,6 +607,37 @@ impl ExecRuntime {
         jobs.into_iter().any(|job| job.counts_as_active(awaited_only))
     }
 
+    /// Whether a process of `owner`'s commands may still run: a job not settled (one waiting for its slot, or a survivor not
+    /// confirmed gone, included), a row whose end is not confirmed, or a job an earlier runtime left running.
+    pub fn may_use_temp(&self, owner: &ThreadId) -> bool {
+        if lock(&self.adopted).values().any(|of| of == owner) {
+            return true;
+        }
+        let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner == owner).cloned().collect();
+        jobs.into_iter().any(|job| {
+            // A call dropped before its command ended tracked nothing of what the command left running.
+            let untracked = {
+                let state = job.state();
+                state.promoted_ms.is_none() && !job.survivors
+            };
+            !job.is_settled()
+                || self.config.tasks.get(&job.id).is_some_and(|row| row.termination_unconfirmed || row.status == SpawnStatus::Running)
+                || (untracked && self.config.survivors.as_ref().is_some_and(|watch| watch.survivors(&job.handle).is_some()))
+        })
+    }
+
+    /// The processes of commands whose record does not say their whole tree is gone and which this runtime does not hold,
+    /// with their owner: what an earlier runtime may have left running. `None` when a record could not be read.
+    pub async fn earlier_commands(&self, cancel: &CancellationToken) -> Option<Vec<(ThreadId, u32)>> {
+        let (records, whole) = spill::scan_records(self.config.lanes.maintenance, cancel, &self.config.spill_dir, None).await;
+        let held = lock(&self.jobs);
+        whole.then(|| {
+            let kept = records.into_iter().map(|(id, record)| KeptJob { id, record });
+            let left = kept.filter(|kept| kept.job_pid() > 0 && !kept.process_tree_gone() && !held.contains_key(&kept.id));
+            left.map(|kept| (kept.owner(), kept.job_pid())).collect()
+        })
+    }
+
     /// The tasks [`Self::has_active`] counts, as (task id, label, how long its command has run in ms), in the order they started.
     pub fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String, u64)> {
         let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner == owner).cloned().collect();
@@ -706,6 +740,7 @@ impl ExecRuntime {
         standby: Option<ProcessHandle>,
         task_id: String,
         command: String,
+        written: Option<String>,
         owner: ThreadId,
         time_limit_ms: u64,
         review: Option<Arc<dyn TurnReviewApi>>,
@@ -720,6 +755,7 @@ impl ExecRuntime {
         let pty = ask::PtySlot::new();
         let filter = request.pty.is_some().then(|| ask::open_pty(&pty));
         let (handle, source, pid) = Self::spawn_or_claim(processes, request, filter, standby, cancel, spawn_limit).await?;
+        logs.name_process(owner.as_str(), pid);
         let (settled, _) = watch::channel(false);
         let started_ms = self.now_ms();
         let oem = self.config.oem;
@@ -743,6 +779,7 @@ impl ExecRuntime {
         let job = Arc::new(Job {
             id: task_id.clone(),
             command,
+            written,
             cwd,
             owner,
             handle,
@@ -779,6 +816,7 @@ impl ExecRuntime {
         self: &Arc<Self>,
         task_id: String,
         command: String,
+        written: Option<String>,
         cwd: String,
         owner: ThreadId,
         time_limit_ms: u64,
@@ -818,6 +856,7 @@ impl ExecRuntime {
         let job = Arc::new(Job {
             id: task_id.clone(),
             command,
+            written,
             cwd,
             owner,
             handle: ProcessHandle(task_id.clone()),
@@ -1183,6 +1222,7 @@ impl ExecRuntime {
         let tracked = Arc::new(Job {
             id: job.id.clone(),
             command: job.command.clone(),
+            written: job.written.clone(),
             cwd: job.cwd.clone(),
             owner: job.owner.clone(),
             handle: job.handle.clone(),
@@ -1456,6 +1496,7 @@ impl ExecRuntime {
         Job {
             id: kept.id.clone(),
             command: kept.command(),
+            written: None,
             cwd: kept.text("cwd"),
             owner: kept.owner(),
             handle: ProcessHandle(kept.id.clone()),

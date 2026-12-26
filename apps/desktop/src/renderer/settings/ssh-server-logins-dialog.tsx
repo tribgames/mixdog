@@ -14,7 +14,12 @@ import {
 } from '../connections-core-api';
 import { emptyStateHost } from '../empty-state-host';
 import { t } from '../i18n';
-import { ConfirmDialog, ConnDialog } from './connection-dialogs';
+import { Dialog } from '../ui/dialog';
+import { FieldError } from '../ui/field';
+import { PasswordField, TextField } from '../ui/fields';
+import { Group, Row } from '../ui/group';
+import { Button } from '../ui/primitives';
+import { SettingsConfirmDialog } from './capability-controls';
 import { followSettingsReadConnection, startSettingsReadRecovery } from './read-recovery';
 import { isConnectFirstError, sshErrorText } from './ssh-error-text';
 import { useSshServerLoginFlow } from './use-ssh-server-login-flow';
@@ -88,39 +93,39 @@ function LoginRow({
     actions = null;
   } else if (provider.keyless) {
     actions = provider.custom ? (
-      <button type="button" className="conn-btn conn-btn--sm" disabled={disabled} onClick={onLogOut}>
+      <Button size="sm" disabled={disabled} onClick={onLogOut}>
         {t('Delete')}
-      </button>
+      </Button>
     ) : null;
   } else if (!provider.signedIn) {
     actions = (
-      <button type="button" className="conn-btn conn-btn--sm conn-btn--primary" disabled={disabled} onClick={onLogIn}>
+      <Button size="sm" disabled={disabled} onClick={onLogIn}>
         {t('Log in')}
-      </button>
+      </Button>
     );
   } else {
     actions = (
       <>
         {provider.kind === 'api' && (
-          <button type="button" className="conn-btn conn-btn--sm" disabled={disabled} onClick={onChangeKey}>
+          <Button size="sm" disabled={disabled} onClick={onChangeKey}>
             {t('Change')}
-          </button>
+          </Button>
         )}
-        <button type="button" className="conn-btn conn-btn--sm" disabled={disabled} onClick={onLogOut}>
+        <Button size="sm" disabled={disabled} onClick={onLogOut}>
           {provider.custom ? t('Delete') : t('Log out')}
-        </button>
+        </Button>
       </>
     );
   }
   return (
-    <div className="ssh-login-row">
-      <span className="ssh-login-dot" data-on={provider.signedIn ? 'true' : undefined} aria-hidden="true" />
-      <div className="ssh-login-who">
-        <b>{provider.name}</b>
-        <small>{loginDetail(provider)}</small>
-      </div>
+    <Row
+      layout="auto"
+      title={provider.name}
+      description={loginDetail(provider)}
+      leading={<span className="ssh-login-dot" data-on={provider.signedIn ? 'true' : undefined} aria-hidden="true" />}
+    >
       {actions}
-    </div>
+    </Row>
   );
 }
 
@@ -163,25 +168,18 @@ function LoginSteps({
       </ol>
       {manual && (
         <form onSubmit={submit}>
-          <input
-            type="text"
+          <TextField
             name="address"
-            className="conn-input"
             placeholder={REDIRECT_EXAMPLE}
-            aria-label={t('Paste the address after signing in')}
-            aria-invalid={error ? true : undefined}
+            label={t('Paste the address after signing in')}
+            invalid={Boolean(error)}
             autoComplete="off"
             spellCheck={false}
-            // biome-ignore lint/a11y/noAutofocus: the paste field is the next step of the login just started.
             autoFocus
           />
         </form>
       )}
-      {error && (
-        <p className="conn-field-msg conn-field-msg--error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <FieldError error={error} />}
     </div>
   );
 }
@@ -201,32 +199,24 @@ function KeyForm({
   const [key, setKey] = useState('');
   return (
     <form
-      className="ssh-login-codebox"
+      className="conn-stack"
       onSubmit={(event) => {
         event.preventDefault();
         if (key.trim()) onSave(key.trim());
       }}
     >
-      <label className="conn-field">
-        <span>{t('{{provider}} API key', { provider: provider.name })}</span>
-        <input
-          type="password"
-          className="conn-input"
-          autoComplete="off"
-          spellCheck={false}
-          value={key}
-          // biome-ignore lint/a11y/noAutofocus: the key field is what the button just asked for.
-          autoFocus
-          onChange={(event) => setKey(event.currentTarget.value)}
-        />
-      </label>
+      <Group>
+        <Row title={t('{{provider}} API key', { provider: provider.name })} layout="wide">
+          <PasswordField value={key} autoFocus onChange={setKey} />
+        </Row>
+      </Group>
       <div className="ssh-login-key-actions">
-        <button type="button" className="conn-btn conn-btn--sm" onClick={onCancel}>
+        <Button variant="quiet" size="sm" onClick={onCancel}>
           {t('Cancel')}
-        </button>
-        <button type="submit" className="conn-btn conn-btn--sm conn-btn--primary" disabled={disabled || !key.trim()}>
+        </Button>
+        <Button variant="primary" size="sm" type="submit" disabled={disabled || !key.trim()}>
           {t('Save')}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -289,7 +279,7 @@ export function SshServerLoginsDialog({ host, onClose }: { host: DesktopSshHost;
   );
   if (logins?.providers) {
     body = (
-      <div className="ssh-login-list">
+      <Group>
         {logins.providers.map((provider) => (
           <LoginRow
             key={provider.id}
@@ -304,36 +294,33 @@ export function SshServerLoginsDialog({ host, onClose }: { host: DesktopSshHost;
             }}
           />
         ))}
-      </div>
+      </Group>
     );
   }
   if (removing) {
     return (
-      <ConfirmDialog
-        title={t('Delete custom provider?')}
-        description={t('Remove {{name}} and its saved API key. Its models will no longer be available.', {
-          name: removing.name,
-        })}
-        confirmLabel={t('Delete')}
+      <SettingsConfirmDialog
+        options={{
+          title: t('Delete custom provider?'),
+          description: t('Remove {{name}} and its saved API key. Its models will no longer be available.', {
+            name: removing.name,
+          }),
+          confirmLabel: t('Delete'),
+          danger: true,
+          onConfirm: () => act(() => Promise.resolve(sshServerLoginRemoveCustom(host.id, removing.id))),
+        }}
         onClose={() => setRemoving(null)}
-        onConfirm={() => act(() => Promise.resolve(sshServerLoginRemoveCustom(host.id, removing.id)))}
       />
     );
   }
   return (
-    <ConnDialog
+    <Dialog
+      size="small"
       title={t('{{name}} logins', { name: host.name })}
-      description={t('Logins added here are stored only on the server.')}
-      viewKey="server-logins"
-      onEscape={onClose}
-      footer={
-        <>
-          <span className="conn-grow" />
-          <button type="button" className="conn-btn" onClick={onClose}>
-            {t('Close')}
-          </button>
-        </>
-      }
+      text={t('Logins added here are stored only on the server.')}
+      onClose={onClose}
+      cancel={t('Close')}
+      error={error}
     >
       {logins?.keychain && (
         <p
@@ -367,11 +354,6 @@ export function SshServerLoginsDialog({ host, onClose }: { host: DesktopSshHost;
           }
         />
       )}
-      {error && (
-        <p className="conn-field-msg conn-field-msg--error" role="alert">
-          {error}
-        </p>
-      )}
-    </ConnDialog>
+    </Dialog>
   );
 }

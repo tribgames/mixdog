@@ -108,6 +108,7 @@ test('the rail runs in Basics, AI behavior, Integrations, Support and Harness co
       'connection',
       'auth',
       'system',
+      'storage',
       'developer',
       'shortcuts',
       'credits',

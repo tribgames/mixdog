@@ -1,0 +1,321 @@
+/* The list with heads (table.tsx). A column's kind stands on its head and its cells alike, so one rule places both.
+   `:not(#_)`: see field.css. */
+.mx-table-card {
+  min-width: 0;
+  flex: none;
+  overflow: clip;
+  border: var(--mx-hairline) solid var(--mx-border-muted);
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-table-surface, var(--mx-bg-base));
+}
+.mx-table {
+  --edge: var(--mx-space-4);
+  --gap: var(--mx-space-2);
+  --lead: calc(var(--mx-icon-md) + var(--mx-space-2));
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+  font-variant-numeric: tabular-nums;
+}
+.mx-table.is-held {
+  table-layout: fixed;
+}
+.mx-table.is-held:not(#_) > thead th {
+  width: var(--held);
+}
+.mx-table:not(#_) :is(th, td) {
+  box-sizing: border-box;
+  height: 40px;
+  padding: 6px var(--gap);
+  border: 0;
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+  color: inherit;
+  background: none;
+  font-weight: var(--mx-weight-regular);
+  letter-spacing: 0;
+  text-align: start;
+  text-transform: none;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.mx-table:not(#_) > tbody:last-child > tr:last-child > * {
+  border-bottom: 0;
+}
+.mx-table:not(#_) tr > :first-child {
+  padding-inline-start: var(--edge);
+}
+.mx-table:not(#_) tr > :last-child {
+  padding-inline-end: var(--edge);
+}
+.mx-table:not(#_) > thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--mx-control-md);
+  padding-block: 0;
+  color: var(--mx-text-muted);
+  background: var(--mx-table-surface, var(--mx-bg-base));
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-medium);
+  line-height: var(--mx-line-meta);
+}
+/* Over the name, not over the icon before it. */
+.mx-table:not(#_) > thead th[data-lead] {
+  padding-inline-start: calc(var(--gap) + var(--lead));
+}
+.mx-table:not(#_) > thead th[data-lead]:first-child {
+  padding-inline-start: calc(var(--edge) + var(--lead));
+}
+
+.mx-table:not(#_) :is([data-kind="figure"], [data-kind="action"]) {
+  text-align: end;
+}
+.mx-table:not(#_) :is([data-kind="rank"], [data-kind="action"]) {
+  width: 1px;
+}
+.mx-table:not(#_) > tbody [data-kind="rank"] {
+  color: var(--mx-text-muted);
+}
+.mx-table:not(#_) td[data-kind="action"] {
+  padding-block: 0;
+}
+.mx-table th[data-kind="share"] {
+  width: 132px;
+}
+/* The names are cut short before a figure or a head is: a cell of no width of its own takes its column's. */
+.mx-table th[data-kind="name"] {
+  width: 24%;
+  max-width: 0;
+}
+.mx-table.is-held th[data-kind="name"] {
+  max-width: none;
+}
+.mx-table td[data-cut] {
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The mark hangs outside the label, away from the column's edge: the label never moves. */
+.mx-table-sort:not(#_) {
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+}
+button.mx-table-sort:not(#_) {
+  cursor: pointer;
+}
+.mx-table-sort > svg {
+  position: absolute;
+  top: calc((var(--mx-line-meta) - 12px) / 2);
+  inset-inline-start: calc(100% + 2px);
+  opacity: 0;
+}
+[data-kind="figure"] > .mx-table-sort > svg {
+  inset-inline: auto calc(100% + 2px);
+}
+button.mx-table-sort:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) > svg {
+  opacity: var(--mx-op-ghost);
+}
+.mx-table th[aria-sort] > .mx-table-sort:not(#_) {
+  color: var(--mx-text);
+}
+.mx-table th[aria-sort] > .mx-table-sort > svg {
+  opacity: 1;
+}
+.mx-table th[aria-sort="ascending"] > .mx-table-sort > svg {
+  rotate: 180deg;
+}
+
+.mx-table-name:not(#_) {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--mx-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  text-align: start;
+}
+button.mx-table-name:not(#_) {
+  cursor: pointer;
+}
+button.mx-table-name.is-link:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) > .mx-table-word {
+  text-decoration: underline;
+}
+html[data-mx-input="keyboard"] :is(.mx-table-name, .mx-table-sort):not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 1px;
+}
+.mx-table-icon {
+  flex: none;
+  width: var(--mx-icon-md);
+  height: var(--mx-line-ui);
+  display: grid;
+  place-items: center;
+}
+.mx-table-icon > :is(svg, img) {
+  width: var(--mx-icon-md);
+  height: var(--mx-icon-md);
+}
+.mx-table-word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mx-table-name > :not(.mx-table-word) {
+  flex: none;
+}
+.mx-table-chevron {
+  margin-inline-start: -2px;
+  color: var(--mx-icon-muted);
+}
+.mx-table-name[aria-expanded="false"] > .mx-table-chevron {
+  rotate: -90deg;
+}
+.mx-table-name[aria-expanded="false"]:dir(rtl) > .mx-table-chevron {
+  rotate: 90deg;
+}
+.mx-table-under {
+  display: block;
+}
+.mx-table-under[data-lead] {
+  padding-inline-start: var(--lead);
+}
+.mx-table-sub {
+  display: block;
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+  line-height: calc(18px * var(--mx-content-scale, 1));
+  text-overflow: ellipsis;
+}
+.mx-table-share {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-space-3);
+}
+.mx-table-share > span {
+  min-width: 34px;
+  text-align: end;
+}
+.mx-table-bar {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-meter-track);
+}
+.mx-table-bar > b {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: inherit;
+  background: var(--ink, var(--mx-meter-fill));
+}
+.mx-table-bar > b[data-behind] {
+  opacity: 0.5;
+}
+.mx-table [data-tone="plain"] {
+  color: var(--mx-text-muted);
+}
+.mx-table [data-tone="ok"] {
+  color: var(--mx-success);
+}
+.mx-table [data-tone="warn"] {
+  color: var(--mx-warning);
+}
+.mx-table [data-tone="bad"] {
+  color: var(--mx-danger);
+}
+
+.mx-table tr[data-heading] > :is([data-strong], [data-kind="name"]):not(#_) {
+  font-weight: var(--mx-weight-semibold);
+}
+/* The card's visible width is what the words centre in. */
+.mx-table:not(#_) .mx-table-empty {
+  height: 96px;
+  padding: 12px 0;
+  color: var(--mx-text-muted);
+  white-space: normal;
+}
+
+@media (max-width: 900px) {
+  .mx-table [data-fold] {
+    display: none;
+  }
+}
+
+/* A phone: the name and one figure stay columns, the rest is a line under the name. */
+.mx-table[data-phone] {
+  --edge: var(--mx-space-3);
+}
+.mx-table[data-phone]:not(#_) > tbody > tr > * {
+  height: 0;
+  padding-block: var(--mx-space-2);
+  vertical-align: top;
+}
+.mx-table[data-phone] th[data-kind="name"] {
+  width: 100%;
+}
+.mx-table[data-phone] :is(.mx-table-word, .mx-table-sub) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.mx-table[data-phone] .mx-table-name:not(#_) {
+  align-items: flex-start;
+}
+.mx-table[data-phone] .mx-table-chevron {
+  margin-top: calc((var(--mx-line-ui) - 12px) / 2);
+}
+.mx-table[data-phone] tr > [data-kind="figure"]:not(#_) {
+  font-weight: var(--mx-weight-semibold);
+}
+.mx-table[data-phone] .mx-table-under > .mx-table-bar {
+  display: block;
+  margin-block: 6px 4px;
+}
+.mx-table[data-phone] .mx-table-under:not(:has(> .mx-table-sub, > .mx-table-bar)) {
+  margin-top: var(--mx-space-2);
+}
+html[data-mixdog-mobile-tabs] .mx-table:not(#_) > thead th {
+  height: var(--mx-touch-row);
+}
+/* The whole head takes the press. */
+.mx-table[data-phone] button.mx-table-sort::after {
+  content: "";
+  position: absolute;
+  inset: -14px -12px;
+}
+/* The system's palette drops fills: the bar keeps an edge, and its part the system's own mark. */
+@media (forced-colors: active) {
+  .mx-table-bar {
+    box-sizing: border-box;
+    height: 6px;
+    border: 1px solid CanvasText;
+  }
+  .mx-table-bar > b {
+    background: Highlight;
+  }
+}
