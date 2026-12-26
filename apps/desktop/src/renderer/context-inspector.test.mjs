@@ -666,26 +666,26 @@ test('the measured total wins over larger parts: counts that fit stay, the estim
   const root = installContextDom(context);
   const inspection = {
     revision: 'fits',
-    estimatedTokens: 400,
+    estimatedTokens: 500,
     categories: [
       { key: 'system', label: 'System messages', tokens: 200, count: 1, tokenSource: 'provider' },
-      { key: 'user', label: 'User messages', tokens: 200, count: 2, tokenSource: 'mixed' },
+      { key: 'user', label: 'User messages', tokens: 300, count: 2, tokenSource: 'mixed' },
     ],
     entries: [
       entryOf('message:0', 'system', 'instruction', 200),
       entryOf('message:1', 'user', 'user', 40, { tokenSource: 'tokenizer' }),
-      entryOf('message:2', 'user', 'reminder', 160),
+      entryOf('message:2', 'user', 'reminder', 260),
     ],
   };
-  const status = { contextWindow: 1000, measurement: { source: 'last_api_request', tokens: 300 }, inspection };
+  const status = { contextWindow: 1000, measurement: { source: 'last_api_request', tokens: 400 }, inspection };
   await act(() => root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) })));
-  assert.deepEqual([inspectorFigure('system'), inspectorFigure('user')], ['200', '100']);
+  assert.deepEqual([inspectorFigure('system'), inspectorFigure('user')], ['200', '200']);
   assert.equal(inspectorFigure('used'), undefined, 'nothing is left unattributed');
   await click('button[data-context-key="user"]');
-  assert.deepEqual(groupFigures(), ['60', '40']);
+  assert.deepEqual(groupFigures(), ['160', '40']);
 });
 
-test('counts above the measured total are shown as estimated shares of it, in the list, the map and the bar', async (context) => {
+test('a count above the measured total carries the excess with the estimates beside it, in the list, the map and the bar', async (context) => {
   const root = installContextDom(context);
   const inspection = {
     revision: 'over',
@@ -706,7 +706,7 @@ test('counts above the measured total are shown as estimated shares of it, in th
   await act(() => root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) })));
   assert.deepEqual(
     ['system', 'attachments', 'user'].map((key) => inspectorFigure(key)),
-    ['250', '200', '50']
+    ['200', '200', '100']
   );
   const cells = [...document.querySelectorAll('.context-block-map i')];
   const free = cells.filter((cell) => cell.dataset.contextKey === 'free').length;
@@ -716,7 +716,7 @@ test('counts above the measured total are shown as estimated shares of it, in th
     /exceeds the context window/
   );
   const segment = document.querySelector('.context-main-bar b[data-context-key="system"]');
-  assert.equal(segment.title, `System messages · ${t('Estimated share: {{percent}}%', { percent: 50 })}`);
+  assert.equal(segment.title, `System messages · ${t('Estimated share: {{percent}}%', { percent: 40 })}`);
   await click('button[data-context-key="attachments"]');
   assert.deepEqual(groupFigures(), ['150', '50']);
 });

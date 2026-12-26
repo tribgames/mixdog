@@ -171,6 +171,61 @@ fn reasoning_nobody_measured_is_estimated_from_what_the_request_carries_of_it() 
     assert_eq!(category(&shown(&rows(foreign), &[], 4_000, &[]), "reasoning"), (0.0, None));
 }
 
+/// One reading after another of a growing turn whose counted parts are 95 to 101 % of the total.
+#[test]
+fn no_kind_that_holds_something_leaves_the_list_while_the_counts_fill_the_readings_of_a_turn() {
+    const KINDS: [&str; 11] = ["system", "user", "assistant", "reasoning", "toolResults", "attachments", "tools", "mcp", "agents", "memory", "skills"];
+    let tool = ToolDefinition {
+        name: "mcp__jira__search".into(),
+        description: "Searches the tracker for the tickets a query names".into(),
+        input_schema: json!({ "type": "object", "properties": { "query": { "type": "string" } } }),
+        defer_loading: false,
+        freeform: None,
+    };
+    let mut rows = vec![
+        json!({ "role": "system", "content": "# Session\nCwd: /w\n\n# available-skills\n- tidy: Clean up code." }),
+        json!({ "role": "user", "content": "fix the parser" }),
+    ];
+    let mut listed: Vec<&str> = Vec::new();
+    for (step, filled) in [0.95, 0.99, 1.0, 0.97, 1.01, 0.999, 1.005, 0.96, 1.01].into_iter().enumerate() {
+        let id = format!("c{step}");
+        rows.extend([turn(&id, 2_000, None), result(&id)]);
+        let (system, skills) = (200_000.0, 4_200.0 + 3_000.0 * step as f64);
+        let reading = ((system + skills) / filled) as u64;
+        let status = shown(&rows, std::slice::from_ref(&tool), reading, &[("system", system), ("skills", skills)]);
+        let now: Vec<&str> = KINDS.into_iter().filter(|key| category(&status, key).0 > 0.0).collect();
+        assert!(listed.iter().all(|key| now.contains(key)), "{listed:?} then {now:?} at {filled}");
+        assert!(["user", "assistant", "reasoning", "toolResults", "mcp"].iter().all(|key| now.contains(key)), "{now:?} at {filled}");
+        listed = now;
+        assert_eq!(total(&status), reading as f64, "nothing is left unattributed at {filled}");
+        // Every other kind stands at its own size beside the one count that carries the excess, and above it where there is room.
+        let (carried, source) = category(&status, "system");
+        assert!(carried <= system, "{carried} at {filled}");
+        for row in status["inspection"]["categories"].as_array().expect("categories").iter().filter(|row| row["key"] != "system") {
+            let (tokens, own) = (row["tokens"].as_f64(), row["estimatedTokens"].as_f64());
+            assert!(tokens == own || (carried == system && tokens > own), "{row} at {filled}");
+        }
+        assert_eq!(category(&status, "skills"), measured(skills), "at {filled}");
+        let told = (carried / 1_000.0).round() != system / 1_000.0;
+        assert_eq!(source.as_deref(), (!told).then_some("provider"), "{carried} at {filled}");
+    }
+}
+
+/// A conversation that is mostly estimated carries what it was estimated too high itself: the counts beside it stay.
+#[test]
+fn estimates_larger_than_the_counts_carry_the_excess_themselves() {
+    let rows = [
+        json!({ "role": "system", "content": "# Session\nCwd: /w" }),
+        json!({ "role": "user", "content": "fix the parser" }),
+        turn("c1", 7_780, None),
+        result("c1"),
+    ];
+    let status = shown(&rows, &[], 2_000, &[("system", 500.0)]);
+    assert_eq!(category(&status, "system"), measured(500.0));
+    assert!((900.0..1_964.0).contains(&category(&status, "reasoning").0), "{:?}", category(&status, "reasoning"));
+    assert_eq!(total(&status), 2_000.0);
+}
+
 /// The provider counts the body of a loaded skill with the list of skills, and both views state the count.
 #[test]
 fn a_loaded_skills_body_is_counted_with_the_skills() {

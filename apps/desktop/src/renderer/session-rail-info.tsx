@@ -8,7 +8,6 @@ import {
   type ReactNode,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1767,7 +1766,7 @@ function useContextStatus(
   updatedAt: number | null = null,
   routeKey = '',
   prefetchOwner?: object
-): { status: unknown; loading: boolean; incompatible: boolean; compactEpoch: number | null } {
+): { status: unknown; loading: boolean } {
   const compactEpoch = useEffectiveCompactEpoch(sessionId);
   const target: ContextMeasurementTarget = { reading, source, updatedAt, routeKey, compactEpoch };
   useContextSessionPresence(sessionId);
@@ -1782,7 +1781,6 @@ function useContextStatus(
       statusCompactEpoch: number | null;
       status: unknown;
       settled: boolean;
-      incompatible?: boolean;
     } | null;
     retained: RetainedContextStatus | null;
   }>({ read: null, retained: null });
@@ -2293,7 +2291,6 @@ function useContextStatus(
             statusCompactEpoch: usable ? sCompact : null,
             status: shownValue,
             settled: true,
-            incompatible: value !== null && !usable,
           },
           retained:
             shownValue !== null
@@ -2315,11 +2312,11 @@ function useContextStatus(
       current = false;
     };
   }, [open, sessionId, reading, source, updatedAt, routeKey, compactEpoch, shown, prefetchOwner]);
-  if (!shown) return { status: null, loading: false, incompatible: false, compactEpoch };
+  if (!shown) return { status: null, loading: false };
   const crossingNumericToNull =
     reading === null && lastEffectRef.current?.sessionId === sessionId && lastEffectRef.current.reading !== null;
   if (crossingNumericToNull) {
-    return { status: null, loading: Boolean(open && sessionId), incompatible: false, compactEpoch };
+    return { status: null, loading: Boolean(open && sessionId) };
   }
   const { read, retained } = state;
   const readMatches =
@@ -2330,7 +2327,7 @@ function useContextStatus(
     read.routeKey === routeKey &&
     !isBehindCompactEpoch(read.statusCompactEpoch, read.compactEpoch, compactEpoch);
   if (readMatches && read.settled) {
-    return { status: read.status ?? null, loading: false, incompatible: Boolean(read.incompatible), compactEpoch };
+    return { status: read.status ?? null, loading: false };
   }
   const renderOwnerFloorGen = ownerMinGen(prefetchOwner, sessionId);
   const initialMountRender = lastEffectRef.current?.sessionId !== sessionId;
@@ -2345,7 +2342,7 @@ function useContextStatus(
     : undefined;
   renderedPrefetchedRef.current = Boolean(matchedPrefetched?.settled);
   if (matchedPrefetched?.settled) {
-    return { status: matchedPrefetched.settled.value ?? null, loading: false, incompatible: false, compactEpoch };
+    return { status: matchedPrefetched.settled.value ?? null, loading: false };
   }
   const cachedRaw = sessionId ? contextStatuses.peek(sessionId) : undefined;
   const cached =
@@ -2353,10 +2350,10 @@ function useContextStatus(
       ? cachedRaw
       : undefined;
   if (cached !== undefined && cachedMatchesExact(cached, target)) {
-    return { status: cached.value ?? null, loading: false, incompatible: false, compactEpoch };
+    return { status: cached.value ?? null, loading: false };
   }
   if (readMatches) {
-    return { status: read.status ?? null, loading: true, incompatible: false, compactEpoch };
+    return { status: read.status ?? null, loading: true };
   }
   // While the fresh status is in flight, keep compatible proportions drawn over the new target
   // so the bar and rows do not blink with every request or across warm remounts. Incompatible
@@ -2376,21 +2373,13 @@ function useContextStatus(
       cached?.value && statusCompatibleAsFallback(sessionId, cached.value, cached, target) ? cached : null;
     const bestCached = newerOf<{ value: unknown; updatedAt: number | null }>(cachedCandidate, prefetchedFallback);
     const fallback = newerOf(bestCached, retainedCandidate)?.value ?? null;
-    if (fallback) return { status: fallback, loading: true, incompatible: false, compactEpoch };
+    if (fallback) return { status: fallback, loading: true };
   }
-  return { status: null, loading: Boolean(open && sessionId), incompatible: false, compactEpoch };
+  return { status: null, loading: Boolean(open && sessionId) };
 }
 
 const CONTEXT_METER_HEIGHT = 14;
 const CONTEXT_PART_ROW_HEIGHT = 26;
-
-type ActiveContextFloor = {
-  sessionId: string;
-  routeKey: string;
-  epoch: number;
-  numeric: boolean;
-  rows: number;
-};
 
 /** The Context category: how full the window is, as its figures, a bar of
  *  what it holds and a row for each kind, with the gauge's two actions.
@@ -2417,12 +2406,7 @@ export function ContextSection({
     snapshot.sessionProvider ?? snapshot.provider,
     snapshot.sessionModel ?? snapshot.model
   );
-  const {
-    status: readStatus,
-    loading: statusLoading,
-    incompatible: statusIncompatible,
-    compactEpoch,
-  } = useContextStatus(
+  const { status: readStatus, loading: statusLoading } = useContextStatus(
     sessionId,
     open || usage.used === null,
     usage.used,
@@ -2434,10 +2418,7 @@ export function ContextSection({
   );
   const status = useCountedContext(sessionId, readStatus);
   const inOrder = useRowOrder(String(inspectionOf(status).revision ?? ''));
-  const busy = Boolean(snapshot.busy);
   const numeric = usage.used !== null;
-  const epoch = compactEpoch ?? 0;
-  const turnFloorRef = useRef<ActiveContextFloor | null>(null);
   // After a compaction, until the next request, the status states what the window holds in the provider's tokens: the
   // kinds divide that figure, as they divide a reading.
   const compacted = shown && !numeric ? postCompactTokens(status) : null;
@@ -2454,29 +2435,13 @@ export function ContextSection({
   if (mix && mix.unattributed > 0)
     held.push({ key: 'used', label: t('Unattributed'), tokens: mix.unattributed, estimated: true });
   const parts = mix && (mix.categorized > 0 || mix.held === 0) ? held : [];
-  const prevFloor = turnFloorRef.current;
-  const inheritedFloor =
-    prevFloor !== null &&
-    prevFloor.sessionId === sessionId &&
-    prevFloor.routeKey === routeKey &&
-    prevFloor.epoch === epoch &&
-    !(prevFloor.numeric && !numeric)
-      ? prevFloor.rows
-      : 0;
-  const canHoldFloor = shown && open && Boolean(sessionId) && !statusIncompatible;
-  const rows = canHoldFloor && busy ? Math.max(inheritedFloor, parts.length) : parts.length;
-  useLayoutEffect(() => {
-    turnFloorRef.current = canHoldFloor ? { sessionId, routeKey, epoch, numeric, rows } : null;
-  }, [canHoldFloor, sessionId, routeKey, epoch, numeric, rows]);
   if (!shown) return null;
   const used = usage.used ?? estimate;
   const percent = usage.percent ?? (estimate === null ? null : (estimate / usage.limit) * 100);
   if (parts.length > 0) rememberContextPartCount(sessionId, parts.length);
-  const knownParts = knownContextPartCount(sessionId);
-  const loadingReserve = open && statusLoading && parts.length === 0 ? (knownParts ?? 0) : 0;
-  const reservedParts = Math.max(loadingReserve, rows > parts.length ? rows : 0);
-  const reservedContextHeight =
-    reservedParts > 0 ? CONTEXT_METER_HEIGHT + reservedParts * CONTEXT_PART_ROW_HEIGHT : undefined;
+  // Room for rows still to be read, never under rows that are drawn.
+  const awaited = open && statusLoading && parts.length === 0 ? (knownContextPartCount(sessionId) ?? 0) : 0;
+  const loadingHeight = awaited > 0 ? CONTEXT_METER_HEIGHT + awaited * CONTEXT_PART_ROW_HEIGHT : undefined;
   const share = (tokens: number) => (mix && mix.windowTokens > 0 ? (tokens / mix.windowTokens) * 100 : 0);
   const usedLabel = used === null ? '—' : compactTokens(used);
   return (
@@ -2522,7 +2487,7 @@ export function ContextSection({
         className="session-rail-context"
         aria-busy={statusLoading || undefined}
         data-refreshing={statusLoading && parts.length > 0 ? 'true' : undefined}
-        style={reservedContextHeight ? { minHeight: `${reservedContextHeight}px` } : undefined}
+        style={loadingHeight ? { minHeight: `${loadingHeight}px` } : undefined}
       >
         {/* biome-ignore lint/a11y/useSemanticElements: multi-segment stacked bar; native <meter> cannot render child category segments. */}
         <div
