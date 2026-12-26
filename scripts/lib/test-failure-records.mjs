@@ -9,6 +9,12 @@ export const FAILURE_RECORDS_ENV = 'MIXDOG_TEST_FAILURE_RECORDS';
 // a process the run started from one that merely names its directories.
 export const spawnLedgerPath = (recordsPath) => (recordsPath ? `${recordsPath}.spawns` : '');
 
+// Set for one of several groups of a run's fast files: where its totals go instead of the console, for the runner to add up.
+export const TOTALS_ENV = 'MIXDOG_TEST_TOTALS';
+
+// The pipe of the runner a `node --test` belongs to and ends with (scripts/lib/test-places.mjs).
+export const RUN_PIPE_ENV = 'MIXDOG_TEST_RUN_PIPE';
+
 // The CPU time each test file's process used, one JSON line per file (scripts/lib/test-spawn-ledger.mjs).
 export const cpuRecordsPath = (recordsPath) => `${recordsPath}.cpu`;
 

@@ -26,6 +26,11 @@ export default async function* timingReporter(source) {
     const times = files.map((entry) => [entry.file, Math.max(0, Math.round(entry.ms))]);
     writeFileSync(process.env[DURATIONS_ENV], JSON.stringify(Object.fromEntries(times)));
   }
+  yield slowestFiles(files);
+}
+
+/** The closing lines of a run: its files ({ file, ms, failed }) that took longest. */
+export function slowestFiles(files) {
   files.sort((a, b) => b.ms - a.ms);
   const total = files.reduce((sum, entry) => sum + entry.ms, 0);
   const lines = [
@@ -43,5 +48,5 @@ export default async function* timingReporter(source) {
       `  ${slow.length} file(s) over ${SLOW_HINT_MS / 1000}s in the default lane; rename to *.slow.test.mjs to move them out.`
     );
   }
-  yield `${lines.join('\n')}\n`;
+  return `${lines.join('\n')}\n`;
 }
