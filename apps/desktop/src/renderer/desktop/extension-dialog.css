@@ -140,11 +140,6 @@
   align-items: center;
   gap: 8px;
 }
-.auto-effort-judge-route {
-  min-width: 0;
-  max-width: 280px;
-  display: flex;
-}
 
 /* ── Facts ────────────────────────────────────────────────────────────── */
 /* Same card as the rows: label column left, selectable value right. */
@@ -338,9 +333,6 @@
   .extensions-item-trailing {
     grid-column: 1 / -1;
     justify-content: flex-start;
-  }
-  .auto-effort-judge-route {
-    max-width: 100%;
   }
   .extensions-item-trailing:has(> .auto-effort-judge-field),
   .auto-effort-judge-field {

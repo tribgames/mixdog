@@ -1387,7 +1387,7 @@ for (const { Panel, section, group, id, initial, recovered, selection } of [
   });
 }
 
-test('Harness labels: keep output style names and matching user names literal while localizing modes and roles', async (ctx) => {
+test('Harness labels: built-in styles, modes, roles and the shipped rule are localized, matching user names stay literal', async (ctx) => {
   const { default: i18next } = await import('../i18n.ts');
   const previous = i18next.language;
   i18next.addResourceBundle('zz', 'translation', {
@@ -1401,6 +1401,7 @@ test('Harness labels: keep output style names and matching user names literal wh
     Collaborative: 'Translated collaborative',
     Swarm: 'Translated swarm',
     Agent: 'Translated agent',
+    'Claude Opus 5.5 response language': 'Translated shipped rule',
   });
   ctx.after(async () => {
     await i18next.changeLanguage(previous);
@@ -1423,16 +1424,21 @@ test('Harness labels: keep output style names and matching user names literal wh
       instructionFiles: [
         makeFile('outputStyle', 'common', 'Shared', { label: 'Shared Output Format' }),
         makeFile('delegation', 'none', 'Solo text', { label: 'Solo' }),
+        makeFile('model', 'opus-5-5-language', 'Rule text', {
+          label: 'Claude Opus 5.5 response language',
+          role: ['lead'],
+          shipped: true,
+        }),
         makeFile('model', 'custom', 'Model text', { label: 'Agent', role: ['worker'], shipped: false }),
       ],
     },
   });
   const { host: styles } = await mountPanel(ctx, HarnessOutputStylePanel, context);
   assert.deepEqual(rowTitles(styles), [
-    'Detailed',
-    'Simple',
-    'Minimal',
-    'Extreme Minimal',
+    'Translated detailed',
+    'Translated simple',
+    'Translated minimal',
+    'Translated extreme minimal',
     'Simple',
     'Translated common',
   ]);
@@ -1445,8 +1451,8 @@ test('Harness labels: keep output style names and matching user names literal wh
     'Translated swarm · Swarm',
   ]);
   const { host: models } = await mountPanel(ctx, HarnessModelPanel, context);
-  assert.deepEqual(rowTitles(models), ['Agent']);
-  assert.match(models.querySelector('.harness-core-rule-scope').textContent, /^Translated agent/);
+  assert.deepEqual(rowTitles(models), ['Translated shipped rule', 'Agent']);
+  assert.match([...models.querySelectorAll('.harness-core-rule-scope')].at(-1).textContent, /^Translated agent/);
 });
 
 test('HarnessToolsPanel and HarnessSystemPanel cascade locked-OFF state and restore saved settings', async (ctx) => {

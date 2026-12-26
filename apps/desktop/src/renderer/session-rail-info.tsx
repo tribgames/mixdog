@@ -216,6 +216,7 @@ function ChoiceRow({ choice }: { choice: RouteSessionChoice }) {
         ref={row}
         type="button"
         className="session-rail-row session-rail-pick"
+        data-route-choice={choice.id}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-disabled={choice.disabled || undefined}
@@ -364,7 +365,7 @@ export function DraftInfoSection({
       )}
       <RailModelRow model={model} agentMode={false} answersModelPickerRequests={answersModelPickerRequests} />
       {draft.contextControls && choices.map((choice) => <ChoiceRow key={choice.id} choice={choice} />)}
-      <EmptyUsageRow />
+      <EmptyUsageRow unused />
     </RailSection>
   );
 }
@@ -501,10 +502,19 @@ function UsageMark() {
   );
 }
 
-function EmptyUsageRow() {
+/** `unused`: nothing was sent yet, so there is none to come; without it the first reading is on its way. */
+function EmptyUsageRow({ unused = false }: { unused?: boolean }) {
+  if (!unused) {
+    return (
+      <div className="session-rail-row session-rail-usage">
+        <UsageMark />
+      </div>
+    );
+  }
   return (
-    <div className="session-rail-row session-rail-usage">
-      <UsageMark />
+    <div className="session-rail-row session-rail-usage session-rail-muted">
+      <Activity size={14} className="session-rail-ic" aria-hidden="true" />
+      <span className="session-rail-cut">{t('Usage')} —</span>
     </div>
   );
 }
