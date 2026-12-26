@@ -6566,6 +6566,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         }))
         .map_err(|_| ComposeError::AlreadyBound("usage dashboard source"))?;
     let package_files = mixdog_core::run_host::native_tools::FileServiceExists { files: b.files.clone(), lane: b.tokens.interactive_io };
+    let new_installation = {
+        let data_dir = b.data_dir.clone();
+        mixdog_core_base::support::on_lane_wait(b.tokens.interactive_io, &mixdog_rt::CancellationToken::new(), move |_| {
+            crate::ownership::is_new_installation(&data_dir)
+        })
+        .await
+        .unwrap_or_default()
+    };
     let shared_stats = crate::shared_stats::house::House::new(crate::shared_stats::house::Parts {
         address: crate::shared_stats::server_at(crate::shared_stats::SERVER, &b.package_root, &package_files).await.to_owned(),
         keys: crate::shared_stats::PUBLIC_KEYS.iter().map(ToString::to_string).collect(),
@@ -6583,6 +6591,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             now: now_ms.clone(),
         }),
         code: crate::shared_stats::code::Code::new(b.process_manager.clone(), b.tokens, &b.data_dir),
+        new_installation,
         now: now_ms.clone(),
     });
     // A run's core (`mixdog exec`) is not an app somebody has open, and has a data folder of its own.

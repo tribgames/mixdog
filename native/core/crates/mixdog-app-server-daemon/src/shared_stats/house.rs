@@ -81,6 +81,8 @@ pub struct Parts {
     pub ledger: Arc<dyn LedgerAccess>,
     pub app: Arc<dyn AppFacts>,
     pub code: Code,
+    /// [`crate::ownership::is_new_installation`]
+    pub new_installation: bool,
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -90,6 +92,7 @@ pub struct House {
     ledger: Arc<dyn LedgerAccess>,
     app: Arc<dyn AppFacts>,
     code: Code,
+    new_installation: bool,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Who holds the ledger's lease.
     id: String,
@@ -167,7 +170,7 @@ fn next_step(control: &Control, now: i64) -> Option<Step> {
 
 impl House {
     pub fn new(parts: Parts) -> Arc<Self> {
-        let Parts { address, keys, http, ledger, app, code, now } = parts;
+        let Parts { address, keys, http, ledger, app, code, new_installation, now } = parts;
         if !address.is_empty() {
             mixdog_rt::uses::offer();
         }
@@ -177,6 +180,7 @@ impl House {
             ledger,
             app,
             code,
+            new_installation,
             now,
             id: format!("{:032x}", rand::random::<u128>()),
             talking: tokio::sync::Mutex::default(),
@@ -512,7 +516,8 @@ impl House {
     }
 
     /// The app looks for an update: the published file is asked for with it, whether the person takes part or not. So the window
-    /// opens at once, and the server counts how many PCs are on. The request says nothing but the app's version.
+    /// opens at once, and the server counts how many PCs are on. The request says nothing but the app's version and, until the
+    /// server has given a tag, whether the installation is a new one.
     pub fn look_in(self: &Arc<Self>) {
         if self.offered() {
             let house = self.clone();
@@ -550,13 +555,18 @@ impl House {
     /// Asks for the file of `period`, under `fetching`, and writes what changed.
     async fn ask_file(&self, period: u32, now: i64, waited_for: bool) -> Result<bool, Failed> {
         let (kept, asked) = self.kept(period, waited_for).await?;
-        let mut headers = Vec::new();
-        if period == DEFAULT {
-            headers.push(("user-agent".to_owned(), format!("Mixdog/{}", mixdog_rt::app_version())));
-        }
         let asked = asked.unwrap_or_default();
         // The answer to a tag may be that its file is still the newest, which is no use without the file, unless it was refused.
         let tag = Some(&asked.etag).filter(|tag| !tag.is_empty() && (kept.is_some() || asked.refused));
+        let mut headers = Vec::new();
+        if period == DEFAULT {
+            let arrival = match tag {
+                Some(_) => "",
+                None if self.new_installation => " new",
+                None => " used",
+            };
+            headers.push(("user-agent".to_owned(), format!("Mixdog/{}{arrival}", mixdog_rt::app_version())));
+        }
         headers.extend(tag.map(|tag| ("if-none-match".to_owned(), tag.clone())));
         let Some(answer) = self.server.ask("GET", &format!("/v1/public/{period}.json"), headers, Vec::new()).await else { return Ok(false) };
         let etag = answer.header("etag").map_or_else(|| asked.etag.clone(), str::to_owned);
