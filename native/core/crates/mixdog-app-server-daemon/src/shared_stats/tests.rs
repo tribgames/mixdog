@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 
@@ -84,6 +85,8 @@ struct Fake {
     refusals: Mutex<VecDeque<u16>>,
     seen: Mutex<Vec<WireRequest>>,
     file: Mutex<Option<String>>,
+    /// It gives no file.
+    away: AtomicBool,
 }
 
 impl Fake {
@@ -116,6 +119,7 @@ impl HttpSend for Fake {
                     (200, "{}".to_owned())
                 }
             }
+            (None, _) if self.away.load(Ordering::Relaxed) => (503, String::new()),
             (None, _) => {
                 let file = self.file.lock().unwrap().clone();
                 let hash = file.as_ref().map(|file| format!("\"{}.", hash_of(file)));
@@ -185,6 +189,7 @@ fn core(path: &Path, http: Arc<dyn HttpSend>, address: &str, key: &str, clock: &
         ledger: Arc::new(ledger.clone()),
         app: Arc::new(App),
         code: code(path.parent().unwrap()),
+        new_installation: crate::ownership::is_new_installation(path.parent().unwrap()),
         now: Arc::new(move || now.load(Ordering::Relaxed)),
     };
     (House::new(parts), ledger)
@@ -201,10 +206,20 @@ struct Rig {
 
 impl Rig {
     fn new(address: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_folder(address, tempfile::tempdir().unwrap())
+    }
+
+    fn in_folder(address: &str, dir: tempfile::TempDir) -> Self {
         let clock = Arc::new(AtomicI64::new(NOON));
         let signer = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-        let server = Arc::new(Fake { clock: clock.clone(), ahead: 0.into(), refusals: Mutex::default(), seen: Mutex::default(), file: Mutex::default() });
+        let server = Arc::new(Fake {
+            clock: clock.clone(),
+            ahead: 0.into(),
+            refusals: Mutex::default(),
+            seen: Mutex::default(),
+            file: Mutex::default(),
+            away: false.into(),
+        });
         let key = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
         let (house, ledger) = core(&dir.path().join("ledger.sqlite"), server.clone(), address, &key, &clock);
         Self { dir, server, house, ledger, clock, signer }
@@ -341,17 +356,56 @@ async fn without_a_consent_only_the_published_file_is_looked_at_when_the_app_loo
     rig.house.look().await;
 
     let seen = rig.server.seen.lock().unwrap().clone();
-    let agent = format!("Mixdog/{}", mixdog_rt::app_version());
     for request in &seen {
         assert_eq!((request.method.as_str(), request.url.as_str(), request.body.len()), ("GET", "http://stats/v1/public/7.json", 0));
-        assert!(request.headers.iter().all(|(name, value)| name == "if-none-match" || (name == "user-agent" && *value == agent)), "{:?}", request.headers);
-        assert!(Fake::header(request, "user-agent").is_some());
+        assert!(request.headers.iter().all(|(name, _)| name == "if-none-match" || name == "user-agent"), "{:?}", request.headers);
     }
+    let version = mixdog_rt::app_version();
+    let agents = [format!("Mixdog/{version} used"), format!("Mixdog/{version}"), format!("Mixdog/{version}"), format!("Mixdog/{version}")];
+    assert_eq!(seen.iter().filter_map(|request| Fake::header(request, "user-agent")).collect::<Vec<_>>(), agents);
     // The tag goes back exactly as the last answer had it, a 304 included.
     let hash = hash_of(rig.server.file.lock().unwrap().as_ref().unwrap());
     let tag = |days: i64| Some(format!("\"{hash}.{}\"", NOON.div_euclid(DAY) + days));
     assert_eq!(seen.iter().map(|request| Fake::header(request, "if-none-match")).collect::<Vec<_>>(), [None, tag(2), tag(2), tag(3)]);
     assert!(rig.stored("share:row:").is_empty() && rig.stored("share:ctl:").is_empty());
+}
+
+#[tokio::test]
+async fn until_it_has_a_tag_a_look_tells_a_new_installation_from_one_that_was_in_use() {
+    for (before, word) in [(None, "new"), (Some("s1"), "used")] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = |id: &str| {
+            let folder = dir.path().join("sessions").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("log.000000"), "").unwrap();
+        };
+        before.into_iter().for_each(session);
+        drop(crate::ownership::acquire(dir.path()).unwrap());
+        // What the person does before the server is first reached.
+        session("s2");
+
+        let rig = Rig::in_folder("http://stats", dir);
+        *rig.server.file.lock().unwrap() = Some(rig.publish(&json!({ "kind": "mixdog-stats", "period": 7 })));
+        rig.server.away.store(true, Ordering::Relaxed);
+        rig.house.look().await;
+        rig.request("a").await;
+        rig.clock.fetch_add(3 * DAY, Ordering::Relaxed);
+
+        // The next start of the core.
+        drop(crate::ownership::acquire(rig.dir.path()).unwrap());
+        let key = URL_SAFE_NO_PAD.encode(rig.signer.public_key());
+        let (house, _ledger) = core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", &key, &rig.clock);
+        rig.server.away.store(false, Ordering::Relaxed);
+        // Another period's file says nothing of the app.
+        house.figures(30).await.unwrap();
+        house.look().await;
+        house.look().await;
+
+        let version = mixdog_rt::app_version();
+        let told = Some(format!("Mixdog/{version} {word}"));
+        let agents: Vec<_> = rig.server.seen("GET").iter().map(|request| Fake::header(request, "user-agent")).collect();
+        assert_eq!(agents, [told.clone(), None, told, Some(format!("Mixdog/{version}"))]);
+    }
 }
 
 #[tokio::test]
