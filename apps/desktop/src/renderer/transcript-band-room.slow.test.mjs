@@ -21,7 +21,7 @@ test.after(() => Promise.all([browser?.close(), zoomed?.close()]));
 const closing = new WeakMap();
 async function openPage(t, { phone = false, zoom = false } = {}) {
   if (closing.has(t)) await closing.get(t)();
-  else t.after(() => closing.get(t)());
+  else t.after(() => closing.get(t)?.());
   const size = phone ? { phone, width: 390, height: 780 } : {};
   const p = await openSwitchPage(zoom ? zoomed : browser, { virtualTime: true, phoneApp: zoom, ...size });
   closing.set(t, async () => {

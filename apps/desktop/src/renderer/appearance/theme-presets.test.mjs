@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { blend, contrastRatio, TEXT_CONTRAST } from '../skin-color';
-import {
-  drawnContrast,
-  GUARDED_INKS,
-  INKS,
-  inkBackdrops,
-  inkColor,
-  readingSurfaceColors,
-  WASHES,
-} from './reading-surfaces';
+import { contrastRatio, TEXT_CONTRAST } from '../skin-color';
+import { drawnContrast, INKS, inkBackdrops, inkColor, readingSurfaceColors, WASHES } from './reading-surfaces';
 import { parseThemeFile, resolveTheme, THEME_SCHEMA_URL } from './theme-file';
 import { BUILTIN_THEME_ID, findColorTheme, isPresetThemeId, THEME_PRESETS, themeCatalog } from './theme-presets';
 import { themeTokens } from './theme-tokens';
-import { SPARSE_THEMES } from '../test-support/sparse-themes.mjs';
 
 const ORIGINALS = ['tidewater', 'almanac', 'mossgrove', 'lupine', 'basalt'];
 
@@ -444,43 +435,6 @@ test('the contrast guard: every ink it fits reads at 4.5:1 on every surface it n
       }
     }
   }
-});
-
-// A disabled control's own label is exempt from WCAG 1.4.3; its floor on a menu, at the opacity it is drawn at.
-const DISABLED = 0.6;
-const DISABLED_CONTRAST = 2.5;
-
-// theme-contrast-audit.slow.test.mjs holds the inks and surfaces of this arithmetic to what Chrome paints.
-test('every ink reads at 4.5:1 on every surface it is drawn on, fitted or not, under every preset and sparse import', () => {
-  const short = [];
-  let read = 0;
-  for (const { name, source } of [
-    ...THEME_PRESETS,
-    ...SPARSE_THEMES.map((theme) => ({ name: theme.name, source: JSON.stringify(theme) })),
-  ]) {
-    const { theme } = parseThemeFile(source);
-    for (const mode of ['dark', 'light']) {
-      const tokens = Object.fromEntries(
-        themeTokens(resolveTheme(theme, mode)).map(({ token, value }) => [token, value])
-      );
-      const hold = (what, ratio, floor) => {
-        read += 1;
-        if (ratio < floor) short.push(`${name} ${mode} ${what} at ${ratio.toFixed(2)}:1`);
-      };
-      for (const ink of GUARDED_INKS) {
-        const color = inkColor(ink, tokens, mode);
-        // Bold that takes the ink around it is that ink's to read.
-        if (color === null) continue;
-        for (const backdrop of inkBackdrops(ink, tokens, mode))
-          hold(`${ink} ${color} on ${backdrop.id} ${backdrop.color}`, drawnContrast(color, backdrop), TEXT_CONTRAST);
-      }
-      const menu = readingSurfaceColors(tokens, mode).get('menu');
-      const label = blend(inkColor('text', tokens, mode).slice(0, 7), menu, DISABLED);
-      hold(`a disabled label on ${menu}`, contrastRatio(label, menu), DISABLED_CONTRAST);
-    }
-  }
-  assert.deepEqual(short, []);
-  assert.ok(read > (THEME_PRESETS.length + SPARSE_THEMES.length) * 2 * GUARDED_INKS.length, `${read} pairs read`);
 });
 
 test('muted text stays visibly quieter than body text: body holds 1.25 times muted contrast on the canvas', () => {

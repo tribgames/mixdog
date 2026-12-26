@@ -25,6 +25,8 @@
         "src/renderer/transcript-rows-never-drop.slow.test.mjs": 267364,
         "src/renderer/transcript-band-room.slow.test.mjs": 219948,
         "src/renderer/theme-contrast-audit.slow.test.mjs": 199334,
+        "src/renderer/theme-contrast-audit-part3.slow.test.mjs": 140949,
+        "src/renderer/theme-contrast-audit-part2.slow.test.mjs": 140890,
         "src/renderer/session-switch-unanswered-reads.slow.test.mjs": 117000,
         "src/renderer/transcript-midturn-stability.slow.test.mjs": 113207,
         "src/renderer/transcript-list-row-equality.slow.test.mjs": 111853,
