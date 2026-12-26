@@ -188,6 +188,47 @@ async fn a_later_notice_waits_for_a_next_prompt_instead_of_riding_a_completions_
     assert!(prompts[3].contains("a channel notice"), "{prompts:?}");
 }
 
+/// The end of a command the lead cancelled after its agent reported: the agent's session keeps it without a turn, reopened too,
+/// and owes nothing for it, and the agents' list is read again. Its next turn reads it. An agent at work reads it as any other.
+#[tokio::test(start_paused = true)]
+async fn a_command_the_lead_cancelled_wakes_no_agent_that_has_reported() {
+    let rig = Rig::new();
+    let (gate, log) = logged(&rig);
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let end = |directory: Arc<SessionDirectory>, id: mixdog_core_api::ids::ThreadId, task: &'static str| async move {
+        let card = json!({ "summary": "Shell task cancelled (exit n/a): sleep 100", "endedBy": "lead" });
+        directory.finished_held(&id, "shell", task, None, "cancelled", format!("{task} was cancelled."), Some(card), None).await
+    };
+    let prompts = || super::super::testing::lock(&log).iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<String>>();
+    let handle = start_thread(&directory).await;
+    super::super::testing::lock(&rig.signals.0).clear();
+    assert!(end(directory.clone(), handle.id.clone(), "job-1").await);
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (handle.cell.queue.load().len() == 1
+        && handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0)
+        .then_some(()))
+    .await;
+    mixdog_rt::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(prompts().is_empty() && idle(&handle), "no turn: {:?}", prompts());
+    assert!(super::super::testing::lock(&rig.signals.0).contains(&format!("record:{}", handle.id.as_str())), "the agents' list is read again");
+    let delivered = Arc::new(super::super::delivered::DeliveredCompletions::new(rig.deps().clock.clone()));
+    let owed = super::super::pending_read::PendingQueue::new(directory.clone(), delivered).owed_results(handle.id.as_str()).await;
+    assert!(owed.is_empty(), "nothing waits on it");
+
+    let reopened = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = reopened.open_handle(&handle.id, &CallContext::internal("test")).await.expect("reopened");
+    mixdog_rt::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(prompts().is_empty() && idle(&handle), "nor once reopened: {:?}", prompts());
+
+    turn(&handle, "go on", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (prompts().len() == 1).then_some(())).await;
+    assert!(end(reopened.clone(), handle.id.clone(), "job-2").await);
+    eventually_on!(&[&handle.cell.stepped], || handle.cell.queue.load().iter().any(|q| q.entry["executionId"] == "job-2").then_some(())).await;
+    gate.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (prompts().len() == 2).then_some(())).await;
+    let woken = &prompts()[1];
+    assert!(woken.contains("job-2 was cancelled.") && woken.contains("job-1 was cancelled."), "both reach the turn after: {woken}");
+}
+
 /// Two prompts promoted before a turn boundary run latest promotion first (`prioritizeQueued` puts each at the front).
 #[tokio::test(start_paused = true)]
 async fn two_promotions_before_a_boundary_run_latest_first() {

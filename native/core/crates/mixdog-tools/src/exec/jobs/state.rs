@@ -140,6 +140,8 @@ pub(super) struct JobState {
     /// The last reading of what the processes use that a check-in was judged by, and when it was taken ([`super::activity`]).
     pub(super) looked: Option<(u64, TreeUse)>,
     pub(super) prompt: prompt::PromptLook,
+    /// The lead of the owner cancels it ([`Job::cancelled_by_lead`]).
+    by_lead: bool,
 }
 
 impl JobState {
@@ -178,6 +180,7 @@ impl JobState {
             last_stream: 0,
             looked: None,
             prompt: prompt::PromptLook::default(),
+            by_lead: false,
         }
     }
 
@@ -240,6 +243,16 @@ pub struct Job {
     pub(super) mask: Arc<std::sync::OnceLock<CommandMask>>,
 }
 
+/// The member of a completion's card that names who ended the command, when that was not its owner or the user.
+const ENDED_BY: &str = "endedBy";
+const LEAD: &str = "lead";
+
+/// Whether `card` is of a command that the lead of its owner cancelled: the lead has the answer of its own call, so an owner that
+/// has reported is not woken for it.
+pub fn ended_by_lead(card: &serde_json::Value) -> bool {
+    card.get(ENDED_BY).and_then(serde_json::Value::as_str) == Some(LEAD)
+}
+
 fn iso(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap_or(i64::MAX)).map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
 }
@@ -279,6 +292,11 @@ impl Job {
             Some(end) => Some(end.clone()),
             None => state.exit.as_ref().map(|exit| self.facts_of(state, exit)),
         }
+    }
+
+    /// The lead of the agent that runs this command cancels it: its end says so beside the agent's notice ([`ended_by_lead`]).
+    pub(crate) fn cancelled_by_lead(&self) {
+        self.state().by_lead = true;
     }
 
     /// Cancels a queued shell job's admission wait; `true` when the job was started as a queued task.
@@ -925,6 +943,9 @@ impl Job {
         let command = if mixdog_js::utf16_len(&flat) > 160 { format!("{}…", flat.chars().take(160).collect::<String>()) } else { flat };
         let tail = if command.is_empty() { String::new() } else { format!(": {command}") };
         let mut card = serde_json::json!({ "summary": format!("{}{tail}", completion_instruction(status, exit_code)) });
+        if state.by_lead && status == JobStatus::Cancelled.as_str() {
+            card[ENDED_BY] = LEAD.into();
+        }
         if self.survivors {
             return card;
         }

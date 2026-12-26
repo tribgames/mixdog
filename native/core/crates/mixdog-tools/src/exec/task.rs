@@ -358,6 +358,9 @@ async fn cancel_survivors(runtime: &ExecRuntime, job: &Job) -> CancelOutcome {
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn cancel(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, name: &str) -> ToolOutcome {
     let id = job.id.clone();
+    if job.owner != ctx.thread_id {
+        job.cancelled_by_lead();
+    }
     match cancel_job(runtime, &*ctx.processes, &job).await {
         CancelOutcome::Cancelled => seen(TASK_VIEW, &id, format!("status: completed\ntask_id: {id}\ncancelled: shell/shell")),
         CancelOutcome::Unconfirmed => seen(TASK_VIEW, &id, cancel_unconfirmed(&id)),

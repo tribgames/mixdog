@@ -5259,6 +5259,14 @@ impl SessionActor {
             return;
         };
         let acks = |durable: Option<oneshot::Sender<Result<(), RunError>>>| durable.map(Effect::ItemAck).into_iter().collect::<Vec<_>>();
+        // The lead ended the command and has its answer: an agent that has reported owes no second report for it. One whose turn runs
+        // learns of it as of any other end.
+        let unwoken = card.as_ref().is_some_and(mixdog_tools::exec::ended_by_lead) && !self.turn_busy();
+        if unwoken {
+            completions::keep_unwoken(&mut entry);
+            // No turn follows to have the agents' list read again without the command.
+            self.deps.agent_signals.session_record(self.id.as_str());
+        }
         if let Some(card) = card
             && let Some(execution) = entry.get_mut("execution").and_then(Value::as_object_mut)
         {

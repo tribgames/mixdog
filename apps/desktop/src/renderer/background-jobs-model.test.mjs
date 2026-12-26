@@ -101,6 +101,16 @@ test("a shell row's title passes over the sleeps and set-up its command opens wi
   assert.equal(shellCommandTitle('cd app; sleep 100;'), 'sleep 100');
   assert.equal(shellCommandTitle('export TOKEN=$(slow-login); run'), 'export TOKEN=$(slow-login)', 'an assignment that runs a command');
   assert.equal(shellCommandTitle('sleepwalk --all; run'), 'sleepwalk --all');
+  for (const runs of [
+    '$env:TOKEN = gh auth token',
+    '$env:TOKEN = "$(gh auth token)"',
+    'export TOKEN=`gh auth token`',
+    'export TOKEN="`gh auth token`"',
+    'cd `git rev-parse --show-toplevel`',
+  ])
+    assert.equal(shellCommandTitle(`${runs}; cargo test`), runs);
+  for (const literal of ["$env:A = 'x (y)'", '$env:A = "$env:B/bin"', '$env:A = 1', '$env:A = $null', 'export A=1 B="two words"'])
+    assert.equal(shellCommandTitle(`${literal}; cargo test`), 'cargo test');
 });
 
 test('a shell job row carries its working directory', () => {

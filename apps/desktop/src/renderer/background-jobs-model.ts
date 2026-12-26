@@ -76,9 +76,9 @@ export function concludedShellRows(rows: readonly JobRow[]): JobRow[] {
 }
 
 /** A statement that only waits or prepares the ones after it: a sleep, a change of folder, shell options, or a
- *  variable set to a plain value (one that runs a command is work of its own). */
+ *  variable set to a literal (a substitution, or a PowerShell value that is a bare word, runs a command). */
 const SETUP_STATEMENT =
-  /^(?:(?:start-sleep|sleep|cd|chdir|pushd|set-location|push-location|set-strictmode|set)(?:\s[^(]*)?|export\s[^(]*|\$(?:env:\w+|\w+preference)\s*=[^(]*)$/i;
+  /^(?:(?:start-sleep|sleep|cd|chdir|pushd|set-location|push-location|set-strictmode|set|export)(?:\s(?:'[^']*'|"[^"`(]*"|[^'"`(])*)?|\$(?:env:\w+|\w+preference)\s*=\s*(?:'[^']*'|"[^"`(]*"|-?\d[\w.]*|\$(?:true|false|null|env:\w+)))$/i;
 
 /** A shell command's title for its row: the first command that does its work (set-up before it is passed over),
  *  without what it is piped, chained or redirected into. Quoted text is never cut. */

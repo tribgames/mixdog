@@ -234,10 +234,12 @@ impl SessionActor {
         super::super::control::is_held_by_stop(&q.entry)
     }
 
-    /// A queued completion that waits for a wake the session does not allow now; `wake` keeps the one reading of
+    /// A queued completion that starts no turn ([`completions::is_unwoken`]) or waits for a wake the session does not allow now; `wake` keeps the one reading of
     /// [`Self::completion_wake`] a pass needs.
     fn held_completion(&self, q: &super::super::state::Queued, wake: &std::cell::OnceCell<bool>) -> bool {
-        completions::is_notification(&q.entry) && !completions::is_channel(&q.entry) && !*wake.get_or_init(|| self.completion_wake())
+        completions::is_notification(&q.entry)
+            && !completions::is_channel(&q.entry)
+            && (completions::is_unwoken(&q.entry) || !*wake.get_or_init(|| self.completion_wake()))
     }
 
     /// The queue holds something besides held completions and held `later` prompts: what keeps a failed turn's retry back.
