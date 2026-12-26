@@ -88,6 +88,7 @@ static FULL: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(V
 /// Replaces `file` whole, on the disk when it returns.
 fn write(lane: &InLane<MaintenanceIo>, file: &Path, data: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
+    #[allow(clippy::disallowed_methods, reason = "a test's full disk is told by its reserve file, on the lane this runs on")]
     if FULL.lock().unwrap().iter().any(|disk| file.starts_with(disk) && disk.join(mixdog_store::reserve::RESERVE_FILE).exists()) {
         return Err(std::io::ErrorKind::StorageFull.into());
     }

@@ -605,7 +605,7 @@ mod tests {
         reaper(&within).reap(vec![gone_name.clone()], &ids, &live).await;
         assert!(gone.join("note.txt").exists());
         let folders = reaper(&moved).folders(&live).await;
-        assert_eq!(reaper(&moved).reap(folders.clone(), &ids, &live).await, [gone_name.clone()]);
+        assert_eq!(reaper(&moved).reap(folders.clone(), &ids, &live).await, std::slice::from_ref(&gone_name));
         assert!(!gone.exists());
         for kept in [&stored, &jobs, &named] {
             assert!(kept.join("note.txt").exists(), "{}", kept.display());

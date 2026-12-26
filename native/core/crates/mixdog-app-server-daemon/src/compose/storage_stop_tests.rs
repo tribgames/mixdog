@@ -21,7 +21,7 @@ fn a_stop_ends_the_deletions_of_stored_data_before_the_sessions() {
         let id = ThreadId::from("sess_open");
         let header = json!({ "cwd": dir.path().to_string_lossy() }).as_object().cloned().unwrap();
         core.real.directory.create_with_id(id.clone(), header, json!({})).await.unwrap();
-        assert_eq!(core.real.directory.loaded_ids(), [id.clone()]);
+        assert_eq!(core.real.directory.loaded_ids(), std::slice::from_ref(&id));
 
         let (directory, work) = (core.real.directory.clone(), core.storage_work().clone());
         let (told, seen) = tokio::sync::oneshot::channel();

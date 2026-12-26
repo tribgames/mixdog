@@ -835,11 +835,13 @@ fn plans_are_told_by_the_words_of_the_servers_list() {
     );
 }
 
+/// The tag that went out, and the status and the tag that came back.
+type Asked = (Option<String>, u16, Option<String>);
+
 /// The way to the open server, without the app's name: it counts the PCs of people, not this.
 struct Uncounted {
     link: mixdog_ai::transport::ReqwestLink,
-    /// The tag that went out, and the status and the tag that came back.
-    seen: Mutex<Vec<(Option<String>, u16, Option<String>)>>,
+    seen: Mutex<Vec<Asked>>,
 }
 
 #[async_trait]
