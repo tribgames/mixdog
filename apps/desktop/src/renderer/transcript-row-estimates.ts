@@ -2,7 +2,7 @@ import type { RendererCacheName } from '../shared/renderer-cache';
 import type { TranscriptItem } from './desktop-types';
 import { profileCacheStorage } from './profile-cache-storage';
 import { isThreadDivider } from './transcript-primitives';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import {
   TRANSCRIPT_AFTER_CHANGES_STEP_PX,
   TRANSCRIPT_BAND_LEAD_PX,
@@ -74,9 +74,10 @@ function itemMarkdownFeatures(item: TranscriptItem | undefined): string {
 export function transcriptRowShape(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'TurnGap':
-    case 'Thinking':
     case 'BandRest':
       return row._tag;
+    case 'Thinking':
+      return row.hosted ? 'Thinking:hosted' : row._tag;
     case 'UserMessage': {
       const text = textOf(row.item);
       const lines = Math.min(8, text.split('\n').length);
@@ -91,9 +92,10 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(text)}:${itemMarkdownFeatures(row.item)}:${row.completion ? 1 : 0}:${row.turnChanges ? 1 : 0}`;
     }
     case 'ToolActivity': {
-      const count = row.items.length;
-      const kinds = [...new Set(row.items.map((item) => item?.kind ?? ''))].sort().join('+');
-      return `tool:${kinds}:${count > 8 ? 9 : count}`;
+      if (row.line) return 'tool:line';
+      const steps = groupSteps(row);
+      const kinds = [...new Set(steps.map((item) => item?.kind ?? ''))].sort().join('+');
+      return `tool:${kinds}:${steps.length > 8 ? 9 : steps.length}`;
     }
     case 'Error':
       return `error:${row.failures.length > 1 ? 2 : 1}:${row.turnChanges ? 1 : 0}`;
@@ -110,9 +112,11 @@ export function transcriptRowKind(row: TranscriptRowModel): string {
     case 'AssistantPart':
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':
-      return `tool:${row.items.length > 8 ? 9 : row.items.length}`;
+      return row.line ? 'tool:line' : `tool:${Math.min(9, groupSteps(row).length)}`;
     case 'Error':
       return 'error';
+    case 'Thinking':
+      return row.hosted ? 'Thinking:hosted' : row._tag;
     default:
       return row._tag;
   }
@@ -124,7 +128,8 @@ export function deterministicRowBasePrior(
   surface: TranscriptRowSurface = 'coding'
 ): number | null {
   if (!row || surface !== 'coding') return null;
-  if (row._tag === 'Thinking') return TRANSCRIPT_THINKING_ROW_PX;
+  if (row._tag === 'Thinking') return row.hosted ? 0 : TRANSCRIPT_THINKING_ROW_PX;
+  if (row._tag === 'ToolActivity' && row.line) return TRANSCRIPT_THINKING_ROW_PX;
   if (row._tag === 'BandRest') return TRANSCRIPT_BAND_LEAD_PX;
   if (row._tag === 'AssistantPart' && row.live === true) return TRANSCRIPT_LIVE_ASSISTANT_ROW_PX;
   if (row._tag === 'ToolActivity') return TRANSCRIPT_COLLAPSED_TOOL_ROW_PX;
@@ -146,7 +151,8 @@ export function transcriptRowInitialPrior(
   const leadsBand = previous === 'AssistantPart' || previous === 'ToolActivity';
   const partAbove = previous === 'AssistantPart' || previous === 'ToolActivity' || previous === 'Error';
   const dividedAbove = before?._tag === 'AssistantPart' && isThreadDivider(before.item);
-  if (row._tag === 'Thinking') {
+  if (row._tag === 'Thinking' && row.hosted) return 0;
+  if (row._tag === 'Thinking' || (row._tag === 'ToolActivity' && row.line)) {
     return base + (leadsBand ? TRANSCRIPT_BAND_LEAD_PX : 0);
   }
   const stepBefore = !dividedAbove && partAbove;
@@ -163,7 +169,7 @@ export function transcriptRowInitialPrior(
 function persistentKey(row: TranscriptRowModel): boolean {
   if (row._tag === 'UserMessage' || row._tag === 'AssistantPart')
     return row.item?.id !== undefined && row.item?.id !== null;
-  if (row._tag === 'ToolActivity') return row.items.some((item) => item?.id !== undefined && item?.id !== null);
+  if (row._tag === 'ToolActivity') return groupSteps(row).some((item) => item?.id !== undefined && item?.id !== null);
   return row._tag === 'TurnGap';
 }
 

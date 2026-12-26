@@ -401,7 +401,7 @@ html[data-mixdog-skin]
     .compaction-divider,
     .transcript-error-notice,
     .notice
-  ):not(.message.assistant *, .mx-chat-row *) {
+  ):not(.message.assistant *, .mx-chat-row *, .tool-activity *) {
   box-sizing: border-box;
   width: fit-content;
   max-width: 100%;
@@ -447,9 +447,15 @@ html[data-mixdog-skin]
 html[data-mixdog-skin]
   :is(.tool-activity[data-surface="desktop"], .live-activity-status, .turn-status, .compaction-divider):not(
     .message.assistant *,
-    .mx-chat-row *
+    .mx-chat-row *,
+    .tool-activity *
   ) {
   padding-block: 6px;
+}
+/* The band's plate has the roll-up's own inset: the working line changes one for the other in place. */
+html[data-mixdog-skin] .tool-activity[data-surface="desktop"]:not(.message.assistant *, .mx-chat-row *) {
+  --tool-line-over: 0px;
+  --tool-line-more: 0px;
 }
 /* The plates stay inside their row's box: every transcript row clips to its
    box, so a plate grown outward (a negative margin) lost its top and bottom

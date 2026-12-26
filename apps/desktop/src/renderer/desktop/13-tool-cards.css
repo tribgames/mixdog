@@ -868,6 +868,91 @@ html[data-mixdog-mobile-tabs]
 .tool-activity[data-surface="desktop"] {
   padding: 2px 0 4px;
 }
+/* The turn's working line in the header of the group the turn is at work in: the header stands where it stays once the
+   turn goes on from it, and what the group takes is what the band took on its own (16px under a part, right under a
+   prompt; 12-transcript.css data-band-lead), so the end of the rows keeps its place as the line comes to it. */
+.transcript-virtual-row-content[data-tag="ToolActivity"] {
+  --tool-line-lead: 0px;
+  --tool-line-room: 0px;
+}
+.transcript-virtual-row-content[data-step-before="true"] {
+  --tool-line-lead: 8px;
+}
+.transcript-virtual-row-content[data-after-changes="true"] {
+  --tool-line-lead: -4px;
+}
+.transcript-virtual-row-content[data-divider-step="true"] {
+  --tool-line-lead: -8px;
+}
+html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActivity"] {
+  /* What the band's taller phone slot leaves over and under its line (07-mobile-chrome.css). */
+  --tool-line-room: calc((var(--mx-touch-fixed-main) - 24px) / 2);
+}
+.tool-activity[data-surface="desktop"] {
+  /* What a group takes over its header, and in all, beyond the band's own. */
+  --tool-line-over: 2px;
+  --tool-line-more: 6px;
+}
+.tool-activity[data-surface="desktop"][data-line="now"] {
+  margin-bottom: max(
+    -1 *
+    var(--tool-line-more),
+    calc(var(--tool-line-lead, 0px) + 2 * var(--tool-line-room, 0px) - var(--tool-line-more))
+  );
+}
+.tool-activity[data-surface="desktop"][data-line="now"] > .tool-activity-header {
+  gap: 7px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tool-activity-header > .live-activity[data-moved] {
+    animation: tool-line-from-band 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .tool-activity[data-surface="desktop"][data-line="over"] > .tool-activity-header > .tool-activity-title {
+    animation: transcript-milestone-enter 200ms ease-out;
+  }
+}
+@keyframes tool-line-from-band {
+  from {
+    transform: translateY(calc(var(--tool-line-lead, 0px) + var(--tool-line-room, 0px) - var(--tool-line-over, 2px)));
+  }
+}
+/* What the group holds, opened over the line while the turn is at work in it: the steps bare, a thought's words along a
+   quiet rule with their end in view. */
+.tool-activity-work {
+  overflow: hidden;
+}
+.tool-activity-work-steps {
+  padding-bottom: 6px;
+}
+.tool-activity-work .tool-activity-details > .tool-activity-item {
+  border-top: 0;
+  background: none;
+}
+.tool-activity-work .tool-activity-details > .tool-activity-item > .tool-header.tool-activity-item-header {
+  min-height: 28px;
+  padding-inline: 0;
+  background: none;
+}
+.tool-activity-work .thought-item > .height-seat {
+  padding: 0;
+}
+.tool-activity-work .thought-words {
+  margin: 2px 0 8px 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--mx-border-muted);
+}
+.tool-activity-work .thought-item > :first-child .thought-words {
+  margin-top: 4px;
+}
+.tool-activity-work .thought-words[data-short] {
+  max-height: calc(8 * var(--mx-line-ui));
+}
+html[data-mixdog-mobile-tabs] .tool-activity-work .thought-words[data-short] {
+  max-height: calc(6 * var(--mx-line-ui));
+}
+.tool-activity-work .thought-more {
+  padding-inline: 14px 0;
+}
 /* Level 1 is one quiet line of words, no glyph in front: "파일 2개 수정,
    커맨드 2회 실행", the lines it changed as a pill, then the chevron. */
 .tool-activity[data-surface="desktop"] > .tool-activity-header {
@@ -1630,6 +1715,70 @@ html[data-mixdog-mobile-tabs]
   line-height: var(--mx-line-ui);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* A thought stands open among the calls: its heading as a call's row, one step brighter, over its words. */
+.thought-item {
+  background: var(--mx-card-header-surface);
+}
+.thought-item > .tool-header.tool-activity-item-header {
+  background: none;
+}
+.thought-item .tool-title.tool-activity-item-title b {
+  flex: 0 1 auto;
+  color: var(--mx-text);
+  font-weight: var(--mx-weight-medium);
+}
+.thought-words {
+  margin: 0 10px 10px;
+}
+.thought-item > :first-child .thought-words {
+  margin-top: 8px;
+}
+.thought-words > p {
+  margin: 0 0 8px;
+}
+.thought-words > p:last-child {
+  margin-bottom: 0;
+}
+.thought-words[data-short] {
+  max-height: calc(8 * var(--mx-line-ui) + 24px);
+  overflow: hidden;
+}
+.thought-words[data-cut="end"] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
+}
+.thought-words[data-cut="start"] {
+  mask-image: linear-gradient(to top, #000 calc(100% - 20px), transparent);
+}
+.thought-more {
+  display: none;
+  margin: -4px 0 8px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--mx-text-faint);
+  font-family: inherit;
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+  line-height: var(--mx-line-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.thought-words[data-cut] + .thought-more,
+.thought-more[data-rest] {
+  display: block;
+}
+.thought-more:hover,
+.thought-more:focus-visible {
+  color: var(--mx-text-soft);
+}
+html[data-mixdog-mobile-tabs] .thought-more {
+  position: relative;
+}
+html[data-mixdog-mobile-tabs] .thought-more::after {
+  content: "";
+  position: absolute;
+  inset: -12px 0;
 }
 /* Code rows. Each line is its own grid row so a wrapped line keeps its number
    on the first visual row; the number column is not selectable, so dragging

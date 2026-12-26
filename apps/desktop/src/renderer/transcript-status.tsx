@@ -2,6 +2,7 @@ import { ArrowLeftRight, FoldVertical, GitFork, ListTree, Network, Workflow, X }
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   memo,
   useCallback,
   useContext,
@@ -42,6 +43,8 @@ import { BandDividerContext, completionTone, formatTokenCount, TextShimmer } fro
 import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-store';
 import type { SessionWork } from './session-work';
+import type { ToolActivityRow } from './transcript-rows';
+import { type LineWords, useLineWords } from './working-line';
 import {
   effectiveSessionCompactEpoch,
   type ObservedCompactMeasurement,
@@ -49,7 +52,7 @@ import {
   useEffectiveSessionCompactEpoch,
 } from './session-glance-store';
 import { localizedTurnFailureReason } from './transcript-failure-text';
-import { activityVerb, isResponsePhaseMode, type ResponsePhaseVerb, thinkingLabel } from './activity-verbs';
+import { activityVerb, isResponsePhaseMode, type ResponsePhaseVerb } from './activity-verbs';
 import { QuietCue, useLaneSpinnerQuiet, useLaneSpinnerResponse } from './quiet-cue';
 import {
   type QuietProgressParts,
@@ -840,46 +843,26 @@ function usePacedPhase(phase: string): { shown: string; nowMs: number } {
 }
 
 function liveActivityMeta({
-  activity,
-  snapshot,
   elapsedMs,
   tokens,
   quiet,
-  suppressThinking,
   nowMs,
-  language,
 }: {
-  activity: NonNullable<Snapshot['spinner'] | Snapshot['commandStatus']> | null;
-  snapshot: ConversationView;
   /** The time to name; 0 names none. */
   elapsedMs: number;
   /** The output count to name; 0 names none. */
   tokens: number;
   quiet: ReturnType<typeof useLaneSpinnerQuiet>;
-  suppressThinking: boolean;
   nowMs: number;
-  language: Parameters<typeof thinkingLabel>[0];
 }): { line: ReactNode; quietParts: QuietProgressParts | null } {
   const elapsed = formatTurnDuration(elapsedMs);
-  const activityRecord = asRecord(activity) || {};
-  const meta = buildSpinnerMeta({
-    elapsedMs,
-    outputTokens: tokens,
-    // A stalled response says so in the verb: the row claims no thinking meanwhile.
-    thinking: suppressThinking ? false : Boolean(activityRecord.thinking || snapshot.thinking),
-    thinkingSince: suppressThinking ? 0 : Number(activityRecord.thinkingSegmentStartedAt || 0),
-    quiet,
-    now: nowMs,
-  });
+  const meta = buildSpinnerMeta({ elapsedMs, outputTokens: tokens, quiet, now: nowMs });
   const quietParts = meta.quietParts as QuietProgressParts | null;
-  // The TUI formats these parts as lowercase English; the desktop translates them.
-  const thinkingText = meta.thinkingParts ? thinkingLabel(language) : '';
   const tokensLabel = meta.showTokens ? t('{{tokens}} tokens', { tokens: meta.tokensCount }) : '';
-  if (!elapsed && !tokensLabel && !thinkingText) return { line: null, quietParts };
+  if (!elapsed && !tokensLabel) return { line: null, quietParts };
   const tokensSeparator = elapsed ? ' · ' : '';
-  const afterSeparator = elapsed || tokensLabel ? ' · ' : '';
-  // The token readout is its own span: html[data-pet-over-transcript] hides it
-  // (14-live-activity.css) so the row ends before the pinned bot overlay.
+  // The token readout is its own span: a line too narrow for its words, and html[data-pet-over-transcript], hide it
+  // (14-live-activity.css).
   const line = (
     <span>
       {elapsed}
@@ -889,7 +872,6 @@ function liveActivityMeta({
           {tokensLabel}
         </span>
       ) : null}
-      {thinkingText ? `${afterSeparator}${thinkingText}` : ''}
     </span>
   );
   return { line, quietParts };
@@ -977,14 +959,49 @@ function resolveActivityClock(
   return { startedAt: state.startedAt, reset: false };
 }
 
+/** The working line's words: the thing named, and what a call works on beside it. They fade in when they change on a line
+ *  that stands. */
+function LineLabel({ text, detail, tool, unseen }: LineWords) {
+  const said = `${text}\0${detail ?? ''}`;
+  const first = useRef(said);
+  if (unseen) return <span className="sr-only">{text}</span>;
+  return (
+    <span
+      key={said}
+      className="live-activity-words"
+      data-tool={tool ? '' : undefined}
+      data-changed={said === first.current ? undefined : ''}
+    >
+      <TextShimmer text={text} />
+      {detail ? <small>{detail}</small> : null}
+    </span>
+  );
+}
+
+/** Whether `box` cuts its words short. Its scroll width counts the shimmer's light too, which reaches past them. */
+function cutsWords(box: Element): boolean {
+  if (box.scrollWidth <= box.clientWidth + 1 || !box.firstChild) return false;
+  const words = box.ownerDocument.createRange();
+  words.selectNodeContents(box.firstChild);
+  return words.getBoundingClientRect().width > box.clientWidth + 1;
+}
+
+/** `said`: the line stands in the header of the tool group the turn ends in, and its words are written there for the
+ *  header's name and for a screen reader (working-line.ts `WorkingLine`). Without it the line is a row of its own. */
 export function LiveActivity({
   snapshot,
   optimisticStartedAt = 0,
   turnKey = '',
+  work,
+  writing = false,
+  said,
 }: {
   snapshot: ConversationView;
   optimisticStartedAt?: number;
   turnKey?: string;
+  work?: ToolActivityRow;
+  writing?: boolean;
+  said?: RefObject<HTMLElement | null>;
 }) {
   const spinner = snapshot.spinner && snapshot.spinner.active !== false ? snapshot.spinner : null;
   const command = snapshot.commandStatus && snapshot.commandStatus.active !== false ? snapshot.commandStatus : null;
@@ -1022,8 +1039,14 @@ export function LiveActivity({
   // an earlier compaction's.
   const dividerAbove = useContext(BandDividerContext);
   const compactingUnder = useRef<string | null>(null);
-  if (phase !== 'compacting') compactingUnder.current = null;
-  else if (compactingUnder.current === null) compactingUnder.current = dividerAbove;
+  if (phase !== 'compacting') {
+    compactingUnder.current = null;
+    if (liveKey) compactingDividers.delete(liveKey);
+  } else if (compactingUnder.current === null) {
+    // The line may have begun it in another row: the group above the divider.
+    compactingUnder.current = compactingDividers.get(liveKey) ?? dividerAbove;
+    if (liveKey) compactingDividers.set(liveKey, compactingUnder.current);
+  }
   const compacted = phase === 'compacting' ? dividerAbove !== compactingUnder.current : dividerAbove !== '';
   const compactingClockRef = useRef({ session: liveSessionId, turn: turnKey, prevPhase: '', since: 0 });
   if (
@@ -1064,9 +1087,6 @@ export function LiveActivity({
   }
   compactingClockRef.current.prevPhase = phase;
   const stopping = useLaneSpinnerStopping(liveSessionId, spinner?.stopping === true);
-  // Keep the first timestamp for a turn so thinking/tool/response transitions
-  // do not restart the phrase rotation.
-  const anchorRef = useRef(0);
   // The activity the band last read, with the start it counted from: the core drops its activity a moment before the
   // band closes (and the turn may take its settled key then), and that moment keeps the turn's count and clock.
   const heldActivityRef = useRef<{ session: string; activity: NonNullable<typeof activity>; from: number } | null>(
@@ -1105,8 +1125,33 @@ export function LiveActivity({
       snapshot.thinking ||
       startedAt
   );
+  const { words: lineWords, moved } = useLineWords(liveSessionId, { work, writing });
+  const statusRef = useRef<HTMLElement | null>(null);
+  const label = useRef('');
+  useLayoutEffect(() => {
+    const element = said?.current;
+    if (element && element.textContent !== label.current) element.textContent = label.current;
+  });
+  const fitted = useRef('');
+  // Too narrow for the words, the line drops its tokens first.
+  useLayoutEffect(() => {
+    const status = statusRef.current;
+    const words = status?.querySelector('.live-activity-words');
+    if (!status || !words) {
+      status?.removeAttribute('data-tight');
+      fitted.current = '';
+      return;
+    }
+    const shown = `${status.clientWidth}\0${status.textContent}`;
+    if (fitted.current === shown) return;
+    fitted.current = shown;
+    status.removeAttribute('data-tight');
+    status.toggleAttribute(
+      'data-tight',
+      [...words.children].some((part) => cutsWords(part.firstElementChild ?? part))
+    );
+  });
   if (!activeTurn) {
-    anchorRef.current = 0;
     heldActivityRef.current = null;
     return null;
   }
@@ -1118,14 +1163,10 @@ export function LiveActivity({
   if (mode === 'compacting' && compacted) mode = phase && phase !== 'compacting' ? phase : fallbackMode;
   if (stopping) mode = 'stopping';
   if (mode === 'resuming' && !snapshot.busy && !shownPhase) {
-    anchorRef.current = 0;
     heldActivityRef.current = null;
     return null;
   }
   if (mode === 'resuming') mode = fallbackMode;
-  if (!anchorRef.current || (startedAt > 0 && Math.abs(startedAt - anchorRef.current) > 5_000)) {
-    anchorRef.current = startedAt || nowMs;
-  }
   const rawPhase = phase === 'compacting' && compacted ? fallbackMode : phase;
   const responseAllowed =
     !stopping &&
@@ -1161,7 +1202,6 @@ export function LiveActivity({
             max: activity.max == null ? null : Number(activity.max),
           },
     response: stalledResponse,
-    anchor: anchorRef.current,
     now: nowMs,
     language,
   });
@@ -1181,20 +1221,10 @@ export function LiveActivity({
   const metaShown = elapsedMs >= LIVE_META_AFTER_MS;
   const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
   const { line: activityMeta, quietParts } = liveActivityMeta({
-    activity: metaActivity,
-    snapshot,
     elapsedMs: metaShown && !waitingOnPerson ? elapsedMs : 0,
     tokens: metaShown ? tokens : 0,
     quiet,
-    // Thinking stands only beside the plain working word: a running tool, an approval, or a status or stop word still
-    // painted wins. The current phase decides the tool, so thinking right after one shows before the paced verb turns.
-    suppressThinking:
-      Boolean(stalledResponse) ||
-      Boolean(snapshot.toolApproval) ||
-      !isResponsePhaseMode(rawPhase || mode) ||
-      !(isResponsePhaseMode(mode) || mode === 'tool-use' || mode === 'tool-input'),
     nowMs,
-    language,
   });
   // `quiet` uses the fixed verb without duplicating the wait text; `waiting` leaves the quiet cue visible since meta holds the turn total.
   const hideQuietText = stalledResponse?.phase === 'quiet' && responseQuietCovered;
@@ -1202,31 +1232,51 @@ export function LiveActivity({
   const reasoning = publicThinkingSummary(snapshot.thinking);
   // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
+  const words: LineWords = verb === null ? lineWords : { text: verb, tool: true };
+  const persistent = persistentTurn ? '' : undefined;
+  const parts = (
+    <>
+      {persistentTurn ? (
+        <span className="live-activity-icon live-activity-persistent" aria-hidden="true">
+          <PersistentGlyph />
+        </span>
+      ) : (
+        <LiveActivityIcon gradientId={logoGradientId} />
+      )}
+      <LineLabel {...words} />
+      {activityMeta ? <span className="live-activity-meta">{activityMeta}</span> : null}
+      {showQuietCue && quietParts ? (
+        <QuietCue
+          parts={quietParts}
+          sessionId={liveSessionId}
+          className="live-activity-quiet"
+          showText={!hideQuietText}
+        />
+      ) : null}
+    </>
+  );
+  if (said) {
+    label.current = [words.text, words.detail].filter(Boolean).join(' ');
+    return (
+      <span className="live-activity" data-mode={mode} data-persistent={persistent} data-moved={moved ? '' : undefined}>
+        <span className="live-activity-status" ref={statusRef} data-animate={animateEnter ? 'true' : undefined}>
+          {parts}
+        </span>
+      </span>
+    );
+  }
   return (
-    <div className="live-activity" data-mode={mode} data-persistent={persistentTurn ? '' : undefined}>
+    <div className="live-activity" data-mode={mode} data-persistent={persistent}>
       <div
         className="live-activity-status"
+        ref={(element) => {
+          statusRef.current = element;
+        }}
         role="status"
         aria-live="polite"
         data-animate={animateEnter ? 'true' : undefined}
       >
-        {persistentTurn ? (
-          <span className="live-activity-icon live-activity-persistent" aria-hidden="true">
-            <PersistentGlyph />
-          </span>
-        ) : (
-          <LiveActivityIcon gradientId={logoGradientId} />
-        )}
-        <TextShimmer text={verb} />
-        {activityMeta ? <span className="live-activity-meta">{activityMeta}</span> : null}
-        {showQuietCue && quietParts ? (
-          <QuietCue
-            parts={quietParts}
-            sessionId={liveSessionId}
-            className="live-activity-quiet"
-            showText={!hideQuietText}
-          />
-        ) : null}
+        {parts}
       </div>
       {reasoning && (
         <div className="live-activity-reasoning" data-slot="live-activity-reasoning">
@@ -1291,6 +1341,8 @@ const mountedLiveTurns = new Map<string, number>();
  *  first; the ENTERED_ACTIVITY_TURN_LIMIT most recently rendered are kept. */
 const enteredActivityTurns = new Set<string>();
 const compactingActivityStarts = new Map<string, { since: number; turnStartedAt: number }>();
+/** The divider above the line as the compaction under way began, by its turn. */
+const compactingDividers = new Map<string, string>();
 export const ENTERED_ACTIVITY_TURN_LIMIT = 128;
 
 function rememberActivityTurn(turns: Set<string>, key: string, kept?: (key: string) => boolean): void {
@@ -1333,7 +1385,9 @@ onSessionPreviewsDeleted((sessionId) => {
   for (const turns of [liveActivityTurns, enteredActivityTurns]) {
     for (const key of turns) if (key.startsWith(prefix)) turns.delete(key);
   }
-  for (const key of compactingActivityStarts.keys()) if (key.startsWith(prefix)) compactingActivityStarts.delete(key);
+  for (const held of [compactingActivityStarts, compactingDividers]) {
+    for (const key of held.keys()) if (key.startsWith(prefix)) held.delete(key);
+  }
 });
 
 export function completionActivityKey(sessionId: string, turnKey: string): string {

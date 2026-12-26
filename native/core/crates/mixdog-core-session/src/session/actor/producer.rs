@@ -344,9 +344,12 @@ impl SessionActor {
                 }
                 self.accept_view(Change::Section(section), Vec::new());
             }
-            ProducerMsg::ItemStarted { turn, item } => {
+            ProducerMsg::ItemStarted { turn, mut item } => {
                 if !self.active(&turn) {
                     return;
+                }
+                if let ThreadItem::Reasoning { meta, .. } = &mut item {
+                    meta.at.get_or_insert(self.deps.clock.now_ms());
                 }
                 if let ThreadItem::ToolCall { run, .. } = &item {
                     self.visible_progress();

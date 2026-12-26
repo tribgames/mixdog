@@ -7356,6 +7356,8 @@
   "This webhook is turned off. Turn it on, then test again.": "Este webhook está desactivado. Actívalo y vuelve a probar.",
   "This week": "Esta semana",
   "Thought": "Pensado",
+  "Thought (group)": "Pensado",
+  "Thought for {{elapsed}}": "Pensó durante {{elapsed}}",
   "Thumbnail size": "Tamaño de miniatura",
   "Thundering": "Tronando",
   "Thursday": "Jueves",

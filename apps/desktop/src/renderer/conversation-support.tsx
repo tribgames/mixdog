@@ -28,11 +28,19 @@ import type { TranscriptItem } from './desktop-types';
 import { ImageRefusalActions } from './ImageRefusalActions';
 import { imageRefusalOf } from './image-refusal';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
-import { submissionIdentity, transcriptRowArchived, turnPromptText, type TranscriptRowModel } from './transcript-rows';
+import {
+  groupSteps,
+  submissionIdentity,
+  type ToolActivityRow,
+  transcriptRowArchived,
+  turnPromptText,
+  type TranscriptRowModel,
+} from './transcript-rows';
 import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './transcript-row';
 import { completionActivityKey, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
+import type { WorkingLine } from './working-line';
 import { HeightSeat } from './transcript-height-motion';
 import { BAND_REST, fitBandRest } from './transcript-list-geometry';
 import { declareDrawnFromProps } from './transcript-list-row-equality';
@@ -675,6 +683,7 @@ function toolActivityRowNode(
     questionCard,
     quietTools,
     turnCards,
+    line,
   }: {
     disclosureScope: string;
     settledItems: readonly TranscriptItem[];
@@ -685,6 +694,8 @@ function toolActivityRowNode(
     questionCard?: ReactNode;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
+    /** `ToolActivityGroup`'s `line`. */
+    line?: WorkingLine | null;
   }
 ): ReactNode {
   // Questions leave the tool roll-up: a waiting one is the live card, an
@@ -693,7 +704,8 @@ function toolActivityRowNode(
   const cardKey = questionCard
     ? askUserCardKey(liveItems, questionCardCallId(questionCard, String(snapshot.toolApproval?.toolCallId ?? '')))
     : undefined;
-  const parts = toolActivityParts(row.items, cardKey !== undefined, cardKey);
+  const steps = groupSteps(row);
+  const parts = toolActivityParts(steps, cardKey !== undefined, cardKey);
   const record = turnRecordOf(settledItems, settledTurnKeys, row.turnKey);
   // The row's questions as it shows them: a card coming, leaving or turning into its record (drawn from an accepted
   // answer or brought by the state) eases the row.
@@ -703,16 +715,17 @@ function toolActivityRowNode(
   const only = parts.length === 1 ? parts[0]?.tools : undefined;
   if (only) {
     // A question left out of the row (no card of its own) leaves its calls without it; an untouched row keeps its array.
-    const kept = only.length === row.items.length && only.every((item, at) => item === row.items[at]);
+    const kept = only.length === steps.length && only.every((item, at) => item === steps[at]);
     return quietTools ? null : (
       <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
         <HeightSeat motionKey={shape}>
           <ToolActivityGroup
-            items={kept ? row.items : only}
+            items={kept ? steps : only}
             groupKey={row.key}
             disclosureScope={disclosureScope}
             turnKey={row.turnKey}
             liveOutput={row.open === true ? liveOutput : undefined}
+            line={line}
           />
         </HeightSeat>
       </ToolTurnProvider>
@@ -832,6 +845,23 @@ function assistantRowNode(
   );
 }
 
+/** The working line in the header of the group it stands in (transcript-rows.ts `line`). */
+export function hostedLineNode(
+  row: ToolActivityRow,
+  { snapshot, optimisticActivityStartedAt }: { snapshot: ConversationView; optimisticActivityStartedAt: number },
+  said: Parameters<WorkingLine>[0]
+): ReactNode {
+  return (
+    <LiveActivity
+      snapshot={snapshot}
+      optimisticStartedAt={optimisticActivityStartedAt}
+      turnKey={submissionIdentity(row.turnKey)}
+      work={row}
+      said={said}
+    />
+  );
+}
+
 /** One projected row as elements. Row kinds are a closed set, so this dispatch
  *  is the whole mapping from the row model to the transcript's chrome. */
 export function transcriptRowNode(
@@ -854,7 +884,10 @@ export function transcriptRowNode(
     turnCards,
     dayDividerAt,
     tail = true,
+    line,
   }: {
+    /** The working line, where the row is the group the turn is at work in (transcript-rows.ts `line`). */
+    line?: WorkingLine | null;
     /** The row, or the reply a `BandRest` row follows, is the transcript's last but its working band (default): only its
      *  text reveals paced, and only its status line stands in the band's room. */
     tail?: boolean;
@@ -911,12 +944,15 @@ export function transcriptRowNode(
     });
   }
   if (row._tag === 'Thinking') {
+    if (row.hosted) return null;
     return (
       <div className="live-activity-slot" data-busy="true">
         <LiveActivity
           snapshot={snapshot}
           optimisticStartedAt={optimisticActivityStartedAt}
           turnKey={submissionIdentity(row.turnKey)}
+          work={row.work}
+          writing={row.writing}
         />
       </div>
     );
@@ -943,6 +979,7 @@ export function transcriptRowNode(
       questionCard,
       quietTools,
       turnCards,
+      line,
     });
   }
   return assistantRowNode(row, {

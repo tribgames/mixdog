@@ -7199,6 +7199,8 @@
   "This webhook is turned off. Turn it on, then test again.": "このWebhookはオフです。オンにしてから再度テストしてください。",
   "This week": "今週",
   "Thought": "思考",
+  "Thought (group)": "思考済み",
+  "Thought for {{elapsed}}": "{{elapsed}} 考えました",
   "Thumbnail size": "サムネイルサイズ",
   "Thundering": "ゴロゴロ雷鳴中",
   "Thursday": "木曜日",

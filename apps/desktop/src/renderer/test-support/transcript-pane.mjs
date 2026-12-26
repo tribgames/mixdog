@@ -29,6 +29,7 @@ function Pane({
   pendingItems = [],
   questionCard = null,
   failedTurnKeys = [],
+  liveThought = null,
 }) {
   const { transcriptRows, settledTurnKeys, turnPastEnd, trailingTurnRunning, trailingCheckpointShown } =
     useTranscriptRows({
@@ -41,6 +42,7 @@ function Pane({
       pendingItems,
       steerItems,
       liveItem,
+      liveThought,
       busy,
       commandBusy: false,
       commandActivityVisible: activityAt > 0,
@@ -129,7 +131,7 @@ function Pane({
   );
 }
 
-/** Mounts a pane over `props` (`items`, `busy`, `liveItem`, `steerItems`, `pendingItems`, `activityAt`, `questionCard`).
+/** Mounts a pane over `props` (`items`, `busy`, `liveItem`, `liveThought`, `steerItems`, `pendingItems`, `activityAt`, `questionCard`).
  *  The record of a turn's changes answers `pending` until `view.sealed`. Every render is kept as a frame. `list`: the
  *  rows are the transcript list's (TranscriptList), as the session pane mounts them, not a plain stack. `agentMode`: the
  *  rows as an agent's chat draws them. */

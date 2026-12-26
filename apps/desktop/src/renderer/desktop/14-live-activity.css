@@ -180,7 +180,7 @@
    the settled status (.turn-status) has: a taller one centres its glyphs a
    fraction apart at 125%/175% and on a phone, and the text hopped by it as the
    turn settled. */
-.live-activity-status > [data-component="text-shimmer"],
+.live-activity-words,
 .live-activity-meta {
   line-height: var(--mx-line-ui);
 }
@@ -190,15 +190,49 @@
   margin-right: 7px;
   color: var(--mx-text-faint);
 }
-/* On the one-row band the verb and the quiet cue give way first, ending in
+/* Under a text being written the mark stands with its time alone. */
+.live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before {
+  content: none;
+}
+/* In the header of the group the turn is at work in, the line gives the chevron its room. */
+.tool-activity-header > .live-activity {
+  min-width: 0;
+}
+/* What the turn does now: a thought's title one step brighter than a call's verb, which has its subject beside it. */
+.live-activity-words {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mx-text-soft);
+}
+.live-activity-words[data-tool] {
+  color: var(--mx-text-muted);
+}
+.live-activity-words > small {
+  flex: 0 999 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-regular);
+  line-height: var(--mx-line-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Only the words change on a line that stays, in one short fade. */
+.live-activity-words[data-changed] {
+  animation: transcript-milestone-enter 200ms ease-out;
+}
+/* On the one-row band the words and the quiet cue give way first, ending in
    an ellipsis; the clock (the meta's first part) is the last thing to go: the
    meta only shrinks once they are gone, and loses its tail before its start. */
-.live-activity-status > [data-component="text-shimmer"] {
+.live-activity-words {
   flex: 0 1 auto;
 }
-/* Block spans, so the verb ellipsizes (the glint's copy does in its own box). */
-.live-activity-status > [data-component="text-shimmer"],
-.live-activity-status > [data-component="text-shimmer"] [data-slot="text-shimmer-char"] {
+/* Block spans, so the words ellipsize (the glint's copy does in its own box). */
+.live-activity-words > [data-component="text-shimmer"],
+.live-activity-words > [data-component="text-shimmer"] [data-slot="text-shimmer-char"] {
   min-width: 0;
   max-width: 100%;
   display: block;
@@ -232,7 +266,8 @@
 /* The pinned bot overlay stands over the transcript's column (a narrow
    window): the token readout, which reaches the row's right end, gives way
    so the row ends before the bot. The verb and the clock stay. */
-html[data-pet-over-transcript] .live-activity-tokens {
+html[data-pet-over-transcript] .live-activity-tokens,
+.live-activity-status[data-tight] .live-activity-tokens {
   display: none;
 }
 .thinking-disclosure {
@@ -517,6 +552,7 @@ html[data-pet-over-transcript] .live-activity-tokens {
 /* Ongoing activity remains readable without its entrance or looping glyphs. */
 @media (prefers-reduced-motion: reduce) {
   .live-activity-status[data-animate="true"],
+  .live-activity-words[data-changed],
   .live-activity-arc-strip,
   .live-activity-arcs {
     animation: none;

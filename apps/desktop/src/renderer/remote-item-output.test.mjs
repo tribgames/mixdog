@@ -49,6 +49,15 @@ test('the whole output is fetched from the core by item id, and a stored large f
   assert.equal(output.rawResult, 'raw body');
 });
 
+test('a thought the core cut is read whole the same way', async () => {
+  const words = 'One more look at the list. '.repeat(400);
+  const reader = {
+    call: async () => ({ items: [{ type: 'reasoning', id: 'r1', summary: [], content: [words], meta: { at: 1 } }] }),
+    readBlob: async () => assert.fail('no blob is named'),
+  };
+  assert.deepEqual(await readWholeToolOutput(reader, 't1', 'r1'), { id: 'r1', result: words });
+});
+
 for (const [what, rawDigest, reads] of [
   ['the same stored text', 'd1', 1],
   ['different stored texts', 'd2', 2],

@@ -254,8 +254,11 @@ export function renderFlowRow(
   const { blank, bandLead, stepBefore, afterChanges, dividerStep, dividerGap } = steps;
   const place = rowNodes.among(index);
   const variant = transcriptRowVariant(place.rows, place.index, waiting);
-  // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands.
+  const line = row._tag === 'ToolActivity' && row.line === true;
+  // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands; so does the
+  // group that takes the working line in, where the line stood.
   const leads =
+    line ||
     row._tag === 'UserMessage' ||
     (row._tag === 'TurnGap' && rows[index + 1]?._tag === 'UserMessage') ||
     (row._tag === 'Thinking' && rows[index - 1]?._tag === 'UserMessage');
@@ -265,7 +268,7 @@ export function renderFlowRow(
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
+      : `${blank}:${line}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}

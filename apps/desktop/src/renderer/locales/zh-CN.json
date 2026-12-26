@@ -7199,6 +7199,8 @@
   "This webhook is turned off. Turn it on, then test again.": "此 Webhook 已关闭。请开启后再测试。",
   "This week": "本周",
   "Thought": "思考",
+  "Thought (group)": "已思考",
+  "Thought for {{elapsed}}": "思考了 {{elapsed}}",
   "Thumbnail size": "缩略图大小",
   "Thundering": "全速推进中",
   "Thursday": "星期四",

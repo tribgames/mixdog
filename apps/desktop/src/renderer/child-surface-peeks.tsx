@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { carriedFrom } from './list-carry';
 import { revealSessionTerminalTab } from './terminal-command-request';
 import { timeMs } from './transcript-primitives';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 
 export type ChildSurfacePeek = {
   childSessionId: string;
@@ -125,7 +125,10 @@ export function useChildSurfacePeeks(ownerSessionId: string): readonly ChildSurf
 
 /** When a row was recorded (ms); 0 for rows without a time of their own. */
 function rowTime(row: TranscriptRowModel): number {
-  if (row._tag === 'ToolActivity') return timeMs(row.items[0]?.startedAt ?? row.items[0]?.at);
+  if (row._tag === 'ToolActivity') {
+    const [first] = groupSteps(row);
+    return timeMs(first?.startedAt ?? first?.at);
+  }
   return 'item' in row && row.item ? timeMs(row.item.at ?? row.item.startedAt) : 0;
 }
 

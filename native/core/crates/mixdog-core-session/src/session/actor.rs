@@ -4783,9 +4783,18 @@ impl SessionActor {
         }
     }
 
-    /// A finished thinking row: a display record of the turn, no message of it.
+    /// A finished thinking row: a display record of the turn, no message of it. It states when the thinking began and
+    /// ended, so its length reads the same live and reloaded.
     fn show_reasoning(&mut self, turn: &TurnId, id: &str, content: &[String]) {
-        self.show_stored(Some(turn), id, json!({ "kind": "reasoning", "id": id, "content": content }));
+        let mut row = json!({ "kind": "reasoning", "id": id, "content": content, "at": self.deps.clock.now_ms() });
+        let started = self.projected.live.iter().find_map(|live| match &live.item {
+            ThreadItem::Reasoning { id: live_id, meta, .. } if live_id.as_str() == id => meta.at,
+            _ => None,
+        });
+        if let Some(started) = started {
+            row["startedAt"] = json!(started);
+        }
+        self.show_stored(Some(turn), id, row);
     }
 
     /// The run showed text: its prompt is committed as by output until that text settles as display only

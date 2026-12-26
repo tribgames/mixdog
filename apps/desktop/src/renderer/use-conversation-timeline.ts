@@ -7,7 +7,7 @@ import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { commandActivityStartedAt, commandShowsActivity } from './transcript-status';
 import { useConversationFollowEffects } from './use-conversation-follow-effects';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import { cardsWithCallsAbove, placeOfFirstRecord, useTranscriptRows } from './use-conversation-rows';
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
@@ -38,9 +38,9 @@ const idOf = (item: { id?: unknown } | undefined | null): string | undefined =>
   item?.id === undefined || item.id === null ? undefined : String(item.id);
 const singleItem = (row: TranscriptRowModel | undefined) => (row && 'item' in row ? row.item : undefined);
 const firstItemId = (row: TranscriptRowModel | undefined): string | undefined =>
-  idOf(row?._tag === 'ToolActivity' ? row.items[0] : singleItem(row));
+  idOf(row?._tag === 'ToolActivity' ? groupSteps(row)[0] : singleItem(row));
 const lastItemId = (row: TranscriptRowModel | undefined): string | undefined =>
-  idOf(row?._tag === 'ToolActivity' ? row.items.at(-1) : singleItem(row));
+  idOf(row?._tag === 'ToolActivity' ? groupSteps(row).at(-1) : singleItem(row));
 
 /** The ids of the first and last transcript items in the reader's view: the rows the viewport crosses where it is
  *  scrolled to now (the list's own sizes say which; the rows it draws follow a frame later), from the first row downward
@@ -127,6 +127,7 @@ export function useConversationTimeline({
     transcriptHasOlder?: boolean;
     transcriptHasNewer?: boolean;
     transcriptHistoryFailed?: boolean;
+    streamingThought?: TranscriptItem | null;
   };
   sessionKey: string;
   draftMode: boolean;
@@ -234,6 +235,7 @@ export function useConversationTimeline({
       pendingItems,
       steerItems,
       liveItem,
+      liveThought: source.streamingThought,
       busy: snapshot.busy,
       commandBusy: snapshot.commandBusy,
       commandActivityVisible: commandShowsActivity(snapshot),

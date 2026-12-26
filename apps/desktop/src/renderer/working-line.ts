@@ -1,0 +1,231 @@
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
+import { thinkingLabel } from './activity-verbs';
+import { holdsAskUser } from './ask-user-record';
+import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
+import { useToolOutcomeUnknown } from './connection-link-store';
+import { connectorCardIds } from './connectors-model';
+import type { Snapshot, TranscriptItem } from './desktop-types';
+import { t } from './i18n';
+import { defaultSessionLaneStore } from './session-lane-store';
+import { thoughtTitle } from './thought-text';
+import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
+import { transcriptArtifacts } from './transcript-artifacts';
+import { groupSteps, isThought, type ToolActivityRow } from './transcript-rows';
+import {
+  desktopToolActivityBrowserPage,
+  desktopToolComputerReadinessNotice,
+  toolActivitySummaryParts,
+} from './transcript-tool-core';
+import {
+  desktopToolActivityItemPresentation,
+  flattenedToolActivityItems,
+  startedTask,
+  toolItemDone,
+} from './transcript-tool-model';
+
+/** What the working line says of the turn: the title of the thought the model is at, or the call at work and what it
+ *  works on (`tool`). `unseen`: words for a screen reader alone, over a text that says itself what goes on. */
+export interface LineWords {
+  text: string;
+  detail?: string;
+  tool?: true;
+  unseen?: true;
+}
+
+/** Draws the working line in the header of the group it stands in; `said` takes its words for the group's name and for a
+ *  screen reader, which is not told the clock. */
+export type WorkingLine = (said: RefObject<HTMLElement | null>) => ReactNode;
+
+const hosting = new WeakMap<readonly TranscriptItem[], boolean>();
+
+/** Whether the working line can stand in the header of `group`, with nothing of the group under it: calls that leave a card
+ *  under their round, or wait for an answer, or stand open by the reader's setting, have the line stand under them. */
+export function hostsWorkingLine({ items }: ToolActivityRow, mode: ToolActivityExpansion): boolean {
+  if (mode === 'all') return false;
+  if (mode !== 'collapsed' && flattenedToolActivityItems(items).some((item) => toolActivityCallExpands(item, mode)))
+    return false;
+  let hosts = hosting.get(items);
+  if (hosts === undefined) {
+    hosts =
+      !items.some(holdsAskUser) &&
+      !browserOpenedPage(items) &&
+      !desktopToolActivityBrowserPage(items) &&
+      savedSignInSites(items).length === 0 &&
+      !desktopToolComputerReadinessNotice(items) &&
+      transcriptArtifacts(items).length === 0 &&
+      connectorCardIds(items).length === 0;
+    hosting.set(items, hosts);
+  }
+  return hosts;
+}
+
+/** The turn whose work the reader has open over its line, by session: what comes next in that turn stands open too, until
+ *  they fold it or another turn runs. */
+const openedWork = new Map<string, string>();
+const openedWorkListeners = new Set<() => void>();
+const onOpenedWork = (listener: () => void): (() => void) => {
+  openedWorkListeners.add(listener);
+  return () => openedWorkListeners.delete(listener);
+};
+
+/** `turnKey`: the turn, where the session's lane names none. */
+export function useOpenedWork(sessionId: string, turnKey: string): [open: boolean, toggle: () => void] {
+  const turn = () => String(defaultSessionLaneStore.get(sessionId)?.turnId || turnKey);
+  const read = () => openedWork.has(sessionId) && openedWork.get(sessionId) === turn();
+  const open = useSyncExternalStore(onOpenedWork, read, read);
+  const toggle = () => {
+    if (read()) openedWork.delete(sessionId);
+    else openedWork.set(sessionId, turn());
+    for (const listener of openedWorkListeners) listener();
+  };
+  return [open, toggle];
+}
+
+const titles = new WeakMap<object, string>();
+
+function titleOf(thought: Pick<TranscriptItem, 'text' | 'streaming'>): string {
+  let title = titles.get(thought);
+  if (title === undefined) {
+    title = thoughtTitle(String(thought.text ?? ''), thought.streaming === true);
+    titles.set(thought, title);
+  }
+  return title;
+}
+
+const liveThoughtOf = (lane: Snapshot | null, id: unknown): TranscriptItem | undefined =>
+  lane?.streamingThought && lane.streamingThought.id === id ? lane.streamingThought : undefined;
+
+/** What `read` makes of the session's thought `item`, as far as it has come: the rows hold it from its first words, and what
+ *  shows it hears the rest from the lane. */
+export function useLiveThought<T>(
+  sessionId: string,
+  item: TranscriptItem | undefined,
+  read: (item: TranscriptItem) => T
+): T | undefined {
+  const live = item?.streaming === true && sessionId !== '';
+  const subscribe = useCallback(
+    (listener: () => void) => (live ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
+    [live, sessionId]
+  );
+  // The thought heard last: between its last words and the row it settles in, the lane holds it no more.
+  const heard = useRef(item);
+  return useSyncExternalStore(subscribe, () => {
+    if (!item) return undefined;
+    if (heard.current?.id !== item.id || !live) heard.current = item;
+    if (live) heard.current = liveThoughtOf(defaultSessionLaneStore.get(sessionId), item.id) ?? heard.current;
+    return read(heard.current as TranscriptItem);
+  });
+}
+
+/** The words of what goes on now; null while nothing says any: a call has just ended, a thought has no title yet. */
+function useToldWords(sessionId: string, work: ToolActivityRow | undefined, writing: boolean): LineWords | null {
+  const outcomeUnknown = useToolOutcomeUnknown();
+  const calls = useMemo(() => (work ? flattenedToolActivityItems(work.items) : []), [work]);
+  const last = work && groupSteps(work).at(-1);
+  const title = useLiveThought(sessionId, isThought(last) ? last : undefined, titleOf);
+  if (writing) return { text: t('Writing'), unseen: true };
+  const running = calls.filter((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
+  if (running.length > 1) return { text: toolActivitySummaryParts(running).label, tool: true };
+  const [call] = running;
+  if (call) {
+    const shown = desktopToolActivityItemPresentation(call, undefined, { startedTask: startedTask(sessionId, call) });
+    return { text: shown.verb, ...(shown.headerSubject ? { detail: shown.headerSubject } : {}), tool: true };
+  }
+  return title ? { text: title } : null;
+}
+
+/** How long the line's words stand before others take their place, and how long nothing is told before it says that the
+ *  model thinks. */
+const WORDS_STAND_MS = 1_000;
+
+/** `null`: the model thinks. */
+type Shown = LineWords | null;
+interface Pace {
+  shown: Shown | undefined;
+  since: number;
+  /** Nothing has been told since then; 0: something is. */
+  silentSince: number;
+}
+
+const newPace = (): Pace => ({ shown: undefined, since: 0, silentSince: 0 });
+
+/** The lines on screen, by session: one that leaves a row for another in the same commit goes on with the words it had. */
+const lines = new Map<string, { pace: Pace; rows: number }>();
+
+export const lineStands = (sessionId: string): boolean => lines.has(sessionId);
+
+/** `moved`: the line stood in another row until the commit that mounted this one. */
+function usePace(sessionId: string): { pace: Pace; moved: boolean } {
+  const own = useRef<{ pace: Pace; moved: boolean } | null>(null);
+  if (!own.current) {
+    const line = lines.get(sessionId);
+    own.current = { pace: line?.pace ?? newPace(), moved: line !== undefined };
+  }
+  const { pace } = own.current;
+  useLayoutEffect(() => {
+    if (!sessionId) return;
+    let line = lines.get(sessionId);
+    if (!line) {
+      line = { pace, rows: 0 };
+      lines.set(sessionId, line);
+    }
+    const held = line;
+    held.rows += 1;
+    return () => {
+      held.rows -= 1;
+      queueMicrotask(() => {
+        if (held.rows === 0 && lines.get(sessionId) === held) lines.delete(sessionId);
+      });
+    };
+  }, [pace, sessionId]);
+  return own.current;
+}
+
+const sameWords = (a: Shown, b: Shown): boolean =>
+  a === b || (a !== null && b !== null && a.text === b.text && a.detail === b.detail && a.unseen === b.unseen);
+
+/** Has `pace` say what is told, once the words before have stood; gives the wait left until then (0: none). */
+export function paceWords(pace: Pace, told: LineWords | null, now: number): number {
+  if (told) pace.silentSince = 0;
+  else if (!pace.silentSince) pace.silentSince = now;
+  const silent = told || pace.shown === undefined ? 0 : WORDS_STAND_MS - (now - pace.silentSince);
+  if (pace.shown !== undefined) {
+    if (sameWords(pace.shown, told)) {
+      pace.shown = told;
+      return 0;
+    }
+    // A text that begins takes the words' place at once.
+    const wait = told?.unseen ? 0 : Math.max(silent, WORDS_STAND_MS - (now - pace.since));
+    if (wait > 0) return wait;
+  }
+  pace.shown = told;
+  pace.since = now;
+  return 0;
+}
+
+/** The words the session's working line shows now, and whether it came here from another row (`moved`). */
+export function useLineWords(
+  sessionId: string,
+  { work, writing = false }: { work?: ToolActivityRow; writing?: boolean }
+): { words: LineWords; moved: boolean } {
+  const told = useToldWords(sessionId, work, writing);
+  const { pace, moved } = usePace(sessionId);
+  const wait = paceWords(pace, told, Date.now());
+  const [, wake] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (wait <= 0) return;
+    const timer = setTimeout(wake, wait);
+    return () => clearTimeout(timer);
+  });
+  return { words: pace.shown ?? { text: thinkingLabel(), tool: true }, moved };
+}

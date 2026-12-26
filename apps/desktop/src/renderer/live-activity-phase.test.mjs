@@ -440,7 +440,7 @@ test('the readout keeps its count and clock while the band closes after the core
   assert.doesNotMatch(meta(), /366/);
 });
 
-test('response phases preserve the turn-total clock and normal verbs until stalled, keeping priority overrides', async (t) => {
+test('response phases preserve the turn-total clock and the line’s words until stalled, keeping priority overrides', async (t) => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 2_000_000 });
   const { setInterval: prevSet, clearInterval: prevClear } = window;
   window.setInterval = (...args) => globalThis.setInterval(...args);
@@ -471,16 +471,16 @@ test('response phases preserve the turn-total clock and normal verbs until stall
       snapshot: { busy: true, ...extra, spinner: { active: true, startedAt: turnStart, ...standing, ...fields } },
     });
 
-  // Short waiting keeps the ordinary progress verb and turn-total clock.
+  // Short waiting keeps the line's words and turn-total clock.
   await show({ mode: 'requesting', response: { phase: 'waiting', since: Date.now() - 2_000 } });
   const band = host.querySelector('.live-activity');
-  const normalVerb = shimmer();
-  assert.notEqual(normalVerb, '응답 대기 중');
+  const normalVerb = '생각 중';
+  assert.equal(shimmer(), normalVerb);
   assert.equal(meta(), '5분');
   await act(async () => sleep(1_000));
   assert.equal(meta(), '5분 1초');
 
-  // Normal reasoning keeps the ordinary verb, full meta, turn-total clock, and isolated summary.
+  // Normal reasoning keeps the words, full meta, turn-total clock, and isolated summary.
   await show(
     {
       mode: 'thinking',
@@ -495,11 +495,11 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   await countUp();
   assert.equal(host.querySelector('.live-activity'), band);
   assert.equal(shimmer(), normalVerb);
-  assert.equal(meta(), '5분 1초 · 420 토큰 · 생각 중');
+  assert.equal(meta(), '5분 1초 · 420 토큰');
   assert.doesNotMatch(status(), /Comparing two branches/);
   assert.ok(host.querySelector('.live-activity-reasoning details.thinking-disclosure'));
   await act(async () => sleep(2_000));
-  assert.equal(meta(), '5분 3초 · 420 토큰 · 생각 중');
+  assert.equal(meta(), '5분 3초 · 420 토큰');
 
   // A new model request after a tool call never restarts the clock or flips to "응답 대기 중".
   await show({ mode: 'tool-use', response: null });
@@ -524,12 +524,12 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   await act(async () => sleep(1_000));
   assert.equal(meta(), '5분 15초 · 420 토큰');
 
-  // model-thinking (with or without response) keeps its prior label and the turn-total clock when not stalled.
+  // model-thinking (with or without response) keeps the words and the turn-total clock when not stalled.
   await show({ mode: 'model-thinking', response: { phase: 'waiting', since: Date.now() - 1_000 } });
   await act(async () => sleep(1_000));
-  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초 · 420 토큰']);
+  assert.deepEqual([shimmer(), meta()], ['생각 중', '5분 16초 · 420 토큰']);
   await show({ mode: 'model-thinking', response: null });
-  assert.deepEqual([shimmer(), meta()], ['모델 생각 중', '5분 16초 · 420 토큰']);
+  assert.deepEqual([shimmer(), meta()], ['생각 중', '5분 16초 · 420 토큰']);
 
   // Stalled quiet phase holds one verb without a silence duration, keeping the turn-total clock and tokens.
   await show({ mode: 'responding', response: { phase: 'quiet', since: Date.now() - 45_000 } });
@@ -607,7 +607,7 @@ test('response phases preserve the turn-total clock and normal verbs until stall
       'waiting on provider for 2m',
     ],
     ['en-quiet', { mode: 'responding', response: stalledQuiet }, {}, /^Still thinking$/, '5m'],
-    ['legacy-dispatch', { mode: 'model-thinking', startedAt: Date.now() - 15_000 }, {}, /^Model thinking$/, '15s'],
+    ['legacy-dispatch', { mode: 'model-thinking', startedAt: Date.now() - 15_000 }, {}, /^Thinking$/, '15s'],
     [
       'malformed',
       { mode: 'responding', startedAt: Date.now() - 15_000, response: { phase: 'bad', since: 0 } },
@@ -649,18 +649,18 @@ test('response phases preserve the turn-total clock and normal verbs until stall
   }
 });
 
-test('an open thinking block names Thinking only beside the plain working word: a tool, status or stop word wins', async (t) => {
+test('a turn with nothing told says Thinking; a status or stop word wins', async (t) => {
   fakeClock(t);
   const meta = (host) => host.querySelector('.live-activity-meta')?.textContent ?? '';
   const shimmer = (host) => host.querySelector('.live-activity [data-component="text-shimmer"]')?.textContent ?? '';
   for (const [label, fields, wantMeta, wantVerb] of [
-    ['responding', { mode: 'responding' }, '5m · Thinking'],
-    ['thinking', { mode: 'thinking' }, '5m · Thinking'],
-    ['tool-use', { mode: 'tool-use' }, '5m'],
-    ['tool-input', { mode: 'tool-input' }, '5m'],
+    ['responding', { mode: 'responding' }, '5m', /^Thinking$/],
+    ['thinking', { mode: 'thinking' }, '5m', /^Thinking$/],
+    ['tool-use', { mode: 'tool-use' }, '5m', /^Thinking$/],
+    ['tool-input', { mode: 'tool-input' }, '5m', /^Thinking$/],
     ['compacting', { mode: 'compacting', compactingStartedAt: Date.now() - 8_000 }, '8s', /^Compacting conversation$/],
-    ['task-wait', { mode: 'task-wait' }, '5m'],
-    ['reconnecting', { mode: 'reconnecting', attempt: 2, max: 5, reasonClass: 'overloaded' }, '5m'],
+    ['task-wait', { mode: 'task-wait' }, '5m', /^Waiting for tasks$/],
+    ['reconnecting', { mode: 'reconnecting', attempt: 2, max: 5, reasonClass: 'overloaded' }, '5m', /^Provider/],
     ['stopping', { mode: 'responding', stopping: true }, '5m', /^Stopping…$/],
   ]) {
     const { host, render } = mount(t);
@@ -668,31 +668,8 @@ test('an open thinking block names Thinking only beside the plain working word: 
       snapshot: { busy: true, spinner: { active: true, startedAt: Date.now() - 300_000, thinking: true, ...fields } },
     });
     assert.equal(meta(host), wantMeta, label);
-    if (wantVerb) assert.match(shimmer(host), wantVerb, label);
+    assert.match(shimmer(host), wantVerb, label);
   }
-});
-
-test('Thinking appears the moment a tool ends and thinking begins; a painted status word still wins', async (t) => {
-  fakeClock(t);
-  const { host, render } = mount(t);
-  const mode = () => host.querySelector('.live-activity')?.getAttribute('data-mode') ?? null;
-  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
-  const startedAt = Date.now() - 300_000;
-  const turn = (fields, extra = {}) =>
-    render({ snapshot: { busy: true, ...extra, spinner: { active: true, startedAt, ...fields } } });
-  await turn({ mode: 'tool-use' });
-  await act(async () => sleep(1_000));
-  await turn({ mode: 'thinking', thinking: true });
-  assert.equal(mode(), 'tool-use', 'the painted phase is still paced');
-  assert.equal(meta(), '5m 1s · Thinking');
-  await turn({ mode: 'thinking', thinking: true }, { toolApproval: { id: 'a1' } });
-  assert.doesNotMatch(meta(), /Thinking/, 'an approval wins');
-  await turn({ mode: 'compacting', compactingStartedAt: Date.now() });
-  await act(async () => sleep(1_000));
-  assert.equal(mode(), 'compacting');
-  await turn({ mode: 'thinking', thinking: true });
-  assert.equal(mode(), 'compacting');
-  assert.doesNotMatch(meta(), /Thinking/, 'the painted compaction word wins');
 });
 
 test('the live row names time and output from 2 s on, and the output never falls across the turn’s model requests', async (t) => {

@@ -6,7 +6,7 @@ import type { ProtocolClient, SessionFold } from '../../../../../packages/protoc
 const cameShort = new WeakSet<object>();
 
 /** The window, in core items, a page of `limit` rows asks of a fold that shows `shown` rows: the rows asked beyond those shown, past
- *  the items the fold holds (`SessionFold.coreItems`: a reasoning item folds to no row, a run of tool calls to one card). 0: the
+ *  the items the fold holds (`SessionFold.coreItems`: thinking with no word folds to no row, a run of tool calls to one card). 0: the
  *  fold answers as it is, holding the thread's start or showing that many rows already; there is nothing to ask the core. null:
  *  nothing older can join it (`cameShort`); older rows are read by position. */
 export function pageWindow(fold: SessionFold, shown: number, limit: number): number | null {
