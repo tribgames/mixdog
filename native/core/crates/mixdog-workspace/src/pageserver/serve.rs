@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
@@ -21,7 +21,8 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Body, Frame};
 use hyper::header::{
-    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue, RANGE,
+    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::{Method, Response, StatusCode};
 use tokio::sync::{OnceCell, mpsc};
@@ -87,6 +88,20 @@ fn page_response(body: PageBody, content_type: HeaderValue, length: u64, sandbox
         headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox allow-scripts"));
     }
     response
+}
+
+/// The bytes `[start, end)` a `Range` header asks of a file of `size`: `None` for the whole file, which is also the answer to anything but
+/// one well-formed range (RFC 9110, 14.2); an error for a range that holds no byte of it.
+fn byte_range(range: Option<&HeaderValue>, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let number = |digits: &str| if digits.bytes().all(|byte| byte.is_ascii_digit()) { digits.parse::<u64>().ok() } else { None };
+    let Some((first, last)) = range.and_then(|range| range.to_str().ok()?.strip_prefix("bytes=")?.split_once('-')) else { return Ok(None) };
+    let (start, end) = match (number(first), number(last)) {
+        (Some(start), Some(last)) if start <= last => (start, last.saturating_add(1).min(size)),
+        (Some(start), None) if last.is_empty() => (start, size),
+        (None, Some(length)) if first.is_empty() => (size.saturating_sub(length), size),
+        _ => return Ok(None),
+    };
+    if start < end { Ok(Some((start, end))) } else { Err(()) }
 }
 
 fn empty_body() -> PageBody {
@@ -487,6 +502,58 @@ mod tests {
         assert_eq!(ask(&path.replace("tune.html", "assets/style.css"), "iframe").await, "p{color:red}");
     }
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_can_seek_a_streamed_file_answers_one_byte_range_and_a_rewritten_page_none() {
+        let fx = Fx::new().await;
+        let clip: Vec<u8> = (0..2 * CHUNK as usize + 7).map(|at| (at % 251) as u8).collect();
+        std::fs::write(fx.root.join("clip.mp4"), &clip).unwrap();
+        std::fs::write(fx.root.join("empty.mp4"), "").unwrap();
+        let path = fx.path_of(&fx.project().await);
+        let ask = async |method: Method, name: &str, range: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(HOST, HeaderValue::from_str(&fx.host()).unwrap());
+            headers.insert("sec-fetch-dest", HeaderValue::from_static("iframe"));
+            if let Some(range) = range {
+                headers.insert("range", HeaderValue::from_str(range).unwrap());
+            }
+            let response = fx.server.respond(&method, &headers, &path.replace("page.html", name), fx.port).await;
+            let header = |name: &str| response.headers().get(name).map(|value| value.to_str().unwrap().to_string());
+            let told = (response.status().as_u16(), header("accept-ranges"), header("content-range"), header("content-length"));
+            (told, response.into_body().collect().await.unwrap().to_bytes())
+        };
+        let size = clip.len();
+        let bytes = || Some("bytes".to_string());
+        let whole = (200, bytes(), None, Some(size.to_string()));
+        let (told, body) = ask(Method::GET, "clip.mp4", None).await;
+        assert_eq!(told, whole);
+        assert!(body == clip);
+        let from = CHUNK as usize - 3;
+        for (range, start, end) in [
+            ("bytes=0-", 0, size - 1),
+            (&format!("bytes={from}-"), from, size - 1),
+            ("bytes=5-9", 5, 9),
+            ("bytes=5-99999999", 5, size - 1),
+            ("bytes=-4", size - 4, size - 1),
+            ("bytes=-99999999", 0, size - 1),
+        ] {
+            let told = (206, bytes(), Some(format!("bytes {start}-{end}/{size}")), Some((end - start + 1).to_string()));
+            let (answer, body) = ask(Method::GET, "clip.mp4", Some(range)).await;
+            assert_eq!(answer, told, "{range}");
+            assert!(body == clip[start..=end], "{range}");
+        }
+        // What is no single range is no range: the whole file is the right answer to it.
+        for range in ["bytes=9-5", "bytes=-", "bytes=0-1,4-5", "bytes=x-", "lines=0-1"] {
+            assert_eq!(ask(Method::GET, "clip.mp4", Some(range)).await.0, whole, "{range}");
+        }
+        assert_eq!(ask(Method::HEAD, "clip.mp4", Some("bytes=5-9")).await, (whole, Bytes::new()));
+        for (name, range, size) in [("clip.mp4", format!("bytes={size}-"), size), ("clip.mp4", "bytes=-0".into(), size), ("empty.mp4", "bytes=0-".into(), 0)] {
+            let (told, _) = ask(Method::GET, name, Some(&range)).await;
+            assert_eq!((told.0, told.2), (416, Some(format!("bytes */{size}"))), "{name} {range}");
+        }
+        // Its length is not the file's.
+        let (told, page) = ask(Method::GET, "page.html", Some("bytes=0-3")).await;
+        assert_eq!(told, (200, None, None, Some(page.len().to_string())));
+    }
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_sandboxed_page_carries_the_storage_shim_first_with_a_matching_length() {
         let fx = Fx::new().await;
         std::fs::write(fx.root.join("tabs.html"), "<!doctype html><html><head><title>탭</title></head><body><script>run()</script></body></html>").unwrap();
@@ -552,7 +619,7 @@ mod tests {
         // The task that feeds a body ends, and drops the file, when the body is dropped.
         let file = Arc::new(File::open(fx.root.join("big.css")).unwrap());
         let (send, receive) = mpsc::channel(2);
-        let task = tokio::spawn(pump(lanes(), file.clone(), big.len() as u64, send));
+        let task = tokio::spawn(pump(lanes(), file.clone(), 0, big.len() as u64, send));
         drop(receive);
         task.await.unwrap();
         assert_eq!(Arc::strong_count(&file), 1);
@@ -563,7 +630,7 @@ mod tests {
         let path = dir.path().join("short.css");
         std::fs::write(&path, "abc").unwrap();
         let (send, mut receive) = mpsc::channel(4);
-        tokio::spawn(pump(lanes(), Arc::new(File::open(&path).unwrap()), 10, send));
+        tokio::spawn(pump(lanes(), Arc::new(File::open(&path).unwrap()), 0, 10, send));
         assert_eq!(receive.recv().await.unwrap().unwrap(), Bytes::from("abc"));
         assert_eq!(receive.recv().await.unwrap().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert!(receive.recv().await.is_none());
@@ -1134,19 +1201,19 @@ impl PageServer {
         }
         // The browser's own word, which no page can set.
         let framed = headers.get("sec-fetch-dest").is_some_and(|dest| dest.as_bytes() == b"iframe");
-        match self.serve(method, headers.get(HOST), path, port, framed).await {
+        match self.serve(method, headers, path, port, framed).await {
             Ok(response) => response,
             Err(status) => refuse(status),
         }
     }
 
-    async fn serve(&self, method: &Method, host: Option<&HeaderValue>, path: &str, port: u16, framed: bool) -> Result<Response<PageBody>, StatusCode> {
+    async fn serve(&self, method: &Method, headers: &HeaderMap, path: &str, port: u16, framed: bool) -> Result<Response<PageBody>, StatusCode> {
         let head = *method == Method::HEAD;
         if !head && *method != Method::GET {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
         // Only this loopback origin: a rebound DNS name never reaches the files.
-        if host.map(HeaderValue::as_bytes) != Some(format!("127.0.0.1:{port}").as_bytes()) {
+        if headers.get(HOST).map(HeaderValue::as_bytes) != Some(format!("127.0.0.1:{port}").as_bytes()) {
             return Err(StatusCode::FORBIDDEN);
         }
         let mut parts = path.split('/').skip(1);
@@ -1180,13 +1247,27 @@ impl PageServer {
         } else {
             None
         };
-        let length = page.as_ref().map_or(size, |page| page.len() as u64);
-        let body: PageBody = match page {
-            _ if head => empty_body(),
-            Some(page) => full_body(page),
-            None => ChunkBody::stream(self.lanes, file, length),
+        let mime = HeaderValue::from_static(mime);
+        if let Some(page) = page {
+            let length = page.len() as u64;
+            return Ok(page_response(if head { empty_body() } else { full_body(page) }, mime, length, is_file_scope));
+        }
+        // A player seeks only in what answers ranges.
+        let Ok(range) = byte_range(headers.get(RANGE).filter(|_| !head), size) else {
+            let mut response = refuse(StatusCode::RANGE_NOT_SATISFIABLE);
+            response.headers_mut().insert(CONTENT_RANGE, HeaderValue::from_str(&format!("bytes */{size}")).map_err(|_| StatusCode::NOT_FOUND)?);
+            return Ok(response);
         };
-        Ok(page_response(body, HeaderValue::from_static(mime), length, is_file_scope))
+        let (start, end) = range.unwrap_or((0, size));
+        let body = if head { empty_body() } else { ChunkBody::stream(self.lanes, file, start, end - start) };
+        let mut response = page_response(body, mime, end - start, is_file_scope);
+        response.headers_mut().insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if range.is_some() {
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            let told = HeaderValue::from_str(&format!("bytes {start}-{}/{size}", end - 1)).map_err(|_| StatusCode::NOT_FOUND)?;
+            response.headers_mut().insert(CONTENT_RANGE, told);
+        }
+        Ok(response)
     }
 
     async fn open_leased_page(&self, lease: &Lease, segments: &[String]) -> Result<(File, PathBuf, u64, &'static str), StatusCode> {
@@ -1267,21 +1348,22 @@ impl PageServer {
     }
 }
 impl ChunkBody {
-    fn stream(lanes: Lanes, file: File, length: u64) -> PageBody {
+    fn stream(lanes: Lanes, file: File, start: u64, length: u64) -> PageBody {
         let (send, chunks) = mpsc::channel(2);
-        tokio::spawn(pump(lanes, Arc::new(file), length, send));
+        tokio::spawn(pump(lanes, Arc::new(file), start, length, send));
         ChunkBody { chunks }.boxed()
     }
 }
-/// Sends the first `length` bytes of `file` as chunks. A file that ends early fails the body, so the client sees a truncated response, not
+/// Sends `length` bytes of `file` from `start` as chunks. A file that ends early fails the body, so the client sees a truncated response, not
 /// a short one passed off as whole.
-async fn pump(lanes: Lanes, file: Arc<File>, length: u64, send: mpsc::Sender<io::Result<Bytes>>) {
+async fn pump(lanes: Lanes, file: Arc<File>, start: u64, length: u64, send: mpsc::Sender<io::Result<Bytes>>) {
     let cancel = CancellationToken::new();
     let mut remaining = length;
     while remaining > 0 {
-        let (file, want) = (file.clone(), remaining.min(CHUNK) as usize);
+        let (file, at, want) = (file.clone(), start + (length - remaining), remaining.min(CHUNK) as usize);
         let read = lanes::run(lanes.interactive, &cancel, move || {
             let mut buffer = vec![0u8; want];
+            (&*file).seek(SeekFrom::Start(at))?;
             let read = (&*file).read(&mut buffer)?;
             buffer.truncate(read);
             Ok::<_, io::Error>(Bytes::from(buffer))

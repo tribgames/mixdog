@@ -1121,6 +1121,8 @@ function soundPage(t, body, alone = false, before = () => {}) {
   const { window } = dom;
   const media = window.HTMLMediaElement.prototype;
   const running = new WeakSet();
+  /** Those a `pause` keeps from starting by themselves, until their next source. */
+  const halted = new WeakSet();
   Object.defineProperty(media, 'paused', {
     configurable: true,
     get() {
@@ -1128,12 +1130,15 @@ function soundPage(t, body, alone = false, before = () => {}) {
     },
   });
   Object.defineProperty(media, 'currentTime', { configurable: true, writable: true, value: 0 });
-  media.play = function () {
-    running.add(this);
-    this.dispatchEvent(new window.Event('play'));
-    return Promise.resolve();
+  const start = (node) => {
+    running.add(node);
+    node.dispatchEvent(new window.Event('play'));
+  };
+  media.play = async function () {
+    start(this);
   };
   media.pause = function () {
+    halted.add(this);
     if (running.delete(this)) this.dispatchEvent(new window.Event('pause'));
   };
   window.AudioContext = class extends window.EventTarget {
@@ -1167,6 +1172,8 @@ function soundPage(t, body, alone = false, before = () => {}) {
   window.eval(visualizeSoundScriptFor('window.__panel', alone));
   return {
     window,
+    halted,
+    start,
     document: window.document,
     sent,
     say: (data, source = window.__panel) =>
@@ -1283,12 +1290,89 @@ test('where nothing runs in an inner frame, a player that takes commands is told
   assert.equal(JSON.parse(heard.find((message) => typeof message === 'string')).func, 'pauseVideo');
 });
 
-test('a page that was let go gets its players back at their places, paused', (t) => {
-  const { document, say } = soundPage(t, '<video id="film" autoplay></video>');
-  const film = document.getElementById('film');
-  say({ type: 'media-to', places: [{ at: 0, time: 42 }] });
-  film.play();
-  assert.deepEqual([film.paused, film.currentTime], [true, 42]);
+/** `node` with its source as Chromium loads one: a new source lets `autoplay` start it again, and a seek lands only in what
+ *  is seekable. */
+function loadable({ window, halted, start }, node) {
+  let time = 0;
+  const tell = (type) => node.dispatchEvent(new window.Event(type));
+  const state = { readyState: 0, duration: Number.NaN, end: 0 };
+  const seek = (to) => {
+    time = state.readyState ? Math.min(to, state.end) : to;
+  };
+  Object.defineProperties(node, {
+    readyState: { get: () => state.readyState },
+    duration: { get: () => state.duration },
+    seekable: { get: () => ({ length: state.readyState ? 1 : 0, end: () => state.end }) },
+    currentTime: { get: () => time, set: seek },
+  });
+  return {
+    source() {
+      Object.assign(state, { readyState: 0, duration: Number.NaN, end: 0 });
+      time = 0;
+      halted.delete(node);
+      tell('emptied');
+    },
+    metadata(end) {
+      Object.assign(state, { readyState: 1, duration: 120, end });
+      seek(time);
+      tell('loadedmetadata');
+    },
+    seekableTo(end) {
+      state.end = end;
+      tell('progress');
+    },
+    /** Enough of it is there: the browser starts it by itself, with no script's `play`. */
+    enough() {
+      state.readyState = 4;
+      tell('canplay');
+      if (node.autoplay && node.paused && !halted.has(node)) start(node);
+    },
+  };
+}
+
+for (const [name, load] of [
+  ['its source is there at once', (film) => film.metadata(120)],
+  [
+    'its source comes late',
+    (film) => {
+      film.source();
+      film.metadata(120);
+    },
+  ],
+  [
+    'it can be sought only later',
+    (film) => {
+      film.metadata(0);
+      film.seekableTo(120);
+    },
+  ],
+]) {
+  test(`a page that was let go gets its video back at its place, paused: ${name}`, async (t) => {
+    const page = soundPage(t, '<video id="film" autoplay></video>');
+    const node = page.document.getElementById('film');
+    const film = loadable(page, node);
+    page.say({ type: 'media-to', places: [{ at: 0, time: 42 }] });
+    await new Promise((resolve) => page.window.addEventListener('load', resolve));
+    assert.deepEqual(page.media().places, [{ at: 0, time: 42 }], 'left again before it loads, it keeps its place');
+    load(film);
+    film.enough();
+    assert.deepEqual([node.paused, node.currentTime], [true, 42]);
+    node.play();
+    assert.equal(node.paused, false, 'the page may play it from there');
+  });
+}
+
+test('a video the user starts before it has loaded plays on from its place', async (t) => {
+  const page = soundPage(t, '<video id="film"></video>');
+  const node = page.document.getElementById('film');
+  const film = loadable(page, node);
+  page.say({ type: 'media-to', places: [{ at: 0, time: 42 }] });
+  await new Promise((resolve) => page.window.addEventListener('load', resolve));
+  Object.defineProperty(page.window.navigator, 'userActivation', { value: { isActive: true } });
+  node.play();
+  film.metadata(120);
+  film.enough();
+  assert.deepEqual([node.paused, node.currentTime], [false, 42]);
 });
 
 test('what a page played before the script came is silenced through the note its server put in', (t) => {

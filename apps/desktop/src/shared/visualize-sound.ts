@@ -92,16 +92,18 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     var player = playerOf(node);
     if (player) return player;
     players = players.filter(function (one) { return one.node.isConnected || !one.node.paused || one.rested; });
-    player = { node: node, asked: false, rested: false };
+    player = { node: node, asked: false, rested: false, place: null, started: false };
     players.push(player);
     var events = ['playing', 'volumechange', 'timeupdate', 'pause', 'ended', 'emptied'];
     for (var e = 0; e < events.length; e++) node.addEventListener(events[e], check);
     return player;
   }
+  function pressedNow() { return Boolean(navigator.userActivation && navigator.userActivation.isActive); }
   function onPlay(node) {
     var player = known(node);
     if (on) player.rested = false;
-    if (navigator.userActivation && navigator.userActivation.isActive) player.asked = true;
+    if (pressedNow()) player.asked = player.started = true;
+    if (player.place !== null) stand(player);
     check({ type: 'play' });
   }
   function check(event) {
@@ -146,18 +148,19 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     clearTimeout(tellTimer);
     tellTimer = 0;
     var list = document.querySelectorAll('audio, video');
-    var stand = [];
+    var standing = [];
     for (var i = 0; i < list.length; i++) {
       var player = playerOf(list[i]);
-      if (player && matters(player) && list[i].currentTime > 0 && !list[i].ended) stand.push({ at: i, time: list[i].currentTime });
+      if (player && player.place !== null) standing.push({ at: i, time: player.place });
+      else if (player && matters(player) && list[i].currentTime > 0 && !list[i].ended) standing.push({ at: i, time: list[i].currentTime });
     }
     var held = heldBelow.length > 0 ||
       contexts.some(function (entry) { return entry.rested; }) ||
       players.some(function (one) { return one.rested && one.node.paused && !one.node.ended; });
-    var now = JSON.stringify([held, stand]);
+    var now = JSON.stringify([held, standing]);
     if (now === told) return;
     told = now;
-    send(target, { type: 'media', held: held, places: stand });
+    send(target, { type: 'media', held: held, places: standing });
   }
 
   function wrap(owner, name, make) {
@@ -168,7 +171,10 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
   function never() { return new Promise(function () {}); }
   wrap(Media, 'play', function (original) {
     return function () {
-      if (!on && matters(known(this))) return never();
+      var player = known(this);
+      if (places) place();
+      if (player.place !== null && !pressedNow()) return never();
+      if (!on && matters(player)) return never();
       var result = original.apply(this, arguments);
       onPlay(this);
       return result;
@@ -318,17 +324,35 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
       if (!node) return true;
       var player = known(node);
       if (player.asked) return false;
-      node.currentTime = one.time;
-      pause.call(node);
-      player.rested = true;
+      player.place = one.time;
+      var events = ['loadedmetadata', 'durationchange', 'progress', 'canplay'];
+      for (var e = 0; e < events.length; e++) node.addEventListener(events[e], function () { stand(player); });
+      stand(player);
       return false;
     });
+  }
+  // Its source may come late, and each new one lets autoplay start it again; before it is loaded, or where it cannot be
+  // sought, the browser puts it back to 0. The place is kept until it took.
+  function stand(player) {
+    if (player.place === null) return;
+    var node = player.node;
+    if (!player.started) {
+      pause.call(node);
+      player.rested = true;
+    }
+    if (node.readyState < 1) return;
+    var ranges = node.seekable;
+    var to = isFinite(node.duration) ? Math.min(player.place, node.duration) : player.place;
+    if (ranges.length && ranges.end(ranges.length - 1) >= to) {
+      player.place = null;
+      node.currentTime = to;
+    } else if (player.started) player.place = null;
   }
   function noteStarted() {
     all('audio, video').forEach(function (node) { if (!node.paused && !playerOf(node)) onPlay(node); });
   }
-  document.addEventListener('DOMContentLoaded', function () { place(); noteStarted(); });
-  addEventListener('load', function () { place(); noteStarted(); places = null; });
+  document.addEventListener('DOMContentLoaded', function () { place(); noteStarted(); tell(); });
+  addEventListener('load', function () { place(); noteStarted(); places = null; tell(); });
 
   addEventListener('message', function (event) {
     var message = event.data;
