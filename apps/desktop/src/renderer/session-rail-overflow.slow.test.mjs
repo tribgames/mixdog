@@ -1304,6 +1304,7 @@ test("Info's usage line stands worded on one line at the panel's default (least)
     input: 300,
     cacheRead: 600,
     cacheWrite: 0,
+    cacheHitShare: 600 / 900,
     output: 0,
     speedOutputTokens: 83_000,
     speedMs: 1_000_000,
