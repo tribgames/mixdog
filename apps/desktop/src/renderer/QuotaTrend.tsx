@@ -429,7 +429,7 @@ export function QuotaTrend({
     slotOutside,
     slotUnattributed,
   } = quotaTrendModel(data, provider, windowView, seriesInk, detail.activeKey);
-  const axis = useAxisLabels<HTMLDivElement>(`${ticks.join()} ${nowX}`);
+  const axis = useAxisLabels<HTMLDivElement>(`${loading} ${ticks.map((time) => time + left(time)).join()} ${nowX}`);
   // Chart space with no slot to read ends a hover card; a pinned one stays.
   const idle = {
     onMouseEnter: () => {
