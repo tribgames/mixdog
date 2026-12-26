@@ -27,7 +27,16 @@ export function fakeTerminalCore({ id, ring = 1000, replayChars = 200_000 } = {}
     output += text;
     frames.push(frame);
     if (frames.length > ring) frames.shift();
-    for (const connection of connections) if (connection.attached) send(connection, frame);
+    for (const connection of connections) {
+      // What the connection missed comes first, as from the core.
+      if (connection.missed.length) connection.missed.push(frame);
+      else if (connection.attached) send(connection, frame);
+    }
+  };
+  /** Nothing more goes to it, what it had missed neither. */
+  const detach = (connection) => {
+    connection.attached = false;
+    connection.missed.length = 0;
   };
   const resume = () => {
     while (!pausedBy.size && waiting.length) publish(waiting.shift());
@@ -42,12 +51,13 @@ export function fakeTerminalCore({ id, ring = 1000, replayChars = 200_000 } = {}
     print: (text) => (pausedBy.size ? void waiting.push(text) : publish(text)),
     /** A window's connection: `emit` gives it an event, `call` and `notify` are its requests. */
     connect(name, emit) {
-      const connection = { attached: false, emit };
+      const connection = { attached: false, missed: [], emit };
       connections.add(connection);
       return {
         /** The connection ends, and what it held with it. */
         close() {
           connections.delete(connection);
+          detach(connection);
           pausedBy.delete(name);
           resume();
         },
@@ -61,17 +71,19 @@ export function fakeTerminalCore({ id, ring = 1000, replayChars = 200_000 } = {}
             pausedBy.delete(name);
             resume();
           }
-          if (method === 'feed/unsubscribe') connection.attached = false;
+          if (method === 'feed/unsubscribe') detach(connection);
           if (method === 'terminal/ensure') return answer();
           if (method !== 'terminal/attach') return {};
+          detach(connection);
           connection.attached = true;
           const from = params.resumeFrom;
           const last = frames.at(-1)?.seq ?? 0;
           const replays = from?.epoch === 'e1' && (from.seq === last || frames[0]?.seq <= from.seq + 1);
           if (!replays) return { ...answer(), subscription: { mode: 'snapshot', epoch: 'e1', startSeq: last + 1 } };
           const missed = frames.filter((frame) => frame.seq > from.seq);
+          connection.missed = missed;
           setTimeout(() => {
-            for (const frame of missed) send(connection, frame);
+            for (const frame of missed.splice(0)) send(connection, frame);
           }, 0);
           return { ...answer(), subscription: { mode: 'replay', epoch: 'e1', startSeq: from.seq + 1 } };
         },

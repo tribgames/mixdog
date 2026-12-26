@@ -22,6 +22,7 @@ import { trackReplay, viewPaintsAtOnce } from './terminal-replay-state';
 import { createTerminalConnectGate, type TerminalConnectMode } from './terminal-connect-gate';
 import { attachTerminalOutput, detachTerminalOutput } from './terminal-output-subscription';
 import { applyTerminalActivity, StableTerminalFitScheduler } from './terminal-fit';
+import { followTerminalEnd } from './terminal-follow-end';
 import {
   droppedLocalPaths,
   localPathDropState,
@@ -674,6 +675,12 @@ export function keepTerminal(id: string): boolean {
 /** Tabs asked to clear before their pane showed their screen. */
 const pendingClears = new Set<string>();
 
+/** xterm's own clear keeps a view the user had scrolled up from following the output after it. */
+function clearToEnd(term: Terminal): void {
+  term.scrollToBottom();
+  term.clear();
+}
+
 /** "Clear": empties this window's screen and scrollback of `id`, after any
  *  replay still being written; the shell and its process are untouched. */
 export function clearTerminal(id: string): void {
@@ -683,7 +690,7 @@ export function clearTerminal(id: string): void {
     return;
   }
   void (view.replayPending ?? Promise.resolve()).then(() => {
-    if (terminalViews.get(id) === view) view.term.clear();
+    if (terminalViews.get(id) === view) clearToEnd(view.term);
   });
 }
 
@@ -943,6 +950,7 @@ export default function TerminalPane({
     else {
       view.fontAtOpen = terminalFontLoaded();
       term.open(container);
+      followTerminalEnd(term);
     }
     if (activeRef.current || view.warmed) tryEnableWebglRenderer(view);
     view.warmed = false;
@@ -1141,7 +1149,7 @@ export default function TerminalPane({
       for (const data of typedEarly.splice(0)) sendToPty(data);
       if (replayWrite) await replayWrite;
       if (disposed) return;
-      if (pendingClears.delete(key)) term.clear();
+      if (pendingClears.delete(key)) clearToEnd(term);
       // A command a chat code block sent to this terminal is entered once the
       // PTY is attached, including one sent before the pane existed.
       stopCommands ??= onTerminalCommandRequested(key, (input) => {
