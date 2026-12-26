@@ -15,6 +15,7 @@ import {
   type WokenBy,
 } from './transcript-rows';
 import { desktopToolActivityCategory, flattenedToolActivityItems } from './transcript-tool-core';
+import { visualizeCardCalls } from './visualize-card-model';
 import { callsMade, leavesCards } from './working-line';
 
 type Row = TranscriptRowModel;
@@ -277,6 +278,21 @@ function endRow(row: Row): Row {
   return own;
 }
 
+/** Whether the calls of `row` opened something its turn shows as a card at its end. */
+const opensCard = (row: Row): boolean => row._tag === 'ToolActivity' && visualizeCardCalls(row.items).length > 0;
+
+const cardRows = new WeakMap<Row, Row>();
+/** The row of a reply with no word for the person, its text left out, where the cards of its turn stand under it. */
+function cardRow(row: Row, run: Rows): Row | undefined {
+  if (row._tag !== 'AssistantPart' || !(row.turnChanges || (row.completion && run.some(opensCard)))) return undefined;
+  let own = cardRows.get(row);
+  if (!own) {
+    own = { ...row, item: { ...row.item, text: '' } };
+    cardRows.set(row, own);
+  }
+  return own;
+}
+
 /** Whether something of the run is for the person whatever its words: a question, an error, a notice, what it made. */
 const keepsForPerson = (parts: readonly Part[]): boolean =>
   parts.some((part) =>
@@ -288,7 +304,7 @@ const keepsForPerson = (parts: readonly Part[]): boolean =>
       : part.entries.some(
           ({ row, does }) =>
             does === 'kept' ||
-            (row._tag === 'ToolActivity' && leavesCards(row.items)) ||
+            (row._tag === 'ToolActivity' && (leavesCards(row.items) || opensCard(row))) ||
             (row._tag === 'AssistantPart' && Boolean(row.turnChanges))
         )
   );
@@ -382,7 +398,11 @@ function foldRun(
     const waiting = working ? entries.slice(entries.findLastIndex(({ does }) => does === 'text') + 1) : [];
     const unseen = new Set(waiting.length < entries.length && waiting.every(isReportEntry) ? waiting : []);
     if (!entries.some((entry) => entry.does === 'work' && !unseen.has(entry))) {
-      for (const entry of entries) if (entry.does === 'text' ? isWord(entry) : !unseen.has(entry)) out.push(entry.row);
+      for (const entry of entries) {
+        const { row, does } = entry;
+        const shows = does === 'text' && !isWord(entry) ? cardRow(row, run) : row;
+        if (shows && !unseen.has(entry)) out.push(shows);
+      }
       continue;
     }
     lineStands ||= working;
@@ -436,7 +456,11 @@ function foldRun(
     out.push(was?._tag === 'TurnWork' && sameWork(was, own) ? was : own);
     for (const entry of entries) {
       const { row, does } = entry;
-      if (does === 'text' && !isWord(entry)) continue;
+      if (does === 'text' && !isWord(entry)) {
+        const cards = cardRow(row, run);
+        if (cards) out.push(cards);
+        continue;
+      }
       if (open && row !== trailing) out.push(...openedRows(row, thoughts));
       else if (does === 'kept') out.push(row);
       else if (does === 'text' && (open || stands(entry))) out.push(endRow(row));

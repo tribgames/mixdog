@@ -13,6 +13,7 @@ import {
   wholeRows,
   workSign,
 } from './turn-fold.ts';
+import { visualizeCardCalls } from './visualize-card-model.ts';
 
 const NONE = new Map();
 let clock = 0;
@@ -247,6 +248,28 @@ test('a turn the runtime woke that says nothing to the person leaves no row', ()
   assert.equal(silentEndsOf(shown).get('d2').id, 'd1', 'what still runs is told under the reply before it');
   const said2 = [...silent, report('r3'), said('a3'), done('d3')];
   assert.deepEqual(shape(fold(rowsOf(said2))), ['u', 'a1', 'gap', 'line woke 1/0/0 0', 'a3']);
+});
+
+test('what a woken turn opened or changed is shown, though it says nothing to the person', () => {
+  const opened = read('v1', {
+    name: 'visualize',
+    args: { action: 'open', input: { content: { kind: 'html', source: '<p>hi</p>' } } },
+    result: 'Opened it as tab v3 (version 1).',
+  });
+  const rows = rowsOf([user('u'), said('a1'), done('d1'), report('r1'), opened, said('a2', '.'), done('d2')]);
+  assert.equal(
+    rows.some((row) => row._tag === 'ToolActivity' && visualizeCardCalls(row.items).length > 0),
+    true
+  );
+  const shown = fold(rows);
+  assert.deepEqual(shape(shown), ['u', 'a1', 'gap', 'line woke 1/0/0 1', 'a2']);
+  const last = shown.findLast((row) => row._tag === 'AssistantPart');
+  assert.equal(last.item.text, '', 'the full stop is not shown');
+  assert.equal(last.completion.id, 'd2', 'and the row holds the cards of its turn');
+  assert.equal(
+    wholeIndex(shown, shown.indexOf(last)),
+    rows.findIndex((row) => row.key === last.key)
+  );
 });
 
 test('a report of a failure stands in a row of its own in every style, one of a stop does not', () => {
