@@ -455,6 +455,15 @@ impl Compactor for FreshCompactor {
         }
     }
 
+    async fn summary_reduces(&self, request: &CompactRequest<'_>) -> bool {
+        let meter = self.parts.replay_meter(&request.trigger);
+        let planned = self.preview(&self.parts.context(&meter, true), request, true, String::new(), None).await;
+        planned.is_ok_and(|planned| {
+            let after = meter.compact_messages(&planned.result.messages) + SUMMARY_OUTPUT_TOKENS.saturating_sub(planned.summary_body_tokens);
+            after < meter.compact_messages(request.messages)
+        })
+    }
+
     async fn preflight_attachments(&self, messages: &[AgentMessage]) -> Option<crate::compact::fresh::Preflight> {
         self.prepare(messages).await;
         let native_pdf = self.triggers.as_ref().is_none_or(|t| t.native_pdf);

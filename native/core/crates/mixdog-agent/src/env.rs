@@ -887,6 +887,12 @@ pub trait Compactor: Send + Sync {
     /// Whether compacting to `budget_tokens` would shrink the transcript.
     async fn reduces(&self, request: &CompactRequest<'_>) -> bool;
 
+    /// Whether a pass that swaps in a summary written ahead would shrink the transcript: [`Self::reduces`] also holds where the
+    /// pass would write none.
+    async fn summary_reduces(&self, request: &CompactRequest<'_>) -> bool {
+        self.reduces(request).await
+    }
+
     /// Whether a negative (`false`) [`Self::reduces`] result for `(messages, budget_tokens, trigger)`
     /// depends solely on those inputs and may be memoized across unchanged steps. Defaults to `false`
     /// so wrappers that consult live external state (e.g., pending goal reminders) are never falsely memoized.

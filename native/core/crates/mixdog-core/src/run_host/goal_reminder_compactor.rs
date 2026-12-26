@@ -95,6 +95,10 @@ impl Compactor for GoalReminderCompactor {
         self.inner.reduces(&with_prefix(request, &prefix)).await
     }
 
+    async fn summary_reduces(&self, request: &CompactRequest<'_>) -> bool {
+        self.inner.summary_reduces(request).await
+    }
+
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
         self.compact_with(request, None).await
     }

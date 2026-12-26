@@ -4,8 +4,8 @@ fn lead_auto_clear() -> Value {
     json!({ "enabled": true, "idleMs": 300_000, "minContextPercent": 10 })
 }
 
-fn subagent_turns(base_input_tokens: u64, payload_repeats: usize) -> CacheTurns {
-    CacheTurns { owner: Some("agent"), auto: true, auto_clear: None, base_input_tokens, payload_repeats }
+fn subagent_turns(base_input_tokens: u64, logs_beside: usize) -> CacheTurns {
+    CacheTurns { owner: Some("agent"), auto: true, auto_clear: None, base_input_tokens, payload_repeats: 1_000, logs_beside }
 }
 
 /// A delegated sub-agent through the production wiring: when its context is at least 10% of its compaction trigger, the
@@ -14,12 +14,12 @@ fn subagent_turns(base_input_tokens: u64, payload_repeats: usize) -> CacheTurns 
 /// reuses that write without compacting again; and the same history inside the lifetime goes out whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_tool_wait_past_the_tail_lifetime_compacts_the_next_request_before_it_is_sent() {
-    let (mut bodies, header) = tool_wait_turns(6 * 60_000, subagent_turns(20_000, 1_000)).await;
+    let (mut bodies, header) = tool_wait_turns(6 * 60_000, subagent_turns(20_000, LOGS_BESIDE)).await;
     let summaries = bodies.pop().expect("the summary count");
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
     // read the log → grep; its answer; now wait → list; after the wait; the immediate round after it.
     assert_eq!(bodies.len(), 5, "{text:#?}");
-    // The old output is 8% of the window: its compaction moves it out by reference and has it summarized, once.
+    // The old step is 18% of the window: its compaction moves it out by reference and has it summarized, once.
     assert_eq!(summaries, json!(1), "one summary request");
     let (a, b, c) = (&text[2], &text[3], &text[4]);
     assert!(a.contains(OLD_PAYLOAD), "request A carries the old tool output");
@@ -34,7 +34,7 @@ async fn cache_expiry_a_tool_wait_past_the_tail_lifetime_compacts_the_next_reque
 /// The paired control: the same sub-agent history and tool wait inside the tail's lifetime keeps the old tool output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_tool_wait_inside_the_tail_lifetime_sends_the_transcript_whole() {
-    let (mut bodies, _) = tool_wait_turns(60_000, subagent_turns(20_000, 1_000)).await;
+    let (mut bodies, _) = tool_wait_turns(60_000, subagent_turns(20_000, LOGS_BESIDE)).await;
     assert_eq!(bodies.pop(), Some(json!(0)), "no summary");
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
     assert_eq!(bodies.len(), 5, "{text:#?}");
@@ -45,7 +45,7 @@ async fn cache_expiry_a_tool_wait_inside_the_tail_lifetime_sends_the_transcript_
 /// expired, even after a wait past the tail's lifetime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_small_subagent_below_ten_percent_is_not_compacted_when_cache_expires() {
-    let (mut bodies, _) = tool_wait_turns(6 * 60_000, subagent_turns(10, 1_000)).await;
+    let (mut bodies, _) = tool_wait_turns(6 * 60_000, subagent_turns(10, 0)).await;
     assert_eq!(bodies.pop(), Some(json!(0)), "no summary");
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
     assert_eq!(bodies.len(), 5, "{text:#?}");
@@ -57,16 +57,28 @@ async fn cache_expiry_a_small_subagent_below_ten_percent_is_not_compacted_when_c
 /// first send when context is at least 10% of its compaction trigger.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_fresh_host_judges_the_first_send_by_the_persisted_book() {
-    let (bodies, _) = first_turn_then_restart(10_000, AfterRestart::Turn, subagent_turns(20_000, 1_000)).await;
+    let (bodies, _) = first_turn_then_restart(10_000, AfterRestart::Turn, subagent_turns(20_000, LOGS_BESIDE)).await;
     let first = bodies.first().expect("the resumed turn's first request")["messages"].to_string();
     assert!(first.contains(OLD_PAYLOAD) && first.contains("now wait"), "the persisted proof is live: sent whole");
-    let (bodies, _) = first_turn_then_restart(6 * 60_000, AfterRestart::Turn, subagent_turns(20_000, 1_000)).await;
+    let (bodies, _) = first_turn_then_restart(6 * 60_000, AfterRestart::Turn, subagent_turns(20_000, LOGS_BESIDE)).await;
     let first = bodies.first().expect("the resumed turn's first request")["messages"].to_string();
     assert!(!first.contains(OLD_PAYLOAD) && first.contains("now wait"), "compacted before the first send after the restart: {first}");
 }
 
-/// A Lead or delegated session whose every request measures 95,000 of its 100,000-token trigger, under the saved
-/// `compaction` section in `config` (empty: the default config).
+/// What a session's first turn reads, and what its requests measure of its 100,000-token trigger.
+#[derive(Clone, Copy)]
+struct Read {
+    input_tokens: u64,
+    payload_repeats: usize,
+    logs_beside: usize,
+}
+
+/// Next to the trigger, nearly all of it the prompt and the tools.
+const SHORT_CHAT: Read = Read { input_tokens: 97_000, payload_repeats: 1, logs_beside: 0 };
+/// A conversation a compaction makes smaller.
+const LONG_CHAT: Read = Read { input_tokens: 60_000, payload_repeats: 1_000, logs_beside: LOGS_BESIDE };
+
+/// A Lead or delegated session after [`Read`], under the saved `compaction` section in `config` (empty: the default config).
 struct NearTrigger {
     world: World,
     id: ThreadId,
@@ -78,13 +90,12 @@ struct NearTrigger {
 impl NearTrigger {
     /// The session after its first turn ended.
     async fn after_a_turn(owner: Option<&'static str>, compaction: Value) -> Self {
-        Self::after_a_read_of(1, None, owner, compaction).await
+        Self::after_a_read_of(SHORT_CHAT, None, owner, compaction).await
     }
 
-    /// [`Self::after_a_turn`] of the thread `id` (a new task's when none is given) that read a log of `payload_repeats` times
-    /// [`OLD_PAYLOAD`]: a compaction needs more than one to have something to take out of.
-    async fn after_a_read_of(payload_repeats: usize, id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
-        let endpoint = Arc::new(CacheEndpoint::with_input_tokens(95_000));
+    /// [`Self::after_a_turn`] of the thread `id` (a new task's when none is given) that read `read`.
+    async fn after_a_read_of(read: Read, id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
+        let endpoint = Arc::new(CacheEndpoint::with_input_tokens(read.input_tokens).reading_beside(read.logs_beside));
         let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
         // A target whose verbatim allowance takes the session's growth: below it no summary starts ahead.
         let config = Arc::new(CacheConfig { auto: true, auto_clear: None, compaction: Mutex::new(compaction), target_tokens: 10_000 });
@@ -94,7 +105,7 @@ impl NearTrigger {
             Vec::new(),
             false,
             None,
-            Some(answering_pool(payload_repeats)),
+            Some(answering_pool(read.payload_repeats)),
             Arc::new(MockFileService::default()),
             true,
             clock,
@@ -199,13 +210,14 @@ async fn switching_the_summaries_ahead_off_mid_session_lets_the_held_one_go_and_
 }
 
 /// With the default config a bot's resting chat has its summary written on the warm fork and held; an ordinary chat asked the
-/// same way sends nothing. `precompute` is off here, so the summary near the trigger takes no part.
+/// same way sends nothing, nor does a bot's whose conversation the auto-clear could not make smaller. `precompute` is off
+/// here, so the summary near the trigger takes no part.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bots_resting_chat_writes_its_summary_ahead_by_default_and_an_ordinary_one_does_not() {
-    for (id, prepares) in [(Some("sess_home_helper"), true), (None, false)] {
-        let chat = NearTrigger::after_a_read_of(1, id, None, json!({ "precompute": false })).await;
+    for (id, read, prepares) in [(Some("sess_home_helper"), LONG_CHAT, true), (Some("sess_home_helper"), SHORT_CHAT, false), (None, LONG_CHAT, false)] {
+        let chat = NearTrigger::after_a_read_of(read, id, None, json!({ "precompute": false })).await;
         let sent = chat.sent();
-        assert_eq!(chat.idle_prep_at().is_some(), prepares, "{id:?}");
+        assert_eq!(chat.idle_prep_at().is_some(), id.is_some(), "{id:?}");
         chat.world.manual.as_ref().expect("the host's manual compaction").prepare_idle(&chat.id, &|| true).await;
         assert_eq!(chat.world.store.summary_prep(&chat.id).holds(), prepares, "{id:?}");
         if prepares {
@@ -220,7 +232,7 @@ async fn a_bots_resting_chat_writes_its_summary_ahead_by_default_and_an_ordinary
 /// and the auto-clear swaps it in with those turns behind it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bots_resting_summary_is_swapped_in_after_automatic_turns() {
-    let chat = NearTrigger::after_a_read_of(1_000, Some("sess_home_helper"), None, json!({ "precompute": false })).await;
+    let chat = NearTrigger::after_a_read_of(LONG_CHAT, Some("sess_home_helper"), None, json!({ "precompute": false })).await;
     let manual = chat.world.manual.as_ref().expect("the host's manual compaction");
     let prep = chat.world.store.summary_prep(&chat.id);
     manual.prepare_idle(&chat.id, &|| true).await;
@@ -243,7 +255,7 @@ async fn a_bots_resting_summary_is_swapped_in_after_automatic_turns() {
 /// A cold side question on an idle Lead session answers on the session's transcript without compacting it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_cold_side_question_on_a_lead_session_answers_without_compacting() {
-    let lead = CacheTurns { owner: None, auto: true, auto_clear: Some(lead_auto_clear()), base_input_tokens: 10, payload_repeats: 1_000 };
+    let lead = CacheTurns { owner: None, auto: true, auto_clear: Some(lead_auto_clear()), base_input_tokens: 10, payload_repeats: 1_000, logs_beside: 0 };
     let (bodies, answer) = first_turn_then_restart(6 * 60_000, AfterRestart::SideQuestion, lead).await;
     let answer = answer.expect("an answer");
     assert_eq!(answer["text"], "done", "the question was asked and answered: {answer}");
@@ -257,7 +269,7 @@ async fn cache_expiry_a_cold_side_question_on_a_lead_session_answers_without_com
 /// not compacted on the next send.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_small_idle_lead_chat_is_not_compacted_on_the_next_send() {
-    let (bodies, _) = idle_lead_turns(10 * 60_000, 10, 1_000, lead_auto_clear()).await;
+    let (bodies, _) = idle_lead_turns(10 * 60_000, 10, 0, lead_auto_clear()).await;
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
     assert!(bodies.len() >= 3, "turn 1 and turn 2 ran: {text:#?}");
     assert!(text[2].contains(OLD_PAYLOAD) && text[2].contains("now wait"), "small idle Lead chat is sent whole without compacting: {text:#?}");
@@ -268,7 +280,7 @@ async fn cache_expiry_a_small_idle_lead_chat_is_not_compacted_on_the_next_send()
 /// its preview, which no compaction reduces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_large_idle_lead_chat_is_compacted_by_idle_auto_clear_before_the_next_send() {
-    let (bodies, _) = idle_lead_turns(10 * 60_000, 20_000, 1_000, lead_auto_clear()).await;
+    let (bodies, _) = idle_lead_turns(10 * 60_000, 20_000, LOGS_BESIDE, lead_auto_clear()).await;
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
     assert!(bodies.len() >= 3, "turn 1 and turn 2 ran: {text:#?}");
     assert!(!text[2].contains(OLD_PAYLOAD), "large idle Lead chat was compacted before turn 2 started: {}", text[2]);
@@ -279,7 +291,7 @@ async fn cache_expiry_a_large_idle_lead_chat_is_compacted_by_idle_auto_clear_bef
 /// between tool rounds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_expiry_a_lead_turn_resuming_after_a_long_agent_wait_is_not_compacted() {
-    let lead = CacheTurns { owner: None, auto: true, auto_clear: Some(lead_auto_clear()), base_input_tokens: 20_000, payload_repeats: 4_000 };
+    let lead = CacheTurns { owner: None, auto: true, auto_clear: Some(lead_auto_clear()), base_input_tokens: 20_000, payload_repeats: 4_000, logs_beside: 0 };
     let (mut bodies, _) = tool_wait_turns(6 * 60_000, lead).await;
     assert_eq!(bodies.pop(), Some(json!(0)), "no summary");
     let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();

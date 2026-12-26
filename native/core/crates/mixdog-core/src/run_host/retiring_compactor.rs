@@ -41,6 +41,10 @@ impl Compactor for RetiringCompactor {
         self.inner.reduces(request).await
     }
 
+    async fn summary_reduces(&self, request: &CompactRequest<'_>) -> bool {
+        self.inner.summary_reduces(request).await
+    }
+
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
         let copy = matches!(request.trigger, CompactTrigger::Heir(_));
         let output = self.inner.compact(request).await?;

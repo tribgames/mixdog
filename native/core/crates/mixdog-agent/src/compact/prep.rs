@@ -64,12 +64,12 @@ impl PrepLimits {
     }
 
     /// How far before the trigger a summary of a session that grows by `growth` a request starts, in the provider's tokens.
-    /// Only as many whole requests ahead as the verbatim messages may take: a session whose every request is larger than
-    /// that starts none, since none could be swapped in.
+    /// Only as many whole requests ahead as the verbatim messages may take, and at least one: the newest step stands outside
+    /// their room, so a summary followed by a single request fits whatever that request's size.
     fn lead_tokens(&self, growth: u64) -> u64 {
         let (planned, most) = self.tail();
         let growth = growth.max(1);
-        let fitting = (most / growth as f64) as u64 * growth;
+        let fitting = ((most / growth as f64) as u64).max(1) * growth;
         ((planned * PREP_LEAD_SHARE) as u64).max(growth * PREP_LEAD_REQUESTS).min(fitting).min(PREP_MAX_LEAD_TOKENS)
     }
 }
@@ -926,7 +926,7 @@ mod tests {
     }
 
     /// Whatever the limit, the calibration and the growth: a summary that starts still fits when the session goes on growing
-    /// as it did, and none starts later than three requests ahead where one started there still fitted 40% of the target and the
+    /// as it did, one starts at least a request ahead, and none starts later than three requests ahead where one started there still fitted 40% of the target and the
     /// allowance.
     #[test]
     fn a_steadily_growing_session_keeps_its_summary_at_every_limit() {
@@ -948,7 +948,8 @@ mod tests {
                         let at = format!("{window} {limit:?} x{calibration} reserve {reserve} growth {growth}");
                         let kept = |lead: u64| (lead.div_ceil(growth) * growth) as f64 / calibration;
                         let lead = limits.lead_tokens(growth);
-                        assert!(kept(lead) <= limits.tail_tokens() as f64 + 1.0, "{at}: {lead} is thrown away");
+                        assert!(lead <= growth || kept(lead) <= limits.tail_tokens() as f64 + 1.0, "{at}: {lead} is thrown away");
+                        assert!(lead >= growth, "{at}: {lead} starts none");
                         let three = (growth * 3).min(60_000);
                         if kept(three) <= (limits.budget_tokens as f64 * 0.4).min(limits.verbatim_tokens as f64) {
                             assert!(lead >= three, "{at}: {lead} is later than {three}");
@@ -983,14 +984,14 @@ mod tests {
     }
 
     /// On a small limit the lead shrinks with it: a compacted session starts nothing until it nears the trigger again, and
-    /// each compaction gets one summary. One whose every request outgrows the allowance gets none.
+    /// each compaction gets one summary. One whose every request outgrows the allowance starts its own a request ahead.
     #[tokio::test]
     async fn a_small_limit_starts_one_summary_near_each_trigger() {
         let small = limits(64_000, 64_000, None, 0, 1.4);
         assert_eq!(small.trigger_tokens, 34_000);
         let cycle: Vec<u64> = (12..34).map(|k| k * 1_000).collect();
         assert_eq!(starts(&[&cycle[..], &cycle[..]].concat(), small).await, [32_000, 32_000]);
-        assert!(starts(&[10_000, 18_000, 26_000, 33_000], small).await.is_empty());
+        assert_eq!(starts(&[10_000, 18_000, 26_000, 33_000], small).await, [26_000]);
     }
 
     /// The allowance and what it is held against are one unit: a bound taken from the provider-counted trigger was 40% too

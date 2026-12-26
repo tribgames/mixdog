@@ -1758,6 +1758,8 @@ struct CacheEndpoint {
     bodies: Mutex<Vec<Value>>,
     extent: Mutex<(usize, u64)>,
     base_input_tokens: u64,
+    /// Other logs the first step reads beside the old one.
+    logs_beside: usize,
 }
 
 impl Default for CacheEndpoint {
@@ -1768,7 +1770,10 @@ impl Default for CacheEndpoint {
 
 impl CacheEndpoint {
     fn with_input_tokens(base_input_tokens: u64) -> Self {
-        Self { bodies: Mutex::new(Vec::new()), extent: Mutex::new((0, 0)), base_input_tokens }
+        Self { bodies: Mutex::new(Vec::new()), extent: Mutex::new((0, 0)), base_input_tokens, logs_beside: 0 }
+    }
+    fn reading_beside(self, logs_beside: usize) -> Self {
+        Self { logs_beside, ..self }
     }
     /// A model request of the session's turns: it carries the session's tools (a summary request carries none).
     fn main(body: &Value) -> bool {
@@ -1810,6 +1815,7 @@ impl CacheEndpoint {
             call("toolu_c1", "grep")
         };
         let usage = json!({ "input_tokens": self.base_input_tokens, "output_tokens": 1, "cache_read_input_tokens": read, "cache_creation_input_tokens": created, "cache_creation": { "ephemeral_5m_input_tokens": created, "ephemeral_1h_input_tokens": 0 } });
+        let beside = if tool.as_ref().is_some_and(|(id, _)| id == "toolu_c1") { self.logs_beside } else { 0 };
         let start = json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": usage } });
         let (block, delta, stop) = match tool {
             Some((id, name)) => {
@@ -1817,17 +1823,21 @@ impl CacheEndpoint {
             }
             None => (json!({ "type": "text", "text": "" }), json!({ "type": "text_delta", "text": "done" }), "end_turn"),
         };
-        [
-            ("message_start", start),
-            ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": block })),
-            ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": delta })),
-            ("content_block_stop", json!({ "type": "content_block_stop", "index": 0 })),
-            ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": stop }, "usage": { "output_tokens": 2 } })),
-            ("message_stop", json!({ "type": "message_stop" })),
-        ]
-        .iter()
-        .map(|(name, data)| format!("event: {name}\ndata: {data}\n\n"))
-        .collect()
+        let mut blocks = vec![(block, delta)];
+        blocks.extend((0..beside).map(|n| {
+            let arguments = json!({ "pattern": format!("log-{n}") }).to_string();
+            let call = json!({ "type": "tool_use", "id": format!("toolu_beside{n}"), "name": "glob", "input": {} });
+            (call, json!({ "type": "input_json_delta", "partial_json": arguments }))
+        }));
+        let mut events = vec![("message_start", start)];
+        for (index, (block, delta)) in blocks.into_iter().enumerate() {
+            events.push(("content_block_start", json!({ "type": "content_block_start", "index": index, "content_block": block })));
+            events.push(("content_block_delta", json!({ "type": "content_block_delta", "index": index, "delta": delta })));
+            events.push(("content_block_stop", json!({ "type": "content_block_stop", "index": index })));
+        }
+        events.push(("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": stop }, "usage": { "output_tokens": 2 } })));
+        events.push(("message_stop", json!({ "type": "message_stop" })));
+        events.iter().map(|(name, data)| format!("event: {name}\ndata: {data}\n\n")).collect()
     }
 }
 
@@ -1900,6 +1910,15 @@ impl Tool for Held {
 
 const OLD_PAYLOAD: &str = "OLD-PAYLOAD-7f3a ";
 
+/// What `glob` answers, about 3,400 tokens. With [`LOGS_BESIDE`] of them the step that read the old log is larger than the
+/// 11,250 tokens the newest step keeps on this window, and quoted larger than the room for recent work.
+fn other_log() -> String {
+    "OTHER-LOG-2b1c ".repeat(500)
+}
+
+/// The logs a large session reads beside the old one.
+const LOGS_BESIDE: usize = 3;
+
 /// Options controlling owner, compaction settings and context size for cache-expiry tests.
 struct CacheTurns {
     owner: Option<&'static str>,
@@ -1907,6 +1926,7 @@ struct CacheTurns {
     auto_clear: Option<Value>,
     base_input_tokens: u64,
     payload_repeats: usize,
+    logs_beside: usize,
 }
 
 fn cache_thread_header(owner: Option<&str>) -> Value {
@@ -1921,7 +1941,7 @@ fn cache_thread_header(owner: Option<&str>) -> Value {
 /// Two turns of a session through the real turn path, real Anthropic adapter and the run host's compactor, with the
 /// clock moved by `wait_ms` while the second turn's tool runs. Returns the endpoint's model request bodies and the thread.
 async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) {
-    let endpoint = Arc::new(CacheEndpoint::with_input_tokens(opts.base_input_tokens));
+    let endpoint = Arc::new(CacheEndpoint::with_input_tokens(opts.base_input_tokens).reading_beside(opts.logs_beside));
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
     let (waiting, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
     let spec = |name: &str| named_spec(name);
@@ -1929,7 +1949,7 @@ async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) 
         // Builtin names, so the session's tool set offers them.
         Arc::new(Says(spec("grep"), OLD_PAYLOAD.repeat(opts.payload_repeats))),
         Arc::new(Held(spec("list"), waiting.clone(), release.clone())),
-        Arc::new(Says(spec("glob"), "MORE".into())),
+        Arc::new(Says(spec("glob"), other_log())),
         named("Skill"),
     ];
     let world = turn_world_at(
@@ -1989,7 +2009,7 @@ fn answering_pool(payload_repeats: usize) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(Says(named_spec("grep"), OLD_PAYLOAD.repeat(payload_repeats))),
         Arc::new(Held(named_spec("list"), Arc::new(tokio::sync::Notify::new()), release)),
-        Arc::new(Says(named_spec("glob"), "MORE".into())),
+        Arc::new(Says(named_spec("glob"), other_log())),
         named("Skill"),
     ]
 }
@@ -2004,7 +2024,7 @@ enum AfterRestart {
 /// `gap_ms` later, doing `after`. Returns the model request bodies the fresh host sent and its answer to a side question.
 async fn first_turn_then_restart(gap_ms: i64, after: AfterRestart, opts: CacheTurns) -> (Vec<Value>, Option<Value>) {
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
-    let first = Arc::new(CacheEndpoint::with_input_tokens(opts.base_input_tokens));
+    let first = Arc::new(CacheEndpoint::with_input_tokens(opts.base_input_tokens).reading_beside(opts.logs_beside));
     let world = turn_world_at(
         cache_adapter(&first),
         Arc::new(NoMcp),
@@ -2071,16 +2091,16 @@ async fn first_turn_then_restart(gap_ms: i64, after: AfterRestart, opts: CacheTu
 
 /// Two turns of a Lead session separated by `idle_ms` of idle time, through the real turn path, idle auto-clear gate
 /// and live context status meter. Returns the main model request bodies and final thread header.
-async fn idle_lead_turns(idle_ms: i64, base_input_tokens: u64, payload_repeats: usize, auto_clear: Value) -> (Vec<Value>, Value) {
+async fn idle_lead_turns(idle_ms: i64, base_input_tokens: u64, logs_beside: usize, auto_clear: Value) -> (Vec<Value>, Value) {
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
-    let endpoint = Arc::new(CacheEndpoint::with_input_tokens(base_input_tokens));
+    let endpoint = Arc::new(CacheEndpoint::with_input_tokens(base_input_tokens).reading_beside(logs_beside));
     let world = turn_world_at(
         cache_adapter(&endpoint),
         Arc::new(NoMcp),
         Vec::new(),
         false,
         None,
-        Some(answering_pool(payload_repeats)),
+        Some(answering_pool(1_000)),
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),

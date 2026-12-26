@@ -746,8 +746,24 @@ impl HostManualCompaction {
         let Some(compactor) = parts.compactors.compactor(thread, &pass_header(&snapshot.header, false), &rows, input).await else { return };
         let Some(prep) = compactor.summary_prep() else { return };
         compactor.prepare(&messages).await;
-        let (provider, model) = route_of(&snapshot.header);
         let budget = plan.budget as u64;
+        // The auto-clear swaps in no summary that makes the conversation no smaller, however large the prompt and the tools
+        // beside it are.
+        let swap = CompactRequest {
+            messages: &messages,
+            budget_tokens: budget,
+            trigger: CompactTrigger::AutoClear,
+            require_reduction: true,
+            reference_latest_attachments: false,
+            active_turn: false,
+            latest_user_prefix: "",
+            tail_reminder: None,
+            spent: None,
+        };
+        if !compactor.request_media(&messages) && !compactor.summary_reduces(&swap).await {
+            return;
+        }
+        let (provider, model) = route_of(&snapshot.header);
         let can_prepare = compactor.can_prepare_summary();
         let written = messages.clone();
         // A turn that started while this was built takes the thread back, and a switch turned off meanwhile stops it: no fork
