@@ -57,7 +57,13 @@ impl House {
 /// The person agreed to lose `item` with what the question told him.
 fn agreed(item: &StorageItem) -> StorageLoss {
     let some = |count: Option<u32>| count.filter(|count| *count > 0);
-    StorageLoss { id: item.id.clone(), uncommitted: some(item.detail.uncommitted), unmerged: some(item.detail.unmerged), stamp: Some(contents_of(&item.name)) }
+    StorageLoss {
+        id: item.id.clone(),
+        uncommitted: some(item.detail.uncommitted),
+        unmerged: some(item.detail.unmerged),
+        stamp: Some(contents_of(&item.name)),
+        ..StorageLoss::default()
+    }
 }
 
 /// What stands for the work in worktree `id` once it is looked into.
@@ -300,7 +306,16 @@ impl Rig {
                 lock(&news).push(run);
             }
         });
-        House::open(Parts { data: self.data.clone(), lane, keepers, conversations: world, announce, work: Work::new(&CancellationToken::new()) }).await
+        House::open(Parts {
+            data: self.data.clone(),
+            lane,
+            keepers,
+            conversations: world,
+            announce,
+            work: Work::new(&CancellationToken::new()),
+            reserve: Arc::new(Reserve::new(&self.data)),
+        })
+        .await
     }
 
     async fn measured(&self) -> Arc<House> {
@@ -588,6 +603,30 @@ async fn a_run_the_app_ended_in_is_ended_by_the_next_start() {
     assert!(!again.lock().working && after.exists(), "ended once");
 }
 
+/// On a full disk the reserve gives a deletion the room for what it writes first, whether its record finds none or there is less
+/// than the reserve left; with room it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_disk_gives_the_reserve_up_and_the_deletion_goes_on() {
+    use mixdog_fsio::space::GIB;
+    use mixdog_fsio::space::Space;
+    use mixdog_fsio::space::testing::set_space;
+    for (free, is_full, gives) in [(None, true, true), (Some(1024), false, true), (Some(GIB), false, false)] {
+        let rig = Rig::new();
+        set_space(&rig.data, None);
+        Reserve::new(&rig.data).keep(&mixdog_fsio::Unlaned).unwrap();
+        let picture = rig.picture("a red fox", 10_000);
+        let house = rig.measured().await;
+        let items = listed(&house, StorageKind::Media).await;
+        set_space(&rig.data, free.map(|free| Space { free, total: 1000 * GIB }));
+        if is_full {
+            lock(&crate::storage::FULL).push(rig.data.clone());
+        }
+        let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+        assert_eq!((run.state, reasons(&run).len()), (StorageCleanState::Completed, 0), "{free:?}");
+        assert!(!picture.exists() && rig.data.join(mixdog_store::reserve::RESERVE_FILE).exists() != gives, "{free:?}");
+    }
+}
+
 /// Without its record nothing is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_goes_when_the_record_cannot_be_written() {
@@ -610,7 +649,10 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
         json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "projectPath": "/p", "state": "ready", "createdAt": 5,
             "removable": !live && dirty == 0 && unmerged == 0, "ownerLive": live, "dirty": dirty, "unmerged": unmerged, "ignored": 0 })
     };
-    *lock(&rig.world.worktrees) = vec![row("done", 0, 0, false), row("dirty", 2, 0, false), row("live", 0, 0, true)];
+    let mut dirty = row("dirty", 2, 0, false);
+    dirty["files"] = json!(["a.txt"]);
+    dirty["copies"] = json!([".env"]);
+    *lock(&rig.world.worktrees) = vec![row("done", 0, 0, false), dirty, row("live", 0, 0, true)];
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Worktrees).await;
     assert_eq!(items.iter().filter(|item| item.safe).map(|item| item.name.as_str()).collect::<Vec<_>>(), ["done"]);
@@ -619,7 +661,8 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
     assert_eq!((safe.total, safe.items[0].name.as_str(), safe.total_bytes), (1, "done", house.summary().safe_bytes));
 
     let all: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-    assert_eq!(house.preview(&all).await.unwrap().losses, [agreed(named(&items, "dirty"))], "of what can go, what is lost with it");
+    let dirty = StorageLoss { files: vec!["a.txt".into()], copies: vec![".env".into()], ..agreed(named(&items, "dirty")) };
+    assert_eq!(house.preview(&all).await.unwrap().losses, [dirty], "of what can go, what is lost with it");
     let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from([("dirty", StorageRefusal::Uncommitted), ("live", StorageRefusal::Running)]));
     assert!(
@@ -658,6 +701,7 @@ async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
         uncommitted: Some(uncommitted),
         unmerged: Some(unmerged),
         stamp: Some(contents_of("more")),
+        ..StorageLoss::default()
     };
     lock(&rig.world.worktrees)[0]["stamp"] = json!("other work");
     let told = house.preview(&ids).await.unwrap().losses;

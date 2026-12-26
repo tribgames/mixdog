@@ -858,6 +858,33 @@ async fn the_last_copy_of_a_local_file_is_told_as_a_loss() {
     assert!(!copy.exists());
 }
 
+/// The question before a deletion names what goes, five of each kind at most: the files, and apart from them the copies of the
+/// project's local files that were edited here or are the last of their kind. The counts are of all.
+#[tokio::test]
+async fn the_question_names_the_files_and_the_copies_that_go() {
+    let (world, []) = world([]).await;
+    world.ignore(".env*\n*.sqlite\n");
+    for name in [".env", ".env.local"] {
+        std::fs::write(world.repo.join(name), "KEY=one").unwrap();
+    }
+    std::fs::write(world.repo.join(".worktreeinclude"), "copy .env\ncopy .env.local\n").unwrap();
+    commit(&world.repo, "includes");
+    let entry = world.worktrees.create(env_request(&world), &world.cancel).await.unwrap();
+    let path = Path::new(&entry.path);
+    let row =
+        async |chosen: bool| world.worktrees.inspected(Some(&entry.id), chosen, &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
+    std::fs::write(path.join(".env"), "KEY=edited here").unwrap();
+    std::fs::remove_file(world.repo.join(".env.local")).unwrap();
+    std::fs::create_dir_all(path.join("notes")).unwrap();
+    for name in ["f.txt", "e.txt", "d.txt", "app.sqlite", "notes/b.txt", "a.txt"] {
+        std::fs::write(path.join(name), "mine").unwrap();
+    }
+    let told = row(true).await;
+    assert_eq!(told["files"], json!(["a.txt", "app.sqlite", "d.txt", "e.txt", "f.txt"]), "{told}");
+    assert_eq!((&told["copies"], &told["dirty"]), (&json!([".env", ".env.local"]), &json!(8)), "{told}");
+    assert!(row(false).await["files"].is_null());
+}
+
 /// In a copy of the data folder the entries still name the checkouts of the first one: none of its own folders goes by what those are
 /// like.
 #[tokio::test]

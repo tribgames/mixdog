@@ -6527,6 +6527,7 @@
   "Stopping work…": "Đang dừng công việc…",
   "Stopping…": "Đang dừng…",
   "Storage": "Bộ nhớ lưu trữ",
+  "Storage: and {{n}} more": "và {{n}} mục khác",
   "Storage: Total": "Tổng",
   "Stored in a private file": "Lưu trong tệp riêng tư",
   "stored route {{provider}}/{{model}}": "định tuyến đã lưu {{provider}}/{{model}}",

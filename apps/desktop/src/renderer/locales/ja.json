@@ -6527,6 +6527,7 @@
   "Stopping work…": "作業を停止中…",
   "Stopping…": "停止中…",
   "Storage": "ストレージ",
+  "Storage: and {{n}} more": "ほか {{n}} 件",
   "Storage: Total": "合計",
   "Stored in a private file": "非公開ファイルに保存",
   "stored route {{provider}}/{{model}}": "保存済みのルート {{provider}}/{{model}}",

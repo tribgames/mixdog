@@ -227,7 +227,7 @@ pub(crate) fn remove_tree(root: &Path, folder: &Path, last: Last) -> Cleared {
     total
 }
 
-/// The record beside `folder` of the trash: which one it was.
+/// The record earlier versions wrote beside `folder` of the trash: which one it was.
 fn record_of(folder: &Path) -> PathBuf {
     let mut name = folder.as_os_str().to_owned();
     name.push(RECORD);
@@ -242,27 +242,22 @@ fn label_of(name: &str) -> Option<&str> {
 }
 
 /// Renames `folder`, one below `root`, the root of the worktrees, into the trash of `store_root`; the text of the refusal when
-/// it stays.
+/// it stays. The name it gets is all the record of it there is: a full disk has no room for one of its own.
 pub(crate) fn into_trash(root: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let trash = store_root.join(TRASH_DIR);
     let target = trash.join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let record = record_of(&target);
-    let from = folder.strip_prefix(store_root).unwrap_or(folder).to_string_lossy();
     let mut refused = String::new();
     for attempt in 0..=RETRIES {
         for path in [folder, &target] {
             last_check(&Unlaned, root, path, last)?;
         }
         // Made again for every try: a deletion that ends removes the empty trash.
-        let moved = std::fs::create_dir_all(&trash)
-            .and_then(|()| std::fs::write(&record, serde_json::json!({ "folder": from }).to_string()))
-            .and_then(|()| std::fs::rename(folder, &target));
+        let moved = std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target));
         match moved {
             Ok(()) => return Ok(target),
             Err(error) => refused = error.to_string(),
         }
-        let _ = std::fs::remove_file(&record);
         if attempt < RETRIES {
             std::thread::sleep(RETRY_DELAY);
         }
@@ -285,8 +280,8 @@ pub(crate) fn move_to_free(folder: &Path, target: &Path) -> std::io::Result<()> 
     }
 }
 
-/// Whether [`into_trash`] moved `folder` into the trash: by the name it gives, which earlier versions gave without a record. One
-/// whose record tells of another folder is not ours, nor is one that cannot be looked at.
+/// Whether [`into_trash`] moved `folder` into the trash: by the name it gives. One whose record tells of another folder is not
+/// ours, nor is one that cannot be looked at.
 fn moved_by_us(folder: &Path) -> bool {
     let Some(label) = folder.file_name().and_then(|name| name.to_str()).and_then(label_of) else { return false };
     let is_gone = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
@@ -409,16 +404,16 @@ mod tests {
         assert!(!doomed.exists());
     }
 
-    /// Without its record nothing is moved: the name of the folder still fits here, that of the record does not.
+    /// Nothing is written for a folder moved away: the name of a record would not fit here.
     #[test]
-    fn a_folder_whose_record_cannot_be_written_stays() {
+    fn a_folder_moves_where_nothing_can_be_written() {
         let dir = real_tempdir();
         let doomed = dir.path().join("doomed");
         std::fs::create_dir_all(&doomed).unwrap();
         let label = "x".repeat(252 - format!("-{}-{}-0", std::process::id(), now_ms()).len());
-        assert!(into_trash(dir.path(), &doomed, dir.path(), &label, LAST).is_err());
-        assert!(doomed.exists());
-        assert!(into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).is_ok() && !doomed.exists());
+        into_trash(dir.path(), &doomed, dir.path(), &label, LAST).unwrap();
+        assert!(!doomed.exists());
+        assert_eq!(std::fs::read_dir(dir.path().join(TRASH_DIR)).unwrap().count(), 1);
     }
 
     /// Whose the data folder is may change while a busy folder is tried again: nothing goes once it is another core's.

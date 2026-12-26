@@ -6779,6 +6779,7 @@
   "Stopping work…": "Остановка работы…",
   "Stopping…": "Остановка…",
   "Storage": "Хранилище",
+  "Storage: and {{n}} more": "и ещё {{n}}",
   "Storage: Total": "Всего",
   "Stored in a private file": "Хранится в закрытом файле",
   "stored route {{provider}}/{{model}}": "сохранённый маршрут {{provider}}/{{model}}",

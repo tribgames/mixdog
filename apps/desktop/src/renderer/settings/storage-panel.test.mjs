@@ -40,7 +40,7 @@ async function open(t, core) {
   t.after(() => overrideConfirmAction(null));
   const mount = () => act(async () => root.render(React.createElement(StoragePanel)));
   await mount();
-  const dialog = () => document.querySelector('.clean-dialog');
+  const dialog = () => document.querySelector('.mx-dialog-card');
   const row = (name) =>
     [...document.querySelectorAll('.storage-row')].find(
       (element) => element.querySelector('.mixdog-settings__row-title').textContent === name
@@ -60,8 +60,19 @@ async function open(t, core) {
     refuse: () => {
       consent = false;
     },
-    title: () => dialog().querySelector('h3').textContent,
-    submit: () => dialog().querySelector('footer .primary'),
+    agree: () => {
+      consent = true;
+    },
+    /** The question stays open until the answer given back is called. */
+    think: () => {
+      let answer;
+      consent = new Promise((resolve) => {
+        answer = resolve;
+      });
+      return answer;
+    },
+    title: () => [...dialog().querySelectorAll('h2, .mx-chip')].map((part) => part.textContent).join(' '),
+    submit: () => dialog().querySelector('footer .is-primary'),
     click: (element, init = {}) =>
       act(async () =>
         element.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, ...init }))
@@ -85,8 +96,9 @@ const sizeRows = (window) =>
       return this.matches('.clean-item') ? 33 : 0;
     },
   });
-const cleaned = (core) =>
-  core.calls.filter(([method]) => method === 'storage/cleanStorage').map(([, { input }]) => input.ids);
+const sent = (core, method) => core.calls.filter(([called]) => called === method).map(([, { input }]) => input);
+const cleaned = (core) => sent(core, 'storage/cleanStorage').map(({ ids }) => ids);
+const previewed = (core) => sent(core, 'storage/previewStorageClean').map(({ ids }) => ids);
 
 test('the page names every kind with its size; a figure still being taken carries the working mark', async (t) => {
   const core = fakeStorageCore(disk());
@@ -126,7 +138,6 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
     [...page.dialog().querySelectorAll('input')].every((box) => box.checked),
     true
   );
-  assert.equal(document.activeElement, page.dialog().querySelector('footer button'), 'the safe answer holds the focus');
 
   await page.click(page.submit());
   assert.deepEqual(cleaned(core), [['w1', 't1']]);
@@ -182,6 +193,7 @@ test('a kind lists its largest first, disposable ones checked; what is in use sa
   await page.click(page.submit());
   assert.deepEqual(core.calls.at(-1)[1], { input: { ids: ['w1'], kind: 'worktrees' } });
   assert.deepEqual(page.questions, []);
+  assert.deepEqual(previewed(core), [], 'nothing of it is lost');
   assert.equal(button(page.row('Worktrees')).textContent, 'Cancel', 'the run shows on the row it was started from');
 });
 
@@ -208,24 +220,109 @@ test('irreplaceable items are never checked by the app, and a press on them asks
   assert.equal(page.questions[1].split('\n').at(-1), 'No longer shown in 4 conversations', 'each conversation once');
 });
 
-test('what a worktree alone holds is told before it goes, and agreed to for that one alone', async (t) => {
+test('what a worktree alone holds is looked at as he presses, told, and agreed to for that very work', async (t) => {
   const core = fakeStorageCore(disk());
+  // An edited copy of an included file, and the last copy of one, are among the files.
+  const loss = { id: 'w3', uncommitted: 4, unmerged: 3, stamp: 'as it is now' };
+  core.losses.set('w3', loss);
   const page = await open(t, core);
   await page.click(button(page.row('Worktrees')));
   const note = (name) => page.item(name).querySelector('.clean-item-note');
   assert.deepEqual([note('w3').textContent, note('w3').dataset.merged], ['Uncommitted', undefined]);
   assert.deepEqual([note('w1').textContent, note('w1').dataset.merged], ['Merged', '']);
   await page.click(page.item('w3').querySelector('input'));
+  assert.deepEqual(previewed(core), []);
+  page.refuse();
   await page.click(page.submit());
+  assert.deepEqual(previewed(core), [['w1', 'w3']]);
   assert.deepEqual(page.questions[0].split('\n'), [
     'Delete 2 items · 4 GB',
     '3 unmerged commits',
     "Items that can't be restored",
-    'Uncommitted files: 2',
+    'w3 · Uncommitted files: 4',
   ]);
-  assert.deepEqual(core.calls.at(-1)[1], {
-    input: { ids: ['w1', 'w3'], kind: 'worktrees', confirmed: [{ id: 'w3', uncommitted: 2, unmerged: 3 }] },
-  });
+  assert.deepEqual(cleaned(core), [], 'a no deletes nothing');
+  page.agree();
+  core.losses.set('w3', { ...loss, stamp: 'edited again' });
+  await page.click(page.submit());
+  assert.deepEqual(sent(core, 'storage/cleanStorage'), [
+    { ids: ['w1', 'w3'], kind: 'worktrees', confirmed: [{ ...loss, stamp: 'edited again' }] },
+  ]);
+});
+
+test('while the core looks the button turns; a look that fails deletes nothing', async (t) => {
+  const core = fakeStorageCore(disk());
+  const page = await open(t, core);
+  await page.click(button(page.row('Worktrees')));
+  await page.click(page.item('w3').querySelector('input'));
+  const look = core.answers['storage/previewStorageClean'];
+  let answer;
+  core.answers['storage/previewStorageClean'] = (params) =>
+    new Promise((resolve, reject) => {
+      answer = { look: () => resolve(look(params)), fail: () => reject(new Error('no answer')) };
+    });
+  await page.click(page.submit());
+  assert.deepEqual([page.submit().getAttribute('aria-busy'), page.submit().textContent], ['true', 'Checking…']);
+  await page.click(page.submit());
+  await page.press('Escape');
+  await page.press('a', { ctrlKey: true });
+  assert.equal(previewed(core).length, 1, 'one press, one look');
+  assert.equal(page.title(), 'Clean up 2 items · 4 GB', 'the choice he pressed on stands');
+  assert.deepEqual([page.questions, cleaned(core)], [[], []]);
+  await page.tell(() => answer.fail());
+  assert.match(page.dialog().querySelector('.mx-dialog-notes').textContent, /Something went wrong/);
+  assert.equal(page.submit().textContent, 'Clean up');
+  assert.deepEqual([page.questions, cleaned(core)], [[], []]);
+  const decide = page.think();
+  await page.click(page.submit());
+  await page.tell(() => answer.look());
+  assert.equal(page.questions.length, 1);
+  const { disabled, textContent } = page.submit();
+  assert.deepEqual([disabled, textContent, page.submit().getAttribute('aria-busy')], [true, 'Clean up', null]);
+  await page.press('Escape');
+  assert.notEqual(page.dialog(), null, 'it waits for the answer');
+  await page.tell(() => decide(true));
+  assert.equal(cleaned(core).length, 1);
+  assert.equal(page.dialog(), null);
+});
+
+test('the question names each worktree with work that nothing brings back, the largest five and how many more', async (t) => {
+  const dirty = (at, detail) =>
+    storageItem(`w${at}`, 'worktrees', (9 - at) * GB, { safe: false, name: `tree-${at}`, detail });
+  const core = fakeStorageCore([
+    dirty(0, { uncommitted: 0, unmerged: 2, merged: false }),
+    ...[1, 2, 3, 4, 5, 6, 7].map((at) => dirty(at, { uncommitted: at, merged: true })),
+  ]);
+  const page = await open(t, core);
+  await page.click(button(page.row('Worktrees')));
+  await page.click(page.item('Select all').querySelector('input'));
+  page.refuse();
+  await page.click(page.submit());
+  assert.deepEqual(page.questions[0].split('\n').slice(1), [
+    '2 unmerged commits',
+    "Items that can't be restored",
+    ...[1, 2, 3, 4, 5].map((at) => `tree-${at} · Uncommitted files: ${at}`),
+    'and 2 more',
+  ]);
+});
+
+test('a worktree that is not what was listed any more is agreed to by nobody, and stays as changed', async (t) => {
+  const core = fakeStorageCore([
+    ...disk(),
+    storageItem('w4', 'worktrees', 2 * GB, { safe: false, detail: { uncommitted: 1, merged: true } }),
+  ]);
+  core.losses.set('w3', null);
+  const page = await open(t, core);
+  await page.click(button(page.row('Worktrees')));
+  await page.click(page.item('Select all').querySelector('input'));
+  await page.click(page.submit());
+  assert.match(page.questions[0], /^Delete 3 items · 6 GB\nItems that can't be restored\nw4 · Uncommitted files: 1$/);
+  assert.deepEqual(sent(core, 'storage/cleanStorage')[0].confirmed, [
+    { id: 'w4', uncommitted: 1, stamp: 'work in w4' },
+  ]);
+  const failures = [{ id: 'w3', kind: 'worktrees', name: 'w3', reason: 'changed' }];
+  await page.tell(() => core.step({ state: 'completed', done: 3, failures }));
+  assert.equal(page.row('Worktrees').querySelector('li').textContent, 'w3Changed since');
 });
 
 test('a run that ended on its way says that it stopped, what went and what stayed', async (t) => {
@@ -271,15 +368,22 @@ test('Retry asks about, and sends, one list: what stayed and is still there', as
   const retry = () =>
     page.click([...page.row('Total').querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
   await page.tell(() => core.step({ runId: 'a', startedAt: 1, state: 'completed', total: 5, done: 5, failures }));
+  const decide = page.think();
   await retry();
+  const again = [...page.row('Total').querySelectorAll('button')].find((each) => each.textContent === 'Retry');
+  assert.deepEqual([again.disabled, again.getAttribute('aria-busy')], [true, null], 'locked behind the question');
+  await page.tell(() => decide(true));
   assert.deepEqual(page.questions[0].split('\n'), [
     'Delete 3 items · 6.5 GB',
     '3 unmerged commits',
     "Items that can't be restored",
-    'Uncommitted files: 2',
+    'w3 · Uncommitted files: 2',
   ]);
   assert.deepEqual(core.calls.at(-1)[1], {
-    input: { ids: ['t1', 'w3', 'w2'], confirmed: [{ id: 'w3', uncommitted: 2, unmerged: 3 }] },
+    input: {
+      ids: ['t1', 'w3', 'w2'],
+      confirmed: [{ id: 'w3', uncommitted: 2, unmerged: 3, stamp: 'work in w3' }],
+    },
   });
 });
 
@@ -341,7 +445,7 @@ test('a list measured anew under the open popup shows each item once, and never 
   change('w6');
   core.held.set(idOf('w5'), tree('w5', 6 * GB));
   await page.tell(() => core.measure(false));
-  assert.equal(page.title(), 'Clean up 1 item · 1 GB1 new item');
+  assert.equal(page.title(), 'Clean up 1 item · 1 GB 1 new item');
   assert.deepEqual(listed(page), [
     ['Select all', '', false],
     ['w1', 'Uncommitted · Changed since', false],
@@ -372,10 +476,10 @@ test('"Select all" covers what was there when it was pressed', async (t) => {
   core.held.set('c2', storageItem('c2', 'conversations', 2 * MB));
   core.held.set('c3', storageItem('c3', 'conversations', 1 * MB));
   await page.tell(() => core.measure(false));
-  assert.equal(page.title(), 'Clean up 1 item · 3 MB1 new item');
+  assert.equal(page.title(), 'Clean up 1 item · 3 MB 1 new item');
   assert.equal(page.item('Select all').querySelector('input').indeterminate, true);
   await page.click(page.item('Select all').querySelector('input'));
-  assert.equal(page.title(), 'Clean up 3 items · 6 MB1 new item', 'pressed again it covers the new ones too');
+  assert.equal(page.title(), 'Clean up 3 items · 6 MB 1 new item', 'pressed again it covers the new ones too');
 });
 
 test('over all kinds the new ones stand apart by kind, and a list read in part calls no unread row new', async (t) => {
@@ -434,8 +538,9 @@ test('Shift checks the range between two presses, the arrows walk, Ctrl+A checks
   assert.equal(box('c1').tabIndex, 0);
   await page.press('ArrowUp');
   assert.equal(document.activeElement, box('c0'));
+  await act(async () => page.dialog().focus());
   await page.press('a', { ctrlKey: true });
-  assert.equal(page.title(), 'Clean up 6 items · 39 MB');
+  assert.equal(page.title(), 'Clean up 6 items · 39 MB', 'from anywhere in the popup');
 });
 
 test('a list of thousands mounts the rows in view, and "Select all" takes as many as one run does and tells the rest', async (t) => {

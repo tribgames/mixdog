@@ -23,6 +23,13 @@ export function fakeStorageCore(items = []) {
   const calls = [];
   /** The conversations that show an item, by its id. */
   const shownIn = new Map();
+  /** What goes with a worktree, by its id: what its row tells when not set, null once it is not what was listed. */
+  const losses = new Map();
+  const lossOf = ({ id, detail: { uncommitted, unmerged } }) => {
+    if (losses.has(id)) return losses.get(id);
+    if (!uncommitted && !unmerged) return null;
+    return { id, ...(uncommitted ? { uncommitted } : {}), ...(unmerged ? { unmerged } : {}), stamp: `work in ${id}` };
+  };
   let run;
   let measuring = false;
   const bytesOf = (list) => list.reduce((sum, { bytes }) => sum + bytes, 0);
@@ -68,7 +75,8 @@ export function fakeStorageCore(items = []) {
     'storage/previewStorageClean': ({ input: { ids } }) => {
       const chosen = [...held.values()].filter((item) => ids.includes(item.id) && !item.inUse);
       const conversations = new Set(chosen.flatMap(({ id }) => shownIn.get(id) ?? [])).size;
-      return { count: chosen.length, bytes: bytesOf(chosen), conversations };
+      const lost = chosen.flatMap((item) => lossOf(item) ?? []);
+      return { count: chosen.length, bytes: bytesOf(chosen), conversations, ...(lost.length ? { losses: lost } : {}) };
     },
     'storage/cleanStorage': ({ input: { ids, kind } }) => {
       const chosen = new Set(ids);
@@ -104,6 +112,7 @@ export function fakeStorageCore(items = []) {
     calls,
     held,
     shownIn,
+    losses,
     answers,
     link: {
       call: async (method, params) => {

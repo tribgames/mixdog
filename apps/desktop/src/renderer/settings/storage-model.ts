@@ -1,7 +1,7 @@
 import type {
+  StorageCleanPreview,
   StorageItem,
   StorageKind,
-  StorageLoss,
   StorageRefusal,
 } from '../../../../../packages/protocol/src/index.ts';
 import { t } from '../i18n';
@@ -119,26 +119,29 @@ export function pickedItems(
   return { picked, beyond };
 }
 
-/** What a worktree alone holds, as its row has it: it goes only once this was told and agreed to. */
-export function ownWork({ id, detail: { uncommitted, unmerged } }: StorageItem): StorageLoss | null {
-  if (!uncommitted && !unmerged) return null;
-  return { id, ...(uncommitted ? { uncommitted } : {}), ...(unmerged ? { unmerged } : {}) };
-}
+/** Something in a worktree is nowhere else: only the core, looking now, tells what goes with it. */
+export const holdsWork = ({ detail: { uncommitted, unmerged } }: StorageItem): boolean =>
+  Boolean(uncommitted || unmerged);
 
-/** The second question, before `items` go; empty when nothing of them is missed. `conversations`: how many show a picture or
- *  video of them. */
-export function lossQuestion(items: readonly StorageItem[], conversations = 0): string {
+/** Worktrees the question names; the rest it only counts. */
+const NAMED = 5;
+
+/** The second question, before `items` go; empty when nothing of them is missed. `shown`: what the core tells of them. */
+export function lossQuestion(items: readonly StorageItem[], shown?: StorageCleanPreview): string {
   const kinds = new Map<StorageKind, number>();
-  let [uncommitted, unmerged] = [0, 0];
-  for (const item of items) {
-    if (isLostKind(item.kind)) kinds.set(item.kind, (kinds.get(item.kind) ?? 0) + 1);
-    const own = ownWork(item);
-    uncommitted += own?.uncommitted ?? 0;
-    unmerged += own?.unmerged ?? 0;
-  }
+  for (const { kind } of items) if (isLostKind(kind)) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  const conversations = kinds.has('media') ? (shown?.conversations ?? 0) : 0;
   const attached = kinds.get('attachments') ?? 0;
   kinds.delete('attachments');
   const total = (kind: string, count: number) => t('{{kind}}: {{total}}', { kind, total: count });
+  const losses = new Map(shown?.losses?.map((loss) => [loss.id, loss]));
+  let unmerged = 0;
+  const trees: string[] = [];
+  for (const item of items) {
+    const loss = losses.get(item.id);
+    unmerged += loss?.unmerged ?? 0;
+    if (loss?.uncommitted) trees.push(`${itemName(item)} · ${total(t('Uncommitted files'), loss.uncommitted)}`);
+  }
   // The commits of a deleted worktree stay in git, an attached file in its conversations.
   const back = [
     ...(attached ? [total(storageKindLabel('attachments'), attached)] : []),
@@ -146,7 +149,8 @@ export function lossQuestion(items: readonly StorageItem[], conversations = 0): 
   ];
   const gone = [
     ...[...kinds].map(([kind, count]) => total(storageKindLabel(kind), count)),
-    ...(uncommitted ? [total(t('Uncommitted files'), uncommitted)] : []),
+    ...trees.slice(0, NAMED),
+    ...(trees.length > NAMED ? [t('Storage: and {{n}} more', { n: trees.length - NAMED })] : []),
   ];
   if (!back.length && !gone.length) return '';
   return [

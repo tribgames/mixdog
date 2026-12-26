@@ -6527,6 +6527,7 @@
   "Stopping work…": "正在停止工作…",
   "Stopping…": "正在停止…",
   "Storage": "儲存空間",
+  "Storage: and {{n}} more": "另有 {{n}} 個",
   "Storage: Total": "總計",
   "Stored in a private file": "儲存於私人檔案",
   "stored route {{provider}}/{{model}}": "已儲存的路由 {{provider}}/{{model}}",

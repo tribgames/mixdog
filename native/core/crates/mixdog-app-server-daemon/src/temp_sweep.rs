@@ -457,10 +457,8 @@ impl TempSweeper {
         let job = move |lane: &InLane<MaintenanceIo>| {
             let holds = |folder: &Path| {
                 let Some(temp) = CommandTemp::of(lane, folder) else { return false };
-                let filled = |dir: PathBuf| {
-                    mixdog_statefile::link_below(lane, &data, &dir).is_none()
-                        && mixdog_fsio::read_dir(lane, &dir).is_ok_and(|mut entries| entries.next().is_some())
-                };
+                let filled =
+                    |dir: PathBuf| !is_linked(lane, &data, &dir) && mixdog_fsio::read_dir(lane, &dir).is_ok_and(|mut entries| entries.next().is_some());
                 filled(temp.dir()) || filled(temp.taken_out())
             };
             let folders = ids.into_iter().filter_map(|id| session_scratch_dir(&data, &id).map(|folder| (id, folder)));
@@ -638,13 +636,18 @@ fn mounted(mounts: Option<&[PathBuf]>, path: &Path) -> bool {
     mounts.is_none_or(|mounts| mounts.iter().any(|point| point.starts_with(path)))
 }
 
+/// Whether `path` of the data folder `data` is behind a link below the root of its kind, which itself the person may keep elsewhere.
+pub(crate) fn is_linked(lane: &InLane<MaintenanceIo>, data: &Path, path: &Path) -> bool {
+    mixdog_statefile::link_below(lane, &mixdog_statefile::kind_root(data, path), path).is_some()
+}
+
 /// What the TEMP of the scratch folder `scratch` holds, with sizes and latest changes where `measured`. Nothing through a link,
 /// and no entry something is mounted in.
 fn held(lane: &InLane<MaintenanceIo>, data: &Path, scratch: &Path, measured: bool, now: SystemTime) -> Held {
     let mut found = Held::default();
     let Some(mut temp) = CommandTemp::of(lane, scratch) else { return found };
     let dir = temp.dir();
-    if mixdog_statefile::link_below(lane, data, &dir).is_some() {
+    if is_linked(lane, data, &dir) {
         return found;
     }
     // The real path, which on Windows reaches below the path limit.
@@ -695,7 +698,7 @@ fn measure(lane: &InLane<MaintenanceIo>, path: PathBuf) -> Option<(u64, SystemTi
 /// Moves `names` from `dir` to `out`. One that cannot move is in use or was mounted on: it stays.
 fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, out: &Path, names: &[OsString]) {
     let _ = mixdog_fsio::create_dir(lane, out);
-    if [dir, out].into_iter().any(|folder| mixdog_statefile::link_below(lane, data, folder).is_some()) {
+    if [dir, out].into_iter().any(|folder| is_linked(lane, data, folder)) {
         return;
     }
     let (Ok(dir), Ok(out)) = (mixdog_fsio::canonicalize(lane, dir), mixdog_fsio::canonicalize(lane, out)) else { return };
@@ -782,7 +785,7 @@ fn results(lane: &InLane<MaintenanceIo>, data: &Path) -> Vec<(String, Vec<(PathB
     let mut found = Vec::new();
     for segment in mixdog_statefile::list_dir(lane, &root).unwrap_or_default() {
         let folder = root.join(&segment);
-        if safe_segment(&segment) != segment || mixdog_statefile::link_below(lane, data, &folder).is_some() {
+        if safe_segment(&segment) != segment || is_linked(lane, data, &folder) {
             continue;
         }
         let Ok(listed) = mixdog_fsio::read_dir(lane, &folder) else { continue };

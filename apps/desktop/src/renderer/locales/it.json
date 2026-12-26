@@ -6694,6 +6694,7 @@
   "Stopping work…": "Interruzione del lavoro…",
   "Stopping…": "Interruzione…",
   "Storage": "Archiviazione",
+  "Storage: and {{n}} more": "e altri {{n}}",
   "Storage: Total": "Totale",
   "Stored in a private file": "Salvata in un file privato",
   "stored route {{provider}}/{{model}}": "route salvata: {{provider}}/{{model}}",

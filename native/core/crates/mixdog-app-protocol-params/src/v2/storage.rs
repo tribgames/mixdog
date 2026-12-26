@@ -244,6 +244,15 @@ pub struct StorageLoss {
     /// Commits the branch it came from lacks; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmerged: Option<u32>,
+    /// The first of those `uncommitted` counts that are no `copies`, by their paths below the worktree: at most five, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<Vec<String>>"))]
+    pub files: Vec<String>,
+    /// The first of those `uncommitted` counts that are included files (`.env` and the like) edited here, or the last of their
+    /// kind as the project changed or lost its own: at most five, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<Vec<String>>"))]
+    pub copies: Vec<String>,
     /// Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,

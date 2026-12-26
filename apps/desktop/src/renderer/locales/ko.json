@@ -6527,6 +6527,7 @@
   "Stopping work…": "작업을 멈추는 중…",
   "Stopping…": "중지하는 중…",
   "Storage": "스토리지",
+  "Storage: and {{n}} more": "외 {{n}}개",
   "Storage: Total": "전체",
   "Stored in a private file": "비공개 파일에 저장",
   "stored route {{provider}}/{{model}}": "저장된 라우트 {{provider}}/{{model}}",

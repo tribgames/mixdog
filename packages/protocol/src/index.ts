@@ -7284,6 +7284,15 @@ uncommitted?: number,
  */
 unmerged?: number,
 /**
+ * The first of those `uncommitted` counts that are no `copies`, by their paths below the worktree: at most five, sorted.
+ */
+files?: Array<string>,
+/**
+ * The first of those `uncommitted` counts that are included files (`.env` and the like) edited here, or the last of their
+ * kind as the project changed or lost its own: at most five, sorted.
+ */
+copies?: Array<string>,
+/**
  * Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.
  */
 stamp?: string, };

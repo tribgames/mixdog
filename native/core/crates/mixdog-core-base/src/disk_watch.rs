@@ -15,6 +15,7 @@ use mixdog_fsio::space::Volume;
 use mixdog_fsio::space::volume_of;
 use mixdog_fsio::space::volume_space;
 use mixdog_rt::CancellationToken;
+use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
 use mixdog_store::reserve::Reserve;
@@ -110,7 +111,7 @@ pub struct DiskWatchDeps {
     /// A number that is another one once some session worked.
     pub worked: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub now: Clock,
-    /// The log's reserve, made again by the check that finds ample room for it.
+    /// The log's reserve, given to the clean-up of a full drive and made again by the check that finds ample room for it.
     pub reserve: Option<(Arc<Reserve>, MaintenanceIo)>,
 }
 
@@ -181,6 +182,13 @@ impl DiskWatch {
             if helpers.is_empty() || !self.may_reclaim(&drive) {
                 continue;
             }
+            if drive.data {
+                self.with_reserve(|reserve, lane| {
+                    reserve.make_room(lane);
+                    Ok(())
+                })
+                .await;
+            }
             let mut freed = 0u64;
             for reclaimer in helpers {
                 if cancel.is_cancelled() {
@@ -195,7 +203,7 @@ impl DiskWatch {
             }
         }
         self.tell();
-        self.keep_reserve().await;
+        self.with_reserve(|reserve, lane| reserve.keep(lane)).await;
         let near = |drive: &Drive| drive.space.free < drive.space.low_mark().saturating_mul(2);
         if drives.iter().any(near) { CHECK_EVERY_NEAR } else { CHECK_EVERY }
     }
@@ -248,9 +256,9 @@ impl DiskWatch {
         }
     }
 
-    async fn keep_reserve(&self) {
+    async fn with_reserve(&self, job: impl FnOnce(&Reserve, &InLane<MaintenanceIo>) -> std::io::Result<()> + Send + 'static) {
         let Some((reserve, lane)) = self.deps.reserve.clone() else { return };
-        let Ok(job) = lane.submit(&CancellationToken::new(), move |lane| reserve.keep(lane)) else { return };
+        let Ok(job) = lane.submit(&CancellationToken::new(), move |lane| job(&reserve, lane)) else { return };
         if let Ok(Err(error)) = job.await {
             mixdog_rt::node_stderr!("[disk-watch] the disk reserve was not made: {error}");
         }
@@ -563,6 +571,39 @@ mod tests {
         });
         watch.check(&CancellationToken::new()).await;
         assert!(dir.path().join(mixdog_store::reserve::RESERVE_FILE).exists());
+    }
+
+    /// On a full drive the reclaimers find the room the reserve held.
+    #[tokio::test]
+    async fn a_full_drive_gives_the_reserve_to_the_reclaimers() {
+        struct Sees(PathBuf, Mutex<Vec<bool>>);
+        #[async_trait]
+        impl Reclaim for Sees {
+            async fn reclaim_for_space(&self, _cancel: &CancellationToken) -> u64 {
+                self.1.lock().unwrap().push(self.0.exists());
+                0
+            }
+        }
+        for (free, there) in [(GIB, true), (0, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let lane = mixdog_rt::testing::tokens().maintenance_io;
+            let reserve = Arc::new(Reserve::new(dir.path()));
+            mixdog_fsio::space::testing::set_space(dir.path(), None);
+            reserve.keep(&mixdog_fsio::Unlaned).unwrap();
+            mixdog_fsio::space::testing::set_space(dir.path(), Some(Space { free, total: TOTAL }));
+            let sees = Arc::new(Sees(dir.path().join(mixdog_store::reserve::RESERVE_FILE), Mutex::default()));
+            let mut watch = DiskWatch::new(DiskWatchDeps {
+                probe: Arc::new(DrivesInUse { data_dir: dir.path().to_path_buf(), folders: Arc::new(Vec::new), lane }),
+                reclaimers: vec![sees.clone()],
+                notices: Arc::new(Told::default()),
+                dismissed: Arc::new(|| None),
+                worked: Arc::new(|| 0),
+                now: Arc::new(|| 0),
+                reserve: Some((reserve, lane)),
+            });
+            watch.check(&CancellationToken::new()).await;
+            assert_eq!(*sees.1.lock().unwrap(), [there], "{free} free");
+        }
     }
 
     /// One volume met by two paths is one drive, the data directory's marked as the one the cleaners help.

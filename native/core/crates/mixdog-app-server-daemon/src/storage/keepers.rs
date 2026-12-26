@@ -15,6 +15,7 @@ use mixdog_ai::providers::antigravity_cli::SessionFiles;
 use mixdog_ai::providers::antigravity_cli::StoredSession;
 use mixdog_app_protocol::v2::storage::StorageItemDetail;
 use mixdog_app_protocol::v2::storage::StorageKind;
+use mixdog_app_protocol::v2::storage::StorageLoss;
 use mixdog_app_protocol::v2::storage::StorageOwner;
 use mixdog_app_protocol::v2::storage::StorageRefusal;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
@@ -190,7 +191,8 @@ pub trait Keeper: Send + Sync {
         listed
     }
     /// The work that would be lost with the item, looked at now, and what the item is like now ([`Found::stamp`]).
-    async fn loss(&self, _subject: &str, _around: &Around, _cancel: &CancellationToken) -> Option<(String, Loss)> {
+    /// The item's id is the caller's to add.
+    async fn loss(&self, _subject: &str, _around: &Around, _cancel: &CancellationToken) -> Option<(String, StorageLoss)> {
         None
     }
     /// Deletes the item, if it is the one that was listed and nothing uses it. One that is gone already is deleted.
@@ -305,13 +307,21 @@ impl Keeper for Worktrees {
         Ok(rows.iter().filter_map(|row| Self::found(row, around)).collect())
     }
 
-    async fn loss(&self, subject: &str, around: &Around, cancel: &CancellationToken) -> Option<(String, Loss)> {
+    async fn loss(&self, subject: &str, around: &Around, cancel: &CancellationToken) -> Option<(String, StorageLoss)> {
         let row = self.0.inspected_one(subject, true, cancel).await.ok()??;
         let found = Self::found(&row, around).filter(|found| found.in_use.is_none())?;
-        let count = |count: Option<u32>| count.map(u64::from);
-        let loss =
-            Loss { uncommitted: count(found.detail.uncommitted)?, unmerged: count(found.detail.unmerged)?, stamp: row["work"].as_str().map(str::to_owned) };
-        (loss.uncommitted > 0 || loss.unmerged > 0).then_some((found.stamp, loss))
+        let (uncommitted, unmerged) = (found.detail.uncommitted?, found.detail.unmerged?);
+        let some = |count: u32| (count > 0).then_some(count);
+        let names = |key: &str| row[key].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_owned)).collect();
+        let loss = StorageLoss {
+            id: String::new(),
+            uncommitted: some(uncommitted),
+            unmerged: some(unmerged),
+            files: names("files"),
+            copies: names("copies"),
+            stamp: row["work"].as_str().map(str::to_owned),
+        };
+        (uncommitted > 0 || unmerged > 0).then_some((found.stamp, loss))
     }
 
     async fn remove(&self, removal: &Removal<'_>) -> Result<(), Refused> {

@@ -1338,6 +1338,7 @@ pub struct StoragePage {
     pub temps: tokio::sync::watch::Sender<Option<Arc<crate::temp_sweep::TempSweeper>>>,
     /// The page's work, the temporary-file sweeps and what the low-disk check asks of them.
     pub work: Arc<crate::storage::Work>,
+    pub reserve: Arc<mixdog_store::reserve::Reserve>,
 }
 
 /// How long the code graph helper may take to drain before it is killed, when it retires idle and at the stop: the budget the
@@ -1657,8 +1658,8 @@ impl Real {
         let others = keepers.iter().flat_map(|keeper| keeper.roots().iter().copied()).collect();
         // Told early: it needs no more than the names of the folders and their sizes.
         keepers.insert(0, Arc::new(keepers::Rest { data: data.clone(), lane, others }));
-        let (announce, work) = (self.storage.announce.clone(), self.storage.work.clone());
-        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce, work };
+        let (announce, work, reserve) = (self.storage.announce.clone(), self.storage.work.clone(), self.storage.reserve.clone());
+        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce, work, reserve };
         let _ = self.storage.house.set(crate::storage::house::House::open(parts).await);
     }
 
@@ -4933,7 +4934,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             },
             worked: Arc::new(mixdog_store::log_epoch::latest),
             now: now_ms.clone(),
-            reserve: Some((disk_reserve, b.tokens.maintenance_io)),
+            reserve: Some((disk_reserve.clone(), b.tokens.maintenance_io)),
         });
         drop(mixdog_rt::spawn("disk-watch", mixdog_rt::TaskClass::Work, watch.run(config.changes(), maintenance_stop.clone())));
     }
@@ -6082,7 +6083,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
     ));
     builder.register(projects.clone())?;
-    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news, temps: late_temps, work: storage_work };
+    let storage = StoragePage {
+        house: Arc::default(),
+        projects,
+        media: storage_media,
+        announce: storage_news,
+        temps: late_temps,
+        work: storage_work,
+        reserve: disk_reserve,
+    };
     let storage_ops = domain_inputs.scopes.scopes("storage").map_err(ComposeError::ComposeDomains)?;
     builder.register(Arc::new(crate::storage::service::StorageService::new(storage.house.clone(), storage_ops)))?;
     let thread_scm = Arc::new(

@@ -271,11 +271,7 @@ impl ScratchReaper {
     pub async fn folders(&self, cancel: &CancellationToken) -> Vec<String> {
         let data = self.data_dir.clone();
         let job = move |lane: &mixdog_rt::InLane<mixdog_rt::MaintenanceIo>| {
-            let scratch = data.join("scratch");
-            if mixdog_statefile::link_below(lane, &data, &scratch).is_some() {
-                return Vec::new();
-            }
-            let mut names = mixdog_statefile::list_dir(lane, &scratch).unwrap_or_default();
+            let mut names = mixdog_statefile::list_dir(lane, &data.join("scratch")).unwrap_or_default();
             names.retain(|name| Self::is_session_folder(name));
             names
         };
@@ -595,12 +591,12 @@ mod tests {
         mixdog_statefile::own(data, Arc::new(move || owner.revalidate().is_ok()));
         let reaper = |data: &std::path::Path| ScratchReaper::new(data, mixdog_rt::testing::tokens().maintenance_io);
         let (ids, live) = (["sess_stored".to_owned()], CancellationToken::new());
-        // The whole data folder may be one the person moved.
+        // The whole data folder may be one the person moved, and so may the folder in it.
         let (moved, linked) = (tmp.path().join("moved"), tmp.path().join("linked"));
         link_dir(data, &moved);
         std::fs::create_dir(&linked).unwrap();
         link_dir(&data.join("scratch"), &linked.join("scratch"));
-        assert!(reaper(&linked).folders(&live).await.is_empty(), "what a link leads to is not listed");
+        assert_eq!(reaper(&linked).folders(&live).await, reaper(data).folders(&live).await);
         let gone_name = gone.file_name().unwrap().to_string_lossy().into_owned();
         let within = tmp.path().join("within");
         std::fs::create_dir_all(within.join("scratch")).unwrap();

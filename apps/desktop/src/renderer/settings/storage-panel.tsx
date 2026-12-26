@@ -63,14 +63,14 @@ function StorageStayed({
   busy: boolean;
   place: StoragePlace;
 }) {
-  const [asking, setAsking] = useState(false);
+  const [step, setStep] = useState<'' | 'looking' | 'asking'>('');
   // One that changed is another item now, for a new choice from the list.
   const again = run.failures.filter(({ reason }) => reason !== 'changed' && reason !== 'kept');
   const retry = () => {
-    setAsking(true);
-    cleanAgain(again, place)
+    setStep('looking');
+    cleanAgain(again, place, () => setStep('asking'))
       .catch(failed)
-      .finally(() => setAsking(false));
+      .finally(() => setStep(''));
   };
   const unnamed = count - run.failures.length;
   return (
@@ -78,7 +78,7 @@ function StorageStayed({
       <div>
         <strong data-refused={run.failed > 0 ? '' : undefined}>{t('{{count}} items left', { count })}</strong>
         {again.length > 0 && (
-          <Button disabled={busy || asking} onClick={retry}>
+          <Button busy={step === 'looking'} disabled={busy || step !== ''} onClick={retry}>
             {t('Retry')}
           </Button>
         )}

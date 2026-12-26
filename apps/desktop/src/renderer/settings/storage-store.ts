@@ -12,7 +12,7 @@ import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
 import { storageLink } from '../storage-link';
 import { WordedError } from '../worded-error';
-import { lossQuestion, MAX_PAGE, ownWork } from './storage-model';
+import { holdsWork, lossQuestion, MAX_PAGE } from './storage-model';
 
 /** The row a deletion was started from: the first card, or a kind's. */
 export type StoragePlace = 'all' | StorageKind;
@@ -93,32 +93,36 @@ export function useStorage(active: boolean): StorageState {
 export const isCleaning = (run: StorageCleanRun | null): boolean =>
   run?.state === 'running' || run?.state === 'stopping';
 
-/** Starts the deletion of `items`, asking once more where something of them is missed; false when the answer was no. `beyond`:
- *  the choice holds more than one run takes. */
+/** Starts the deletion of `items`, asking once more where something of them is missed; false when the answer was no.
+ *  `onLooked`: what they come to is known, and only the question or the start is left. `beyond`: the choice holds more than
+ *  one run takes. */
 export async function cleanStorage(
   items: readonly StorageItem[],
   place: StoragePlace,
+  onLooked: () => void,
   beyond = false
 ): Promise<boolean> {
-  const confirmed = items.flatMap((item) => ownWork(item) ?? []);
-  const input = {
-    ids: items.map(({ id }) => id),
-    ...(place === 'all' ? {} : { kind: place }),
-    ...(confirmed.length ? { confirmed } : {}),
-  };
-  const shown = items.some(({ kind }) => kind === 'media')
+  const input = { ids: items.map(({ id }) => id), ...(place === 'all' ? {} : { kind: place }) };
+  const shown = items.some((item) => item.kind === 'media' || holdsWork(item))
     ? await storageLink().call('storage/previewStorageClean', { input })
-    : null;
-  const question = lossQuestion(items, shown?.conversations);
+    : undefined;
+  onLooked();
+  const question = lossQuestion(items, shown);
   if (question && !(await confirmAction(question, { danger: true, confirmLabel: t('Delete') }))) return false;
-  const { started, run, left } = await storageLink().call('storage/cleanStorage', { input });
+  const { started, run, left } = await storageLink().call('storage/cleanStorage', {
+    input: { ...input, ...(shown?.losses?.length ? { confirmed: shown.losses } : {}) },
+  });
   put({ run: laterRun(run), ...(started ? { left: beyond ? { runId: run.runId, count: left } : null } : {}) });
   if (!started) throw new WordedError(t('Another cleanup is running.'));
   return true;
 }
 
 /** Tries again what stayed of a run, as it is listed now. What is not listed any more is another item, for a new choice. */
-export async function cleanAgain(failures: readonly StorageCleanFailure[], place: StoragePlace): Promise<void> {
+export async function cleanAgain(
+  failures: readonly StorageCleanFailure[],
+  place: StoragePlace,
+  onLooked: () => void
+): Promise<void> {
   const missing = new Set(failures.map(({ id }) => id));
   const items = new Map<string, StorageItem>();
   for (const kind of new Set(failures.flatMap((failure) => failure.kind ?? []))) {
@@ -134,7 +138,8 @@ export async function cleanAgain(failures: readonly StorageCleanFailure[], place
   if (!items.size) throw new WordedError(t('Nothing to clean up.'));
   await cleanStorage(
     failures.flatMap(({ id }) => items.get(id) ?? []),
-    place
+    place,
+    onLooked
   );
 }
 

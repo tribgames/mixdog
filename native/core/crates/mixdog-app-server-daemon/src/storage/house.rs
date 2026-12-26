@@ -28,10 +28,12 @@ use mixdog_app_protocol::v2::storage::StorageSummary;
 use mixdog_core_api::CoreError;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::invalid;
+use mixdog_fsio::space::is_disk_full;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_rt::time::Instant;
 use mixdog_rt::time::wall_now_ms;
+use mixdog_store::reserve::Reserve;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
@@ -96,6 +98,8 @@ pub struct Parts {
     pub announce: Arc<dyn Fn(News) + Send + Sync>,
     /// What everything here runs in: it ends with the app.
     pub work: Arc<Work>,
+    /// Given to a deletion on a full disk, which frees more than it writes but writes first.
+    pub reserve: Arc<Reserve>,
 }
 
 /// The last measurement, in its file as it is.
@@ -483,8 +487,7 @@ impl House {
         if hash_of(&stamp, STAMP_DIGITS) != hash {
             return None;
         }
-        let told = |count: u64| (count > 0).then(|| u32::try_from(count).unwrap_or(u32::MAX));
-        Some(StorageLoss { id: id.to_owned(), uncommitted: told(loss.uncommitted), unmerged: told(loss.unmerged), stamp: loss.stamp })
+        Some(StorageLoss { id: id.to_owned(), ..loss })
     }
 
     fn keeper(&self, tag: &str) -> Option<&Arc<dyn Keeper>> {
@@ -795,7 +798,15 @@ impl House {
         let mut logs = self.logs.lock().await;
         let (journal, owed) = (self.journal.clone(), self.lock().owed.clone());
         let line = Line::Run { run: run.run_id.clone(), kind: run.kind, at: run.started_at, items: items.clone(), left };
-        let started = self.owned(&CancellationToken::new(), move |lane| journal.start(lane, &line, owed)).await;
+        let reserve = self.parts.reserve.clone();
+        let begin = move |lane: &InLane<MaintenanceIo>| {
+            reserve.make_room(lane);
+            match journal.start(lane, &line, owed.clone()) {
+                Err(error) if is_disk_full(&error) && reserve.release() => journal.start(lane, &line, owed),
+                started => started,
+            }
+        };
+        let started = self.owned(&CancellationToken::new(), begin).await;
         let ended = if matches!(started, Some(Ok(()))) {
             self.each(&mut logs, &items, cancel).await
         } else {
@@ -1023,6 +1034,12 @@ impl House {
             }
         }
         let mut logs = self.logs.lock().await;
+        let reserve = self.parts.reserve.clone();
+        let make_room = move |lane: &InLane<MaintenanceIo>| {
+            reserve.make_room(lane);
+            Ok(())
+        };
+        self.owned(&self.parts.work.stop, make_room).await;
         let begun = told.begun.and_then(|at| Some((at, told.items.get(at)?)));
         self.prepare(&mut logs, begun.iter().map(|(_, item)| *item), &self.parts.work.stop).await;
         if let Some((at, item)) = begun {

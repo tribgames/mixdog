@@ -1,19 +1,15 @@
 // The popup of the Storage page: what goes, chosen. Over all kinds it holds the disposable items, by kind; of one kind it
 // holds everything, the disposable items checked.
-import { type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { StorageItem, StorageKind } from '../../../../../packages/protocol/src/index.ts';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, rawNotice } from '../ErrorNotice';
 import { t } from '../i18n';
-import { useMobileBack } from '../mobile-back';
 import { ProgressSpinner } from '../ProgressSpinner';
-import { scrimDismiss } from '../scrim-dismiss';
-import { acquireTitleBarDim } from '../titlebar-dim';
 import { Checkbox } from '../ui/checkbox';
-import { DialogCloseGlyphs } from '../ui/primitives';
+import { Chip } from '../ui/chip';
+import { Dialog } from '../ui/dialog';
 import { type MeasureItem, WindowedResults } from '../windowed-results';
 import { ListEmpty } from './capability-controls';
-import { openModal } from './dialog-modality';
 import {
   bytesOf,
   isLostKind,
@@ -101,9 +97,7 @@ const CleanItem = memo(function CleanItem({
         checked={checked}
         aria-disabled={locked === undefined ? undefined : true}
         tabIndex={stop ? 0 : -1}
-        onChange={(next, event) => {
-          if (locked === undefined) onToggle(item, next, event.shiftKey);
-        }}
+        onChange={(next, event) => onToggle(item, next, event.shiftKey)}
       />
       <span className="clean-item-name">{itemName(item)}</span>
       <span
@@ -168,15 +162,14 @@ export function StorageCleanDialog({
   onReady(): void;
   onClose(): void;
 }) {
-  const titleId = useId();
   const kind = place === 'all' ? null : place;
   const [base, setBase] = useState<PickBase>('safe');
   const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const [starting, setStarting] = useState(false);
+  /** Of a press on "Clean up": the core looks, then the person is asked. */
+  const [step, setStep] = useState<'' | 'looking' | 'asking'>('');
   const [failure, setFailure] = useState<unknown>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const [current, setCurrent] = useState(kind ? ALL_ROW : 0);
-  const dialogRef = useRef<HTMLElement>(null);
   const lastPressed = useRef('');
 
   // Everything disposable is read whole, so the count is right from the start however far a kind's list has been read.
@@ -196,7 +189,7 @@ export function StorageCleanDialog({
     return pickedItems(known, (item) => chosen.get(item.id) ?? byDefault(item));
   }, [known, safe, list, base, chosen]);
   const settling = (safe.more && !safe.error) || (base === 'all' && listed.more && !listed.error);
-  const error = failure ?? safe.error ?? listed.error;
+  const unread = safe.error ?? listed.error;
 
   const came = useMemo(() => list.items.filter(({ id }) => list.added.has(id)), [list.items, list.added]);
   const rows = useMemo<Row[]>(() => {
@@ -215,19 +208,8 @@ export function StorageCleanDialog({
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
   useEffect(() => {
-    if (!ready) return undefined;
-    readyRef.current();
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const releaseModal = dialogRef.current ? openModal(dialogRef.current) : () => {};
-    const releaseDim = acquireTitleBarDim();
-    dialogRef.current?.querySelector<HTMLElement>('footer button')?.focus();
-    return () => {
-      releaseDim();
-      releaseModal();
-      opener?.focus();
-    };
+    if (ready) readyRef.current();
   }, [ready]);
-  useMobileBack(true, onClose);
 
   const toggle = useCallback<Toggle>(
     (item, checked, range) => {
@@ -315,121 +297,114 @@ export function StorageCleanDialog({
     );
   };
 
-  const walk = (event: KeyboardEvent<HTMLElement>) => {
+  const answerKey = (event: KeyboardEvent) => {
+    if (step) return;
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       toggleAll(true);
       return;
     }
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step || !scrollEl?.contains(event.target as Node)) return;
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!by || !scrollEl?.contains(event.target as Node)) return;
     event.preventDefault();
-    scrollEl.querySelector<HTMLElement>(`[data-index="${current + step}"] input`)?.focus();
+    scrollEl.querySelector<HTMLElement>(`[data-index="${current + by}"] input`)?.focus();
   };
+  const answerNow = useRef(answerKey);
+  answerNow.current = answerKey;
+  // Ctrl+A counts wherever in the popup the focus is, not in the list alone.
+  useEffect(() => {
+    const card = scrollEl?.closest<HTMLElement>('[role="dialog"]');
+    const hear = (event: KeyboardEvent) => answerNow.current(event);
+    card?.addEventListener('keydown', hear);
+    return () => card?.removeEventListener('keydown', hear);
+  }, [scrollEl]);
 
   const submit = async () => {
-    if (starting) return;
-    setStarting(true);
+    setStep('looking');
     setFailure(null);
     try {
-      if (await cleanStorage([...picked.values()], place, beyond > 0)) onClose();
+      if (await cleanStorage([...picked.values()], place, () => setStep('asking'), beyond > 0)) onClose();
     } catch (reason) {
       setFailure(reason);
     } finally {
-      setStarting(false);
+      setStep('');
     }
   };
 
   if (!ready) return null;
   const count = picked.size;
-  return createPortal(
-    // A backdrop press closes the dialog; Escape and the close button are the keyboard routes.
-    <div className="settings-confirm-layer" {...scrimDismiss(onClose)}>
-      <section
-        ref={dialogRef}
-        className="settings-confirm-dialog clean-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        data-settings-nested-dialog
-        onKeyDown={walk}
-      >
-        <header>
-          <h3 id={titleId} aria-live="polite">
-            {t('Clean up {{count}} items · {{size}}', { count, size: storageSize(bytesOf(picked.values())) })}
-            {beyond > 0 && <small>{t('{{count}} more items', { count: beyond })}</small>}
-            {came.length > 0 && <small>{newItems(came.length)}</small>}
-            {(settling || starting) && <ProgressSpinner size={14} aria-hidden="true" />}
-          </h3>
-          <button type="button" aria-label={t('Close')} data-settings-nested-close onClick={onClose}>
-            <DialogCloseGlyphs />
-          </button>
-        </header>
-        {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> does not scroll as an overflow container in Chromium, and this list pages in rows on scroll. */}
-        <div
-          ref={setScrollEl}
-          role="group"
-          className="clean-list"
-          aria-label={kind ? storageKindLabel(kind) : t('All')}
-          aria-busy={list.loading}
-          onFocus={(event) => {
-            const index = event.target.closest('[data-index]')?.getAttribute('data-index');
-            if (index) setCurrent(Number(index));
-          }}
-          onScroll={(event) => {
-            const el = event.currentTarget;
-            if (!error && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END_PX) list.loadMore();
-          }}
-        >
-          {rows.length === 0 && !list.more && <ListEmpty text={t('Nothing to clean up.')} />}
-          {kind && rows.length > 0 && (
-            <CleanGroup
-              label={t('Select all')}
-              index={ALL_ROW}
-              picked={[...picked.values()]}
-              whole={allChosen && !list.more && !beyond}
-              busy={base === 'all' && settling}
-              stop={current === ALL_ROW}
-              onToggle={() => toggleAll()}
-            />
-          )}
-          <WindowedResults
-            scrollEl={scrollEl}
-            count={rows.length}
-            estimateSize={estimateSize}
-            getItemKey={getItemKey}
-            renderItem={renderItem}
-          />
-        </div>
-        {error !== null && (
+  const title = t('Clean up {{count}} items · {{size}}', { count, size: storageSize(bytesOf(picked.values())) });
+  return (
+    <Dialog
+      size="middle"
+      flush
+      title={title}
+      badge={
+        <span className="clean-told" aria-live="polite">
+          <span className="sr-only">{title}</span>
+          {beyond > 0 && <Chip>{t('{{count}} more items', { count: beyond })}</Chip>}
+          {came.length > 0 && <Chip>{newItems(came.length)}</Chip>}
+          {settling && <ProgressSpinner size={14} aria-hidden="true" />}
+        </span>
+      }
+      onClose={onClose}
+      locked={step !== ''}
+      main={{
+        label: step === 'looking' ? t('Checking…') : t('Clean up'),
+        busy: step === 'looking',
+        disabled: !count || settling,
+        onClick: () => void submit(),
+      }}
+      notice={
+        unread !== null && (
           <ErrorNotice
-            error={error}
-            onRetry={
-              failure === null
-                ? () => {
-                    safe.loadMore();
-                    listed.loadMore();
-                  }
-                : undefined
-            }
+            error={unread}
+            onRetry={() => {
+              safe.loadMore();
+              listed.loadMore();
+            }}
+          />
+        )
+      }
+      error={rawNotice(failure)}
+    >
+      {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> does not scroll as an overflow container in Chromium, and this list pages in rows on scroll. */}
+      <div
+        ref={setScrollEl}
+        role="group"
+        className="clean-list"
+        aria-label={kind ? storageKindLabel(kind) : t('All')}
+        aria-busy={list.loading}
+        inert={step !== ''}
+        onFocus={(event) => {
+          const index = event.target.closest('[data-index]')?.getAttribute('data-index');
+          if (index) setCurrent(Number(index));
+        }}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          if (!unread && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END_PX) list.loadMore();
+        }}
+      >
+        {rows.length === 0 && !list.more && <ListEmpty text={t('Nothing to clean up.')} />}
+        {kind && rows.length > 0 && (
+          <CleanGroup
+            label={t('Select all')}
+            index={ALL_ROW}
+            picked={[...picked.values()]}
+            whole={allChosen && !list.more && !beyond}
+            busy={base === 'all' && settling}
+            stop={current === ALL_ROW}
+            onToggle={() => toggleAll()}
           />
         )}
-        <footer>
-          <button type="button" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={!count || settling}
-            aria-busy={starting}
-            onClick={() => void submit()}
-          >
-            {t('Clean up')}
-          </button>
-        </footer>
-      </section>
-    </div>,
-    document.body
+        <WindowedResults
+          scrollEl={scrollEl}
+          count={rows.length}
+          estimateSize={estimateSize}
+          getItemKey={getItemKey}
+          renderItem={renderItem}
+        />
+      </div>
+    </Dialog>
   );
 }

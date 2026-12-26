@@ -76,8 +76,16 @@ async fn on_lane<R: Send + 'static>(
     mixdog_core_base::support::on_lane_wait(lane, cancel, job).await.ok()
 }
 
+/// Data folders whose disk has no room but what the reserve holds: a write fails there while the reserve is.
+#[cfg(test)]
+static FULL: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Replaces `file` whole, on the disk when it returns.
 fn write(lane: &InLane<MaintenanceIo>, file: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FULL.lock().unwrap().iter().any(|disk| file.starts_with(disk) && disk.join(mixdog_store::reserve::RESERVE_FILE).exists()) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
     if let Some(folder) = file.parent() {
         mixdog_statefile::create_dir_all(lane, folder)?;
     }

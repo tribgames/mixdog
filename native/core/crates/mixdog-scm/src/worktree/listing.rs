@@ -18,6 +18,7 @@ use crate::error::ScmFailure;
 use crate::repo::on_lane;
 use crate::worktree::errors;
 use crate::worktree::housekeeping::repo_cwd;
+use crate::worktree::include::covered_by_includes;
 use crate::worktree::maintenance::CleanupReason;
 use crate::worktree::maintenance::CleanupRow;
 use crate::worktree::maintenance::SelectOptions;
@@ -93,6 +94,9 @@ fn cleanup_row(row: &Value) -> CleanupRow {
     }
 }
 
+/// How many files of a kind the question before a deletion names.
+const NAMED: usize = 5;
+
 /// What the rows of a list tell of the checkouts themselves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Inspect {
@@ -100,7 +104,8 @@ enum Inspect {
     Counts,
     /// The counts, and `stamp`: what the work counted is like, told without reading any of it.
     Listed,
-    /// Also `work`, the stamp a loss is agreed to by ([`Worktrees::remove_chosen`]); `null` where part of it cannot be told.
+    /// Also `work`, the stamp a loss is agreed to by ([`Worktrees::remove_chosen`]), `null` where part of it cannot be told, and the
+    /// first of what `dirty` counts by name: include items as `copies`, the rest as `files`.
     Chosen,
 }
 
@@ -201,6 +206,11 @@ impl Worktrees {
             if inspect == Inspect::Chosen {
                 let files = self.files_now(record, local.work(), false, cancel).await?;
                 row["work"] = json!(stamp_of_work(tip.as_deref(), &unmerged, &files));
+                // `files` is sorted by path.
+                let items = self.include_roots(record);
+                let (copies, own): (Vec<&String>, Vec<&String>) = files.keys().partition(|path| covered_by_includes(&items, path));
+                row["files"] = json!(own.iter().take(NAMED).collect::<Vec<_>>());
+                row["copies"] = json!(copies.iter().take(NAMED).collect::<Vec<_>>());
             }
             Ok((dirty, ignored, unmerged.len()))
         }

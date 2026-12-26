@@ -12643,6 +12643,20 @@
       "additionalProperties": false,
       "description": "A worktree with work in it and what is lost with it, as `storage/previewStorageClean` tells it for the question; sent back as it is in `confirmed` once the person agreed. One that holds other work by the time it is its turn stays.",
       "properties": {
+        "copies": {
+          "description": "The first of those `uncommitted` counts that are included files (`.env` and the like) edited here, or the last of their kind as the project changed or lost its own: at most five, sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "The first of those `uncommitted` counts that are no `copies`, by their paths below the worktree: at most five, sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "id": {
           "type": "string"
         },

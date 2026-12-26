@@ -111,7 +111,7 @@ fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<Vec<OsString>> {
 /// through a link.
 fn parts(lane: &InLane<MaintenanceIo>, data: &Path, name: &str, session: Option<&str>) -> Vec<Scratch> {
     let folder = data.join("scratch").join(name);
-    if mixdog_statefile::link_below(lane, data, &folder).is_some() || !mixdog_fsio::is_dir(lane, &folder) {
+    if super::is_linked(lane, data, &folder) || !mixdog_fsio::is_dir(lane, &folder) {
         return Vec::new();
     }
     let told = |part, found: Option<Looked>| {
@@ -136,7 +136,7 @@ fn parts(lane: &InLane<MaintenanceIo>, data: &Path, name: &str, session: Option<
         all.into_iter().filter(|name| !mine(name)).collect::<Vec<_>>()
     });
     let beside = beside.map_or_else(|| Some(unseen(&folder)), |beside| part_of(lane, &folder, &beside));
-    let temp = temp.filter(|temp| mixdog_statefile::link_below(lane, data, &temp.dir()).is_none());
+    let temp = temp.filter(|temp| !super::is_linked(lane, data, &temp.dir()));
     let in_temp = temp.and_then(|temp| names_in(lane, &temp.dir()).map_or_else(|| Some(unseen(&temp.dir())), |names| part_of(lane, &temp.dir(), &names)));
     [told(ScratchPart::Temp, in_temp), told(ScratchPart::SetAside, beside)].into_iter().flatten().collect()
 }
@@ -150,10 +150,7 @@ impl TempSweeper {
     /// What `<data>/scratch` holds, part by part; `None` when whose it is cannot be told now.
     pub async fn scratch(&self, cancel: &CancellationToken) -> Option<Vec<Scratch>> {
         let data = self.data_dir.clone();
-        let names = move |lane: &InLane<MaintenanceIo>| {
-            let scratch = data.join("scratch");
-            if mixdog_statefile::link_below(lane, &data, &scratch).is_some() { Some(Vec::new()) } else { names_in(lane, &scratch) }
-        };
+        let names = move |lane: &InLane<MaintenanceIo>| names_in(lane, &data.join("scratch"));
         let names = on_lane(self.lane, cancel, names).await.ok()??;
         let owners = self.sessions_by_folder().await.ok()?;
         let mut found = Vec::new();

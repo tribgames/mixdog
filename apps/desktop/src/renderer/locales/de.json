@@ -6611,6 +6611,7 @@
   "Stopping work…": "Arbeit wird gestoppt…",
   "Stopping…": "Wird gestoppt…",
   "Storage": "Speicher",
+  "Storage: and {{n}} more": "und {{n}} weitere",
   "Storage: Total": "Gesamt",
   "Stored in a private file": "In privater Datei gespeichert",
   "stored route {{provider}}/{{model}}": "gespeicherte Route {{provider}}/{{model}}",
