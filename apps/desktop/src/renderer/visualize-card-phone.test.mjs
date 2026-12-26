@@ -240,7 +240,9 @@ test('a fork’s card has the picture its conversation had when it forked, and n
   await page.mount();
   await page.scroll(true);
   const kept = versions(2).map((version, n) => ({ ...version, turns: [{ since: 90 + n * 200, end: 200 + n * 200 }] }));
-  await page.publish(pcTab({ version: null, versions: kept.slice(0, 1), thumbnail: image('one'), thumbnailVersion: 1 }));
+  await page.publish(
+    pcTab({ version: null, versions: kept.slice(0, 1), thumbnail: image('one'), thumbnailVersion: 1 })
+  );
   assert.deepEqual(page.shown(), ['1', image('one')]);
   await page.publish(pcTab({ version: null, versions: kept, thumbnail: image('two'), thumbnailVersion: 2 }));
   assert.deepEqual(page.shown(), ['1', image('one')], 'as it was when that turn ended');

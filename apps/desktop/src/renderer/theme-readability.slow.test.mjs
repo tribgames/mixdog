@@ -832,7 +832,13 @@ test('every terminal key stands clear of the others on a phone 360, 390 or 412 p
         const label = document.createRange();
         label.selectNodeContents(key);
         const text = label.getBoundingClientRect();
-        return { name: key.textContent, left: box.left, right: box.right, height: box.height, text: [text.left, text.right] };
+        return {
+          name: key.textContent,
+          left: box.left,
+          right: box.right,
+          height: box.height,
+          text: [text.left, text.right],
+        };
       });
     });
     assert.equal(boxes.length, labels.length);

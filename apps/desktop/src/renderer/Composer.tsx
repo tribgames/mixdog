@@ -131,12 +131,7 @@ import { ReplyQuoteBlocks } from './ReplyQuoteBlocks';
 import { onSideChatRequest, useReplyQuotes } from './reply-quotes';
 import { defaultParkedPayloadStore } from './composer-parked-payloads';
 import { handleComposerPaste } from './composer-paste';
-import {
-  liveDraftText,
-  switchComposerIdentity,
-  useLateDraft,
-  usePersistDraftOnHide,
-} from './composer-identity-switch';
+import { liveDraftText, switchComposerIdentity, useLateDraft, usePersistDraftOnHide } from './composer-identity-switch';
 import { useComposerSteerHandoff } from './use-composer-steer-handoff';
 import { useLaneLanding } from './use-composer-lane-landing';
 

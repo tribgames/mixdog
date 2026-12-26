@@ -20,7 +20,9 @@ export function keepSidebarPart(name: string, part: SidebarPart): void {
 }
 
 export function readSidebarParts(): StoredSidebar {
-  return Object.fromEntries([...parts].map(([name, part]) => [name, part.read()]).filter(([, value]) => value !== undefined));
+  return Object.fromEntries(
+    [...parts].map(([name, part]) => [name, part.read()]).filter(([, value]) => value !== undefined)
+  );
 }
 
 export function showStoredSidebar(stored: StoredSidebar): void {

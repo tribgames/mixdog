@@ -152,9 +152,12 @@ test('what lies on the phone tells nothing without the key of the system store',
   const device = phone();
   await visit(t, device);
   const [[, record]] = [...device.records()];
-  const text = Buffer.concat([Buffer.from(record.sealed), Buffer.from(JSON.stringify(Object.keys(record)))]).toString('latin1');
+  const text = Buffer.concat([Buffer.from(record.sealed), Buffer.from(JSON.stringify(Object.keys(record)))]).toString(
+    'latin1'
+  );
   for (const word of ['secret', 'Title', 'Preview', 's1"']) assert.equal(text.includes(word), false, word);
-  for (const [key, value] of Object.entries(localStorage)) assert.doesNotMatch(`${key} ${value}`, /secret question|Title/u);
+  for (const [key, value] of Object.entries(localStorage))
+    assert.doesNotMatch(`${key} ${value}`, /secret question|Title/u);
 
   device.keys.clear();
   const page = await restorePage(t, device);
@@ -242,7 +245,11 @@ test('a conversation archived, deleted or left for another does not come back', 
   const stored = async () => {
     const next = await restorePage(t, device);
     await idle();
-    const ids = (archived) => next.lists.at(-1)?.filter((one) => Boolean(one.archived) === archived).map(({ id }) => id);
+    const ids = (archived) =>
+      next.lists
+        .at(-1)
+        ?.filter((one) => Boolean(one.archived) === archived)
+        .map(({ id }) => id);
     return { ids: ids(false), archived: ids(true), sessions: next.states.map(({ sessionId }) => sessionId) };
   };
   assert.deepEqual(await stored(), { ids: ['s1', 's2'], archived: [], sessions: ['s1'] });
@@ -259,16 +266,23 @@ test('a conversation archived, deleted or left for another does not come back', 
 
 /** The sidebar of an app over `sections` (its section store's source) and `ask` (what a capability answers): what it draws. */
 async function openSidebar(t, rows, { sections, ask, restore }) {
-  const [{ default: React, act }, { createRoot }, { useSidebarAgents }, { resetMixyStatus }, { resetBotOrder }, cache, store] =
-    await Promise.all([
-      import('react'),
-      import('react-dom/client'),
-      import('./session-sidebar-agents.ts'),
-      import('./mixy-identity.ts'),
-      import('./bot-order-store.ts'),
-      import('./sidebar-reference-cache.ts'),
-      import('./section-store.ts'),
-    ]);
+  const [
+    { default: React, act },
+    { createRoot },
+    { useSidebarAgents },
+    { resetMixyStatus },
+    { resetBotOrder },
+    cache,
+    store,
+  ] = await Promise.all([
+    import('react'),
+    import('react-dom/client'),
+    import('./session-sidebar-agents.ts'),
+    import('./mixy-identity.ts'),
+    import('./bot-order-store.ts'),
+    import('./sidebar-reference-cache.ts'),
+    import('./section-store.ts'),
+  ]);
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   t.after(() => delete globalThis.IS_REACT_ACT_ENVIRONMENT);
   resetMixyStatus();
@@ -434,7 +448,11 @@ test('the bots of a PC go with its pairing, stored or live, and those of the nex
     }
     assert.deepEqual(sidebar.drawn, shown);
 
-    Object.assign(page.ctx, { phone: { recycle() {} }, connect: () => new Promise(() => {}), resetDeltaState: link.reset });
+    Object.assign(page.ctx, {
+      phone: { recycle() {} },
+      connect: () => new Promise(() => {}),
+      resetDeltaState: link.reset,
+    });
     installRemotePairing(page.ctx);
     const taken = await sidebar.after(async () => page.ctx.resetApprovalAndAsk('gone'));
     assert.deepEqual([taken, readSidebarParts()], [nothing, {}], live ? 'what it answered' : 'what was stored');
@@ -573,13 +591,19 @@ test('only settled state is stored: no running turn, approval, question or queue
     assert.ok(!listed[field], field);
   }
   assert.deepEqual(
-    storedRows([row('put-away', { archived: true }), row('worker', { agentSession: true }), row('s1')]).map(({ id }) => id),
+    storedRows([row('put-away', { archived: true }), row('worker', { agentSession: true }), row('s1')]).map(
+      ({ id }) => id
+    ),
     ['s1', 'put-away']
   );
 });
 
 test('the end of a long transcript is stored, without files or whole outputs', () => {
-  const items = Array.from({ length: 500 }, (_, index) => ({ id: `m${index}`, kind: 'assistant', text: 'word '.repeat(10) }));
+  const items = Array.from({ length: 500 }, (_, index) => ({
+    id: `m${index}`,
+    kind: 'assistant',
+    text: 'word '.repeat(10),
+  }));
   const many = storedSnapshot({ sessionId: 's1', items });
   assert.equal(many.items.length, 80);
   assert.equal(many.items.at(-1).id, 'm499');
@@ -612,7 +636,11 @@ test('what is read back is checked again', () => {
   assert.equal(readStoredView(null), null);
   assert.equal(readStoredView({ rows: 'x' }), null);
   assert.equal(readStoredView({ rows: [] }), null);
-  assert.deepEqual(readStoredView({ rows: [row('s1')], sidebar: 'x' }).sidebar, {}, 'also one of before the sidebar was kept');
+  assert.deepEqual(
+    readStoredView({ rows: [row('s1')], sidebar: 'x' }).sidebar,
+    {},
+    'also one of before the sidebar was kept'
+  );
   const held = { rows: [row('s1')], sessionId: 's1', snapshot: { sessionId: 's1', items: [question] } };
   assert.equal(readStoredView(held).sessionId, 's1');
   assert.equal(readStoredView({ ...held, sessionId: 's9' }).snapshot, null);
