@@ -12,8 +12,6 @@ use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::ExcludedTool;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::SessionToolExclusions;
-use mixdog_store::schema::record::Header;
-use serde_json::json;
 
 /// The run's observer, known once the factory has built the turn's gate.
 pub type ObserverSlot = Arc<OnceLock<Arc<dyn RunObserver>>>;
@@ -51,18 +49,12 @@ pub fn request_begin(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, d
     })
 }
 
-/// `RunConfig.tool_dropped`: `dropSessionTool`, so the session's later turns on the wire family that rejected the tool leave it out
+/// `RunConfig.tool_dropped`: `dropSessionTool`, so the session's later turns on the route that rejected the tool leave it out
 /// from their first request.
 pub fn dropped(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, directory: Weak<SessionDirectory>) -> Arc<dyn Fn(&DroppedTool) + Send + Sync> {
     Arc::new(move |dropped| {
-        let tool = ExcludedTool { name: dropped.name.clone(), pointer: String::new(), reason: dropped.reason.clone() };
-        let route = Header::from_iter([
-            ("provider".to_owned(), json!(dropped.provider)),
-            ("model".to_owned(), json!(dropped.model)),
-            ("wireRoute".to_owned(), json!({ "wire": dropped.wire })),
-        ]);
         // The run told the user of the drop itself.
-        let _ = exclusions.drop_tool(&thread, &route, tool);
+        let _ = exclusions.drop_tool(&thread, dropped);
         refresh_surface(&directory, &thread);
     })
 }

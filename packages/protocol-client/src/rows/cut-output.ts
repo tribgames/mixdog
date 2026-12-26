@@ -10,6 +10,19 @@ export const CORE_CUT_FIELDS = [
   'remoteOutputNotes',
 ] as const;
 
+/** What the core says of a thought's whole text beside the head it sent (`remoteOutputDigest`, `digest` of the core's
+ *  tool_output_cut.rs): two 32-bit FNV-1a lanes over the UTF-16 units. */
+export function textDigest(text: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b1;
+  for (let at = 0; at < text.length; at += 1) {
+    const unit = text.charCodeAt(at);
+    first = Math.imul(first ^ unit, 0x01000193);
+    second = Math.imul(second ^ unit, 0x85ebca6b);
+  }
+  return [first, second].map((lane) => (lane >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
 export interface CutOutputStats {
   lines: number;
   nonBlankLines: number;

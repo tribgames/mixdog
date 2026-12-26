@@ -148,8 +148,12 @@ pub(crate) enum Effect {
     /// A close's or delete's mark is durable: told as [`Effect::ItemAck`] is, but a failed save fails it rather than
     /// holding it (`closeSession` answers `false` when its tombstone does not land).
     MarkAck(oneshot::Sender<Result<(), RunError>>),
-    /// Publish the server request (its `requested` record is durable).
-    PublishApproval(PendingServerRequest),
+    /// Publish the server request (its `requested` record is durable); `question` is the card of one that asks the person.
+    PublishApproval {
+        aid: ApprovalId,
+        request: PendingServerRequest,
+        question: Option<Value>,
+    },
     /// The resolution record is durable.
     Resolved(ApprovalId, ApprovalResolution),
     /// A history mutation is durable: recompute the prompt-history session part over the

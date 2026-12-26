@@ -325,6 +325,8 @@ export type Snapshot = RecordValue & {
       taskId?: string;
       task_id?: string;
       command?: string;
+      /** What the core names the command by on its row (`row_label`). */
+      label?: string;
       cwd?: string;
       startedAt?: number | string | null;
       /** Killed, but not every process is confirmed gone; the folder stays held. */
@@ -335,6 +337,7 @@ export type Snapshot = RecordValue & {
       taskId?: string;
       task_id?: string;
       command?: string;
+      label?: string;
       cwd?: string;
       startedAt?: number | string | null;
       status?: string;

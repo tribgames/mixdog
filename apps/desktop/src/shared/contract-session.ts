@@ -302,6 +302,8 @@ export interface DesktopShellJobsState {
 export interface DesktopShellJobRow extends Readonly<Record<string, unknown>> {
   taskId: string;
   command: string;
+  /** What the core names the command by on its row (`row_label`). */
+  label?: string;
   cwd: string;
   startedAt: number | string | null;
   /** The command's result is reported, but its processes are not confirmed

@@ -103,6 +103,10 @@ async function openTurn(t) {
     show: () => show(true),
     async thinks(id, ...deltas) {
       begin(thinking(id));
+      return this.says(id, ...deltas);
+    },
+    /** Words of the thought `id`, begun before. */
+    async says(id, ...deltas) {
       let rows;
       for (const delta of deltas) {
         tell('item/reasoning/textDelta', { itemId: id, delta });
@@ -196,6 +200,35 @@ test('thoughts alone get a row above the text they led to, and one that says not
     ['AssistantPart', 'It is fixed.'],
     ['ToolActivity', 'Read file'],
   ]);
+});
+
+test('a thought whose words are kept from the reader keeps its line, live and read again', async (t) => {
+  const turn = await openTurn(t);
+  const redacted = { ...thinking('r1', '', 0), meta: { at: 11_000, ext: { startedAt: 5_000, redacted: true } } };
+  await turn.thinks('r1');
+  const shown = await turn.lands(redacted);
+  assert.equal(shown[1].tag, 'ToolActivity');
+  await turn.lands(reply('a1', 'Done.'));
+  const rows = await turn.ends({ finalAssistantId: 'a1' });
+  assert.deepEqual(rows[1], ['ToolActivity', 'Thought for 6s']);
+});
+
+test('words that come late stand over the text under way, which is not cut', async (t) => {
+  const turn = await openTurn(t);
+  await turn.thinks('r1');
+  await turn.writes('a1', 'It is ');
+  const late = await turn.says('r1', 'First I look.');
+  assert.deepEqual(
+    late.map((row) => row.tag),
+    ['UserMessage', 'ToolActivity', 'AssistantPart', 'Thinking']
+  );
+  const shown = await turn.thought('r1', 'First I look.', 2);
+  assert.deepEqual(drawn(shown).slice(1, 3), [
+    ['ToolActivity', 'Thought for 2s'],
+    ['AssistantPart', 'It is'],
+  ]);
+  await turn.lands(reply('a1', 'It is fixed.'));
+  await turn.ends({ finalAssistantId: 'a1' });
 });
 
 test('a group with calls names the calls and holds the thoughts in their order', async (t) => {

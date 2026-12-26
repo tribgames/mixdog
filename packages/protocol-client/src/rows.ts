@@ -1,7 +1,7 @@
 import type { Json } from './api.ts';
 import { asObj, isObj } from './obj.ts';
 import type { Obj } from './obj.ts';
-import { CORE_CUT_FIELDS, cutOutputStatsOf, paddedToWholeLines } from './rows/cut-output.ts';
+import { CORE_CUT_FIELDS, cutOutputStatsOf, paddedToWholeLines, textDigest } from './rows/cut-output.ts';
 import * as node from './rows/index.mjs';
 import type { AggregateCall, AggregateHeader } from './rows/index.mjs';
 import { StartedTasks } from './rows/started-tasks.ts';
@@ -112,16 +112,16 @@ export function heldInPlace(told: Obj, held: Obj): Obj | null {
   return held;
 }
 
-/** `told`, a thought the core cut for this client, takes the whole text `held` has of it: a client that followed the thought
- *  as it streamed reads nothing again, and shows no less of it once its record comes. */
+/** `told`, a thought the core cut for this client, takes the whole text `held` has of it when that is the text the core cut:
+ *  a client that followed the thought as it streamed reads nothing again, and shows no less of it once its record comes. A
+ *  text the core stored otherwise (a value redacted) is never brought back. */
 export function keepWholeThought(told: Obj, held: { readonly text?: unknown }): void {
   const whole = text(held.text);
-  const shown = text(told.text);
-  if (told.remoteOutputOnRequest !== true || whole.length <= shown.length || !whole.startsWith(shown)) return;
-  if (Array.from(whole).length !== told.remoteOutputTruncated) return;
+  if (told.remoteOutputDigest === undefined || told.remoteOutputDigest !== textDigest(whole)) return;
   told.text = whole;
   delete told.remoteOutputTruncated;
   delete told.remoteOutputOnRequest;
+  delete told.remoteOutputDigest;
 }
 
 /** One `ThreadItem` as its transcript row; `null` for an item that has none (thinking its provider told no word of). A control
@@ -394,9 +394,16 @@ function rowBody(item: Obj, m: Obj): Obj | null {
       };
     case 'reasoning': {
       const said = thoughtText(item);
-      const { startedAt } = asObj(m.ext);
-      return said
-        ? { kind: 'thought', id, text: said, ...(finite(startedAt) ? { startedAt } : {}), ...atField(m) }
+      const { startedAt, redacted } = asObj(m.ext);
+      return said || redacted === true
+        ? {
+            kind: 'thought',
+            id,
+            text: said,
+            ...(redacted === true ? { redacted } : {}),
+            ...(finite(startedAt) ? { startedAt } : {}),
+            ...atField(m),
+          }
         : null;
     }
     case 'turnEnd':

@@ -3,14 +3,18 @@
 //!
 //! Two kinds, as in Node: the ones the current request left out (`beginProviderToolExclusions`
 //! empties them at each request; `recordProviderToolExclusion` adds), and the ones the provider
-//! rejected with an HTTP 400 naming the schema, dropped for the session on the schema rule of the
-//! wire family they were rejected on (`dropSessionTool`; a route on another family sends the tool
-//! again). The user is told once per session and tool: recording returns the notice text the first
-//! time and the caller shows it.
+//! rejected with an HTTP 400 naming the schema, dropped for the session on the route they were
+//! rejected on, its provider, model and wire (`dropSessionTool`; another route sends the tool
+//! again: a provider may pass a model's requests on to an upstream with a schema rule of its own).
+//! The user is told once per session and tool: recording returns the notice text the first time and
+//! the caller shows it.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
+use mixdog_agent::run::DroppedTool;
+use mixdog_ai::providers::google::traits::is_gemini_family_model;
+use mixdog_core_api::domain::provider::WirePin;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_store::schema::record::Header;
 use serde_json::Value;
@@ -56,14 +60,35 @@ impl ExcludedTool {
     }
 }
 
+/// Where a provider rejected a tool; no wire where the provider has only one.
+#[derive(PartialEq, Eq, Debug)]
+struct Route {
+    provider: String,
+    model: String,
+    wire: Option<String>,
+}
+
+impl Route {
+    fn of(header: &Header) -> Self {
+        let (provider, model) = (js_text(header.get("provider")), js_text(header.get("model")));
+        let pinned = header.get("wireRoute").and_then(WirePin::from_route).filter(|pin| pin.provider == provider && pin.model == model);
+        Self { provider, model, wire: pinned.map(|pin| pin.wire) }
+    }
+
+    /// Whether requests on `self` go where those on `other` went: a session that pins no wire takes the provider's.
+    fn same(&self, other: &Self) -> bool {
+        self.provider == other.provider && self.model == other.model && (self.wire.is_none() || other.wire.is_none() || self.wire == other.wire)
+    }
+}
+
 #[derive(Default)]
 struct Session {
     /// Tools already told to the user.
     noticed: Vec<String>,
     /// What the latest request left out.
     current: Vec<ExcludedTool>,
-    /// What the provider rejected, with the wire family it was rejected on.
-    dropped: Vec<(ExcludedTool, &'static str)>,
+    /// What the provider rejected, with the route it was rejected on.
+    dropped: Vec<(ExcludedTool, Route)>,
 }
 
 #[derive(Default)]
@@ -117,16 +142,17 @@ impl SessionToolExclusions {
         })
     }
 
-    /// `dropSessionTool`: the provider rejected `tool`'s schema; it stays out of the session's
-    /// later requests on the wire family of `header`'s route. The notice, as for `record`.
-    pub fn drop_tool(&self, thread: &ThreadId, header: &Header, tool: ExcludedTool) -> Option<String> {
-        if tool.name.is_empty() {
+    /// `dropSessionTool`: the provider rejected the tool's schema; it stays out of the session's
+    /// later requests on that route. The notice, as for `record`.
+    pub fn drop_tool(&self, thread: &ThreadId, dropped: &DroppedTool) -> Option<String> {
+        if dropped.name.is_empty() {
             return None;
         }
-        let family = route_schema_family(header);
-        self.with(thread, |session| match session.dropped.iter_mut().find(|(t, _)| t.name == tool.name) {
-            Some(entry) => *entry = (tool.clone(), family),
-            None => session.dropped.push((tool.clone(), family)),
+        let tool = ExcludedTool { name: dropped.name.clone(), pointer: String::new(), reason: dropped.reason.clone() };
+        let route = Route { provider: dropped.provider.clone(), model: dropped.model.clone(), wire: dropped.wire.clone() };
+        self.with(thread, |session| {
+            session.dropped.retain(|(held, on)| held.name != tool.name || *on != route);
+            session.dropped.push((tool.clone(), route));
         });
         self.record(thread, tool)
     }
@@ -142,19 +168,19 @@ fn js_text(value: Option<&Value>) -> String {
     }
 }
 
-/// `routeSchemaFamily`: the schema rule of the wire a session's requests use.
+/// `routeSchemaFamily`: the schema rule of the wire a session's requests use: that of the wire pinned for its route, else the
+/// provider's, which on the Chat wire goes by the model's id.
 pub fn route_schema_family(header: &Header) -> &'static str {
     let provider = js_text(header.get("provider")).to_lowercase();
     let model = js_text(header.get("model")).to_lowercase();
-    let wire = header.get("wireRoute").and_then(|route| route.get("wire")).and_then(Value::as_str);
-    if provider == "antigravity-oauth" && model.starts_with("claude-") {
-        "antigravity-claude"
-    } else if provider == "gemini" || model.starts_with("gemini-") || model.contains("/gemini-") {
-        "gemini"
-    } else if matches!(provider.as_str(), "anthropic" | "anthropic-oauth") || wire == Some("messages") {
-        "anthropic"
-    } else {
-        "openai"
+    match Route::of(header).wire.as_deref() {
+        Some("messages") => "anthropic",
+        Some("gemini") => "gemini",
+        Some("responses") => "openai",
+        _ if provider == "antigravity-oauth" && model.starts_with("claude-") => "antigravity-claude",
+        _ if provider == "gemini" || is_gemini_family_model(&model) => "gemini",
+        _ if matches!(provider.as_str(), "anthropic" | "anthropic-oauth") => "anthropic",
+        _ => "openai",
     }
 }
 
@@ -164,10 +190,10 @@ impl RouteExclusions for SessionToolExclusions {
     fn excluded(&self, thread: &ThreadId, header: &Header) -> Vec<(String, String)> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(session) = sessions.get(thread) else { return Vec::new() };
-        let family = route_schema_family(header);
+        let route = Route::of(header);
         let mut out: Vec<(String, String)> = session.current.iter().map(|t| (t.name.clone(), t.unavailable_text())).collect();
         for (tool, dropped_on) in &session.dropped {
-            if *dropped_on == family && !out.iter().any(|(name, _)| name == &tool.name) {
+            if route.same(dropped_on) && !out.iter().any(|(name, _)| name == &tool.name) {
                 out.push((tool.name.clone(), tool.unavailable_text()));
             }
         }
@@ -187,6 +213,10 @@ mod tests {
 
     fn broken() -> ExcludedTool {
         ExcludedTool { name: "mcp__x__broken".into(), pointer: "/allOf".into(), reason: "unsupported root \"allOf\"".into() }
+    }
+
+    fn refused(provider: &str, model: &str, wire: Option<&str>, reason: &str) -> DroppedTool {
+        DroppedTool { provider: provider.into(), model: model.into(), wire: wire.map(str::to_owned), name: broken().name, reason: reason.into() }
     }
 
     /// The strings and the once-per-session-and-tool notice are Node's (`recordProviderToolExclusion`,
@@ -227,7 +257,7 @@ mod tests {
         let store = SessionToolExclusions::new();
         let (s1, s2) = (ThreadId::from("s1"), ThreadId::from("s2"));
         let route = header(json!({ "provider": "openai-oauth", "model": "gpt-5" }));
-        store.drop_tool(&s1, &route, broken());
+        store.drop_tool(&s1, &refused("openai-oauth", "gpt-5", None, "no"));
         store.record(&s2, broken());
         store.forget(&s1);
         assert_eq!(store.held(), 1);
@@ -235,39 +265,65 @@ mod tests {
         assert_eq!(store.excluded(&s2, &route).len(), 1);
     }
 
-    /// `dropSessionTool` / `droppedOnRoute`: a tool the provider rejected stays out on the wire
-    /// family it was rejected on (`routeSchemaFamily`) and is sent again on another.
+    /// The rule is that of the wire the session is pinned to for its route, else of the model as the adapters read its id; a pin of
+    /// another route says nothing.
     #[test]
-    fn a_dropped_tool_stays_out_on_its_wire_family_only() {
+    fn the_schema_rule_is_the_pinned_wires_else_the_models() {
+        let family = |provider: &str, model: &str, pinned: Option<(&str, &str)>| {
+            let mut route = header(json!({ "provider": provider, "model": model }));
+            if let Some((of, wire)) = pinned {
+                route.insert("wireRoute".into(), json!({ "provider": provider, "model": of, "wire": wire }));
+            }
+            route_schema_family(&route)
+        };
+        for (model, pinned, expected) in [
+            ("google/gemini-3", None, "gemini"),
+            ("google/gemini-3", Some(("google/gemini-3", "chat")), "gemini"),
+            ("google/gemini-3", Some(("google/gemini-3", "messages")), "anthropic"),
+            ("google/gemini-3", Some(("google/gemini-3", "responses")), "openai"),
+            ("other", Some(("other", "gemini")), "gemini"),
+            ("other", Some(("other", "messages")), "anthropic"),
+            ("other", Some(("left", "messages")), "openai"),
+            ("other", None, "openai"),
+        ] {
+            assert_eq!(family("custom-gw", model, pinned), expected, "{model} {pinned:?}");
+        }
+        assert_eq!(family("antigravity-oauth", "claude-sonnet-4-6", None), "antigravity-claude");
+        assert_eq!(family("anthropic-oauth", "claude-sonnet-4-6", None), "anthropic");
+    }
+
+    /// `dropSessionTool` / `droppedOnRoute`: a tool the provider rejected stays out on the route it was rejected on and is sent
+    /// again on another. A session that pins no wire takes the provider's, whichever refused it.
+    #[test]
+    fn a_dropped_tool_stays_out_on_the_route_that_refused_it_only() {
         let store = SessionToolExclusions::new();
         let thread = ThreadId::from("s1");
-        let openai = header(json!({ "provider": "openai-oauth", "model": "gpt-5" }));
-        assert!(store.drop_tool(&thread, &openai, broken()).is_some());
+        let gateway = |model: &str, wire: &str| {
+            let pin = json!({ "provider": "custom-gw", "model": model, "wire": wire });
+            header(json!({ "provider": "custom-gw", "model": model, "wireRoute": pin }))
+        };
+        assert!(store.drop_tool(&thread, &refused("custom-gw", "m", Some("messages"), "no")).is_some());
         store.begin_request(&thread);
-        assert_eq!(store.excluded(&thread, &openai).len(), 1, "dropped for the session, not only the request");
-        let families = [
-            (json!({ "provider": "anthropic", "model": "claude-x" }), false),
-            (json!({ "provider": "anthropic-oauth", "model": "claude-x" }), false),
-            (json!({ "provider": "custom-gw", "model": "m", "wireRoute": { "wire": "messages" } }), false),
-            (json!({ "provider": "gemini", "model": "gemini-3" }), false),
-            (json!({ "provider": "antigravity-oauth", "model": "models/Gemini-3" }), false),
-            (json!({ "provider": "antigravity-oauth", "model": "Claude-opus" }), false),
-            (json!({ "provider": "custom-gw", "model": "m", "wireRoute": { "wire": "chat" } }), true),
-            (json!({ "provider": "antigravity-oauth", "model": "gpt-oss" }), true),
-            (json!({}), true),
-        ];
-        for (route, same_family) in families {
-            assert_eq!(!store.excluded(&thread, &header(route.clone())).is_empty(), same_family, "{route}");
+        let unpinned = header(json!({ "provider": "custom-gw", "model": "m" }));
+        for (route, out) in [
+            (gateway("m", "messages"), true),
+            (unpinned.clone(), true),
+            // The pin of a route the session left says nothing of this one.
+            (header(json!({ "provider": "custom-gw", "model": "m", "wireRoute": { "provider": "custom-gw", "model": "n", "wire": "chat" } })), true),
+            (gateway("m", "chat"), false),
+            (gateway("n", "messages"), false),
+            (header(json!({ "provider": "anthropic", "model": "m" })), false),
+            (header(json!({})), false),
+        ] {
+            assert_eq!(!store.excluded(&thread, &route).is_empty(), out, "{route:?}");
         }
-        // The request's own exclusion wins over a dropped one of the same name, and a second drop
-        // of the tool replaces the first (its family moves with it).
-        let gemini = header(json!({ "provider": "gemini", "model": "gemini-3" }));
-        store.drop_tool(&thread, &gemini, ExcludedTool { reason: "again".into(), ..broken() });
+        // A refusal elsewhere leaves this one, a second one here takes its place, and the request's own exclusion wins over both.
+        store.drop_tool(&thread, &refused("custom-gw", "m", Some("chat"), "elsewhere"));
+        store.drop_tool(&thread, &refused("custom-gw", "m", Some("messages"), "again"));
         store.begin_request(&thread);
-        assert!(store.excluded(&thread, &openai).is_empty());
-        assert_eq!(store.excluded(&thread, &gemini).len(), 1);
-        assert!(store.excluded(&thread, &gemini)[0].1.contains("(again)"));
+        assert!(store.excluded(&thread, &gateway("m", "messages"))[0].1.contains("(again)"));
+        assert!(store.excluded(&thread, &gateway("m", "chat"))[0].1.contains("(elsewhere)"));
         assert_eq!(store.record(&thread, ExcludedTool { reason: "now".into(), ..broken() }), None);
-        assert!(store.excluded(&thread, &gemini)[0].1.contains("(now)"));
+        assert!(store.excluded(&thread, &gateway("m", "messages"))[0].1.contains("(now)"));
     }
 }

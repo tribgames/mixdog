@@ -192,6 +192,7 @@ impl SessionActor {
             order: aid.0,
             frame: request_frame(&request, params.clone()),
         };
+        let question = super::super::room_approval::is_question(&request.ask).then(|| params["card"].clone());
         let mut persisted_params = params;
         strip_ephemeral_approval_media(&mut persisted_params);
         let record = Record::Approval(ApprovalRecord {
@@ -204,16 +205,13 @@ impl SessionActor {
             body: Some(Slot::Inline(json!({ "method": method.as_str(), "params": persisted_params }))),
         });
         self.book.insert(request, turn, Some(reply));
-        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval(pending)]);
+        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval { aid, request: pending, question }]);
     }
 
-    /// `delegateToHandoffs`: a question is shown, under its card's id, in every chat that handed this session work; an answer given
+    /// `delegateToHandoffs`: the question `card` is shown, under its id, in every chat that handed this session work; an answer given
     /// there is decided here as one of the card itself.
-    pub(super) fn hand_question(&self, aid: ApprovalId) {
-        let Some(request) = self.book.request_of(aid).filter(|request| super::super::room_approval::is_question(&request.ask)) else { return };
-        let id = super::super::room_approval::card_id(&aid.0.to_string());
-        let mut card = super::super::room_approval::tool_approval(request);
-        card["id"] = json!(id);
+    pub(super) fn hand_question(&self, aid: ApprovalId, card: Value) {
+        let id = card["id"].as_str().unwrap_or_default().to_owned();
         let own = self.id.as_str();
         let agent = agent_id_of_home_session(own).or_else(|| room_member_of_session(own).map(|member| member.agent_id));
         let shown = card.clone();

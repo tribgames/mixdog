@@ -8,7 +8,6 @@ use mixdog_core_api::domain::common::EventSource;
 use mixdog_core_api::domain::ext::ExtError;
 use mixdog_core_api::domain::ext::ExtWorkerId;
 use mixdog_core_api::domain::ext::ExtWorkerStatus;
-use mixdog_core_session::session::runtime_hooks::NoRuntimeHooks;
 use mixdog_fsio::Unlaned;
 use tokio::sync::mpsc;
 
@@ -66,7 +65,7 @@ impl ExtPool for Host {
 }
 
 struct Rig {
-    hooks: Arc<OfficeStartup>,
+    hooks: OfficeStartup,
     host: Arc<Host>,
     taken: mpsc::UnboundedReceiver<mpsc::UnboundedSender<ExtFrame>>,
     asked: mpsc::UnboundedReceiver<()>,
@@ -87,7 +86,7 @@ impl Rig {
     /// A session start whose sweep ends without the host having been asked.
     async fn starts_without_asking(&mut self, name: &str) {
         let mut completed = completions().subscribe();
-        self.hooks.started(&thread(name), 1);
+        self.hooks.started(&thread(name));
         tokio::select! {
             biased;
             _ = self.asked.recv() => panic!("the host was asked for a sweep with no journal to look at ({name})"),
@@ -123,7 +122,7 @@ fn empty_rig(host_starts: bool) -> Rig {
     let (dropped_tx, dropped) = mpsc::unbounded_channel();
     let host = Arc::new(Host { taken: host_starts.then_some(taken_tx), asked: asked_tx, dropped: dropped_tx, count: AtomicUsize::new(0) });
     let data = tempfile::tempdir().unwrap();
-    let hooks = OfficeStartup::new(Arc::new(NoRuntimeHooks), host.clone(), lane, data.path().to_owned());
+    let hooks = OfficeStartup::new(host.clone(), lane, data.path().to_owned());
     Rig { hooks, host, taken, asked, dropped, data }
 }
 
@@ -144,7 +143,7 @@ async fn a_start_asks_the_host_only_once_a_journal_is_there() {
     rig.starts_without_asking("no journal").await;
 
     rig.leave_a_journal();
-    rig.hooks.started(&thread("left behind"), 2);
+    rig.hooks.started(&thread("left behind"));
     mixdog_rt::time::timeout(WAIT, rig.taken.recv()).await.expect("the journal left behind was not swept within 30 s").unwrap();
     assert_eq!(rig.host.count.load(Ordering::Acquire), 1);
 }
@@ -153,29 +152,29 @@ async fn a_start_asks_the_host_only_once_a_journal_is_there() {
 async fn a_folder_that_cannot_be_read_is_left_to_the_host() {
     let mut rig = empty_rig(true);
     mixdog_fsio::write(&Unlaned, rig.folder(), "a file in the folder's place").unwrap();
-    rig.hooks.started(&thread("a"), 1);
+    rig.hooks.started(&thread("a"));
     mixdog_rt::time::timeout(WAIT, rig.taken.recv()).await.expect("an unreadable folder was taken as empty").unwrap();
 }
 #[tokio::test]
 async fn sessions_starting_during_a_sweep_ask_the_host_once_and_a_start_after_it_sweeps_again() {
     let mut rig = rig(true);
     let mut completed = completions().subscribe();
-    rig.hooks.started(&thread("a"), 1);
+    rig.hooks.started(&thread("a"));
     let answer = mixdog_rt::time::timeout(WAIT, rig.taken.recv()).await.expect("the first session start asked the host for no sweep within 30 s").unwrap();
-    rig.hooks.started(&thread("b"), 2);
-    rig.hooks.started(&thread("c"), 3);
+    rig.hooks.started(&thread("b"));
+    rig.hooks.started(&thread("c"));
     answer.send(ExtFrame::Done(Ok(serde_json::Value::Null))).unwrap();
     mixdog_rt::time::timeout(WAIT, completed.recv()).await.expect("the sweep did not end within 30 s of the host's answer").unwrap();
     assert_eq!(rig.host.count.load(Ordering::Acquire), 1, "the sessions that started during the sweep asked the host again");
 
-    rig.hooks.started(&thread("d"), 4);
+    rig.hooks.started(&thread("d"));
     mixdog_rt::time::timeout(WAIT, rig.taken.recv()).await.expect("a session start after a finished sweep asked the host for none within 30 s").unwrap();
     assert_eq!(rig.host.count.load(Ordering::Acquire), 2);
 }
 #[tokio::test]
 async fn a_sweep_the_host_never_answers_is_let_go_at_its_limit_and_no_other_is_started() {
     let mut rig = rig(true);
-    rig.hooks.started(&thread("a"), 1);
+    rig.hooks.started(&thread("a"));
     let _unanswered = mixdog_rt::time::timeout(WAIT, rig.taken.recv()).await.expect("the session start asked the host for no sweep within 30 s").unwrap();
     // Paused only now: a paused clock runs ahead while the runtime waits for the lane's thread. The sweep began at most `WAIT` ago.
     tokio::time::pause();
@@ -184,7 +183,7 @@ async fn a_sweep_the_host_never_answers_is_let_go_at_its_limit_and_no_other_is_s
     tokio::time::advance(WAIT).await;
     mixdog_rt::time::timeout(WAIT, rig.dropped.recv()).await.expect("the unanswered call was not let go at its limit").unwrap();
 
-    rig.hooks.started(&thread("b"), 2);
+    rig.hooks.started(&thread("b"));
     assert_eq!(rig.hooks.sweeps.0.load(Ordering::Acquire), GIVEN_UP, "a session start after a sweep that did not finish began another");
     assert_eq!(rig.host.count.load(Ordering::Acquire), 1);
 }
@@ -192,22 +191,22 @@ async fn a_sweep_the_host_never_answers_is_let_go_at_its_limit_and_no_other_is_s
 #[tokio::test]
 async fn a_host_that_answers_the_sweep_with_an_error_is_asked_once_in_a_core_run() {
     let mut rig = rig(true);
-    rig.hooks.started(&thread("a"), 1);
+    rig.hooks.started(&thread("a"));
     let answer = mixdog_rt::time::timeout(WAIT, rig.taken.recv()).await.expect("the session start asked the host for no sweep within 30 s").unwrap();
     answer.send(ExtFrame::Done(Err(ExtError::Unavailable { reason: "extension worker failed to start".to_owned() }))).unwrap();
     mixdog_rt::time::timeout(WAIT, rig.dropped.recv()).await.expect("the sweep did not end within 30 s of the host's error").unwrap();
 
-    rig.hooks.started(&thread("b"), 2);
+    rig.hooks.started(&thread("b"));
     assert_eq!(rig.hooks.sweeps.0.load(Ordering::Acquire), GIVEN_UP, "a session start after a sweep the host failed began another");
     assert_eq!(rig.host.count.load(Ordering::Acquire), 1);
 }
 #[tokio::test]
 async fn a_host_that_cannot_start_is_asked_once_in_a_core_run() {
     let mut rig = rig(false);
-    rig.hooks.started(&thread("a"), 1);
+    rig.hooks.started(&thread("a"));
     mixdog_rt::time::timeout(WAIT, rig.asked.recv()).await.expect("the session start asked the host for no sweep within 30 s").unwrap();
     // The refusal is taken in the same poll that asked, so the next start sees it.
-    rig.hooks.started(&thread("b"), 2);
+    rig.hooks.started(&thread("b"));
     assert_eq!(rig.hooks.sweeps.0.load(Ordering::Acquire), GIVEN_UP, "a session start after a refused sweep began another");
     assert_eq!(rig.host.count.load(Ordering::Acquire), 1);
 }

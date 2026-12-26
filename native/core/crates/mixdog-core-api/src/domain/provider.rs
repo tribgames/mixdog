@@ -1821,6 +1821,11 @@ pub enum StreamEvent {
     },
     TextDelta(String),
     ReasoningDelta(String),
+    /// Text begins while the reasoning block before it is still open (`true`): the reasoning that follows is that block's, until
+    /// the block ends (`false`). A block that ends before the text, as they do, says neither.
+    ReasoningHeld(bool),
+    /// A reasoning block whose words the provider keeps to itself (Anthropic's `redacted_thinking`).
+    ReasoningRedacted,
     /// A progress update of the turn: a note the model wrote between tool calls as a thinking block (Anthropic's
     /// `thinking.display: "updates"`, where reasoning itself streams no text). Shown live like text; it stays in its
     /// thinking block and is no part of the turn's content.

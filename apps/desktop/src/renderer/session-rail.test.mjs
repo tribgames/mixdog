@@ -356,6 +356,7 @@ const shell = (key, finished) => ({
   key,
   kind: 'shell',
   label: `npm run ${key}`,
+  title: `npm run ${key}`,
   startedAt: Date.now() - 5_000,
   finished,
   taskId: key,
@@ -1785,7 +1786,8 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
       onOpenCommandSurface: (surface) => opened.push(surface),
     });
   const ledger = async ({ capability }) => ({
-    value: capability === 'getSessionUsage' ? { turns: 1, costUsd: 1.25, costUnpricedTurns: 0, unmeasuredTurns: 0 } : null,
+    value:
+      capability === 'getSessionUsage' ? { turns: 1, costUsd: 1.25, costUnpricedTurns: 0, unmeasuredTurns: 0 } : null,
   });
   const { document, root } = await mount(t, element(LEAD), { invokeCapability: ledger });
   assertUsageIconOnly(document);
