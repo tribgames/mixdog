@@ -766,8 +766,8 @@ impl IsolatedWorkers {
         // Sweep orphan build directories (only build artifacts, never source copies).
         let builds_base = self.store.builds_base_dir();
         let keep_builds = surviving_worker_ids;
-        let (data, owned) = (self.worktrees.data_dir().to_path_buf(), self.worktrees.owned());
-        let builds_removed = run_lane(self.store.lane(), cancel, move || remove_orphan_builds(&data, &builds_base, &keep_builds, &*owned)).await?;
+        let data = self.worktrees.data_dir().to_path_buf();
+        let builds_removed = run_lane(self.store.lane(), cancel, move || remove_orphan_builds(&data, &builds_base, &keep_builds)).await?;
         cleaned += builds_removed;
 
         // Prune already-missing git worktree admin entries and delete unreferenced base refs.
@@ -1042,7 +1042,7 @@ fn repo_markers(checkouts_base: &Path) -> Result<Vec<PathBuf>, IsolationError> {
 
 /// Removes every build directory under `builds_base` of the data folder `data` no worker in `keep` owns; returns how many.
 /// Nothing is listed through a link.
-fn remove_orphan_builds(data: &Path, builds_base: &Path, keep: &HashSet<String>, owned: &dyn Fn() -> bool) -> Result<usize, IsolationError> {
+fn remove_orphan_builds(data: &Path, builds_base: &Path, keep: &HashSet<String>) -> Result<usize, IsolationError> {
     if mixdog_statefile::link_below(&mixdog_fsio::Unlaned, data, builds_base).is_some() {
         return Ok(0);
     }
@@ -1054,7 +1054,7 @@ fn remove_orphan_builds(data: &Path, builds_base: &Path, keep: &HashSet<String>,
     let mut count = 0usize;
     for entry in entries.flatten() {
         // No worker is recorded for it, so none works there, and a build is made again.
-        let last = mixdog_statefile::Last { owned: owned(), unused: true, unchanged: true, allowed: true };
+        let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
         if !keep.contains(&*entry.file_name().to_string_lossy()) && mixdog_statefile::last_check(&mixdog_fsio::Unlaned, data, &entry.path(), last).is_ok() {
             let _ = std::fs::remove_dir_all(entry.path());
             count += 1;

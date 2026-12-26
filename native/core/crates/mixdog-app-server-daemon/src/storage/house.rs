@@ -32,7 +32,6 @@ use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_rt::time::Instant;
 use mixdog_rt::time::wall_now_ms;
-use mixdog_scm::worktree::removal::Loss;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
@@ -45,6 +44,7 @@ use super::conversations::Conversations;
 use super::journal::Chosen;
 use super::journal::Journal;
 use super::journal::Line;
+use super::journal::Loss;
 use super::keepers::Around;
 use super::keepers::Found;
 use super::keepers::Keeper;
@@ -898,7 +898,7 @@ impl House {
             return None;
         }
         let removal = Removal { subject, same: &same, loss, around: &around, ours: &ours, cancel: &self.parts.work.stop };
-        let refused = match self.way_to(&paths, &ours).await {
+        let refused = match self.way_to(&paths).await {
             Ok(()) => keeper.remove(&removal).await.err(),
             Err(refused) => Some(refused),
         };
@@ -914,11 +914,15 @@ impl House {
     }
 
     /// The last check of where those of `paths` lie that are in the data folder. What they are now, their owner asks itself again.
-    async fn way_to(&self, paths: &[PathBuf], ours: &Ours) -> Result<(), Refused> {
-        let (data, paths, ours) = (self.parts.data.clone(), paths.to_vec(), super::keepers::StillOurs(ours.clone()));
+    async fn way_to(&self, paths: &[PathBuf]) -> Result<(), Refused> {
+        let (data, paths) = (self.parts.data.clone(), paths.to_vec());
         let checked = on_lane(self.parts.lane, &self.parts.work.stop, move |lane| {
-            let last = mixdog_statefile::Last { owned: ours.holds(), unused: true, unchanged: true, allowed: true };
-            paths.iter().filter(|path| path.starts_with(&data)).try_for_each(|path| mixdog_statefile::last_check(lane, &data, path, last))
+            let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
+            paths.iter().try_for_each(|path| match mixdog_statefile::place_in(lane, &data, path) {
+                Ok(Some(path)) => mixdog_statefile::last_check(lane, &data, &path, last),
+                Ok(None) => Ok(()),
+                Err(_) => Err("where it lies cannot be told"),
+            })
         });
         let why = checked.await.unwrap_or(Err("it could not be looked at"));
         why.map_err(|why| Refused(StorageRefusal::Unknown, Some(why.to_owned())))

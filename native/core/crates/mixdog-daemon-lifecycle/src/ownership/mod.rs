@@ -39,7 +39,7 @@ use sys_windows as sys;
 use crate::barrier::CLAIM_LOCK_FILE;
 
 /// The OS lock file (LR §2.1). Never disposed.
-pub const LOCK_FILE: &str = "daemon-owner.lock";
+pub const LOCK_FILE: &str = mixdog_statefile::OWNER_LOCK;
 
 #[derive(Debug)]
 pub enum AcquireError {

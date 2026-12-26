@@ -399,8 +399,6 @@ pub fn link_below<P: ReadProof>(lane: &P, base: &Path, path: &Path) -> Option<Pa
 /// What whoever deletes something stored knows of it as it goes. What is not known is `false`.
 #[derive(Clone, Copy, Debug)]
 pub struct Last {
-    /// This process owns the data folder.
-    pub owned: bool,
     /// Nothing works with it.
     pub unused: bool,
     /// It is still what was judged or chosen.
@@ -409,11 +407,127 @@ pub struct Last {
     pub allowed: bool,
 }
 
-/// The one question before anything stored in `data` is deleted or taken away, asked right before it goes: why `path` stays.
-/// The folder that holds it must really lie in `data`, with no link on the way. `data` itself may be reached through one: the
+/// The lock a core holds on the data folder it owns, for its whole life.
+pub const OWNER_LOCK: &str = "daemon-owner.lock";
+
+type Holds = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The data folders this process owns, as they are spelled and as they really are, with what tells whether it still does.
+static OWNED: std::sync::Mutex<Vec<(PathBuf, PathBuf, Holds)>> = std::sync::Mutex::new(Vec::new());
+
+/// This process owns the data folder `data` for as long as `holds` says so: [`last_check`] asks it.
+pub fn own(data: &Path, holds: Holds) {
+    let real = mixdog_fsio::canonicalize(&Unlaned, data).unwrap_or_else(|_| data.to_path_buf());
+    let mut owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    owned.retain(|(_, known, _)| *known != real);
+    owned.push((data.to_path_buf(), real, holds));
+}
+
+/// Whether nothing in `root`, a data folder or one right in it, is another core's. One a core has locked is only ours when
+/// [`own`] told so.
+fn is_ours<P: ReadProof>(lane: &P, root: &Path) -> bool {
+    let real = mixdog_fsio::canonicalize(lane, root).unwrap_or_else(|_| root.to_path_buf());
+    let told = {
+        let owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        owned.iter().find(|(data, known, _)| root.starts_with(data) || real.starts_with(known)).map(|(.., holds)| holds.clone())
+    };
+    match told {
+        Some(holds) => holds(),
+        None => root.ancestors().take(2).all(|dir| matches!(mixdog_fsio::exists(lane, dir.join(OWNER_LOCK)), Ok(false))),
+    }
+}
+
+/// The mount points of this process, a bind mount of the same volume among them; `None` when they cannot be told. Elsewhere
+/// than on Linux the device of a folder tells them all.
+#[cfg(target_os = "linux")]
+pub fn mount_points() -> Option<std::collections::HashSet<PathBuf>> {
+    use std::os::unix::ffi::OsStringExt;
+    let text = mixdog_fsio::read(&Unlaned, "/proc/self/mountinfo").ok()?;
+    let unescape = |field: &[u8]| {
+        let (mut out, mut at) = (Vec::with_capacity(field.len()), 0);
+        while at < field.len() {
+            let code = field.get(at + 1..at + 4).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match code {
+                Some(byte) if field[at] == b'\\' => {
+                    out.push(byte);
+                    at += 4;
+                }
+                _ => {
+                    out.push(field[at]);
+                    at += 1;
+                }
+            }
+        }
+        PathBuf::from(std::ffi::OsString::from_vec(out))
+    };
+    Some(text.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4)).map(unescape).collect())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn mount_points() -> Option<std::collections::HashSet<PathBuf>> {
+    Some(std::collections::HashSet::new())
+}
+
+/// Whether the target of a folder's reparse point is a volume mounted there, not a folder it leads to.
+#[cfg_attr(not(windows), allow(dead_code, reason = "a volume is mounted in a folder this way on Windows alone"))]
+pub(crate) fn names_a_volume(target: &Path) -> bool {
+    let target = target.to_string_lossy().to_ascii_lowercase();
+    [r"\\?\volume{", r"\??\volume{"].iter().any(|start| target.starts_with(start))
+}
+
+/// Whether something is mounted at `path`, whose folder really is `holder`; what cannot be told counts.
+fn is_mounted<P: ReadProof>(lane: &P, path: &Path, holder: &Path) -> bool {
+    let meta = match mixdog_fsio::symlink_metadata(lane, path) {
+        Ok(meta) => meta,
+        Err(error) => return !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let real = || holder.join(path.file_name().unwrap_or_default());
+        mixdog_fsio::metadata(lane, holder).map_or(true, |holder| holder.dev() != meta.dev())
+            || (meta.is_dir() && mount_points().is_none_or(|mounts| mounts.contains(&real())))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = holder;
+        meta.file_type().is_symlink() && mixdog_fsio::read_link(lane, path).map_or(true, |target| names_a_volume(&target))
+    }
+}
+
+/// `path` as it is spelled from the data folder `data`, whichever way it was: in another case, by short names, as `\\?\`,
+/// through a link. `None`: it lies elsewhere. An error where that cannot be told.
+pub fn place_in<P: ReadProof>(lane: &P, data: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    if path.starts_with(data) {
+        return Ok(Some(path.to_path_buf()));
+    }
+    let root = mixdog_fsio::canonicalize(lane, data)?;
+    let mut led = None;
+    for at in path.ancestors().skip(1) {
+        let real = match mixdog_fsio::canonicalize(lane, at) {
+            Ok(real) => real,
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
+            Err(error) => return Err(error),
+        };
+        let below = path.strip_prefix(at).unwrap_or(path);
+        if real == root {
+            return Ok(Some(data.join(below)));
+        }
+        if led.is_none()
+            && let Ok(rel) = real.strip_prefix(&root)
+        {
+            led = Some(data.join(rel).join(below));
+        }
+    }
+    Ok(led)
+}
+
+/// The one question before anything stored in `data`, the data folder or one right in it, is deleted or taken away, asked right
+/// before it goes: why `path` stays. Whose the data folder is, it finds out itself. The folder that holds `path` must really lie
+/// in `data`, with no link on the way, and nothing may be mounted at `path`. `data` itself may be reached through a link: the
 /// person may have moved it. A link at `path` is the caller's to unlink, never to follow.
 pub fn last_check<P: ReadProof>(lane: &P, data: &Path, path: &Path, last: Last) -> Result<(), &'static str> {
-    if !last.owned {
+    if !is_ours(lane, data) {
         return Err("another core owns the data folder");
     }
     if !last.unused {
@@ -434,7 +548,13 @@ pub fn last_check<P: ReadProof>(lane: &P, data: &Path, path: &Path, last: Last) 
     }
     let real = |path: &Path| mixdog_fsio::canonicalize(lane, path);
     match (real(data), real(holder)) {
-        (Ok(data), Ok(holder)) if holder.starts_with(&data) => Ok(()),
+        (Ok(data), Ok(holder)) if holder.starts_with(&data) => {
+            if is_mounted(lane, path, &holder) {
+                Err("something is mounted there")
+            } else {
+                Ok(())
+            }
+        }
         (_, Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err("it is outside the data folder"),
     }

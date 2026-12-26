@@ -781,7 +781,7 @@ impl MediaStore {
         mixdog_workspace::killpoint::hit("media-delete:recorded");
         let mut out = Deleted::default();
         for one in &doomed {
-            let moved = self.deletable_file(&one.file).map_or(Ok(()), |path| match fs::rename(&path, aside(&path)) {
+            let moved = self.deletable_file(&one.file).map_or(Ok(()), |path| match self.last_check(&path).and_then(|()| fs::rename(&path, aside(&path))) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 moved => moved,
             });
@@ -831,9 +831,12 @@ impl MediaStore {
         for one in doomed {
             let kept = listed.contains(one.id.as_str());
             if !kept {
-                super::renditions::remove_renditions(&self.renditions_dir(), &one.id);
+                super::renditions::remove_renditions(&self.renditions_dir(), &one.id, |path| self.last_check(path).is_ok());
             }
-            let done = self.deletable_file(&one.file).map_or(Ok(()), |path| if kept { fs::rename(aside(&path), &path) } else { fs::remove_file(aside(&path)) });
+            let done = self.deletable_file(&one.file).map_or(Ok(()), |path| {
+                self.last_check(&path)?;
+                if kept { fs::rename(aside(&path), &path) } else { fs::remove_file(aside(&path)) }
+            });
             if done.is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
                 left.push(one);
             }
@@ -848,6 +851,13 @@ impl MediaStore {
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     fn deletable_file(&self, file: &str) -> Option<PathBuf> {
         self.stored_asset_path(file).filter(|path| !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+    }
+
+    /// The last check of a file of this store as it goes, or comes back. The store's own folder may be a link: the person may
+    /// keep the pictures elsewhere.
+    fn last_check(&self, path: &Path) -> std::io::Result<()> {
+        let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
+        mixdog_statefile::last_check(&mixdog_fsio::Unlaned, &self.dir, path, last).map_err(std::io::Error::other)
     }
 
     fn deleting_path(&self) -> PathBuf {
@@ -1436,6 +1446,41 @@ mod tests {
         .unwrap();
         assert_eq!(s.delete_assets(&json!({"ids": ["root", "folder"]})).unwrap()["ids"], json!(["folder", "root"]));
         assert!(s.asset_path(str_field(&asset, "id")).unwrap().is_some());
+    }
+
+    /// A directory link: a junction on Windows, which needs no privilege, a symlink elsewhere.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// The person may keep the gallery elsewhere through a link; a link further down leads to what is not the gallery's, and
+    /// nothing goes once another core owns the data folder.
+    #[test]
+    fn a_picture_goes_from_a_gallery_kept_elsewhere_and_not_through_a_link_in_it() {
+        let (dir, s) = store();
+        let [first, second, third] = [(); 3].map(|()| save(&s, "image"));
+        let path = |asset: &Value| s.asset_path(str_field(asset, "id")).unwrap().unwrap();
+        let delete = |asset: &Value| s.delete_asset(str_field(asset, "id"));
+        let (media, moved) = (dir.path().join("media"), tempfile::tempdir().unwrap());
+        std::fs::rename(&media, moved.path().join("pictures")).unwrap();
+        link_dir(&moved.path().join("pictures"), &media);
+        let gone = path(&first);
+        delete(&first).unwrap();
+        assert!(!gone.exists());
+
+        let (images, behind) = (media.join("assets").join("images"), moved.path().join("behind"));
+        std::fs::rename(&images, &behind).unwrap();
+        link_dir(&behind, &images);
+        assert!(delete(&second).is_err() && path(&second).exists());
+        std::fs::remove_dir(&images).or_else(|_| std::fs::remove_file(&images)).unwrap();
+        std::fs::rename(&behind, &images).unwrap();
+
+        mixdog_statefile::own(dir.path(), Arc::new(|| false));
+        assert!(delete(&third).is_err() && path(&third).exists());
+        assert_eq!(s.list_assets(None, None, None, "").unwrap()["total"], 2);
     }
 
     /// The child of the two-process test: one save over the parent's folder, its outcome printed

@@ -225,11 +225,11 @@ impl ConversationKeeper {
         if !self.sessions.prune_results(segment, files.clone(), removal.cancel).await {
             return Err(StorageRefusal::Unknown.into());
         }
-        let (data, ours, folder) = (self.data.clone(), removal.ours.clone(), self.data.join("tool-results").join(segment));
+        let (data, folder) = (self.data.clone(), self.data.join("tool-results").join(segment));
         let whole = CancellationToken::new();
         let left = on_lane(self.lane, &whole, move |lane| {
             let left = files.iter().any(|path| mixdog_fsio::symlink_metadata(lane, path).is_ok());
-            let last = mixdog_statefile::Last { owned: ours(), unused: true, unchanged: !left, allowed: true };
+            let last = mixdog_statefile::Last { unused: true, unchanged: !left, allowed: true };
             if mixdog_statefile::last_check(lane, &data, &folder, last).is_ok() {
                 let _ = mixdog_fsio::remove_dir(lane, &folder);
             }

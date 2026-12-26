@@ -16,10 +16,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
-use mixdog_fsio::Unlaned;
 use mixdog_protocol::DomainErrorDetail;
 use mixdog_statefile::Last;
-use mixdog_statefile::last_check;
 use mixdog_workspace::pathguard::canonical_path;
 use mixdog_workspace::pathguard::is_within;
 use serde::Deserialize;
@@ -130,14 +128,12 @@ fn put_in_place(built: &Path, signature: &Signature) -> Result<(), ScmFailure> {
 
 /// Deletes what the unfinished `attempt` made in the data folder `data` and nothing else: its folder and git's registration of
 /// it. What still blocks it.
-fn discard(data: &Path, entry: &Retired, attempt: &str, last: Last) -> Option<String> {
+fn discard(data: &Path, entry: &Retired, attempt: &str) -> Option<String> {
     let common = Path::new(&entry.record.repo_common_dir);
     let folder = building(&entry.record, attempt);
     let stored = names::managed_root(data, common).join(folder.file_name().unwrap_or_default());
-    if let Err(why) = last_check(&Unlaned, data, &stored, last) {
-        return Some(why.to_owned());
-    }
-    if let Some(blocker) = trash::remove_tree(&stored).blocker() {
+    // Named by the attempt's own token and held by the caller's locks: nobody else was ever given it.
+    if let Some(blocker) = trash::remove_tree(data, &stored, Last { unused: true, unchanged: true, allowed: true }).blocker() {
         return Some(blocker);
     }
     housekeeping::prune_registration(common, &folder, true);
@@ -391,15 +387,14 @@ impl Worktrees {
     /// Deletes what the attempt that did not finish made; the checkout it had put in place first goes back to where it was built.
     async fn take_back(&self, entry: &Retired, attempt: &str) -> Result<(), ScmFailure> {
         let (doomed, token) = (entry.clone(), attempt.to_owned());
-        let (data, owned) = (self.data_dir().to_path_buf(), self.owned());
+        let data = self.data_dir().to_path_buf();
         let blocker = on_lane(self.scm().lane, &CancellationToken::new(), move || {
             if finished(&doomed, &token).is_some()
                 && let Err(error) = trash::move_to_free(Path::new(&doomed.record.path), &building(&doomed.record, &token))
             {
                 return Some(error.to_string());
             }
-            // Named by the attempt's own token and held by the caller's locks: nobody else was ever given it.
-            discard(&data, &doomed, &token, Last { owned: owned(), unused: true, unchanged: true, allowed: true })
+            discard(&data, &doomed, &token)
         })
         .await?;
         if let Some(blocker) = blocker {

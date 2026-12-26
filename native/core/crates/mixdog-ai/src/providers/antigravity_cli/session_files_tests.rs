@@ -241,7 +241,7 @@ async fn a_checkpoint_replaced_since_it_was_judged_is_kept_with_what_it_judged()
     let judged = unowned(&mixdog_fsio::Unlaned, data.path(), &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), later).unwrap();
     assert_eq!(judged.len(), 1);
     let resumed = account.record(&name, &format!(r#"{{"conversation_id":"{}","session":"sess_a"}}"#, id(2)));
-    assert_eq!(judged[0].remove(&mixdog_fsio::Unlaned, later, MIN_AGE, true), Freed::default());
+    assert_eq!(judged[0].remove(&mixdog_fsio::Unlaned, later, MIN_AGE), Freed::default());
     assert!(resumed.exists() && account.left(&id(1)) == 8);
 }
 
@@ -262,7 +262,7 @@ async fn a_conversation_claimed_since_it_was_judged_is_kept_after_its_process_en
     let process = ProcessFiles::new(&account.dir, Some(io));
     process.claim(&id(1)).await.unwrap();
     drop(process);
-    assert_eq!((judged.len(), judged[0].remove(&mixdog_fsio::Unlaned, now, MIN_AGE, true)), (1, Freed::default()));
+    assert_eq!((judged.len(), judged[0].remove(&mixdog_fsio::Unlaned, now, MIN_AGE)), (1, Freed::default()));
     assert!(database.exists());
 }
 
@@ -332,4 +332,30 @@ async fn a_pass_cut_short_is_due_again_and_the_next_one_finishes_it() {
     assert!(files.is_due());
     assert_eq!(files.sweep_at(later, Vec::new(), &live).await.conversations, STEP + 1);
     assert!(!files.is_due() && (0..=STEP).all(|n| account.left(&id(n)) == 0));
+}
+
+/// The checkpoints of a deleted session go only with what they name: with a process still in it, or another core on the data
+/// folder, both stay, and a later pass finds both.
+#[tokio::test]
+async fn a_deleted_sessions_checkpoint_stays_while_its_conversation_does() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    let tokens = mixdog_rt::testing::tokens();
+    account.conversation(&id(1));
+    let checkpoint = account.record(&format!("{}.json", checkpoint_key("sess_a", "/here")), &format!(r#"{{"conversation_id":"{}"}}"#, id(1)));
+    let files = SessionFiles::new(data.path(), tokens.maintenance_io);
+    let process = ProcessFiles::new(&account.dir, Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io }));
+    process.claim(&id(1)).await.unwrap();
+    files.forget("sess_a", &["/here".to_owned()]).await;
+    assert_eq!((account.left(&id(1)), checkpoint.exists()), (8, true), "a process has it open");
+    drop(process);
+
+    let ours = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = ours.clone();
+    mixdog_statefile::own(data.path(), Arc::new(move || told.load(std::sync::atomic::Ordering::SeqCst)));
+    files.forget("sess_a", &["/here".to_owned()]).await;
+    assert_eq!((account.left(&id(1)), checkpoint.exists()), (8, true), "another core owns the data folder");
+    ours.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(sweep(data.path(), SystemTime::now() + 200 * HOURS).await.conversations, 1);
+    assert_eq!((account.left(&id(1)), checkpoint.exists()), (0, false));
 }

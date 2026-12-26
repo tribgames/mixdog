@@ -30,6 +30,7 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::entry_json;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
+use crate::worktree::measure::stamp_of_work;
 use crate::worktree::registry::Retired;
 use crate::worktree::registry::WorktreeRecord;
 
@@ -92,6 +93,15 @@ fn cleanup_row(row: &Value) -> CleanupRow {
     }
 }
 
+/// What the rows of a list tell of the checkouts themselves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inspect {
+    Nothing,
+    Counts,
+    /// The counts, and `stamp`: what stands for the very work counted, `null` where that cannot be told.
+    Stamped,
+}
+
 /// What the count/age limits are chosen over: the listed rows, who is live and what runs.
 struct Listed<'a> {
     rows: &'a [Value],
@@ -113,10 +123,12 @@ impl Worktrees {
         size: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, ScmFailure> {
+        let inspect = if inspect { Inspect::Counts } else { Inspect::Nothing };
         self.rows_of(self.all_records(cancel).await?, live, retained, inspect, size, cancel).await
     }
 
-    /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with every reason to keep one:
+    /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with the `stamp` a loss is agreed to
+    /// by ([`Self::remove_chosen`]) and every reason to keep one:
     /// `pinned`, `favorite` (a conversation that keeps it is one, or which are cannot be told), and `decided`: its deletion was
     /// decided and nothing came into it since.
     pub async fn inspected(
@@ -132,7 +144,7 @@ impl Worktrees {
             Some(id) => self.record(cancel, id).await?.into_iter().collect(),
             None => self.all_records(cancel).await?,
         };
-        let mut rows = self.rows_of(records.clone(), live, &retained, true, false, cancel).await?;
+        let mut rows = self.rows_of(records.clone(), live, &retained, Inspect::Stamped, false, cancel).await?;
         for (record, row) in records.iter().zip(&mut rows) {
             let decided = record.state == "deleting" && !Self::is_automatic(record) && !self.worked_in_since(record, cancel).await.unwrap_or(true);
             let mut sessions = record.owner_session_id.iter().chain(&record.shared_session_ids);
@@ -148,7 +160,7 @@ impl Worktrees {
         records: Vec<WorktreeRecord>,
         live: &HashSet<String>,
         retained: &HashSet<String>,
-        inspect: bool,
+        inspect: Inspect,
         size: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, ScmFailure> {
@@ -162,8 +174,8 @@ impl Worktrees {
             row["retained"] = json!(is_retained);
             row["ownerLive"] = json!(owner_live);
             row["removable"] = json!(removable);
-            if inspect && !is_snapshot(&record) && record.state == "ready" {
-                self.add_checkout_counts(&record, &mut row, cancel).await?;
+            if inspect != Inspect::Nothing && !is_snapshot(&record) && record.state == "ready" {
+                self.add_checkout_counts(&record, &mut row, inspect, cancel).await?;
             }
             if size {
                 self.add_folder_size(&record, &mut row, cancel).await?;
@@ -174,10 +186,16 @@ impl Worktrees {
     }
 
     /// `dirty`, `ignored` and `unmerged` of a ready checkout; `null` when git cannot read them.
-    async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        let counts: Result<(usize, usize, u64), ScmFailure> = async {
-            let (changed, ignored, _) = self.automatic_keep_paths(record, cancel).await?;
-            Ok((changed.len() + ignored.len(), ignored.len(), self.checkout_unmerged_count(record, cancel).await?))
+    async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, inspect: Inspect, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let counts: Result<(usize, usize, usize), ScmFailure> = async {
+            let local = self.automatic_keep_paths(record, cancel).await?;
+            let (tip, unmerged) = self.checkout_unmerged(record, cancel).await?;
+            let (dirty, ignored) = (local.dirty.len() + local.ignored.len(), local.ignored.len());
+            if inspect == Inspect::Stamped {
+                let files = self.files_now(record, local.work(), cancel).await?;
+                row["stamp"] = json!(stamp_of_work(tip.as_deref(), &unmerged, &files));
+            }
+            Ok((dirty, ignored, unmerged.len()))
         }
         .await;
         match counts {

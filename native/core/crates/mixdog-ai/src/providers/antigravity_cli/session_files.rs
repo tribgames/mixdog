@@ -302,11 +302,11 @@ impl Unowned {
     /// Removes its files, its checkpoints last: a removal cut short is found again by either. They stay where a process has it
     /// open, where one of them was changed or it was claimed less than `min_age` ago, and where a checkpoint is no longer the
     /// one that was judged.
-    fn remove(&self, proof: &impl WriteProof, now: SystemTime, min_age: Duration, owned: bool) -> Freed {
+    fn remove(&self, proof: &impl WriteProof, now: SystemTime, min_age: Duration) -> Freed {
         let is_old = |changed: SystemTime| min_age.is_zero() || now.duration_since(changed).is_ok_and(|age| age >= min_age);
         let refused = Freed { refused: 1, ..Freed::default() };
         // Whether it is in use or changed is asked again below, once it is claimed.
-        let last = mixdog_statefile::Last { owned, unused: true, unchanged: true, allowed: true };
+        let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
         if mixdog_statefile::last_check(proof, &self.data, &self.base.join(self.folder), last).is_err() {
             return refused;
         }
@@ -488,7 +488,6 @@ fn accounts(proof: &impl ReadProof, data_dir: &Path) -> io::Result<Vec<PathBuf>>
 pub struct SessionFiles {
     data_dir: PathBuf,
     lane: MaintenanceIo,
-    ours: Arc<dyn Fn() -> bool + Send + Sync>,
     retired_server: bool,
     /// When the next pass is due; none before the first one of this process ended.
     next: Mutex<Option<Instant>>,
@@ -496,7 +495,7 @@ pub struct SessionFiles {
 
 impl SessionFiles {
     pub fn new(data_dir: &Path, lane: MaintenanceIo) -> Self {
-        Self { data_dir: data_dir.to_path_buf(), lane, ours: Arc::new(|| true), retired_server: false, next: Mutex::default() }
+        Self { data_dir: data_dir.to_path_buf(), lane, retired_server: false, next: Mutex::default() }
     }
 
     /// No agent of this app runs in `homes/antigravity` any more, so a pass removes the conversations left there too. Its
@@ -504,13 +503,6 @@ impl SessionFiles {
     #[must_use]
     pub fn with_retired_server(mut self, retired: bool) -> Self {
         self.retired_server = retired;
-        self
-    }
-
-    /// `ours`: whether this core still owns the data folder, asked before each removal of a pass.
-    #[must_use]
-    pub fn with_ownership(mut self, ours: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        self.ours = ours;
         self
     }
 
@@ -544,12 +536,12 @@ impl SessionFiles {
         let mut freed = Freed::default();
         let Some(mut found) = listed.await else { return freed };
         while !found.is_empty() && !cancel.is_cancelled() {
-            let (step, stop, ours) = (found.split_off(found.len().saturating_sub(STEP)), cancel.clone(), self.ours.clone());
+            let (step, stop) = (found.split_off(found.len().saturating_sub(STEP)), cancel.clone());
             let removed = self.on_lane(cancel, move |lane| {
                 let mut freed = Freed::default();
                 for (one, min_age) in step.iter().take_while(|_| !stop.is_cancelled()) {
                     mixdog_rt::job_progress();
-                    freed.add(one.remove(lane, now, *min_age, ours()));
+                    freed.add(one.remove(lane, now, *min_age));
                 }
                 Ok(freed)
             });
@@ -565,8 +557,8 @@ impl SessionFiles {
         freed
     }
 
-    /// Session `session`, which worked in `cwds`, was deleted: its conversations' files go with it. One its process still has
-    /// open is left without a checkpoint, which leaves it to a later pass.
+    /// Session `session`, which worked in `cwds`, was deleted: its conversations' files go with it. One that cannot go now
+    /// keeps its checkpoint: no session it names is there any more, so a later pass takes both.
     pub async fn forget(&self, session: &str, cwds: &[String]) {
         let (data_dir, keys, now) = (self.data_dir.clone(), checkpoint_keys(session, cwds), mixdog_rt::wall_clock!());
         let (session, cancel) = (session.to_owned(), CancellationToken::new());
@@ -584,8 +576,7 @@ impl SessionFiles {
                     }
                     let one =
                         Unowned { data: data_dir.clone(), base: base.clone(), folder: APP_DATA_DIR, id: record.conversation.clone(), records: vec![record] };
-                    freed.add(one.remove(lane, now, Duration::ZERO, true));
-                    one.drop_records(lane);
+                    freed.add(one.remove(lane, now, Duration::ZERO));
                 }
             }
             Ok(freed)
@@ -650,7 +641,7 @@ impl SessionFiles {
             if !ours() {
                 return Ok(None);
             }
-            Ok(Some(match one.remove(lane, now, Duration::ZERO, true) {
+            Ok(Some(match one.remove(lane, now, Duration::ZERO) {
                 Freed { refused: 1.., .. } => KeptRemoval::Held,
                 Freed { conversations: 1.., .. } => KeptRemoval::Gone,
                 _ => KeptRemoval::Open,

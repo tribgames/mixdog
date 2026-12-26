@@ -160,7 +160,6 @@ impl SweepRows for CatalogSweepRows {
 pub struct ScratchReaper {
     data_dir: PathBuf,
     lane: mixdog_rt::MaintenanceIo,
-    ownership: Arc<dyn Ownership>,
 }
 
 pub struct DirectorySweepStore {
@@ -260,8 +259,8 @@ impl SweepStore for DirectorySweepStore {
 }
 
 impl ScratchReaper {
-    pub fn new(data_dir: &std::path::Path, lane: mixdog_rt::MaintenanceIo, ownership: Arc<dyn Ownership>) -> Self {
-        Self { data_dir: data_dir.to_path_buf(), lane, ownership }
+    pub fn new(data_dir: &std::path::Path, lane: mixdog_rt::MaintenanceIo) -> Self {
+        Self { data_dir: data_dir.to_path_buf(), lane }
     }
 
     pub(crate) fn is_session_folder(name: &str) -> bool {
@@ -290,13 +289,13 @@ impl ScratchReaper {
             .filter_map(|id| mixdog_tools::exec::session_scratch_dir(&self.data_dir, id))
             .filter_map(|dir| dir.file_name().map(|name| name.to_string_lossy().into_owned()))
             .collect();
-        let (data, ownership, stop) = (self.data_dir.clone(), self.ownership.clone(), cancel.clone());
+        let (data, stop) = (self.data_dir.clone(), cancel.clone());
         let job = move |lane: &mixdog_rt::InLane<mixdog_rt::MaintenanceIo>| {
             let mut removed = Vec::new();
             for name in folders.into_iter().filter(|name| !kept.contains(name)) {
                 mixdog_rt::job_progress();
                 let dir = data.join("scratch").join(&name);
-                let last = mixdog_statefile::Last { owned: ownership.revalidate().is_ok(), unused: true, unchanged: true, allowed: true };
+                let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
                 // A file an agent's process still holds keeps its folder for the next pass.
                 if crate::temp_sweep::remove_folder(lane, &data, &dir, last, &stop, &std::sync::atomic::AtomicU64::new(0)) {
                     removed.push(name);
@@ -592,7 +591,9 @@ mod tests {
             std::fs::write(dir.join("note.txt"), b"x").unwrap();
         }
         let ownership = Arc::new(mixdog_core_api::domain::mock::MockOwnership::default());
-        let reaper = |data: &std::path::Path| ScratchReaper::new(data, mixdog_rt::testing::tokens().maintenance_io, ownership.clone());
+        let owner = ownership.clone();
+        mixdog_statefile::own(data, Arc::new(move || owner.revalidate().is_ok()));
+        let reaper = |data: &std::path::Path| ScratchReaper::new(data, mixdog_rt::testing::tokens().maintenance_io);
         let (ids, live) = (["sess_stored".to_owned()], CancellationToken::new());
         // The whole data folder may be one the person moved; the folder in it may not.
         let (moved, linked) = (tmp.path().join("moved"), tmp.path().join("linked"));
@@ -640,7 +641,7 @@ mod tests {
         let rows = Arc::new(CatalogSweepRows::new(index, Arc::new(|| vec!["sess_unsaved".to_owned()]), data.join("sessions")));
         let known = rows.known_sessions().await.unwrap();
         assert_eq!(known.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["sess_unsaved"]);
-        let scratch = ScratchReaper::new(&data, mixdog_rt::testing::tokens().maintenance_io, Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()));
+        let scratch = ScratchReaper::new(&data, mixdog_rt::testing::tokens().maintenance_io);
         DirectorySweepStore::new(rows, Arc::new(Runtime::default()), CancellationToken::new()).with_scratch(scratch).reap_scratch().await;
         assert!(folder("sess_unsaved").join("note.txt").exists() && !folder("sess_gone").exists());
     }
@@ -819,11 +820,7 @@ mod tests {
 
         let rows = Arc::new(CatalogSweepRows::new(index.clone(), nobody(), data.join("sessions")));
         let sessions = Arc::new(MutatingSessions { index: index.clone(), fresh });
-        let store = DirectorySweepStore::new(rows.clone(), sessions, CancellationToken::new()).with_scratch(ScratchReaper::new(
-            &data,
-            tokens().maintenance_io,
-            Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
-        ));
+        let store = DirectorySweepStore::new(rows.clone(), sessions, CancellationToken::new()).with_scratch(ScratchReaper::new(&data, tokens().maintenance_io));
 
         let tally = sweep_once(&store, NOW).await.unwrap();
         assert_eq!(tally.tombstones_cleaned, ["sess_tombstone"]);

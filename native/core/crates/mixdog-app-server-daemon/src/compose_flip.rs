@@ -1578,17 +1578,11 @@ impl Real {
     }
 
     /// The idle sweep's store (session/manager/idle-cleanup.mjs): rows from the session index, closes through the directory; `stop` is its shutdown.
-    pub fn sweep_store(
-        &self,
-        data_dir: &std::path::Path,
-        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
-        stop: tokio_util::sync::CancellationToken,
-    ) -> Arc<crate::sweep_store::DirectorySweepStore> {
+    pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
         let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), self.held_sessions(), data_dir.join("sessions")));
-        let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io, ownership.clone());
+        let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io);
         let session_files = mixdog_ai::providers::antigravity_cli::SessionFiles::new(data_dir, self.maintenance_io)
-            .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none())
-            .with_ownership(Arc::new(move || ownership.revalidate().is_ok()));
+            .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none());
         Arc::new(
             crate::sweep_store::DirectorySweepStore::new(rows, self.directory.clone(), stop)
                 .with_scratch(scratch)
@@ -2203,6 +2197,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.data_dir.join(crate::ownership::LOCK_FILE),
         b.log.line_log(),
     ));
+    let owner = ownership.clone();
+    mixdog_statefile::own(&b.data_dir, Arc::new(move || owner.revalidate().is_ok()));
     let late_setup_ui = Arc::new(crate::late_session::LateSetupUi::default());
     let live_route = Arc::new(crate::late_live_route::LateLiveRoute::default()); // flip-ce-2
     // The schedule table and the webhook endpoint table: rows are meta keys in the core state store; ONE instance each, shared by every consumer
@@ -3890,11 +3886,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             )))
             .with_root_cleanup(Arc::new(trusted_root_cleanup))
             .with_settings(Arc::new(mixdog_core_config::config::ConfigWorktreeSettings::new(config.clone())))
-            .with_activity(Arc::new(mixdog_scm::worktree::activity::Activity::new(&b.data_dir)))
-            .with_ownership({
-                let ownership = ownership.clone();
-                Arc::new(move || ownership.revalidate().is_ok())
-            }),
+            .with_activity(Arc::new(mixdog_scm::worktree::activity::Activity::new(&b.data_dir))),
     );
     let snapshot_cleanups = mixdog_core_session::session::worktree::SnapshotCleanups::new();
     // The sessions the worktree jobs and the workspaces ask about (wu-scm-10), and the live-session ids, each ONE value shared by `WorktreeMaintenance`,

@@ -36,7 +36,6 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
 use crate::worktree::registry::WorktreeRecord;
-use crate::worktree::removal::Loss;
 use crate::worktree::restore::Checkout;
 use crate::worktree::settings::WorktreeSettings;
 
@@ -825,15 +824,15 @@ async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
     let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
     let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
     let listed = async |id: &str| world.worktrees.inspected(Some(id), &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
-    let remove = async |id: &str, loss: Loss| world.worktrees.remove_chosen(id, loss, &world.sessions(), &live, &ours, &world.cancel).await;
+    let remove = async |id: &str, agreed: Option<String>| world.worktrees.remove_chosen(id, agreed, &world.sessions(), &live, &ours, &world.cancel).await;
     let row = listed(&kept.id).await;
     assert_eq!((&row["removable"], &row["pinned"], &row["favorite"]), (&json!(true), &json!(false), &json!(false)));
 
     // Kept between the choice and the removal.
     world.worktrees.set_pinned(&kept.id, true, &world.cancel).await.unwrap();
     assert_eq!(listed(&kept.id).await["pinned"], true);
-    for loss in [Loss::default(), Loss { uncommitted: 9, unmerged: 9 }] {
-        let refused = remove(&kept.id, loss).await.unwrap_err();
+    for agreed in [None, row["stamp"].as_str().map(str::to_owned)] {
+        let refused = remove(&kept.id, agreed).await.unwrap_err();
         assert!(matches!(refused.detail(), Some(mixdog_protocol::DomainErrorDetail::WorktreeBusyJobs { kept: Some(why), .. }) if why == "pinned"));
     }
     assert!(Path::new(&kept.path).join("a.txt").exists());
@@ -846,15 +845,16 @@ async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
     let draft = Path::new(&worked.path).join("draft.txt");
     std::fs::write(&draft, "mine").unwrap();
     assert_eq!(listed(&worked.id).await["decided"], false);
-    assert_eq!(remove(&worked.id, Loss::default()).await.unwrap_err().code(), Some(errors::WORKTREE_DIRTY));
+    assert_eq!(remove(&worked.id, None).await.unwrap_err().code(), Some(errors::WORKTREE_DIRTY));
     assert!(draft.exists());
 
-    assert_eq!(remove(&other.id, Loss::default()).await.unwrap()["removed"], true);
+    assert_eq!(remove(&other.id, None).await.unwrap()["removed"], true);
     assert!(!Path::new(&other.path).exists());
 }
 
-/// A chosen worktree goes with the work the user agreed to lose and with nothing more: not with a file or commit that came later, a
-/// repository of its own, a merge under way or somebody at work in it. Its commits stay in git.
+/// A chosen worktree goes with the very work the user agreed to lose and with no other: not with a file or commit that came later or
+/// that is another by now though there are as many, a repository of its own, a merge under way or somebody at work in it. Its
+/// commits stay in git.
 #[tokio::test]
 async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() {
     let (world, [first, second]) = world([FIRST, SECOND]).await;
@@ -865,13 +865,16 @@ async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() 
     }
     let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
     let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
-    let remove = async |record: &WorktreeRecord, uncommitted: u64, unmerged: u64| {
-        let loss = Loss { uncommitted, unmerged };
-        world.worktrees.remove_chosen(&record.id, loss, &world.sessions(), &live, &ours, &world.cancel).await
+    let remove = async |record: &WorktreeRecord, agreed: Option<String>| {
+        world.worktrees.remove_chosen(&record.id, agreed, &world.sessions(), &live, &ours, &world.cancel).await
+    };
+    let told = async |record: &WorktreeRecord| {
+        let row = world.worktrees.inspected(Some(&record.id), &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
+        (Some(row["stamp"].as_str().unwrap().to_owned()), [row["dirty"].as_u64(), row["unmerged"].as_u64()])
     };
     let path = PathBuf::from(&first.path);
-    let stays = async |uncommitted: u64, unmerged: u64, code: &str, why: &str| {
-        let kept = remove(&first, uncommitted, unmerged).await;
+    let stays = async |agreed: &Option<String>, code: &str, why: &str| {
+        let kept = remove(&first, agreed.clone()).await;
         assert_eq!(kept.expect_err(why).code(), Some(code), "{why}");
         assert!(path.join("draft.txt").exists() && world.record(&first.id).await.unwrap().state == "ready", "{why}");
     };
@@ -879,30 +882,55 @@ async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() 
     commit(&path, "mine");
     std::fs::write(path.join("draft.txt"), "mine").unwrap();
     std::fs::write(path.join("app.sqlite"), "mine").unwrap();
-    let head = rev(&path, "HEAD");
-    stays(1, 1, errors::WORKTREE_DIRTY, "the ignored file was not told").await;
-    stays(2, 0, errors::WORKTREE_UNMERGED, "the commit was not told").await;
+    stays(&None, errors::WORKTREE_DIRTY, "nothing was agreed to").await;
+    let (agreed, counts) = told(&first).await;
+    assert_eq!(counts, [Some(2), Some(1)]);
+    assert_eq!(told(&first).await.0, agreed, "nothing changed");
+    let changed = async |why: &str| {
+        let (_, now) = told(&first).await;
+        assert_eq!(now, counts, "{why}: as many as before");
+        stays(&agreed, errors::WORKTREE_BUSY_JOBS, why).await;
+    };
+    let written = std::fs::metadata(path.join("draft.txt")).unwrap().modified().unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(path.join(name), text).unwrap();
+        std::fs::File::options().write(true).open(path.join(name)).unwrap().set_modified(written).unwrap();
+    };
+    write("draft.txt", "more");
+    changed("a changed file was edited, its size and time as before").await;
+    write("draft.txt", "mine");
+    std::fs::write(path.join("app.sqlite"), "more of it").unwrap();
+    changed("an ignored file was written to").await;
+    std::fs::rename(path.join("app.sqlite"), path.join("other.sqlite")).unwrap();
+    changed("one file is there for another").await;
+    git(&path, &["commit", "-q", "--amend", "-m", "mine, said better"]);
+    changed("the commit is another one").await;
 
+    let head = rev(&path, "HEAD");
+    let (agreed, _) = told(&first).await;
+    *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("draft.txt"), "edited").unwrap()));
+    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a changed file was edited as the folder was taken").await;
+    let (agreed, _) = told(&first).await;
     *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("later.txt"), "mine").unwrap()));
-    stays(2, 1, errors::WORKTREE_BUSY_JOBS, "a file came as the folder was taken: it changed").await;
+    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a file came as the folder was taken").await;
     std::fs::remove_file(path.join("later.txt")).unwrap();
 
     std::fs::create_dir_all(path.join("own")).unwrap();
     git(&path.join("own"), &["init", "-q"]);
     std::fs::write(path.join("own/kept.txt"), "mine").unwrap();
-    stays(9, 9, errors::WORKTREE_DIRTY, "a repository of its own").await;
+    stays(&told(&first).await.0, errors::WORKTREE_DIRTY, "a repository of its own").await;
     std::fs::remove_dir_all(path.join("own")).unwrap();
 
     let merging = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("MERGE_HEAD");
     std::fs::write(&merging, format!("{head}\n")).unwrap();
-    stays(9, 9, errors::WORKTREE_DIRTY, "a merge under way").await;
+    stays(&agreed, errors::WORKTREE_DIRTY, "a merge under way").await;
     std::fs::remove_file(&merging).unwrap();
 
     world.users.busy.store(true, Ordering::SeqCst);
-    stays(2, 1, errors::WORKTREE_BUSY_JOBS, "somebody at work").await;
+    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "somebody at work").await;
     world.users.busy.store(false, Ordering::SeqCst);
 
-    let gone = remove(&first, 2, 1).await.unwrap();
+    let gone = remove(&first, agreed).await.unwrap();
     assert!(gone["removed"] == true && !path.exists(), "{gone}");
     assert_eq!(rev(&world.repo, &format!("refs/heads/{}", first.branch.as_deref().unwrap())), head);
 
@@ -912,8 +940,9 @@ async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() 
     commit(&path, "mine");
     let head = rev(&path, "HEAD");
     std::fs::remove_dir_all(&path).unwrap();
-    assert_eq!(remove(&second, 0, 0).await.unwrap_err().code(), Some(errors::WORKTREE_UNMERGED));
-    assert_eq!(remove(&second, 0, 1).await.unwrap()["removed"], true);
+    assert_eq!(remove(&second, None).await.unwrap_err().code(), Some(errors::WORKTREE_UNMERGED));
+    let (agreed, _) = told(&second).await;
+    assert_eq!(remove(&second, agreed).await.unwrap()["removed"], true);
     assert_eq!(rev(&world.repo, &format!("refs/heads/{}", second.branch.as_deref().unwrap())), head);
 }
 
@@ -983,11 +1012,22 @@ async fn a_linked_trash_leads_no_recovery_to_the_files_behind_it() {
     assert!(Path::new(&first.path).join("a.txt").exists() && behind_trash.exists());
 
     std::fs::remove_dir(store.join(".trash")).or_else(|_| std::fs::remove_file(store.join(".trash"))).unwrap();
-    let left = store.join(".trash/left-1");
-    std::fs::create_dir_all(&left).unwrap();
-    std::fs::write(left.join("a.txt"), "ours").unwrap();
+    // Of the trash itself only what a removal moved there goes: a name it gives, and the record it wrote.
+    let trash = store.join(".trash");
+    let left = |name: &str, record: Option<Value>| {
+        std::fs::create_dir_all(trash.join(name)).unwrap();
+        std::fs::write(trash.join(name).join("a.txt"), "a").unwrap();
+        if let Some(record) = record {
+            std::fs::write(trash.join(format!("{name}.json")), record.to_string()).unwrap();
+        }
+        trash.join(name)
+    };
+    let of = |id: &str| Some(json!({ "folder": id }));
+    let ours = [left("tidy-otter-12-34-0", of("tidy-otter")), left("tidy-otter-12-34-1", Some(json!({ "folder": Path::new("tidy-otter").join("target") })))];
+    let stays = [left("photos", None), left("album", of("album")), left("tidy-otter-12-34-2", None), left("tidy-otter-12-34-3", of("another"))];
     pass().await;
-    assert!(!left.exists());
+    assert!(ours.iter().all(|folder| !folder.exists()) && stays.iter().all(|folder| folder.join("a.txt").exists()));
+    assert!(ours.iter().all(|folder| !folder.with_file_name(format!("{}.json", folder.file_name().unwrap().display())).exists()), "nor their records");
 }
 
 /// The hour an archived worktree is left alone counts from when it was archived, not from when it was made.
@@ -1051,22 +1091,41 @@ async fn only_what_the_limits_choose_is_looked_into() {
     assert!(Path::new(&third.path).exists());
 }
 
-/// A deletion the user agreed to is not finished over work that came after it: only what was there when it was decided goes.
+/// A deletion that was cut short is finished only over what was there when it was decided, by what each file was like and not by when
+/// it was written: ignored files count, what the deletion already took does not, and where nothing tells what was there it stays.
 #[tokio::test]
 async fn an_agreed_deletion_is_not_finished_over_later_work() {
-    let (world, [first, second]) = world([FIRST, SECOND]).await;
-    for record in [&first, &second] {
-        std::fs::write(Path::new(&record.path).join("draft.txt"), "mine").unwrap();
+    let (world, [half, edited, ignored, untold]) = world([FIRST, SECOND, ("s3", "third"), ("s4", "fourth")]).await;
+    world.ignore("*.sqlite\ntarget/\n");
+    let at = |record: &WorktreeRecord, name: &str| Path::new(&record.path).join(name);
+    for record in [&half, &edited, &ignored, &untold] {
+        std::fs::write(at(record, "draft.txt"), "mine").unwrap();
+        std::fs::write(at(record, "app.sqlite"), "mine").unwrap();
+        std::fs::create_dir_all(at(record, "target")).unwrap();
+        std::fs::write(at(record, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(at(record, "target/app"), "built").unwrap();
+        let local = world.worktrees.automatic_keep_paths(record, &world.cancel).await.unwrap();
+        let files = world.worktrees.files_now(record, local.work(), &world.cancel).await.unwrap();
+        assert_eq!((files.len(), local.made_again.len()), (2, 1));
         let mut deciding = world.record(&record.id).await.unwrap();
         deciding.state = "deleting".into();
         let head = rev(Path::new(&record.path), "HEAD");
-        deciding.extra.insert("deleting".into(), json!({ "force": true, "headCommit": head, "startedAt": now_ms() + 1_000, "remaining": [] }));
+        let mut deleting = json!({ "force": true, "headCommit": head, "startedAt": now_ms() + DAY, "remaining": [],
+            "held": { "files": files, "madeAgain": local.made_again } });
+        if record.id == untold.id {
+            deleting.as_object_mut().unwrap().remove("held");
+        }
+        deciding.extra.insert("deleting".into(), deleting);
         world.worktrees.put_record(&world.cancel, deciding).await.unwrap();
     }
-    let late = Path::new(&second.path).join("late.txt");
-    std::fs::write(&late, "mine").unwrap();
-    std::fs::File::options().write(true).open(&late).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
-    assert_eq!(world.pass(0).await["removed"], json!([first.id]));
-    assert!(late.exists());
-    assert_eq!(world.record(&second.id).await.unwrap().state, "ready");
+    for taken in ["a.txt", "draft.txt", "target/CACHEDIR.TAG"] {
+        std::fs::remove_file(at(&half, taken)).unwrap();
+    }
+    std::fs::write(at(&edited, "draft.txt"), "more").unwrap();
+    std::fs::write(at(&ignored, "app.sqlite"), "more").unwrap();
+    let report = world.pass(0).await;
+    assert_eq!(report["removed"], json!([half.id]), "{report}");
+    for (kept, file) in [(&edited, "draft.txt"), (&ignored, "app.sqlite"), (&untold, "draft.txt")] {
+        assert!(at(kept, file).exists() && world.record(&kept.id).await.unwrap().state == "ready", "{}", kept.id);
+    }
 }

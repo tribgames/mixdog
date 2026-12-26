@@ -24,7 +24,6 @@ use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 use mixdog_scm::error::ScmFailure;
 use mixdog_scm::worktree::errors;
-use mixdog_scm::worktree::removal::Loss;
 use mixdog_services::media::MediaStore;
 use mixdog_store::blobs::BlobStore;
 use mixdog_store::blobs::Copies;
@@ -34,6 +33,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::journal::Loss;
 use super::on_lane;
 use super::refs::Refs;
 use crate::temp_sweep::ClearRefusal;
@@ -165,7 +165,7 @@ pub struct Removal<'a> {
     pub subject: &'a str,
     /// Whether a stamp is the one the item was listed with.
     pub same: &'a (dyn Fn(&str) -> bool + Send + Sync),
-    /// What the person agreed to lose with it.
+    /// What the person was told goes with it, and agreed to.
     pub loss: Loss,
     pub around: &'a Around,
     /// Whether this core still owns the data folder: asked right before anything goes.
@@ -204,8 +204,8 @@ pub fn millis(at: SystemTime) -> i64 {
 pub trait Checkouts: Send + Sync {
     async fn inspected(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure>;
     async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure>;
-    /// Answers what is left when not all of it went.
-    async fn delete(&self, id: &str, loss: Loss, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
+    /// Deletes it with no work in it but the one whose stamp is `agreed`; answers what is left when not all of it went.
+    async fn delete(&self, id: &str, agreed: Option<String>, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure>;
 }
 
 #[async_trait]
@@ -216,8 +216,8 @@ impl Checkouts for mixdog_core_session::project::service::ProjectService {
     async fn inspected_one(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
         Ok(self.inspected_worktrees(Some(id), cancel).await?.pop())
     }
-    async fn delete(&self, id: &str, loss: Loss, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
-        let removed = self.delete_chosen_worktree(id, loss, ours, cancel).await?;
+    async fn delete(&self, id: &str, agreed: Option<String>, ours: &Ours, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+        let removed = self.delete_chosen_worktree(id, agreed, ours, cancel).await?;
         let left = removed["remaining"].as_array().and_then(|left| left.first());
         let why = left.map(|left| left["error"].as_str().or(left["path"].as_str()).unwrap_or_default().to_owned());
         Ok((removed["removed"] != Value::Bool(true)).then(|| why.unwrap_or_default()))
@@ -231,7 +231,7 @@ impl Worktrees {
         let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
         let count = |key: &str| row[key].as_u64().map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         let (dirty, unmerged) = (count("dirty"), count("unmerged"));
-        let stamp = format!("{}|{}|{:?}|{:?}|{:?}", text("path"), text("branch"), dirty, count("ignored"), unmerged);
+        let stamp = format!("{}|{}|{:?}|{:?}|{}", text("path"), text("branch"), dirty, unmerged, text("stamp"));
         let mut found = Found::new(row["id"].as_str()?, stamp);
         let owner = row["ownerSessionId"].as_str();
         found.name = if text("branch").is_empty() { text("id") } else { text("branch") };
@@ -316,7 +316,9 @@ impl Keeper for Worktrees {
         if !found.safe && more(found.detail.unmerged, removal.loss.unmerged) {
             return Err(StorageRefusal::Unmerged.into());
         }
-        match self.0.delete(removal.subject, removal.loss, removal.ours, removal.cancel).await {
+        // The stamp the item was listed with stands for it, so what was agreed to is this very work.
+        let agreed = row.as_ref().and_then(|row| row["stamp"].as_str()).filter(|_| removal.loss != Loss::default()).map(str::to_owned);
+        match self.0.delete(removal.subject, agreed, removal.ours, removal.cancel).await {
             Ok(None) => Ok(()),
             Ok(Some(left)) => Err(Refused(StorageRefusal::Locked, Some(left))),
             Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => Ok(()),

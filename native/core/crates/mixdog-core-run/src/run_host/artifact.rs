@@ -452,8 +452,8 @@ fn prune_dir(lane: &InLane<DurabilityIo>, dir: &Path, candidates: Vec<PathBuf>, 
     for (_, path) in unreferenced {
         // Reused since it was listed: a turn holds it now.
         let still_old = old(&path, now_ms);
-        // `<data>/tool-results/<session>`. The guard answers for the data folder's owner and for who uses the session.
-        let (data, last) = (dir.ancestors().nth(2).unwrap_or(dir), Last { owned: true, unused: true, unchanged: still_old, allowed: true });
+        // `<data>/tool-results/<session>`. The guard answers for who uses the session.
+        let (data, last) = (dir.ancestors().nth(2).unwrap_or(dir), Last { unused: true, unchanged: still_old, allowed: true });
         // Best-effort, as Node's `unlink(...).catch(() => {})`: a sidecar that cannot be deleted stays.
         let mut delete = || {
             if mixdog_statefile::last_check(lane, data, &path, last).is_ok() {

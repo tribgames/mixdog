@@ -215,7 +215,13 @@ impl TempSweeper {
         self.judge(&found).await?;
         let pass = Pass { freed: freed.clone(), ..Pass::new(STANDING, cancel) };
         let cleared = match (part, session, watch) {
-            (ScratchPart::Orphan, ..) => self.remove_orphan(folder, pass).await,
+            (ScratchPart::Orphan, ..) => {
+                // Looking took a while: a session may have come that the folder is.
+                if self.sessions_by_folder().await.map_err(|_| ClearRefusal::Unknown)?.contains_key(folder) {
+                    return Err(ClearRefusal::Changed);
+                }
+                self.remove_orphan(folder, pass).await
+            }
             (ScratchPart::Temp, Some(id), Some(watch)) => {
                 let names = found.paths.iter().filter_map(|path| path.file_name().map(OsString::from)).collect();
                 self.free(&id, &self.data_dir.join("scratch").join(folder), watch, names, &pass).await
@@ -253,10 +259,10 @@ impl TempSweeper {
     }
 
     async fn remove_orphan(&self, folder: &str, pass: Pass) -> bool {
-        let (data, ownership, cancel) = (self.data_dir.clone(), self.ownership.clone(), pass.cancel.clone());
+        let (data, cancel) = (self.data_dir.clone(), pass.cancel.clone());
         let dir = data.join("scratch").join(folder);
         let job = move |lane: &InLane<MaintenanceIo>| {
-            let last = Last { owned: ownership.revalidate().is_ok(), unused: true, unchanged: true, allowed: true };
+            let last = Last { unused: true, unchanged: true, allowed: true };
             remove_folder(lane, &data, &dir, last, &pass.cancel, &pass.freed)
         };
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)
@@ -275,7 +281,7 @@ impl TempSweeper {
             if !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
                 return false;
             }
-            remove_taken_out(lane, &data, &temp, &*ownership, &pass);
+            remove_taken_out(lane, &data, &temp, &pass);
             true
         };
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)

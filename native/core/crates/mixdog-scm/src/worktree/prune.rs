@@ -170,7 +170,7 @@ impl Worktrees {
             written => written.map(|()| true)?,
         };
         let count = folders.len();
-        let (data, owned, id) = (self.data_dir().to_path_buf(), self.owned(), checked.id.clone());
+        let (data, id) = (self.data_dir().to_path_buf(), checked.id.clone());
         let base = names::managed_path(&data, Path::new(&checked.repo_common_dir), &checked.id);
         let store = names::managed_root(self.data_dir(), Path::new(&checked.repo_common_dir));
         let moved: Vec<(Reproducible, PathBuf)> = on_lane(self.scm().lane, &decided, move || {
@@ -178,7 +178,7 @@ impl Worktrees {
                 .into_iter()
                 .filter_map(|folder| {
                     // Under the caller's hold, which found it unused, as it was judged, and made again by an install or a build.
-                    let last = Last { owned: owned(), unused: true, unchanged: true, allowed: true };
+                    let last = Last { unused: true, unchanged: true, allowed: true };
                     match into_trash(&data, &below(&base, &folder.rel), &store, &id, last) {
                         Ok(trash) => Some((folder, trash)),
                         Err(blocker) => {

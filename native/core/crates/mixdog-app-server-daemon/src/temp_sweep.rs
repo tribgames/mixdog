@@ -523,7 +523,7 @@ impl TempSweeper {
             if !names.is_empty() && !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
                 return false;
             }
-            remove_taken_out(lane, &data, &temp, &*ownership, &pass);
+            remove_taken_out(lane, &data, &temp, &pass);
             true
         };
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)
@@ -708,8 +708,8 @@ fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, out: &Path, n
 }
 
 /// Deletes what was taken out of a session's TEMP. What was taken out is nobody's any more: no command knows its name.
-fn remove_taken_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTemp, ownership: &dyn Ownership, pass: &Pass) {
-    let last = Last { owned: ownership.revalidate().is_ok(), unused: true, unchanged: true, allowed: true };
+fn remove_taken_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTemp, pass: &Pass) {
+    let last = Last { unused: true, unchanged: true, allowed: true };
     remove_folder(lane, data, &temp.taken_out(), last, &pass.cancel, &pass.freed);
 }
 

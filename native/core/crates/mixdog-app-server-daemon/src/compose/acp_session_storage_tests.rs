@@ -415,11 +415,7 @@ fn exec_blocks_a_daemons_reconcile_until_it_ends_and_the_idle_sweep_or_the_next_
         assert_agent_session_exists(&host_acp_data, id_exec, true);
 
         stop_core(exec_core).await;
-        let sweep = daemon_while_exec.real.sweep_store(
-            &host_data,
-            std::sync::Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
-            mixdog_rt::CancellationToken::new(),
-        );
+        let sweep = daemon_while_exec.real.sweep_store(&host_data, mixdog_rt::CancellationToken::new());
         // A pass the catalog cannot answer whole (a loaded session's row is incomplete) leaves the reconcile owed too.
         let open = ThreadId::from("sess_open");
         let header = json!({ "cwd": dir.path().to_string_lossy() }).as_object().cloned().unwrap();
@@ -607,8 +603,7 @@ fn the_antigravity_clis_files_go_with_their_session_and_the_idle_sweep_removes_w
             (locked.clone(), shared.open(cli.database(&locked)).unwrap())
         };
 
-        let sweep =
-            core.real.sweep_store(&data, std::sync::Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()), mixdog_rt::CancellationToken::new());
+        let sweep = core.real.sweep_store(&data, mixdog_rt::CancellationToken::new());
         sweep.reap_agent_storage().await;
 
         for gone in [&orphan, &missed, &earlier_deleted, &brain_only, &replaced] {
@@ -634,10 +629,7 @@ fn the_antigravity_clis_files_go_with_their_session_and_the_idle_sweep_removes_w
             assert_eq!(cli.left(&locked), 4, "nothing beside a store that is open is touched");
             drop(held);
         }
-        core.real
-            .sweep_store(&data, std::sync::Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()), mixdog_rt::CancellationToken::new())
-            .reap_agent_storage()
-            .await;
+        core.real.sweep_store(&data, mixdog_rt::CancellationToken::new()).reap_agent_storage().await;
         assert_eq!((cli.left(&live), claim.exists()), (0, false));
         #[cfg(windows)]
         assert_eq!(cli.left(&locked), 0);

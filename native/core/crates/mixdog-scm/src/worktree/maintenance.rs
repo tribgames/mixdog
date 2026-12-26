@@ -36,7 +36,7 @@ use crate::worktree::removal::AutoOptions;
 use crate::worktree::removal::FINAL_DIRTY_CHECK_TIMEOUT;
 use crate::worktree::removal::Idle;
 use crate::worktree::removal::InUse;
-use crate::worktree::removal::Loss;
+use crate::worktree::removal::Judged;
 use crate::worktree::removal::RemoveRequest;
 use crate::worktree::settings::WorktreeSettings;
 
@@ -305,7 +305,7 @@ impl IdlePass<'_> {
             preserve_branch: true,
             final_check_timeout: self.options.final_check_timeout.unwrap_or(FINAL_DIRTY_CHECK_TIMEOUT),
             idle: Some(Idle { before, sessions: self.sessions.clone() }),
-            loss: Loss::default(),
+            agreed: None,
         }
     }
 }
@@ -523,8 +523,8 @@ impl Worktrees {
         #[cfg(test)]
         self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let checked: Result<(u64, u64, i64), ScmFailure> = async {
-            let (changed, ignored, _) = self.automatic_keep_paths(record, cancel).await?;
-            let dirty = (changed.len() + ignored.len()) as u64;
+            let local = self.automatic_keep_paths(record, cancel).await?;
+            let dirty = (local.dirty.len() + local.ignored.len()) as u64;
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
             let Some(before) = before.filter(|_| dirty == 0 && unmerged == 0) else { return Ok((dirty, unmerged, 0)) };
             let found = self.survey_checkout(record, before, cancel).await?;
@@ -663,9 +663,9 @@ impl Worktrees {
             if !given_up || ids.contains(&record.id) || !cleanup_wants(&record, retained, &options.rules) {
                 continue;
             }
-            match self.checkout_keep(&record, Loss::default(), cancel).await {
+            match self.checkout_keep(&record, None, cancel).await {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
-                Ok((None, _)) => {
+                Ok(Judged { keep: None, .. }) => {
                     ids.insert(record.id);
                 }
                 _ => {}

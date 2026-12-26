@@ -41,8 +41,8 @@ struct World {
     held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     deleted: Mutex<Vec<String>>,
     worktrees: Mutex<Vec<Value>>,
-    /// Each worktree deleted, with what might be lost with it.
-    lost: Mutex<Vec<(String, Loss)>>,
+    /// Each worktree deleted, with the stamp of the work that was agreed to.
+    lost: Mutex<Vec<(String, Option<String>)>>,
     not_ready: AtomicBool,
     /// Another core owns the data folder.
     fenced: AtomicBool,
@@ -145,11 +145,11 @@ impl keepers::Checkouts for World {
     async fn inspected_one(&self, id: &str, _: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
         Ok(lock(&self.worktrees).iter().find(|row| row["id"] == id).cloned())
     }
-    async fn delete(&self, id: &str, loss: Loss, _: &Ours, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+    async fn delete(&self, id: &str, agreed: Option<String>, _: &Ours, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let mut rows = lock(&self.worktrees);
         let at = rows.iter().position(|row| row["id"] == id).unwrap();
         std::fs::remove_dir_all(rows.remove(at)["path"].as_str().unwrap()).unwrap();
-        lock(&self.lost).push((id.to_owned(), loss));
+        lock(&self.lost).push((id.to_owned(), agreed));
         Ok(None)
     }
 }
@@ -624,28 +624,34 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
 }
 
 /// Only the worktree whose loss was agreed to goes with work in it, and only with what was told: the others of the run stay, one that
-/// holds more than was told stays, and so it is for the run the next start ends.
+/// holds more than was told or as much of other work stays, and so it is for the run the next start ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
     let rig = Rig::new();
     let row = |id: &str, dirty: u32, unmerged: u32| {
         let path = write(&rig.data.join("worktrees-v1/repo").join(id).join("file"), 20_000);
         json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "state": "ready", "removable": true, "ownerLive": false,
-            "dirty": dirty, "unmerged": unmerged, "ignored": 0 })
+            "dirty": dirty, "unmerged": unmerged, "ignored": 0, "stamp": format!("work of {id}") })
     };
-    *lock(&rig.world.worktrees) = vec![row("agreed", 2, 1), row("dirty", 1, 0), row("ahead", 0, 1), row("more", 3, 2), row("clean", 0, 0)];
+    *lock(&rig.world.worktrees) = vec![row("edited", 2, 1), row("agreed", 2, 1), row("dirty", 1, 0), row("ahead", 0, 1), row("more", 3, 2), row("clean", 0, 0)];
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Worktrees).await;
     let own = &named(&items, "more").detail;
     assert_eq!((own.uncommitted, own.unmerged, own.merged), (Some(3), Some(2), Some(false)));
     let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
     let less = |uncommitted: u32, unmerged: u32| StorageLoss { id: named(&items, "more").id.clone(), uncommitted: Some(uncommitted), unmerged: Some(unmerged) };
-    house.choose(ids, None, vec![agreed(named(&items, "agreed")), less(2, 2)]).unwrap();
+    lock(&rig.world.worktrees)[0]["stamp"] = json!("other work");
+    house.choose(ids, None, vec![agreed(named(&items, "edited")), agreed(named(&items, "agreed")), less(2, 2)]).unwrap();
     let run = ended(&house).await;
-    let stayed = [("dirty", StorageRefusal::Uncommitted), ("ahead", StorageRefusal::Unmerged), ("more", StorageRefusal::Uncommitted)];
+    let stayed = [
+        ("edited", StorageRefusal::Changed),
+        ("dirty", StorageRefusal::Uncommitted),
+        ("ahead", StorageRefusal::Unmerged),
+        ("more", StorageRefusal::Uncommitted),
+    ];
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from(stayed));
-    let lost: HashMap<String, Loss> = lock(&rig.world.lost).drain(..).collect();
-    assert_eq!(lost, HashMap::from([("agreed".to_owned(), Loss { uncommitted: 2, unmerged: 1 }), ("clean".to_owned(), Loss::default())]));
+    let lost: HashMap<String, Option<String>> = lock(&rig.world.lost).drain(..).collect();
+    assert_eq!(lost, HashMap::from([("agreed".to_owned(), Some("work of agreed".to_owned())), ("clean".to_owned(), None)]));
     house.choose(vec![named(&items, "more").id.clone()], None, vec![less(3, 1)]).unwrap();
     assert_eq!(reasons(&ended(&house).await), [("more", StorageRefusal::Unmerged)]);
 
@@ -662,6 +668,29 @@ async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
         ended(&next).await;
         assert_eq!(lock(&rig.world.worktrees).iter().all(|row| row["id"] != "more"), gone);
     }
+}
+
+/// Where an item lies is asked by every spelling of its path: one git tells in another way than the data folder is told leads
+/// through no link either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_spelled_another_way_goes_through_no_link() {
+    let rig = Rig::new();
+    let theirs = write(&rig.data.parent().unwrap().join("outside").join("one").join("theirs.txt"), 10);
+    write(&rig.data.join("worktrees-v1/repo/two/file"), 10);
+    link_dir(theirs.parent().unwrap().parent().unwrap(), &rig.data.join("worktrees-v1").join("linked"));
+    // The verbatim form on Windows, through a link elsewhere.
+    link_dir(&rig.data, &rig.data.parent().unwrap().join("placed"));
+    let spelled = if cfg!(windows) { std::fs::canonicalize(&rig.data).unwrap() } else { rig.data.parent().unwrap().join("placed") };
+    let row = |id: &str, folder: &str| {
+        json!({ "id": id, "branch": id, "path": spelled.join("worktrees-v1").join(folder).join(id), "state": "ready", "removable": true,
+            "ownerLive": false, "dirty": 0, "unmerged": 0, "ignored": 0 })
+    };
+    *lock(&rig.world.worktrees) = vec![row("one", "linked"), row("two", "repo")];
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Worktrees).await;
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert_eq!(reasons(&run), [("one", StorageRefusal::Unknown)]);
+    assert!(theirs.exists() && !rig.data.join("worktrees-v1/repo/two").exists());
 }
 
 /// A choice is told by the different conversations that show any of it, however many of its items each shows.

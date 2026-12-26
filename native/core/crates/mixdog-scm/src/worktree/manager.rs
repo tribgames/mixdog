@@ -147,7 +147,6 @@ pub struct Worktrees {
     sizes: Arc<crate::worktree::disk::SizeCache>,
     freed: Arc<std::sync::atomic::AtomicU64>,
     folder_users: std::sync::Mutex<Option<Arc<dyn crate::worktree::idle::FolderUsers>>>,
-    owned: Arc<dyn Fn() -> bool + Send + Sync>,
     /// How many checkouts the idle limits had git and the files asked of.
     #[cfg(test)]
     pub(crate) looks: std::sync::atomic::AtomicUsize,
@@ -340,7 +339,6 @@ impl Worktrees {
             sizes: Arc::default(),
             freed: Arc::default(),
             folder_users: std::sync::Mutex::new(None),
-            owned: Arc::new(|| true),
             #[cfg(test)]
             looks: Default::default(),
             scm,
@@ -359,17 +357,6 @@ impl Worktrees {
 
     pub(crate) fn freed(&self) -> &std::sync::atomic::AtomicU64 {
         &self.freed
-    }
-
-    /// Whether this process owns the data folder, asked before anything of it goes; without it, it is the only one there.
-    #[must_use]
-    pub fn with_ownership(mut self, owned: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        self.owned = owned;
-        self
-    }
-
-    pub(crate) fn owned(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        self.owned.clone()
     }
 
     /// Who is asked for a checkout's folder before a cleanup takes it.
@@ -991,7 +978,7 @@ impl Worktrees {
         if !dirty.is_empty() {
             return Err(errors::dirty_files(record.id.clone(), dirty));
         }
-        let unmerged = self.checkout_unmerged_count(record, cancel).await?;
+        let unmerged = self.checkout_unmerged(record, cancel).await?.1.len() as u64;
         if unmerged > 0 {
             return Err(errors::unmerged_commits(record.id.clone(), record.branch.clone(), record.merge_target.clone(), unmerged));
         }

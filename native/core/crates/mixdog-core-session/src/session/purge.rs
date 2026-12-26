@@ -124,15 +124,20 @@ pub fn project_slug(cwd: &str) -> String {
     resolved.replace('/', "-")
 }
 
+/// What a session leaves once it is deleted: nothing uses it, and that it goes was decided with it.
+const DELETED: mixdog_statefile::Last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
+
 /// `clearOffloadSessionSync`: the session's offloaded tool results (`*.txt`), then its folder.
-fn clear_offloaded(lane: &InLane<MaintenanceIo>, dir: &Path) {
+fn clear_offloaded(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
     let Ok(names) = mixdog_statefile::list_dir(lane, dir) else { return };
-    for name in names.iter().filter(|name| name.ends_with(".txt")) {
+    for path in names.iter().filter(|name| name.ends_with(".txt")).map(|name| dir.join(name)) {
         mixdog_rt::job_progress();
-        let _ = mixdog_statefile::remove_file(lane, &dir.join(name));
+        if mixdog_statefile::last_check(lane, data, &path, DELETED).is_ok() {
+            let _ = mixdog_statefile::remove_file(lane, &path);
+        }
     }
     // `rmdirSync`: only an empty folder goes.
-    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) {
+    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) && mixdog_statefile::last_check(lane, data, dir, DELETED).is_ok() {
         let _ = mixdog_statefile::remove_dir_all(lane, dir);
     }
 }
@@ -153,10 +158,9 @@ fn remove_transcripts(paths: &[PathBuf]) {
 /// `rmSync(dir, { recursive: true, force: true })` / `unlinkSync` that ignores what is gone: what a session that is deleted
 /// leaves in `data`.
 fn remove_all(lane: &InLane<MaintenanceIo>, data: &Path, targets: &[PathBuf]) {
-    let last = mixdog_statefile::Last { owned: true, unused: true, unchanged: true, allowed: true };
     for target in targets {
         mixdog_rt::job_progress();
-        if mixdog_statefile::last_check(lane, data, target, last).is_err() {
+        if mixdog_statefile::last_check(lane, data, target, DELETED).is_err() {
             continue;
         }
         let _ = match mixdog_statefile::metadata(lane, target) {
@@ -213,7 +217,8 @@ impl FileHooks {
                 return done();
             }
             let dir = data.join("tool-results").join(mixdog_core_run::run_host::artifact::safe_segment(id));
-            on_lane(lane, move |lane| clear_offloaded(lane, &dir))
+            let data = data.clone();
+            on_lane(lane, move |lane| clear_offloaded(lane, &data, &dir))
         });
         let transcripts = hook(move |id, cwds| {
             if id.is_empty() {

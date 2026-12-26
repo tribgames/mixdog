@@ -14,6 +14,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Default)]
 struct Sessions {
     ids: Mutex<Vec<String>>,
+    /// Sessions there are from the next question on.
+    coming: Mutex<Vec<String>>,
     in_use: Mutex<HashSet<String>>,
     unreadable: Mutex<HashSet<String>>,
     standing: Mutex<HashMap<String, Standing>>,
@@ -41,7 +43,9 @@ impl UnusedTemp for Watch {
 #[async_trait]
 impl TempSessions for Sessions {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
-        Ok(lock(&self.ids).clone())
+        let known = lock(&self.ids).clone();
+        lock(&self.ids).append(&mut lock(&self.coming));
+        Ok(known)
     }
     async fn standing(&self, id: &str) -> Result<Standing, String> {
         lock(&self.asked).push("standing");
@@ -87,7 +91,11 @@ impl Rig {
         let migrated = Arc::new(AtomicBool::new(true));
         let lane = mixdog_rt::testing::tokens().maintenance_io;
         let sweeper = TempSweeper::new(&dir.path().join("data"), lane, ownership.clone(), migrated.clone(), sessions.clone());
-        Self { dir, sessions, ownership, migrated, sweeper }
+        let owner = ownership.clone();
+        let rig = Self { dir, sessions, ownership, migrated, sweeper };
+        std::fs::create_dir_all(rig.data()).unwrap();
+        mixdog_statefile::own(&rig.data(), Arc::new(move || owner.revalidate().is_ok()));
+        rig
     }
 
     fn data(&self) -> PathBuf {
@@ -620,6 +628,9 @@ async fn a_chosen_orphan_goes_whole_unless_its_session_is_back() {
     let modules = write(&rig.dir.path().join("node_modules").join("pkg").join("index.js"), 5);
     link_dir(&rig.dir.path().join("node_modules"), &rig.folder("sess_gone").join("deep").join("node_modules"));
     let part = rig.part("sess_gone", ScratchPart::Orphan).await;
+    lock(&rig.sessions.coming).push("sess_gone".into());
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0), "it came back after the look");
+    lock(&rig.sessions.ids).clear();
     assert_eq!(rig.clear(&part).await, (Ok(()), 4));
     assert!(!rig.folder("sess_gone").exists());
     assert!(modules.exists(), "a linked folder is unlinked, never walked into");

@@ -37,7 +37,6 @@ use mixdog_scm::worktree::maintenance::CleanupOptions;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::manager::Worktrees;
 use mixdog_scm::worktree::menu::branch_menu_entries;
-use mixdog_scm::worktree::removal::Loss;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -351,15 +350,16 @@ impl ProjectService {
         self.worktrees.inspected(only, &self.sessions, &(self.live)(), cancel).await
     }
 
-    /// Deletes the managed worktree `id` chosen on the storage page ([`Worktrees::remove_chosen`]).
+    /// Deletes the managed worktree `id` chosen on the storage page, with the work whose stamp is `agreed`
+    /// ([`Worktrees::remove_chosen`]).
     pub async fn delete_chosen_worktree(
         &self,
         id: &str,
-        loss: Loss,
+        agreed: Option<String>,
         ours: &Arc<dyn Fn() -> bool + Send + Sync>,
         cancel: &CancellationToken,
     ) -> Result<Value, ScmFailure> {
-        self.worktrees.remove_chosen(id, loss, &self.sessions, &self.live, ours, cancel).await
+        self.worktrees.remove_chosen(id, agreed, &self.sessions, &self.live, ours, cancel).await
     }
 
     /// Delete managed worktree `entryId` from the worktree list, whoever owns it: a live owner or a
