@@ -2,8 +2,9 @@ const KINDS = ['worktrees', 'temporary', 'conversations', 'agentWork', 'media', 
 const REFUSABLE = new Set(['conversations', 'media', 'attachments']);
 let runs = 0;
 
-export const storageItem = (id, kind, bytes, { name = id, detail = {}, ...rest } = {}) => ({
+export const storageItem = (id, kind, bytes, { subject = id, name = id, detail = {}, ...rest } = {}) => ({
   id,
+  subject,
   kind,
   name,
   detail,

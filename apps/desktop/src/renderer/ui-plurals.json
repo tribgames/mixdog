@@ -73,5 +73,7 @@
   "Delete {{count}} items · {{size}}": "Delete {{count}} item · {{size}}",
   "No longer shown in {{count}} conversations": "No longer shown in {{count}} conversation",
   "{{count}} items left": "{{count}} item left",
-  "{{count}} more items": "{{count}} more item"
+  "{{count}} more items": "{{count}} more item",
+  "{{count}} new items": "{{count}} new item",
+  "Removed {{count}} worktrees to free space": "Removed {{count}} worktree to free space"
 }

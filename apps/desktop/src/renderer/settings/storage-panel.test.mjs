@@ -10,7 +10,7 @@ const GB = 1024 ** 3;
 const disk = () => [
   storageItem('w1', 'worktrees', 3 * GB, { detail: { merged: true } }),
   storageItem('w2', 'worktrees', 5 * GB, { inUse: 'running' }),
-  storageItem('w3', 'worktrees', 1 * GB, { safe: false, detail: { uncommitted: 2, merged: false } }),
+  storageItem('w3', 'worktrees', 1 * GB, { safe: false, detail: { uncommitted: 2, merged: false, unmerged: 3 } }),
   storageItem('t1', 'temporary', 512 * MB, { detail: { owner: 'orphan' } }),
   storageItem('c1', 'conversations', 40 * MB),
   storageItem('m1', 'media', 30 * MB, { detail: { conversations: 3 } }),
@@ -78,6 +78,13 @@ async function open(t, core) {
 
 const button = (row) => row.querySelector('button.settings-action');
 const checked = (item) => item.querySelector('input').checked;
+/** A long list mounts the rows in view by their height, which the test's DOM has not. */
+const sizeRows = (window) =>
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+    get() {
+      return this.matches('.clean-item') ? 33 : 0;
+    },
+  });
 const cleaned = (core) =>
   core.calls.filter(([method]) => method === 'storage/cleanStorage').map(([, { input }]) => input.ids);
 
@@ -138,7 +145,7 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
     { id: 't1', kind: 'temporary', name: 't1', reason: 'locked' },
     { id: 'w1', kind: 'worktrees', name: 'w1', reason: 'changed' },
   ];
-  await page.tell(() => core.step({ state: 'cancelled', done: 2, failures, failed: 205, finishedAt: 1 }));
+  await page.tell(() => core.step({ state: 'completed', total: 300, done: 300, failures, failed: 205, finishedAt: 1 }));
   assert.equal(total.querySelector('.storage-freed').textContent, '3 GB freed');
   assert.equal(total.querySelector('strong').textContent, '205 items left');
   assert.deepEqual(
@@ -201,7 +208,7 @@ test('irreplaceable items are never checked by the app, and a press on them asks
   assert.equal(page.questions[1].split('\n').at(-1), 'No longer shown in 4 conversations', 'each conversation once');
 });
 
-test('work a worktree alone has is asked about before it goes all the same', async (t) => {
+test('what a worktree alone holds is told before it goes, and agreed to for that one alone', async (t) => {
   const core = fakeStorageCore(disk());
   const page = await open(t, core);
   await page.click(button(page.row('Worktrees')));
@@ -212,10 +219,198 @@ test('work a worktree alone has is asked about before it goes all the same', asy
   await page.click(page.submit());
   assert.deepEqual(page.questions[0].split('\n'), [
     'Delete 2 items · 4 GB',
+    '3 unmerged commits',
     "Items that can't be restored",
-    'Uncommitted: 1',
+    'Uncommitted files: 2',
   ]);
-  assert.deepEqual(core.calls.at(-1)[1], { input: { ids: ['w1', 'w3'], kind: 'worktrees', force: true } });
+  assert.deepEqual(core.calls.at(-1)[1], {
+    input: { ids: ['w1', 'w3'], kind: 'worktrees', confirmed: [{ id: 'w3', uncommitted: 2, unmerged: 3 }] },
+  });
+});
+
+test('a run that ended on its way says that it stopped, what went and what stayed', async (t) => {
+  const core = fakeStorageCore(disk());
+  const page = await open(t, core);
+  const row = () => page.row('Temporary files');
+  const ended = () => row().querySelector('.storage-freed');
+  const run = (runId, change) =>
+    page.tell(() => core.step({ runId, kind: 'temporary', startedAt: 1_800_000_000_000, ...change }));
+  await run('a', { state: 'cancelled', total: 400, done: 51, freedBytes: 4 * MB });
+  assert.deepEqual(
+    [...ended().children].map((part) => part.textContent),
+    ['Cleanup stopped', '51 removed', '4 MB freed']
+  );
+  assert.equal(ended().querySelector('svg'), null, 'no mark of a whole one');
+  assert.match(row().textContent, /349 items left/);
+
+  const failures = [{ id: 't1', kind: 'temporary', name: 't1', reason: 'locked' }];
+  await run('b', { state: 'cancelled', total: 3, done: 1, failures });
+  assert.equal(ended().textContent, 'Cleanup stopped');
+  assert.match(row().textContent, /3 items left/);
+  assert.deepEqual(
+    [...row().querySelectorAll('li')].map((left) => left.textContent),
+    ['t1Open in another program', '+2']
+  );
+  for (const state of ['interrupted', 'failed']) {
+    await run(state, { state, total: 3, done: 2, freedBytes: MB });
+    assert.equal(ended().textContent, 'Cleanup stopped2 removed1 MB freed');
+    assert.match(row().textContent, /1 item left/);
+  }
+});
+
+test('Retry asks about, and sends, one list: what stayed and is still there', async (t) => {
+  const core = fakeStorageCore(disk());
+  const page = await open(t, core);
+  const failures = [
+    { id: 't1', kind: 'temporary', name: 't1', reason: 'locked' },
+    { id: 'w3', kind: 'worktrees', name: 'w3', reason: 'uncommitted' },
+    { id: 'w2', kind: 'worktrees', name: 'w2', reason: 'running' },
+    { id: 'w9', kind: 'worktrees', name: 'w9', reason: 'unmerged' },
+    { id: 'w1', kind: 'worktrees', name: 'w1', reason: 'changed' },
+  ];
+  const retry = () =>
+    page.click([...page.row('Total').querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
+  await page.tell(() => core.step({ runId: 'a', startedAt: 1, state: 'completed', total: 5, done: 5, failures }));
+  await retry();
+  assert.deepEqual(page.questions[0].split('\n'), [
+    'Delete 3 items · 6.5 GB',
+    '3 unmerged commits',
+    "Items that can't be restored",
+    'Uncommitted files: 2',
+  ]);
+  assert.deepEqual(core.calls.at(-1)[1], {
+    input: { ids: ['t1', 'w3', 'w2'], confirmed: [{ id: 'w3', uncommitted: 2, unmerged: 3 }] },
+  });
+});
+
+test('Retry of a picture another device chose asks here too, over the ids it sends', async (t) => {
+  const core = fakeStorageCore(disk());
+  core.shownIn.set('m1', ['a', 'b']);
+  const page = await open(t, core);
+  const failures = [
+    { id: 'm1', kind: 'media', name: 'm1', reason: 'locked' },
+    { id: 'm9', kind: 'media', name: 'm9', reason: 'locked' },
+  ];
+  await page.tell(() =>
+    core.step({ runId: 'a', kind: 'media', startedAt: 1, state: 'completed', total: 2, done: 2, failures })
+  );
+  const pictures = page.row('Images and video');
+  await page.click([...pictures.querySelectorAll('button')].find((each) => each.textContent === 'Retry'));
+  assert.match(page.questions[0], /^Delete 1 item · 30 MB\n(.*\n)*No longer shown in 2 conversations$/);
+  const inputs = ['storage/previewStorageClean', 'storage/cleanStorage'].map(
+    (method) => core.calls.findLast(([called]) => called === method)[1].input
+  );
+  assert.deepEqual(inputs[0], inputs[1]);
+  assert.deepEqual(inputs[1].ids, ['m1']);
+});
+
+const listed = (page) =>
+  [...page.dialog().querySelectorAll('.clean-item')].map((row) => [
+    row.querySelector('.clean-item-name').textContent,
+    row.querySelector('.clean-item-note').textContent,
+    row.querySelector('input').checked,
+  ]);
+
+/** The id of a thing: another one with everything it is like. */
+const idOf = (subject, like = 'first') => `${like} ${subject}`;
+
+test('a list measured anew under the open popup shows each item once, and never makes the choice for the person', async (t) => {
+  const merged = { detail: { merged: true } };
+  const tree = (name, bytes, rest = merged, like) =>
+    storageItem(idOf(name, like), 'worktrees', bytes, { subject: name, name, ...rest });
+  const core = fakeStorageCore([
+    tree('w1', 8 * GB),
+    tree('w2', 4 * GB, { ...merged, inUse: 'running' }),
+    tree('w3', 2 * GB),
+    tree('w4', 1 * GB),
+    tree('w6', 256 * MB),
+  ]);
+  const change = (name, ...now) => {
+    core.held.delete(idOf(name));
+    if (now.length) core.held.set(idOf(name, now[2]), tree(name, ...now));
+  };
+  core.measure(true);
+  const page = await open(t, core);
+  await page.click(button(page.row('Worktrees')));
+  await page.click(page.item('w3').querySelector('input'));
+  assert.equal(page.title(), 'Clean up 3 items · 9.3 GB');
+
+  change('w1', 512 * MB, { safe: false, detail: { uncommitted: 1, merged: true } }, 'dirty');
+  change('w2', 4 * GB, merged);
+  change('w3', 2 * GB, merged, 'later');
+  change('w6');
+  core.held.set(idOf('w5'), tree('w5', 6 * GB));
+  await page.tell(() => core.measure(false));
+  assert.equal(page.title(), 'Clean up 1 item · 1 GB1 new item');
+  assert.deepEqual(listed(page), [
+    ['Select all', '', false],
+    ['w1', 'Uncommitted · Changed since', false],
+    ['w2', 'Merged · Changed since', false],
+    ['w3', 'Merged · Changed since', false],
+    ['w4', 'Merged', true],
+    ['w6', 'Changed since', false],
+    ['1 new item', '', false],
+    ['w5', 'Merged', false],
+  ]);
+  assert.equal(page.item('w1').querySelector('.clean-item-size').textContent, '512 MB');
+  assert.equal(page.item('w6').querySelector('input').getAttribute('aria-disabled'), 'true', 'it is gone');
+  await page.click(page.item('w1').querySelector('input'));
+  await page.click(page.submit());
+  assert.match(page.questions[0], /Uncommitted files: 1$/);
+  assert.deepEqual(cleaned(core), [[idOf('w1', 'dirty'), idOf('w4')]]);
+});
+
+test('"Select all" covers what was there when it was pressed', async (t) => {
+  const core = fakeStorageCore([
+    storageItem('c1', 'conversations', 3 * MB),
+    storageItem('c2', 'conversations', 2 * MB, { inUse: 'running' }),
+  ]);
+  core.measure(true);
+  const page = await open(t, core);
+  await page.click(button(page.row('Conversation history')));
+  await page.click(page.item('Select all').querySelector('input'));
+  core.held.set('c2', storageItem('c2', 'conversations', 2 * MB));
+  core.held.set('c3', storageItem('c3', 'conversations', 1 * MB));
+  await page.tell(() => core.measure(false));
+  assert.equal(page.title(), 'Clean up 1 item · 3 MB1 new item');
+  assert.equal(page.item('Select all').querySelector('input').indeterminate, true);
+  await page.click(page.item('Select all').querySelector('input'));
+  assert.equal(page.title(), 'Clean up 3 items · 6 MB1 new item', 'pressed again it covers the new ones too');
+});
+
+test('over all kinds the new ones stand apart by kind, and a list read in part calls no unread row new', async (t) => {
+  const conversation = (at, bytes, like) =>
+    storageItem(idOf(`c${at}`, like), 'conversations', bytes, { subject: `c${at}`, name: `c${at}` });
+  const items = Array.from({ length: 700 }, (_, at) => conversation(at, (900 - at) * MB));
+  const core = fakeStorageCore([storageItem('t1', 'temporary', 5 * MB), ...items]);
+  core.measure(true);
+  const page = await open(t, core);
+  sizeRows(page.window);
+  await page.click(button(page.row('Total')));
+  core.held.set('w1', storageItem('w1', 'worktrees', 4 * MB, { detail: { merged: true } }));
+  await page.tell(() => core.measure(false));
+  assert.deepEqual(listed(page), [
+    ['Temporary files', '', true],
+    ['t1', '', true],
+    ['1 new item · Worktrees', '', false],
+    ['w1', 'Merged', false],
+  ]);
+  await page.click(page.dialog().querySelector('footer button'));
+  await page.tell(() => core.measure(true));
+  await page.click(button(page.row('Conversation history')));
+  core.held.delete(idOf('c1'));
+  core.held.set(idOf('c1', 'later'), conversation(1, MB, 'later'));
+  await page.tell(() => core.measure(false));
+  assert.equal(page.title(), 'Clean up 0 items · 0 B');
+  const second = () => [
+    listed(page)[2],
+    page.item('c1').querySelector('.clean-item-size').textContent,
+    page.item('c1').querySelector('input').getAttribute('aria-disabled'),
+  ];
+  assert.deepEqual(second(), [['c1', 'Changed since', false], '899 MB', 'true'], 'as it is now has not been read yet');
+  await page.click(page.item('Select all').querySelector('input'));
+  assert.deepEqual(second(), [['c1', 'Changed since', false], '1 MB', null], 'read, it takes the same place');
+  assert.match(page.title(), /^Clean up 699 items/);
 });
 
 test('Shift checks the range between two presses, the arrows walk, Ctrl+A checks everything', async (t) => {
@@ -247,11 +442,7 @@ test('a list of thousands mounts the rows in view, and "Select all" takes as man
   const items = Array.from({ length: 5200 }, (_, at) => storageItem(`c${at}`, 'conversations', 5200 - at));
   const core = fakeStorageCore(items);
   const page = await open(t, core);
-  Object.defineProperty(page.window.HTMLElement.prototype, 'offsetHeight', {
-    get() {
-      return this.matches('.clean-item') ? 33 : 0;
-    },
-  });
+  sizeRows(page.window);
   await page.click(button(page.row('Conversation history')));
   const lists = () => core.calls.filter(([method]) => method === 'storage/listStorageItems').length;
   assert.equal(lists(), 1);

@@ -1,7 +1,7 @@
 import type { DesktopApi } from '../../shared/contract';
 import { NOTIFICATION_PC_DEVICE_ID, type NotificationPreferencesState } from '../../shared/contract-notifications';
 import type { DesktopRemoteConnectionState } from '../../shared/contract-workspace';
-import { DISK_NOTICE_DISMISSED_PATH } from '../../shared/desktop-notice';
+import { diskNoticeDismissal } from '../../shared/desktop-notice';
 import { notificationPreferencesStateOf, notificationWriteMode } from '../../shared/notification-state';
 import { PROVIDER_MODELS_EVENT } from '../../shared/provider-models';
 import { SETTINGS_CHANGED_EVENT } from '../../shared/settings-changed';
@@ -142,10 +142,8 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     readMarkdownDefaultView: () => op('readMarkdownDefaultView'),
     // The lane's route takes the user-data directory first (the main process's own path); the core needs none.
     writeMarkdownDefaultView: (view) => op('writeMarkdownDefaultView', ['', view]),
-    dismissDiskNotice: () =>
-      withDirectErrors(
-        ctx.call('config/value/write', { path: DISK_NOTICE_DISMISSED_PATH, value: Date.now() }).then(() => undefined)
-      ),
+    dismissDiskNotice: (volume) =>
+      withDirectErrors(ctx.call('config/value/write', diskNoticeDismissal(volume)).then(() => undefined)),
     rotateRemoteAccess: () => access('remoteAccessRotate'),
     revokeRemoteAccessClient: (clientId) => access('remoteAccessRevokeClient', [clientId]),
     setRemoteAccessEnabled: (enabled) => op('remoteAccessSetEnabled', [enabled]),

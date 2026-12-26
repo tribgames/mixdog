@@ -10,10 +10,10 @@ import { SlotProgress } from './built-in-install-progress';
 import { ActionButton, Group, SettingsPanelPlaceholder } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { StorageCleanDialog } from './storage-clean-dialog';
-import { itemName, lossOfFailure, refusalText, storageKindLabel, storageSize } from './storage-model';
+import { itemName, refusalText, storageKindLabel, storageSize } from './storage-model';
 import {
   cancelStorageClean,
-  cleanStorage,
+  cleanAgain,
   isCleaning,
   readStorage,
   type StoragePlace,
@@ -49,40 +49,49 @@ function useShownRun(run: StorageCleanRun | null): StorageCleanRun | null {
   return ended && ended === seenBefore ? null : run;
 }
 
-function StorageFailures({ run, busy, place }: { run: StorageCleanRun; busy: boolean; place: StoragePlace }) {
+/** What stayed of a run that ended: refused, or not reached. */
+function StorageStayed({
+  run,
+  count,
+  busy,
+  place,
+}: {
+  run: StorageCleanRun;
+  count: number;
+  busy: boolean;
+  place: StoragePlace;
+}) {
   const [asking, setAsking] = useState(false);
   // One that changed is another item now, for a new choice from the list.
   const again = run.failures.filter(({ reason }) => reason !== 'changed' && reason !== 'kept');
   const retry = () => {
     setAsking(true);
-    cleanStorage(
-      again.map(({ id }) => id),
-      place,
-      again.flatMap((failure) => lossOfFailure(failure) ?? [])
-    )
+    cleanAgain(again, place)
       .catch(failed)
       .finally(() => setAsking(false));
   };
-  const unnamed = run.failed - run.failures.length;
+  const unnamed = count - run.failures.length;
   return (
-    <div className="storage-failures" role="status">
+    <div className="storage-stayed" role="status">
       <div>
-        <strong>{t('{{count}} items left', { count: run.failed })}</strong>
+        <strong data-refused={run.failed > 0 ? '' : undefined}>{t('{{count}} items left', { count })}</strong>
         {again.length > 0 && (
           <ActionButton disabled={busy || asking} onClick={retry}>
             {t('Retry')}
           </ActionButton>
         )}
       </div>
-      <ul>
-        {run.failures.map(({ id, name, kind, reason, message }) => (
-          <li key={id} title={message}>
-            <span>{itemName({ name, kind: kind ?? 'other' })}</span>
-            <small>{refusalText(reason)}</small>
-          </li>
-        ))}
-        {unnamed > 0 && <li>+{unnamed}</li>}
-      </ul>
+      {run.failures.length > 0 && (
+        <ul>
+          {run.failures.map(({ id, name, kind, reason, message }) => (
+            <li key={id} title={message}>
+              <span>{itemName({ name, kind: kind ?? 'other' })}</span>
+              <small>{refusalText(reason)}</small>
+            </li>
+          ))}
+          {unnamed > 0 && <li>+{unnamed}</li>}
+        </ul>
+      )}
     </div>
   );
 }
@@ -118,6 +127,9 @@ function StorageRow({
 }) {
   const active = shown && isCleaning(shown) ? shown : null;
   const ended = shown && !active ? shown : null;
+  const stopped = ended !== null && ended.state !== 'completed';
+  const gone = ended ? ended.done - ended.failed : 0;
+  const stayed = ended ? ended.total - gone : 0;
   return (
     <div className="mixdog-settings__row storage-row">
       <span className="mixdog-settings__row-title">{label}</span>
@@ -132,13 +144,10 @@ function StorageRow({
             label={t('Cleaning up…')}
           />
         )}
-        {ended && (ended.freedBytes > 0 || ended.state === 'interrupted' || ended.state === 'failed') && (
+        {ended && (stopped || ended.freedBytes > 0) && (
           <span className="storage-freed" role="status">
-            {ended.state === 'interrupted' || ended.state === 'failed' ? (
-              t('Cleanup stopped')
-            ) : (
-              <Check size={16} aria-hidden="true" />
-            )}
+            {stopped ? <span>{t('Cleanup stopped')}</span> : <Check size={16} aria-hidden="true" />}
+            {stopped && gone > 0 && <span>{t('{{count}} removed', { count: gone })}</span>}
             {ended.freedBytes > 0 && <span>{t('{{size}} freed', { size: storageSize(ended.freedBytes) })}</span>}
             {left > 0 && <small>{t('{{count}} more items', { count: left })}</small>}
           </span>
@@ -153,7 +162,7 @@ function StorageRow({
           {active ? t('Cancel') : children}
         </ActionButton>
       </div>
-      {ended && ended.failed > 0 && <StorageFailures run={ended} busy={running} place={place} />}
+      {ended && stayed > 0 && <StorageStayed run={ended} count={stayed} busy={running} place={place} />}
     </div>
   );
 }

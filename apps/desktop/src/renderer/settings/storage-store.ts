@@ -1,12 +1,18 @@
 // What the core tells about the app's data on disk, for the Storage page of this window. The core holds the measurement and
 // the deletion that runs; every window and phone of it hears the same.
 import { useSyncExternalStore } from 'react';
-import type { StorageCleanRun, StorageKind, StorageSummary } from '../../../../../packages/protocol/src/index.ts';
+import type {
+  StorageCleanFailure,
+  StorageCleanRun,
+  StorageItem,
+  StorageKind,
+  StorageSummary,
+} from '../../../../../packages/protocol/src/index.ts';
 import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
 import { storageLink } from '../storage-link';
 import { WordedError } from '../worded-error';
-import { type Loss, lossQuestion } from './storage-model';
+import { lossQuestion, MAX_PAGE, ownWork } from './storage-model';
 
 /** The row a deletion was started from: the first card, or a kind's. */
 export type StoragePlace = 'all' | StorageKind;
@@ -87,30 +93,49 @@ export function useStorage(active: boolean): StorageState {
 export const isCleaning = (run: StorageCleanRun | null): boolean =>
   run?.state === 'running' || run?.state === 'stopping';
 
-/** Starts the deletion of `ids`, asking once more about its `losses`; false when the answer was no. `beyond`: the choice
- *  holds more than one run takes. */
+/** Starts the deletion of `items`, asking once more where something of them is missed; false when the answer was no. `beyond`:
+ *  the choice holds more than one run takes. */
 export async function cleanStorage(
-  ids: string[],
+  items: readonly StorageItem[],
   place: StoragePlace,
-  losses: readonly Loss[],
   beyond = false
 ): Promise<boolean> {
-  if (losses.length) {
-    const preview = await storageLink().call('storage/previewStorageClean', { input: { ids } });
-    if (!preview.count) throw new WordedError(t('Nothing to clean up.'));
-    if (!(await confirmAction(lossQuestion(losses, preview), { danger: true, confirmLabel: t('Delete') })))
-      return false;
-  }
-  const { started, run, left } = await storageLink().call('storage/cleanStorage', {
-    input: {
-      ids,
-      ...(place === 'all' ? {} : { kind: place }),
-      ...(losses.some(({ force }) => force) ? { force: true } : {}),
-    },
-  });
+  const confirmed = items.flatMap((item) => ownWork(item) ?? []);
+  const input = {
+    ids: items.map(({ id }) => id),
+    ...(place === 'all' ? {} : { kind: place }),
+    ...(confirmed.length ? { confirmed } : {}),
+  };
+  const shown = items.some(({ kind }) => kind === 'media')
+    ? await storageLink().call('storage/previewStorageClean', { input })
+    : null;
+  const question = lossQuestion(items, shown?.conversations);
+  if (question && !(await confirmAction(question, { danger: true, confirmLabel: t('Delete') }))) return false;
+  const { started, run, left } = await storageLink().call('storage/cleanStorage', { input });
   put({ run: laterRun(run), ...(started ? { left: beyond ? { runId: run.runId, count: left } : null } : {}) });
   if (!started) throw new WordedError(t('Another cleanup is running.'));
   return true;
+}
+
+/** Tries again what stayed of a run, as it is listed now. What is not listed any more is another item, for a new choice. */
+export async function cleanAgain(failures: readonly StorageCleanFailure[], place: StoragePlace): Promise<void> {
+  const missing = new Set(failures.map(({ id }) => id));
+  const items = new Map<string, StorageItem>();
+  for (const kind of new Set(failures.flatMap((failure) => failure.kind ?? []))) {
+    let cursor: string | undefined;
+    do {
+      const page = await storageLink().call('storage/listStorageItems', {
+        query: { kind, limit: MAX_PAGE, ...(cursor === undefined ? {} : { cursor }) },
+      });
+      for (const item of page.items) if (missing.delete(item.id)) items.set(item.id, item);
+      cursor = page.nextCursor;
+    } while (cursor !== undefined && missing.size);
+  }
+  if (!items.size) throw new WordedError(t('Nothing to clean up.'));
+  await cleanStorage(
+    failures.flatMap(({ id }) => items.get(id) ?? []),
+    place
+  );
 }
 
 export async function cancelStorageClean(runId: string): Promise<void> {

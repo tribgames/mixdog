@@ -60,47 +60,52 @@
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-normal, 400);
 }
+.storage-freed > span + span {
+  margin-left: 4px;
+}
 .storage-freed > svg {
   flex: none;
   color: var(--mx-success);
 }
-.storage-failures {
+.storage-stayed {
   grid-column: 1 / -1;
   display: grid;
   gap: 8px;
   font-size: var(--mx-font-meta);
 }
-.storage-failures > div {
+.storage-stayed > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
-.storage-failures strong {
-  color: var(--mx-warning);
+.storage-stayed strong {
   font-weight: var(--mx-weight-semibold);
 }
-.storage-failures > ul {
+.storage-stayed strong[data-refused] {
+  color: var(--mx-warning);
+}
+.storage-stayed > ul {
   max-height: 160px;
   margin: 0;
   padding: 0;
   overflow-y: auto;
   list-style: none;
 }
-.storage-failures li {
+.storage-stayed li {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
   line-height: var(--mx-line-ui);
 }
-.storage-failures li > span {
+.storage-stayed li > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.storage-failures li > small {
+.storage-stayed li > small {
   flex: none;
   max-width: 60%;
   color: var(--mx-text-muted);
@@ -168,6 +173,9 @@
 }
 .clean-item > .clean-item-note[data-merged] {
   color: var(--mx-success);
+}
+.clean-item-note > span {
+  color: var(--mx-text-muted);
 }
 .clean-item > .clean-item-size {
   font-variant-numeric: tabular-nums;

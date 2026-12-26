@@ -64,11 +64,13 @@ test("Allow / Deny of a notification is the core's decision: the phone sends the
 test('the low-disk notice put away on the phone is put away in the core, for every client', async () => {
   const { sent, call } = scripted();
   const before = Date.now();
-  assert.equal(await call('dismissDiskNotice', []), undefined);
+  assert.equal(await call('dismissDiskNotice', ['d']), undefined);
   assert.equal(sent.length, 1);
   const { method, params } = sent[0];
   assert.deepEqual([method, params.path], ['config/value/write', 'desktop.diskNoticeDismissedAt']);
-  assert.ok(params.value >= before && params.value <= Date.now());
+  const { at, ...rest } = params.value;
+  assert.deepEqual(rest, { volume: 'd' });
+  assert.ok(at >= before && at <= Date.now());
 });
 
 test('only a notice the connected client hears raised live is shown; a snapshot or a replay is not', () => {

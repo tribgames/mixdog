@@ -20,15 +20,13 @@ import {
   itemName,
   itemNote,
   itemTitle,
-  lossOfItem,
-  type PickBase,
   pickedItems,
   refusalText,
   storageKindLabel,
   storageSize,
 } from './storage-model';
 import { cleanStorage, type StoragePlace } from './storage-store';
-import { useStoragePages } from './use-storage-pages';
+import { type StoragePages, useStoragePages } from './use-storage-pages';
 
 /** Read ahead: a fling does not reach the end before the next page is there. */
 const NEAR_END_PX = 1200;
@@ -36,7 +34,14 @@ const ROW_ESTIMATE = 33;
 /** The "Select all" row, before the first item. */
 const ALL_ROW = -1;
 
-type Row = { kind: StorageKind; items: readonly StorageItem[] } | { item: StorageItem };
+/** What is checked before the person says otherwise: what the app offered, all that can go, or nothing. */
+type PickBase = 'safe' | 'all' | 'none';
+interface ItemGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly items: readonly StorageItem[];
+}
+type Row = { group: ItemGroup } | { item: StorageItem };
 type Toggle = (item: StorageItem, checked: boolean, range: boolean) => void;
 
 function byKind(items: Iterable<StorageItem>): Map<StorageKind, StorageItem[]> {
@@ -49,10 +54,22 @@ function byKind(items: Iterable<StorageItem>): Map<StorageKind, StorageItem[]> {
   return kinds;
 }
 
+const rowsOf = (key: string, label: string, items: readonly StorageItem[]): Row[] =>
+  items.length ? [{ group: { key, label, items } }, ...items.map((item) => ({ item }))] : [];
+
+const newItems = (count: number) => t('{{count}} new items', { count });
+
+/** It came, or became what it is, after the popup did: the person's to check. */
+const isLater = ({ added, changed }: StoragePages, { id }: StorageItem) => added.has(id) || changed.has(id);
+
+const setAll = (items: readonly StorageItem[], checked: boolean) =>
+  items.flatMap(({ id, inUse }) => (inUse ? [] : [[id, checked] as const]));
+
 const CleanItem = memo(function CleanItem({
   item,
   index,
   checked,
+  changed,
   stop,
   measure,
   onToggle,
@@ -60,6 +77,8 @@ const CleanItem = memo(function CleanItem({
   item: StorageItem;
   index: number;
   checked: boolean;
+  /** It is not as it was when the popup came up. */
+  changed: boolean;
   /** The list's one Tab stop; the arrows walk on from it. */
   stop: boolean;
   measure?: MeasureItem;
@@ -67,6 +86,7 @@ const CleanItem = memo(function CleanItem({
 }) {
   const id = useId();
   const locked = item.inUse ? refusalText(item.inUse) : undefined;
+  const note = locked ?? itemNote(item);
   return (
     <label
       ref={measure}
@@ -90,7 +110,13 @@ const CleanItem = memo(function CleanItem({
         className="clean-item-note"
         data-merged={locked === undefined && item.detail.merged && !item.detail.uncommitted ? '' : undefined}
       >
-        {locked ?? itemNote(item)}
+        {note}
+        {changed && locked === undefined && (
+          <span>
+            {note && ' · '}
+            {refusalText('changed')}
+          </span>
+        )}
       </span>
       <span className="clean-item-size">{storageSize(item.bytes)}</span>
     </label>
@@ -158,19 +184,32 @@ export function StorageCleanDialog({
   const listed = useStoragePages(kind ? { kind } : null, { whole: base === 'all', measured });
   const list = kind ? listed : safe;
   const known = useMemo(() => {
-    const items = new Map(list.items.map((item) => [item.id, item]));
-    if (kind) for (const item of safe.items) if (item.kind === kind && !items.has(item.id)) items.set(item.id, item);
-    return items;
-  }, [kind, list.items, safe.items]);
-  const { picked, beyond } = useMemo(() => pickedItems(known.values(), base, chosen), [known, base, chosen]);
+    const items = new Map(list.items.map((item) => [item.subject, item]));
+    if (kind && list.more)
+      for (const item of safe.items) if (item.kind === kind && !items.has(item.subject)) items.set(item.subject, item);
+    return [...items.values()];
+  }, [kind, list.items, list.more, safe.items]);
+  const { picked, beyond } = useMemo(() => {
+    const offered = new Set(safe.items.flatMap((item) => (item.inUse || isLater(safe, item) ? [] : [item.id])));
+    const byDefault = (item: StorageItem) =>
+      !isLater(list, item) && (base === 'all' || (base === 'safe' && offered.has(item.id)));
+    return pickedItems(known, (item) => chosen.get(item.id) ?? byDefault(item));
+  }, [known, safe, list, base, chosen]);
   const settling = (safe.more && !safe.error) || (base === 'all' && listed.more && !listed.error);
   const error = failure ?? safe.error ?? listed.error;
 
+  const came = useMemo(() => list.items.filter(({ id }) => list.added.has(id)), [list.items, list.added]);
   const rows = useMemo<Row[]>(() => {
-    if (kind) return list.items.map((item) => ({ item }));
-    const groups = byKind(list.items);
-    return [...groups].flatMap(([group, items]) => [{ kind: group, items }, ...items.map((item) => ({ item }))]);
-  }, [kind, list.items]);
+    const here = list.items.filter(({ id }) => !list.added.has(id));
+    // The new ones come last, apart from what was on show.
+    if (kind) return [...here.map((item) => ({ item })), ...rowsOf('new', newItems(came.length), came)];
+    return [
+      ...[...byKind(here)].flatMap(([group, items]) => rowsOf(group, storageKindLabel(group), items)),
+      ...[...byKind(came)].flatMap(([group, items]) =>
+        rowsOf(`new:${group}`, `${newItems(items.length)} · ${storageKindLabel(group)}`, items)
+      ),
+    ];
+  }, [kind, list.items, list.added, came]);
 
   const ready = safe.ready && listed.ready;
   const readyRef = useRef(onReady);
@@ -202,30 +241,46 @@ export function StorageCleanDialog({
       const to = at(item.id);
       const between = rows
         .slice(Math.min(from, to), Math.max(from, to) + 1)
-        .flatMap((row) => ('item' in row ? [[row.item.id, true] as const] : []));
-      setChosen((held) => new Map([...held, ...between]));
+        .flatMap((row) => ('item' in row ? [row.item] : []));
+      setChosen((held) => new Map([...held, ...setAll(between, true)]));
     },
     [rows]
   );
-  const everything = useMemo(() => [...known.values()].filter((item) => !item.inUse).length, [known]);
-  const allPicked = !list.more && picked.size > 0 && picked.size === everything;
-  const toggleAll = (all = !(allPicked || (base === 'all' && !chosen.size))) => {
+  const everything = useMemo(() => known.filter((item) => !item.inUse).length, [known]);
+  const allChosen =
+    picked.size > 0 && (list.more ? base === 'all' && !chosen.size : picked.size + beyond === everything);
+  const toggleAll = (all = !allChosen) => {
     setBase(all ? 'all' : 'none');
-    setChosen(new Map());
+    setChosen(
+      new Map(
+        setAll(
+          list.items.filter((item) => isLater(list, item)),
+          all
+        )
+      )
+    );
   };
 
-  const pickedByKind = useMemo(() => byKind(picked.values()), [picked]);
+  const pickedOf = useMemo(
+    () =>
+      new Map(
+        rows.flatMap((row) =>
+          'group' in row ? [[row.group.key, row.group.items.filter(({ id }) => picked.has(id))] as const] : []
+        )
+      ),
+    [rows, picked]
+  );
   const estimateSize = useCallback(() => ROW_ESTIMATE, []);
   const getItemKey = useCallback(
     (index: number) => {
       const row = rows[index];
-      return 'item' in row ? row.item.id : `group:${row.kind}`;
+      return 'item' in row ? row.item.subject : `group:${row.group.key}`;
     },
     [rows]
   );
   const renderItem = (index: number, measure?: MeasureItem) => {
     const row = rows[index];
-    const stop = index === current;
+    const stop = index === Math.min(current, rows.length - 1);
     const key = getItemKey(index);
     if ('item' in row) {
       const { item } = row;
@@ -236,24 +291,26 @@ export function StorageCleanDialog({
           item={item}
           index={index}
           checked={checked}
+          changed={list.changed.has(item.id)}
           stop={stop}
           measure={measure}
           onToggle={toggle}
         />
       );
     }
-    const mine = pickedByKind.get(row.kind) ?? [];
-    const whole = mine.length > 0 && mine.length === row.items.filter((item) => !item.inUse).length;
+    const { label, items } = row.group;
+    const mine = pickedOf.get(row.group.key) ?? [];
+    const whole = mine.length > 0 && mine.length === items.filter((item) => !item.inUse).length;
     return (
       <CleanGroup
         key={key}
         index={index}
-        label={storageKindLabel(row.kind)}
+        label={label}
         picked={mine}
         whole={whole}
         stop={stop}
         measure={measure}
-        onToggle={() => setChosen((held) => new Map([...held, ...row.items.map(({ id }) => [id, !whole] as const)]))}
+        onToggle={() => setChosen((held) => new Map([...held, ...setAll(items, !whole)]))}
       />
     );
   };
@@ -275,8 +332,7 @@ export function StorageCleanDialog({
     setStarting(true);
     setFailure(null);
     try {
-      const losses = [...picked.values()].flatMap((item) => lossOfItem(item) ?? []);
-      if (await cleanStorage([...picked.keys()], place, losses, beyond > 0)) onClose();
+      if (await cleanStorage([...picked.values()], place, beyond > 0)) onClose();
     } catch (reason) {
       setFailure(reason);
     } finally {
@@ -302,6 +358,7 @@ export function StorageCleanDialog({
           <h3 id={titleId} aria-live="polite">
             {t('Clean up {{count}} items · {{size}}', { count, size: storageSize(bytesOf(picked.values())) })}
             {beyond > 0 && <small>{t('{{count}} more items', { count: beyond })}</small>}
+            {came.length > 0 && <small>{newItems(came.length)}</small>}
             {(settling || starting) && <ProgressSpinner size={14} aria-hidden="true" />}
           </h3>
           <button type="button" aria-label={t('Close')} data-settings-nested-close onClick={onClose}>
@@ -330,7 +387,7 @@ export function StorageCleanDialog({
               label={t('Select all')}
               index={ALL_ROW}
               picked={[...picked.values()]}
-              whole={allPicked}
+              whole={allChosen && !list.more && !beyond}
               busy={base === 'all' && settling}
               stop={current === ALL_ROW}
               onToggle={() => toggleAll()}

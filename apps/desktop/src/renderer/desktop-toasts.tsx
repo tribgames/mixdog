@@ -19,7 +19,7 @@ import { presentedModalDialog } from './surface-input-focus';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { phoneSafeInsets } from './anchored-panel';
 import { relayPayloadTooLargeMessage } from '../shared/remote-payload-limit';
-import { type DesktopNotice, readDesktopNotice } from '../shared/desktop-notice';
+import { type DesktopNotice, diskNoticeVolume, readDesktopNotice } from '../shared/desktop-notice';
 import { useSectionEntries } from './section-store';
 import { customProviderDisplayNames } from './model-catalog';
 import { readSidebarReference } from './sidebar-reference-cache';
@@ -149,6 +149,11 @@ function desktopNoticeToast(notice: DesktopNotice): { text: string; tone: Deskto
         ),
         tone: 'info',
       };
+    case 'worktrees-removed-for-space':
+      return {
+        text: t('Removed {{count}} worktrees to free space', { count: Number(notice.params.count) }),
+        tone: 'info',
+      };
     case 'memory-runtime-preparing':
       return {
         text:
@@ -165,13 +170,7 @@ function desktopNoticeToast(notice: DesktopNotice): { text: string; tone: Deskto
     case 'disk-low': {
       const { drive = '' } = notice.params;
       const free = formatByteSize(Number(notice.params.freeBytes)) || '0 B';
-      const size = formatByteSize(Number(notice.params.reclaimableBytes));
-      return {
-        text: size
-          ? t('Low disk space on {{drive}} ({{free}} free). A cleanup would free {{size}}.', { drive, free, size })
-          : t('Low disk space on {{drive}} ({{free}} free).', { drive, free }),
-        tone: 'warn',
-      };
+      return { text: t('Low disk space on {{drive}} ({{free}} free).', { drive, free }), tone: 'warn' };
     }
   }
 }
@@ -231,9 +230,9 @@ function useToastExpiry(records: ToastRecords, dispatch: ToastDispatch) {
   }, []);
 }
 
-function dismissDiskNotice() {
+function dismissDiskNotice({ key }: DesktopNotice) {
   // Lost with the connection, it only comes back where the notice still stands.
-  void window.mixdogDesktop?.dismissDiskNotice?.().catch(() => undefined);
+  void window.mixdogDesktop?.dismissDiskNotice?.(diskNoticeVolume(key)).catch(() => undefined);
 }
 
 /** One toast per standing `notice` section entry (key = notice key), shown again only after the key left and came back; a withdrawn notice leaves with its toast. */
@@ -256,7 +255,7 @@ function useStandingNoticeToasts() {
         showDesktopToast(text, tone, {
           groupKey: notice.key,
           headline: true,
-          ...(notice.code === 'disk-low' ? { standing: true, onDismiss: dismissDiskNotice } : {}),
+          ...(notice.code === 'disk-low' ? { standing: true, onDismiss: () => dismissDiskNotice(notice) } : {}),
         })
       );
     }
