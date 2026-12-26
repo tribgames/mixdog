@@ -1,10 +1,9 @@
 // What the phone has open on the core: the threads its panes show, plus the app feed. A thread is subscribed with `thread/resume` and dropped with `thread/unsubscribe`.
-import {
-  type ClientEvent,
-  FEED_GONE,
-  type ProtocolClient,
-  type SessionFold,
-  type StoreChange,
+import type {
+  ClientEvent,
+  ProtocolClient,
+  SessionFold,
+  StoreChange,
 } from '../../../packages/protocol-client/src/index.ts';
 import { armCallWatch } from '../../desktop/src/renderer/remote-shim-call-watch.ts';
 import { remoteConnectionInterruptedError } from '../../desktop/src/renderer/remote-connection-state.ts';
@@ -44,8 +43,16 @@ function newGate() {
   };
 }
 
-/** How often in a row the core may refuse a thread, without saying whether asking again helps, before it is left out. */
-const REFUSED_LIMIT = 3;
+/** The refusals by which the core says "not now": the state it names ends by itself, or the next question starts whole. What is
+ *  refused for load (-32001) the library has waited out already. */
+const NOT_NOW: ReadonlySet<string> = new Set([
+  'threadClosing',
+  'catalogRebuilding',
+  'coreMigrating',
+  'serverShuttingDown',
+  'cursorInvalidated',
+  'cancelled',
+]);
 
 /** The reason the core gave for a refusal ('' when it gave none); undefined for any other failure. */
 function refusal(error: unknown): string | undefined {
@@ -208,16 +215,6 @@ export function createViewManager(
   // Threads the core has but cannot open: one of them holds back neither the others nor the start. Their pane says so; the next
   // connection asks for them again, as naming one anew does.
   const refused = new Set<string>();
-  const refusals = new Map<string, number>();
-  const leaveOut = (id: string, error: unknown): boolean => {
-    const reason = refusal(error);
-    if (reason === undefined) return false;
-    const times = (refusals.get(id) ?? 0) + 1;
-    refusals.set(id, times);
-    if (!FEED_GONE.has(reason) && times < REFUSED_LIMIT) return false;
-    refused.add(id);
-    return true;
-  };
   let appOpen = false;
   let refresh = false;
   // The library's re-attachment of what was open on the connection that is up: owed by every sync until each restore was answered,
@@ -302,12 +299,13 @@ export function createViewManager(
         c.resumeThread(id, VIEW_WINDOW, { ...(force ? { force: true } : { join: true }), follow: true, signal }).then(
           () => {
             open.add(id);
-            refusals.delete(id);
           },
           (error: unknown) => {
             // A thread deleted on the PC is gone, not a failed sync: the rest is delivered.
-            if (threadGone(error)) noteGone(id);
-            else if (!leaveOut(id, error)) throw error;
+            const reason = refusal(error);
+            if (reason === 'threadNotFound') noteGone(id);
+            else if (reason && !NOT_NOW.has(reason)) refused.add(id);
+            else throw error;
             open.delete(id);
             restored = restored.filter((kept) => kept !== id);
           }

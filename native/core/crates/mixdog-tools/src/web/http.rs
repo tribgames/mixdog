@@ -101,20 +101,20 @@ fn header_text(headers: &HeaderMap, name: reqwest::header::HeaderName) -> String
     headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string()
 }
 
+/// The longest wait a server is believed: any longer one ends the attempt all the same, and what a page may send does not
+/// fit into a [`Duration`] or an instant.
+const LONGEST_RETRY_AFTER_SECS: f64 = 24.0 * 60.0 * 60.0;
+
 pub fn parse_retry_after(value: &str) -> Duration {
     let value = mixdog_js::js_trim(value);
-    if value.is_empty() {
+    let seconds = match value.parse::<f64>() {
+        Ok(seconds) => seconds,
+        Err(_) => (mixdog_js::time::date_parse(value) - chrono::Utc::now().timestamp_millis() as f64) / 1000.0,
+    };
+    if seconds.is_nan() {
         return Duration::ZERO;
     }
-    if let Ok(seconds) = value.parse::<f64>() {
-        return Duration::from_secs_f64(seconds.max(0.0));
-    }
-    let at = mixdog_js::time::date_parse(value);
-    if !at.is_finite() {
-        return Duration::ZERO;
-    }
-    let wait_ms = at - chrono::Utc::now().timestamp_millis() as f64;
-    Duration::from_secs_f64(wait_ms.max(0.0) / 1000.0)
+    Duration::from_secs_f64(seconds.clamp(0.0, LONGEST_RETRY_AFTER_SECS))
 }
 
 pub fn assert_document_response(status: u16, headers: &HeaderMap) -> Result<(), FetchError> {

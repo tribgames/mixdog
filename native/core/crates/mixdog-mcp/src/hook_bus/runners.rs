@@ -31,7 +31,9 @@ use mixdog_js::js_trim;
 use mixdog_js::json_stringify;
 use mixdog_js::value_to_string;
 use mixdog_protocol::ProcessHandle;
+use mixdog_tools::exec::POWERSHELL_UTF8;
 use mixdog_tools::exec::codepage::decode_shell_bytes;
+use mixdog_tools::exec::codepage::host_ansi;
 use mixdog_tools::exec::codepage::host_oem;
 use mixdog_tools::exec::signal_name;
 use serde_json::Value;
@@ -84,6 +86,9 @@ fn spawn_spec(handler: &HookHandler, project: &str, plugin_data: &str, plugin_ro
         _ => default_shell_kind(),
     };
     Some(if shell == "powershell" {
+        // PowerShell takes `param` and `using` only as the first statement.
+        let first = JsRegex::new_static(r"^\s*(?:param|using)\b", "i").is_match(&command);
+        let command = if first { command } else { format!("{POWERSHELL_UTF8}{command}") };
         (if cfg!(windows) { "powershell.exe" } else { "pwsh" }.to_owned(), vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), command])
     } else {
         (if cfg!(windows) { "bash.exe" } else { "bash" }.to_owned(), vec!["-lc".into(), command])
@@ -427,6 +432,20 @@ mod tests {
             assert_eq!(run.stdout, "한글");
         }
     }
+
+    /// A PowerShell hook reads its payload and writes in UTF-8, whatever the system's code page.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_powershell_hook_reads_and_writes_utf8() {
+        let script = "$j = [Console]::In.ReadToEnd(); [Console]::Out.Write($j); [Console]::Error.Write('é 한글 日本'); exit 2";
+        let payload = serde_json::json!({"text": "é 한글 日本"});
+        let run = run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &payload).await;
+        assert_eq!((run.exit_code, run.stdout, run.stderr), (2, json_stringify(&payload), "é 한글 日本".to_owned()));
+        let params = serde_json::json!({"command": "param($a) 'ok'", "shell": "powershell", "timeout": 60});
+        let run = run_hook(&local_runner(), params, &payload).await;
+        assert_eq!((run.exit_code, run.stdout.trim()), (0, "ok"), "{}", run.stderr);
+    }
+
     /// An async hook that never reads a payload larger than its pipe does not hold the caller: the write is started and the
     /// run returns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -546,8 +565,9 @@ impl CommandRunner {
             return HandlerRun::failed(format!("could not write the hook input: {error:?}"), false);
         }
         guard.armed = false;
-        let stdout = decode_shell_bytes(&stdout, host_oem());
-        let stderr_text = decode_shell_bytes(&stderr, host_oem());
+        let page = host_oem().or_else(host_ansi);
+        let stdout = decode_shell_bytes(&stdout, page);
+        let stderr_text = decode_shell_bytes(&stderr, page);
         let Some(exit) = exit else { return HandlerRun::failed("hook process events ended without an exit", false) };
         if exit.killed == Some(KillReason::TimeLimit) {
             return HandlerRun {

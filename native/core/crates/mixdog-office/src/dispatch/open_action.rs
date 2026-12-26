@@ -16,6 +16,7 @@ use crate::render::RenderEngine;
 use crate::session::create::{create_session, initial_office_operations, remove_failed_create};
 use crate::session::open::{OpenedSession, SessionCloser, SessionEnv, open_session};
 use crate::session::registry::lock;
+use crate::session::working_copy::{copy_state, note_earlier_edits, remember_edit};
 use crate::session::{EnsureOptions, Session, SessionHandle, ensure_office_session_design};
 use crate::snapshot::snapshot;
 use crate::transactions::TransactionError;
@@ -157,10 +158,16 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             session.active_signal = signal.cloned();
         }
         let mut settled = false;
+        if !opened.reused || !lock(&handle).has_working_copy() {
+            note_earlier_edits(self.design().lane, self.environment(), self.data_dir(), &handle);
+        }
+        let before = copy_state(self.design().lane, &handle);
         let outcome = self.open_flow(&opened, action, &args, operations, cwd, started, &mut settled).await;
         lock(&handle).active_signal = None;
         if outcome.is_err() {
             self.discard_failed_session(&opened, action, settled).await;
+        } else {
+            remember_edit(self.design().lane, self.environment(), self.data_dir(), &handle, &before);
         }
         outcome
     }

@@ -1,5 +1,5 @@
 export * from './api.ts';
-export { ClientFailure, connect, FEED_GONE, ladderDelay, uuidv7 } from './client.ts';
+export { ClientFailure, connect, ladderDelay, uuidv7 } from './client.ts';
 export { setClientFailureText } from './failure-text.ts';
 export { LinkWindow, type PageOptions } from './link-window.ts';
 export { MockConn, MockNetwork } from './mock.ts';

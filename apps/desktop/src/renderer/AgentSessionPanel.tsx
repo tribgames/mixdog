@@ -19,6 +19,7 @@ import './agent-session-panel.css';
 
 type HeldLane = NonNullable<ReturnType<typeof useSessionLane>>;
 
+/** A lane's next state is no news to the panel, only its coming and going. */
 const anyLane = () => true;
 
 /** `sessionId`'s last live snapshot once its lane was torn down (the session
@@ -27,8 +28,8 @@ const anyLane = () => true;
  *  it derives (live or approval sessions) changes. A fresh live frame ends
  *  it. `retained` is the panel targets' map (heldAgentLanes), which outlives
  *  this component remounting on a host chat switch; its owner releases an
- *  entry with its panel target. Only the lane's coming and going renders:
- *  the conversation inside reads the lane's states itself. */
+ *  entry with its panel target. The conversation inside reads
+ *  the lane's states itself. */
 export function useHeldSessionLane(
   sessionId: string,
   store = defaultSessionLaneStore,
@@ -37,7 +38,6 @@ export function useHeldSessionLane(
   const lane = useSessionLane(sessionId, store, anyLane);
   const own = useRef(new Map<string, HeldLane>());
   const kept = retained ?? own.current;
-  if (lane) kept.set(sessionId, lane);
   useLayoutEffect(() => {
     if (!sessionId) return undefined;
     const keep = () => {

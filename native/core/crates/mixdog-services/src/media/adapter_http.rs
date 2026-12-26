@@ -18,6 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::catalog_fetch::HttpFailure;
 use super::download::AdapterError;
+use super::lanes::LaneError;
+use super::upstream::{Headers, retry_after_ms};
+use super::xai::Pacer;
 
 /// The answer to a POST: its status and body text.
 pub struct PostReply {
@@ -116,36 +119,72 @@ pub(super) fn redirect_refused(status: Option<u16>) -> HttpFailure {
     HttpFailure::with_code(message, "MEDIA_REDIRECT_REFUSED", false)
 }
 
-/// One status read of a job already submitted. `None`: the read failed in passing (no answer, 408, 429 or a server error),
-/// which says nothing of the job, so its follower reads again until its deadline.
+/// Each status read needs its own ceiling: one hung request would otherwise keep its follower from the deadline.
+const STATUS_TIMEOUT_MS: i64 = 60_000;
+/// The longest wait this side chooses between two status reads: the providers count their limits by the minute.
+const LONGEST_WAIT_MS: u64 = 60_000;
+
+/// The next status answer of `job`, submitted before and read every `interval_ms`. A read that may succeed another time (408,
+/// 429, 500, 502, 503, 504, a broken connection) is made again until `deadline`, after what its `Retry-After` names or else
+/// after twice the last wait. Everything else ends the wait, the job named: the provider may still make it.
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
 pub(super) async fn read_status(
     http: &dyn JsonPost,
-    url: &str,
-    headers: &[(String, String)],
-    timeout: Duration,
+    pacer: &dyn Pacer,
+    (url, headers): (&str, &[(String, String)]),
+    (interval_ms, deadline): (u64, i64),
+    (label, job): (&str, &str),
     cancel: &CancellationToken,
-) -> Result<Option<PostReply>, AdapterError> {
-    match http.get(url, headers, timeout, cancel).await {
-        Ok(reply) if matches!(reply.status, 408 | 429 | 500..=599) => {
-            tracing::warn!(status = reply.status, "a video status read failed; it is read again");
-            Ok(None)
+) -> Result<PostReply, AdapterError> {
+    let ended = |message: String, code, status| AdapterError::from(LaneError { message, code, status });
+    let mut wait = interval_ms;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ended("canceled".to_owned(), "MEDIA_CANCELED", 499));
         }
-        Ok(reply) => Ok(Some(reply)),
-        Err(failure) if answers_the_same_again(&failure) => Err(AdapterError::from_http(failure)),
-        Err(failure) => {
-            tracing::warn!(error = %failure.message, "a video status read failed; it is read again");
-            Ok(None)
+        if pacer.now().saturating_add_unsigned(wait) > deadline {
+            return Err(with_job(ended(format!("{label} poll budget exceeded"), "MEDIA_TIMEOUT", 504), job));
         }
+        pacer.sleep(wait).await;
+        let timeout = Duration::from_millis((deadline - pacer.now()).clamp(1, STATUS_TIMEOUT_MS) as u64);
+        let asked = match http.get(url, headers, timeout, cancel).await {
+            Ok(reply) if matches!(reply.status, 408 | 429 | 500 | 502 | 503 | 504) => {
+                tracing::warn!(status = reply.status, "a video status read failed; it is read again");
+                retry_after_ms(&Headers(&reply.headers))
+            }
+            Ok(reply) => return Ok(reply),
+            Err(failure) if cancel.is_cancelled() => return Err(AdapterError::from_http(failure)),
+            Err(failure) if connection_broke(&failure) => {
+                tracing::warn!(error = %failure.message, "a video status read failed; it is read again");
+                None
+            }
+            Err(failure) => return Err(with_job(AdapterError::from_http(failure), job)),
+        };
+        wait = asked.unwrap_or_else(|| (wait * 2).min(LONGEST_WAIT_MS));
     }
 }
 
-/// A cancel, or a refusal of the request itself or of its route.
-fn answers_the_same_again(failure: &HttpFailure) -> bool {
-    matches!(
-        failure.code.as_deref(),
-        Some("MEDIA_CANCELED" | "MEDIA_REDIRECT_REFUSED" | "MEDIA_REQUEST_INVALID" | "MEDIA_CLIENT_ERROR" | "ERR_INVALID_URL" | ProxyConfigError::CODE)
-    )
+/// Whether no answer came because no connection was made, or it broke or went silent.
+fn connection_broke(failure: &HttpFailure) -> bool {
+    failure.timed_out
+        || matches!(
+            failure.code.as_deref(),
+            Some(
+                "MEDIA_DNS_ERROR"
+                    | "MEDIA_CONNECT_ERROR"
+                    | "MEDIA_H2_GOAWAY"
+                    | "MEDIA_H2_RESET"
+                    | "MEDIA_CONNECTION_RESET"
+                    | "MEDIA_CONNECTION_CLOSED"
+                    | "MEDIA_BODY_ERROR"
+            )
+        )
+}
+
+/// `error` naming the provider's job, which may still be made and is paid for.
+pub(super) fn with_job(mut error: AdapterError, job: &str) -> AdapterError {
+    error.message = format!("{} (job {job})", error.message);
+    error
 }
 
 impl RoutedJsonPost {

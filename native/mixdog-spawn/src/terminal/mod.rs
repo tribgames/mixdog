@@ -307,6 +307,12 @@ fn valid_id_chars(text: &str, max: usize) -> bool {
     (1..=max).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// The `<n>` of `session-terminal:<id>:<n>`: any 32-bit number, as a device draws one at random for a tab it adds.
+fn tab_number(suffix: &str) -> Option<u32> {
+    let written = suffix.bytes().all(|b| b.is_ascii_digit()) && !suffix.starts_with('0');
+    written.then(|| suffix.parse().ok()).flatten()
+}
+
 /// `term_[A-Za-z0-9_-]{1,120}` or `session-terminal:<id>[:<n>]`.
 fn requestable_id(id: &str) -> bool {
     if let Some(rest) = id.strip_prefix("term_") {
@@ -317,9 +323,7 @@ fn requestable_id(id: &str) -> bool {
     };
     match rest.split_once(':') {
         None => valid_id_chars(rest, 120),
-        Some((session, tab)) => {
-            valid_id_chars(session, 120) && (1..=3).contains(&tab.len()) && tab.bytes().all(|b| b.is_ascii_digit()) && !tab.starts_with('0')
-        }
+        Some((session, tab)) => valid_id_chars(session, 120) && tab_number(tab).is_some(),
     }
 }
 
@@ -794,16 +798,7 @@ impl TerminalTabs {
             .all_tabs()
             .into_iter()
             .filter_map(|tab| {
-                let number = if tab.id == base {
-                    1
-                } else {
-                    let suffix = tab.id.strip_prefix(&format!("{base}:"))?;
-                    let digits_ok = !suffix.is_empty() && !suffix.starts_with('0') && suffix.bytes().all(|b| b.is_ascii_digit());
-                    if !digits_ok {
-                        return None;
-                    }
-                    suffix.parse::<u32>().ok()?
-                };
+                let number = if tab.id == base { 1 } else { tab_number(tab.id.strip_prefix(&format!("{base}:"))?)? };
                 Some(SessionTab { tab: number, id: tab.id.clone(), shell: tab.shell.clone(), running: tab.running(), cwd: tab.cwd.clone() })
             })
             .collect();

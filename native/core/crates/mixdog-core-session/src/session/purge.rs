@@ -38,7 +38,7 @@ use mixdog_store::schema::record::Header;
 /// The memory service as the transcripts see it: what it holds of a deleted conversation, and the
 /// read positions kept per transcript file.
 #[async_trait]
-pub trait IngestOffsets: Send + Sync {
+pub trait ConversationMemory: Send + Sync {
     /// Drops the read positions and the recall entries of the conversations recorded as deleted
     /// (`mixdog_services::memory::deleted::record`).
     async fn forget_deleted_conversations(&self);
@@ -49,7 +49,7 @@ pub trait IngestOffsets: Send + Sync {
 }
 
 #[async_trait]
-impl IngestOffsets for MemoryStack {
+impl ConversationMemory for MemoryStack {
     async fn forget_deleted_conversations(&self) {
         MemoryStack::forget_deleted_conversations(self).await;
     }
@@ -71,7 +71,7 @@ pub struct PurgeOwners {
     /// The prompt-cache warmer: its chain, turns, touch and idle-gap stores and warm use.
     pub warm: Arc<Warmer>,
     /// The memory service; `None` when memory is off.
-    pub ingest_offsets: Option<Arc<dyn IngestOffsets>>,
+    pub memory: Option<Arc<dyn ConversationMemory>>,
     /// The process's transcript writers: a deleted session's writer is stopped, its queued lines
     /// discarded and its later appends refused before its files go (`purgeSessionTranscripts`).
     pub transcripts: Option<Arc<super::transcript_writer::TranscriptFiles>>,
@@ -171,7 +171,7 @@ pub struct FileOwners {
     pub maintenance: MaintenanceIo,
     /// The one read state of the read, edit and apply_patch tools.
     pub read_state: Arc<ReadState>,
-    pub ingest_offsets: Option<Arc<dyn IngestOffsets>>,
+    pub memory: Option<Arc<dyn ConversationMemory>>,
     pub transcripts: Option<Arc<super::transcript_writer::TranscriptFiles>>,
 }
 
@@ -188,7 +188,7 @@ pub struct FileHooks {
 
 impl FileHooks {
     pub fn new(owners: FileOwners) -> Self {
-        let FileOwners { data_dir, mixdog_home, maintenance, read_state, ingest_offsets, transcripts: writers } = owners;
+        let FileOwners { data_dir, mixdog_home, maintenance, read_state, memory, transcripts: writers } = owners;
         let lane = maintenance;
         let data = data_dir.clone();
         let transcript_export = hook(move |id, _| {
@@ -218,7 +218,7 @@ impl FileHooks {
             let projects = mixdog_home.join("projects");
             let cwd_paths: Vec<PathBuf> =
                 cwds.iter().filter(|cwd| !cwd.is_empty()).map(|cwd| projects.join(project_slug(cwd)).join(format!("{id}.jsonl"))).collect();
-            let (writers, memory, id, data) = (writers.clone(), ingest_offsets.clone(), id.to_owned(), data.clone());
+            let (writers, memory, id, data) = (writers.clone(), memory.clone(), id.to_owned(), data.clone());
             Box::pin(async move {
                 // The writers' own paths first, then the known cwds' (`knownPaths` and `cwds`): the
                 // writer is stopped and refused from here on, so nothing recreates a file below.
@@ -285,10 +285,9 @@ impl FileHooks {
 impl PurgeHooks {
     /// The hooks bound to `owners`, in a booted 1.4.5 daemon's order.
     pub fn new(owners: PurgeOwners) -> Self {
-        let PurgeOwners { data_dir, mixdog_home, maintenance, read_state, warm, ingest_offsets, transcripts, providers, worker_turns, agents, retention } =
-            owners;
+        let PurgeOwners { data_dir, mixdog_home, maintenance, read_state, warm, memory, transcripts, providers, worker_turns, agents, retention } = owners;
         let provider_files = Arc::new(mixdog_ai::providers::antigravity_cli::SessionFiles::new(&data_dir, maintenance));
-        let files = FileHooks::new(FileOwners { data_dir, mixdog_home, maintenance, read_state, ingest_offsets, transcripts });
+        let files = FileHooks::new(FileOwners { data_dir, mixdog_home, maintenance, read_state, memory, transcripts });
         let cache_warm = hook(move |id, _| {
             warm.purge_session(id);
             done()
@@ -578,7 +577,7 @@ mod tests {
     struct Asked(PathBuf, PathBuf, tokio::sync::mpsc::UnboundedSender<(bool, bool)>);
 
     #[async_trait]
-    impl IngestOffsets for Asked {
+    impl ConversationMemory for Asked {
         async fn forget_deleted_conversations(&self) {
             let _ = self.2.send((self.0.exists(), !self.1.exists()));
         }
@@ -602,7 +601,7 @@ mod tests {
             mixdog_home: dir.path().to_path_buf(),
             maintenance: mixdog_rt::testing::tokens().maintenance_io,
             read_state: Arc::new(ReadState::new(None)),
-            ingest_offsets: Some(Arc::new(Asked(record.clone(), transcript.clone(), asked))),
+            memory: Some(Arc::new(Asked(record.clone(), transcript.clone(), asked))),
             transcripts: None,
         });
         hooks.transcripts.purge("sess_gone", std::slice::from_ref(&cwd)).await;

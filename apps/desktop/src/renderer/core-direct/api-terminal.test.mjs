@@ -578,17 +578,17 @@ test('a new core whose list is empty takes no tab away; the same core’s does, 
   };
   const shown = () => getSessionTerminalTabs('kept').tabs.map((tab) => tab.n);
   list('', ':2');
-  openSessionTerminalTab('kept');
+  const made = openSessionTerminalTab('kept').n;
   rig.emit({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
   rig.epoch = 'core-2';
   rig.emit({ type: 'status', status: { state: 'ready' } });
   list();
-  assert.deepEqual(shown(), [1, 2, 3]);
+  assert.deepEqual(shown(), [1, 2, made]);
   list('', ':2');
   rig.emit({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
   rig.emit({ type: 'status', status: { state: 'ready' } });
   list('');
-  assert.deepEqual(shown(), [1, 3]);
+  assert.deepEqual(shown(), [1, made]);
 });
 
 test('termActivity without the section fails as the operation lane did', async () => {

@@ -34,6 +34,7 @@ use tokio::sync::Notify;
 
 use super::Redact;
 use super::SecretFill;
+use super::redact::REDACTED_MARKER;
 use super::redact::SAVED_LOGIN_MARKER;
 use super::redact::redact_secrets;
 
@@ -158,9 +159,8 @@ impl SavedLoginRegistry {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `text` with every saved-login password replaced by `[saved login]`: longest first, so a value
-    /// containing another is replaced whole; for every session, never silent removal.
-    pub fn redact(&self, text: &str) -> String {
+    /// Every saved-login password held, longest first, so a value containing another is replaced whole.
+    fn passwords(&self) -> Vec<String> {
         let mut saved: Vec<String> = Vec::new();
         for (_, value) in &self.held().values {
             if !saved.contains(value) {
@@ -168,7 +168,12 @@ impl SavedLoginRegistry {
             }
         }
         saved.sort_by_key(|value| std::cmp::Reverse(mixdog_js::utf16_len(value)));
-        redact_secrets(text, &saved, SAVED_LOGIN_MARKER)
+        saved
+    }
+
+    /// `text` with every saved-login password replaced by `[saved login]`, for every session, never silent removal.
+    pub fn redact(&self, text: &str) -> String {
+        redact_secrets(text, &self.passwords(), SAVED_LOGIN_MARKER)
     }
 
     /// Registers every spelling of a saved-login password for redaction until `turn` settles,
@@ -351,6 +356,14 @@ impl SavedLoginRegistry {
 pub struct FullRedactor {
     pub saved: Arc<SavedLoginRegistry>,
     pub sessions: Arc<SecretFill>,
+}
+
+impl FullRedactor {
+    /// What the redactor hides for `thread`, in its order, each with the marker shown for it.
+    pub fn secrets(&self, thread: &ThreadId) -> Vec<(String, &'static str)> {
+        let saved = self.saved.passwords().into_iter().map(|secret| (secret, SAVED_LOGIN_MARKER));
+        saved.chain(self.sessions.searched(thread).into_iter().map(|secret| (secret, REDACTED_MARKER))).collect()
+    }
 }
 
 impl Redact for FullRedactor {

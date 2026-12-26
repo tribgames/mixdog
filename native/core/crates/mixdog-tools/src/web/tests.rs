@@ -10,6 +10,23 @@ use url::Url;
 use super::extract::extract_document;
 use super::ssrf::AddressPolicy;
 
+#[test]
+fn a_page_s_retry_after_is_always_a_wait_an_instant_can_hold() {
+    use std::time::{Duration, Instant};
+
+    use super::http::parse_retry_after;
+
+    for value in ["inf", "1e20", "1e308", "99999999999999999999", "Fri, 31 Dec 9999 23:59:59 GMT"] {
+        let wait = parse_retry_after(value);
+        assert!(!wait.is_zero(), "{value}");
+        assert!(Instant::now().checked_add(wait).is_some(), "{value}");
+    }
+    for value in ["", "nan", "-inf", "-5", "soon", "Thu, 01 Jan 1970 00:00:00 GMT"] {
+        assert_eq!(parse_retry_after(value), Duration::ZERO, "{value}");
+    }
+    assert_eq!(parse_retry_after(" 7 "), Duration::from_secs(7));
+}
+
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/web/corpus/cases")
 }

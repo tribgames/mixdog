@@ -26,6 +26,7 @@ use crate::digest::{FinalizeOptions, finalize_office_result};
 use crate::render::RenderEngine;
 use crate::session::open::{SessionCloser, resolve_session};
 use crate::session::registry::lock;
+use crate::session::working_copy::{copy_state, note_earlier_edits, remember_edit};
 use crate::session::{EnsureOptions, SessionHandle, ensure_office_session_design};
 use crate::transactions::TransactionError;
 
@@ -125,17 +126,21 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
             session.active_signal = signal.cloned();
         }
         *active = Some(handle.clone());
+        let before = (!session_actions::READ_ACTIONS.contains(&action.as_str())).then(|| copy_state(self.design().lane, &handle));
         let mut value = self.dispatch_session_action(&action, &handle, args, cwd, signal).await?;
+        if let Some(before) = before {
+            remember_edit(self.design().lane, self.environment(), self.data_dir(), &handle, &before);
+        }
         if resolved.implicit
             && action != "close"
             && let Some(fields) = value.as_object_mut()
         {
             fields.insert("implicitSession".to_owned(), Value::Bool(true));
-            if action == "batch"
-                && !resolved.opened.reused
-                && let Some(Value::Object(receipt)) = &lock(&handle).create_receipt
-            {
-                fields.extend(receipt.clone());
+            if action == "batch" && !resolved.opened.reused {
+                note_earlier_edits(self.design().lane, self.environment(), self.data_dir(), &handle);
+                if let Some(Value::Object(receipt)) = &lock(&handle).create_receipt {
+                    fields.extend(receipt.clone());
+                }
             }
         }
         let images = take_images(&mut value);

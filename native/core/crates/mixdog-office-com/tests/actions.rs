@@ -275,16 +275,20 @@ fn actions<'a>(platform: &'a FakePlatform, apps: &'a ScriptedApplications, drive
     Actions { env: Env { platform, applications: apps }, proof: &Unlaned, drivers }
 }
 
-/// A workbook (object 3 of application 1) whose sheet `Data` a failed batch deleted, so it has `Calc` (21) alone, and its
+/// A workbook (object 3 of application 1) whose sheet `Data` a failed batch deleted, so it has `Calc` (21) alone, with a table (52), and its
 /// checkpoint (11) with `Calc` (31), a very hidden sheet that reads `Data`, and `Data` (32), which has a table. What the calls
 /// answer is what Excel 16 answered: a group of sheets with a table does not copy, a very hidden sheet does not either, a sheet copied by
 /// itself links to the checkpoint, and a protected sheet refuses to have its links changed.
 struct Restore {
     log: Log,
+    checkpoint: String,
 }
 
+/// A drop-down and two conditional formats, the second in Excel 2010's elements, each of which reads another sheet; the check without
+/// a formula reads nothing.
+const CHECKS: &str = r#"<conditionalFormatting sqref="A6"><cfRule type="expression" priority="1"><formula>Data!$B$2&gt;1</formula></cfRule></conditionalFormatting><dataValidations count="2"><dataValidation type="whole" sqref="C1"/><dataValidation type="list" sqref="A7 A9"><formula1>Data!$A$2:$A$4</formula1></dataValidation></dataValidations><extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="expression"><xm:f>Data!$B$3&gt;1</xm:f></x14:cfRule><xm:sqref>B8</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#;
+
 const BOOK: &str = "C:\\book.xlsx";
-const CHECKPOINT: &str = "C:\\cp.xlsx";
 const PROTECTED: &str = "the cell is on a protected sheet";
 
 fn failure(message: &str) -> Json {
@@ -292,15 +296,16 @@ fn failure(message: &str) -> Json {
 }
 
 impl Restore {
-    fn opened() -> Restore {
+    fn opened(name: &str) -> Restore {
+        let checkpoint = scratch(name).join("cp.xlsx").to_string_lossy().into_owned();
         let mut log = Log::default();
         log.get(3, "Application", obj(1));
         log.get(1, "ActiveWorkbook", obj(9));
         log.get(1, "DisplayAlerts", b(true));
         log.put(1, "DisplayAlerts", b(false));
         log.get(1, "Workbooks", obj(10));
-        log.call(10, "Open", vec![s(CHECKPOINT), null(), b(true)], obj(11));
-        let mut restore = Restore { log };
+        log.call(10, "Open", vec![s(&checkpoint), null(), b(true)], obj(11));
+        let mut restore = Restore { log, checkpoint };
         restore.listed(11, "Sheets", 30, &[31, 32]);
         for (sheet, name, tables, visible) in [(31, "Calc", 0, 2), (32, "Data", 1, -1)] {
             restore.log.get(sheet, "Type", i4(-4167));
@@ -334,16 +339,29 @@ impl Restore {
         }
     }
 
-    /// The checkpoint's sheets copied before the empty sheet `spare` as `copies`, the sheets `replaced` deleted first; `refusal` is
-    /// what Excel says to the links' change.
-    fn copied(&mut self, copies: [u64; 2], spare: u64, replaced: &[u64], refusal: Option<&str>) {
-        let before = if replaced.is_empty() { 2 } else { 1 };
+    /// The workbook's own sheet and its table given other names; `refusal` is what Excel says to the table's.
+    fn freed(&mut self, refusal: Option<&str>) {
+        self.log.get(21, "Type", i4(-4167));
+        self.listed(21, "ListObjects", 51, &[52]);
+        self.log.get(52, "Name", s("Rates"));
+        if let Some(message) = refusal {
+            self.log
+                .push(json!({"obj": 52, "kind": "put", "member": "Name", "flags": 4, "args": [], "value": s("mixdog_replaced_1"), "error": failure(message)}));
+            return;
+        }
+        self.log.put(52, "Name", s("mixdog_replaced_1"));
+        self.log.get(21, "Name", s("Calc"));
+        self.log.put(21, "Name", s("mixdog_replaced_2"));
+    }
+
+    /// The checkpoint's sheets copied before the empty sheet 24 as 22 and 23; `refusal` is what Excel says to the links' change.
+    fn copied(&mut self, refusal: Option<&str>) {
+        let (copies, spare, before) = ([22, 23], 24, 2);
         self.log.get(3, "Sheets", obj(20));
         self.log.get(20, "Count", i4(1));
         self.log.get_with(20, "Item", vec![i4(1)], obj(21));
         self.log.get(3, "Worksheets", obj(25));
         self.log.call(25, "Add", vec![missing(), obj(21)], obj(spare));
-        self.deleted(replaced);
         self.log.get(20, "Count", i4(before));
         self.log.get(11, "Sheets", obj(30));
         self.log.get_with(30, "Item", vec![json!({"t": "array", "dims": [[0, 1]], "data": [s("Calc")]})], obj(33));
@@ -352,17 +370,17 @@ impl Restore {
         self.log.call(32, "Copy", vec![obj(spare)], empty());
         self.log.call(3, "Activate", vec![], empty());
         self.log.call(spare, "Select", vec![], empty());
-        self.log.get(11, "FullName", s(CHECKPOINT));
-        self.log.call(3, "LinkSources", vec![i4(1)], json!({"t": "array", "dims": [[1, 2]], "data": [s("C:\\other.xlsx"), s(CHECKPOINT)]}));
+        self.log.get(11, "FullName", s(&self.checkpoint));
+        self.log.call(3, "LinkSources", vec![i4(1)], json!({"t": "array", "dims": [[1, 2]], "data": [s("C:\\other.xlsx"), s(&self.checkpoint)]}));
         self.log.get(3, "FullName", s(BOOK));
-        let change = json!({"obj": 3, "kind": "call", "member": "ChangeLink", "flags": 3, "args": [s(CHECKPOINT), s(BOOK), i4(1)]});
+        let change = json!({"obj": 3, "kind": "call", "member": "ChangeLink", "flags": 3, "args": [s(&self.checkpoint), s(BOOK), i4(1)]});
         if let Some(message) = refusal {
             let mut change = change;
             change["error"] = failure(message);
             self.log.push(change);
             return;
         }
-        self.log.call(3, "ChangeLink", vec![s(CHECKPOINT), s(BOOK), i4(1)], empty());
+        self.log.call(3, "ChangeLink", vec![s(&self.checkpoint), s(BOOK), i4(1)], empty());
         for (sheet, copy, position) in [(31, copies[0], before), (32, copies[1], before + 1)] {
             self.log.get_with(20, "Item", vec![i4(position)], obj(copy));
             self.log.call(sheet, "PivotTables", vec![], obj(sheet + 20));
@@ -397,85 +415,125 @@ impl Restore {
         self.log.call(85, "Add", vec![s("Total"), s("=Data!$B$2:$B$4"), b(true)], empty());
     }
 
-    /// The copies compared with their originals: `formats` conditional formats are left on the copy of `Calc`, which had one.
-    fn compared(&mut self, copies: [u64; 2], formats: i32) {
-        for (sheet, copy, held, visible) in [(31, copies[0], formats, 2), (32, copies[1], 1, -1)] {
-            for (of, count) in [(sheet, 1), (copy, held)] {
-                self.log.get(of, "Cells", obj(of + 100));
-                self.log.get(of + 100, "FormatConditions", obj(of + 200));
-                self.log.get(of + 200, "Count", i4(count));
-                self.log
-                    .push(json!({"obj": of + 100, "kind": "call", "member": "SpecialCells", "flags": 3, "args": [i4(-4174)], "error": failure("no cells")}));
-            }
-            self.log.put(copy, "Visible", i4(visible));
+    /// The checkpoint, and the copy Excel saves of the workbook once it is put back, with `calc` as the checks of `Calc` there.
+    fn files(&self, calc: &str) {
+        for (path, checks) in [(self.checkpoint.clone(), CHECKS), (self.restored(), calc)] {
+            let calc = format!("<worksheet><sheetData/>{checks}</worksheet>");
+            let bytes = package(&[
+                (
+                    "xl/workbook.xml",
+                    br#"<workbook><sheets><sheet name="Calc" sheetId="1" state="veryHidden" r:id="rId1"/><sheet name="Data" sheetId="2" r:id="rId2"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<Relationships><Relationship Id="rId1" Type="t" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="t" Target="/xl/worksheets/sheet2.xml"/></Relationships>"#,
+                ),
+                ("xl/worksheets/sheet1.xml", calc.as_bytes()),
+                ("xl/worksheets/sheet2.xml", b"<worksheet><sheetData/></worksheet>"),
+            ]);
+            mixdog_fsio::write(&Unlaned, path, bytes).expect("a workbook file");
         }
     }
 
-    /// Proven beside the workbook's sheet, then done in its place.
-    fn replaced(&mut self, formats: i32) {
-        self.copied([22, 23], 24, &[], None);
-        self.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
-        self.deleted(&[22, 23, 24]);
-        self.copied([26, 27], 28, &[21], None);
+    fn restored(&self) -> String {
+        self.checkpoint.replace("cp.xlsx", "restored-cp.xlsx")
+    }
+    /// The copies come in, then the workbook's own sheet goes and the names are settled.
+    fn replaced(&mut self, calc: &str) {
+        self.files(calc);
+        self.freed(None);
+        self.copied(None);
+        self.deleted(&[21]);
         self.names_put_back();
-        self.compared([26, 27], formats);
-        self.log.call(28, "Delete", vec![], empty());
+        self.log.put(22, "Visible", i4(2));
+        self.log.put(23, "Visible", i4(-1));
+        self.log.call(24, "Delete", vec![], empty());
         self.log.get(11, "ActiveSheet", obj(32));
         self.log.get(32, "Name", s("Data"));
         self.log.get(3, "Sheets", obj(20));
-        self.log.get_with(20, "Item", vec![s("Data")], obj(27));
-        self.log.call(27, "Select", vec![], empty());
+        self.log.get_with(20, "Item", vec![s("Data")], obj(23));
+        self.log.call(23, "Select", vec![], empty());
         self.log.put(3, "Saved", b(false));
     }
 
     fn ended(mut self) -> ComResult<()> {
         self.log.call(11, "Close", vec![b(false)], empty());
+        if mixdog_fsio::is_file(&Unlaned, self.restored()) {
+            self.log.call(3, "SaveCopyAs", vec![s(&self.restored())], empty());
+        }
         self.log.call(9, "Activate", vec![], empty());
         self.log.put(1, "DisplayAlerts", b(true));
         let fake = self.log.fake();
-        let outcome = restore_excel_checkpoint(&fake.object(3), CHECKPOINT);
+        let outcome = restore_excel_checkpoint(&fake.object(3), &self.checkpoint);
         fake.finish();
+        let _ = mixdog_fsio::remove_dir_all(&Unlaned, std::path::Path::new(&self.checkpoint).parent().expect("a folder"));
         outcome
     }
 }
 
 #[test]
 fn a_workbook_is_put_back_with_its_formulas_names_tables_and_hidden_sheets() {
-    let mut restore = Restore::opened();
-    restore.replaced(1);
+    let mut restore = Restore::opened("restore-whole");
+    restore.replaced(CHECKS);
     restore.ended().expect("restored");
 }
 
 #[test]
-fn checks_that_a_table_sheets_copy_lost_are_named_in_the_error() {
-    let mut restore = Restore::opened();
-    restore.replaced(0);
-    let error = restore.ended().expect_err("a loss").message().to_owned();
-    assert!(error.contains("put back, but") && error.contains("gone from Calc;") && error.contains(CHECKPOINT), "{error}");
+fn checks_that_came_back_with_other_formulas_or_not_at_all_are_named_with_their_cells() {
+    let broken = CHECKS.replace("Data!$A$2:$A$4", "#REF!").replace("Data!$B$3", "[1]Data!$B$3");
+    for (name, calc, cells) in [("restore-none", "", "Calc (A6, A7, A9, B8);"), ("restore-broken", broken.as_str(), "Calc (A7, A9, B8);")] {
+        let mut restore = Restore::opened(name);
+        restore.replaced(calc);
+        let error = restore.ended().expect_err("a loss").message().to_owned();
+        assert!(error.contains("put back, but") && error.contains(cells) && error.contains("cp.xlsx"), "{error}");
+    }
+}
+
+#[test]
+fn a_workbook_whose_checks_cannot_be_read_says_so() {
+    let mut restore = Restore::opened("restore-unread");
+    restore.replaced(CHECKS);
+    mixdog_fsio::write(&Unlaned, &restore.checkpoint, b"encrypted").expect("a file");
+    let error = restore.ended().expect_err("not known").message().to_owned();
+    assert!(error.contains("put back, but whether") && error.contains("cp.xlsx"), "{error}");
 }
 
 #[test]
 fn a_protected_sheet_that_would_be_left_linked_to_the_checkpoint_leaves_the_workbooks_own_sheets() {
-    let mut restore = Restore::opened();
-    restore.copied([22, 23], 24, &[], Some(PROTECTED));
+    let mut restore = Restore::opened("restore-refused");
+    restore.freed(None);
+    restore.copied(Some(PROTECTED));
     restore.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
     restore.deleted(&[22, 23, 24]);
+    restore.log.put(21, "Name", s("Calc"));
+    restore.log.put(52, "Name", s("Rates"));
     restore.log.call(21, "Select", vec![], empty());
     let error = restore.ended().expect_err("refused").message().to_owned();
-    assert!(error.contains("was not put back") && error.contains(CHECKPOINT) && error.contains(PROTECTED), "{error}");
+    assert!(error.contains("was not put back") && error.contains("cp.xlsx") && error.contains(PROTECTED), "{error}");
 }
 
 #[test]
-fn a_restore_that_stops_after_the_sheets_were_deleted_says_so_and_names_the_checkpoint() {
-    let mut restore = Restore::opened();
-    restore.copied([22, 23], 24, &[], None);
-    restore.listed(3, "Sheets", 20, &[21, 22, 23, 24]);
-    restore.deleted(&[22, 23, 24]);
-    restore.copied([26, 27], 28, &[21], Some(PROTECTED));
-    restore.log.put(3, "Saved", b(false));
-    let error = restore.ended().expect_err("half").message().to_owned();
-    assert!(error.contains("only in part") && error.contains(CHECKPOINT), "{error}");
+fn a_table_on_a_protected_sheet_that_keeps_its_name_leaves_the_workbooks_own_sheets() {
+    let mut restore = Restore::opened("restore-table");
+    restore.freed(Some(PROTECTED));
+    restore.listed(3, "Sheets", 20, &[21]);
+    restore.log.call(21, "Select", vec![], empty());
+    let error = restore.ended().expect_err("refused").message().to_owned();
+    assert!(error.contains("was not put back") && error.contains("cp.xlsx") && error.contains(PROTECTED), "{error}");
 }
+
+#[test]
+fn a_failure_once_the_sheets_are_in_says_so_and_names_the_checkpoint() {
+    let mut restore = Restore::opened("restore-half");
+    restore.freed(None);
+    restore.copied(None);
+    restore.log.put(21, "Visible", i4(-1));
+    restore.log.push(json!({"obj": 21, "kind": "call", "member": "Delete", "flags": 3, "args": [], "error": failure("busy")}));
+    restore.log.put(3, "Saved", b(false));
+    let error = restore.ended().expect_err("not all").message().to_owned();
+    assert!(error.contains("has every sheet") && error.contains("cp.xlsx") && error.contains("busy"), "{error}");
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The session actions of an owned background Word session.
 
@@ -653,6 +711,7 @@ fn detect_with_a_path_reports_the_document_open_for_that_format_only() {
     assert!(line(&answer).contains("{\"format\":\"docx\",\"installed\":true,\"active\":true,\"documentOpen\":true}"), "{}", line(&answer));
     fake.finish();
 }
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The one-shot entry.
 

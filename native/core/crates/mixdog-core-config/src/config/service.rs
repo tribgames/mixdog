@@ -246,9 +246,8 @@ async fn value_write(config: &Config, params: &Value, relay: bool) -> Result<Val
         if edit.value.as_f64() != Some(1.0) {
             return Err(invalid(&edit.path, "Desktop zoom is fixed at 100%."));
         }
-        let saved: Map<String, Value> =
-            SAVED_SUBTREES.iter().filter_map(|name| config.get(name).map(|value| ((*name).to_owned(), client_view(name, &value)))).collect();
-        return Ok(json!({ "revision": config.revision(), "values": [1], "config": saved }));
+        let mut saved = read(config, &json!({ "keys": SAVED_SUBTREES }))?;
+        return Ok(json!({ "revision": config.revision(), "values": [1], "config": saved["config"].take() }));
     }
     write(config, vec![edit], announce).await
 }
@@ -293,11 +292,17 @@ fn relay_may_write(edit: &ConfigEdit) -> bool {
 }
 
 /// The write, answering the stored value of each edit and the `agent` and `desktop` subtrees of the saved config (Node's
-/// `updateConfigAsync` result).
+/// `updateConfigAsync` result). A value is answered as stored: the schema accepts no path that holds a credential.
 /// `announce`: the scope the writer announces once it is saved ([`Config::batch_write_saved`]).
 async fn write(config: &Config, edits: Vec<ConfigEdit>, announce: Option<&'static str>) -> Result<Value, CoreError> {
     let (_, saved) = config.batch_write_saved(&edits, SAVED_SUBTREES, announce).await.map_err(core_error)?;
-    let saved: Map<String, Value> = saved.iter().map(|(name, value)| (name.clone(), client_view(name, value))).collect();
+    let saved: Map<String, Value> = saved
+        .into_iter()
+        .map(|(name, value)| {
+            let shown = client_view(&name, &value);
+            (name, shown)
+        })
+        .collect();
     let values: Vec<Value> = edits.iter().map(|edit| config.get(&edit.path).unwrap_or(Value::Null)).collect();
     Ok(json!({ "revision": config.revision(), "values": values, "config": saved }))
 }

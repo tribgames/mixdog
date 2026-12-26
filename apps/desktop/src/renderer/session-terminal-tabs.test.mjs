@@ -21,7 +21,7 @@ const collect = (terminalId) => {
   return { entered, stop };
 };
 
-test('tabs use the fixed id contract and never reuse a number', () => {
+test('the first tab has the fixed id, each other one an id of its own', () => {
   const sid = 'tabs-ids';
   const first = sessionTerminalId(sid);
   assert.deepEqual(
@@ -30,13 +30,14 @@ test('tabs use the fixed id contract and never reuse a number', () => {
   );
   const second = openSessionTerminalTab(sid, 'pwsh');
   const third = openSessionTerminalTab(sid);
-  assert.equal(second.id, `${first}:2`);
+  assert.match(second.id, new RegExp(`^${first}:[1-9]\\d{3,9}$`));
   assert.equal(second.shell, 'pwsh');
-  assert.equal(third.id, `${first}:3`);
+  assert.notEqual(third.id, second.id);
   assert.equal(getSessionTerminalTabs(sid).activeId, third.id);
   assert.equal(closeSessionTerminalTab(sid, second.id), second.id);
-  assert.equal(openSessionTerminalTab(sid).id, `${first}:4`);
-  assert.deepEqual(releaseSessionTerminalTabs(sid), [first, third.id, `${first}:4`]);
+  const fourth = openSessionTerminalTab(sid);
+  assert.equal(new Set([first, second.id, third.id, fourth.id]).size, 4);
+  assert.deepEqual(releaseSessionTerminalTabs(sid), [first, third.id, fourth.id]);
 });
 
 test('closing the last tab leaves no tabs until explicitly reopened', () => {
@@ -51,7 +52,7 @@ test('closing the last tab leaves no tabs until explicitly reopened', () => {
   followSessionTerminalRoot(sid, '/p');
   assert.equal(getSessionTerminalTabs(sid).tabs.length, 0);
   const reopened = openSessionTerminalTab(sid, '', '/p');
-  assert.equal(reopened.id, `${first}:2`);
+  assert.notEqual(reopened.id, first);
   assert.equal(reopened.cwd, '/p');
   assert.equal(activeSessionTerminalId(sid), reopened.id);
   releaseSessionTerminalTabs(sid);
@@ -62,7 +63,7 @@ test('a command request reopens a closed terminal and reaches the new tab', () =
   closeSessionTerminalTab(sid, sessionTerminalId(sid));
   requestTerminalCommand(sid, 'pwd');
   const terminalId = activeSessionTerminalId(sid);
-  assert.equal(terminalId, `${sessionTerminalId(sid)}:2`);
+  assert.ok(terminalId.startsWith(`${sessionTerminalId(sid)}:`));
   const input = collect(terminalId);
   assert.deepEqual(input.entered, ['pwd\r']);
   input.stop();
@@ -162,33 +163,33 @@ test('terminal cwd follows the workspace root; a root change opens a new tab, ne
   releaseSessionTerminalTabs(sid);
 });
 
-test('the PC and a phone show the terminals the core has, and neither numbers a new one as one of them', async () => {
+test('the PC and a phone show the terminals the core has', async () => {
   const [pc, phone] = await Promise.all(
     ['pc', 'phone'].map((name) => import(`./session-terminal-tabs.ts?device=${name}`))
   );
   const sid = 'tabs-shared';
   const first = sessionTerminalId(sid);
-  const row = (n) => ({ id: n === 1 ? first : `${first}:${n}` });
+  const ids = [undefined, first];
+  const row = (n) => ({ id: ids[n], terminal: { core: run, incarnation: n } });
   let run = 'run-1';
   const lists = (...rows) => {
     for (const device of [pc, phone]) device.followCoreTerminals(rows, run);
   };
-  const shown = (device) => device.getSessionTerminalTabs(sid).tabs.map((tab) => tab.name ?? tab.n);
-  pc.openSessionTerminalTab(sid);
-  pc.renameSessionTerminalTab(sid, `${first}:2`, 'build');
+  const shown = (device) => device.getSessionTerminalTabs(sid).tabs.map((tab) => tab.name ?? ids.indexOf(tab.id));
+  ids.push(pc.openSessionTerminalTab(sid).id);
+  pc.renameSessionTerminalTab(sid, ids[2], 'build');
   lists(row(1), row(2), { id: `${first}:9`, tab: false });
   assert.deepEqual(shown(phone), [1, 2]);
 
-  const made = phone.openSessionTerminalTab(sid);
-  assert.equal(made.id, `${first}:3`);
+  ids.push(phone.openSessionTerminalTab(sid).id);
   lists(row(1), row(2), row(3));
   assert.deepEqual(shown(pc), [1, 'build', 3]);
-  assert.equal(pc.activeSessionTerminalId(sid), `${first}:2`);
-  assert.equal(pc.openSessionTerminalTab(sid).id, `${first}:4`);
+  assert.equal(pc.activeSessionTerminalId(sid), ids[2]);
+  ids.push(pc.openSessionTerminalTab(sid).id);
   lists(row(1), row(2), row(3), row(4));
 
   // The phone restarts its tab, then closes one: what the PC named keeps its name once it is there again.
-  phone.endingTerminal(`${first}:2`);
+  phone.endingTerminal(ids[2]);
   lists(row(1), row(3), row(4));
   assert.deepEqual(
     [shown(phone), shown(pc)],
@@ -199,7 +200,7 @@ test('the PC and a phone show the terminals the core has, and neither numbers a 
   );
   lists(row(1), row(2), row(3), row(4));
   assert.deepEqual(shown(pc), [1, 'build', 3, 4]);
-  phone.closeSessionTerminalTab(sid, `${first}:4`);
+  phone.closeSessionTerminalTab(sid, ids[4]);
   lists(row(1), row(2), row(3), row(4));
   assert.deepEqual(shown(phone), [1, 2, 3], 'the list from before the close brings nothing back');
   lists(row(1), row(2), row(3));
@@ -222,6 +223,29 @@ test('the PC and a phone show the terminals the core has, and neither numbers a 
   assert.equal(pc.getSessionTerminalTabs('alone').tabs.length, 1);
 });
 
+test('two devices that add a tab before either hears of the other each keep one of its own', async () => {
+  const [pc, phone] = await Promise.all(
+    ['pc-apart', 'phone-apart'].map((name) => import(`./session-terminal-tabs.ts?device=${name}`))
+  );
+  const sid = 'tabs-apart';
+  const first = sessionTerminalId(sid);
+  const [onPc, onPhone] = [pc, phone].map((device) => device.openSessionTerminalTab(sid).id);
+  assert.notEqual(onPc, onPhone);
+  const row = (id, incarnation) => ({ id, terminal: { core: 'run-1', incarnation } });
+  const third = await import('./session-terminal-tabs.ts?device=third-apart');
+  const ids = [first, onPc, onPhone];
+  for (const device of [pc, phone, third]) {
+    device.followCoreTerminals([row(onPhone, 3), row(onPc, 2), row(first, 1)], 'run-1');
+    const { tabs } = device.getSessionTerminalTabs(sid);
+    assert.deepEqual(tabs.map((tab) => tab.id).sort(), [...ids].sort());
+  }
+  assert.deepEqual(
+    third.getSessionTerminalTabs(sid).tabs.map((tab) => tab.id),
+    ids,
+    'a device that comes later has them in the order they were opened'
+  );
+});
+
 test("adopting main's terminals adds the missing tabs in order with their shells, keeps an existing tab's shell, and keeps the active tab", () => {
   const sid = 'tabs-adopt';
   const first = sessionTerminalId(sid);
@@ -232,7 +256,7 @@ test("adopting main's terminals adds the missing tabs in order with their shells
     { id: 'session-terminal:other', tab: 2 },
     { id: `${first}:0`, tab: 0 },
   ]);
-  const { tabs, activeId, nextN } = getSessionTerminalTabs(sid);
+  const { tabs, activeId } = getSessionTerminalTabs(sid);
   assert.deepEqual(
     tabs.map((tab) => [tab.id, tab.shell, tab.cwd]),
     [
@@ -241,7 +265,5 @@ test("adopting main's terminals adds the missing tabs in order with their shells
     ]
   );
   assert.equal(activeId, first);
-  assert.equal(nextN, 4);
-  assert.equal(openSessionTerminalTab(sid).id, `${first}:4`);
   releaseSessionTerminalTabs(sid);
 });

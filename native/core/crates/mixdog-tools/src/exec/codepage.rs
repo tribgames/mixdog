@@ -3,9 +3,9 @@
 //! garbles it. The encoding is decided PER STREAM: leading ASCII needs no decision; from the first
 //! non-ASCII byte a window (to the 16th non-ASCII byte or 4096 bytes) that is strictly valid
 //! UTF-8 means UTF-8, anything else the OEM page; the choice is committed and one stateful decoder
-//! decodes the rest. Supported OEM pages are the DBCS pages 932/936/949/950 and the exactly
-//! mapped single-byte pages 866, 874 and 1250–1258; others stay UTF-8. No effect off Windows
-//! (the host passes `None`).
+//! decodes the rest; a whole capture is judged whole ([`decode_shell_bytes`]). Supported OEM
+//! pages are the DBCS pages 932/936/949/950 and the exactly mapped single-byte pages 866, 874 and
+//! 1250–1258; others stay UTF-8. No effect off Windows (the host passes `None`).
 
 use encoding_rs::Decoder;
 use encoding_rs::Encoding;
@@ -59,6 +59,19 @@ pub fn host_oem() -> Option<Label> {
     None
 }
 
+/// The WHATWG label of the system ANSI code page, in which a program that is no console program writes; `None` off Windows.
+#[cfg(windows)]
+#[allow(unused_unsafe, reason = "windows-sys declares the call safe or unsafe by release")]
+pub fn host_ansi() -> Option<Label> {
+    // SAFETY: a plain query with no arguments.
+    oem_label(unsafe { windows_sys::Win32::Globalization::GetACP() })
+}
+
+#[cfg(not(windows))]
+pub fn host_ansi() -> Option<Label> {
+    None
+}
+
 fn is_dbcs_lead(label: &str, b: u8) -> Option<bool> {
     match label {
         "euc-kr" | "gbk" | "big5" => Some((0x81..=0xfe).contains(&b)),
@@ -103,14 +116,6 @@ pub fn evaluate_window(buffer: &[u8], oem: Option<Label>, final_: bool) -> (Opti
     (final_.then_some("utf-8"), false)
 }
 
-/// `sniffShellEncoding`.
-pub fn sniff_shell_encoding(buffer: &[u8], oem: Option<Label>, final_: bool) -> Option<Label> {
-    if oem.is_none() {
-        return Some("utf-8");
-    }
-    evaluate_window(buffer, oem, final_).0
-}
-
 fn encoding_of(label: Label) -> &'static Encoding {
     Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8)
 }
@@ -121,13 +126,20 @@ fn run(decoder: &mut Decoder, bytes: &[u8], last: bool) -> String {
     out
 }
 
-/// `decodeShellBytes`: a whole stream.
+/// `decodeShellBytes`: a whole stream. One that is not UTF-8 throughout holds the output of several programs: the lines that
+/// are UTF-8 are read as such, the others in the code page (no supported page has a line feed inside a character).
 pub fn decode_shell_bytes(buffer: &[u8], oem: Option<Label>) -> String {
     let Some(oem) = oem else {
         return String::from_utf8_lossy(buffer).into_owned();
     };
-    let label = sniff_shell_encoding(buffer, Some(oem), true).unwrap_or("utf-8");
-    run(&mut encoding_of(label).new_decoder(), buffer, true)
+    if is_valid_utf8_stream(buffer) || Encoding::for_bom(buffer).is_some() {
+        return run(&mut encoding_rs::UTF_8.new_decoder(), buffer, true);
+    }
+    let read = |line: &[u8]| {
+        let encoding = if is_valid_utf8_stream(line) { encoding_rs::UTF_8 } else { encoding_of(oem) };
+        run(&mut encoding.new_decoder_without_bom_handling(), line, true)
+    };
+    buffer.split_inclusive(|byte| *byte == b'\n').map(read).collect()
 }
 
 /// Smallest character boundary `>= offset` in `bytes` (the stream's retained bytes starting at
@@ -342,6 +354,16 @@ mod tests {
         assert_eq!(decode_shell_bytes("한글".as_bytes(), oem), "한글");
         // Without an OEM page the bytes are UTF-8.
         assert_eq!(decode_shell_bytes(b"abc", None), "abc");
+    }
+
+    #[test]
+    fn output_of_several_programs_is_decoded_line_by_line() {
+        let long = "가나다라마바사아자차카타파하\n";
+        for bytes in [[long.as_bytes(), &KOREAN_CP949[..]].concat(), [&KOREAN_CP949[..], long.as_bytes()].concat()] {
+            let text = decode_shell_bytes(&bytes, Some("euc-kr"));
+            assert!(text.contains(long) && text.contains("한글 출력\r\n"), "{text}");
+        }
+        assert_eq!(decode_shell_bytes(b"\xff\xfeh\0i\0", Some("euc-kr")), "hi");
     }
 
     #[test]

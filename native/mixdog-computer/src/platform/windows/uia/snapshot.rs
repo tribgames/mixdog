@@ -6,7 +6,7 @@ use super::super::bounded::Mta;
 use super::super::native;
 use super::element::{UiaElement, expand_label, toggle_label};
 use super::{Uia, any_of, control_type_id, property_condition, role_of, root_from, text};
-use crate::a11y::{Node, NodeExtra, integrity_refusal};
+use crate::a11y::{Node, NodeExtra, held_secrets, hide_each, integrity_refusal};
 use crate::platform::{Wid, WindowInfo};
 use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
@@ -232,7 +232,8 @@ impl Uia {
     /// the read outlasted the snapshot's deadline.
     pub(super) fn visible_lines(&self, element: &IUIAutomationElement) -> Result<Option<Vec<String>>, String> {
         let element = Mta::new(element.clone());
-        self.bounded("the visible text read", move || Ok(read_visible_lines(&element.get())))
+        let secrets = held_secrets();
+        self.bounded("the visible text read", move || Ok(read_visible_lines(&element.get(), &secrets)))
     }
 
     /// The on-screen lines of a text surface, newest output last; a long
@@ -242,7 +243,11 @@ impl Uia {
     }
 }
 
-fn read_visible_lines(element: &IUIAutomationElement) -> Option<Vec<String>> {
+/// The most UTF-16 units of one visible range that are shown.
+const VISIBLE_UNITS: usize = 20_000;
+
+fn read_visible_lines(element: &IUIAutomationElement, secrets: &[(String, String)]) -> Option<Vec<String>> {
+    let longest = secrets.iter().map(|(secret, _)| secret.encode_utf16().count()).max().unwrap_or(0);
     // SAFETY: plain text-pattern reads.
     unsafe {
         let pattern: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
@@ -250,7 +255,8 @@ fn read_visible_lines(element: &IUIAutomationElement) -> Option<Vec<String>> {
         let mut lines = Vec::new();
         for index in 0..ranges.Length().ok()? {
             let range = ranges.GetElement(index).ok()?;
-            for line in range.GetText(20000).ok()?.to_string().split('\n') {
+            let read = range.GetText((VISIBLE_UNITS + longest) as i32).ok()?.to_string();
+            for line in hide_read(&read, secrets, longest).split('\n') {
                 let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
                 if !line.is_empty() {
                     lines.push(line);
@@ -261,6 +267,20 @@ fn read_visible_lines(element: &IUIAutomationElement) -> Option<Vec<String>> {
     }
 }
 
+/// What a bounded read shows: the secrets hidden, and nothing of its last `longest` units when it reached its bound, where a
+/// secret may have been cut.
+fn hide_read(read: &str, secrets: &[(String, String)], longest: usize) -> String {
+    let mut shown = hide_each(read, secrets);
+    if read.encode_utf16().count() >= VISIBLE_UNITS + longest {
+        let mut left = longest;
+        while left > 0 {
+            let Some(last) = shown.pop() else { break };
+            left = left.saturating_sub(last.len_utf16());
+        }
+    }
+    shown
+}
+
 fn cut_visible(lines: &[String]) -> Option<String> {
     if lines.is_empty() {
         return None;
@@ -268,4 +288,22 @@ fn cut_visible(lines: &[String]) -> Option<String> {
     let joined = lines.join("\n");
     let count = joined.chars().count();
     Some(if count > 299 { format!("\u{2026}{}", joined.chars().skip(count - 298).collect::<String>()) } else { joined })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bounded_text_read_shows_no_part_of_a_secret() {
+        let secret = "S3cret-of-the-window";
+        let secrets = [(secret.to_owned(), "[redacted]".to_owned())];
+        assert_eq!(hide_read(&format!("key {secret}\nend"), &secrets, 20), "key [redacted]\nend");
+        let bound = VISIBLE_UNITS + 20;
+        // The read ends inside the secret.
+        let cut = format!("{}{}", "a".repeat(bound - 12), &secret[..12]);
+        assert_eq!(hide_read(&cut, &secrets, 20), "a".repeat(bound - 20));
+        let whole = "a".repeat(VISIBLE_UNITS);
+        assert_eq!(hide_read(&whole, &[], 0), whole);
+    }
 }

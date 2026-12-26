@@ -609,17 +609,18 @@ test('a remembered thread deleted on the PC is dropped and the first sync still 
 });
 
 for (const [reason, asks] of [
-  // The core says that asking again changes nothing.
   ['storeDamaged', 1],
-  // It does not say so: three refusals in a row do.
-  ['internal', 3],
+  ['internal', 1],
+  // The core says it is a matter of time: asked for again on this connection until it opens.
+  ['threadClosing', 3],
 ] as const) {
   test(`a first start whose restored conversation is refused (${reason}) shows the others and keeps the connection`, async (t) => {
-    const { client, calls, manager, events } = rig(false, ['broken', 'kept']);
+    const { client, calls, status, store, manager, events } = rig(false, ['broken', 'kept']);
     t.after(() => manager.stop());
     client.resumeThread = async (id: string) => {
       calls.push(`resume:${id}`);
-      if (id === 'broken') throw { kind: 'rpc', code: -32603, message: 'refused', reason };
+      if (id === 'broken' && (reason !== 'threadClosing' || asked() < asks))
+        throw { kind: 'rpc', code: -32603, message: 'refused', reason };
       return undefined as never;
     };
     const asked = () => calls.filter((call) => call === 'resume:broken').length;
@@ -628,8 +629,15 @@ for (const [reason, asks] of [
     assert.deepEqual(events.gone, [], 'it was not deleted');
     await manager.set(['t1', 'kept']);
     assert.equal(asked(), asks, 'this connection asks for it no more');
+    if (reason === 'threadClosing') return;
     await manager.set(['t1', 'broken']);
     assert.equal(asked(), asks + 1, 'named anew, it is asked for');
+    status(RECONNECTING);
+    status(READY);
+    store({ type: 'subscription', feedId: 'app', state: 'restored' });
+    for (const id of ['t1', 'kept']) store({ type: 'subscription', feedId: id, state: 'restored' });
+    await manager.synced();
+    assert.equal(asked(), asks + 2, 'and by the next connection');
   });
 }
 

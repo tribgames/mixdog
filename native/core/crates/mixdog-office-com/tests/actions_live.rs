@@ -273,7 +273,7 @@ fn a_workbook_is_put_back_as_its_checkpoint_has_it_or_left_as_it_is() {
         assert_eq!(app.get("Visible").expect("visible"), Com::Bool(false), "a new hidden instance");
         let every: &[&str] = &["Data", "Calc"];
         // A table's sheet is copied by itself, so what a protected sheet reads across it cannot be put back.
-        const LOSS: &str = "are gone from Calc;";
+        const LOSS: &str = "read other cells in Calc (A6);";
         const REFUSED: &str = "was not put back";
         let cases = [
             ("plain", false, &[][..], ""),

@@ -619,16 +619,16 @@ test('the phone shows the tabs the PC opened in a session, and another PC’s li
   const shown = () => getSessionTerminalTabs('shared').tabs.map((tab) => tab.n);
   list(listing(['session-terminal:shared', 1], ['session-terminal:shared:2', 2]));
   assert.deepEqual(shown(), [1, 2]);
-  openSessionTerminalTab('shared');
+  const made = openSessionTerminalTab('shared').n;
   notify({ type: 'status', status: { state: 'reconnecting', attempt: 0 } });
   page.epoch = 'core-2';
   notify({ type: 'status', status: { state: 'ready' } });
   list(listing());
-  assert.deepEqual(shown(), [1, 2, 3], 'nor does the PC’s next core, which has no terminal yet');
+  assert.deepEqual(shown(), [1, 2, made], 'nor does the PC’s next core, which has no terminal yet');
   stop();
   const other = adapterPage(t, { epoch: 'other' });
   other.list(listing(['session-terminal:elsewhere', 1]));
-  assert.deepEqual(shown(), [1, 2, 3]);
+  assert.deepEqual(shown(), [1, 2, made]);
   other.stop();
 });
 

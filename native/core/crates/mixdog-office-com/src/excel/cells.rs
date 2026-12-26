@@ -81,12 +81,12 @@ pub(super) fn is_null_or_dbnull(value: &Com) -> bool {
 }
 
 /// `[string]$value`.
-pub(super) fn string_of(value: &Com) -> String {
+pub(crate) fn string_of(value: &Com) -> String {
     convert::to_ps_string(&ps_of(value))
 }
 
 /// `[int]$value`.
-pub(super) fn int_of(value: &Com) -> Result<i32> {
+pub(crate) fn int_of(value: &Com) -> Result<i32> {
     convert::to_int(&ps_of(value)).map_err(Error::host)
 }
 

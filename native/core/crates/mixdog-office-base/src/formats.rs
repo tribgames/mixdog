@@ -3,6 +3,17 @@
 
 use mixdog_js::js_to_lowercase;
 
+/// What the name of an edit's working copy has before its extension; a further copy has `-2`, `-3` and so on after it.
+pub const EDIT_SUFFIX: &str = ".mixdog-edit";
+
+/// `stem`, a file name without its extension, without the [`EDIT_SUFFIX`] and number it ends with; none when it has no such ending.
+pub fn without_edit_suffix(stem: &str) -> Option<&str> {
+    let digitless = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = digitless.strip_suffix('-').filter(|_| digitless.len() < stem.len()).unwrap_or(stem);
+    let (document, suffix) = name.split_at_checked(name.len().checked_sub(EDIT_SUFFIX.len())?)?;
+    suffix.eq_ignore_ascii_case(EDIT_SUFFIX).then_some(document)
+}
+
 /// `FILE_KIND_TO_FORMAT`, in the order Node lists it.
 pub const FILE_KIND_TO_FORMAT: [(&str, &str); 17] = [
     ("docx", "docx"),
@@ -151,6 +162,15 @@ mod tests {
         assert!(is_tabular_format("csv") && !is_tabular_format("pdf"));
         assert!(is_ooxml_format("pptx") && !is_ooxml_format("pdf"));
         assert!(is_unpaged_format("hwp") && is_unpaged_format("tsv") && !is_unpaged_format("docx"));
+    }
+
+    #[test]
+    fn an_edit_copys_name_is_read_with_or_without_its_number() {
+        assert_eq!(without_edit_suffix("sales.mixdog-edit"), Some("sales"));
+        assert_eq!(without_edit_suffix("Sales.MIXDOG-EDIT-12"), Some("Sales"));
+        for other in ["sales", "sales-12", "sales.mixdog-edit-", "sales.mixdog-edit2", "sales.mixdog-edits", "\u{b9e4}\u{cd9c}"] {
+            assert_eq!(without_edit_suffix(other), None, "{other}");
+        }
     }
 
     #[test]

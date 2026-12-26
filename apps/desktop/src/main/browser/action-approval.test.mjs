@@ -1118,6 +1118,20 @@ test('a request names its kinds: form submits, send/post clicks and operator-con
   assert.deepEqual(await kindsOf({ action: 'press', key: 'Enter', dom: { resolved: true } }), ['submit']);
   assert.deepEqual(await kindsOf({ action: 'fill', fields: [], submit: true }), ['submit']);
   assert.deepEqual(await kindsOf({ action: 'click', target: { name: 'Send message' } }), ['post']);
+  const submitNamed = (text) => kindsOf({ action: 'click', dom: { resolved: true, isSubmitControl: true, text } });
+  for (const text of [
+    'Post comment',
+    '게시',
+    '댓글 등록',
+    'Veröffentlichen',
+    'Publicar',
+    'Publier',
+    '投稿する',
+    '发布',
+  ])
+    assert.deepEqual(await submitNamed(text), ['post'], text);
+  for (const text of ['Send', '보내기', '제출', 'Senden', '送信', '提交'])
+    assert.deepEqual(await submitNamed(text), ['submit'], text);
   assert.deepEqual(
     await kindsOf({
       action: 'sequence',
@@ -2181,7 +2195,11 @@ test('failed payment read fails closed on non-sending button clicks in attended 
     ),
     paymentCheckFailedPattern
   );
-  assert.equal(asked.length, 0, 'failed payment read on JS type=button must report read failure instead of asking as payment');
+  assert.equal(
+    asked.length,
+    0,
+    'failed payment read on JS type=button must report read failure instead of asking as payment'
+  );
 
   await assert.rejects(
     approval.approve(

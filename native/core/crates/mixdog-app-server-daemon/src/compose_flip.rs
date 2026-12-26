@@ -3402,8 +3402,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let bridge_fill_turns = Arc::new(mixdog_tools::desktop::computer_bridge_run::FillTurns::default());
     let bridge_saved_login_turns: Arc<dyn mixdog_core_session::session::secret_input::SavedLoginTurns> =
         Arc::new(crate::compose_computer_bridge::BridgeFillTurns { fills: bridge_fill_turns.clone(), clock: saved_login_turns.clone() });
-    let redactor: Arc<dyn mixdog_core_session::session::secret_input::Redact> =
-        Arc::new(mixdog_core_session::session::secret_input::FullRedactor { saved: saved_logins.clone(), sessions: fill.clone() });
+    let hidden = Arc::new(mixdog_core_session::session::secret_input::FullRedactor { saved: saved_logins.clone(), sessions: fill.clone() });
+    let redactor: Arc<dyn mixdog_core_session::session::secret_input::Redact> = hidden.clone();
     // The helper binary (`MIXDOG_COMPUTER_BIN`, else bundled `native-tools/`, else the local build); `cached` is `None`: nothing in this core downloads a native tool (the Computer places do not include the download).
     let native_paths = Arc::new(mixdog_core::run_host::native_tools::NativeToolPaths::new(
         b.env.clone(),
@@ -3439,6 +3439,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 )) as Arc<dyn mixdog_core_api::domain::computer::ComputerBackend>
             }
         }),
+        secrets: Arc::new(move |session: &str| hidden.secrets(&mixdog_core_api::ids::ThreadId::from(session))),
         publisher: pre.state.publisher.clone(),
         data_dir: b.data_dir.clone(),
         config: config.clone(),
@@ -4025,7 +4026,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         maintenance: b.tokens.maintenance_io,
         read_state: read_state.clone(),
         warm: warmer.clone(),
-        ingest_offsets: Some(memory.clone()),
+        memory: Some(memory.clone()),
         transcripts: Some(transcript_files.clone()),
         providers: registry.clone(),
         worker_turns: worker_turns.clone(),

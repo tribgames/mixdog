@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_js::to_number;
-use mixdog_rt::{DurabilityIo, LaneToken, MaintenanceIo, TaskClass};
+use mixdog_rt::{DurabilityIo, MaintenanceIo, TaskClass};
 use mixdog_workspace::watcher::FolderWatcher;
 use serde_json::Value;
 
@@ -391,6 +391,8 @@ pub struct MemoryStack {
     maintenance: MaintenanceIo,
     /// One pass over the deleted conversations at a time.
     forgetting: tokio::sync::Mutex<()>,
+    /// The transcripts' project folders; `None` without a watcher.
+    projects_root: Option<PathBuf>,
     watch: std::sync::Mutex<Option<TranscriptWatch>>,
     /// The running watcher, published before any of its tasks starts ([`MemoryStack::run_background`]).
     watcher: std::sync::Mutex<Option<Arc<TranscriptWatcher>>>,
@@ -592,7 +594,7 @@ impl MemoryStack {
                 cycles.clone().zip(cycle_config),
                 embed_flush.clone(),
                 transcripts.clone(),
-                projects_root,
+                projects_root.clone(),
                 maintenance,
                 lane,
             ));
@@ -627,6 +629,7 @@ impl MemoryStack {
                 sessions: ingest,
                 maintenance,
                 forgetting: tokio::sync::Mutex::default(),
+                projects_root,
                 watch: std::sync::Mutex::new(watch),
                 watcher: std::sync::Mutex::new(None),
                 cycles,
@@ -977,7 +980,7 @@ impl MemoryStack {
             self.forget_deleted_conversations().await;
         }
         let watch = self.watch.lock().expect("watch").take();
-        let projects_root = watch.as_ref().filter(|_| !self.flags.secondary).map(|watch| watch.projects_root.clone());
+        let projects_root = self.projects_root.clone().filter(|_| !self.flags.secondary);
         if let Some(watch) = watch.filter(|_| !self.flags.secondary) {
             // The handle is published before any task of it starts, and only while no stop has begun: the stop, which ends this work before it takes
             // the slot, always finds a watcher whose tasks run.
@@ -1129,12 +1132,8 @@ impl MemoryStack {
     /// absent cluster holds no entries, and nothing is opened or installed for it.
     pub async fn forget_deleted_conversations(&self) {
         let _turn = self.forgetting.lock().await;
-        let (none, data_dir) = (CancellationToken::new(), self.data_dir.clone());
-        let listed = match self.maintenance.submit_wait(&none, move |lane| deleted::outstanding(lane, &data_dir)).await {
-            Ok(job) => job.await.map_err(std::io::Error::other).and_then(|records| records),
-            Err(error) => Err(std::io::Error::other(format!("{error:?}"))),
-        };
-        let records = match listed {
+        let data_dir = self.data_dir.clone();
+        let records = match crate::lane::io_in_lane(self.maintenance, move |lane| deleted::outstanding(lane, &data_dir)).await {
             Ok(records) => records,
             Err(error) => return tracing::warn!(%error, "the records of deleted conversations could not be read"),
         };
@@ -1147,16 +1146,19 @@ impl MemoryStack {
 
     async fn forget_conversation(&self, record: &deleted::Deleted) -> Result<()> {
         self.sessions.mark_deleted(&record.id);
-        let on_lane = async |job: Box<dyn FnOnce(&mixdog_rt::InLane<MaintenanceIo>) -> std::io::Result<()> + Send>| -> Result<()> {
-            let job = self.maintenance.submit_wait(&CancellationToken::new(), job).await.map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-            Ok(job.await.map_err(std::io::Error::other)??)
+        let transcripts = match (&record.transcripts, &self.projects_root) {
+            (Some(listed), _) => listed.clone(),
+            (None, None) => Vec::new(),
+            (None, Some(projects)) => {
+                let (projects, id) = (projects.clone(), record.id.clone());
+                crate::lane::io_in_lane(self.maintenance, move |lane| deleted::transcripts_in(lane, &projects, &id)).await?
+            }
         };
-        self.transcripts.forget_transcripts(&record.transcripts).await;
+        self.transcripts.forget_transcripts(&transcripts).await;
         if fsio::exists_confirmed(self.lane, &self.data_dir.join("pgdata").join("PG_VERSION")).await? {
             self.sessions.delete_session(&record.id).await?;
         }
-        let transcripts = record.transcripts.clone();
-        on_lane(Box::new(move |lane| {
+        crate::lane::io_in_lane(self.maintenance, move |lane| {
             for path in transcripts {
                 let mut rotated = path.clone().into_os_string();
                 rotated.push(".1");
@@ -1164,10 +1166,10 @@ impl MemoryStack {
                 deleted::removed(lane, Path::new(&rotated))?;
             }
             Ok(())
-        }))
+        })
         .await?;
         let (data_dir, id) = (self.data_dir.clone(), record.id.clone());
-        on_lane(Box::new(move |lane| deleted::settled(lane, &data_dir, &id))).await
+        Ok(crate::lane::io_in_lane(self.maintenance, move |lane| deleted::settled(lane, &data_dir, &id)).await?)
     }
 
     pub fn sensitive(&self) -> Arc<SensitiveStore> {

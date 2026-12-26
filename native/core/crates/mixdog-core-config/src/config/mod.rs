@@ -1111,7 +1111,9 @@ impl Shared {
         let fresh = warnings.into_iter().filter(|w| !raised.contains(&w.path)).collect();
         *raised = now;
         let changed: Vec<&'static str> = PUBLISHED_SUBTREES.iter().copied().filter(|name| current.get(*name) != next.get(*name)).collect();
-        for name in &changed {
+        // A change of what clients are not told is no change of theirs.
+        let told = |doc: &Doc, name: &str| doc.get(name).map(|value| client_view(name, value));
+        for name in changed.iter().filter(|name| told(current, name) != told(&next, name)) {
             self.publish(name, next.get(*name));
         }
         self.doc.store(Arc::new(next));

@@ -19,6 +19,7 @@ use std::path::Path;
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::{js_to_lowercase, js_trim, json_number, string_to_number, to_number_of, value_to_string};
 use mixdog_office_base::a1::{XLSX_MAX_COLUMNS, XLSX_MAX_RANGE_CELLS, XlsxCell, XlsxRange, column_label, parse_xlsx_cell, parse_xlsx_range};
+use mixdog_office_base::formats::without_edit_suffix;
 use mixdog_office_base::values::truthy;
 use mixdog_office_base::write_note::WriteNote;
 use serde_json::{Value, json};
@@ -72,13 +73,6 @@ impl Format {
 
 type Rows = Vec<Vec<String>>;
 
-/// `name` without the `.mixdog-edit` it ends with.
-fn without_edit(name: &str) -> Option<&str> {
-    const EDIT: &str = ".mixdog-edit";
-    let at = name.len().checked_sub(EDIT.len()).filter(|at| name.is_char_boundary(*at))?;
-    name[at..].eq_ignore_ascii_case(EDIT).then(|| &name[..at])
-}
-
 /// `sheetName`: the file's name without its extension and without the `.mixdog-edit` or `.mixdog-edit-2` an edit's working copy
 /// carries (the caller is answered with the file they handed over, not the copy); the format's name when nothing is left.
 fn sheet_name(path: &Path, format: Format) -> String {
@@ -97,8 +91,7 @@ fn sheet_name(path: &Path, format: Format) -> String {
         Some(dot) => &base[dot..],
     };
     let stem = if !extension.is_empty() && base != extension { &base[..base.len() - extension.len()] } else { base };
-    let numberless = || without_edit(stem.trim_end_matches(|c: char| c.is_ascii_digit()).strip_suffix('-')?);
-    let stem = without_edit(stem).or_else(numberless).unwrap_or(stem);
+    let stem = without_edit_suffix(stem).unwrap_or(stem);
     if stem.is_empty() { format.upper().to_owned() } else { stem.to_owned() }
 }
 

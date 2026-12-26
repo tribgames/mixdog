@@ -1252,7 +1252,7 @@ mod tests {
                 mixdog_home: mixdog_home.to_path_buf(),
                 maintenance: tokens.maintenance_io,
                 read_state,
-                ingest_offsets: None,
+                memory: None,
                 transcripts: None,
             });
             let none =

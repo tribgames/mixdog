@@ -140,6 +140,8 @@ fn editing_a_document_again_takes_a_free_name_and_keeps_every_earlier_copy() {
     office.put("hubs.csv", &office.read("hubs.mixdog-edit.csv"));
     let fourth = open();
     assert_eq!(set(&fourth, "fourth"), "hubs.mixdog-edit.csv");
+    let lists = mixdog_fsio::read_dir(&Unlaned, office.data.join("office-copies")).expect("the lists").count();
+    assert_eq!(lists, 1, "one list for the document, however often it was edited");
 }
 
 #[test]
@@ -206,6 +208,50 @@ fn the_newest_copy_with_earlier_edits_is_named_when_its_document_is_opened_or_ed
     batch("hubs.mixdog-edit.csv", Some("next.csv"), "fourth");
     let opened = open("hubs.csv");
     assert!(named(&opened).is_some_and(|path| path.ends_with("next.csv")), "{opened}");
+}
+
+#[test]
+fn a_file_of_the_persons_own_is_never_taken_for_an_edited_copy_whatever_its_name_or_time() {
+    let office = Harness::new();
+    office.put("hubs.csv", "a,b\n1,2\n");
+    let batch = |output: Option<&str>, value: &str| {
+        let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
+        let mut call = json!({ "action": "batch", "path": "hubs.csv", "mode": "portable", "operations": operations });
+        if let Some(output) = output {
+            call["output"] = json!(output);
+        }
+        let answer = office.call(call);
+        if answer["session"].is_string() {
+            office.call(json!({ "action": "close", "session": session_of(&answer) }));
+        }
+        answer
+    };
+    let earlier = || {
+        let opened = office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" }));
+        office.call(json!({ "action": "close", "session": session_of(&opened) }));
+        opened["earlierEdits"].as_str().map(|note| note.replace('\\', "/"))
+    };
+    // Named as a copy would be: other content, then the very content of the document.
+    for content in ["the person's\n", "a,b\n1,2\n"] {
+        office.put("hubs.mixdog-edit.csv", content);
+        assert_eq!(earlier(), None);
+        assert_eq!(batch(Some("hubs.mixdog-edit.csv"), "x")["error"].is_string(), content != "a,b\n1,2\n");
+        office.put("hubs.mixdog-edit.csv", content);
+    }
+    assert_eq!(batch(None, "first")["ok"], true);
+    assert_eq!(office.read("hubs.mixdog-edit.csv"), "a,b\n1,2\n");
+    assert!(office.read("hubs.mixdog-edit-2.csv").starts_with("first,b"));
+    assert_eq!(batch(None, "second")["ok"], true);
+    assert!(earlier().is_some_and(|note| note.contains("/hubs.mixdog-edit-3.csv holds")));
+    // The order is the edits', not the files': the older copy is written again with what it holds.
+    let first = office.read("hubs.mixdog-edit-2.csv");
+    office.put("hubs.mixdog-edit-2.csv", &first);
+    assert!(earlier().is_some_and(|note| note.contains("/hubs.mixdog-edit-3.csv holds")));
+    // A file the person put in a copy's place is theirs.
+    office.put("hubs.mixdog-edit-3.csv", "the person's\n");
+    assert!(earlier().is_some_and(|note| note.contains("/hubs.mixdog-edit-2.csv holds")));
+    assert!(batch(Some("hubs.mixdog-edit-3.csv"), "x")["error"].as_str().is_some_and(|error| error.contains("already exists")));
+    assert_eq!(office.read("hubs.mixdog-edit-3.csv"), "the person's\n");
 }
 
 /// Microsoft Office as open sees it, with nothing started.

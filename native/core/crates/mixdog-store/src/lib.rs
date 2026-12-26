@@ -9,6 +9,7 @@ pub mod compaction_view;
 pub mod completion_receipts;
 pub mod context;
 mod crc32c;
+pub mod deleted_conversations;
 pub mod draft_file;
 pub mod encode;
 pub mod fold;

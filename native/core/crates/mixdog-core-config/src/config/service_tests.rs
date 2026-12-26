@@ -212,4 +212,16 @@ async fn a_read_or_a_write_of_the_settings_answers_no_mcp_credential() {
     assert_eq!(named["config"]["agent"], written["config"]["agent"]);
     assert_eq!(named["config"]["agent.compaction.auto"], json!(false));
     assert!(!named.to_string().contains("mcp-secret"), "{named}");
+
+    // A write answers its paths as stored, so none may reach the credentials.
+    for path in ["agent", "agent.mcpServers", "agent.mcpServers.s.env", "providers.openai.apiKey"] {
+        for value in [json!({}), Value::Null] {
+            let edits = vec![
+                ConfigEdit { path: "desktop.keepAwake".into(), value: json!(false), mode: ConfigWriteMode::Replace },
+                ConfigEdit { path: path.into(), value, mode: ConfigWriteMode::Replace },
+            ];
+            assert!(matches!(write(&config, edits, None).await, Err(CoreError::InvalidParams { path: refused, .. }) if *refused == *path), "{path}");
+        }
+    }
+    assert_eq!(config.agent()["mcpServers"], agent["mcpServers"]);
 }
