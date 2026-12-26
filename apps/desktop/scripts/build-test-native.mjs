@@ -38,17 +38,18 @@ const depInfo = join(releaseDir, `${libraryFile.slice(0, libraryFile.lastIndexOf
 
 /** The files under `directory`, build output and dependencies left out. */
 function* filesOf(directory) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+  const entries = readdirSync(directory, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if (['dist', 'target', 'node_modules'].includes(entry.name)) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) yield* filesOf(path);
     else yield path;
   }
 }
-const sources = [...sourceRoots.flatMap((directory) => [...filesOf(directory)]), ...sourceFiles];
+const listSources = () => [...sourceRoots.flatMap((directory) => [...filesOf(directory)]), ...sourceFiles];
 
 const startedAt = new Date();
-const newest = Math.max(...sources.map((file) => statSync(file).mtimeMs));
+const newest = Math.max(...listSources().map((file) => statSync(file).mtimeMs));
 const checked = Math.max(...[library, depInfo].filter(existsSync).map((file) => statSync(file).mtimeMs));
 if (existsSync(library) && checked >= newest) process.exit(0);
 
@@ -71,7 +72,7 @@ function sharedModule() {
       ...[RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_TARGET, RUSTUP_TOOLCHAIN].map((value) => value ?? null),
     ])
   );
-  for (const file of [...sources, join(root, 'rust-toolchain.toml')]) {
+  for (const file of [...listSources(), join(root, 'rust-toolchain.toml')]) {
     const contents = readFileSync(file);
     key.update(`\n${relative(root, file).replaceAll('\\', '/')} ${contents.length}\n`).update(contents);
   }
@@ -93,12 +94,22 @@ function put(from, to, time) {
 
 const built = shared ? sharedModule() : null;
 if (built && existsSync(built)) {
-  // As old as the look at the sources: one edited since is newer.
-  put(built, library, startedAt);
-  const now = new Date();
-  utimesSync(built, now, now);
-  console.log(`[build-test-native] took ${libraryFile}, built before from the same sources`);
-  process.exit(0);
+  let taken = false;
+  try {
+    // As old as the look at the sources: one edited since is newer.
+    put(built, library, startedAt);
+    taken = true;
+    const now = new Date();
+    utimesSync(built, now, now);
+  } catch (error) {
+    console.error(
+      `[build-test-native] The shared module could not be ${taken ? 'marked as taken' : 'taken'}: ${error.message}`
+    );
+  }
+  if (taken) {
+    console.log(`[build-test-native] took ${libraryFile}, built before from the same sources`);
+    process.exit(0);
+  }
 }
 
 console.log(`[build-test-native] building ${libraryFile} (cargo build --release in native/mixdog-main-native)`);
@@ -110,14 +121,16 @@ if (cargo.error || cargo.status !== 0) {
   );
   process.exit(1);
 }
-// Sources edited while cargo ran may not be what it built.
-if (built && existsSync(library) && sharedModule() === built) {
+if (built && existsSync(library)) {
   try {
-    put(library, built, new Date());
-    for (const name of readdirSync(shared)) {
-      const other = join(shared, name);
-      const taken = statSync(other, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
-      if (Date.now() - taken > STALE_TEMP_MS) rmSync(other, { force: true });
+    // Sources edited while cargo ran may not be what it built.
+    if (sharedModule() === built) {
+      put(library, built, new Date());
+      for (const name of readdirSync(shared)) {
+        const other = join(shared, name);
+        const taken = statSync(other, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
+        if (Date.now() - taken > STALE_TEMP_MS) rmSync(other, { force: true });
+      }
     }
   } catch (error) {
     console.error(`[build-test-native] Built, but not shared with other checkouts: ${error.message}`);

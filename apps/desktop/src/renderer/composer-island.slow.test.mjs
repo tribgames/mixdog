@@ -2160,6 +2160,17 @@ let assets;
 let sharedBrowser;
 after(async () => (await sharedBrowser)?.close());
 
+const pageErrors = new WeakMap();
+/** Fails on what `page` threw since the last look for a library left out of it. */
+const assertNoneLeftOut = (page) =>
+  assert.deepEqual(
+    pageErrors
+      .get(page)
+      .splice(0)
+      .filter((error) => error.includes(LEFT_OUT)),
+    []
+  );
+
 /** `script`: one of `pageScripts`. `virtual`: the page's time passes a frame at a time, so every step of a motion is seen
  *  on any machine. */
 async function realPage(t, script, baseCss = '', { virtual = false } = {}) {
@@ -2183,14 +2194,9 @@ async function realPage(t, script, baseCss = '', { virtual = false } = {}) {
   const browser = await sharedBrowser;
   const { page, close } = await openWarmPage(browser);
   t.after(close);
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(String(error)));
-  t.after(() =>
-    assert.deepEqual(
-      errors.filter((error) => error.includes(LEFT_OUT)),
-      []
-    )
-  );
+  pageErrors.set(page, []);
+  page.on('pageerror', (error) => pageErrors.get(page).push(String(error)));
+  t.after(() => assertNoneLeftOut(page));
   await page.setViewport({ width: 900, height: 700 });
   return await finishRealPage(page, installScript, css, baseCss, virtual);
 }
@@ -4145,10 +4151,10 @@ test('the fit holds its form near the threshold: updates never flip it, and it e
  *  page the cases below share; reduced motion, so nothing glides. */
 let fullPill;
 /** `dock`: the island inside a composer region and its pane, as the app
- *  mounts it (the pill and gap heights, the panel's room); scoped to `t` so
+ *  mounts it (the pill and gap heights, the panel's room); it closes with `t` so
  *  no second persistent tab backgrounds the shared page. `phone`: marked as
  *  one, where the pill gives way label by label and then wraps. */
-function fullPillPage({ dock = false, phone = false, t } = {}) {
+function fullPillPage(t, { dock = false, phone = false } = {}) {
   const create = async () => {
     const page = await realPage(
       // The shared page closes with the shared browser; a dock page closes with its test.
@@ -4175,10 +4181,28 @@ function fullPillPage({ dock = false, phone = false, t } = {}) {
   // A background tab runs no frames or resize deliveries.
   fullPill ??= create();
   return fullPill.then(async (page) => {
+    t.after(async () => {
+      // An error the page is about to throw arrives before the answer.
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve)));
+      assertNoneLeftOut(page);
+    });
     await page.bringToFront();
     return mark(page);
   });
 }
+
+test('a case on the shared page fails when the page reaches a library left out of it', async () => {
+  const hooks = [];
+  const page = await fullPillPage({ after: (hook) => hooks.push(hook) });
+  await page.evaluate((message) => {
+    setTimeout(() => {
+      throw new Error(message);
+    });
+  }, `echarts ${LEFT_OUT}`);
+  assert.equal(hooks.length, 1);
+  await assert.rejects(hooks[0], new RegExp(`echarts ${LEFT_OUT}`));
+  await hooks[0]();
+});
 
 /** The pill's labels, least needed first. */
 const PILL_LABELS = [
@@ -4192,8 +4216,8 @@ const PILL_LABELS = [
   ['branch name', '.composer-island-seg-branch .composer-island-seg-text'],
 ];
 
-test('the pill gives way one label at a time, least needed first, and takes them back in reverse', async () => {
-  const page = await fullPillPage({ phone: true });
+test('the pill gives way one label at a time, least needed first, and takes them back in reverse', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const sweep = await page.evaluate(async (labels) => {
     window.__render();
     const figures = [
@@ -4276,8 +4300,8 @@ test('the pill gives way one label at a time, least needed first, and takes them
   }
 });
 
-test('a quota resume gives way to its time, then its clock, and no segment is cut off at any width', async () => {
-  const page = await fullPillPage({ phone: true });
+test('a quota resume gives way to its time, then its clock, and no segment is cut off at any width', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const scenes = await page.evaluate(async () => {
     const widths = [];
     for (let width = 1160; width >= 120; width -= 10) widths.push(width);
@@ -4342,8 +4366,8 @@ test('a quota resume gives way to its time, then its clock, and no segment is cu
 /** The full pill with a resume, wrapped onto more than one line. */
 const WRAPPED_ROOM = 260;
 
-test('a pill that first reaches its last step in one move leaves measuring and wraps inside its room', async () => {
-  const page = await fullPillPage({ phone: true });
+test('a pill that first reaches its last step in one move leaves measuring and wraps inside its room', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const read = await page.evaluate(async (room) => {
     // A model name no earlier case read, so no width of its forms is remembered.
     window.__render({ resume: 'First-Wrap-Model' });
@@ -4365,8 +4389,8 @@ test('a pill that first reaches its last step in one move leaves measuring and w
   assert.ok(read.height > read.line + 10, `the pill did not wrap: ${JSON.stringify(read)}`);
 });
 
-test("a wrapped pill's later lines open without a separator, and no group divider stands at a line's end", async () => {
-  const page = await fullPillPage({ phone: true });
+test("a wrapped pill's later lines open without a separator, and no group divider stands at a line's end", async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const lines = await page.evaluate(async (room) => {
     window.__render({ resume: true });
     await window.__room(1160);
@@ -4410,7 +4434,7 @@ test("a wrapped pill's later lines open without a separator, and no group divide
 });
 
 test('a panel opened from a wrapped pill rises from its resting floor and keeps the slot height', async (t) => {
-  const page = await fullPillPage({ dock: true, phone: true, t });
+  const page = await fullPillPage(t, { dock: true, phone: true });
   const read = await page.evaluate(async (room) => {
     window.__render({ resume: true });
     await window.__room(1160);
@@ -4441,8 +4465,8 @@ test('a panel opened from a wrapped pill rises from its resting floor and keeps 
   assert.ok(Math.abs(read.open.bottom - read.rest.bottom) < 0.5, `the panel left the floor: ${JSON.stringify(read)}`);
 });
 
-test('a shortened resume keeps the whole sentence and the time left in its accessible name', async () => {
-  const page = await fullPillPage({ phone: true });
+test('a shortened resume keeps the whole sentence and the time left in its accessible name', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const shown = await page.evaluate(async (room) => {
     window.__render({ resume: true });
     await window.__room(1160);
@@ -4466,8 +4490,8 @@ test('a shortened resume keeps the whole sentence and the time left in its acces
   assert.equal(node.name, `${shown.text}, ${shown.remaining}`);
 });
 
-test('a pill that wraps lays out its segments on multiple lines without glide animations', async () => {
-  const page = await fullPillPage({ phone: true });
+test('a pill that wraps lays out its segments on multiple lines without glide animations', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   await page.evaluate(async () => {
     window.__render({ resume: true });
     await window.__room(1160);
@@ -4498,8 +4522,8 @@ test('a pill that wraps lays out its segments on multiple lines without glide an
   }
 });
 
-test('resizing a tight pill across a line-wrap boundary refreshes glide positions without jumping on the next text tick', async () => {
-  const page = await fullPillPage({ phone: true });
+test('resizing a tight pill across a line-wrap boundary refreshes glide positions without jumping on the next text tick', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const pair = await page.evaluate(async () => {
     window.__render({ resume: true });
     const island = document.querySelector('.composer-island');
@@ -4576,8 +4600,8 @@ test('resizing a tight pill across a line-wrap boundary refreshes glide position
   }
 });
 
-test('an opened panel is as wide as the pill at rest, between its floor and the approval card, and holds while open', async () => {
-  const page = await fullPillPage();
+test('an opened panel is as wide as the pill at rest, between its floor and the approval card, and holds while open', async (t) => {
+  const page = await fullPillPage(t);
   const open = (room, all, resume = false) =>
     page.evaluate(
       async (width, every, resume) => {
@@ -4668,8 +4692,8 @@ for (const [surface, width, phone] of [
     if (phone) assert.ok(read.tap[0] >= 28 && read.tap[1] >= 40, `the Stop tap box shrank: ${read.tap}`);
   });
 
-test('smaller text with the same content brings back the labels the room now holds', async () => {
-  const page = await fullPillPage();
+test('smaller text with the same content brings back the labels the room now holds', async (t) => {
+  const page = await fullPillPage(t);
   const shown = await page.evaluate(async (labels) => {
     window.__render();
     await window.__room(1160);
@@ -4696,8 +4720,8 @@ test('smaller text with the same content brings back the labels the room now hol
   assert.equal(shown.small, PILL_LABELS.length, 'every label is back at the smaller size');
 });
 
-test("the approval card keeps its width whatever the pill's, and the session panel's branch popup its host's", async () => {
-  const page = await fullPillPage();
+test("the approval card keeps its width whatever the pill's, and the session panel's branch popup its host's", async (t) => {
+  const page = await fullPillPage(t);
   const widths = await page.evaluate(async () => {
     window.__render({ all: false });
     await window.__room(1200);
@@ -4716,8 +4740,8 @@ test("the approval card keeps its width whatever the pill's, and the session pan
   assert.deepEqual(widths, { card: 560, popup: 300 });
 });
 
-test('wrapped tight mode keeps group hairline past an intervening undecided segment and recomputes --island-rest-pill-height on panel resize', async () => {
-  const page = await fullPillPage({ phone: true });
+test('wrapped tight mode keeps group hairline past an intervening undecided segment and recomputes --island-rest-pill-height on panel resize', async (t) => {
+  const page = await fullPillPage(t, { phone: true });
   const result = await page.evaluate(async () => {
     window.__render({ all: true, resume: true });
     // Narrow enough to force tight wrapped multi-line pill.
@@ -4784,7 +4808,7 @@ test('wrapped tight mode keeps group hairline past an intervening undecided segm
 
 for (const phone of [false, true]) {
   test(`an undecided files segment takes no room: the pill stands as it does without one at every width (${phone ? 'phone' : 'desktop'})`, async (t) => {
-    const page = await fullPillPage({ dock: true, phone, t });
+    const page = await fullPillPage(t, { dock: true, phone });
     const sweeps = await page.evaluate(async (phone) => {
       const widths = [];
       for (let width = 1160; width >= 200; width -= 20) widths.push(width);
@@ -4825,7 +4849,7 @@ for (const phone of [false, true]) {
 }
 
 test('on a crowded phone the slot keeps the height its session rested at until every segment is decided', async (t) => {
-  const page = await fullPillPage({ dock: true, phone: true, t });
+  const page = await fullPillPage(t, { dock: true, phone: true });
   const run = await page.evaluate(async () => {
     const height = () => document.querySelector('.composer-island-slot').getBoundingClientRect().height;
     const settle = async () => {
@@ -4867,7 +4891,7 @@ test('on a crowded phone the slot keeps the height its session rested at until e
 });
 
 test('on a phone a branch folded to its glyph takes its name back as the room allows, though another segment is undecided', async (t) => {
-  const page = await fullPillPage({ dock: true, phone: true, t });
+  const page = await fullPillPage(t, { dock: true, phone: true });
   const names = await page.evaluate(async () => {
     const name = () =>
       document.querySelector('.composer-island-seg-branch .composer-island-seg-text').getClientRects().length;

@@ -953,10 +953,9 @@ async function executeRun(
   if (!isInterrupted()) {
     try {
       const measured = await measuredDurations(failureDir);
-      if (orderByDuration) await storeDurations(measured);
-      if (!coverage && ![...nodeArgs, ...fileArgs].some((arg) => PARTIAL_FILE_FLAG.test(arg))) {
-        await reportSlowdown(measured, { failureDir, failures, suite });
-      }
+      const partial = [...nodeArgs, ...fileArgs].some((arg) => PARTIAL_FILE_FLAG.test(arg));
+      if (orderByDuration && !partial) await storeDurations(measured);
+      if (!coverage && !partial) await reportSlowdown(measured, { failureDir, failures, suite });
     } catch (error) {
       console.error(`Test durations not recorded: ${error.message}`);
     }

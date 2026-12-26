@@ -1183,6 +1183,22 @@ test('CLI fails a name pattern that matches no test, and runs the file one of wh
   assert.equal(one.status, 0, one.stdout + one.stderr);
 });
 
+test('CLI keeps the time of a file only from a run of all its tests', async (t) => {
+  const cwd = await fixture(t, {
+    'node_modules/placeholder': '',
+    'src/one.slow.test.mjs':
+      "import test from 'node:test';\ntest('one case', () => {});\ntest('other case', () => {});\n",
+  });
+  const store = join(cwd, 'node_modules/.cache/mixdog-test-durations.json');
+  const args = [runnerPath, '--lane=slow', 'src/one.slow.test.mjs'];
+  const part = runNode(cwd, [...args, '--test-name-pattern=one case']);
+  assert.equal(part.status, 0, part.stdout + part.stderr);
+  assert.equal(existsSync(store), false);
+  const whole = runNode(cwd, args);
+  assert.equal(whole.status, 0, whole.stdout + whole.stderr);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(store, 'utf8'))), ['src/one.slow.test.mjs']);
+});
+
 test('CLI executes a failing test, keeps its full log and names it last in the summary', async (t) => {
   const cwd = await fixture(t, {
     'src/fail.test.mjs': `
