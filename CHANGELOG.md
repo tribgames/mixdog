@@ -30,7 +30,7 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 
 ### New features
 
-- **Reply style** — Added choosing “Concise” (default), “Full” or “Answer only” under Settings → General → Reply style. When collapsed, a single line above the reply shows only tool activity—such as the running tool or “4 tools used”—and clicking it expands the full work, including reasoning, along a connected line; progress status, waiting agents and completion time appear below the reply.
+- **Reply style** — Added choosing “Concise” (default) or “Full” under Settings → General → Reply style. When collapsed, a single line above the reply shows only tool activity—such as the running tool or “4 tools used”—and clicking it expands the full work, including reasoning, along a connected line; progress status, waiting agents and completion time appear below the reply.
 - **Reasoning display** — Added viewing a model’s reasoning. It stays hidden while collapsed and appears alongside the other work when you expand the activity line above the reply.
 - **Storage** — Added Settings → Storage to see what uses space, preview what will be removed, and clear items one by one or with “Clean up all”. New downloads and image or video generation also pause when free disk space runs low.
 - **Statistics** — Added the Statistics window to compare popular models, subscriptions and performance; a one-time popup asks whether to join, counting your last 7 days right away and showing figures from the first participant on. It collects only usage figures—never personal details or the contents of chats, code or files—and you can turn off joining in Settings → General at any time, while connection counts and app version are counted regardless of joining.
