@@ -27,6 +27,8 @@ use super::task::send_kill;
 pub struct StoppableJob {
     pub task_id: String,
     pub command: String,
+    /// What a person is shown it as.
+    pub label: String,
 }
 
 /// The running shells control of one runtime over the process manager that spawned them.
@@ -220,7 +222,7 @@ impl ShellControl {
 
     /// `listStoppableShellJobs`.
     pub fn list_stoppable(&self, owner: &ThreadId) -> Vec<StoppableJob> {
-        self.owned_background(owner).into_iter().map(|row| StoppableJob { task_id: row.task_id, command: row.command }).collect()
+        self.owned_background(owner).into_iter().map(|row| StoppableJob { task_id: row.task_id, command: row.command, label: row.label }).collect()
     }
 
     /// Reads visible combined output of `owner`'s background shell job from `offset`, optionally

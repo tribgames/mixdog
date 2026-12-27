@@ -1238,59 +1238,40 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-layer > .mixdog-settings-v2 {
   box-shadow: none;
 }
 
-/* /context on a phone — the ≤640px rule in
-   24-context-dock.css stacks the nine category rows into ONE column, and that
-   alone pushes the card past its height cap and hands the popup an internal
-   scroller. The phone keeps the two-column legend on a tighter vertical
-   rhythm so the whole reading lands in one screen; a label ellipsizes rather
-   than wrapping its row onto a second line. */
-html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-usage-overview {
-  gap: 10px;
-  padding: 16px 16px 14px;
+/* /context on a phone: its rows are touch rows. */
+html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-card {
+  --context-row: var(--mx-touch);
 }
-html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-usage-heading {
-  align-items: flex-end;
-  flex-direction: row;
-  gap: 10px;
+html[data-mixdog-mobile-tabs]
+  .command-surface[data-surface="context"]
+  :is(.context-mix-row, .context-entry-list button) {
+  min-height: var(--mx-touch);
 }
+html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-detail-icon {
+  width: var(--mx-touch-row);
+  height: var(--mx-touch-row);
+  flex-basis: var(--mx-touch-row);
+  margin-inline: -15px -7px;
+}
+/* Without the inspector's map: the used bar, and the categories in two columns. */
 html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-mix {
   gap: 10px;
-  padding: 14px 16px 16px;
-}
-/* The caption rides the phone's 16px column too, with the sections' 14px
-   band above the shared hairline. */
-html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-card > p {
-  padding: 0 16px 14px;
 }
 html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-mix-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
-html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-mix-row {
-  min-height: var(--mx-touch);
-  gap: 6px;
-  padding: 5px 8px;
-}
-/* A label the row cannot hold wraps its count under it instead of cutting. */
-html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .context-mix-row > span {
-  min-width: 0;
-  flex-wrap: wrap;
-  row-gap: 0;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 /* The title keeps its line and the reading takes the line under it; the back
-   arrow spans both ahead of them. */
+   arrow spans both ahead of them, its glyph and not its box on the inset. */
+html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] {
+  --context-inset: 16px;
+}
 html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .mixdog-settings__header {
-  height: auto;
-  min-height: 64px;
-  flex-basis: auto;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  align-content: center;
   column-gap: 4px;
-  padding: 8px 16px 8px 4px;
+  padding-bottom: calc(var(--context-step) - 2px);
+  padding-inline: calc(var(--context-inset) - 15px) var(--context-inset);
 }
 html[data-mixdog-mobile-tabs] .command-surface[data-surface="context"] .mixdog-settings__header h1 {
   grid-area: 1 / 2;

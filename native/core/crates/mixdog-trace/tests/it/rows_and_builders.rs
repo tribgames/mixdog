@@ -58,6 +58,13 @@ fn tool_arguments_are_summarised_by_the_tools_own_keys_and_secrets_never_survive
     assert_eq!(custom["note"], format!("{}...", "y".repeat(180)), "other text at 180");
     let shell = t::summarize_tool_args("shell", Some(&json!({"command": "curl --password hunter2 http://x"}))).unwrap();
     assert_eq!(shell["command"], "curl --password [redacted] http://x");
+    // A command is summarised alike under every name a model calls the shell by, without what the model says of it.
+    let described = json!({"command": "curl --password hunter2 http://x", "description": "Log in with hunter2"});
+    for name in ["shell", "Shell", "Bash", "run", "RunCommand", "terminal", "run_terminal_cmd"] {
+        assert_eq!(t::summarize_tool_args(name, Some(&described)).unwrap(), shell, "{name}");
+    }
+    let terminal = json!({"action": "run", "command": "npm login"});
+    assert_eq!(t::summarize_tool_args("terminal", Some(&terminal)).unwrap(), terminal, "the side terminal is no shell");
     let many = t::summarize_tool_args("edit_many", Some(&json!({"edits": [{"a": 1}, {"a": 2}]}))).unwrap();
     assert_eq!(many["edits_count"], 2);
     assert_eq!(t::summarize_tool_args("read", Some(&json!({}))), None);

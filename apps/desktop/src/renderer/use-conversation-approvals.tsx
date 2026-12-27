@@ -22,7 +22,7 @@ import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { approvalInstanceKey } from './renderer-logic.mjs';
-import { ShellPromptCard } from './ShellPromptCard';
+import { ShellPromptCard, ShellPromptNotice } from './ShellPromptCard';
 import { useShellPromptFlash, useShellPrompts } from './shell-prompts';
 import { RETIRED_APPROVAL_MS, type RetiredApproval, useRetiredApproval } from './use-retired-approval';
 import { useRelayedQuestion } from './use-relayed-question';
@@ -128,7 +128,12 @@ export function useConversationApprovals(
   }, [resolvedApprovalId, shownResultId, pendingApprovalId]);
 
   const browserPrompts = useBrowserApprovals(docked ? decidedSessionId : '');
-  const { prompts: shellPrompts, output: shellOutput } = useShellPrompts(docked ? decidedSessionId : '');
+  const [openedPrompt, setOpenedPrompt] = useState('');
+  const {
+    prompts: shellPrompts,
+    output: shellOutput,
+    maybe: maybePrompt,
+  } = useShellPrompts(docked ? decidedSessionId : '', openedPrompt);
   const shellPromptFlash = useShellPromptFlash(docked ? decidedSessionId : '', viewerDevice);
   // The command's question that stands in the dock: what comes after it waits behind it.
   const dockedShellPrompt = useRef('');
@@ -319,6 +324,11 @@ export function useConversationApprovals(
   }
   return {
     approvalDock,
+    /** The notice of a command that may be asking; a docked card, which has the composer's place, goes before it. */
+    commandInput:
+      maybePrompt && !approvalDock ? (
+        <ShellPromptNotice prompt={maybePrompt} onOpen={() => setOpenedPrompt(maybePrompt.promptId)} />
+      ) : null,
     questionCard,
     /** The question that waits here for the user, the conversation's own or a handed-off session's; '' without one. */
     questionId: dismissQuestion ? pendingApprovalId : (relay?.id ?? ''),

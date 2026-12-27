@@ -5,6 +5,7 @@ use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 use mixdog_js::json_stringify;
 use mixdog_js::value_to_string;
+use mixdog_protocol::tool_units::is_shell_call;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -31,7 +32,7 @@ fn glob_regex(glob: &str) -> Option<JsRegex> {
 
 fn primary_arg(tool_name: &str, input: &Value) -> String {
     let text = |key: &str| input.get(key).filter(|v| !v.is_null()).map(value_to_string);
-    if matches!(tool_name, "Bash" | "bash" | "shell") {
+    if is_shell_call(tool_name, input) {
         return text("command").unwrap_or_default();
     }
     text("file_path").or_else(|| text("path")).or_else(|| text("command")).or_else(|| text("file")).unwrap_or_default()
@@ -166,9 +167,15 @@ pub fn rule_matches(rule: &Value, subject: &Subject<'_>) -> bool {
         return false;
     }
     if let Some(needles) = first(&["match", "contains"]) {
-        let haystack = json_stringify(
-            &serde_json::json!({"args": subject.args, "cwd": if subject.cwd.is_empty() { Value::Null } else { Value::String(subject.cwd.to_owned()) }}),
-        );
+        let mut args = subject.args.clone();
+        // What the model says a command does decides nothing.
+        if is_shell_call(subject.name, subject.args)
+            && let Some(args) = args.as_object_mut()
+        {
+            args.shift_remove("description");
+        }
+        let haystack =
+            json_stringify(&serde_json::json!({"args": args, "cwd": if subject.cwd.is_empty() { Value::Null } else { Value::String(subject.cwd.to_owned()) }}));
         let list: Vec<&Value> = match needles {
             Value::Array(list) => list.iter().collect(),
             single => vec![single],
@@ -274,6 +281,10 @@ mod tests {
         assert!(!rule_matches(&json!({"tool": "read"}), &subject));
         assert!(!rule_matches(&json!({"tool": "*", "enabled": false}), &subject));
         assert!(!rule_matches(&json!({"cwd": "/other"}), &subject));
+        let described = json!({"command": "ls", "description": "Undo the rm -rf"});
+        for name in ["shell", "Bash", "Shell", "run", "RunCommand", "terminal", "run_terminal_cmd"] {
+            assert!(!rule_matches(&json!({"tool": "*", "match": "rm -rf"}), &Subject { name, args: &described, cwd: "/work/proj" }), "{name}");
+        }
         let deny = decision_from_rule(&json!({"action": "block"}), &subject);
         assert_eq!((deny.action, deny.reason.as_deref()), ("deny", Some("blocked by hook rule for shell")));
         let patched = decision_from_rule(&json!({"action": "rewrite", "patch": {"command": "ls"}}), &subject);

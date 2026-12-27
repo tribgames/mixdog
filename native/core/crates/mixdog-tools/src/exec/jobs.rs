@@ -49,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 use super::admission::LocalShellAdmission;
 use super::admission::ShellAdmission;
 use super::benign::split_outputs_as;
+use super::benign::split_pipeline_segments_as;
 use super::benign::split_statements_as;
 use super::codepage::Label;
 use super::codepage::ShellStreamDecoder;
@@ -66,6 +67,7 @@ use super::delivery::edges_piece;
 use super::delivery::fit_pieces;
 use super::delivery::prepare_shell_text;
 use super::delivery::text_piece;
+use super::guard::without_data;
 use super::outcome::OutcomeScan;
 use super::outcome::failures_in;
 use super::scan::JsRegex;
@@ -92,6 +94,7 @@ mod viewer;
 pub use activity::TreeUse;
 pub use ask::EndedPrompt;
 pub(super) use ask::InputNote;
+pub use ask::PromptCertainty;
 pub use ask::PromptEnd;
 pub use ask::PromptKind;
 pub use ask::PromptOutcome;
@@ -598,27 +601,45 @@ pub fn label_of(command: &str) -> String {
 }
 
 /// A statement that only waits or prepares the ones after it: a sleep, a change of folder, shell options, or a variable set to a
-/// literal (a substitution, or a PowerShell value that is a bare word, runs a command).
+/// literal (a substitution, or a PowerShell value that is a bare word, runs a command) or to a here-string ([`without_data`]).
 static SETUP: LazyLock<JsRegex> = LazyLock::new(|| {
     ci(concat!(
         r#"^(?:(?:start-sleep|sleep|cd|chdir|pushd|set-location|push-location|set-strictmode|set|export)(?:\s(?:'[^']*'|"[^"`(]*"|[^'"`(])*)?"#,
-        r#"|\$(?:env:\w+|\w+preference)\s*=\s*(?:'[^']*'|"[^"`(]*"|-?\d[\w.]*|\$(?:true|false|null|env:\w+)))$"#
+        r#"|\$(?:env:\w+|\w+preference)\s*=\s*(?:'[^']*'|"[^"`(]*"|-?\d[\w.]*|\$(?:true|false|null|env:\w+))"#,
+        r#"|\$\w+\s*=\s*@(?:''|"")@)$"#
     ))
 });
 
+/// A stage of a pipeline that only holds what the next one reads: a here-string, a variable or a quoted literal.
+static FED: LazyLock<JsRegex> = LazyLock::new(|| ci(r#"^(?:@(?:''|"")@|\$[\w:]+|'[^']*'|"[^"`(]*")$"#));
+
+/// An interpreter given its script as an argument, up to the script.
+static INLINE_SCRIPT: LazyLock<JsRegex> = LazyLock::new(|| {
+    ci(r#"^((?:\w+=\S*\s+)*\S*?\b(?:node|bun|python[\d.]*|py|ruby|perl)(?:\.exe)?(?:\s+--?[\w-]+(?:=[^\s"']+)?)*?\s+(?:-e|-p|-c|--eval|--print))\s[\s\S]*$"#)
+});
+
+static HEREDOC_OPENER: LazyLock<JsRegex> = LazyLock::new(|| ci(r#"\s*<<-?\s*(?:'[^']*'|"[^"]*"|\\?[a-z_]\w*)"#));
+
 /// The title of `command`'s row in a session's list of shells: the first statement that does its work (the set-up before it is
-/// passed over), without what it is piped or redirected into.
-pub fn row_label(command: &str, powershell: bool) -> String {
+/// passed over), without what it is piped or redirected into and without the text of a script it is given.
+pub(super) fn row_label(command: &str, powershell: bool) -> String {
     let mut shown = None;
-    for statement in split_statements_as(command, powershell) {
-        let parts = split_outputs_as(&statement, powershell);
-        let sets_up = parts.len() == 1 && SETUP.is_match(&statement);
+    for statement in split_statements_as(&without_data(command, powershell), powershell) {
+        let stages = split_pipeline_segments_as(&statement, powershell);
+        let fed = stages.iter().take(stages.len().saturating_sub(1)).take_while(|stage| FED.is_match(stage)).count();
+        let parts = stages.get(fed).map(|stage| split_outputs_as(stage, powershell)).unwrap_or_default();
+        let sets_up = stages.len() == 1 && parts.len() == 1 && SETUP.is_match(&statement);
         shown = parts.into_iter().next();
         if !sets_up {
             break;
         }
     }
-    label_of(shown.as_deref().unwrap_or(command))
+    let shown = shown.as_deref().unwrap_or(command);
+    let runs = INLINE_SCRIPT.captures(shown).and_then(|script| script.get(1).map(str::to_owned)).unwrap_or_else(|| shown.to_owned());
+    match HEREDOC_OPENER.find(&runs) {
+        Some(opener) => label_of(&format!("{}{}", &runs[..opener.start], &runs[opener.end..])),
+        None => label_of(&runs),
+    }
 }
 
 /// How the task view and the cursors see one read.
@@ -878,6 +899,8 @@ mod tests {
             id: id.into(),
             command: "echo hi".into(),
             written: None,
+            description: None,
+            powershell: false,
             cwd: dir.to_string_lossy().into_owned(),
             owner: ThreadId::from("t1"),
             handle: ProcessHandle(id.into()),
@@ -918,7 +941,7 @@ mod tests {
             command: "echo hi".into(),
             cwd: dir.to_string_lossy().into_owned(),
             owner: Some("t1".into()),
-            powershell: false,
+            label: "echo hi".into(),
             foreground: false,
             process: None,
             started_at_ms,
@@ -948,6 +971,62 @@ mod tests {
             ] {
                 assert!(!text.contains("hunter2") && !text.contains("swordfish"), "{lead} {what}: {text}");
             }
+        }
+    }
+
+    #[test]
+    fn a_described_command_is_told_by_its_description_with_its_secrets_masked() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
+        runtime.set_mask(Box::new(|_, text| text.replace("hunter2", "[redacted]")));
+        let state = finished_state(ExitStatus::Code(0), None, 12_000);
+        let job = Job { description: Some("Log in with hunter2".into()), ..test_job(&runtime, "task-n", dir.path(), state, true) };
+        let note = job.notification("[stdout]\nok\n");
+        assert!(note.contains("<summary>Shell task \"Log in with [redacted]\"</summary>"), "{note}");
+        // The note is read back from the card's text, so both name the command alike.
+        let card = mixdog_protocol::text_class::completion_card_text(&note, &job.notice_card("completed")).unwrap();
+        assert!(card.contains("Shell task completed (exit 0): Log in with [redacted]"), "{card}");
+        assert_eq!(mixdog_protocol::text_class::completion_note(&card).unwrap(), note);
+        assert_eq!(job.label(), "Log in with [redacted]");
+        assert_eq!(runtime.title(&job.owner, Some(" \n"), "npm test"), "npm test", "a blank description says nothing");
+        assert_eq!(job.background_record(0, 0, None)["command"], "echo hi");
+    }
+
+    #[test]
+    fn an_undescribed_command_is_told_everywhere_by_what_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
+        let state = finished_state(ExitStatus::Code(0), None, 12_000);
+        let written = Some("python3 - <<'EOF'\nprint(1)\nEOF".to_owned());
+        let job = Job { command: "python3 /tmp/s.py".into(), written, ..test_job(&runtime, "task-n", dir.path(), state, true) };
+        assert_eq!(job.label(), "python3 -");
+        assert_eq!(job.start_card()["label"], "python3 -");
+        assert_eq!(job.label_suffix(), ": python3 -");
+        assert!(job.check_in_notification(60_000, false, true, &[], 60_000).contains(" for 1m: python3 -</summary>"));
+        assert!(job.survivors_notification().contains("<summary>Shell task \"python3 -\"</summary>"));
+        let note = job.notification("[stdout]\nok\n");
+        let card = mixdog_protocol::text_class::completion_card_text(&note, &job.notice_card("completed")).unwrap();
+        assert!(card.contains("Shell task completed (exit 0): python3 -<"), "{card}");
+        assert_eq!(mixdog_protocol::text_class::completion_note(&card).unwrap(), note);
+    }
+
+    #[test]
+    fn a_row_without_a_description_names_what_runs_not_the_text_of_its_script() {
+        for (command, powershell, label) in [
+            ("@'\nimport sqlite3,json\nc=sqlite3.connect('file:C:/x'); print(\"it's\")\n'@ | python -", true, "python -"),
+            ("$x=@'\nprint(1)\n'@; $x | python - > out.txt", true, "python -"),
+            ("$s = @\"\nconsole.log(1)\n\"@\nSet-Content a.js $s", true, "Set-Content a.js $s"),
+            ("cd app; python - <<'EOF'\nprint(\"it's\")\nEOF", true, "python -"),
+            ("cd app && python3 - <<EOF\nprint(1); x = 2\nEOF\nls", false, "python3 -"),
+            ("node -e \"const a = 1; console.log(a)\"", true, "node -e"),
+            ("node --input-type=module -e 'await 1;\nx()'", false, "node --input-type=module -e"),
+            ("python -c @'\nprint(1)\n'@", true, "python -c"),
+            ("# checks\nnpm test 2>&1 | Select-Object -Last 5", true, "npm test"),
+            ("Start-Sleep 5; $env:CI='1'; cargo test -p x", true, "cargo test -p x"),
+            ("python -m pytest -c cfg.ini", false, "python -m pytest -c cfg.ini"),
+            ("git log | grep x", false, "git log"),
+        ] {
+            assert_eq!(row_label(command, powershell), label, "{command}");
         }
     }
 
@@ -2083,15 +2162,13 @@ mod tests {
         assert!(!at_end.truncated && at_end.text.is_empty() && at_end.offset == full_view.next_offset);
 
         // Completion and tail reads match the un-released reference byte for byte.
-        assert_eq!(job.pending_completion_output().as_deref(), Some(expected_completion.as_str()));
+        assert_eq!(job.pending_completion_output(false).as_deref(), Some(expected_completion.as_str()));
         assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail);
         assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, digest: true, ..ReadOptions::default() }), expected_tail_digest);
 
-        let before_ack_bytes = job.state().retained_output_bytes();
         job.acknowledge();
-        assert!(job.state().completion_output.is_none(), "acknowledge must release completion_output");
-        assert!(job.state().retained_output_bytes() < before_ack_bytes, "acknowledge must free distinct completion_output");
-        assert!(job.pending_completion_output().is_none());
+        assert!(job.pending_completion_output(false).is_none());
+        assert_eq!(job.pending_completion_output(true).as_deref(), Some(expected_completion.as_str()), "an owed result is still given");
         assert_eq!(job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() }), "(no new output)");
         assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail);
         assert_eq!(job.read_viewer_output(0), full_view);

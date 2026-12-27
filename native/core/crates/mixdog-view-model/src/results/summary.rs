@@ -92,6 +92,8 @@ regex!(
     r"^</?(?:final-answer|task-id|tool-use-id|output-file|result|status|summary|usage|total_tokens|tool_uses|duration_ms|worktree|worktreePath|worktreeBranch)[^>]*>$",
     "i"
 );
+// What a task or agent read says to the model in place of a result it already has: no result of the card's.
+regex!(ALREADY_GIVEN_LINE, r#"^\(already given to you; (?:task|agent) read with output:"tail" prints it again\)$"#, "");
 regex!(NULLISH, r"^(?:undefined|null)$", "i");
 regex!(JSON_OPEN, r"^[[{]", "");
 regex!(STATUS_WORD, r"^(?:ok|done|success|saved|sent|updated|reloaded|connected|enabled|disabled|active|inactive)$", "i");
@@ -413,6 +415,11 @@ pub fn text_between_tag(text: &str, tag: &str) -> String {
     pattern.captures(text).and_then(|found| found.get(1)).map(|body| js_trim(body).to_owned()).unwrap_or_default()
 }
 
+/// Whether `line` is the pointer a read gives the model in place of a result it already has.
+pub(crate) fn is_already_given(line: &str) -> bool {
+    ALREADY_GIVEN_LINE.is_match(js_trim(line))
+}
+
 /// `stripInlineMarkdown`: the common inline-markdown markers dropped so a one-line summary reads as prose.
 fn strip_inline_markdown(value: &str) -> String {
     let head_cut = BLOCK_LEAD.find(value).map_or(value, |range| &value[range.end..]);
@@ -434,7 +441,7 @@ fn first_agent_result_line(text: &str) -> String {
     let raw = if answer.is_empty() { text } else { answer.as_str() };
     for line in raw.split('\n') {
         let trimmed = js_trim(line);
-        if trimmed.is_empty() || HEADER_LINE.is_match(trimmed) || ENVELOPE_TAG_LINE.is_match(trimmed) {
+        if trimmed.is_empty() || HEADER_LINE.is_match(trimmed) || ENVELOPE_TAG_LINE.is_match(trimmed) || is_already_given(trimmed) {
             continue;
         }
         if FIELD_LINE.is_match(trimmed) || BRACKETED_FIELD_LINE.is_match(trimmed) {

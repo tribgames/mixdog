@@ -16367,6 +16367,11 @@
     "RemoteCapabilities": {
       "description": "The features Node's relay announced to a phone in its challenge, each true when this core serves it. Node offered every flag but `nativePush` always; `nativePush` only while the relay could deliver a native push (`relayNativePlatforms().length > 0`).",
       "properties": {
+        "activityRailLayout": {
+          "default": false,
+          "description": "`desktop.activityRailLayout` is written: every item of the activity rail moves. A core without it stores the pins alone, even where its config still holds a layout.",
+          "type": "boolean"
+        },
         "browserDrive": {
           "description": "The remote browser pane may send the `viewport` control.",
           "type": "boolean"
@@ -17283,6 +17288,7 @@
         "remote": {
           "$ref": "#/definitions/RemoteCapabilities",
           "default": {
+            "activityRailLayout": false,
             "browserDrive": false,
             "browserFit": false,
             "browserInputOrder": false,
@@ -17540,7 +17546,7 @@
     "ShellPromptAction": {
       "oneOf": [
         {
-          "description": "Close the card; the command goes on waiting and shows none again.",
+          "description": "Close the card; the command goes on waiting, and a later question of it is shown.",
           "enum": [
             "dismiss"
           ],
@@ -17584,13 +17590,12 @@
           "enum": [
             "answered",
             "stopped",
-            "runInteractively",
-            "expired"
+            "runInteractively"
           ],
           "type": "string"
         },
         {
-          "description": "Closed by a person: this command shows no further card.",
+          "description": "Closed by a person: the command waits on, and its next question is shown.",
           "enum": [
             "dismissed"
           ],

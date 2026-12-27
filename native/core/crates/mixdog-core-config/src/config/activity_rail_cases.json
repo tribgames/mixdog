@@ -1,0 +1,59 @@
+{
+  "note": "The layout after each list of pins in turn is laid on `stored`. A row is the upper section | the lower one; an item in parentheses is hidden. Run by activity_rail_tests.rs and activity-rail-layout.test.mjs.",
+  "cases": [
+    {
+      "name": "nothing stored, the default pins",
+      "stored": null,
+      "pins": ["sessions agents schedules workflows projects extensions skills"],
+      "layout": "sessions agents schedules workflows projects extensions skills (source-control) (search) (webhooks) (studio) | usage statistics settings"
+    },
+    {
+      "name": "a user's own pins before the layout existed keep their order and visibility",
+      "stored": null,
+      "pins": ["search sessions projects"],
+      "layout": "search sessions (agents) (schedules) (workflows) projects (extensions) (skills) (source-control) (webhooks) (studio) | usage statistics settings"
+    },
+    {
+      "name": "an older client moves an item up over a section, then hides one: the hidden one keeps the place it had then",
+      "stored": {
+        "upper": ["agents", "usage", "schedules", "workflows", "projects", "extensions", "skills", "source-control", "search", "webhooks", "studio"],
+        "lower": ["sessions", "statistics", "settings"],
+        "hidden": ["schedules", "workflows", "projects", "extensions", "skills", "source-control", "search", "webhooks", "studio"]
+      },
+      "pins": ["sessions agents", "sessions"],
+      "layout": "sessions (agents) usage (schedules) (workflows) (projects) (extensions) (skills) (source-control) (search) (webhooks) (studio) | statistics settings"
+    },
+    {
+      "name": "hidden and shown again in place, an item of the lower section comes back there",
+      "stored": {
+        "upper": ["settings", "agents", "schedules", "workflows", "projects", "extensions", "skills", "source-control", "webhooks", "studio"],
+        "lower": ["usage", "sessions", "statistics", "search"],
+        "hidden": ["usage", "schedules", "workflows", "projects", "extensions", "skills", "source-control", "webhooks", "studio"]
+      },
+      "pins": ["agents search", "agents sessions search"],
+      "layout": "settings agents (schedules) (workflows) (projects) (extensions) (skills) (source-control) (webhooks) (studio) | (usage) sessions statistics search"
+    },
+    {
+      "name": "every pin hidden leaves the other items",
+      "stored": null,
+      "pins": [""],
+      "layout": "(sessions) (agents) (schedules) (workflows) (projects) (extensions) (skills) (source-control) (search) (webhooks) (studio) | usage statistics settings"
+    },
+    {
+      "name": "malformed: a repeated id counts once, settings is shown, a missing item takes its default place",
+      "stored": {
+        "upper": ["usage", "sessions", "usage", 7, "projects"],
+        "lower": ["sessions", "settings"],
+        "hidden": ["settings", "usage", "sessions"]
+      },
+      "pins": ["sessions agents schedules workflows projects extensions skills"],
+      "layout": "(usage) sessions agents schedules workflows projects extensions skills (source-control) (search) (webhooks) (studio) | statistics settings"
+    },
+    {
+      "name": "no layout at all",
+      "stored": "broken",
+      "pins": ["studio"],
+      "layout": "(sessions) (agents) (schedules) (workflows) (projects) (extensions) (skills) (source-control) (search) (webhooks) studio | usage statistics settings"
+    }
+  ]
+}

@@ -4143,7 +4143,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     ));
     let compactors = Arc::new(
         mixdog_core::run_host::compactors::SessionCompactors::new(compaction_world.clone(), clock_agent.clone())
-            .with_skills(mcp.catalog.clone(), skill_arm.clone()),
+            .with_skills(mcp.catalog.clone(), skill_arm.clone())
+            .with_file_restore(mixdog_core::run_host::compactors::FileRestore {
+                io: b.tokens.interactive_io,
+                access: late_attachments.clone(), // judged by the session's own `read`: its hooks, its switched-off tools, the folders it may reach
+                secrets: Arc::new(mixdog_services::task_reports::collect::sensitive_scopes(&[home.clone(), mixdog_home.clone(), b.data_dir.clone()])),
+            }),
     );
     let sent_prefix: Arc<dyn mixdog_core::run_host::sent_list::SentPrefix> = Arc::new(mixdog_core::run_host::sent_list::WrittenPrefix {
         clock: clock_agent.clone(),
@@ -5127,6 +5132,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         .bind(Arc::new(mixdog_core_session::session::completion_holders::ProducerHolds {
             registry: agent_registry.clone(),
             board: job_board.clone(),
+            calls: call_board.clone(),
             shells: b.exec.clone(),
         }))
         .map_err(|_| ComposeError::AlreadyBound("completion holders"))?;

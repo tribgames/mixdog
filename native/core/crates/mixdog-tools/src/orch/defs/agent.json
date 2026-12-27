@@ -97,6 +97,14 @@
         "type": "boolean",
         "description": "cleanup: also prune finished task records early."
       },
+      "output": {
+        "type": "string",
+        "enum": [
+          "new",
+          "tail"
+        ],
+        "description": "read: tail prints a result you already have again."
+      },
       "recover": {
         "type": "boolean",
         "description": "list/send/close/cleanup: rescan disk sessions."

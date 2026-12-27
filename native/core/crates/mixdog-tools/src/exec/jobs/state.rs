@@ -94,7 +94,7 @@ pub(super) struct JobState {
     pub(super) finished_at: Option<tokio::time::Instant>,
     /// The tool call returned while the process kept running.
     pub(super) detached: bool,
-    /// The unseen output at completion, returned once by the next read until acknowledged.
+    /// The unseen output at completion, returned by the next read until its owner has it ([`Job::pending_completion_output`]).
     pub(super) completion_output: Option<SharedText>,
     /// Pre-rendered tail replay for a finished detached job whose raw stream buffers were released.
     pub(super) finished_tail: Option<FinishedTail>,
@@ -159,8 +159,9 @@ pub(super) struct JobState {
     pub(super) input: Option<InputNote>,
     /// The last native code a PowerShell script in a pseudo-terminal left behind while it ended well itself.
     pub(super) last_exit_code: Option<i32>,
-    /// A person closed its prompt: it shows none any more.
-    pub(super) closed_to_prompts: bool,
+    /// Where the output stood (`writes` of the prompt's last line) when a person last answered or closed a prompt, and how surely
+    /// that one asked: the same is not asked again.
+    pub(super) dealt_with: Option<(u64, ask::PromptCertainty)>,
 }
 
 impl JobState {
@@ -206,7 +207,7 @@ impl JobState {
             by_lead: false,
             input: None,
             last_exit_code: None,
-            closed_to_prompts: false,
+            dealt_with: None,
         }
     }
 
@@ -237,6 +238,10 @@ pub struct Job {
     pub command: String,
     /// What the agent wrote, where the command that runs was made from it.
     pub(super) written: Option<String>,
+    /// What the agent says the command does, as the call gave it ([`ExecRuntime::described`]).
+    pub(super) description: Option<String>,
+    /// Whether the command is written for PowerShell.
+    pub(super) powershell: bool,
     pub cwd: String,
     pub owner: ThreadId,
     pub handle: ProcessHandle,
@@ -407,13 +412,18 @@ impl Job {
         self.state().survivor_successor.clone()
     }
 
+    /// Whether a survivors task keeps its command's output, the command having been a task itself.
+    pub(crate) fn keeps_output(&self) -> bool {
+        self.state().finished_tail.is_some()
+    }
+
     /// The result body of a survivors task read: its command's output as last read, where the command was a task itself (a
     /// foreground one gave its output with the call). Once the last process ended there is nothing new, except for an explicit
-    /// tail; Node renders a body whenever a result object exists, and only a natural end has one (`readShellTaskOutput` with no
-    /// log paths: `(no new output)`, `(no output)` for an explicit tail).
-    pub(crate) fn survivor_body(&self, tail: bool) -> String {
+    /// tail or a result still `owed`; Node renders a body whenever a result object exists, and only a natural end has one
+    /// (`readShellTaskOutput` with no log paths: `(no new output)`, `(no output)` for an explicit tail).
+    pub(crate) fn survivor_body(&self, tail: bool, owed: bool) -> String {
         let state = self.state();
-        if let Some(kept) = state.finished_tail.as_ref().filter(|_| tail || !state.finished) {
+        if let Some(kept) = state.finished_tail.as_ref().filter(|_| tail || owed || !state.finished) {
             return kept.body.as_str().to_owned();
         }
         if !state.survivor_result {
@@ -500,6 +510,9 @@ impl Job {
         fields.insert("background".into(), true.into());
         fields.insert("ownerSessionId".into(), self.owner.as_str().into());
         fields.insert("command".into(), self.command.clone().into());
+        if let Some(description) = &self.description {
+            fields.insert("description".into(), description.clone().into());
+        }
         fields.insert("cwd".into(), self.cwd.clone().into());
         fields.insert("pid".into(), pid.into());
         fields.insert("startedAtMs".into(), started_ms.into());
@@ -590,6 +603,8 @@ impl Job {
             id: "test-job".into(),
             command: "test".into(),
             written: None,
+            description: None,
+            powershell: false,
             cwd: ".".into(),
             owner: ThreadId::from("t1"),
             handle: ProcessHandle("test-job".into()),
@@ -819,7 +834,6 @@ impl Job {
             let was_delivered = state.acknowledged || state.notice_sent;
             state.acknowledged = true;
             state.undeliverable = false;
-            state.completion_output = None;
             !was_delivered
         };
         if changed {
@@ -855,10 +869,11 @@ impl Job {
         }
     }
 
-    /// The remainder a finished job's completion notice carries, once.
-    pub fn pending_completion_output(&self) -> Option<String> {
+    /// The remainder a finished job's completion notice carries. A read gives it once, and again while it is `owed`: the owner's
+    /// conversation does not hold it, whatever was sent.
+    pub fn pending_completion_output(&self, owed: bool) -> Option<String> {
         let state = self.state();
-        if state.finished && !state.acknowledged { state.completion_output.as_ref().map(|output| output.as_str().to_owned()) } else { None }
+        if state.finished && (owed || !state.acknowledged) { state.completion_output.as_ref().map(|output| output.as_str().to_owned()) } else { None }
     }
 
     /// How long a running job has been silent, as a warning once past the threshold:
@@ -871,12 +886,13 @@ impl Job {
         describe_silence(self.silent_ms(&state, now_ms))
     }
 
-    /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
-    /// None while it waits for a person, who is asked on a card.
+    /// [`Self::quiet_ms`]; none while a person is asked on a card: the owner is told of that by itself.
     pub(super) fn silent_ms(&self, state: &JobState, now_ms: u64) -> u64 {
-        if state.input == Some(InputNote::Waiting) {
-            return 0;
-        }
+        if state.input.as_ref().is_some_and(InputNote::asked) { 0 } else { self.quiet_ms(state, now_ms) }
+    }
+
+    /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
+    pub(super) fn quiet_ms(&self, state: &JobState, now_ms: u64) -> u64 {
         let since = state.last_output_ms.unwrap_or(0).max(self.shown_started(state)).max(state.spawned_ms.unwrap_or(0));
         now_ms.saturating_sub(since)
     }
@@ -1024,28 +1040,35 @@ impl Job {
         }
     }
 
-    /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
-    /// later masking finds.
-    fn shown_command(&self) -> String {
-        self.masked(&self.command)
-    }
-
     /// The command as the agent wrote it, for a person who judges by it.
     pub(super) fn written_command(&self) -> String {
         self.masked(self.written.as_ref().unwrap_or(&self.command))
     }
 
-    fn masked(&self, command: &str) -> String {
-        self.mask.get().map_or_else(|| command.to_owned(), |mask| mask(&self.owner, command))
+    fn masked(&self, text: &str) -> String {
+        registry::masked(&self.mask, &self.owner, text)
+    }
+
+    /// The description the owner gave the command, for a person.
+    pub(super) fn shown_description(&self) -> Option<String> {
+        self.description.as_ref().map(|description| self.masked(description))
+    }
+
+    /// What its owner and a person know the command by: the description the owner gave it, else what the command runs.
+    fn shown_name(&self) -> String {
+        self.shown_description().unwrap_or_else(|| row_label(&self.written_command(), self.powershell))
     }
 
     pub fn label(&self) -> String {
-        label_of(&self.shown_command())
+        label_of(&self.shown_name())
     }
 
-    /// The label after what is said of its command; nothing without one.
+    /// What another session is told of the command, after what is said of it; nothing without one. That session did not write
+    /// the command and judges whether to stop it, so it reads the command itself behind a description.
     pub(in crate::exec) fn label_suffix(&self) -> String {
-        Some(self.label()).filter(|label| !label.is_empty()).map(|label| format!(": {label}")).unwrap_or_default()
+        let named = [Some(self.shown_name()), self.description.is_some().then(|| self.masked(&self.command))];
+        let label = label_of(&named.into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(": "));
+        if label.is_empty() { label } else { format!(": {label}") }
     }
 
     /// What the card of the result that started or left this task shows and its text leaves out (`task_start_card_text`).
@@ -1053,12 +1076,12 @@ impl Job {
         serde_json::json!({ "label": self.label(), "started": iso(self.shown_started(&self.state())) })
     }
 
-    /// What the completion's card shows and its note leaves out (`completion_card_text`): the sentence with the command's first
-    /// 160 characters, the exit, the log and the time it took.
+    /// What the completion's card shows and its note leaves out (`completion_card_text`): the sentence with the first 160
+    /// characters of what the note names the command by, the exit, the log and the time it took.
     pub(super) fn notice_card(&self, status: &str) -> serde_json::Value {
         let state = self.state();
         let exit_code = self.end_of(&state).and_then(|facts| facts.exit_code);
-        let flat = mixdog_js::js_words(&self.shown_command()).collect::<Vec<_>>().join(" ");
+        let flat = mixdog_js::js_words(&self.shown_name()).collect::<Vec<_>>().join(" ");
         let command = if mixdog_js::utf16_len(&flat) > 160 { format!("{}…", flat.chars().take(160).collect::<String>()) } else { flat };
         let tail = if command.is_empty() { String::new() } else { format!(": {command}") };
         let mut card = serde_json::json!({ "summary": format!("{}{tail}", completion_instruction(status, exit_code)) });
@@ -1108,6 +1131,15 @@ impl Job {
         self.running_notification(silent_ms, &result)
     }
 
+    /// The one check-in of a job whose question to the user has no answer yet.
+    pub(super) fn unanswered_notification(&self, silent_ms: u64) -> String {
+        let limit = if self.time_limit_ms > 0 { " Its run limit counts again." } else { "" };
+        let result = format!(
+            "This is a check-in; the task is still running. It asked the user a question, who has not answered yet. The command still waits, and the user can still answer.{limit} Do not cancel it for this and do not run it again: go on with other work, or end the turn. This is told once; its completion arrives on its own."
+        );
+        self.running_notification(silent_ms, &result)
+    }
+
     /// The envelope of a check-in, with `result` as its guidance.
     fn running_notification(&self, silent_ms: u64, result: &str) -> String {
         let has_logs = self.state().has_logs;
@@ -1140,7 +1172,7 @@ impl Job {
             format!("<task-id>{}</task-id>", escape_field(&self.id)),
             "<status>completed</status>".to_owned(),
             "<exit-code>n/a</exit-code>".to_owned(),
-            format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))),
+            format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_name()))),
             format!("<result>\nRetrieve output with task read (task_id: {}) only if it has not already been received.\n</result>", self.id),
             "</task-notification>".to_owned(),
         ]
@@ -1168,7 +1200,7 @@ impl Job {
         if let Some(input) = &state.input {
             out.push(format!("<input>{}</input>", input.text()));
         }
-        out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))));
+        out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_name()))));
         if state.has_logs {
             // Output that is here names its log itself where it is cut.
             if matches!(output, "" | "(no output)" | "(no new output)") {

@@ -379,18 +379,16 @@ function ReplyStyleChoice({ pending }: Pick<PanelContext, 'pending'>) {
   );
 }
 
-function ToolActivityExpansionGroup({ pending }: Pick<PanelContext, 'pending'>) {
+function ToolActivityExpansionChoice({ pending }: Pick<PanelContext, 'pending'>) {
   const value = useStoredToolActivityExpansion();
   return (
-    <Group title={t('Tool activity')}>
-      <SelectRow
-        title={t('Expand tool activity')}
-        value={value}
-        disabled={Boolean(pending)}
-        options={toolActivityExpansionOptions()}
-        onChange={(next) => setToolActivityExpansion(next as ToolActivityExpansion)}
-      />
-    </Group>
+    <SelectRow
+      title={t('Expand tool activity')}
+      value={value}
+      disabled={Boolean(pending)}
+      options={toolActivityExpansionOptions()}
+      onChange={(next) => setToolActivityExpansion(next as ToolActivityExpansion)}
+    />
   );
 }
 
@@ -398,6 +396,7 @@ function ConversationGroup({ pending, children }: Pick<PanelContext, 'pending'> 
   return (
     <Group title={t('Conversation')}>
       {children}
+      <ToolActivityExpansionChoice pending={pending} />
       <QuestionConfirmToggle pending={pending} />
       <NextMessageSuggestionToggle pending={pending} />
       <MessageListToggle pending={pending} />
@@ -437,7 +436,6 @@ export function DisplayPanel({ pending }: PanelContext) {
       </Group>
       {/* Over remote access General is the PC's page; these stay with this device's settings. */}
       {remoteSurface && <ConversationGroup pending={pending} />}
-      <ToolActivityExpansionGroup pending={pending} />
     </>
   );
 }

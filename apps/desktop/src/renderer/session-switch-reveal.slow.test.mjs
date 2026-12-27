@@ -67,7 +67,7 @@ function assertStillAfterReveal(t, frames, to, label) {
 }
 
 async function docked(t) {
-  const p = await rig(t, { width: 1456, height: 792 });
+  const p = await rig(t, { width: 1456, height: 792, virtualTime: true });
   await p.act(() => {
     window.rig.panelShown(false);
     window.rig.dock();

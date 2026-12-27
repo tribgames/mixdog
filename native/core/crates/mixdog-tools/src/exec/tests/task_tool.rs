@@ -140,6 +140,7 @@ async fn task_cancel_refuses_protected_agent_task_without_cancelling_it() {
                 operation: "ask_user".into(),
                 status: self.status.lock().unwrap().clone(),
                 text: format!("background task\ntask_id: {task_id}\nstatus: running"),
+                head: String::new(),
                 images: Vec::new(),
             })
         }
@@ -246,7 +247,7 @@ async fn task_read_and_list_report_a_finished_and_a_running_task() {
         assert_eq!(
             output.meta,
             Some(serde_json::json!({
-                "code": "task-completion", "executionId": "task-a", "status": "completed"
+                "code": "task-completion", "executionId": "task-a", "status": "completed", "short": true
             }))
         );
         assert_eq!(
@@ -272,8 +273,58 @@ async fn task_read_and_list_report_a_finished_and_a_running_task() {
     assert!(running.ends_with("[stdout]\ntick\n") && !running.contains("Wait ceiling"), "{running}");
     assert_eq!(
         normalize(&body(rig.task.call(&c, serde_json::json!({"action": "list"})).await)),
-        "background tasks: 2\n- JOB shell/shell completed label=echo done-out\n- JOB shell/shell running label=echo tick; Start-Sleep 30"
+        "background tasks: 2\n- JOB shell/shell completed label=echo done-out\n- JOB shell/shell running label=echo tick"
     );
+}
+
+/// A read gives a result until the conversation holds it, whatever was read or sent before: one whose answer was lost gives it
+/// again. From then on only an explicit tail does, for a shell command and an agent task alike. A read that was cancelled, or
+/// whose answer never got to the conversation, takes nothing from the task's own report.
+#[tokio::test(start_paused = true)]
+async fn a_read_gives_a_result_until_the_conversation_holds_it() {
+    #[derive(Default)]
+    struct Conversation(std::sync::Mutex<Vec<String>>);
+    impl super::super::wake::QueuedWake for Conversation {
+        fn delivered(&self, _: &ThreadId, execution_id: &str) -> Option<bool> {
+            Some(self.0.lock().unwrap().iter().any(|held| held == execution_id))
+        }
+    }
+    let rig = rig();
+    let conversation = Arc::new(Conversation::default());
+    rig.runtime.config.wake.register_queued(conversation.clone());
+    let agents = FakeAgentTasks::running();
+    agents.end("completed");
+    let task = TaskTool::new(rig.runtime.clone()).with_agent_tasks(agents.clone());
+    rig.shell.call(&ctx(&rig, "a"), serde_json::json!({"command": "echo done-out", "background": true})).await.unwrap();
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.values_mut().next().unwrap();
+        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"done-out\n".to_vec() });
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    }
+    rig.runtime.get(&ThreadId::from("t"), "task-a").unwrap().settled().await;
+    let c = ctx(&rig, "x");
+    let read = |id: &'static str, output: &'static str| {
+        let call = task.call(&c, serde_json::json!({"action": "read", "task_id": id, "output": output}));
+        async move { body(call.await) }
+    };
+    let given = super::super::task::ALREADY_GIVEN;
+    let mut cancelled = ctx(&rig, "y");
+    cancelled.cancel = tokio_util::sync::CancellationToken::new();
+    cancelled.cancel.cancel();
+    for (id, result) in [("task-a", "[stdout]\ndone-out\n"), ("task_agent_1", "status: completed")] {
+        let peeked = task.call(&cancelled, serde_json::json!({"action": "read", "task_id": id})).await.unwrap();
+        assert_eq!(peeked.meta.as_ref().unwrap()["code"], "task-view", "{id}: a cancelled read is no delivery");
+        for lost in ["first", "again"] {
+            assert!(read(id, "new").await.ends_with(result), "{id} {lost}");
+        }
+        assert!(agents.acknowledged.lock().unwrap().is_empty(), "{id}: its report still stands");
+        conversation.0.lock().unwrap().push(id.to_owned());
+        let held = read(id, "new").await;
+        assert!(held.ends_with(given) && !held.contains(result), "{held}");
+        assert!(read(id, "tail").await.ends_with(result), "{id}");
+    }
+    assert!(agents.acknowledged.lock().unwrap().iter().all(|id| id == "task_agent_1") && !agents.acknowledged.lock().unwrap().is_empty());
 }
 
 /// The header a survivors task reads under, with its task id and timestamps as placeholders.

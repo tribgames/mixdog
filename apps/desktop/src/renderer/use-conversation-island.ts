@@ -18,7 +18,7 @@ function useNewestFlash(...flashes: readonly (ComposerIslandFlash | null)[]): Co
 }
 
 /** Everything the composer dock shows around the island besides the goal:
- *  the one-shot flash, the waiting quota resume and the quota card above the
+ *  the one-shot flash, the waiting quota resume and the notices above the
  *  composer. */
 export function useConversationIsland({
   approvals,
@@ -62,6 +62,7 @@ export function useConversationIsland({
   );
   return {
     approval: approvals.approvalDock,
+    commandInput: approvals.commandInput,
     question: approvals.questionId,
     answerQuestion,
     answerHint,

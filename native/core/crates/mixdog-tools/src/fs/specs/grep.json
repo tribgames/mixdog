@@ -75,7 +75,7 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 200,
-        "description": "Auto: 1 hit -8/+12, several ±2, broad 1 sample/file + line numbers. 0=matching rows only; >0=both sides."
+        "description": "Auto: 1 hit -8/+12, several ±2, broad 1 sample/file; 0 if several sections. 0=rows only; >0=both sides."
       },
       "-B": {
         "type": "integer",

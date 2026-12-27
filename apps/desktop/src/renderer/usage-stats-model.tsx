@@ -34,12 +34,7 @@ export function usageFloor(row: Row): boolean {
   return (unmeasured === null || unmeasured < 0 ? statsNumber(row.turns) : unmeasured) > 0;
 }
 
-/** A known figure that counts only the requests whose usage was reported, marked as the lower bound it is. */
-export function floorFigure(text: string, floor: boolean): string {
-  return floor ? `≥ ${text}` : text;
-}
-
-/** The tooltip of a figure `floorFigure` marked. */
+/** The tooltip of a figure that counts only the requests whose usage was reported, marked `≥` as the lower bound it is. */
 export function floorNote(): string {
   return t('Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.');
 }

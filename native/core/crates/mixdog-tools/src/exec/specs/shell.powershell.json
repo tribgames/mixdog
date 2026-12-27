@@ -9,10 +9,14 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run programs, builds, tests, and computation. Never use for dedicated-tool work: Get-Content/cat/type→read; Select-String/findstr/rg→grep; Get-ChildItem/ls/dir→glob/list; file changes→edit/apply_patch. Git/gh run without pager, editor, or prompt. Keep output small: status -sb; log --oneline -n N; diff --stat, then -U1 -- <paths>; gh --json/--jq, --limit, failed logs only. Plain diff omits untracked files; config writes are repo-local; partial staging via patch + git apply --cached; worktrees: worktree (git worktree: list only). Holds 60s; then, or on new user input (if mid-turn steering is supported) or a deliverable task notification, backgrounds with task_id (keeps running). Never sleep/poll-loop: use background:true or wait_ms. A read-type call placed after shell runs only when shell ends; place independent reads before it. Output is shown only to you; relay what the user needs.",
+  "description": "Run programs, builds, tests, and computation. Never use for dedicated-tool work: Get-Content/cat/type→read; Select-String/findstr/rg→grep; Get-ChildItem/ls/dir→glob/list; file changes→edit/apply_patch. Git/gh run without pager, editor, or prompt. Keep output small: status -sb; log --oneline -n N; diff --stat, then -U1 -- <paths>; gh --json/--jq, --limit, failed logs only. Plain diff omits untracked files; config writes are repo-local; partial staging via patch + git apply --cached; worktrees: worktree (git worktree: list only). Holds 60s; then, or on new user input (if mid-turn steering is supported), backgrounds with task_id (keeps running); its result arrives as a notice. Notices that come during a hold are delivered when the command returns. Never sleep/poll-loop: use background:true or wait_ms. A read-type call placed after shell runs only when shell ends; place independent reads before it. Output is shown only to you; relay what the user needs.",
   "inputSchema": {
     "type": "object",
     "properties": {
+      "description": {
+        "type": "string",
+        "description": "What the command does, shown to the user: 3-8 words in the language you answer in; no final period, flags, or secrets."
+      },
       "command": {
         "type": "string",
         "description": "PowerShell: ; independent, if ($LASTEXITCODE) { return } dependent; single-quote jq/regex, never \\\"; no Bash heredocs/</dev/null; Select-Object shapes command output only; multiline python/node via @'…'@ | python - (node -); 2>$null; /c/→C:\\; $PID reserved."

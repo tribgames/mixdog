@@ -6,7 +6,7 @@ import { desktopSettingPath, desktopSettingsFromConfig } from '../desktop-settin
 import { replyStyleSetting } from '../reply-style';
 import { readSettingsChange } from '../settings-changed';
 import { notificationWriteMode } from '../notification-state';
-import { storedPinsState } from '../activity-rail-pins';
+import { savedActivityRailState } from '../activity-rail-layout';
 import { createProjectWatchRegistry } from '../project-watch-registry';
 import {
   defined,
@@ -456,7 +456,7 @@ const CUSTOM_REPLY: Readonly<Record<string, Reply>> = {
   writeMarkdownDefaultView: (reply) => written(reply),
   writeReplyStyle: (reply) => replyStyleSetting(written(reply)),
   updateActivityRailPins: (reply) => {
-    const state = storedPinsState(written(reply));
+    const state = savedActivityRailState(reply);
     if (!state) throw new TypeError('The config write did not return valid activity rail pins.');
     return state;
   },

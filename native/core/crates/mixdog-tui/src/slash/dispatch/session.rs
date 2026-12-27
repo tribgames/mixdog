@@ -183,6 +183,11 @@ fn job_text(job: &Value, key: &str) -> String {
     job.get(key).map_or_else(|| "undefined".to_owned(), value_to_string)
 }
 
+/// What a shell's row names it by: its title, else (an older core's) its command.
+fn job_title(job: &Value) -> String {
+    job_text(job, if job.get("label").is_some_and(truthy) { "label" } else { "command" })
+}
+
 /// `/shells`: this session's shells, each marked running or "termination unconfirmed". `/shells release <id>` explains what
 /// releasing means and asks for `--confirm`; only then is the workspace hold dropped.
 fn shells(host: &mut dyn SlashHost, arg: &str) -> bool {
@@ -213,7 +218,7 @@ fn list_shells(host: &mut dyn SlashHost) {
                 .iter()
                 .map(|job| {
                     let state = if held_of(job) { "termination unconfirmed" } else { "running" };
-                    format!("{}  {state}  {}", job_text(job, "taskId"), job_text(job, "command"))
+                    format!("{}  {state}  {}", job_text(job, "taskId"), job_title(job))
                 })
                 .collect();
             let held = jobs.iter().any(held_of);
@@ -273,7 +278,7 @@ fn stop(host: &mut dyn SlashHost) -> bool {
                 return true;
             }
             let claim = host.claim_surface(SurfaceKind::Picker);
-            let commands: Vec<String> = jobs.iter().map(|job| job_text(job, "command")).collect();
+            let commands: Vec<String> = jobs.iter().map(job_title).collect();
             host.paint_stop_confirm(claim, &format!("Stop background shells ({})?", jobs.len()), &commands);
         }
         Err(error) => host.push_notice(&error, Tone::Error),

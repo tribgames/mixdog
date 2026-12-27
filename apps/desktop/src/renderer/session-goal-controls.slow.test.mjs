@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
+import { build, noLazyChunks } from './test-support/cached-build.mjs';
 // One Chrome for the file's browser checks (each check has a page of its own): starting a browser per check was a second of each.
 let browserLaunch;
 const sharedBrowser = () =>
@@ -27,20 +27,7 @@ const STOP_CONFIRM = '.session-goal-confirm .session-goal-actions button:last-ch
 let stopConfirmationBundle;
 async function openStopConfirmation(t) {
   stopConfirmationBundle ??= build({
-    // Vite-only `?worker` imports carry no esbuild meaning, and the capsule
-    // never reaches a Monaco worker at runtime.
-    plugins: [
-      {
-        name: 'worker-stub',
-        setup(builder) {
-          builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
-          builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
-            contents: 'export default class {};',
-            loader: 'js',
-          }));
-        },
-      },
-    ],
+    plugins: [noLazyChunks],
     stdin: {
       contents: `
         import React from 'react';
@@ -78,6 +65,7 @@ async function openStopConfirmation(t) {
     write: false,
     format: 'iife',
     jsx: 'automatic',
+    define: { 'import.meta.url': '"http://localhost/renderer/"' },
     loader: {
       '.woff': 'dataurl',
       '.woff2': 'dataurl',

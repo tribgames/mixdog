@@ -24,17 +24,18 @@ alt: Thẻ cuộc trò chuyện đang được kéo ra khỏi cửa sổ chính 
 open: window:conversation
 -->
 
-Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính và điện thoại, mở cuộc trò chuyện cùng các công cụ ở chế độ cửa sổ riêng, và thu gọn toàn bộ quá trình xử lý của mỗi lượt thành một dòng phía trên câu trả lời.
+Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trái trên máy tính và điện thoại, mở cuộc trò chuyện cùng các công cụ ở chế độ cửa sổ riêng, và thu gọn lịch sử dùng công cụ thành một dòng phía trên câu trả lời.
 
 ### Tính năng mới
 
-- **Kiểu trả lời** — Thêm khả năng thu gọn quá trình xử lý của mỗi lượt thành một dòng phía trên câu trả lời kèm thời gian thực hiện và số công cụ đã dùng. Chọn “Ngắn gọn” (mặc định), “Đầy đủ” hoặc “Chỉ câu trả lời” trong Cài đặt → Chung → Kiểu trả lời.
-- **Hiển thị suy luận** — Thêm khả năng giữ phần suy luận của mô hình ở trạng thái thu gọn phía trên câu trả lời để bạn mở rộng khi cần.
+- **Kiểu trả lời** — Thêm lựa chọn “Ngắn gọn” (mặc định) hoặc “Đầy đủ” trong Cài đặt → Chung → Kiểu trả lời. Khi thu gọn, một dòng phía trên câu trả lời chỉ hiện hoạt động công cụ như công cụ đang chạy hoặc “Đã dùng 4 công cụ”; nhấn vào để mở rộng toàn bộ quá trình gồm cả suy luận được nối bằng đường kẻ, còn trạng thái tiến độ, chờ agent và thời gian hoàn tất hiển thị bên dưới câu trả lời.
+- **Hiển thị suy luận** — Thêm khả năng xem quá trình suy luận của mô hình. Phần này được ẩn khi thu gọn và hiện cùng các bước khác khi bạn mở rộng dòng thao tác phía trên câu trả lời.
 - **Bộ nhớ lưu trữ** — Thêm mục Cài đặt → Bộ nhớ lưu trữ để xem phần nào đang chiếm dung lượng, xem trước những gì sẽ bị xóa và dọn từng mục hoặc dùng “Dọn dẹp tất cả”. Các lượt tải xuống mới cũng như việc tạo ảnh, video sẽ tự tạm dừng khi dung lượng đĩa trống xuống thấp.
 - **Thống kê** — Thêm cửa sổ “Thống kê” để so sánh các mô hình phổ biến, gói đăng ký và hiệu năng; một cửa sổ bật lên hỏi tham gia một lần duy nhất, tính ngay 7 ngày gần nhất của bạn và hiển thị số liệu ngay từ người tham gia đầu tiên. Ứng dụng chỉ thu thập số liệu sử dụng — không bao giờ thu thập thông tin cá nhân hay nội dung cuộc trò chuyện, mã nguồn hoặc tệp — và bạn có thể tắt việc tham gia bất cứ lúc nào trong Cài đặt → Chung, còn số lượt kết nối và phiên bản ứng dụng vẫn được đếm bất kể bạn có tham gia hay không.
 - **Bố cục ô nhập** — Thêm bố cục ô nhập riêng cho máy tính và điện thoại, cũng như riêng cho “Tác vụ mới” và cuộc trò chuyện. Trong Cài đặt → Ô nhập, chọn từ Mức dùng, Ngữ cảnh, Thời gian, Dự án, Cuộc trò chuyện khác, PR, Kết quả, Lịch và Studio; mỗi mục mở ngay phía trên ô nhập.
 - **Chế độ cửa sổ riêng** — Thêm cửa sổ riêng cho cuộc trò chuyện, terminal, trình duyệt, Trực quan hóa, Studio và Cài đặt, kể cả trên màn hình khác. Kéo thẻ hoặc tiêu đề bảng ra ngoài để mở và kéo ngược vào trong để đưa về chỗ cũ; đóng cửa sổ của terminal đã tách sẽ kết thúc terminal đó (#420).
 - **Bảng linh hoạt** — Thêm khả năng xếp chồng, sắp xếp lại và tách rời các bảng như Tệp và Mức dùng giữa các bảng bên và khung chia bằng cách kéo biểu tượng hoặc tiêu đề của bảng.
+- **Bố cục menu bên trái** — Thêm khả năng kéo các mục trong menu chính bên trái và “Mức dùng” trên cả máy tính lẫn điện thoại để đổi vị trí, hoặc ẩn xuống dưới “Thêm” rồi kéo ra lại. Dùng “Đặt lại bố cục mặc định” trong menu “Thêm” để khôi phục bố cục ban đầu.
 - **Tài liệu Hangul** — Thêm khả năng đọc, điền trường và ô bảng, chỉnh sửa văn bản và lưu tệp `.hwp` và `.hwpx`. Bản phân phối chỉ hỗ trợ đọc; không hỗ trợ tệp có mật khẩu và DRM (#463, #391).
 - **Mở liên kết tệp** — Thêm tùy chọn mở liên kết tệp trong Mixdog hay bằng ứng dụng mặc định của bạn. Chỉ cần chọn một lần, các liên kết sau sẽ mở ngay ở đó; tệp có thể thực thi vẫn hỏi xác nhận trước.
 - **Tệp lớn và đa phương tiện** — Thêm khả năng đọc từng phần các tệp PDF trên 10 trang, tệp văn bản lớn và tệp ZIP theo nhu cầu của mô hình. Các mô hình tương thích cũng nhận âm thanh và video dưới 20 MB, và điện thoại nay gửi được mọi loại tệp như máy tính (#538, #354).
@@ -46,15 +47,18 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính v
 
 ### Thay đổi
 
-- Các lệnh terminal đang chờ nhập liệu (như `sudo`, mật khẩu hoặc `y/n`) nay hiển thị theo cùng kiểu thẻ với thẻ phê duyệt để bạn trả lời ngay.
+- Các lệnh terminal đang chờ nhập liệu (như `sudo`, mật khẩu hoặc `y/n`) nay hiển thị thẻ phía trên ô nhập giải thích cần nhập gì và vì sao để bạn trả lời ngay. Khi chưa chắc chắn lệnh có đang chờ nhập hay không, một thông báo sẽ hiện phía trên ô nhập trước để bạn nhấn vào trả lời.
 - Các bản cập nhật có tính năng mới nay mở một cửa sổ bật lên nhỏ một lần để giới thiệu những điểm nổi bật.
 - Cửa sổ bật lên, ô nhập, hộp kiểm và nút bấm nay dùng chung một giao diện thống nhất giữa máy tính và điện thoại.
+- Các dòng, thẻ và danh sách lệnh nay mô tả việc lệnh đang làm bằng ngôn ngữ của bạn thay vì hiện lệnh gốc. Các yêu cầu phê duyệt vẫn hiển thị nguyên lệnh gốc như trước.
 - Thẻ phê duyệt nay đặt câu hỏi bằng lời lẽ dễ hiểu và hiện lệnh hoặc nội dung trước. Cạnh “Từ chối” và “Cho phép một lần” chỉ có tối đa một nút cho phép lâu dài tùy theo yêu cầu, như “Cho phép trong cuộc trò chuyện này”; các hành động không thể hoàn tác không bao giờ được làm nổi bật.
 - Các phiên trên máy tính mặc định mở ở chế độ “Một tab” để tiết kiệm bộ nhớ; có thể chuyển lại sang “Nhiều tab” trong Cài đặt → Hiển thị → Tab phiên.
 - Cuộc trò chuyện mở lại nay tải các tin nhắn đang hiển thị trước, và ứng dụng điện thoại hiển thị ngay cuộc trò chuyện gần nhất cùng danh sách trò chuyện đã lưu mã hóa cục bộ trong lúc đang kết nối với máy tính.
-- Với các lệnh chạy lâu, agent nay thỉnh thoảng kiểm tra tiến độ và giữ im lặng khi không có gì cần báo. Danh sách chạy nền chỉ hiển thị những lệnh đã chạy quá 5 giây.
+- Với các lệnh chạy lâu, agent nay thỉnh thoảng kiểm tra tiến độ và giữ im lặng khi không có gì cần báo. Danh sách chạy nền chỉ hiển thị những lệnh đã chạy quá 5 giây. Khi một lệnh chạy nền hoặc agent hoàn tất, kết quả chỉ được báo ngắn gọn một lần trong cuộc trò chuyện để tiết kiệm hạn mức.
 - Điều chỉnh đầu ra lệnh dài, kết quả tìm kiếm lớn và ảnh cũ để tiêu tốn ít hạn mức hơn nhưng vẫn giữ lại thông tin lỗi và tổng kết cuối cùng.
-- Mục “Ngữ cảnh” nay giữ số token của từng phần sát với mức dùng thực tế hơn ở các mô hình hỗ trợ và không còn hiện dấu xấp xỉ trước con số.
+- Cải thiện quá trình nén cuộc trò chuyện để tự động nạp lại các tệp và kỹ năng đang làm việc sau khi nén, giúp tiếp tục công việc mà không phải đọc lại nội dung cũ. Thời gian chờ tóm tắt cuộc trò chuyện dài cũng được tăng lên tối đa 10 phút để giảm tình trạng gián đoạn giữa chừng.
+- Mục “Ngữ cảnh” nay giữ số token của từng phần sát với mức dùng thực tế hơn ở các mô hình hỗ trợ và không còn hiện dấu xấp xỉ trước con số, đồng thời tinh chỉnh gọn gàng khoảng cách và bố cục phần chân của cửa sổ Ngữ cảnh.
+- Thống nhất nhãn gọi các khoản tính theo giá niêm yết thành “Quy đổi API” trên toàn ứng dụng.
 - Danh sách “Mức dùng” và Cài đặt → Nhà cung cấp nay dùng chung một thứ tự nhà cung cấp tùy chỉnh; kéo tên nhà cung cấp để sắp xếp lại.
 - Cơ chế tự động chọn kỹ năng nay đọc tối đa 250 ký tự mô tả của mỗi kỹ năng thay vì 100 ký tự (#570).
 - Studio trên điện thoại nay được bố trí giống màn hình trò chuyện, gom các công cụ kích thước, chọn và dọn dẹp lên phía trên, đồng thời hiển thị ảnh lớn sắc nét thay vì bị mờ.
@@ -71,9 +75,9 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính v
 - Sửa lỗi danh sách thả xuống trong trình duyệt tích hợp không mở hoặc không chọn được mục, địa chỉ `localhost` và IP nhập vào thanh địa chỉ không tải được vì mở bằng `https`, và màn hình điện thoại bị giật trên kết nối chậm hoặc giữ nguyên trang cũ sau khi chuyển thẻ.
 - Sửa lỗi cuộc trò chuyện dừng lại kèm thông báo lỗi sau khi đổi nhà cung cấp, tài khoản hoặc mô hình giữa chừng.
 - Sửa lỗi khóa OpenAI API từ tổ chức chưa xác minh bị thất bại trên các mô hình suy luận, và nhà cung cấp tùy chỉnh dùng địa chỉ tương thích OpenAI của Google bị lỗi ngay khi mô hình Gemini gọi công cụ.
-- Sửa lỗi tính sai một số chi phí sử dụng, gồm tìm kiếm web, đầu vào âm thanh, chế độ nhanh, yêu cầu Grok Fast dài và ảnh tạo bằng gói đăng ký ChatGPT. Các khoản trước đây có thể xác nhận sai từ lịch sử, như tìm kiếm web bị tính hai lần hoặc sai đơn giá, cũng được điều chỉnh lại một lần.
+- Sửa lỗi tính sai một số khoản Quy đổi API, gồm tìm kiếm web, đầu vào âm thanh, chế độ nhanh, yêu cầu Grok Fast dài và ảnh tạo bằng gói đăng ký ChatGPT. Các khoản trước đây có thể xác nhận sai từ lịch sử, như tìm kiếm web bị tính hai lần hoặc sai đơn giá, cũng được điều chỉnh lại một lần.
 - Sửa lỗi phím terminal không đọc được ở giao diện sáng trên điện thoại và giao diện tối không áp dụng cho ô nhập trên điện thoại.
-- Sửa lỗi vị trí đọc bị nhảy khi đổi kích thước cửa sổ, khi câu trả lời dài đang được viết, hoặc khi công cụ hay câu trả lời kết thúc, và văn bản vẫn tiếp tục trôi sau khi cuộn nhẹ lên trên trong lúc đang trả lời.
+- Sửa lỗi vị trí cuộc trò chuyện bị nhảy khi đổi kích thước cửa sổ, khi gửi tin nhắn, khi công cụ bắt đầu hoặc kết thúc hay khi hết lượt, và màn hình vẫn tiếp tục trôi sau khi cuộn lên trên.
 - Sửa lỗi cạnh phải của danh sách phiên bị cắt khi cửa sổ hẹp.
 - Sửa lỗi Google Antigravity chặn các mô hình Gemini tới vài ngày sau khi hạn mức sử dụng đã được nạp lại (#700).
 - Sửa lỗi “Tác vụ mới” từ chối tin nhắn đầu tiên với lý do chưa chọn mô hình dù vẫn hiển thị một mô hình khi chưa lưu “Mô hình chính”.

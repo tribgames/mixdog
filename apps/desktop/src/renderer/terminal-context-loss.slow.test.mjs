@@ -4,7 +4,9 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { appStyles } from './test-support/app-styles.mjs';
 import { build } from './test-support/cached-build.mjs';
+import { leftOutButTerminal } from './test-support/left-out-libraries.mjs';
 import { freshPage, launchWithWebgl } from './test-support/shared-chrome.mjs';
+import { VIRTUAL_CLOCK } from './test-support/virtual-clock.mjs';
 
 const xtermCss = createRequire(import.meta.url).resolve('@xterm/xterm/css/xterm.css');
 
@@ -63,6 +65,9 @@ async function openPane(t) {
     format: 'iife',
     jsx: 'automatic',
     loader: { '.css': 'empty' },
+    define: { 'import.meta.url': '"http://localhost/renderer/"' },
+    logLevel: 'error',
+    plugins: [leftOutButTerminal],
     write: false,
   });
   const page = await freshPage(t, { launch: launchWithWebgl });
@@ -74,6 +79,8 @@ async function openPane(t) {
      <body><div id="root" style="display:flex;width:1600px;height:400px"></div>
      <div id="other" style="display:flex;width:400px;height:90px"></div></body></html>`
   );
+  // The terminal's library gives a lost context three seconds to come back.
+  await page.evaluate(VIRTUAL_CLOCK);
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.evaluate(() => window.mount());
   await page.waitForFunction(() => window.gl());

@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useQuotaRemaining } from './ComposerIsland';
+import { ComposerNotice, ComposerNoticeButton } from './ComposerNotice';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
-import { MxIcon } from './MxIcon';
 import { type QuotaHold, quotaResetLabel } from './quota-continue';
 
 /** The provider's quota ran out and stopped the latest turn. */
@@ -226,7 +226,7 @@ function useResetWrapped(
   return Boolean(resetText) && wrapped;
 }
 
-/** The quota stop between the island and the prompt input; it has no close and leaves with the stop. */
+/** The quota stop's notice; it leaves with the stop. */
 export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const resumeNow = Boolean(card.onResume);
   const showAction = resumeNow || Boolean(card.onToggleResume && (card.reserved || card.resetAt !== null));
@@ -271,24 +271,18 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
     displayedTitle
   );
   return (
-    <section
+    <ComposerNotice
       className="composer-quota-card"
-      data-inline={phone ? 'true' : undefined}
+      inline={phone}
       data-compact={compact ? 'true' : undefined}
       aria-label={heading ?? title}
       aria-describedby={guidanceHidden ? guidanceId : undefined}
       title={guidanceHidden ? guidance : undefined}
       data-guidance-hidden={guidanceHidden ? 'true' : undefined}
       data-reset-wrapped={resetWrapped ? 'true' : undefined}
-    >
-      <div className="composer-quota-card-text" ref={rowRef} id={textId}>
-        <span className="composer-quota-card-head" ref={headRef}>
-          <MxIcon name="warning" size={16} className="composer-quota-card-icon" aria-hidden="true" />
-          <strong className="composer-quota-card-title" ref={titleRef}>
-            {displayedTitle}
-          </strong>
-        </span>
-        {resetLabel ? (
+      heading={displayedTitle}
+      aside={
+        resetLabel ? (
           <span className="composer-quota-card-reset" ref={resetRef}>
             {hasResetSep ? (
               <span className="composer-quota-card-reset-sep" aria-hidden="true" ref={resetSepRef}>
@@ -297,16 +291,17 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
             ) : null}
             {resetLabel}
           </span>
-        ) : null}
-        <span className="composer-quota-card-guide" hidden={phone} ref={phone ? undefined : guideRef}>
-          <span aria-hidden="true">· </span>
-          <span id={guidanceId}>{guidance}</span>
-        </span>
-      </div>
+        ) : null
+      }
+      guide={guidance}
+      guideId={guidanceId}
+      guideHidden={phone}
+      textId={textId}
+      parts={{ row: rowRef, head: headRef, title: titleRef, guide: phone ? undefined : guideRef }}
+    >
       {showAction ? (
-        <button
-          type="button"
-          className="composer-island-button composer-island-button-primary composer-quota-card-resume"
+        <ComposerNoticeButton
+          icon={buttonIcon}
           aria-describedby={phone ? textId : undefined}
           aria-label={compact ? buttonLabel : undefined}
           aria-pressed={resumeNow ? undefined : card.reserved}
@@ -315,10 +310,9 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
           title={!resumeNow && card.reserved ? t('Resume reserved · click to cancel') : undefined}
           onClick={buttonAction}
         >
-          <MxIcon name={buttonIcon} size={14} className="composer-quota-card-resume-icon" aria-hidden="true" />
           {displayedAction}
-        </button>
+        </ComposerNoticeButton>
       ) : null}
-    </section>
+    </ComposerNotice>
   );
 }

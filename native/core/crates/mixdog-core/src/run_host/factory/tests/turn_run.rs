@@ -651,21 +651,27 @@ async fn an_automatic_compaction_sends_a_full_request_without_the_retired_contin
 
 /// [`CompactsOnce`] on the turn whose prompt is `turn-two`: the turns before it are sent their whole history.
 #[derive(Default)]
-struct CompactsTurnTwo(AtomicBool);
+struct CompactsTurnTwo {
+    done: AtomicBool,
+    /// Reads the turn's progress stage, which `during` keeps as it stood while the summary was made.
+    stage: std::sync::OnceLock<Box<dyn Fn() -> Option<String> + Send + Sync>>,
+    during: Mutex<Option<String>>,
+}
 
 #[async_trait]
 impl Compactor for CompactsTurnTwo {
     fn estimate_tokens(&self, messages: &[AgentMessage]) -> u64 {
-        let due = !self.0.load(Ordering::SeqCst) && messages.iter().any(|m| m.role() == Role::User && m.text().contains("turn-two"));
+        let due = !self.done.load(Ordering::SeqCst) && messages.iter().any(|m| m.role() == Role::User && m.text().contains("turn-two"));
         if due { 1_000_000 } else { 10 }
     }
 
     async fn reduces(&self, _: &CompactRequest<'_>) -> bool {
-        !self.0.load(Ordering::SeqCst)
+        !self.done.load(Ordering::SeqCst)
     }
 
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
-        self.0.store(true, Ordering::SeqCst);
+        self.done.store(true, Ordering::SeqCst);
+        *lock(&self.during) = self.stage.get().and_then(|stage| stage());
         if let Some(spent) = request.spent {
             spent.push(isolated_summary_spend());
         }
@@ -733,6 +739,7 @@ async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
     let rig = Rig::new();
     let mut deps = rig.deps_parts(rig.store.clone());
     let gateway = deps.gateway_usage.clone();
+    let compactor = Arc::new(CompactsTurnTwo::default());
     let parts = Compacting {
         inner: Parts {
             provider: provider.clone(),
@@ -741,7 +748,7 @@ async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
             settle: None,
             effort: None,
         },
-        compactor: Arc::new(CompactsTurnTwo::default()),
+        compactor: compactor.clone(),
         settings: mixdog_agent::boundary::CompactSettings { auto: true, context_window: Some(1_000), token_calibration: 1.0, ..Default::default() },
     };
     deps.runs = Arc::new(RunHostFactory::new(
@@ -757,6 +764,8 @@ async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
     let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
     let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
     let handle = directory.handle(&id).expect("loaded");
+    let watched = handle.clone();
+    assert!(compactor.stage.set(Box::new(move || watched.runtime_stage())).is_ok());
     let completed = || rig.store.records(&id).into_iter().filter(|(_, record)| matches!(record, Record::Run(run) if run.phase == RunPhase::Completed)).count();
 
     handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "turn-one" } }), "op-1")).await.expect("turn/start");
@@ -782,6 +791,7 @@ async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
     let requests = lock(&provider.requests).clone();
     assert_eq!(requests.len(), 3, "each turn asked the model once");
     assert!(format!("{:?}", requests[1].messages).contains("[summary]"), "the second turn compacted before its request");
+    assert_eq!(lock(&compactor.during).as_deref(), Some("preparing"), "a stage the progress watchdog leaves to the summary's own limit");
     let after = format!("{:?}", requests[2].messages);
     assert!(after.contains("[summary]"), "the stop kept the compaction's summary: {after}");
     assert!(!after.contains("turn-one") && !after.contains("first answer"), "the stop brought back what the compaction dropped: {after}");

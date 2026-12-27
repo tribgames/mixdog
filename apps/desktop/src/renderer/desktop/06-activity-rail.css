@@ -1,10 +1,10 @@
 /* Desktop layer 06 — 48px activity rail and the side-panel frame.
    Loaded in fixed order from ../desktop.css; the cascade depends on that
    order, so rules must never move between layers or be re-sorted. */
-/* Activity Bar: one 48px global rail on every surface. The top
-   cluster is the side-view icon bar (Sessions first, then the other
-   destinations); the foot hosts Usage and Settings. The adjacent side panel
-   collapses independently, exactly like a Primary Side Bar. */
+/* Activity Bar: one 48px global rail on every surface, in two sections the
+   user arranges: the upper one ends with More, the lower one stands at the
+   foot. The adjacent side panel collapses independently, exactly like a
+   Primary Side Bar. */
 .activity-rail {
   width: 48px;
   min-width: 48px;
@@ -50,15 +50,15 @@
 .activity-rail .codicon[class*="codicon-"] {
   font-size: 22px;
 }
-/* Direct rail controls only: the usage popup nests its own buttons (rows,
-   detail actions) that must keep their list styling. */
+/* A cell that is no item of the rail's (the news mark). Direct rail controls
+   only: the usage popup nests its own buttons (rows, detail actions) that must
+   keep their list styling. */
 .activity-rail > button {
   position: relative;
   width: 47px;
   height: 44px;
   /* The cell is fixed, never a flex budget: the column's default shrink
-     squeezed the foot Settings button into a shorter box than the
-     destinations above it. */
+     squeezed the cells at the foot into shorter boxes than those above. */
   flex: 0 0 auto;
   display: grid;
   place-items: center;
@@ -77,23 +77,22 @@
   color: var(--mx-text);
   outline: 0;
 }
-/* Update slot (RailUpdateSlot): one cell above Usage, silver like every rail
-   icon (it is only present while an update waits, which is the signal); it
-   leaves the column when no update is waiting. A downloading slot wears a
+/* Update slot (RailUpdateSlot): one cell directly above Settings, present only
+   while an update waits, which is the signal. A downloading slot wears a
    progress ring around the glyph. */
-/* Accent badge (the former title-bar look): accent glyph on a tinted circle,
-   directly above Settings. Downloading drops the glyph; the accent ring
-   alone turns, its arc the progress. */
-.activity-rail > .rail-update-slot,
-.activity-rail > .rail-update-slot:hover:not(:disabled),
-.activity-rail > .rail-update-slot:focus-visible {
+/* Accent badge (the former title-bar look): accent glyph on a tinted circle.
+   Downloading drops the glyph; the accent ring alone turns, its arc the
+   progress. */
+:is(.activity-rail, .workbench-side-icon-bar.is-vertical) > .rail-update-slot,
+:is(.activity-rail, .workbench-side-icon-bar.is-vertical) > .rail-update-slot:hover:not(:disabled),
+:is(.activity-rail, .workbench-side-icon-bar.is-vertical) > .rail-update-slot:focus-visible {
   color: var(--mx-text-accent);
 }
 /* The update arrow is a call to act: heavier than the 1px chrome glyphs. */
-.activity-rail > .rail-update-slot > svg.lucide {
+:is(.activity-rail, .workbench-side-icon-bar.is-vertical) > .rail-update-slot > svg.lucide {
   stroke-width: 2px;
 }
-.activity-rail > .rail-update-slot::after {
+.rail-update-slot::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -105,20 +104,20 @@
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
-.activity-rail > .rail-update-slot:hover:not(:disabled)::after,
-.activity-rail > .rail-update-slot:focus-visible::after {
+.rail-update-slot:hover:not(:disabled)::after,
+.rail-update-slot:focus-visible::after {
   background: color-mix(in srgb, var(--mx-text-accent) 28%, var(--mx-bg-layer-1));
 }
-.activity-rail > .rail-update-slot > svg:not(.rail-update-ring) {
+.rail-update-slot > svg:not(.rail-update-ring) {
   position: relative;
   z-index: 1;
 }
-.activity-rail > .rail-update-slot:disabled {
+.rail-update-slot:disabled {
   opacity: 0.5;
   cursor: default;
 }
 /* An update's news waits: nothing to act on, so no badge and the chrome glyphs' own weight. */
-.activity-rail > .rail-update-slot[data-kind="news"]::after {
+.rail-update-slot[data-kind="news"]::after {
   content: none;
 }
 .activity-rail > .rail-update-slot[data-kind="news"] > svg.lucide {
@@ -156,10 +155,6 @@
   stroke: var(--mx-text-accent);
   stroke-linecap: round;
 }
-.activity-rail > button.is-active,
-.activity-rail > button.selected {
-  color: var(--mx-text);
-}
 /* Selection grammar: a
    rounded tile inset in the cell carries hover and selection. */
 .activity-rail > button::before,
@@ -186,24 +181,23 @@
   isolation: isolate;
 }
 .activity-rail > button:hover::before,
-.activity-rail > button:focus-visible::before,
-.workbench-side-icon-bar.is-vertical > button:hover::before {
+.activity-rail > button:focus-visible::before {
   opacity: 1;
 }
-.activity-rail > button.is-active::before,
-.activity-rail > button.selected::before,
-.workbench-side-icon-bar.is-vertical > button.active::before {
+/* A tap leaves its hover on the button, which would read as an open More. */
+@media (hover: hover) {
+  .workbench-side-icon-bar.is-vertical > button:hover {
+    color: var(--mx-text);
+  }
+  .workbench-side-icon-bar.is-vertical > button:hover::before {
+    opacity: 1;
+  }
+}
+.workbench-side-icon-bar.is-vertical > button:is(.active, .is-active)::before {
   opacity: 1;
   background: var(--mx-rail-tile-active);
 }
-/* The destination list is this icon bar; its own cell rule outranks the
-   generic rail button rule above, so it carries the same measured 44px cell. */
-.activity-rail > .workbench-side-icon-bar.is-vertical,
-.activity-rail > nav.workbench-side-icon-bar.is-vertical {
-  display: flex;
-  flex-direction: column;
-  min-height: 44px;
-}
+/* Each section is this icon bar. */
 .workbench-side-icon-bar.is-vertical > button {
   position: relative;
   width: 47px;
@@ -213,34 +207,88 @@
   flex: 0 0 44px;
   padding: 0;
   border: 0;
+  border-radius: 0;
   color: inherit;
   background: transparent;
+  cursor: pointer;
+  transition: color var(--mx-motion-ink);
 }
-.workbench-side-icon-bar.is-vertical > button:hover,
-.workbench-side-icon-bar.is-vertical > button.active {
+.workbench-side-icon-bar.is-vertical > button:is(:focus-visible, .active, .is-active, .drag-lift-item) {
   color: var(--mx-text);
 }
-/* Keyboard focus is a quiet inset, distinct from the persistent active bar. */
+/* Keyboard focus is a quiet inset, distinct from the persistent active bar;
+   an item's rings its tile. */
 .activity-rail > button:focus-visible {
   box-shadow: var(--mx-list-focus-ring);
 }
-/* Reorder: the shared line and dot (drag-feedback.css) painted on the
-   button's top or bottom edge. */
-.workbench-side-icon-bar.is-vertical > button[data-drop-position="before"] {
-  background-position:
-    0 0,
-    0 3px;
-  background-size:
-    8px 8px,
-    100% 2px;
+.workbench-side-icon-bar.is-vertical > button:focus-visible {
+  outline: 0;
 }
-.workbench-side-icon-bar.is-vertical > button[data-drop-position="after"] {
-  background-position:
-    0 100%,
-    0 calc(100% - 3px);
-  background-size:
-    8px 8px,
-    100% 2px;
+html[data-mx-input="keyboard"] .workbench-side-icon-bar.is-vertical > button:focus-visible::before {
+  opacity: 1;
+  outline: 1px solid var(--mx-focus);
+}
+/* A held item (use-activity-rail-drag.ts) keeps its button in the document, out
+   of the column: the gap stands for it, at the place where letting go puts it.
+   On the way there the card stands for it. */
+.workbench-side-icon-bar.is-vertical > button[data-held] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.workbench-side-icon-bar.is-vertical > button[data-landing] {
+  opacity: 0;
+}
+/* Settings is held, which More does not take. */
+.workbench-side-icon-bar.is-vertical > button[data-refuses] {
+  opacity: var(--mx-op-disabled);
+}
+.rail-gap {
+  position: relative;
+  flex: none;
+  width: 47px;
+  pointer-events: none;
+}
+.rail-gap::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: var(--mx-radius-md);
+  background: color-mix(in srgb, var(--mx-text) 5%, transparent);
+}
+/* The shared line and dot (drag-feedback.css), only where letting go moves it. */
+.rail-gap[data-line]::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 4px);
+  left: 0;
+  right: 0;
+  height: 8px;
+  background:
+    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent) left / 8px 8px no-repeat,
+    linear-gradient(var(--mx-accent), var(--mx-accent)) center / 100% 2px no-repeat;
+}
+/* Over More the item leaves the rail: its room stays until it is let go. */
+.rail-gap[data-idle] {
+  opacity: 0;
+}
+/* What is held of a row in More: a cell with the item's icon, put under the
+   pointer (use-activity-rail-drag.ts); a lifted place would stand in the column. */
+.activity-rail > .rail-held-tile {
+  --lift-inset: 3px;
+  --lift-radius: var(--mx-radius-md);
+  position: fixed;
+  width: 47px;
+  height: 44px;
+  margin: -22px 0 0 -23.5px;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+}
+.rail-held-tile > svg {
+  width: 22px;
+  height: 22px;
 }
 /* Plain browser tab (no title band): the PC switcher heads the rail as one
    more 44px cell with the same tile grammar; the link dot rides the glyph's
@@ -316,20 +364,67 @@
   flex: 1 1 0;
   min-height: 0;
 }
-/* Short windows: the destination list is the ONLY part that yields. It
-   scrolls inside its own 48px floor, so the usage readout and Settings keep
-   whole cells at every window height. The shrink factor sits far above the
-   usage stack's so the nav absorbs the entire deficit first. */
+/* Short windows: the upper section yields first. It scrolls inside its own
+   one-cell floor, so the lower one keeps whole cells for as long as they fit
+   beside that. The shrink factor sits far above the lower section's, so the
+   upper one absorbs the entire deficit first. Only a rail without room for all
+   (data-short) clips: an item glides over the border between the two. */
 .activity-rail > .sidebar-primary-nav {
   min-height: 44px;
   flex: 0 1000 auto;
+}
+.activity-rail > .activity-rail-foot {
+  min-height: 0;
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.activity-rail > :is(.sidebar-primary-nav, .activity-rail-foot)[data-short] {
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: none;
 }
-.activity-rail > .sidebar-primary-nav::-webkit-scrollbar {
+.activity-rail > :is(.sidebar-primary-nav, .activity-rail-foot)[data-short]::-webkit-scrollbar {
   width: 0;
   height: 0;
+}
+
+/* More, beside the rail on a phone too, so that a row can be dragged onto it. */
+.dock-scm-context-menu.rail-more-menu {
+  min-width: 212px;
+}
+.rail-more-menu .codicon[class*="codicon-"] {
+  font-size: 16px;
+}
+.dock-scm-context-menu.rail-more-menu button.menu-separator {
+  margin-top: 9px;
+}
+.dock-scm-context-menu.rail-more-menu button.menu-separator::before {
+  top: -5px;
+}
+.rail-more-menu > .dock-scm-context-menu-row[data-lifted] {
+  --lift-radius: var(--mx-radius-md);
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu.rail-more-menu button[data-action-id] {
+  min-height: var(--mx-touch);
+  gap: 14px;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .dock-scm-context-menu.rail-more-menu button.dock-scm-context-pin {
+  flex-basis: var(--mx-touch);
+  min-height: var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] .rail-more-menu :is(.dock-scm-context-icon, .dock-scm-context-icon > svg) {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .rail-more-menu .codicon[class*="codicon-"] {
+  font-size: 20px;
+}
+html[data-mixdog-mobile-tabs] .rail-more-menu .dock-scm-context-pin svg {
+  width: 18px;
+  height: 18px;
 }
 
 .workbench-side-panel {

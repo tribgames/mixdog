@@ -2,7 +2,8 @@ import { Lock, LockOpen, SquareTerminal } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ShellPrompt, ShellPromptAction } from '../../../../packages/protocol/src/index.ts';
 import { useApprovalDecision } from './ApprovalCard';
-import { type ApprovalButton, ApprovalPrompt, ApprovalTop, ApprovalWords, spelled } from './approval-prompt';
+import { type ApprovalButton, ApprovalPrompt, ApprovalRaw, ApprovalWords, spelled } from './approval-prompt';
+import { ComposerNotice, ComposerNoticeButton } from './ComposerNotice';
 import { useConversationReleaseHold } from './conversation-release';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
@@ -43,6 +44,17 @@ function promptTitle({ interactive, kind }: ShellPrompt, elsewhere: boolean): st
 /** The two words a `yesNo` question names in its brackets, as it spells them: that is what each button types. */
 const yesNoWords = (question: string): string[] =>
   /[[(]\s*(y\w*)\s*[/,|]\s*(n\w*)\s*[)\]]/i.exec(question)?.slice(1) ?? [];
+
+const LISTED_ANSWER = /^\W*(?:\d{1,2}|[a-z])[\])}.:]\s/i;
+
+/** The answers the program lists right over its question ("1) React"). */
+function listedAnswers(output: readonly string[]): readonly string[] {
+  const other = output.findLastIndex((line) => !LISTED_ANSWER.test(line));
+  return output.slice(other + 1);
+}
+
+/** What the command is for in its agent's words, or its first line. */
+const purpose = ({ description, command }: ShellPrompt): string => description || command.trim().split('\n', 1)[0];
 
 function fieldName(kind: ShellPrompt['kind'], hidden: boolean): string {
   if (kind === 'password') return t('Password');
@@ -92,7 +104,7 @@ export function ShellPromptCard({
     void decide({ secret: value });
   };
 
-  const stop: ApprovalButton = { label: t('Stop command'), onClick: act('stop') };
+  const stop: ApprovalButton = { label: t('Stop command'), aside: true, onClick: act('stop') };
   const close: ApprovalButton = { label: t('Close'), deny: true, onClick: act('dismiss') };
   const asksField = interactive && !elsewhere && (secret || kind === 'text');
   let buttons: ApprovalButton[] = [stop, close];
@@ -101,9 +113,12 @@ export function ShellPromptCard({
       buttons.push({ label: t('Run again'), tone: 'primary', onClick: act('runInteractively') });
   } else if (kind === 'yesNo') {
     const [yes, no] = yesNoWords(prompt.question);
+    // One that may not be asking can be put away unanswered.
+    const unsure = prompt.certainty === 'maybe';
     buttons = [
       stop,
-      { label: t('No'), deny: true, onClick: answer(no) },
+      ...(unsure ? [close] : []),
+      { label: t('No'), deny: !unsure, onClick: answer(no) },
       { label: t('Yes'), tone: 'primary', onClick: answer(yes) },
     ];
   } else if (kind === 'key') buttons.push({ label: t('Continue'), tone: 'primary', onClick: answer('') });
@@ -111,10 +126,7 @@ export function ShellPromptCard({
 
   const other = prompt.originThreadId && prompt.originThreadId !== hostSessionId ? prompt.originThreadId : '';
   const requester = useSessionTitle(other, t('Session'));
-  // Where the answer goes stands first: a long command is cut at its end.
-  const quiet = spelled(
-    [secret ? t('Goes to this command only') : '', prompt.cwd, prompt.command].filter(Boolean).join(' · ')
-  );
+  const answers = listedAnswers(output);
   const name = fieldName(kind, hidden);
   const LockMark = hidden ? Lock : LockOpen;
   return (
@@ -133,20 +145,12 @@ export function ShellPromptCard({
       kind="terminal"
       agentMode={agentMode}
     >
-      <ApprovalTop>
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard reaches what the line cuts, as a press does. */}
-        <p className="approval-quiet" data-tooltip={quiet} data-tooltip-press="" tabIndex={0}>
-          {quiet}
-        </p>
-      </ApprovalTop>
-      {output.length > 0 && (
-        <ApprovalWords form="mono">
-          <pre className="approval-detail">{spelled(output.join('\n'))}</pre>
-        </ApprovalWords>
-      )}
-      <p id={questionId} className="approval-text">
-        {spelled(prompt.question)}
-      </p>
+      <p className={prompt.description ? 'approval-text' : 'approval-quiet'}>{spelled(purpose(prompt))}</p>
+      <ApprovalWords form="mono" className="shell-prompt-question">
+        <pre id={questionId} className="approval-detail">
+          {spelled([...answers, prompt.question].join('\n'))}
+        </pre>
+      </ApprovalWords>
       {!interactive && (
         <p className="approval-note">
           {t("It can't take an answer as it runs now.")}
@@ -190,6 +194,36 @@ export function ShellPromptCard({
           </span>
         </div>
       )}
+      {asksField && hidden && (
+        <p className="approval-note">{t('Goes to this command only and stays out of the conversation')}</p>
+      )}
+      <ApprovalRaw
+        label={t('Command and recent output')}
+        text={[prompt.cwd, prompt.command, ...(output.length > 0 ? ['', ...output] : [])].join('\n')}
+      />
     </ApprovalPrompt>
+  );
+}
+
+/** A command that may be asking, told over the composer, which goes on taking messages; its card comes up on a press. */
+export function ShellPromptNotice({ prompt, onOpen }: { prompt: ShellPrompt; onOpen(): void }) {
+  const textId = useId();
+  const inline = usePhoneSurfaceMarked();
+  const heading = t('May be waiting for input');
+  const words = spelled(purpose(prompt));
+  return (
+    <ComposerNotice
+      className="composer-command-card"
+      inline={inline}
+      aria-label={heading}
+      title={words}
+      heading={heading}
+      guide={words}
+      textId={textId}
+    >
+      <ComposerNoticeButton icon="shell-prompt" aria-describedby={textId} onClick={onOpen}>
+        {t('View')}
+      </ComposerNoticeButton>
+    </ComposerNotice>
   );
 }

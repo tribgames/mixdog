@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::tool_primitives::is_self_mcp_tool_name;
 use crate::tool_primitives::parse_mcp_tool_name;
+use crate::tool_primitives::said_of_command;
 
 const MAX_SUMMARY: usize = 72;
 
@@ -58,7 +59,7 @@ fn summarize(name: &str, args: &Value) -> Option<Value> {
         "find" => pick(&["query", "fuzzy", "path"]),
         "glob" => join_maybe(args.get("pattern").filter(|value| !value.is_null())).or_else(|| pick(&["path"])),
         "grep" => join_maybe(args.get("pattern").filter(|value| !value.is_null())),
-        "shell" => pick(&["command"]),
+        "shell" => said_of_command(args).map(Value::from).or_else(|| pick(&["command"])),
         _ => None,
     }
 }

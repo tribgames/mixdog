@@ -1,5 +1,12 @@
 import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
-import { normalizeActivityRailPins, storedPinsState, type ActivityRailPinsState } from '../shared/activity-rail-pins';
+import {
+  normalizeActivityRailLayout,
+  savedActivityRailState,
+  storedActivityRailState,
+  writeActivityRailLayout,
+  type ActivityRailState,
+} from '../shared/activity-rail-layout';
+import { normalizeActivityRailPins } from '../shared/activity-rail-pins';
 import { normalizeDesktopFeedback } from '../shared/contract-feedback';
 import { desktopSettingPath, desktopSettingsFromConfig } from '../shared/desktop-settings';
 import { markdownDefaultViewSetting } from '../shared/editor-settings';
@@ -28,6 +35,7 @@ import { shownOncePath } from '../shared/shown-once';
 import { phoneCallError } from './remote-protocol-scm';
 import type { NodeCall, PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
 import { record } from './record-utils';
+import { remoteConnectionInterruptedError } from './remote-connection-state';
 
 type Client = ProtocolClient<SessionFold>;
 
@@ -64,14 +72,50 @@ async function answeredConfigTree(source: ClientSource, subtree: string): Promis
 /** Node's phone read a refused call as an `Error` carrying the host's text (remote-shim-dispatch.ts:165-178). */
 const refused = (text: string): Error => new Error(text);
 
-async function updatePins(pins: unknown, host: PhoneProtocolHost): Promise<ActivityRailPinsState> {
+/** The held rail, once the connection has the config (a boot read leaves before it does) and `wanted` takes it. Lost with the
+ *  connection, as any call. */
+function heldRail(
+  client: Client,
+  wanted: (state: ActivityRailState | null) => boolean = () => true
+): Promise<ActivityRailState | null> {
+  return new Promise((resolve, reject) => {
+    const end = (settle: () => void): void => {
+      offStore();
+      offEvents();
+      settle();
+    };
+    const check = (): void => {
+      if (!client.store.appFeed()) return;
+      void configTree(boundTo(client), 'desktop').then(
+        (tree) => {
+          const state = storedActivityRailState(tree);
+          if (wanted(state)) end(() => resolve(state));
+        },
+        (error: unknown) => end(() => reject(error))
+      );
+    };
+    const offStore = client.store.subscribe((change) => {
+      if (
+        change.type === 'appSnapshot' ||
+        (change.type === 'section' && change.section === 'config' && change.key === 'desktop')
+      )
+        check();
+    });
+    const offEvents = client.on((event) => {
+      if (event.type === 'status' && event.status.state !== 'ready')
+        end(() => reject(remoteConnectionInterruptedError()));
+    });
+    check();
+  });
+}
+
+async function updatePins(pins: unknown, host: PhoneProtocolHost): Promise<ActivityRailState> {
   // settings-store.ts:274-275: the list is checked before anything is written.
   if (!normalizeActivityRailPins(pins)) throw refused('Activity rail pins must be an array of supported destinations.');
   const reply = record(
     await host.client().call('config/value/write', { path: 'desktop.activityRailPins', value: pins } as never)
   );
-  const values = reply.values;
-  const state = storedPinsState(Array.isArray(values) ? values[0] : undefined);
+  const state = savedActivityRailState(reply);
   if (!state) throw refused('The config write did not return valid activity rail pins.');
   return state;
 }
@@ -91,7 +135,7 @@ function followPins(host: PhoneProtocolHost, client: Client): () => void {
     void configTree(boundTo(client), 'desktop').then(
       (tree) => {
         if (closed || mine !== latest) return;
-        const state = storedPinsState(record(tree).activityRailPins);
+        const state = storedActivityRailState(tree);
         if (!announce) told = state?.revision ?? 0;
         else if (state && state.revision !== told) {
           told = state.revision;
@@ -190,10 +234,22 @@ const calls: Record<string, NodeCall> = {
     const saved = await request(host, 'config/value/write', { path, value: enabled, announce: 'desktop' });
     return desktopSettingsFromConfig(record(saved).config);
   }),
-  readActivityRailPins: async (_params, host) =>
-    storedPinsState(record(await configTree(host, 'desktop')).activityRailPins),
+  readActivityRailPins: (_params, host) => heldRail(host.client()),
   // remote-methods.ts:915: a phone's update never initializes; only its first argument reaches the store.
   updateActivityRailPins: ([pins], host) => updatePins(pins, host),
+  updateActivityRailLayout: ([layout, revision], host) => {
+    const client = host.client();
+    const base = Number(revision);
+    return writeActivityRailLayout(
+      (method, params) => client.call(method as never, params as never),
+      // A phone may not read the config: the rail that outdated `base` is held already or on its way.
+      () => heldRail(client, (state) => (state?.revision ?? 0) !== base),
+      normalizeActivityRailLayout(layout),
+      base
+    );
+  },
+  // An older host may hold a layout a newer one left in its config: only the flag says it writes one.
+  activityRailMovesAll: (_params, host) => host.client().server?.capabilities?.remote?.activityRailLayout === true,
   readMarkdownDefaultView: call(async (_args, host) =>
     markdownDefaultViewSetting(record(record(await answeredConfigTree(host, 'desktop')).editor).markdownDefaultView)
   ),

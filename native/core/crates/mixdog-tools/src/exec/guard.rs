@@ -114,7 +114,7 @@ pub(super) fn command_texts(command: &str) -> Vec<String> {
 /// outside arithmetic, its delimiter the word after it with quotes and escapes removed, and its body runs from the next line to a
 /// line that is exactly that word (after leading tabs for `<<-`); a here-string's ends at a line starting with its quote and `@`.
 /// An unclosed one runs to the end.
-fn without_data(text: &str, powershell: bool) -> String {
+pub(super) fn without_data(text: &str, powershell: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
     let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<(String, bool)>::new());
     let (mut i, mut escaped, mut last_literal, mut arithmetic) = (0, false, false, 0usize);

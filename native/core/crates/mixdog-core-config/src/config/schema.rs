@@ -8,7 +8,8 @@ use super::notifications;
 
 pub(crate) const DEFAULT_ACTIVITY_RAIL_PINS: &[&str] = &["sessions", "agents", "schedules", "workflows", "projects", "extensions", "skills"];
 
-const ACTIVITY_RAIL_PIN_IDS: &[&str] =
+/// Frozen: a 1.5.9 client drops a pin list that holds any other id. The rail's other items are in `activity_rail` alone.
+pub(super) const ACTIVITY_RAIL_PIN_IDS: &[&str] =
     &["sessions", "agents", "schedules", "workflows", "projects", "extensions", "skills", "source-control", "search", "webhooks", "studio"];
 
 pub const NOTIFICATION_VOLUME_DEFAULT: i64 = 100;
@@ -29,8 +30,10 @@ pub(crate) enum Kind {
     IntChoice(&'static [i64]),
     Choice(&'static [&'static str]),
     String,
-    /// A list of activity-rail destinations; stored with a revision (see `Config::write`).
+    /// A list of activity-rail destinations; stored with a revision (see `activity_rail`).
     Pins,
+    /// The whole activity rail, made from the revision it names (see `activity_rail`).
+    RailLayout,
     /// A site-permission policy; stored normalized (see `browser_permissions`).
     BrowserPermissions,
     /// `{enabled, profileId}`; always stored, so an explicit "off" never falls back to the on
@@ -94,6 +97,7 @@ pub(crate) fn registry() -> Vec<Key> {
         // The application UI always uses native scale: the only accepted factor is the default.
         key("desktop.zoom", Kind::IntChoice(&[1]), int(1)),
         key("desktop.activityRailPins", Kind::Pins, None),
+        key("desktop.activityRailLayout", Kind::RailLayout, None),
         key("desktop.browserPermissions", Kind::BrowserPermissions, None),
         key("desktop.browserCookieAutoImport", Kind::CookieAutoImport, None),
         key("desktop.editor.markdownDefaultView", Kind::MarkdownView, None),
@@ -149,6 +153,7 @@ pub(crate) fn expected(kind: Kind) -> String {
         Kind::Once => "true".into(),
         Kind::Highest => "semantic version".into(),
         Kind::Pins => "Activity rail pins must be an array of supported destinations.".into(),
+        Kind::RailLayout => "{upper, lower, hidden, revision}: every activity rail item placed once, settings never hidden".into(),
         Kind::MarkdownView => "any value".into(),
         Kind::BrowserPermissions => "site permission policy object".into(),
         Kind::CookieAutoImport => "{enabled: boolean, profileId: a Chrome profile directory name of at most 120 \
@@ -178,6 +183,7 @@ pub(crate) fn accepts(kind: Kind, value: &Value) -> bool {
             stored_notifications(kind, value).is_some()
         }
         Kind::Pins => normalize_pins(value).is_some(),
+        Kind::RailLayout => super::activity_rail::accepts_layout(value),
         Kind::MarkdownView | Kind::Any => true,
     }
 }
@@ -230,6 +236,7 @@ pub(crate) const DESKTOP_WRITER_PATHS: &[&str] = &[
     "desktop.sessionAutoDeleteDays",
     "desktop.browserPermissions",
     "desktop.activityRailPins",
+    "desktop.activityRailLayout",
     "desktop.browserCookieAutoImport",
 ];
 

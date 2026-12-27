@@ -554,6 +554,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
         goalIsland={goalIsland}
         goalSubmissionId={submission.goalSubmissionId}
         approval={island.approval}
+        commandInput={island.commandInput}
         question={island.question}
         islandFlash={island.islandFlash}
         quotaCard={island.quotaCard}

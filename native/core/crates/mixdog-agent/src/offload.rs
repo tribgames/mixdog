@@ -25,6 +25,7 @@ const PREVIEW: usize = 512;
 const GIT_PREVIEW: usize = 8_000;
 
 /// A stored artifact: content-addressed, verified, owner-only.
+#[derive(Clone)]
 pub struct Artifact {
     /// The path as shown to the model by an offload pointer (Node `normalizeOutputPath`).
     pub display_path: String,

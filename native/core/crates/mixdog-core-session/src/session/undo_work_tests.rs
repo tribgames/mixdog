@@ -281,6 +281,36 @@ impl TurnSessions for NoopTurnSessions {
     }
 }
 
+pub(super) fn exec_runtime(dir: &std::path::Path, notifier: Option<Arc<dyn mixdog_tools::exec::TaskNotifier>>) -> Arc<ExecRuntime> {
+    let tokens = mixdog_rt::testing::tokens();
+    ExecRuntime::new(ExecConfig {
+        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
+        lanes: IoLanes {
+            interactive: tokens.interactive_io,
+            durability: tokens.durability_io,
+            maintenance: tokens.maintenance_io,
+            spawn: tokens.spawn_io,
+            pty: tokens.pty_io,
+        },
+        spill_dir: dir.join("spill"),
+        data_dir: Some(dir.join("data")),
+        skill_launcher_dir: None,
+        notifier,
+        survivors: None,
+        wake: WakeHub::new(),
+        policy: Arc::new(mixdog_tools::policy::exec::NodeCommandPolicy),
+        elevation: Arc::new(OsPromptElevation),
+        oem: None,
+        skill_runtime: None,
+        shell: Arc::new(FixedShell("/bin/sh".into())),
+        script_syntax: Arc::new(DummySyntax),
+        windows: false,
+        powershell: false,
+        warm_standby: false,
+        now_ms: Arc::new(|| 1_700_000_000_000),
+    })
+}
+
 struct UndoHarness {
     rig: crate::session::testing::Rig,
     directory: Arc<SessionDirectory>,
@@ -317,32 +347,7 @@ impl UndoHarness {
             JobStarter::new(board.clone(), sessions.clone(), Arc::new(NoopTurnSessions), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
 
         let processes = Arc::new(ControlledProcesses::default());
-        let exec_runtime = ExecRuntime::new(ExecConfig {
-            tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
-            lanes: IoLanes {
-                interactive: tokens.interactive_io,
-                durability: tokens.durability_io,
-                maintenance: tokens.maintenance_io,
-                spawn: tokens.spawn_io,
-                pty: tokens.pty_io,
-            },
-            spill_dir: dir.path().join("spill"),
-            data_dir: Some(dir.path().join("data")),
-            skill_launcher_dir: None,
-            notifier: Some(directory.clone()),
-            survivors: None,
-            wake: WakeHub::new(),
-            policy: Arc::new(mixdog_tools::policy::exec::NodeCommandPolicy),
-            elevation: Arc::new(OsPromptElevation),
-            oem: None,
-            skill_runtime: None,
-            shell: Arc::new(FixedShell("/bin/sh".into())),
-            script_syntax: Arc::new(DummySyntax),
-            windows: false,
-            powershell: false,
-            warm_standby: false,
-            now_ms: Arc::new(|| 1_700_000_000_000),
-        });
+        let exec_runtime = exec_runtime(dir.path(), Some(directory.clone()));
         exec_runtime.set_provenance(provenance.clone());
         let shells = Arc::new(ShellControl::new(exec_runtime.clone(), processes.clone()));
         let shell_tool = ShellTool::new(exec_runtime.clone());

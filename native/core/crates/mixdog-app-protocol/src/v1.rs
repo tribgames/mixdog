@@ -209,6 +209,10 @@ pub struct RemoteCapabilities {
     /// without it takes one of three digits and gives a terminal asked for under another id one of its own.
     #[serde(default)]
     pub terminal_numbers: bool,
+    /// `desktop.activityRailLayout` is written: every item of the activity rail moves. A core without it stores the pins alone, even
+    /// where its config still holds a layout.
+    #[serde(default)]
+    pub activity_rail_layout: bool,
     /// The encrypted HTTP media lane.
     pub media_e2ee: bool,
 }

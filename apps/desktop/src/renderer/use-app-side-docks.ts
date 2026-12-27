@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
-import { useActivityRailPins } from './use-activity-rail-pins';
+import { activityRailPinsOf } from '../shared/activity-rail-layout';
+import { useActivityRailLayout } from './use-activity-rail-layout';
 import { useBrowserFeatureInstalled } from './browser-feature-install';
 import { isSshConnectionWindow } from './desktop-connection';
 import {
@@ -52,8 +53,8 @@ interface AppSideDockOptions {
 type ActiveSideViews = Record<WorkbenchSide, WorkbenchSideViewId | null>;
 
 function useActiveSideViews(layout: Parameters<typeof initialActiveWorkbenchSideViews>[0]) {
-  const { pins: railPins } = useActivityRailPins();
-  const startSideViews = initialActiveWorkbenchSideViews(layout, railPins);
+  const { layout: rail } = useActivityRailLayout();
+  const startSideViews = initialActiveWorkbenchSideViews(layout, activityRailPinsOf(rail));
   const startSideViewsRef = useRef(startSideViews);
   startSideViewsRef.current = startSideViews;
   const [pickedSideViews, setPickedSideViews] = useState<ActiveSideViews | null>(null);

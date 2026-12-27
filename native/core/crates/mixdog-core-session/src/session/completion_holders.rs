@@ -1,7 +1,7 @@
 //! Who can still deliver a completion to a session. A completion receipt (`mixdog_store::completion_receipts`) is asked
 //! about only by the producer of its execution delivering the result again: the agent board re-announcing a finished job, a
-//! restart notice retried until it is stored, a shell job this runtime holds. A session keeps a receipt while one of them
-//! holds the execution and lets it go after.
+//! restart notice retried until it is stored, a background tool call or shell job this runtime holds. A session keeps a
+//! receipt while one of them holds the execution and lets it go after.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -57,10 +57,11 @@ pub(crate) async fn held_receipts(holders: &dyn HeldCompletions, owner: &ThreadI
     }
 }
 
-/// The daemon's producers: the agent rows and board, and the shell runtime.
+/// The daemon's producers: the agent rows and board, the tool calls that went to the background, and the shell runtime.
 pub struct ProducerHolds {
     pub registry: Arc<AgentRegistry>,
     pub board: JobBoard,
+    pub calls: JobBoard,
     pub shells: Arc<ExecRuntime>,
 }
 
@@ -76,6 +77,7 @@ impl HeldCompletions for ProducerHolds {
             }
         }
         held.extend(self.board.held_by(owner.as_str()));
+        held.extend(self.calls.held_by(owner.as_str()));
         Holding::Held(held)
     }
 }

@@ -173,7 +173,10 @@ export function actionLabel(action: string): string {
   return labels[action] || t('Tool approval required');
 }
 
-const COMMAND_TOOLS = ['shell', 'bash', 'powershell', 'exec', 'run_command'];
+const COMMAND_TOOLS = [
+  ...['shell', 'bash', 'powershell', 'exec', 'run_command'],
+  ...['bash_session', 'shell_command', 'run', 'runcommand', 'run_terminal_cmd'],
+];
 const EDIT_TOOLS = ['edit', 'write', 'multi_edit', 'apply_patch', 'patch', 'notebook_edit'];
 const WEB_TOOLS = ['web_fetch', 'web_search', 'fetch', 'http'];
 
@@ -195,6 +198,23 @@ export function toolActionNoun(name: string): string {
 /** The app's own tool a call goes to; '' for an external agent's, whose names are its own. */
 const ownTool = (approval: Approval): string => (approval.agent ? '' : String(approval.name || ''));
 
+/** The kind of work a call does. An external agent names its tools its own way: what it sends says that it is a command.
+ *  `terminal` is a command of another CLI, but for the side terminal's own calls, which have an `action`. */
+function callKind(approval: Approval): ReturnType<typeof toolKind> {
+  const name = String(approval.name || '');
+  const args = asRecord(approval.args);
+  const foreign = approval.agent || (name.toLowerCase() === 'terminal' && args?.action === undefined);
+  return toolKind(name) || (foreign && typeof args?.command === 'string' ? 'command' : '');
+}
+
+/** What a call sends, less what the model says a command does: a command is asked about by itself. */
+function sentArgs(approval: Approval): unknown {
+  const args = asRecord(approval.args);
+  if (!args || callKind(approval) !== 'command') return approval.args;
+  const { description: _said, ...sent } = args;
+  return sent;
+}
+
 /** A tool call as the card asks about it. */
 function toolQuestion(approval: Approval): string {
   const name = String(approval.name || '');
@@ -203,8 +223,7 @@ function toolQuestion(approval: Approval): string {
     if (args?.action !== 'save_automation') return t('Change this setting?');
     return args.automationKind === 'webhook' ? t('Save this webhook?') : t('Save this schedule?');
   }
-  // An external agent names its tools its own way; what it sends says that it is a command.
-  const kind = toolKind(name) || (approval.agent && typeof args?.command === 'string' ? 'command' : '');
+  const kind = callKind(approval);
   if (kind === 'command') return t('Run this command?');
   if (kind === 'edit') return t('Edit this file?');
   if (name.toLowerCase() === 'web_search') return t('Search the web for this?');
@@ -515,10 +534,10 @@ export function approvalCardModel(approval: Approval) {
   const signIn = signInRequest(kind, kind === 'secret' ? secret : takeover);
   let sends: SentDetail = { text: '' };
   if (switchCard) sends = switchCard.sends;
-  else if (kind === 'approval' && !office) sends = approvalDetail(approval.args, text, ownTool(approval));
+  else if (kind === 'approval' && !office) sends = approvalDetail(sentArgs(approval), text, ownTool(approval));
   // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
   else if (details.command) {
-    const { command: _words, ...rest } = args ?? {};
+    const { command: _words, ...rest } = asRecord(sentArgs(approval)) ?? {};
     sends = { text: toolActivityRedactInlineSecrets(details.command.trim(), rest), rest };
   }
   return {

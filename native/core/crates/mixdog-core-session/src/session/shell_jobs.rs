@@ -31,6 +31,7 @@ use mixdog_core_base::support::wrong_method;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_spawn::tasks::ShellJobRow;
 use mixdog_tools::exec::ShellControl;
+use mixdog_tools::exec::StoppableJob;
 use serde_json::Value;
 use serde_json::json;
 
@@ -108,7 +109,7 @@ fn row_json(row: &ShellJobRow) -> Value {
     let mut job = serde_json::Map::new();
     job.insert("taskId".into(), json!(row.task_id));
     job.insert("command".into(), json!(mixdog_js::js_trim(&row.command)));
-    job.insert("label".into(), json!(mixdog_tools::exec::row_label(&row.command, row.powershell)));
+    job.insert("label".into(), json!(row.label));
     job.insert("cwd".into(), json!(mixdog_js::js_trim(&row.cwd)));
     job.insert("startedAt".into(), json!(row.started_at_ms));
     if row.termination_unconfirmed {
@@ -313,7 +314,8 @@ impl DomainService for ShellJobsService {
                 let params: ThreadListStoppableShellJobsParams = decode(&req)?;
                 let jobs: Vec<Value> = match &params.thread_id {
                     Some(thread) => {
-                        self.shells.list_stoppable(thread).into_iter().map(|job| json!({ "taskId": job.task_id, "command": job.command })).collect()
+                        let row = |job: StoppableJob| json!({ "taskId": job.task_id, "command": job.command, "label": job.label });
+                        self.shells.list_stoppable(thread).into_iter().map(row).collect()
                     }
                     None => Vec::new(),
                 };
@@ -486,7 +488,7 @@ mod tests {
                 command: command.into(),
                 cwd: cwd.into(),
                 owner: owner.map(str::to_owned),
-                powershell: false,
+                label: command.into(),
                 foreground: false,
                 process: None,
                 started_at_ms: 1_767_323_000_000,
@@ -616,7 +618,7 @@ mod tests {
                 command: "new-cmd".into(),
                 cwd: "/other".into(),
                 owner: Some("live-owner".into()),
-                powershell: false,
+                label: "new-cmd".into(),
                 foreground: false,
                 process: None,
                 started_at_ms: 1_767_323_000_001,

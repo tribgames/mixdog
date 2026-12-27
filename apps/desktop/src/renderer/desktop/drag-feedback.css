@@ -172,6 +172,20 @@
 .drag-lift-card[data-cut] > .drag-lift-face {
   mask-image: linear-gradient(#000 calc(100% - 64px), transparent);
 }
+/* The name beside a card that pictures no text. */
+.drag-lift-name {
+  position: absolute;
+  left: calc(100% + 8px);
+  padding: 6px 8px;
+  border: var(--mx-popup-border);
+  border-radius: var(--mx-radius-sm);
+  color: var(--mx-text);
+  background: var(--mx-popup-bg);
+  box-shadow: var(--mx-popup-shadow);
+  font-size: var(--mx-font-meta);
+  line-height: 16px;
+  white-space: nowrap;
+}
 .drag-lift-shell {
   display: contents !important;
 }

@@ -1,5 +1,5 @@
-//! The skills a conversation loaded, across a compaction: a body stays only with the load the tail keeps, every other
-//! skill becomes one line that asks for its reload.
+//! The skills a conversation loaded, across a compaction: a text stays with the load the tail keeps, those loaded last come
+//! back as they are on disk within their room, and every other skill becomes one line that asks for its reload.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,15 +7,24 @@ use async_trait::async_trait;
 use mixdog_core_api::domain::provider::{Content, ToolCall};
 use mixdog_js::js_trim;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
+use super::estimate::MessageMeter;
+use super::file_restore::RestoreTime;
 use super::messages::call_arguments;
-use crate::message::{AgentMessage, Source};
+use crate::message::{AgentMessage, Source, ToolKind};
 use crate::native_search::NativeDefinitions;
 use crate::skill_update::latest_skill_bodies;
 
 const LOADED: &str = "Loaded skill: ";
 const LOADED_BUILTIN: &str = "Loaded built-in skill: ";
 const GONE: &str = "its instructions are no longer in this conversation. Load it again with the Skill tool before any work it covers.";
+/// The compactions in a row that carry a skill's text with nothing loading it again. Nothing in a conversation tells whether
+/// the work still follows it; after these a line asks for its reload.
+const MAX_CARRIED: u64 = 3;
+/// In a restored text's `meta`: how many compactions have carried it.
+const CARRIED: &str = "carried";
+const RESTORED_LOAD: &str = "skill-restore-";
 
 /// The current delivery after enablement and scope checks. Preview resolves the body but leaves `result` unset so
 /// existing native payloads are not rewritten.
@@ -82,29 +91,73 @@ fn gone_result(name: &str, summary: &str) -> String {
     format!("{lead}{name}, but {GONE}{tools}")
 }
 
+fn times_carried(body: &AgentMessage) -> u64 {
+    body.stored.as_ref().and_then(|row| row.get("meta")?.get(CARRIED)?.as_u64()).unwrap_or_default()
+}
+
+fn restored_body(skill: &CurrentSkill, carried: u64) -> AgentMessage {
+    crate::message_row::message_of(&json!({ "role": "user", "content": skill.body, "meta": { "source": "skill", CARRIED: carried } })).expect("skill row")
+}
+
+/// One step that loads again those of `skills` whose load told of tools: their definitions stand in its results.
+fn restored_loads(skills: &[(&str, &CurrentSkill)]) -> Vec<AgentMessage> {
+    let mut definitions = NativeDefinitions::default();
+    let (mut calls, mut results) = (Vec::new(), Vec::new());
+    for (name, skill) in skills {
+        let Some(result) = skill.result.as_ref().filter(|result| result.native.is_some() || result.summary.contains('\n')) else { continue };
+        let digest = Sha256::digest(name.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect::<String>();
+        let id = format!("{RESTORED_LOAD}{digest}");
+        let mut row = AgentMessage::tool_text(&id, &result.summary, ToolKind::Normal);
+        row.message.native_tool_search = result.native.clone().and_then(|native| definitions.take_new(native));
+        calls.push(ToolCall { id, name: "Skill".to_owned(), arguments: json!({ "name": name }), native_type: None });
+        results.push(row);
+    }
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let mut step = AgentMessage::assistant("", calls);
+    step.source = Some(Source::CompactSkillRestore);
+    std::iter::once(step).chain(results).collect()
+}
+
+/// A row of the step an earlier compaction wrote to load skills again: the next one writes its own.
+pub(super) fn is_restored_load(message: &AgentMessage) -> bool {
+    let restored = |id: &str| id.starts_with(RESTORED_LOAD);
+    message.tool_call_id().is_some_and(restored) || (!message.tool_calls().is_empty() && message.tool_calls().iter().all(|call| restored(&call.id)))
+}
+
 /// The skill each loader call of `messages` names, and whether the older viewer was called.
 fn loader_calls(messages: &[AgentMessage]) -> HashMap<String, (String, bool)> {
     let calls = messages.iter().flat_map(|m| m.tool_calls()).filter(|call| is_loader(call));
     calls.map(|call| (call.id.clone(), (skill_name(call), call.name == "skill_view"))).collect()
 }
 
+struct LoadedSkill {
+    name: String,
+    /// The compactions that carried its text since it was last loaded; `None` where a line stands for it.
+    carried: Option<u64>,
+}
+
 pub(super) struct SkillState {
+    /// `None` for a skill that is gone; one that could not be read in time is not here.
     current: HashMap<String, Option<CurrentSkill>>,
     /// Every skill loaded so far, by its latest load.
-    loaded: Vec<String>,
+    loaded: Vec<LoadedSkill>,
+    /// The names of those whose text the rebuild brings back beside its tail.
+    restored: Vec<String>,
 }
 
 impl SkillState {
-    pub(super) async fn read(live: &[AgentMessage], resolver: Option<&dyn CurrentSkills>, preview: bool) -> Result<Self, String> {
-        let mut loaded: Vec<String> = Vec::new();
-        let mut load = |name: &str| {
-            loaded.retain(|existing| existing != name);
-            loaded.push(name.to_owned());
+    pub(super) async fn read(live: &[AgentMessage], resolver: Option<&dyn CurrentSkills>, preview: bool, time: &RestoreTime) -> Self {
+        let mut loaded: Vec<LoadedSkill> = Vec::new();
+        let mut load = |name: &str, carried: Option<u64>| {
+            loaded.retain(|existing| existing.name != name);
+            loaded.push(LoadedSkill { name: name.to_owned(), carried });
         };
         let mut calls = HashMap::new();
         for message in live {
             if let Some(name) = reload_name(message) {
-                load(name);
+                load(name, None);
             }
             calls.extend(message.tool_calls().iter().filter(|call| is_loader(call)).map(|call| (call.id.as_str(), call)));
             if let Some(call) = message.tool_call_id().and_then(|id| calls.get(id))
@@ -112,20 +165,24 @@ impl SkillState {
             {
                 let name = skill_name(call);
                 if !name.is_empty() {
-                    load(&name);
+                    load(&name, Some(0));
                 }
             }
             for body in latest_skill_bodies(std::slice::from_ref(message)) {
-                load(&body.name);
+                load(&body.name, Some(times_carried(message)));
             }
         }
         let mut current = HashMap::new();
         if let Some(resolver) = resolver {
-            for name in &loaded {
-                current.insert(name.clone(), resolver.resolve(name, preview).await?);
+            for skill in &loaded {
+                match time.within(resolver.resolve(&skill.name, preview)).await {
+                    Some(Ok(found)) => drop(current.insert(skill.name.clone(), found)),
+                    Some(Err(error)) => tracing::warn!(skill = %skill.name, %error, "could not read a skill for the compaction"),
+                    None => tracing::warn!(skill = %skill.name, "a skill was not read in time for the compaction"),
+                }
             }
         }
-        Ok(Self { current, loaded })
+        Self { current, loaded, restored: Vec::new() }
     }
 
     /// Keep execution call/result pairing, but don't carry stale instructions, reload reminders,
@@ -145,7 +202,7 @@ impl SkillState {
         });
         let calls = loader_calls(tail);
         let held = self.held(tail);
-        let mut definitions = NativeDefinitions::default();
+        let mut definitions = NativeDefinitions::held(&self.restored_rows());
         for message in tail.iter_mut() {
             if let Some((name, legacy)) = message.tool_call_id().and_then(|id| calls.get(id))
                 && !name.is_empty()
@@ -178,8 +235,13 @@ impl SkillState {
         }
     }
 
-    /// The skills whose instructions stand in `tail`: as a message of their own, or whole in an older viewer's result.
+    /// The skills whose instructions stand in the rebuild: those restored, and those `tail` holds.
     fn held(&self, tail: &[AgentMessage]) -> HashSet<String> {
+        self.in_tail(tail).into_iter().chain(self.restored.iter().cloned()).collect()
+    }
+
+    /// The skills whose instructions stand in `tail`: as a message of their own, or whole in an older viewer's result.
+    fn in_tail(&self, tail: &[AgentMessage]) -> HashSet<String> {
         let calls = loader_calls(tail);
         let inline = tail.iter().filter_map(|m| {
             let (name, legacy) = calls.get(m.tool_call_id()?)?;
@@ -192,10 +254,48 @@ impl SkillState {
         matches!(self.current.get(name), Some(Some(skill)) if js_trim(&skill.body) == js_trim(&result.text()))
     }
 
-    /// One line for each skill loaded so far whose body `tail` does not hold. A line stays for as long as the skill does: work
-    /// it covers would otherwise go on without its rules.
+    /// Chooses the skills whose current text goes on, latest loaded first: whole or not at all, within `room` tokens. One that
+    /// `tail` holds itself needs no room, and one that was only a line, or that [`MAX_CARRIED`] compactions carried with no load
+    /// of it since, is not among them.
+    pub(super) fn restore_within(&mut self, room: u64, tail: &[AgentMessage], meter: &MessageMeter<'_>) {
+        let in_tail = self.in_tail(tail);
+        let mut left = room;
+        self.restored.clear();
+        for skill in self.loaded.iter().rev().filter(|skill| !in_tail.contains(&skill.name)) {
+            let Some(current) = self.current.get(&skill.name).and_then(Option::as_ref) else { continue };
+            let Some(carried) = skill.carried.filter(|carried| *carried < MAX_CARRIED) else { continue };
+            let mut rows = vec![restored_body(current, carried + 1)];
+            rows.extend(restored_loads(&[(skill.name.as_str(), current)]));
+            let cost = meter.compact_messages(&rows);
+            if cost <= left {
+                left -= cost;
+                self.restored.push(skill.name.clone());
+            }
+        }
+    }
+
+    pub(super) fn restores_any(&self) -> bool {
+        !self.restored.is_empty()
+    }
+
+    /// The rows of the restored skills: each text, then one step with the loads of those that bring tools.
+    pub(super) fn restored_rows(&self) -> Vec<AgentMessage> {
+        let kept: Vec<(&LoadedSkill, &CurrentSkill)> = self
+            .loaded
+            .iter()
+            .filter(|skill| self.restored.contains(&skill.name))
+            .filter_map(|skill| Some((skill, self.current.get(&skill.name)?.as_ref()?)))
+            .collect();
+        let mut rows: Vec<AgentMessage> = kept.iter().map(|(skill, current)| restored_body(current, skill.carried.unwrap_or_default() + 1)).collect();
+        rows.extend(restored_loads(&kept.iter().map(|(skill, current)| (skill.name.as_str(), *current)).collect::<Vec<_>>()));
+        rows
+    }
+
+    /// One line for each skill loaded so far whose text neither `tail` nor the restored rows hold. A line stays for as long as
+    /// the skill does: work it covers would otherwise go on without its rules.
     pub(super) fn reload_lines(&self, tail: &[AgentMessage]) -> Vec<AgentMessage> {
         let held = self.held(tail);
-        self.loaded.iter().filter(|name| !held.contains(*name) && !matches!(self.current.get(*name), Some(None))).map(|name| reload_line(name)).collect()
+        let names = self.loaded.iter().map(|skill| &skill.name);
+        names.filter(|name| !held.contains(*name) && !matches!(self.current.get(*name), Some(None))).map(|name| reload_line(name)).collect()
     }
 }

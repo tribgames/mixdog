@@ -1774,7 +1774,7 @@ fn detached(
     }
     let mut message = AgentMessage::tool_text(call_id, text, ToolKind::Normal);
     // The task-report chain reads this meta as it reads a shell job's: a reported turn's answer waits for this task's result.
-    message.tool_meta = Some(serde_json::json!({ "code": "shell-report", "executionId": task_id }));
+    message.tool_meta = Some(mixdog_protocol::short_note::start_meta(&task_id));
     message.tool_timing =
         Some(ToolTiming { dispatch_started_at, execution_started_at, execution_completed_at: now, postprocess_started_at: now, result_completed_at: now });
     Executed { message, failed: false, ..Executed::error(call_id, String::new()) }
@@ -1794,15 +1794,12 @@ async fn background_result(outcome: ToolOutcome, tool: &str, artifacts: Option<&
 }
 
 /// A result that told how a background call ended (a media job's `status`, its `cancel`) is that task's completion: the table
-/// does not announce it again and its notice wakes no wait.
+/// does not announce it again.
 fn settle_told_task(env: &CallEnv, meta: Option<&JsonValue>) {
     let Some(background) = &env.tool_env.background else { return };
     let Some(meta) = meta.filter(|meta| meta.get("code").and_then(JsonValue::as_str) == Some("task-completion")) else { return };
     let Some(task_id) = meta.get("executionId").and_then(JsonValue::as_str) else { return };
     background.calls.told(task_id);
-    if let Some(wake) = &background.wake {
-        wake.clear_notification(&env.tool_env.thread_id, task_id);
-    }
 }
 
 /// A meta that names a `code` is the result's `toolMeta`; the other metas (`uiDiff`, telemetry) are not.

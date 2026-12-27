@@ -1,9 +1,10 @@
 //! The short form in which a model reads the runtime's notes about background work: `task bpzv7sn: in background after 23s (new user
-//! input)`, `<task id="bpzv7sn" status="completed">…</task>`, `agent rev: started`, `<agent tag="rev" status="completed">…</agent>`.
+//! input). Its result arrives as a notice; do not poll for it.`, `<task id="bpzv7sn" status="completed">…</task>`, `agent rev:
+//! started`, `<agent tag="rev" status="completed">…</agent>`.
 //!
 //! Stored rows keep the long form, which every card, receipt, search and compaction reads. The short form is made from it as a
-//! message goes to a model, so old and new rows read alike, and one stored row always gives the same bytes. A short id is made
-//! from the task's own ([`short_id`]), which stays its identity everywhere else.
+//! message goes to a model, and one stored row always gives the same bytes: a row says itself that it goes short ([`SENT_SHORT`],
+//! [`start_meta`]). A short id is made from the task's own ([`short_id`]), which stays its identity everywhere else.
 
 use std::sync::LazyLock;
 
@@ -25,6 +26,10 @@ pub const TASK_VIEW: &str = "task-view";
 pub const TASK_LIST: &str = "task-list";
 /// `toolMeta.code` of an answer of the `agent` tool.
 pub const AGENT_VIEW: &str = "agent-view";
+
+/// The member, `true`, of a stored row's `meta` or `toolMeta` that has the row sent short. 1.5.9 wrote none and sent its rows as
+/// they are: they stay so, since the prompt cache of their conversation holds those bytes.
+pub const SENT_SHORT: &str = "short";
 
 fn re(pattern: &str, flags: &str) -> JsRegex {
     JsRegex::new_static(pattern, flags)
@@ -219,13 +224,34 @@ fn check_in(note: &Envelope) -> Option<String> {
     Some(element("task", &attributes.concat(), &body))
 }
 
+/// The `toolMeta` of the result that put the task `id` in the background. The sentence that its end comes by itself is stored
+/// with the row, and has it sent short: a row without one reads as it was sent.
+pub fn start_meta(id: &str) -> Value {
+    serde_json::json!({ "code": "shell-report", "executionId": id, "notice": RESULT_COMES })
+}
+
+/// The `toolMeta` of the result that told how the task `id` ended.
+pub fn completion_meta(id: &str, status: &str) -> Value {
+    serde_json::json!({ "code": "task-completion", "executionId": id, "status": status, SENT_SHORT: true })
+}
+
 /// A tool result about background work in its short form, `meta` being the `toolMeta` its tool gave it; `None` for any other
-/// result, whatever its text reads like.
+/// result, whatever its text reads like, and for one 1.5.9 stored. The codes it did not know need no mark.
 pub fn short_result(text: &str, meta: &Value) -> Option<String> {
-    let id = meta.get("executionId").and_then(Value::as_str);
-    match meta.get("code")?.as_str()? {
-        "shell-report" => start(text, id?, false),
-        "shell-survivors" => start(text, id?, true),
+    let code = meta.get("code")?.as_str()?;
+    let notice = meta.get("notice").and_then(Value::as_str);
+    let sent_short = match code {
+        "shell-report" => notice.is_some(),
+        "task-completion" => meta.get(SENT_SHORT) == Some(&Value::Bool(true)),
+        _ => true,
+    };
+    sent_short.then(|| short_of(text, code, meta.get("executionId").and_then(Value::as_str), notice)).flatten()
+}
+
+fn short_of(text: &str, code: &str, id: Option<&str>, notice: Option<&str>) -> Option<String> {
+    match code {
+        "shell-report" => start(text, id?, false, notice),
+        "shell-survivors" => start(text, id?, true, None),
         "task-completion" | TASK_VIEW => view(text, id?).or_else(|| cancel(text)),
         TASK_LIST => list(text),
         AGENT_VIEW => agent(text),
@@ -236,7 +262,7 @@ pub fn short_result(text: &str, meta: &Value) -> Option<String> {
 /// A result as a card shows it, whose `code` its tool gave it, in the short form a model reads.
 pub fn short_shown_result(text: &str, code: &str) -> Option<String> {
     let id = task_block(text, "background task\ntask_id: ").and_then(|(_, lines, _)| lines.get(1)?.strip_prefix("task_id: ")).unwrap_or_default();
-    short_result(text, &serde_json::json!({ "code": code, "executionId": id }))
+    short_of(text, code, Some(id), None)
 }
 
 /// `lines` with the task each one opens with (`- <id> …`) by its short id, a longer one where two of them share it.
@@ -317,7 +343,10 @@ fn end_words(fields: &[(&str, &str)]) -> String {
     words
 }
 
-fn start(text: &str, id: &str, left: bool) -> Option<String> {
+/// What the model that started a task is told of its end.
+const RESULT_COMES: &str = "Its result arrives as a notice; do not poll for it.";
+
+fn start(text: &str, id: &str, left: bool, notice: Option<&str>) -> Option<String> {
     let (before, lines, rest) = task_block(text, &format!("background task\ntask_id: {id}\n"))?;
     let (fields, mut other) = fields(&lines[1..]);
     let id = short_id(id);
@@ -350,7 +379,8 @@ fn start(text: &str, id: &str, left: bool) -> Option<String> {
     if rest.starts_with("[progress] ") {
         rest = rest.split_once('\n').map_or("", |(_, output)| output).trim_start_matches('\n');
     }
-    let mut lines = vec![format!("{before}task {id}: {}{how}{status}", tool.map(|tool| format!("{tool} ")).unwrap_or_default())];
+    let told = notice.filter(|_| status.is_empty()).map(|notice| format!(". {notice}")).unwrap_or_default();
+    let mut lines = vec![format!("{before}task {id}: {}{how}{status}{told}", tool.map(|tool| format!("{tool} ")).unwrap_or_default())];
     lines.extend(other.into_iter().map(str::to_owned));
     lines.extend(Some(rest.to_owned()).filter(|rest| !rest.is_empty()));
     Some(lines.join("\n"))
@@ -547,6 +577,28 @@ mod tests {
 
     fn note(fields: &str) -> String {
         format!("<task-notification>\n{fields}\n</task-notification>")
+    }
+
+    /// A result 1.5.9 stored, and one of the runtime before the notice came, stays as it is. A new row goes short and says that its
+    /// result comes; so does the card's text for a model, whatever row it is of.
+    #[test]
+    fn a_start_goes_short_and_says_that_its_result_comes_only_when_its_row_does() {
+        let row = |how: &str| {
+            format!(
+                "background task\ntask_id: task-same\nsurface: shell\nstatus: running\nstarted: 2026-12-20T01:02:03.000Z\nlogs: /d/a.log\n{how}\n\n[stdout]\ntick"
+            )
+        };
+        let of_1_5_9 = row("moved to background after the 7s hold; still running. Its result is delivered automatically when it finishes.");
+        assert_eq!(short_result(&of_1_5_9, &serde_json::json!({ "code": "shell-report", "executionId": "task-same" })), None);
+        assert_eq!(short_shown_result(&of_1_5_9, "shell-report").as_deref(), Some("task bpzv7sn: in background after 7s\n[stdout]\ntick"));
+        let latest = row("moved to background after the 7s hold");
+        let card = serde_json::json!({ "label": "npm test", "started": "2026-12-20T01:02:03.000Z" });
+        let meta = serde_json::json!({ "code": "shell-report", "executionId": "task-same", "card": card });
+        assert_eq!(short_result(&latest, &meta), None);
+        assert_eq!(
+            short_result(&latest, &start_meta("task-same")).as_deref(),
+            Some("task bpzv7sn: in background after 7s. Its result arrives as a notice; do not poll for it.\n[stdout]\ntick")
+        );
     }
 
     /// What reads like a note of the app inside a result is escaped, opening and closing; any other `<` stays.

@@ -71,6 +71,7 @@ pub use jobs::JobOutputChunk;
 pub use jobs::JobStatus;
 pub use jobs::LeftBehind;
 pub use jobs::OsPromptElevation;
+pub use jobs::PromptCertainty;
 pub use jobs::PromptEnd;
 pub use jobs::PromptKind;
 pub use jobs::PromptOutcome;
@@ -88,7 +89,6 @@ pub use jobs::check_in_interval_ms;
 pub use jobs::checked_in_job;
 pub use jobs::ended_by_lead;
 pub use jobs::most_significant_duration;
-pub use jobs::row_label;
 pub use jobs::signal_name;
 pub use outcome::Kind as OutcomeKind;
 pub use outcome::outcome_of;
@@ -113,7 +113,6 @@ pub use text::escape_harness_tags;
 pub use wake::QueuedWake;
 pub use wake::WaitGuard;
 pub use wake::WakeHub;
-pub use wake::WakeReason;
 
 /// How long a cancel waits to see the process exit.
 pub(crate) const KILL_VERIFY: Duration = Duration::from_secs(5);

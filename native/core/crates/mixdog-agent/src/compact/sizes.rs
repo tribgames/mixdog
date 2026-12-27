@@ -12,11 +12,15 @@ pub struct CompactSizes {
     pub recent_work: u64,
     /// The paths, searches and names of what is left out.
     pub index: u64,
+    /// The files worked on last, as they are on disk.
+    pub files: u64,
+    /// The text of the skills loaded last.
+    pub skills: u64,
 }
 
 impl CompactSizes {
-    pub const MAIN: Self = Self { user_words: 8_000, summary: 6_000, recent_work: 9_000, index: 1_000 };
-    pub const AGENT: Self = Self { user_words: 2_000, summary: 4_000, recent_work: 4_500, index: 500 };
+    pub const MAIN: Self = Self { user_words: 8_000, summary: 6_000, recent_work: 9_000, index: 1_000, files: 15_000, skills: 10_000 };
+    pub const AGENT: Self = Self { user_words: 2_000, summary: 4_000, recent_work: 4_500, index: 500, files: 8_000, skills: 5_000 };
 
     pub fn of(agent_owner: bool) -> Self {
         if agent_owner { Self::AGENT } else { Self::MAIN }

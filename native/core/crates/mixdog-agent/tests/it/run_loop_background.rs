@@ -362,7 +362,7 @@ async fn a_generation_goes_on_in_the_background_when_it_asks() {
         let output = finish(r.run()).await;
         let (task_id, _) = r.running_task();
         let told = output.transcript.iter().find(|m| m.tool_call_id() == Some("c1")).expect("the call's answer");
-        assert_eq!(told.tool_meta, Some(json!({ "code": "shell-report", "executionId": task_id })));
+        assert_eq!(told.tool_meta, Some(mixdog_protocol::short_note::start_meta(&task_id)));
         let text = told.text();
         assert!(text.contains(&format!("status: running\n\n{says}")) && text.ends_with(&format!("\n\n{UNDER_WAY}")), "{text}");
         r.release.send_replace(Some("PICTURE".to_owned()));
@@ -402,7 +402,7 @@ async fn a_message_that_takes_the_turn_over_leaves_the_generation_running() {
     let told = r.h.observer.handed_on.lock().unwrap().clone();
     assert_eq!(told.len(), 1);
     assert!(told[0].tool_call_id() == Some("c1") && told[0].text().contains(&task_id), "{told:?}");
-    assert_eq!(told[0].tool_meta, Some(json!({ "code": "shell-report", "executionId": task_id })));
+    assert_eq!(told[0].tool_meta, Some(mixdog_protocol::short_note::start_meta(&task_id)));
     r.release.send_replace(Some("PICTURE".to_owned()));
     assert!(r.delivered.first().await.1.contains("PICTURE"));
 }

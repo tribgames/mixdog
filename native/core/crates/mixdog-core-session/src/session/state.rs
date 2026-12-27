@@ -627,7 +627,7 @@ impl SessionState {
     /// The store has already folded a restored window's prompts; only a new change updates them.
     pub(super) fn apply_record(&mut self, record: &Record, display: &Display, ordinal: Option<u64>) {
         if let Some(qid) = completion_receipt_of(record) {
-            mixdog_store::completion_receipts::record(Arc::make_mut(&mut self.header), &qid);
+            mixdog_store::completion_receipts::give(Arc::make_mut(&mut self.header), &qid);
             self.queue.retain(|q| q.qid != qid);
         }
         match record {

@@ -130,7 +130,8 @@ export function sidePanelDropAt(
 }
 
 /** Starts the drag of `id` that `event`, its dragstart, begins. `picture` is what follows the pointer; `source` is dimmed
- *  meanwhile. An attached view held by its `title` is taken out where it is let go outside every column. */
+ *  meanwhile. An attached view held by its `title` is taken out where it is let go outside every column. `signal` calls the
+ *  drag off. */
 export function holdSideView(
   event: DragEvent,
   {
@@ -138,7 +139,14 @@ export function holdSideView(
     by,
     picture,
     source = picture,
-  }: { id: WorkbenchSideViewId; by: 'icon' | 'title'; picture: HTMLElement; source?: HTMLElement }
+    signal,
+  }: {
+    id: WorkbenchSideViewId;
+    by: 'icon' | 'title';
+    picture: HTMLElement;
+    source?: HTMLElement;
+    signal?: AbortSignal;
+  }
 ): void {
   release?.();
   const transfer = event.dataTransfer;
@@ -195,10 +203,12 @@ export function holdSideView(
     window.removeEventListener('dragleave', onLeave, true);
     window.removeEventListener('drop', onDrop, true);
     origin.removeEventListener('dragend', end);
+    signal?.removeEventListener('abort', end);
   };
   release = end;
   window.addEventListener('dragover', claim, true);
   window.addEventListener('dragleave', onLeave, true);
   window.addEventListener('drop', onDrop, true);
   origin.addEventListener('dragend', end);
+  signal?.addEventListener('abort', end);
 }

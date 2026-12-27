@@ -69,6 +69,11 @@ impl BEntry {
         self.limit.is_none() && self.offset.is_none()
     }
 
+    /// The caller named the file alone: no window, no pages, and no named window merged into this one.
+    pub fn unranged(&self) -> bool {
+        self.injected && !self.explicit_offset && !self.explicit_limit && self.pages.is_none()
+    }
+
     /// `readEntryLineWindow`: where the entry starts and where it ends (`None` = the end of the file).
     pub fn line_window(&self) -> (u64, Option<u64>) {
         let offset = self.offset.filter(|o| o.is_finite()).map_or(0, |o| o.trunc().max(0.0) as u64);
@@ -132,7 +137,7 @@ pub(super) fn merge_overlapping(entries: Vec<BEntry>, key: &dyn Fn(&str) -> Stri
             None => by_path.push((k, vec![item])),
         }
     }
-    let mut merged: HashMap<usize, (u64, u64)> = HashMap::new();
+    let mut merged: HashMap<usize, (u64, u64, bool)> = HashMap::new();
     let mut dropped: Vec<usize> = Vec::new();
     for (_, items) in by_path {
         if items.len() < 2 {
@@ -143,7 +148,7 @@ pub(super) fn merge_overlapping(entries: Vec<BEntry>, key: &dyn Fn(&str) -> Stri
                 continue;
             }
             let head = *members.iter().min().expect("a run has members");
-            merged.insert(head, (offset, end));
+            merged.insert(head, (offset, end, members.iter().any(|m| !entries[*m].unranged())));
             dropped.extend(members.into_iter().filter(|m| *m != head));
         }
     }
@@ -155,7 +160,9 @@ pub(super) fn merge_overlapping(entries: Vec<BEntry>, key: &dyn Fn(&str) -> Stri
         .enumerate()
         .filter(|(i, _)| !dropped.contains(i))
         .map(|(i, e)| match merged.get(&i) {
-            Some((offset, end)) => BEntry { offset: Some(*offset as f64), limit: Some((end - offset) as f64), ..e },
+            Some((offset, end, named)) => {
+                BEntry { offset: Some(*offset as f64), limit: Some((end - offset) as f64), explicit_offset: e.explicit_offset || *named, ..e }
+            }
             None => e,
         })
         .collect()

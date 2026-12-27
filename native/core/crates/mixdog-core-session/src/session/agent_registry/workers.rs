@@ -24,7 +24,7 @@ use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_core_run::run_host::progress::WaitedJobs;
 
 /// The header members [`facts_of`] and [`worker_result_text`] read.
-const FACT_FIELDS: [&str; 18] = [
+const FACT_FIELDS: [&str; 19] = [
     "agent",
     "tag",
     "provider",
@@ -43,6 +43,7 @@ const FACT_FIELDS: [&str; 18] = [
     "lastUsedAt",
     "clientHostPid",
     "lastHandoff",
+    "lastHandoffTurn",
 ];
 
 /// `workerResultText`'s placeholder.
@@ -164,6 +165,7 @@ fn facts_of(id: &str, session: &Row, turn: Option<Option<&Value>>, awaiting_user
         last_used_at: stamp(session, "lastUsedAt"),
         client_host_pid: session.get("clientHostPid").and_then(Value::as_u64).filter(|pid| *pid > 0),
         result_text,
+        result_turn: None,
     }
 }
 
@@ -179,7 +181,8 @@ impl Workers for AgentWorkers {
             None => self.directory.model_context(&thread).read_tail_until(is_result).await.unwrap_or_default(),
         };
         let result = worker_result_text(&header, &messages);
-        Some(self.facts(session_id, &header, result))
+        let result_turn = kept_result(&header).and(text(&header, "lastHandoffTurn"));
+        Some(WorkerFacts { result_turn, ..self.facts(session_id, &header, result) })
     }
 
     async fn session_status(&self, session_id: &str) -> Option<WorkerFacts> {

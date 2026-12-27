@@ -102,10 +102,24 @@ async fn a_foreground_record_and_another_threads_job_are_unknown() {
 #[tokio::test]
 async fn the_list_shows_the_threads_recovered_jobs() {
     let rig = rig_with_kept_jobs();
+    let record = |command: &str, description: serde_json::Value| serde_json::json!({"pid": 1, "state": "running", "background": true, "ownerSessionId": "t", "command": command, "description": description, "cwd": "/w", "startedAtMs": golden_ms()});
+    let script = "python3 - <<'EOF'\nprint(1)\nEOF";
+    kept_job(&rig, "task-said", record(script, "Read the usage table".into()), "");
+    kept_job(&rig, "task-script", record(script, JsonValue::Null), "");
     let c = ctx(&rig, "c1");
+    let listed = body(rig.task.call(&c, serde_json::json!({"action": "list"})).await);
+    let mut lines: Vec<&str> = listed.lines().collect();
+    lines[2..].sort_unstable();
     assert_eq!(
-        body(rig.task.call(&c, serde_json::json!({"action": "list"})).await),
-        "background tasks: 0\n[recovered shell tasks]\n- task-done shell completed recovered=true command=\"echo DONE\"\n- task-live shell state-unavailable recovered=true command=\"sleep 9\""
+        lines,
+        [
+            "background tasks: 0",
+            "[recovered shell tasks]",
+            "- task-done shell completed recovered=true label=echo DONE",
+            "- task-live shell state-unavailable recovered=true label=sleep 9",
+            "- task-said shell state-unavailable recovered=true label=Read the usage table",
+            "- task-script shell state-unavailable recovered=true label=python3 -",
+        ]
     );
 }
 
@@ -206,7 +220,11 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
     assert_eq!(told.0.lock().unwrap().len(), 1, "the lost one is told");
     assert_eq!(holding(), ["task-elsewhere"], "the one still alive holds on");
     let owner = ThreadId::from("t");
-    assert_eq!(rig.runtime.held_by(&owner).await, Some(vec!["task-elsewhere".to_owned()]), "its completion is still to come");
+    assert_eq!(
+        rig.runtime.held_by(&owner).await,
+        Some(vec!["task-lost".to_owned(), "task-elsewhere".to_owned()]),
+        "the lost one still answers a read, the other's completion is still to come"
+    );
 
     elsewhere.store(false, std::sync::atomic::Ordering::SeqCst);
     tokio::time::pause();
@@ -222,7 +240,9 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
     assert!(text.contains("<summary>Shell task \"sleep 9\"</summary>") && text.contains("its outcome was lost"), "{text}");
     let read = body(rig.task.call(&ctx(&rig, "c1"), serde_json::json!({"action": "read", "task_id": "task-elsewhere"})).await);
     assert!(read.contains("\nstatus: failed\n"), "{read}");
-    assert_eq!(rig.runtime.held_by(&owner).await, Some(Vec::new()));
+    let mut held = rig.runtime.held_by(&owner).await.expect("every record settled");
+    held.sort();
+    assert_eq!(held, ["task-elsewhere", "task-lost"], "a read still answers for the ended ones");
     rig.runtime.reconcile_lost_jobs(Arc::new(|_: u32| false)).await;
     assert_eq!(told_of(), both, "its record says it ended: a later pass tells nothing");
 }

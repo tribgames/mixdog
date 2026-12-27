@@ -154,7 +154,7 @@ async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_i
         let end = tools.prompt_past_the_deadline(&world, &Surface::default(), call).await;
         let told = completed_text(&end);
         let task = only_task(&tools);
-        assert_eq!(told, format!("result:task {}: media in background", short_id(&task)));
+        assert_eq!(told, format!("result:task {}: media in background. Its result arrives as a notice; do not poll for it.", short_id(&task)));
         let (wait_over, stopped) = &tools.generation;
         wait_over.cancel();
         let again = tools.prompt(&world, &Surface::default(), call).await;

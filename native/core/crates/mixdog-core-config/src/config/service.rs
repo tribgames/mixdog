@@ -271,7 +271,7 @@ fn relay_setting_allowed(path: &str) -> bool {
 
 /// Whether a paired phone may make `edit`: the config writes of Node's relay method table (b6f10295a
 /// remote-methods.ts `createRemoteMethods`): `updateSetting` ([`RELAY_SETTING_PATHS`], excluding desktop-only
-/// retention flags), `updateActivityRailPins` (:915, whole pins only, never `initializeIfMissing`),
+/// retention flags), `updateActivityRailPins` (:915, whole pins only, never `initializeIfMissing`) and the layout beside them,
 /// `setNotificationPreferences` (:1116, one device's merge), `setConversationNotification` (:1126) and
 /// `setQuotaAutoResume` (remote-session-methods.ts:89-92, a boolean); [`SHARED_VIEW_PATHS`]; and
 /// `diskNoticeDismissedAt`, `statsAsked` and `releaseSeen`, since a phone shows those notices too. Remote access,
@@ -282,6 +282,7 @@ fn relay_may_write(edit: &ConfigEdit) -> bool {
         ConfigWriteMode::Replace => {
             relay_setting_allowed(path)
                 || path == "desktop.activityRailPins"
+                || path == mixdog_protocol::config::keys::DESKTOP_ACTIVITY_RAIL_LAYOUT
                 || [
                     mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT,
                     mixdog_protocol::config::keys::DESKTOP_STATS_ASKED,

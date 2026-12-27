@@ -87,6 +87,7 @@
     },
     "browserFit": { "calls": { "browserRemoteControl": { "method": "browser/command" } } },
     "terminalNumbers": { "calls": { "termEnsure": { "method": "terminal/ensure" } } },
+    "activityRailLayout": { "calls": { "updateActivityRailLayout": { "method": "config/value/write" } } },
     "browserInputOrder": { "calls": { "browserRemoteControl": { "method": "browser/command" } } },
     "mediaE2ee": { "calls": {}, "unserved": "RS-1: the encrypted HTTP media lane" }
   }

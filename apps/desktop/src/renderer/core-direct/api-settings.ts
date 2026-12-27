@@ -1,3 +1,4 @@
+import { storedActivityRailState, writeActivityRailLayout } from '../../shared/activity-rail-layout';
 import type { DesktopApi } from '../../shared/contract';
 import { NOTIFICATION_PC_DEVICE_ID, type NotificationPreferencesState } from '../../shared/contract-notifications';
 import type { DesktopRemoteConnectionState } from '../../shared/contract-workspace';
@@ -98,6 +99,16 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     readActivityRailPins: () => op('readActivityRailPins'),
     updateActivityRailPins: (pins, initializeIfMissing) => op('updateActivityRailPins', [pins, initializeIfMissing]),
     subscribeActivityRailPins: events.activityRailPins,
+    updateActivityRailLayout: (layout, revision) => {
+      // Read from the host: the held section may not have the newer rail yet.
+      const current = async () =>
+        storedActivityRailState(record(record(await ctx.call('config/read', { keys: ['desktop'] })).config).desktop);
+      return withDirectErrors(writeActivityRailLayout(ctx.call, current, layout, revision));
+    },
+    activityRailMovesAll: async () => {
+      await connection.whenAppSnapshot();
+      return connection.protocolClient()?.server?.capabilities?.remote?.activityRailLayout === true;
+    },
     // The preload sent this and left the answer: a failed announcement is not the caller's.
     notifyProviderModelsChanged: (origin) => {
       void op('notifyProviderModelsChanged', [origin]).catch(() => undefined);

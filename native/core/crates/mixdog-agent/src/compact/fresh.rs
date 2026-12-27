@@ -23,13 +23,15 @@ use super::execution_tail::transcript_dump;
 use super::file_restore::FileRestoreState;
 use super::file_restore::FileRestorer;
 use super::file_restore::RestoreOptions;
+use super::file_restore::RestoreTime;
+use super::file_restore::TimedRestorer;
 use super::messages::context_ack_message;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
 use super::messages::split_protected_context_indexed;
 use super::sizes::{CompactSizes, in_window};
-use super::skills::{CurrentSkills, SkillState};
+use super::skills::{CurrentSkills, SkillState, is_restored_load};
 use crate::message::AgentMessage;
 use crate::message::CompactStub;
 use crate::message::Source;
@@ -342,8 +344,7 @@ pub struct FreshOptions {
     pub force: bool,
     pub preview: bool,
     pub preview_summary: bool,
-    /// When true, post-compact file restoration is capped at half of reclaimed tokens so compaction
-    /// always reduces the transcript size.
+    /// When true, a rebuild that is not smaller than the transcript is not taken.
     pub require_reduction: bool,
     /// Node `latestUserPrefix`: the current Goal snapshot the kept latest request carries ahead of
     /// its text, or the standalone context row when no real request is left.
@@ -354,6 +355,10 @@ pub struct FreshOptions {
     /// The provider's tokens to one estimated token; 0 reads as 1.
     pub token_calibration: f64,
     pub sizes: CompactSizes,
+    /// The size restored files and skills may fill the rebuilt conversation up to; `None` leaves them the soft target.
+    pub restore_ceiling: Option<u64>,
+    /// What the compaction may still wait for what it restores; its previews and its pass share one.
+    pub restore_time: RestoreTime,
     /// A held summary stands for the messages before this one only: those from here on are kept, in the same allowance.
     pub summary_ends: Option<usize>,
 }
@@ -523,7 +528,7 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
 }
 
 fn stays_live(m: &AgentMessage) -> bool {
-    !is_summary_message(m) && !matches!(m.source, Some(Source::CompactSkillWindow | Source::CompactFileRestore))
+    !is_summary_message(m) && !matches!(m.source, Some(Source::CompactSkillWindow | Source::CompactFileRestore)) && !is_restored_load(m)
 }
 
 /// Where in `source.live` the messages a held summary does not stand for start.
@@ -649,8 +654,6 @@ struct Tail {
     turn_input: bool,
     volatile: Vec<AgentMessage>,
     omitted_groups: usize,
-    /// What the kept messages leave of the allowance they share with restored file excerpts.
-    room_left: u64,
 }
 
 struct Layout {
@@ -714,6 +717,7 @@ fn make_stable_head(
     let mut stable_head = protected_prefix.to_vec();
     stable_head.extend(summary.clone());
     stable_head.extend(stable_ack);
+    stable_head.extend(skills.restored_rows());
     stable_head.extend(skills.reload_lines(volatile));
     stable_head
 }
@@ -867,17 +871,30 @@ fn finalize_assembled(messages: &[AgentMessage], base: &[AgentMessage], assemble
     rebase_effort(base, result)
 }
 
+/// The most the index of what is left out takes in a window of `window`: its file lines can pass its own share.
+fn index_room(opts: &FreshOptions, window: u64) -> u64 {
+    in_window(opts.sizes.index, window, opts.token_calibration) * 2
+}
+
+/// What of `share` restored content may take beside the `kept` tokens of a rebuild of `before`: below `ceiling`, and no more
+/// than half of what the compaction freed.
+fn restore_room(share: u64, before: u64, kept: u64, ceiling: u64) -> u64 {
+    share.min(before.saturating_sub(kept) / 2).min(ceiling.saturating_sub(kept))
+}
+
 #[allow(clippy::too_many_arguments, reason = "internal fresh layout builder")]
 async fn fresh_layout(
     ctx: &FreshContext<'_>,
     messages: &[AgentMessage],
     base: &[AgentMessage],
     source: &Source_,
-    skills: &SkillState,
+    skills: &mut SkillState,
     budget_tokens: u64,
     opts: &FreshOptions,
     max_replay_bytes: Option<usize>,
     min_handoff_room_bytes: Option<usize>,
+    before_tokens: u64,
+    ceiling: u64,
 ) -> Result<Layout, FreshError> {
     let handoff = mixdog_js::js_trim(&opts.handoff_text);
     let replace_conversation = replaces_conversation(opts);
@@ -904,13 +921,14 @@ async fn fresh_layout(
         sizes: opts.sizes,
     };
     let tail_reminder = opts.tail_reminder.as_deref();
+    let held_skills = &*skills;
     let measure_closure = max_replay_bytes.map(|_| {
         let summary = &summary;
         let latest_user = &latest_user;
         let continuation = &continuation;
         move |execution_messages: &[AgentMessage]| -> usize {
-            let volatile = post_process_tail(execution_messages.to_vec(), skills, latest_user, continuation, opts);
-            let mut assembled = make_stable_head(&source.protected_prefix, summary, turn_input, &source.previous_ack, skills, &volatile);
+            let volatile = post_process_tail(execution_messages.to_vec(), held_skills, latest_user, continuation, opts);
+            let mut assembled = make_stable_head(&source.protected_prefix, summary, turn_input, &source.previous_ack, held_skills, &volatile);
             assembled.extend(volatile);
             let finalized = finalize_assembled(messages, base, &assembled, round_end(opts));
             projected_fresh_replay_bytes(&finalized, tail_reminder).saturating_add(extra_room_bytes)
@@ -918,9 +936,32 @@ async fn fresh_layout(
     });
     let replay_fit = max_replay_bytes.zip(measure_closure.as_ref()).map(|(limit, f)| (f as &(dyn Fn(&[AgentMessage]) -> usize + Sync), limit));
     let execution = build_execution_tail_fitting(&ctx.tail, &source.live, &tail_options, replay_fit).await?;
-    let volatile = post_process_tail(execution.messages, skills, &latest_user, &continuation, opts);
-    let tail = Tail { latest_user, turn_input, volatile, omitted_groups: execution.omitted_groups, room_left: execution.room_left };
-    Ok(build_layout(ctx, messages, base, source, summary, transcript, summary_body_bytes, summary_body_tokens, extra_room_bytes, skills, tail, round_end(opts)))
+    let lay_out = |skills: &SkillState| {
+        let volatile = post_process_tail(execution.messages.clone(), skills, &latest_user, &continuation, opts);
+        let tail = Tail { latest_user: latest_user.clone(), turn_input, volatile, omitted_groups: execution.omitted_groups };
+        let (summary, transcript) = (summary.clone(), transcript.clone());
+        build_layout(ctx, messages, base, source, summary, transcript, summary_body_bytes, summary_body_tokens, extra_room_bytes, skills, tail, round_end(opts))
+    };
+    let named = lay_out(skills);
+    // A preview decides whether the pass is worth it without what the pass may add, and a replay of limited length has no
+    // room to spare.
+    if opts.preview || max_replay_bytes.is_some() {
+        return Ok(named);
+    }
+    // Measured on the whole rebuild that only names the skills, and beside the index of what is left out: a text takes the
+    // room of neither.
+    let size = |layout: &Layout| ctx.tail.meter.compact_messages(&layout.finalized);
+    let window = tail_options.context_window;
+    let kept = size(&named).saturating_add(index_room(opts, window));
+    let room = restore_room(in_window(opts.sizes.skills, window, opts.token_calibration), before_tokens, kept, ceiling);
+    skills.restore_within(room, &named.tail.volatile, ctx.tail.meter);
+    if skills.restores_any() {
+        let restored = lay_out(skills);
+        if size(&restored) <= size(&named).saturating_add(room) {
+            return Ok(restored);
+        }
+    }
+    Ok(named)
 }
 
 /// The preview carries the real summary envelope but no invented AI text.
@@ -1072,8 +1113,14 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         return Ok(PlannedFresh { result: FreshResult { messages: base, fresh_context: false }, summary_body_tokens: 0 });
     }
     let mut source = split_fresh_source(ctx, &base).await;
-    let mut skills = SkillState::read(&source.live, resolver, opts.preview).await.map_err(FreshError::Failed)?;
-    let mut layout = fresh_layout(ctx, messages, &base, &source, &skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes).await?;
+    // The caller compares the result with the transcript as it came.
+    let before_tokens = before_tokens.min(ctx.tail.meter.compact_messages(messages));
+    let mut skills = SkillState::read(&source.live, resolver, opts.preview, &opts.restore_time).await;
+    // Restored files and skills never widen the conversation past this, so the next compaction stays well away.
+    let widest = if opts.max_budget_tokens > budget_tokens { effective_budget(opts.max_budget_tokens, opts.reserve_tokens)? } else { target };
+    let ceiling = opts.restore_ceiling.unwrap_or(target).min(widest);
+    let mut layout =
+        fresh_layout(ctx, messages, &base, &source, &mut skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes, before_tokens, ceiling).await?;
     let mut budget = fresh_budget(target, budget_tokens, &layout, opts)?;
     let replay_overflows = |finalized: &[AgentMessage]| max_replay_bytes.is_some_and(|limit| projected_fresh_replay_bytes(finalized, tail_reminder) > limit);
     let replay_needs_room = |layout: &Layout| {
@@ -1087,8 +1134,10 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         && ctx.attachments.has_referencable_media(&source.live[latest])
     {
         source.live[latest] = ctx.attachments.reference_media(&source.live[latest]).await;
-        skills = SkillState::read(&source.live, resolver, opts.preview).await.map_err(FreshError::Failed)?;
-        layout = fresh_layout(ctx, messages, &base, &source, &skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes).await?;
+        skills = SkillState::read(&source.live, resolver, opts.preview, &opts.restore_time).await;
+        layout =
+            fresh_layout(ctx, messages, &base, &source, &mut skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes, before_tokens, ceiling)
+                .await?;
         budget = fresh_budget(target, budget_tokens, &layout, opts)?;
     }
     assert_mandatory_fits(ctx, budget, layout.mandatory_cost, &layout.summary, opts.context_window, &layout.tail.latest_user)?;
@@ -1109,7 +1158,9 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
     let rebuilt = layout.finalized;
     let replace_conversation = replaces_conversation(opts);
     let cwd = file_restorer.and_then(FileRestorer::cwd);
-    let disk_restorer = file_restorer.filter(|r| r.reads_disk());
+    // A preview measures the names alone.
+    let timed = file_restorer.filter(|r| r.reads_disk() && !opts.preview).map(|inner| TimedRestorer { inner, time: opts.restore_time.clone() });
+    let disk_restorer = timed.as_ref().map(|r| r as &dyn FileRestorer);
     let archive = layout.transcript.as_ref().map(|transcript| transcript.sha256.as_str());
     let mut file_state = FileRestoreState::extract(
         &source.live,
@@ -1126,14 +1177,16 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
     if replace_conversation {
         file_state.list_dropped(&source.live, &rebuilt, meter, index_tokens);
     }
+    let rebuilt_tokens = meter.compact_messages(&rebuilt);
+    // What is left out is named even where nothing more fits below the ceiling; the file lines can pass the index's own share.
+    let limit = budget.max(ceiling).max(rebuilt_tokens.saturating_add(index_room(opts, window)).min(widest));
     let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
-        let rebuilt_tokens = meter.compact_messages(&rebuilt);
-        let available_budget = budget.saturating_sub(rebuilt_tokens);
-        // Cap disk excerpts to what the kept messages leave of the allowance and to half the tokens reclaimed by compaction (including forced ACP
-        // rollovers where `require_reduction: false`) so short traces never inflate with excerpts,
-        // while allowing the bounded exploration index itself to survive within `available_budget`.
-        let reclaimed_cap = (before_tokens.saturating_sub(rebuilt_tokens) / 2).min(layout.tail.room_left);
-        let restore_opts = RestoreOptions { target_tokens: target, available_budget, reclaimed_cap, index_tokens, preview: opts.preview };
+        let restore_opts = RestoreOptions {
+            available_budget: limit.saturating_sub(rebuilt_tokens),
+            excerpt_tokens: restore_room(in_window(opts.sizes.files, window, opts.token_calibration), before_tokens, rebuilt_tokens, ceiling),
+            index_tokens,
+            preview: opts.preview,
+        };
         let try_file_candidate = |file_msg: AgentMessage| -> Option<Vec<AgentMessage>> {
             let mut stable = layout.stable_head.clone();
             stable.push(file_msg);
@@ -1141,9 +1194,10 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
             let candidate = finalize_assembled(messages, &base, &stable, round_end(opts));
             let candidate_tokens = meter.compact_messages(&candidate);
             let within_reduction = !opts.require_reduction || candidate_tokens < before_tokens;
-            (candidate_tokens <= budget && within_reduction && !replay_overflows(&candidate)).then_some(candidate)
+            (candidate_tokens <= limit && within_reduction && !replay_overflows(&candidate)).then_some(candidate)
         };
-        let index_only = (max_replay_bytes.is_some() && disk_restorer.is_some() && !opts.preview).then(|| file_state.clone());
+        // The names go on alone where the excerpts beside them are too much.
+        let index_only = disk_restorer.is_some().then(|| file_state.clone());
         let with_disk = match file_state.build(&layout.tail.volatile, disk_restorer, ctx.tail.redactor, meter, restore_opts).await {
             Some(file_msg) => try_file_candidate(file_msg),
             None => None,
@@ -1162,8 +1216,8 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         rebuilt
     };
     let final_tokens = meter.compact_messages(&result);
-    if final_tokens > budget {
-        return Err(FreshError::Failed(format!("freshContextCompactMessages: compacted result exceeds budget={budget} (result={final_tokens})")));
+    if final_tokens > limit {
+        return Err(FreshError::Failed(format!("freshContextCompactMessages: compacted result exceeds budget={limit} (result={final_tokens})")));
     }
     if let Some(limit) = max_replay_bytes {
         let final_bytes = projected_fresh_replay_bytes(&result, tail_reminder);

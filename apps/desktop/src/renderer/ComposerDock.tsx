@@ -54,10 +54,12 @@ interface ComposerDockProps {
   goalSubmissionId: string;
   /** The live tool approval card; the island grows into it. */
   approval?: ReactNode;
+  /** The notice of a command that may be asking for input, between the island and the composer. */
+  commandInput?: ReactNode;
   /** The id of the question that waits in the transcript, '' without one. */
   question?: string;
   islandFlash?: ComposerIslandFlash | null;
-  /** The quota card, between the island and the composer. */
+  /** The quota card, over that notice. */
   quotaCard?: ComposerQuotaCardModel | null;
   quotaResume?: ComposerIslandQuotaResume | null;
   showProjectSelector: boolean;
@@ -143,12 +145,13 @@ export function useSessionDiffOpeners(reviewSessionId: string, onOpenSessionDiff
 const NEW_TASK_ISLAND = 'new-task';
 
 /** The chrome stacked above the prompt input, the composer itself the last child: the island and a session's
- *  quota card. */
+ *  notices. */
 export function ComposerDock({
   sessionId,
   goalIsland,
   goalSubmissionId,
   approval,
+  commandInput,
   question = '',
   islandFlash,
   quotaCard,
@@ -341,7 +344,10 @@ export function ComposerDock({
         />
       )}
       {!showProjectSelector && (
-        <ComposerTray scope={reviewSessionId}>{quotaCard ? <ComposerQuotaCard card={quotaCard} /> : null}</ComposerTray>
+        <ComposerTray scope={reviewSessionId}>
+          {quotaCard ? <ComposerQuotaCard card={quotaCard} /> : null}
+          {commandInput}
+        </ComposerTray>
       )}
       {children}
     </div>

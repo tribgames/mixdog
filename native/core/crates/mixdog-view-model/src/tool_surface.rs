@@ -38,6 +38,7 @@ use crate::tool_primitives::picked_text;
 use crate::tool_primitives::pluralize;
 use crate::tool_primitives::quoted;
 use crate::tool_primitives::quoted_value;
+use crate::tool_primitives::said_of_command;
 use crate::tool_primitives::split_tool_search_selection;
 use crate::tool_primitives::summarize_line_window;
 use crate::tool_primitives::summarize_patch;
@@ -193,7 +194,9 @@ pub fn summarize_tool_args(name: &str, args: &Value, max: usize) -> String {
     let normalized = normalize_tool_name(name);
     match normalized.as_str() {
         "read" | "view_image" | "apply_patch" | "list" | "ls" | "grep" | "glob" | "find" => summarize_file_tool_args(&normalized, &a, max),
-        "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => truncate_command(&picked_text(&a, &["description", "command", "cmd"]), max),
+        "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => {
+            truncate_command(&said_of_command(&a).map_or_else(|| picked_text(&a, &["command", "cmd"]), str::to_owned), max)
+        }
         // An id or a tag, which the arguments do not tell apart.
         "task" => String::new(),
         "git" => {
@@ -787,4 +790,26 @@ pub fn format_aggregate_header(categories: &Value, options: &AggregateHeaderOpti
         .map(|category| header_phrase(&aggregate_descriptor(category, map.get(category)), options.pending, options.failed, options.stable_verb_width))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_tui_style::color::Styler;
+    use serde_json::json;
+
+    use super::*;
+    use crate::display::tool_card::render_tool_card;
+
+    #[test]
+    fn a_description_that_says_nothing_leaves_the_command_shown() {
+        let shown = |description: Value| {
+            let args = json!({ "command": "npm test", "description": description });
+            let card = render_tool_card(&json!({ "name": "shell", "arguments": args }), Styler::new(false, true));
+            [summarize_tool_args("shell", &args, 80), card]
+        };
+        assert_eq!(shown(json!("Run the tests")), ["Run the tests", "  > shell Run the tests"]);
+        for nothing in [json!(" \n"), json!(""), json!(3), json!(null), json!({ "text": "x" })] {
+            assert_eq!(shown(nothing.clone()), ["npm test", "  > shell npm test"], "{nothing}");
+        }
+    }
 }

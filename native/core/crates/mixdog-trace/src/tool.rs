@@ -136,6 +136,7 @@ fn compact_arg_value(value: &Value, key: &str, depth: usize) -> Value {
 /// `summarizeToolArgs(toolName, args)`.
 pub fn summarize_tool_args(tool_name: &str, args: Option<&Value>) -> Option<Value> {
     let args = args.filter(|a| a.is_object() || a.is_array())?;
+    let tool_name = if mixdog_protocol::tool_units::is_shell_call(tool_name, args) { "shell" } else { tool_name };
     let keys: Vec<String> = match tool_arg_keys(tool_name) {
         Some(list) => list.iter().map(|k| (*k).to_string()).collect(),
         None => own_keys(args).into_iter().take(8).collect(),
@@ -306,7 +307,7 @@ re!(C_SHELL_RUN, r"^\[shell-run-failed\](?:\s|$)", "i");
 re!(C_TIMEOUT, r"\[timeout:|cause:\s*(?:timeout|cancellation)\b", "i");
 re!(C_RUNTIME_CAUSE, r"cause:\s*(?:output-limit|output-capture-error|background-promotion-failed)\b", "i");
 re!(C_SIGNAL, r"\[signal:\s*[^\]]+", "i");
-re!(C_EDIT_MISS, r"^edit (?:failed \(old_string (?:not found|found \d+ times)|by lines rejected)\b", "i");
+re!(C_EDIT_MISS, r"^(?:edits\[\d+\]: )?edit (?:failed \(old_string (?:not found|found \d+ times)|by lines rejected)\b", "i");
 re!(C_COMPACTED, r"compacted-history placeholder", "");
 re!(C_VALIDATION, r"\[tool-input-validation\]", "");
 re!(C_SCHEMA_LEADING_A, r"^The arguments provided to `[^`]+` are invalid JSON and could not be parsed:", "i");

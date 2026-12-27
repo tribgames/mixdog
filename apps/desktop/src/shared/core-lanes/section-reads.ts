@@ -1,13 +1,12 @@
 // The desktop operations whose answer is state the core already pushes (desktop-services.md §2.4, §3): the main
 // process reads the sections its connection holds and normalizes them into the value the caller gets. Nothing is requested from the core and nothing is cached here:
 // each call reads the held store as it is.
-import type { ActivityRailPinsState } from '../activity-rail-pins';
+import { storedActivityRailState, type ActivityRailState } from '../activity-rail-layout';
 import type { DesktopEditorSettings, DesktopSettings } from '../contract';
 import type { NotificationPreferencesState } from '../contract-notifications';
 import type { DesktopSectionsSnapshot } from '../contract-sections';
 import { activeOverrides, migratedAtOf, notificationPreferencesStateOf, storedOverrides } from '../notification-state';
 import { desktopSettingsFromConfig } from '../desktop-settings';
-import { storedPinsState } from '../activity-rail-pins';
 import { markdownDefaultViewSetting } from '../editor-settings';
 import { type ReplyStyle, replyStyleSetting } from '../reply-style';
 import { terminalActivityRows } from '../terminal-protocol';
@@ -85,8 +84,8 @@ export function readSettings(snapshot: DesktopSectionsSnapshot): DesktopSettings
   });
 }
 
-export function readActivityRailPins(snapshot: DesktopSectionsSnapshot): ActivityRailPinsState | null {
-  return storedPinsState(configTree(snapshot, 'desktop').activityRailPins);
+export function readActivityRailPins(snapshot: DesktopSectionsSnapshot): ActivityRailState | null {
+  return storedActivityRailState(configTree(snapshot, 'desktop'));
 }
 
 /** The application UI always uses native scale: Node ignores what is stored and the core's key accepts only 1. */

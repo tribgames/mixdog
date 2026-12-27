@@ -36,6 +36,10 @@ impl KeptJob {
         self.text("command")
     }
 
+    pub(crate) fn description(&self) -> Option<String> {
+        Some(self.text("description")).filter(|description| !description.is_empty())
+    }
+
     /// How the job ended; `None` while the record says it runs.
     pub(crate) fn end(&self) -> Option<ExitFacts> {
         ExitFacts::of_record(&self.record)
@@ -182,6 +186,10 @@ impl Drop for ReapGuard<'_> {
 /// A command with the remembered secrets of the thread that ran it hidden.
 pub type CommandMask = Box<dyn Fn(&ThreadId, &str) -> String + Send + Sync>;
 
+pub(super) fn masked(mask: &std::sync::OnceLock<CommandMask>, owner: &ThreadId, text: &str) -> String {
+    mask.get().map_or_else(|| text.to_owned(), |mask| mask(owner, text))
+}
+
 /// The jobs of one runtime.
 pub struct ExecRuntime {
     pub(crate) config: ExecConfig,
@@ -199,8 +207,6 @@ pub struct ExecRuntime {
     /// Whether the expired logs of the spill directory were swept.
     swept: std::sync::atomic::AtomicBool,
     kill_verify_ms: std::sync::atomic::AtomicU64,
-    /// [`ask::ANSWER_WAIT`], shorter in a test.
-    pub(super) answer_wait_ms: std::sync::atomic::AtomicU64,
     /// How [`Self::reconcile_lost_jobs`] ended, `None` until it has: `true` when it told every owner of a job an earlier
     /// runtime left running, and from then on a job whose completion can still be delivered is one this runtime holds.
     reconciled: tokio::sync::watch::Sender<Option<bool>>,
@@ -397,7 +403,6 @@ impl ExecRuntime {
             reaped: Mutex::new(ReapedState::default()),
             swept: std::sync::atomic::AtomicBool::new(false),
             kill_verify_ms: std::sync::atomic::AtomicU64::new(super::super::KILL_VERIFY.as_millis() as u64),
-            answer_wait_ms: std::sync::atomic::AtomicU64::new(ask::ANSWER_WAIT.as_millis() as u64),
             reconciled: tokio::sync::watch::Sender::new(None),
             sweep: Mutex::new(None),
             artifacts: Mutex::new(Vec::new()),
@@ -428,6 +433,21 @@ impl ExecRuntime {
     /// Binds what hides an owner's remembered secrets in a command before any of it is cut.
     pub fn set_mask(&self, mask: CommandMask) {
         let _ = self.mask.set(mask);
+    }
+
+    fn masked(&self, owner: &ThreadId, text: &str) -> String {
+        masked(&self.mask, owner, text)
+    }
+
+    /// A call's description as every surface takes it: one line without the owner's remembered secrets; `None` when it says
+    /// nothing.
+    pub(in crate::exec) fn described(&self, owner: &ThreadId, description: Option<&str>) -> Option<String> {
+        Some(label_of(&self.masked(owner, description?))).filter(|text| !text.is_empty())
+    }
+
+    /// What a person is shown a command as: its description, else what `command`, as the agent wrote it, runs.
+    pub(in crate::exec) fn title(&self, owner: &ThreadId, description: Option<&str>, command: &str) -> String {
+        self.described(owner, description).unwrap_or_else(|| row_label(&self.masked(owner, command), self.config.powershell))
     }
 
     /// Configured launch provenance store, if any.
@@ -816,15 +836,6 @@ impl ExecRuntime {
         self.kill_verify_ms.store(duration.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub(super) fn answer_wait(&self) -> Duration {
-        Duration::from_millis(self.answer_wait_ms.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_answer_wait(&self, duration: Duration) {
-        self.answer_wait_ms.store(duration.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
-    }
-
     /// Spawns the process, or claims the parked `standby` taken for it, registers the task and starts the collector on a
     /// lane. A standby that cannot be claimed is ended, unfed, and the process spawned.
     #[allow(clippy::too_many_arguments, reason = "Preserve the existing process ownership and result-rendering boundary and its explicit call arguments.")]
@@ -836,6 +847,7 @@ impl ExecRuntime {
         task_id: String,
         command: String,
         written: Option<String>,
+        description: Option<String>,
         owner: ThreadId,
         time_limit_ms: u64,
         review: Option<Arc<dyn TurnReviewApi>>,
@@ -844,6 +856,7 @@ impl ExecRuntime {
         spawn_limit: Option<(Duration, u64)>,
     ) -> Result<Arc<Job>, StartError> {
         let cwd = request.cwd.as_path().to_string_lossy().into_owned();
+        let label = self.title(&owner, description.as_deref(), written.as_ref().unwrap_or(&command));
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
         let logs = spill::LogWriter::new(self.config.lanes.pty, &stdout_log, &stderr_log);
         self.ensure_log_sweep();
@@ -865,7 +878,7 @@ impl ExecRuntime {
                 command: command.clone(),
                 cwd: cwd.clone(),
                 owner: Some(owner.as_str().to_owned()),
-                powershell: self.config.powershell,
+                label,
                 foreground: true,
                 process: Some(handle.clone()),
                 started_at_ms: started_ms,
@@ -875,6 +888,8 @@ impl ExecRuntime {
             id: task_id.clone(),
             command,
             written,
+            description,
+            powershell: self.config.powershell,
             cwd,
             owner,
             handle,
@@ -912,6 +927,7 @@ impl ExecRuntime {
         task_id: String,
         command: String,
         written: Option<String>,
+        description: Option<String>,
         cwd: String,
         owner: ThreadId,
         time_limit_ms: u64,
@@ -919,6 +935,7 @@ impl ExecRuntime {
         notify: Option<ToolNotify>,
     ) -> (Arc<Job>, CancellationToken, spill::LogWriter) {
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
+        let label = self.title(&owner, description.as_deref(), written.as_ref().unwrap_or(&command));
         let logs = spill::LogWriter::new(self.config.lanes.pty, &stdout_log, &stderr_log);
         self.ensure_log_sweep();
         let (settled, _) = watch::channel(false);
@@ -942,7 +959,7 @@ impl ExecRuntime {
                 command: command.clone(),
                 cwd: cwd.clone(),
                 owner: Some(owner.as_str().to_owned()),
-                powershell: self.config.powershell,
+                label,
                 foreground: false,
                 process: None,
                 started_at_ms: started_ms,
@@ -952,6 +969,8 @@ impl ExecRuntime {
             id: task_id.clone(),
             command,
             written,
+            description,
+            powershell: self.config.powershell,
             cwd,
             owner,
             handle: ProcessHandle(task_id.clone()),
@@ -1281,7 +1300,7 @@ impl ExecRuntime {
                 command: job.command.clone(),
                 cwd: job.cwd.clone(),
                 owner: Some(job.owner.as_str().to_owned()),
-                powershell: self.config.powershell,
+                label: job.label(),
                 foreground: false,
                 process: Some(job.handle.clone()),
                 started_at_ms: job.started_ms,
@@ -1316,6 +1335,8 @@ impl ExecRuntime {
             id: job.id.clone(),
             command: job.command.clone(),
             written: job.written.clone(),
+            description: job.description.clone(),
+            powershell: self.config.powershell,
             cwd: job.cwd.clone(),
             owner: job.owner.clone(),
             handle: job.handle.clone(),
@@ -1596,6 +1617,8 @@ impl ExecRuntime {
             id: kept.id.clone(),
             command: kept.command(),
             written: None,
+            description: kept.description(),
+            powershell: self.config.powershell,
             cwd: kept.text("cwd"),
             owner: kept.owner(),
             handle: ProcessHandle(kept.id.clone()),
@@ -1829,17 +1852,21 @@ impl ExecRuntime {
         }
     }
 
-    /// The task ids of `owner`'s jobs whose completion this runtime can still deliver: the jobs it holds and those it adopted.
+    /// The task ids of `owner`'s jobs whose completion this runtime can still deliver or show: the jobs it holds, those it adopted,
+    /// and the finished ones of an earlier runtime whose record still answers a read ([`Self::kept`]).
     /// Answered once the start's [`Self::reconcile_lost_jobs`] has ended (until then a record an earlier runtime left running
     /// is owed too); `None` when that pass did not read and settle every such record: this runtime then never lists what it
     /// holds, for a record it missed is owed by the next start.
     pub async fn held_by(&self, owner: &ThreadId) -> Option<Vec<String>> {
         let mut ended = self.reconciled.subscribe();
         let whole = ended.wait_for(Option::is_some).await.ok().and_then(|whole| *whole)?;
-        whole.then(|| {
-            let mut held: Vec<String> = self.list(owner).iter().map(|job| job.id.clone()).collect();
-            held.extend(lock(&self.adopted).iter().filter(|(_, of)| *of == owner).map(|(id, _)| id.clone()));
-            held
-        })
+        if !whole {
+            return None;
+        }
+        let kept = self.kept_jobs(owner, &CancellationToken::new()).await;
+        let mut held: Vec<String> = kept.into_iter().filter(|kept| kept.end().is_some()).map(|kept| kept.id).collect();
+        held.extend(self.list(owner).iter().map(|job| job.id.clone()));
+        held.extend(lock(&self.adopted).iter().filter(|(_, of)| *of == owner).map(|(id, _)| id.clone()));
+        Some(held)
     }
 }

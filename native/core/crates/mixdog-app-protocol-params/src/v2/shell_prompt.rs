@@ -20,6 +20,18 @@ pub enum ShellPromptKind {
     Key,
 }
 
+/// How surely the command asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ShellPromptCertainty {
+    /// Its last line reads as a request, or its terminal hides what is typed.
+    Asked,
+    /// It may only work on in silence: it was idle for long behind a line that can mean either. Its deadlines do not stand still. It
+    /// becomes `asked` under the same `promptId` when its terminal begins to hide what is typed.
+    Maybe,
+}
+
 /// One question a command waits on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -35,6 +47,9 @@ pub struct ShellPrompt {
     pub origin_thread_id: Option<ThreadId>,
     /// The background task id the command has or would get (`thread/backgroundTerminals/output` reads its output).
     pub task_id: String,
+    /// What the agent says the command does, in the user's language, when its call said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub command: String,
     pub cwd: String,
     /// The program's own words, the line its cursor stands on.
@@ -43,15 +58,12 @@ pub struct ShellPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     pub kind: ShellPromptKind,
+    pub certainty: ShellPromptCertainty,
     /// `false`: an ordinary command found waiting. It takes no answer and is only stopped or, with `canRunInteractively`, run again.
     pub interactive: bool,
     pub can_run_interactively: bool,
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub asked_at: i64,
-    /// When the command is ended unanswered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "codegen", ts(type = "number"))]
-    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,11 +71,10 @@ pub struct ShellPrompt {
 #[serde(rename_all = "camelCase")]
 pub enum ShellPromptEndReason {
     Answered,
-    /// Closed by a person: this command shows no further card.
+    /// Closed by a person: the command waits on, and its next question is shown.
     Dismissed,
     Stopped,
     RunInteractively,
-    Expired,
     /// The command went on or ended by itself.
     Withdrawn,
 }
@@ -128,7 +139,7 @@ impl std::fmt::Debug for ShellPromptProvideSecretParams {
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ShellPromptAction {
-    /// Close the card; the command goes on waiting and shows none again.
+    /// Close the card; the command goes on waiting, and a later question of it is shown.
     Dismiss,
     /// End the command.
     Stop,

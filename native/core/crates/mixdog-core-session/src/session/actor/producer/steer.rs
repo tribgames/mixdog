@@ -1521,8 +1521,7 @@ impl SessionActor {
 
     /// Whether `rest` (the non-steered queue entries within priority) is eligible for delivery at `stage`
     /// (`stage === 'terminal' || pendingQueueHoldsOnlyNotifications(sessionId)`). Shared by `take_steers`,
-    /// `preview_steers`, `finish_consume_steers`, and the notification wake check so a wake fires if and only if the
-    /// `PreSend` boundary will deliver it.
+    /// `preview_steers` and `finish_consume_steers`.
     pub(super) fn rest_deliverable_at_stage(stage: DrainStage, rest: &[&super::super::super::state::Queued]) -> bool {
         !rest.is_empty() && (stage == DrainStage::Terminal || rest.iter().all(|q| completions::is_notification(&q.entry)))
     }
@@ -1537,57 +1536,20 @@ impl SessionActor {
             && entry.get("mode").and_then(Value::as_str) != Some("pending-resume")
     }
 
-    /// What a `PreSend` drain at `Priority::Next` will deliver to the running turn right now:
-    /// `(has_deliverable_user_prompt, deliverable_wakes)` where `deliverable_wakes` lists durable non-user entries
-    /// (runtime meta prompts such as Goal deadline warnings, and non-channel unreceipted completion notifications) in
-    /// queue order as `(qid, task_id)`. Driven by [`Self::preview_steers`] so waits end if and only if the drain will
-    /// take the entry at this step.
-    pub(in crate::session::actor) fn presend_deliverables(&self) -> (bool, Vec<(String, Option<String>)>) {
+    /// Whether a `PreSend` drain at `Priority::Next` will deliver a user message to the running turn right now.
+    fn presend_delivers_user_input(&self) -> bool {
         if self.run.as_ref().is_none_or(|run| run.token.is_cancelled()) {
-            return (false, Vec::new());
+            return false;
         }
-        let route_held = self.projected.header.get("pendingRoute").is_some_and(Value::is_object);
         let preview = self.preview_steers(DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next }, None, true);
-        let mut has_user_prompt = false;
-        let mut out = Vec::new();
-        for input in preview {
-            let Some(queued) = self.acked.queue.iter().find(|q| Self::queued_matches_filter(q, Some(&input.queued_ids))) else {
-                continue;
-            };
-            match input.mode {
-                super::super::super::run::SteerMode::Prompt => {
-                    if Self::is_user_wake_entry(&queued.entry) {
-                        has_user_prompt = true;
-                    } else {
-                        out.push((queued.qid.clone(), None));
-                    }
-                }
-                super::super::super::run::SteerMode::TaskNotification => {
-                    if route_held
-                        || completions::is_channel(&queued.entry)
-                        || queued.entry.get("notificationKind").and_then(Value::as_str) != Some(completions::KIND)
-                        || mixdog_store::completion_receipts::contains(&self.projected.header, &queued.qid)
-                    {
-                        continue;
-                    }
-                    let task_id = input
-                        .execution
-                        .as_ref()
-                        .and_then(|e| e.get("id"))
-                        .and_then(Value::as_str)
-                        .map(mixdog_js::js_trim)
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned);
-                    out.push((queued.qid.clone(), task_id));
-                }
-            }
-        }
-        (has_user_prompt, out)
+        preview.iter().filter(|input| matches!(input.mode, super::super::super::run::SteerMode::Prompt)).any(|input| {
+            self.acked.queue.iter().find(|q| Self::queued_matches_filter(q, Some(&input.queued_ids))).is_some_and(|q| Self::is_user_wake_entry(&q.entry))
+        })
     }
 
-    /// Refreshes the session's wake snapshot (`ControlCell::wake` and `WakeHub::user_pending`) from the current queue
-    /// and what the next `PreSend` drain will take.
-    pub(super) fn refresh_wake_state(&self) -> (bool, Vec<(String, Option<String>)>) {
+    /// The passive waits' gate as the queue stands now: a user message deliverable to the running turn (`now`/`next`) ends
+    /// them until it is delivered or gone; `later` messages wait for the turn to end. Nothing else in the queue ends one.
+    pub(in crate::session::actor) fn sync_wake_pending(&self) {
         let user_pending = self.projected.queue.iter().enumerate().any(|(at, q)| {
             !self.queued_stopped(q)
                 && !self.sending_steers.contains_key(&q.qid)
@@ -1595,54 +1557,12 @@ impl SessionActor {
                 && Self::is_user_wake_entry(&q.entry)
                 && !self.waits_for_route(&q.entry, at)
         });
-        let (deliverable_user, deliverable) = self.presend_deliverables();
-        let user_wake = user_pending || deliverable_user;
-        self.deps.wakes.sync_pending(&self.id, user_wake);
-        let mut wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
-        wake.user_pending = user_wake;
-        wake.notifications = deliverable.clone();
-        wake.consumed.retain(|qid| self.projected.queue.iter().any(|q| q.qid == *qid));
-        let super::super::super::control::SessionWake { consumed, broadcasted, .. } = &mut *wake;
-        broadcasted.retain(|qid| consumed.contains(qid) || deliverable.iter().any(|(id, _)| id == qid));
-        drop(wake);
-        (user_wake, deliverable)
-    }
-
-    pub(super) fn signal_notification_wake(&self, qid: &str, task_id: Option<&str>) {
-        {
-            let mut wake = self.cell.wake.lock().unwrap_or_else(|e| e.into_inner());
-            if task_id.is_some_and(|id| wake.acknowledged_tasks.contains(id)) || !wake.broadcasted.insert(qid.to_owned()) {
-                return;
-            }
-        }
-        if self.deps.wakes.notification(&self.id, task_id) > 0 {
-            self.cell.wake.lock().unwrap_or_else(|e| e.into_inner()).consumed.insert(qid.to_owned());
-        }
-    }
-
-    /// Releases passive waits of the running turn once a queued completion notification is durable and deliverable to it.
-    pub(in crate::session::actor) fn wake_queued_notification(&self, qid: &str, _task_id: Option<&str>) {
-        let (_user_pending, deliverable) = self.refresh_wake_state();
-        if let Some((_, task_id)) = deliverable.iter().find(|(id, _)| id == qid) {
-            self.signal_notification_wake(qid, task_id.as_deref());
-        }
-    }
-
-    /// The waits' gate as the queue stands now: a user message deliverable to the running turn (`now`/`next`) keeps a
-    /// `task wait` from starting until it is delivered or gone (`later` messages wait for the turn to end); deliverable
-    /// non-user entries (meta prompts and completion notifications) are kept in sync with the queue and signal active
-    /// waits whenever a newly deliverable entry can now be taken by `PreSend`.
-    pub(in crate::session::actor) fn sync_wake_pending(&self) {
-        let (_user_pending, deliverable) = self.refresh_wake_state();
-        for (qid, task_id) in &deliverable {
-            self.signal_notification_wake(qid, task_id.as_deref());
-        }
+        self.deps.wakes.sync_pending(&self.id, user_pending || self.presend_delivers_user_input());
     }
 
     /// Clears wake state at a turn boundary so nothing carries over between turns.
     pub(in crate::session::actor) fn reset_wake_state(&self) {
         self.deps.wakes.reset(&self.id);
-        self.cell.wake.lock().unwrap_or_else(|e| e.into_inner()).reset();
     }
 
     /// The queue a drain leaves past what it took (`taken`): not steered, not claimed by a wake, within the drain's priority

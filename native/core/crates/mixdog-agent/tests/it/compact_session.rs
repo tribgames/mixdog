@@ -190,6 +190,40 @@ async fn a_summary_past_the_sessions_deadline_fails_the_compaction() {
     assert!(matches!(error, CompactError::RouteFailed(ref m, _) if m == "The operation was aborted due to timeout"), "{error:?}");
 }
 
+/// A warm fork whose summary request never answers.
+struct StalledFork;
+#[async_trait]
+impl ForkSource for StalledFork {
+    fn warm(&self) -> bool {
+        true
+    }
+    fn request(&self) -> Option<ForkRequest> {
+        Some(ForkRequest { provider_name: "p".into(), model: "m".into(), prompt_tokens: 1_000, shared_prefix_messages: 1, cache_strategy: None })
+    }
+    async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        std::future::pending().await
+    }
+}
+
+/// The limit is on the whole call, the fork's and the isolated request's alike: 10 minutes where the session states none, and a
+/// stated one, shorter or longer, wins.
+#[tokio::test(start_paused = true)]
+async fn a_summary_has_ten_minutes_unless_the_session_states_a_limit() {
+    let messages = conversation();
+    for (stated, seconds) in [(None, 600), (Some(90_000), 90), (Some(900_000), 900)] {
+        for fork in [Arc::new(Cold) as Arc<dyn ForkSource>, Arc::new(StalledFork)] {
+            let warm = fork.warm();
+            let timed = CompactSettings { handoff_timeout_ms: stated, ..settings(Some(200_000)) };
+            let parts = SessionCompactor { resolver: Arc::new(StalledRoute), fork, ..session(timed, Some(1), Arc::default()) };
+            let compactor = FreshCompactor::for_session(parts).expect("a compactor");
+            let started = tokio::time::Instant::now();
+            let error = compactor.compact(request(&messages)).await.err().expect("the summary never answers");
+            assert!(matches!(error, CompactError::RouteFailed(..)), "{error:?}");
+            assert_eq!(started.elapsed().as_secs(), seconds, "stated={stated:?} fork={warm}");
+        }
+    }
+}
+
 fn signed(id: &str) -> AgentMessage {
     let call = mixdog_core_api::domain::provider::ToolCall {
         id: id.to_owned(),

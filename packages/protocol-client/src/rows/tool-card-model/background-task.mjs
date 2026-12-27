@@ -5,6 +5,7 @@ import { displayTerminalStatus, prefixElapsed } from './terminal-status.mjs';
 import { parseTaskNotification } from '../../shared/task-notification-envelope.mjs';
 import { taskControlLabel } from '../tool-work-units.mjs';
 import { truncateToolText } from '../tool-primitives.mjs';
+import { ALREADY_GIVEN_LINE_RE } from '../tool-result-summary.mjs';
 
 // Surfaces whose background task renders as a Shell job.
 const SHELL_TASK_SURFACES = new Set(['shell', 'bash', 'bash_session', 'shell_command', 'task']);
@@ -46,13 +47,14 @@ function parseHeadedBackgroundTask(text) {
   const rest = allLines.slice(start + 1);
   const blank = rest.findIndex((line) => !line.trim());
   const headLines = blank >= 0 ? rest.slice(0, blank) : rest;
-  const body =
+  const after =
     blank >= 0
       ? rest
           .slice(blank + 1)
           .join('\n')
           .trim()
       : '';
+  const body = ALREADY_GIVEN_LINE_RE.test(after) ? '' : after;
   const fields = {};
   for (const line of headLines) {
     const match = /^([a-zA-Z][\w-]*):\s*(.*)$/.exec(line.trim());

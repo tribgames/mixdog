@@ -14,11 +14,17 @@ async fn a_session_stops_only_its_own_background_shells_with_the_structured_answ
 
     background_of(&rig, "a", owner.as_str(), "npm run dev").await;
     background_of(&rig, "b", owner.as_str(), "tail -f log").await;
-    background_of(&rig, "f", other.as_str(), "sleep 999").await;
+    let mut described = ctx(&rig, "f");
+    described.thread_id = other.clone();
+    let args = serde_json::json!({"command": "sleep 999", "description": " Wait for\nthe server ", "background": true});
+    rig.shell.call(&described, args).await.unwrap();
     let listed = control.list_stoppable(&owner);
     assert_eq!(listed.iter().map(|job| job.task_id.as_str()).collect::<Vec<_>>(), ["task-a", "task-b"]);
-    assert_eq!(listed[0], StoppableJob { task_id: "task-a".into(), command: "npm run dev".into() });
-    assert_eq!(control.list_stoppable(&other).len(), 1);
+    assert_eq!(listed[0], StoppableJob { task_id: "task-a".into(), command: "npm run dev".into(), label: "npm run dev".into() });
+    assert_eq!(control.list_stoppable(&other), [StoppableJob { task_id: "task-f".into(), command: "sleep 999".into(), label: "Wait for the server".into() }]);
+    // Another session reads the command behind the description.
+    let lines = rig.runtime.background_lines(std::slice::from_ref(&other)).await;
+    assert!(lines[0][0].ends_with(": Wait for the server: sleep 999"), "{lines:?}");
 
     assert_eq!(control.stop_job(&owner, "  ").await, serde_json::json!({ "stopped": false, "error": "task_id is required" }));
     // Another session's job reads as unknown and keeps running.

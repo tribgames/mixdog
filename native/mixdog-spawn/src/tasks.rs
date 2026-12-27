@@ -79,11 +79,11 @@ pub struct TaskSpec {
     pub surface: String,
     pub op: String,
     pub command: String,
+    /// What a person is shown the task as.
+    pub label: String,
     pub cwd: String,
     /// The thread that owns the task; `None` for work no thread owns.
     pub owner: Option<String>,
-    /// The shell that reads `command` is PowerShell.
-    pub powershell: bool,
     /// A foreground command is awaited in its own tool card and is not part of the strip until
     /// it is promoted to the background.
     pub foreground: bool,
@@ -110,7 +110,7 @@ pub struct TaskRow {
     pub command: String,
     pub cwd: String,
     pub owner: Option<String>,
-    pub powershell: bool,
+    pub label: String,
     pub foreground: bool,
     pub status: TaskStatus,
     pub exit_code: Option<i32>,
@@ -130,8 +130,8 @@ pub struct ShellJobRow {
     pub command: String,
     pub cwd: String,
     pub owner: Option<String>,
-    /// The shell that reads `command` is PowerShell.
-    pub powershell: bool,
+    /// What a person is shown the shell as.
+    pub label: String,
     pub started_at_ms: u64,
     pub termination_unconfirmed: bool,
     /// Set on finished rows only.
@@ -302,7 +302,7 @@ impl TaskRegistry {
                 command: spec.command,
                 cwd: spec.cwd,
                 owner: spec.owner,
-                powershell: spec.powershell,
+                label: spec.label,
                 foreground: spec.foreground,
                 status: TaskStatus::Running,
                 exit_code: None,
@@ -667,7 +667,7 @@ impl TaskRegistry {
             command: row.command.clone(),
             cwd: row.cwd.clone(),
             owner: row.owner.clone(),
-            powershell: row.powershell,
+            label: row.label.clone(),
             started_at_ms: row.started_at_ms,
             termination_unconfirmed: row.termination_unconfirmed,
             status: finished.then_some(row.status),
@@ -805,7 +805,7 @@ mod tests {
             command: format!("cmd {id}"),
             cwd: "/w".into(),
             owner: Some(owner.to_owned()),
-            powershell: false,
+            label: String::new(),
             foreground: false,
             process: None,
             started_at_ms,

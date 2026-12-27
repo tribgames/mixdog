@@ -42,7 +42,7 @@ test('a changed model offers immediate resume only outside the stop limit withou
   assert.ok(banner(document), 'still on the exhausted model');
   // Without a model-scoped limit on the stop, a same-provider model switch does not count as switched.
   await render('anthropic-oauth', 'claude-sonnet');
-  assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+  assert.equal(banner(document).querySelector('.composer-notice-guide').textContent, `· ${guidanceText()}`);
   assert.notEqual(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
   // A cross-provider switch always counts as switched.
   await render('openai-oauth', 'gpt-5.1');
@@ -124,7 +124,7 @@ test('a deferred model switch respects the limit scope recorded on the stop', as
     },
     accountStop
   );
-  assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+  assert.equal(banner(document).querySelector('.composer-notice-guide').textContent, `· ${guidanceText()}`);
   assert.equal(banner(document).querySelector('button'), null);
 
   await render(
@@ -151,7 +151,7 @@ test('a deferred model switch respects the limit scope recorded on the stop', as
     },
     unknownScopeStop
   );
-  assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+  assert.equal(banner(document).querySelector('.composer-notice-guide').textContent, `· ${guidanceText()}`);
   assert.equal(banner(document).querySelector('button'), null);
 
   // Model-scoped stop (seven_day_opus): another Opus stays blocked, Sonnet is outside the scope and resumes.
@@ -184,7 +184,7 @@ test('a deferred model switch respects the limit scope recorded on the stop', as
     opusOnlyStop
   );
   assert.equal(
-    banner(document).querySelector('.composer-quota-card-guide').textContent,
+    banner(document).querySelector('.composer-notice-guide').textContent,
     `· ${translate('Continue from where you left off.')}`
   );
   assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
@@ -331,7 +331,7 @@ test('a pinned account’s own stop is escaped by changing or clearing the pin o
 
   document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
   await render('acct-a', pinnedStop({ kind: 'pinnedLimit' }));
-  assert.equal(banner(document).querySelector('.composer-quota-card-title').textContent, 'Account changed');
+  assert.equal(banner(document).querySelector('.composer-notice-title').textContent, 'Account changed');
   assert.equal(banner(document).querySelector('button').textContent, 'Resume now');
 });
 

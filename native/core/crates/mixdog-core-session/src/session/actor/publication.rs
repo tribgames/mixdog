@@ -296,7 +296,6 @@ impl SessionActor {
             Effect::AfterPublish(tx) => self.after_publish.push(tx),
             Effect::Decided(_) => {}
             Effect::Draft(write, ack) => self.draft_push(write, ack),
-            Effect::WakeNotification { qid, task_id } => self.wake_queued_notification(&qid, task_id.as_deref()),
             Effect::ChainUndo { .. } => {}
             Effect::SteerCommit(commit) => self.complete_steer_commit(*commit),
         }

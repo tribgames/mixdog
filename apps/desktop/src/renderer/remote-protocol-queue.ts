@@ -46,6 +46,7 @@ const PARALLEL_READS = new Set([
   // Two round trips of plain reads: as an unknown-method barrier it held every call behind it for them.
   'getNotificationPreferences',
   'readActivityRailPins',
+  'activityRailMovesAll',
   'readMarkdownDefaultView',
   'readReplyStyle',
   'readHostDisplayPreferences',

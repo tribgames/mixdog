@@ -132,7 +132,7 @@ impl Quoter {
             return left_out("Run again later; this earlier answer is left out.");
         }
         match quoted_result(call, m) {
-            Quoted::FileContent if long => left_out("File content left out; read what you need as it is now."),
+            Quoted::FileContent if long => left_out("File content left out; read what you need of it that <restored-files> lacks, as it is now."),
             Quoted::Cut(cut) if !text.contains(WHOLE_AT) => {
                 let mut out = m.clone();
                 let cut = self.placed(cut, index);

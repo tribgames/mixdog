@@ -105,9 +105,6 @@ export function useRailUpdate(
 const RING_RADIUS = 15;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
-/** Height of one rail cell (06-activity-rail.css): the pinned usage stack reserves it. */
-export const RAIL_UPDATE_SLOT_HEIGHT = 44;
-
 export function RailUpdateSlot({ update }: { update: RailUpdate | null }) {
   if (!update) return null;
   return (
@@ -115,6 +112,7 @@ export function RailUpdateSlot({ update }: { update: RailUpdate | null }) {
       type="button"
       className="rail-update-slot"
       data-kind={update.kind}
+      data-rail-key="update"
       aria-label={update.label}
       data-tooltip={update.label}
       disabled={update.disabled}
@@ -148,6 +146,7 @@ export function RailNewsMark({ version, onOpen }: { version: string; onOpen(): v
       type="button"
       className="rail-update-slot"
       data-kind="news"
+      data-rail-key="news"
       aria-label={label}
       data-tooltip={label}
       onClick={onOpen}

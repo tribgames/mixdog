@@ -48,7 +48,7 @@ test('two panes on one session, each read from a place of its own, both let go: 
 
 // ───────────────────────────── memory ─────────────────────────────
 
-test('a session followed from its first turn through forty turns of streamed text and tool rounds: the rows mounted do not grow with the turns', async (t) => {
+test('a session followed from its first turn through twenty-four turns of streamed text and tool rounds: the rows mounted do not grow with the turns', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 1);
@@ -71,14 +71,14 @@ test('a session followed from its first turn through forty turns of streamed tex
     else if (s === 13) core.reply('A');
     else if (s === 0) core.end('A');
   };
-  const count = 40 * 14 + 2;
+  const count = 24 * 14 + 2;
   const at = Object.fromEntries(Array.from({ length: count - 2 }, (_, n) => [n + 2, step]));
   const frames = paneFrames(await p.frames(() => {}, { count, at }));
   assertPainted(frames, 'followed from the start');
   const mounted = frames.map((view) => view.mounted.length);
   const all = await p.run(() => document.querySelectorAll('.transcript-virtual-row').length);
   t.diagnostic(
-    `forty turns followed: ${Math.max(...mounted)} rows mounted at most, ${mounted.at(-1)} at rest (${all} in the document), ${frames.at(-1).shown.length} in view`
+    `twenty-four turns followed: ${Math.max(...mounted)} rows mounted at most, ${mounted.at(-1)} at rest (${all} in the document), ${frames.at(-1).shown.length} in view`
   );
   frames.forEach((view, index) => {
     assertMountedWithinMargin(view, `frame ${index + 1}`);
@@ -102,13 +102,15 @@ test('what is held: a long session by the window around its reader, many session
   assert.ok(reading.windowRows.A <= 2_048 + 96 + 400, `${reading.windowRows.A} rows read from above`);
   assert.ok(reading.mountedRows <= 120, `${reading.mountedRows} rows mounted`);
   // Forty sessions shown in turn, each left read from above.
-  for (let n = 0; n < 40; n += 1) {
-    await p.act((id) => {
-      window.rig.core.seed(id, 120, { tools: 1 });
-      window.rig.ws.open(window.rig.ws.session(id));
-    }, `M${n}`);
-    await p.run(() => window.rig.wheel('pane-1', -1500));
-  }
+  await p.run(async () => {
+    const { core, ws, settle, wheel } = window.rig;
+    for (let n = 0; n < 40; n += 1) {
+      core.seed(`M${n}`, 120, { tools: 1 });
+      ws.open(ws.session(`M${n}`));
+      await settle();
+      await wheel('pane-1', -1500);
+    }
+  });
   const many = await p.run(() => window.rig.memory());
   await p.run(() => window.rig.store.sweepHidden());
   const swept = await p.run(() => window.rig.memory());

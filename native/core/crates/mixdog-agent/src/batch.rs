@@ -195,9 +195,17 @@ fn introduced_occurrences(call: &ToolCall) -> u32 {
     if old.is_empty() { 0 } else { new.matches(old).count() as u32 }
 }
 
-/// What the repeat guards know a call by: its normalized failure signature and its argument shape.
+/// What the repeat guards know a call by: its normalized failure signature and its argument shape. A command's description
+/// only names it: the same command described otherwise is the same call.
 fn guard_keys(call: &ToolCall, cwd: &std::path::Path) -> (String, String) {
-    (failure_signature(&call.name, &call.arguments, cwd), format!("{}:{}", call.name, arg_shape(&call.arguments)))
+    let mut args = std::borrow::Cow::Borrowed(&call.arguments);
+    if mixdog_protocol::tool_units::is_shell_call(&call.name, &args)
+        && args.get("description").is_some()
+        && let Some(args) = args.to_mut().as_object_mut()
+    {
+        args.shift_remove("description");
+    }
+    (failure_signature(&call.name, &args, cwd), format!("{}:{}", call.name, arg_shape(&args)))
 }
 
 /// A model response's number, larger than every one given before in this process: a tool tells by it whether a result
@@ -265,6 +273,15 @@ pub(crate) async fn retry_in_group(call: ToolCall, env: Arc<CallEnv>, group: Opt
     executed
 }
 
+/// The `old_string` the failed edit `call` looked for: its own, or that of the item of `edits` its error `text` names.
+fn missed_old<'a>(call: &'a ToolCall, text: &str) -> Option<&'a str> {
+    let from = match text.strip_prefix("Error: edits[") {
+        Some(named) => call.arguments.get("edits")?.get(named.split(']').next()?.parse::<usize>().ok()?)?,
+        None => &call.arguments,
+    };
+    from.get("old_string").or_else(|| from.get("old_str"))?.as_str().filter(|old| !old.is_empty())
+}
+
 /// Explains a same-response `old_string not found` failure when an earlier succeeded edit to the
 /// same file in this batch had the target text before it ran.
 fn annotate_prior_edit_miss(call: &ToolCall, message: &mut AgentMessage, history: &[(usize, Arc<String>)]) -> bool {
@@ -274,7 +291,7 @@ fn annotate_prior_edit_miss(call: &ToolCall, message: &mut AgentMessage, history
     if !text.contains("old_string not found") {
         return false;
     }
-    let Some(old) = call.arguments.get("old_string").or_else(|| call.arguments.get("old_str")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(old) = missed_old(call, text) else {
         return false;
     };
     let norm_old = old.replace("\r\n", "\n").replace('\r', "\n");
@@ -1690,6 +1707,18 @@ pub(crate) fn early_result(call_id: &str, result: &Executed) -> AgentMessage {
 #[cfg(test)]
 mod early_tests {
     use super::*;
+
+    #[test]
+    fn a_reworded_description_leaves_a_command_the_same_call_for_the_repeat_guards() {
+        for name in ["shell", "Bash", "Shell", "run", "RunCommand", "terminal", "run_terminal_cmd"] {
+            let keys = |arguments: serde_json::Value| {
+                guard_keys(&ToolCall { id: "c".into(), name: name.into(), arguments, native_type: None }, std::path::Path::new("/w"))
+            };
+            let plain = keys(serde_json::json!({ "command": "npm test" }));
+            assert_eq!(keys(serde_json::json!({ "command": "npm test", "description": "Run the tests" })), plain, "{name}");
+            assert_ne!(keys(serde_json::json!({ "command": "npm run build", "description": "Run the tests" })), plain, "{name}");
+        }
+    }
 
     #[test]
     fn edits_by_lines_of_one_view_form_no_occurrence_group() {

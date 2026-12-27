@@ -24,17 +24,18 @@ alt: Una scheda di conversazione trascinata fuori dalla finestra principale in u
 open: window:conversation
 -->
 
-Questa versione ti permette di personalizzare il campo di input su PC e telefono, aprire conversazioni e strumenti in modalità finestra separata e comprimere il lavoro di ogni turno in una sola riga sopra la risposta.
+Questa versione ti permette di personalizzare il campo di input e il menu a sinistra su PC e telefono, aprire conversazioni e strumenti in modalità finestra separata e comprimere l’uso degli strumenti in una sola riga sopra la risposta.
 
 ### Nuove funzionalità
 
-- **Vista della risposta** — Aggiunta la compressione del lavoro di ogni turno in una sola riga sopra la risposta con tempo trascorso e numero di strumenti. Scegli «Concisa» (predefinita), «Completa» o «Solo risposta» in Impostazioni → Generale → Vista della risposta.
-- **Visualizzazione del ragionamento** — Aggiunta la possibilità di mantenere compresso il ragionamento del modello sopra la risposta per espanderlo quando serve.
+- **Vista della risposta** — Aggiunta la possibilità di scegliere «Concisa» (predefinita) o «Completa» in Impostazioni → Generale → Vista della risposta. Quando è compressa, una sola riga sopra la risposta mostra solo gli strumenti (come lo strumento in esecuzione o «4 strumenti usati»); toccandola si espande tutto il lavoro collegato da una linea, ragionamento incluso, mentre avanzamento, attesa degli agenti e orario di completamento compaiono sotto la risposta.
+- **Visualizzazione del ragionamento** — Aggiunta la possibilità di visualizzare il ragionamento del modello. Resta nascosto quando è compresso e appare insieme al resto del lavoro quando espandi la riga di lavoro sopra la risposta.
 - **Archiviazione** — Aggiunta la sezione Impostazioni → Archiviazione per vedere cosa occupa spazio, visualizzare in anteprima cosa verrà rimosso ed eliminare gli elementi uno per uno o con «Pulisci tutto». Anche i nuovi download e la generazione di immagini o video si mettono in pausa quando lo spazio libero su disco scarseggia.
 - **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, abbonamenti e prestazioni; un popup chiede una sola volta se partecipare, conteggiando subito gli ultimi 7 giorni e mostrando i dati fin dal primo partecipante. Raccoglie solo cifre di utilizzo — mai dati personali né il contenuto di chat, codice o file — e puoi disattivare la partecipazione in Impostazioni → Generale in qualsiasi momento, mentre il numero di connessioni e la versione dell’app vengono conteggiati indipendentemente dalla partecipazione.
 - **Layout del campo di input** — Aggiunti layout separati per il campo di input su PC e telefono, e per Nuova attività e chat. In Impostazioni → Campo di input, scegli tra Utilizzo, Contesto, Ora, Progetto, Altre conversazioni, PR, Risultati, Pianificazioni e Studio; ciascuno si apre subito sopra il campo di input.
 - **Modalità finestra separata** — Aggiunte finestre separate per conversazioni, terminale, browser, Visualizza, Studio e Impostazioni, anche su un altro monitor. Trascina una scheda o il titolo di un pannello verso l’esterno per aprirlo e verso l’interno per riportarlo indietro; chiudere la finestra di un terminale staccato termina il terminale (#420).
 - **Pannelli flessibili** — Aggiunta la possibilità di impilare, riordinare e staccare pannelli come File e Utilizzo tra pannelli laterali e riquadri divisi trascinandone le icone o i titoli.
+- **Disposizione del menu a sinistra** — Aggiunta la possibilità di trascinare gli elementi del menu a sinistra nella schermata principale e «Utilizzo», sia su PC sia su telefono, per riordinarli, nasconderli sotto «Altro» e riportarli fuori. Con «Ripristina la disposizione predefinita» nel menu «Altro» puoi tornare alla disposizione iniziale.
 - **Documenti Hangul** — Aggiunti lettura, compilazione di campi e celle di tabella, modifica del testo e salvataggio di file `.hwp` e `.hwpx`. Le copie di distribuzione sono di sola lettura; i file protetti da password o DRM non sono supportati (#463, #391).
 - **Apertura dei collegamenti ai file** — Aggiunta la possibilità di scegliere se aprire i collegamenti ai file in Mixdog o nell’app predefinita. Scegli una volta e i collegamenti successivi si aprono subito lì; i file che potrebbero eseguire codice continuano a chiedere conferma.
 - **File grandi e contenuti multimediali** — Aggiunta la lettura a parti di PDF oltre le 10 pagine, file di testo grandi e ZIP man mano che servono al modello. I modelli compatibili accettano anche audio e video sotto i 20 MB, e i telefoni possono ora inviare tutti i tipi di file che invia un PC (#538, #354).
@@ -46,15 +47,18 @@ Questa versione ti permette di personalizzare il campo di input su PC e telefono
 
 ### Modifiche
 
-- I comandi del terminale in attesa di input (come `sudo`, password o `y/n`) ora chiedono risposta con lo stesso stile di scheda delle schede di approvazione, così puoi rispondere subito.
+- Quando un comando del terminale attende input (come `sudo`, password o `y/n`), compare ora sopra il campo di input una scheda che spiega cosa inserire e perché, così puoi rispondere subito. Se non è certo che attenda input, appare prima un avviso sopra il campo di input che puoi toccare per rispondere.
 - Gli aggiornamenti che includono nuove funzionalità aprono ora una volta un piccolo popup con le novità principali.
 - Popup, campi di testo, caselle di controllo e pulsanti condividono ora un aspetto uniforme su PC e telefono.
+- Righe, schede ed elenchi di comandi mostrano ora nella tua lingua cosa fa il comando invece del comando grezzo. Le richieste di approvazione continuano a mostrare il comando originale.
 - Le schede di approvazione chiedono ora in parole chiare e mostrano per primi il comando o il contenuto. Accanto a «Nega» e «Consenti una volta» compare al massimo un pulsante per mantenere il permesso, come «Consenti per questa conversazione», in base alla richiesta; nessuna azione irreversibile viene evidenziata.
 - Le sessioni su PC si aprono ora per impostazione predefinita in «Scheda singola» per risparmiare memoria; puoi tornare a «Più schede» in Impostazioni → Schermo → Schede delle sessioni.
 - Le conversazioni riaperte caricano prima i messaggi visibili, e l’app per telefono mostra subito l’ultima conversazione locale crittografata e l’elenco delle chat mentre si connette al PC.
-- Per i comandi di lunga durata l’agente controlla di tanto in tanto e resta in silenzio quando non c’è nulla da segnalare. L’elenco in background mostra i comandi solo dopo 5 secondi.
+- Per i comandi di lunga durata l’agente controlla di tanto in tanto e resta in silenzio quando non c’è nulla da segnalare. L’elenco in background mostra i comandi solo dopo 5 secondi. Al termine di un comando in background o di un agente, il risultato viene segnalato brevemente una sola volta nella conversazione per consumare meno quota.
 - Output lunghi dei comandi, risultati di ricerca estesi e immagini meno recenti sono stati ottimizzati per consumare meno quota pur conservando errori e totali finali.
-- In Contesto i valori dei token per sezione restano più vicini all’utilizzo effettivo ove supportato e non mostrano più un simbolo di approssimazione davanti ai numeri.
+- Dopo la compattazione di una conversazione, i file e le skill su cui stavi lavorando vengono ricaricati automaticamente per continuare senza rileggere gli stessi contenuti. Anche l’attesa per il riepilogo di conversazioni lunghe è stata estesa fino a 10 minuti per ridurre le interruzioni durante la compattazione.
+- In Contesto i valori dei token per sezione restano più vicini all’utilizzo effettivo ove supportato e non mostrano più un simbolo di approssimazione davanti ai numeri; inoltre sono stati perfezionati spaziatura e parte inferiore della finestra Contesto.
+- L’etichetta degli importi calcolati a prezzo di listino è stata uniformata in tutta l’app come «Valore API».
 - L’elenco Utilizzo e Impostazioni → Provider condividono ora lo stesso ordine personalizzato dei provider; trascina i nomi dei provider per riordinarli.
 - La selezione automatica delle skill legge ora fino a 250 caratteri della descrizione di ciascuna skill anziché 100 (#570).
 - Studio sul telefono è ora organizzato come una conversazione, con gli strumenti di dimensione, selezione e pulizia in alto, e mostra le immagini grandi nitide anziché sfocate.
@@ -71,9 +75,9 @@ Questa versione ti permette di personalizzare il campo di input su PC e telefono
 - Risolti gli elenchi a discesa nel browser integrato che non si aprivano o non permettevano di selezionare voci, gli indirizzi `localhost` e IP digitati nella barra degli indirizzi che fallivano perché aperti in `https`, e lo schermo del telefono che andava a scatti su connessioni lente o manteneva la pagina precedente dopo il cambio scheda.
 - Risolte le conversazioni che si bloccavano con un errore dopo aver cambiato provider, account o modello nel mezzo della chat.
 - Risolto l’errore delle chiavi OpenAI API di organizzazioni non verificate con i modelli di ragionamento, e quello dei provider personalizzati sull’endpoint compatibile con OpenAI di Google non appena un modello Gemini usava uno strumento.
-- Risolto il calcolo errato di alcuni costi di utilizzo, tra cui ricerche web, input audio, modalità veloce, richieste lunghe di Grok Fast e immagini create con un abbonamento ChatGPT. Anche gli importi passati che la cronologia mostra errati, come ricerche web conteggiate due volte o una tariffa sbagliata, vengono corretti una sola volta.
+- Risolto il calcolo errato di alcuni importi di Valore API, tra cui ricerche web, input audio, modalità veloce, richieste lunghe di Grok Fast e immagini create con un abbonamento ChatGPT. Anche gli importi passati che la cronologia mostra errati, come ricerche web conteggiate due volte o una tariffa sbagliata, vengono corretti una sola volta.
 - Risolti i tasti del terminale illeggibili nel tema chiaro sul telefono e il tema scuro non applicato al campo di input mobile.
-- Risolto il salto della posizione di lettura ridimensionando la finestra, durante la scrittura di una risposta lunga o al termine di uno strumento o di una risposta, e il testo che continuava a scorrere dopo un leggero scorrimento verso l’alto durante una risposta.
+- Risolto il salto della posizione di lettura ridimensionando la finestra, inviando un messaggio, all’avvio o al termine di uno strumento o alla fine di un turno, e il testo che continuava a scorrere dopo un leggero scorrimento verso l’alto durante una risposta.
 - Risolto il taglio del lato destro dell’elenco delle sessioni in una finestra stretta.
 - Risolto il blocco dei modelli Gemini su Google Antigravity fino a diversi giorni dopo il ripristino del limite di utilizzo (#700).
 - Risolto il rifiuto del primo messaggio in Nuova attività come se non ci fosse alcun modello selezionato pur mostrandone uno quando nessun Modello principale era salvato.

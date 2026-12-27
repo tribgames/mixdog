@@ -18,6 +18,7 @@ use mixdog_core_base::support::failed;
 use mixdog_core_base::support::wrong_method;
 use mixdog_protocol::Origin;
 use mixdog_tools::exec::EndedPrompt;
+use mixdog_tools::exec::PromptCertainty;
 use mixdog_tools::exec::PromptEnd;
 use mixdog_tools::exec::PromptKind;
 use mixdog_tools::exec::PromptOutcome;
@@ -48,7 +49,6 @@ fn ended(ended: EndedPrompt) -> wire::ShellPromptEnded {
         PromptEnd::Dismissed => wire::ShellPromptEndReason::Dismissed,
         PromptEnd::Stopped => wire::ShellPromptEndReason::Stopped,
         PromptEnd::RunAgain => wire::ShellPromptEndReason::RunInteractively,
-        PromptEnd::Expired => wire::ShellPromptEndReason::Expired,
         PromptEnd::Withdrawn => wire::ShellPromptEndReason::Withdrawn,
     };
     wire::ShellPromptEnded { prompt_id: ended.id, reason, device: ended.by }
@@ -61,6 +61,7 @@ fn shown(prompt: ShellPrompt, surface: ThreadId) -> wire::ShellPrompt {
         origin_thread_id: (surface != prompt.owner).then_some(prompt.owner),
         thread_id: surface,
         task_id: prompt.task_id,
+        description: prompt.description,
         command: prompt.command,
         cwd: prompt.cwd,
         question: prompt.question,
@@ -72,10 +73,13 @@ fn shown(prompt: ShellPrompt, surface: ThreadId) -> wire::ShellPrompt {
             PromptKind::Code => wire::ShellPromptKind::Code,
             PromptKind::Key => wire::ShellPromptKind::Key,
         },
+        certainty: match prompt.certainty {
+            PromptCertainty::Asked => wire::ShellPromptCertainty::Asked,
+            PromptCertainty::Maybe => wire::ShellPromptCertainty::Maybe,
+        },
         interactive: prompt.interactive,
         can_run_interactively: prompt.can_rerun,
         asked_at: prompt.asked_ms.cast_signed(),
-        expires_at: prompt.expires_ms.map(u64::cast_signed),
     }
 }
 

@@ -20,6 +20,7 @@ const SAVE_AFTER_MS = 4_000;
  *  does so again once the PC is there. The one exception is an answer given on an approval's own notification: it is the user's
  *  decision of now, and names what it answers. */
 const WAITS_FOR_PC = new Set([
+  'activityRailMovesAll',
   'answerApprovalNotification',
   'browserCredentialSuggestions',
   'browserHistorySearch',

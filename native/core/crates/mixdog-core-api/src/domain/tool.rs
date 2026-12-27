@@ -563,7 +563,7 @@ pub struct CallOptions {
     /// notes it with the rows its answer delivers, and `edit` takes line numbers without `view` only from a read that an
     /// earlier response delivered. `None`, a caller that does not number responses, gets no such edit.
     pub response: Option<u64>,
-    /// Passive tool waits (`shell` foreground hold, `task wait`) ignore queued `UserInput` wakes because the active
+    /// Passive tool waits (a `shell` foreground hold) ignore queued user input because the active
     /// caller cannot receive mid-turn user steering (for example, an ACP agent without `_meta.steering.supported`).
     pub ignore_user_input_wake: bool,
     /// The call's way to the background; `None` where a call can only answer in the foreground.
@@ -756,6 +756,12 @@ pub trait Tool: Send + Sync {
     /// What the card asks about a call [`Self::bot_outbound_kind`] classified, where that says more than the kind it is judged by.
     fn outbound_question(&self, _args: &JsonValue) -> Option<ActionKind> {
         None
+    }
+
+    /// `args` as this tool reads them, where it takes looser ones than its schema declares (a null for "not sent", a number cut to
+    /// its maximum): what a check against the schema judges. [`Self::call`] is still given the arguments as sent.
+    fn settled_args(&self, args: &JsonValue) -> JsonValue {
+        args.clone()
     }
 
     /// Set by a tool that is only the name of another tool's call (the bridge's `call_tool`): the

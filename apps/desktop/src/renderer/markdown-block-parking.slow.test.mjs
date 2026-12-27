@@ -1,25 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from './test-support/cached-build.mjs';
+import { build, noLazyChunks } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const SECTIONS = 40;
-
-// The link component reaches the code editor, which only Vite can bundle; no
-// reply block here opens it.
-const WITHOUT_EDITOR = {
-  name: 'without-editor',
-  setup(bundler) {
-    bundler.onResolve({ filter: /monaco/ }, (args) => ({ path: args.path, namespace: 'without-editor' }));
-    bundler.onLoad({ filter: /.*/, namespace: 'without-editor' }, () => ({
-      contents: 'module.exports = new Proxy({}, { get: () => () => null });',
-      loader: 'js',
-    }));
-  },
-};
 
 // hast, as the markdown parser emits it.
 const HAST = `
@@ -89,7 +77,7 @@ const PAGE = (width) => `
     .join('')}`;
 
 const PROBE = `
-  window.frames = (count = 8) => new Promise((resolve) => {
+  window.frames = (count = 4) => new Promise((resolve) => {
     let seen = 0;
     const next = () => (++seen > count ? resolve() : requestAnimationFrame(next));
     next();
@@ -179,7 +167,7 @@ function replyAssets() {
       format: 'iife',
       outfile: 'parking.js',
       loader: { '.svg': 'dataurl', '.png': 'dataurl', '.css': 'empty' },
-      plugins: [WITHOUT_EDITOR],
+      plugins: [noLazyChunks],
       jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"production"' },
     }),
@@ -204,11 +192,14 @@ function replyAssets() {
 /** A page with the two panes and the reply harness loaded. */
 async function openReplies(t) {
   const [bundle, styles] = await replyAssets();
-  const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
+  const page = await freshPage(t, {
+    launch: (options) => launchPuppeteerBrowser(puppeteer, { ...options, args: VIRTUAL_CLOCK_ARGS }),
+  });
   await page.setViewport({ width: 1300, height: 700 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setContent(`<!doctype html><html><head></head><body style="margin:0">${PAGE(560)}</body></html>`);
+  await installVirtualClock(page);
   await page.addStyleTag({ content: styles.outputFiles.find((file) => file.path.endsWith('.css')).text });
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
   await page.evaluate(`${HAST}${PROBE}`);
@@ -265,8 +256,9 @@ test('parked blocks leave the DOM and the reply keeps its exact geometry', async
   const narrowMax = await page.evaluate(
     '(() => { const pane = document.getElementById("whole"); return pane.scrollHeight - pane.clientHeight; })()'
   );
-  for (let top = 0; top <= narrowMax + 600; top += 300) await page.evaluate(`window.scrollBoth(${top})`);
-  for (let top = narrowMax; top >= 0; top -= 300) await page.evaluate(`window.scrollBoth(${top})`);
+  // A view at a time: the blocks return from farther than that ahead of the reader.
+  for (let top = 0; top <= narrowMax + 600; top += 600) await page.evaluate(`window.scrollBoth(${top})`);
+  for (let top = narrowMax; top >= 0; top -= 600) await page.evaluate(`window.scrollBoth(${top})`);
   await page.evaluate('window.scrollBoth(0)');
   const narrow = await read();
   sameGeometry(narrow.whole, narrow.parked, 'after the width changed');

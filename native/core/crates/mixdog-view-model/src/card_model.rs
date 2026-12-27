@@ -191,6 +191,18 @@ mod tests {
         derive_tool_card_model(&input, &CardOptions::default())
     }
 
+    /// What a read says to the model in place of a result it has already is no result of the card.
+    #[test]
+    fn a_pointer_to_a_given_result_is_not_shown() {
+        for (name, head, detail) in
+            [("task", "background task\ntask_id: b1\nsurface: shell\nstatus: completed", "Finished"), ("agent", "agent task: t\nstatus: completed", "")]
+        {
+            let result = format!("{head}\n\n(already given to you; {name} read with output:\"tail\" prints it again)");
+            let card = model(json!({ "name": name, "args": { "action": "read", "task_id": "b1" }, "result": result, "nowMs": 1 }));
+            assert_eq!((&card["resultSummary"], &card["detailLine"]), (&Value::Null, &json!(detail)), "{name}");
+        }
+    }
+
     /// The cases the JavaScript model reads too (`tool-card-labels.test.mjs`).
     #[test]
     fn the_shared_task_cards() {
