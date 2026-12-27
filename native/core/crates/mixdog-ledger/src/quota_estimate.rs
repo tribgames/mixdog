@@ -34,6 +34,8 @@ pub struct Interval {
     /// meter's own jitter band.
     pub unattributed: f64,
     pub priced: bool,
+    /// No record behind it ran at a paid speed, which a limit may charge at another multiple than the API does.
+    pub standard: bool,
 }
 
 /// A fitted value: dollars per quota point.

@@ -49,7 +49,8 @@ fn holds(conn: &Connection) -> Vec<String> {
         "SELECT day,rank,session_id,tokens FROM day_sessions ORDER BY 1,2,3",
         "SELECT s.value,d.day,r.signature,d.turns,d.input,d.output,d.cache_read,d.cache_write,ROUND(d.cost_usd,6),d.duration_ms,d.speed_output,d.speed_ms
          FROM usage_session_days d JOIN usage_routes r ON r.id=d.route JOIN usage_sessions s ON s.id=d.session ORDER BY 1,2,3",
-        "SELECT id FROM usage_requests ORDER BY 1",
+        "SELECT * FROM usage_requests ORDER BY 1",
+        "SELECT * FROM usage_request_first_output ORDER BY 1",
     ]
     .iter()
     .flat_map(|sql| {
@@ -156,6 +157,48 @@ fn grok_requests_get_the_price_of_their_prompt_and_of_the_model_that_ran() {
         of("long", "lead", long, Some(0.843), "subscription", GROK_LONG),
         of("memory", "memory-cycle", [1_000, 100, 500, 0], Some(0.0057), "subscription", ran),
     ];
+    becomes(&[&kept[..], &wrong[..]].concat(), &[&kept[..], &right[..]].concat(), 2);
+}
+
+#[test]
+fn a_step_that_only_waited_for_its_tools_is_no_request_once_its_prompt_is_settled() {
+    let priced_as = r#"{"pricingModel":"gemini-4-neon","pricingSource":"models.dev"}"#;
+    let untold = r#"{"pricingModel":"gemini-4-neon","pricingSource":"models.dev","inputTokensKnown":false,"unpricedReason":"unmeasured-input","outputTokensKnown":false}"#;
+    let image = r#"{"pricingModel":"antigravity-image","pricingSource":null,"images":1,"unpricedReason":"model-not-found","outputTokensKnown":false}"#;
+    let of = |id: &str, at: i64, provider: &str, session: &str, rates: &str| UsageRecord {
+        session_id: session.into(),
+        ..record(id, at, [provider, "gemini-4-neon", "lead"], [0; 4], None, "unpriced", rates)
+    };
+    let agent = |id: &str, at: i64, session: &str| of(id, at, "acp-antigravity", session, untold);
+    let settles = |id: &str, provider: &str, session: &str| UsageRecord {
+        input: 1_000.0,
+        cost_usd: Some(0.003),
+        cost_source: "subscription".into(),
+        ..of(id, 10, provider, session, priced_as)
+    };
+    let kept = [
+        settles("settles", "acp-antigravity", "a"),
+        settles("no-session-settles", "acp-antigravity", ""),
+        settles("other-settles", "antigravity-oauth", "b"),
+        agent("ended-untold", 11, "a"),
+        agent("other-session", 1, "b"),
+        agent("no-session", 1, ""),
+        UsageRecord { status: "failed".into(), ..agent("failed", 1, "a") },
+        of("image", 1, "acp-antigravity", "a", image),
+        of("searched", 1, "acp-antigravity", "a", &untold.replace("\"unpricedReason\"", "\"webSearchCalls\":1,\"unpricedReason\"")),
+        of("other-provider", 1, "antigravity-oauth", "b", untold),
+    ];
+    // The only request of the session on its day.
+    let day_before =
+        |row: UsageRecord| UsageRecord { day: "2026-11-30".into(), requested_model: "claude-opus-5-5".into(), status: "substituted".into(), ..row };
+    let wrong = [UsageRecord { ttft_ms: Some(40.0), ..agent("parked", 1, "a") }, day_before(agent("parked-before", 0, "a"))];
+    let waited = |id: &str, at: i64, rates: &str| UsageRecord {
+        cost_source: "none".into(),
+        duration_ms: 0.0,
+        elapsed_ms: 100.0,
+        ..of(id, at, "acp-antigravity", "a", rates)
+    };
+    let right = [waited("parked", 1, priced_as), day_before(waited("parked-before", 0, priced_as))];
     becomes(&[&kept[..], &wrong[..]].concat(), &[&kept[..], &right[..]].concat(), 2);
 }
 

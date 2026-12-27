@@ -744,6 +744,27 @@ async fn sign_in_work(runtime: &Runtime, servers: fn(u16) -> Value) {
     authorize(session.as_ref(), &runtime.shared, runtime.port).await;
 }
 
+/// A connector set up but never signed in to is not one the user can use, nor is one whose signed-in account or server is
+/// switched off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connector_is_usable_once_an_account_that_is_on_is_signed_in() {
+    let _seams = crate::oauth_seams().await;
+    let runtime = Runtime::new(two_accounts).await;
+    assert!(runtime.glue.usable_connectors().await.is_empty());
+    sign_in_work(&runtime, two_accounts).await;
+    assert_eq!(runtime.glue.usable_connectors().await.into_iter().collect::<Vec<_>>(), ["linear"]);
+
+    let switch_off = |server: fn(&mut Value) -> &mut Value| {
+        let mut servers = two_accounts(runtime.port);
+        server(&mut servers["linear"])["enabled"] = json!(false);
+        runtime.agent.0.lock().unwrap().insert("mcpServers".to_owned(), servers);
+    };
+    switch_off(|linear| linear);
+    assert!(runtime.glue.usable_connectors().await.is_empty());
+    switch_off(|linear| &mut linear["accounts"][0]);
+    assert!(runtime.glue.usable_connectors().await.is_empty());
+}
+
 /// The account is removed from the configuration while the sign-in waits for its server's answer: what signs in is read
 /// after the wait, so the sign-in ends as one of an account that is not configured, and asks no authorization server.
 #[tokio::test(flavor = "multi_thread")]

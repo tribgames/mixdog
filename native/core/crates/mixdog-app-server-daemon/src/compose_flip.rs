@@ -6578,6 +6578,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             config: config.clone(),
             env: b.env.clone(),
             probes: feature_probes,
+            mcp: mcp.glue.clone(),
             accounts: account_store.clone(),
             providers: oauth_providers,
             usage: oauth_usage.clone(),

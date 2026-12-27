@@ -10,6 +10,7 @@
 //! A catalog connector is one hub server; its private account connections share one tool
 //! catalog and route calls through the `account` selector.
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -46,6 +47,7 @@ use crate::connector_model::account_target;
 use crate::connector_model::accounts_of;
 use crate::connector_model::connector_of_server;
 use crate::connector_model::gmail_app_password_account;
+use crate::connector_model::live_account_servers;
 use crate::connectors::google_client;
 use crate::declaration_cache::DeclarationCache;
 use crate::extension_service::ExtensionConfig;
@@ -688,6 +690,32 @@ impl McpGlue {
             "workspace": who.as_ref().map(|w| w.workspace.clone()).unwrap_or_default(),
             "forcedAccountChoice": who.is_some_and(|w| w.forced_choice),
         }))
+    }
+
+    /// The connectors the user can use: switched on, with a switched-on account that is signed in or needs no sign-in.
+    pub async fn usable_connectors(&self) -> BTreeSet<&'static str> {
+        let mut usable = BTreeSet::new();
+        if mcp_disabled() {
+            return usable;
+        }
+        let agent = self.config.agent();
+        for (name, cfg) in agent.get("mcpServers").and_then(Value::as_object).into_iter().flatten() {
+            let Some(connector) = connector_of_server(cfg).filter(|_| cfg.get("enabled") != Some(&Value::Bool(false))) else { continue };
+            let accounts = if accounts_of(cfg).is_empty() {
+                let mut named = cfg.clone();
+                named["name"] = json!(name);
+                vec![named]
+            } else {
+                live_account_servers(cfg)
+            };
+            for account in accounts {
+                if self.oauth_value(&account).await.is_none_or(|state| state["signedIn"] == json!(true)) {
+                    usable.insert(connector.id);
+                    break;
+                }
+            }
+        }
+        usable
     }
 
     /// What the hub says per server name: the connected ones, the failed ones, and the enabled ones

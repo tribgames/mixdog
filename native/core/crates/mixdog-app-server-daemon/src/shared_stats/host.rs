@@ -1,5 +1,5 @@
-//! What the report says of the app itself, read from the running core: the extensions and connectors that
-//! are on, and the plans of the connected accounts. Nothing here asks a provider anything: a plan and how far its limit is used
+//! What the report says of the app itself, read from the running core: the extensions that are on, the connectors that
+//! are connected, and the plans of the connected accounts. Nothing here asks a provider anything: a plan and how far its limit is used
 //! up are what the app read last.
 
 use std::collections::BTreeMap;
@@ -28,6 +28,7 @@ use mixdog_ledger::quota::get_quota_history;
 use mixdog_ledger::quota::quota_reading_at;
 use mixdog_ledger::quota::quota_selection;
 use mixdog_ledger::share::Route;
+use mixdog_mcp::mcp_glue::McpGlue;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
@@ -48,8 +49,6 @@ use super::report::PlanRow;
 use super::report::Setup;
 use crate::compose_domains::EnvReader;
 
-/// A value per percent rests on at least this many requests, as in the app's own quota page.
-const MIN_SAMPLES: u64 = 10;
 /// A reading of a limit older than this says nothing of the day.
 const READING_MS: f64 = 36.0 * 3_600_000.0;
 /// So many turns of a session are read at once at the most.
@@ -60,6 +59,7 @@ pub struct HostFacts {
     pub config: Config,
     pub env: EnvReader,
     pub probes: Arc<dyn FeatureProbes>,
+    pub mcp: Arc<McpGlue>,
     pub accounts: AccountStore,
     pub providers: Vec<Arc<dyn OAuthProvider>>,
     pub usage: Arc<OAuthUsage>,
@@ -166,11 +166,9 @@ fn percent(used: f64) -> Option<u32> {
     (0.0..=100.0).contains(&used).then(|| used.round() as u32)
 }
 
-/// What a percent of the window of `history` is worth.
+/// What a percent of the window of `history` is worth at standard speed.
 fn worth_of(history: &Value) -> Option<f64> {
-    let summary = &history["summary"];
-    let worth = summary["costPerPercent"].as_f64().filter(|_| summary["estimateSamples"].as_u64().is_some_and(|samples| samples >= MIN_SAMPLES));
-    worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd))
+    history["summary"]["standardCostPerPercent"].as_f64().map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd))
 }
 
 /// When the model's message was done, and the provider and model it is from.
@@ -323,13 +321,9 @@ impl AppFacts for HostFacts {
     async fn setup(&self) -> Setup {
         let agent = mixdog_core_config::tool_modules::value::adopted_stored_agent(&self.config.agent());
         let up = self.probes.read().await.ok();
-        let connectors = agent.get("mcpServers").and_then(Value::as_object).into_iter().flatten();
         Setup {
             extensions: self.extensions(&agent, up.is_some_and(|up| up.browser), up.is_some_and(|up| up.computer)),
-            connectors: connectors
-                .filter(|(_, server)| server.get("enabled") != Some(&Value::Bool(false)))
-                .filter_map(|(_, server)| catalogue::connector(text(server, "connector")))
-                .collect(),
+            connectors: self.mcp.usable_connectors().await.into_iter().filter_map(catalogue::connector).collect(),
         }
     }
 

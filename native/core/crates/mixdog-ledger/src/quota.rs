@@ -375,6 +375,8 @@ struct Instance {
     intervals: Vec<Interval>,
     estimate: Option<Estimate>,
     value: Option<Estimate>,
+    /// As `value`, from the rises alone that ran at standard speed: what compares one plan with another.
+    standard: Option<Estimate>,
 }
 
 /// Readings grouped into limit windows. A run that never left zero is idle — no window was
@@ -1080,9 +1082,10 @@ fn calibrated_windows(all: &[Instance], listed: &[usize], shown: &[usize]) -> Ve
 fn covered_interval(from_ms: f64, to_ms: f64, points: f64, events: &[Event], longest_run: f64) -> Interval {
     let start = first_after(events, from_ms);
     let end = first_after(events, to_ms + longest_run);
-    let (mut cost, mut tokens, mut turns, mut priced) = (0.0, 0.0, 0.0, 0.0);
+    let (mut cost, mut tokens, mut turns, mut priced, mut standard) = (0.0, 0.0, 0.0, 0.0, true);
     for event in &events[start..end] {
         let f = event.fraction_in(from_ms, to_ms);
+        standard &= f <= 0.0 || SpeedTier::split_key(&event.model).1 == SpeedTier::Standard;
         cost += f * event.cost_usd;
         tokens += f * event.tokens;
         turns += f * event.turns;
@@ -1096,13 +1099,15 @@ fn covered_interval(from_ms: f64, to_ms: f64, points: f64, events: &[Event], lon
         weight = Weight::Tokens;
         total = tokens;
     }
-    Interval { from_ms, to_ms, points, cost_usd: cost, start, end, weight, total, external: 0.0, unattributed: 0.0, priced: turns > 0.0 && priced == turns }
+    let priced = turns > 0.0 && priced == turns;
+    Interval { from_ms, to_ms, points, cost_usd: cost, start, end, weight, total, external: 0.0, unattributed: 0.0, priced, standard }
 }
 
 /// A rise no record ran in: `external` points of outside use, the rest unattributed.
 fn uncovered_interval(from_ms: f64, to_ms: f64, points: f64, external: f64) -> Interval {
     let unattributed = points - external;
-    Interval { from_ms, to_ms, points, cost_usd: 0.0, start: 0, end: 0, weight: Weight::Turns, total: 0.0, external, unattributed, priced: false }
+    let (priced, standard) = (false, false);
+    Interval { from_ms, to_ms, points, cost_usd: 0.0, start: 0, end: 0, weight: Weight::Turns, total: 0.0, external, unattributed, priced, standard }
 }
 
 /// One window's readings told apart into Mixdog's rises, each with the records behind it, outside use and what the
@@ -1272,6 +1277,8 @@ fn allocate_quota(all: &mut [Instance], instances: &[usize], events: &[Event], f
         let newest_first: Vec<&Interval> = prior.iter().rev().filter(|i| is_value_evidence(i)).collect();
         let estimate = quota_value(&own, &newest_first, |rise| covering_records(rise, events));
         let value = estimate.clone().filter(|e| e.samples >= MIN_VALUE_SAMPLES);
+        let [own, newest_first] = [own, newest_first].map(|rises| rises.into_iter().filter(|rise| rise.standard).collect::<Vec<_>>());
+        let standard = quota_value(&own, &newest_first, |rise| covering_records(rise, events)).filter(|e| e.samples >= MIN_VALUE_SAMPLES);
         let instance = &mut all[index];
         instance.outside = 0.0;
         instance.outside_cost_usd = 0.0;
@@ -1306,6 +1313,7 @@ fn allocate_quota(all: &mut [Instance], instances: &[usize], events: &[Event], f
         instance.intervals = intervals;
         instance.estimate = estimate;
         instance.value = value;
+        instance.standard = standard;
     }
     // The stretches of a record that ran where no shown rise did are still its usage, with no share.
     for (index, ranges) in covered.iter_mut().enumerate() {
@@ -1889,6 +1897,8 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     summary.insert("unattributed".into(), js_number(round_to(unattributed_total, 2)));
     put_cost_fields(&mut summary, totals.cost_usd, outside_cost_usd, totals.cost_known_turns < totals.turns);
     summary.insert("costPerPercent".into(), cost_per_percent.map_or(Value::Null, js_number));
+    let standard = focus.and_then(|f| f.standard.as_ref()).map(|e| js_number(round_to(e.cost_per_percent, 6)));
+    summary.insert("standardCostPerPercent".into(), standard.unwrap_or(Value::Null));
     summary.insert("estimateSamples".into(), shown_refs.iter().fold(0usize, |sum, i| sum + i.estimate.as_ref().map_or(0, |e| e.samples)).into());
     summary.insert("maxedOut".into(), peaks.iter().filter(|i| i.exhausted_at.is_some_and(|e| e >= domain_from && e <= domain_to)).count().into());
     out.insert("summary".into(), Value::Object(summary));
@@ -2568,6 +2578,21 @@ mod tests {
             assert_eq!(all[1].value.is_some(), shown, "{count} records");
             assert_eq!(all[1].estimate.as_ref().map(|e| e.samples), Some(count));
         }
+    }
+
+    #[test]
+    fn the_standard_value_leaves_out_the_rises_a_request_at_a_paid_speed_ran_in() {
+        let rows = (1..=20).map(|i| row(f64::from(i) * 5.0, f64::from(i))).collect();
+        let records = (1..=20).map(|i| {
+            let (tier, cost) = if i <= 10 { (SpeedTier::Standard, 1.0) } else { (SpeedTier::Ultrafast, 0.2) };
+            Event { model: tier.key("m"), ..record(START + f64::from(i) * 5.0 * MIN_MS, MIN_MS, cost) }
+        });
+        let mut all = vec![window(rows)];
+
+        allocate_quota(&mut all, &[0], &records.collect::<Vec<_>>(), &[], &[0]);
+
+        let [value, standard] = [&all[0].value, &all[0].standard].map(|e| e.as_ref().unwrap().cost_per_percent);
+        assert!((value - 0.6).abs() < 1e-9 && (standard - 1.0).abs() < 1e-9, "{value} {standard}");
     }
 
     /// Windows in a row, each rising by `points` in `rises` equal steps with a record at `rate` dollars a point behind

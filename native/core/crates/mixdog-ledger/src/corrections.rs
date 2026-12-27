@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Weak;
@@ -40,7 +41,7 @@ use crate::writer::UsageWriter;
 pub const DONE: &str = "usageCorrections";
 
 /// Every [`Correction::name`]. One added later runs on a ledger that is done with the others.
-const ALL: [&str; 6] = ["twinSearches", "priority", "grokLongPrompt", "flashHalfPrice", "peakTwice", "grokOtherModel"];
+const ALL: [&str; 7] = ["twinSearches", "priority", "grokLongPrompt", "flashHalfPrice", "peakTwice", "grokOtherModel", "parkedSteps"];
 
 /// Records one transaction corrects, at most: every other write waits for it.
 pub const STEP: usize = 64;
@@ -109,6 +110,10 @@ enum To {
         cost: f64,
         fault: Fault,
     },
+    /// No request: a step that waited for its tools ([`parked_steps`]).
+    Parked {
+        signature: Arc<str>,
+    },
 }
 
 impl Fault {
@@ -150,6 +155,7 @@ impl Correction {
             To::Priced { fault: Fault::FlashHalfPrice, .. } => "flashHalfPrice",
             To::Priced { fault: Fault::PeakTwice(_), .. } => "peakTwice",
             To::Priced { fault: Fault::GrokOtherModel, .. } => "grokOtherModel",
+            To::Parked { .. } => "parkedSteps",
         }
     }
 
@@ -224,6 +230,7 @@ pub fn plan(conn: &Connection) -> Result<Vec<Correction>> {
     let mut out = twin_searches(&source)?;
     let twins: HashSet<Vec<u8>> = out.iter().map(|twin| twin.id.clone()).collect();
     wrong_prices(&source, &twins, &mut out)?;
+    parked_steps(&source, &mut out)?;
     Ok(out)
 }
 
@@ -409,6 +416,45 @@ fn wrong_prices(source: &Source<'_>, twins: &HashSet<Vec<u8>>, out: &mut Vec<Cor
     Ok(())
 }
 
+/// Steps of an Antigravity agent that only parked a tool call, or ended such a pause, were recorded as requests that did not
+/// tell their usage. The request that settles the prompt has all of it, so one with tokens later in the session tells that
+/// nothing is missing; a step without one may be a turn that ended so, and stays. So does what was billed by anything but
+/// chat tokens: an image made in the session has no tokens either.
+fn parked_steps(source: &Source<'_>, out: &mut Vec<Correction>) -> Result<()> {
+    // Requests without a session all share the empty one.
+    const IN_A_SESSION: &str = "NOT EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=e.session AND s.value='')";
+    let routes = |cost_source: &'static str| {
+        let of = move |route: &&Route| matches!(route.text(0), "acp-antigravity" | "acp-antigravity-cli") && route.text(4) == cost_source;
+        source.routes.iter().filter(of)
+    };
+    let mut settled: HashMap<(&str, i64), i64> = HashMap::new();
+    for route in routes("subscription") {
+        for record in source.records(route, &format!("AND e.input+e.output+e.cache_read+e.cache_write>0 AND {IN_A_SESSION}"))? {
+            let last = settled.entry((route.text(0), record.session)).or_insert(record.ts);
+            *last = record.ts.max(*last);
+        }
+    }
+    let untold = format!(
+        "AND e.cost_usd IS NULL AND e.input=0 AND e.output=0 AND e.cache_read=0 AND e.cache_write=0 AND {IN_A_SESSION}
+         AND NOT EXISTS(SELECT 1 FROM usage_requests r WHERE r.id=e.id AND r.status IN ('failed','cancelled'))"
+    );
+    // What the rates of such a step hold beside that its usage is not told.
+    const NAMES: [&str; 7] = ["requestedModel", "pricingModel", "pricingProvider", "pricingSource", "requestServiceTier", "serviceTier", "sentSpeedTier"];
+    for route in routes("unpriced") {
+        let mut rates = route.rates.clone();
+        let not_told = ["inputTokensKnown", "outputTokensKnown"].map(|key| rates.shift_remove(key)) == [const { Some(Value::Bool(false)) }; 2];
+        let unmeasured = rates.shift_remove("unpricedReason").is_some_and(|reason| reason == "unmeasured-input");
+        if !not_told || !unmeasured || !rates.keys().all(|key| NAMES.contains(&key.as_str())) {
+            continue;
+        }
+        let signature = route.with(NO_USAGE_COST_SOURCE, rates);
+        let steps = source.records(route, &untold)?;
+        let steps = steps.iter().filter(|step| settled.get(&(route.text(0), step.session)).is_some_and(|last| *last > step.ts));
+        out.extend(steps.map(|step| step.to(route, To::Parked { signature: signature.clone() })));
+    }
+    Ok(())
+}
+
 /// Corrects `step` in one transaction, with the daily totals and the sessions of the days. A record that is no longer as
 /// it was planned is left alone.
 pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<()> {
@@ -425,7 +471,7 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<()> {
         if !twin_stands || stored(&tx, id)? != Some((*route, *cost)) {
             continue;
         }
-        let record = kept(&tx, id)?;
+        let mut record = kept(&tx, id)?;
         note_moved(&mut moved, signature, *cost, -1, &record);
         match to {
             To::Twin { .. } => {
@@ -433,7 +479,20 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<()> {
                     tx.prepare_cached(&format!("DELETE FROM {table} WHERE id=?1"))?.execute([id])?;
                 }
             }
-            To::Priced { signature, cost, .. } => rewrite(&tx, id, &record, signature, *cost, &mut moved)?,
+            To::Priced { signature, cost, .. } => rewrite(&tx, id, &record, signature, Some(*cost), &mut moved)?,
+            To::Parked { signature } => {
+                tx.prepare_cached("DELETE FROM usage_request_first_output WHERE id=?1")?.execute([id])?;
+                // How long it took is told by the request log alone.
+                if record.duration_ms != 0.0 {
+                    tx.prepare_cached(
+                        "INSERT INTO usage_requests(id,ts,status,attempts,elapsed_ms) VALUES (?1,?2,'completed',1,?3)
+                         ON CONFLICT(id) DO UPDATE SET elapsed_ms=excluded.elapsed_ms",
+                    )?
+                    .execute(params![id, record.ts, record.duration_ms])?;
+                    record.duration_ms = 0.0;
+                }
+                rewrite(&tx, id, &record, signature, None, &mut moved)?;
+            }
         }
         let priced = if let To::Priced { cost, .. } = to { Some(*cost) } else { None };
         crate::share::recount(&tx, record.ts, &decode_usage_id(id), |counted| {
@@ -461,13 +520,14 @@ fn stored(tx: &Transaction, id: &[u8]) -> Result<Option<(i64, Option<f64>)>> {
     Ok(tx.prepare_cached("SELECT route,cost_usd FROM usage_events WHERE id=?1")?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
-fn rewrite<'a>(tx: &Transaction, id: &[u8], record: &Kept, signature: &'a str, cost: f64, moved: &mut Moved<'a>) -> Result<()> {
+/// Gives the record another route and cost, and `record`'s duration.
+fn rewrite<'a>(tx: &Transaction, id: &[u8], record: &Kept, signature: &'a str, cost: Option<f64>, moved: &mut Moved<'a>) -> Result<()> {
     let route = intern(tx, "usage_routes", "signature", signature)?;
-    tx.prepare_cached("UPDATE usage_events SET route=?1,cost_usd=?2 WHERE id=?3")?.execute(params![route, cost, id])?;
+    tx.prepare_cached("UPDATE usage_events SET route=?1,cost_usd=?2,duration_ms=?3 WHERE id=?4")?.execute(params![route, cost, record.duration_ms, id])?;
     if kept(tx, id)? != *record {
         return Err(LedgerError::RepairIntegrity);
     }
-    note_moved(moved, signature, Some(cost), 1, record);
+    note_moved(moved, signature, cost, 1, record);
     Ok(())
 }
 
