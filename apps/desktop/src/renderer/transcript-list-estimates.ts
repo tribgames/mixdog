@@ -237,7 +237,6 @@ export function useTranscriptRowEstimates({
         row._tag !== 'Thinking' &&
         row._tag !== 'BandRest' &&
         !('live' in row && row.live) &&
-        !('active' in row && row.active) &&
         !element.querySelector('[data-transcript-pending]') &&
         element.getAttribute('data-disclosure-animating') !== 'true' &&
         !element.querySelector('[data-disclosure-animating="true"]') &&

@@ -371,10 +371,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-band-idle="true"] {
   visibility: hidden;
 }
-.transcript-virtual-row:has(.live-activity-reasoning) {
-  overflow: visible;
-  z-index: 2;
-}
 /* Within a turn, parts use a compact measured step. Turn boundaries are their
    own rows, so no flex gap or negative margin can disagree with geometry. */
 .transcript-virtual-row-content[data-tag="UserMessage"],

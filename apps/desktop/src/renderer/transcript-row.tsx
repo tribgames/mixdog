@@ -635,7 +635,6 @@ export const TranscriptRow = memo(
     item: TranscriptItem;
     completion?: TranscriptItem;
     completionActivityKey?: string;
-    disclosureScope?: string;
   }) {
     const chatSentAt = useContext(ChatSentAtContext);
     const sessionScope = useContext(MarkdownSessionContext);
@@ -817,6 +816,5 @@ export const TranscriptRow = memo(
     previous.toolless === next.toolless &&
     previous.revealKey === next.revealKey &&
     previous.paced === next.paced &&
-    previous.followed === next.followed &&
-    previous.disclosureScope === next.disclosureScope
+    previous.followed === next.followed
 );

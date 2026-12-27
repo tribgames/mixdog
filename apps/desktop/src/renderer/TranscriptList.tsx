@@ -1099,7 +1099,6 @@ export function TranscriptList({
       const target = Math.max(0, Math.min(logicalTop + drift, maxTop));
       scrollClampedTopRef.current = null;
       if (!forceNative && deviation.hold(target)) {
-        sendRise.land();
         const landed = nativeTop + deviation.amount();
         domTop.current = landed;
         if (transcriptScrollDiagnosticsEnabled()) {
@@ -1119,7 +1118,7 @@ export function TranscriptList({
       if (landed !== nativeTop) noteScrollJumpEvent('anchor-correct', index, nativeTop, landed);
       return landed;
     },
-    [deviation, sendRise, writeScroll]
+    [deviation, writeScroll]
   );
 
   // Restores the first surviving in-flow reading anchor row when content above it
@@ -1919,9 +1918,7 @@ export function TranscriptList({
       if (followingRef.current) {
         const stood = domTop.current;
         pinEndNow(false);
-        // What is held for the reader's scroll stands on the same box: nothing rises until it has landed.
-        if (promptCame && wasLaidOut && !followingChanged && stood !== null && deviation.amount() === 0)
-          sendRise.rise(element.scrollTop - stood);
+        if (promptCame && wasLaidOut && !followingChanged && stood !== null) sendRise.rise(element.scrollTop - stood);
       } else if (pendingPlace) {
         if (landPendingPlace()) pendingPlaceRef.current = false;
       } else {

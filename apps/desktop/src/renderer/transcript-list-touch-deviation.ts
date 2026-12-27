@@ -46,7 +46,7 @@ export type TouchScrollDeviation = {
 };
 
 const DISCLOSURE_CLICK_SELECTOR =
-  '.tool-activity-header, .tool-activity-item-header[data-disclosure="true"], .tool-card > .tool-header, .tool-activity-preview-more, [aria-expanded]';
+  '.tool-activity-header, .tool-activity-item-header[data-disclosure="true"], .tool-activity-preview-more, [aria-expanded]';
 
 function isDisclosureClickTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;

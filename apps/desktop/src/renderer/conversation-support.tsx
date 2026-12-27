@@ -763,7 +763,6 @@ function toolActivityRowNode(
 function assistantRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'AssistantPart' }>,
   {
-    disclosureScope,
     renderAssistantRow,
     snapshot,
     quietTools,
@@ -771,7 +770,6 @@ function assistantRowNode(
     dayDividerAt,
     tail,
   }: {
-    disclosureScope: string;
     renderAssistantRow?: (props: TranscriptAssistantRowProps) => ReactNode;
     snapshot: ConversationView;
     quietTools: boolean;
@@ -792,7 +790,6 @@ function assistantRowNode(
     followed: !tail,
     completion: row.completion,
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
-    disclosureScope,
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
     ...(row.toolless ? { toolless: true } : {}),
     ...(dayDividerAt ? { dayDividerAt } : {}),
@@ -961,14 +958,7 @@ export function transcriptRowNode(
     );
   }
   if (row._tag === 'UserMessage') {
-    return (
-      <TranscriptRow
-        item={row.item}
-        disclosureScope={disclosureScope}
-        dayDividerAt={dayDividerAt}
-        showTime={!quietTools}
-      />
-    );
+    return <TranscriptRow item={row.item} dayDividerAt={dayDividerAt} showTime={!quietTools} />;
   }
   if (row._tag === 'ToolActivity') {
     return toolActivityRowNode(row, {
@@ -985,7 +975,6 @@ export function transcriptRowNode(
     });
   }
   return assistantRowNode(row, {
-    disclosureScope,
     renderAssistantRow,
     snapshot,
     quietTools,
