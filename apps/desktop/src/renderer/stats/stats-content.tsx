@@ -83,7 +83,13 @@ export interface RoomEdges {
 /** The room under the title, and the page in it. */
 function StatsRoom({
   phone,
-  edges: { beside, besidePhone = 32, small: least = 0, wide = Number.POSITIVE_INFINITY, high = Number.POSITIVE_INFINITY },
+  edges: {
+    beside,
+    besidePhone = 32,
+    small: least = 0,
+    wide = Number.POSITIVE_INFINITY,
+    high = Number.POSITIVE_INFINITY,
+  },
   onSize,
   children,
 }: {
@@ -186,7 +192,7 @@ export function useStatsContent({
   const [period, setPeriod] = useState<StatsPeriod>(7);
   const [agent, setAgent] = useState('all');
   const [models, setModels] = useState('all');
-  const [sort, setSort] = useState<SpeedSort>({ key: 'kept', turned: false });
+  const [sort, setSort] = useState<SpeedSort | null>(null);
   const [spans, setSpans] = useState<Partial<Record<PageId, StatsPeriod>>>({});
   const [spoken, setSpoken] = useState('all');
   const [fact, setFact] = useState<TrendFact>('kept');
@@ -222,8 +228,12 @@ export function useStatsContent({
   // Kept code alone is told by language, of all agents together.
   const languages = (typeof answer === 'object' ? answer : held.current?.figures)?.languages ?? [];
   const lang = page === 'speed' && languages.some((one) => one.lang === spoken) ? spoken : 'all';
-  const facts = shown?.figures && page === 'speedTrend' ? trendFacts(shown.figures) : [];
-  const trend = facts.includes(fact) ? fact : (facts[0] ?? fact);
+  // Kept code leads, with figures or before the first of them: another fact is never shown in its place.
+  const facts: TrendFact[] =
+    shown?.figures && page === 'speedTrend'
+      ? ['kept', ...trendFacts(shown.figures).filter((one) => one !== 'kept')]
+      : [];
+  const trend = facts.includes(fact) ? fact : 'kept';
   const choices: ReadonlyArray<Choice | 'view'> = [
     ...(facts.length > 1 ? (['view'] as const) : []),
     ...offered.filter((one) => (one === 'lang' ? loading || languages.length > 0 : one !== 'agent' || lang === 'all')),

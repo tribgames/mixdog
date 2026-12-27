@@ -96,7 +96,7 @@ const odd = (period) => {
     share: { all: { rows: [...none, { ...model, ...zero, course }] }, lead: null },
     speed: { all: [...none, { ...model, kept: null, taskMs: 0, tokS: 'x' }], lead: [{ ...model, taskMs: 0 }] },
     languages: [...none, { lang: 'constructor', rows: [...none, { ...model, kept: 0 }] }, { lang: 'go' }],
-    trend: [...none, { ...model, taskMs: course, tokS: course }],
+    trend: [...none, { ...model, kept: course, taskMs: course, tokS: course }],
     sweet: [...none, { ...model, sweet: 9 }, { model: 'x', sweet: 'low', efforts: [{ effort: 'low', kept: 0 }, 4] }],
     plans: {
       rows: [

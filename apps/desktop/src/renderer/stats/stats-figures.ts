@@ -351,12 +351,12 @@ export interface SpeedSort {
   turned: boolean;
 }
 
-/** The wanted column, or the first that has figures: an agent of its own may lack the leading one. */
-export function speedSort(all: readonly SpeedRow[], wanted: SpeedSort): SpeedSort {
-  const has = (key: SpeedFact) => all.some((row) => row[key] !== undefined);
-  if (has(wanted.key)) return wanted;
-  const first = SPEED_FACTS.find(({ key }) => has(key));
-  return first ? { key: first.key, turned: false } : wanted;
+/** The wanted column if it is shown, or the one most models have a figure for, the first of several. */
+export function speedSort(all: readonly SpeedRow[], wanted: SpeedSort | null, shown: readonly SpeedFact[]): SpeedSort {
+  if (wanted && shown.includes(wanted.key)) return wanted;
+  const known = (key: SpeedFact) => all.filter((row) => row[key] !== undefined).length;
+  const key = shown.reduce((best, one) => (known(one) > known(best) ? one : best), shown[0] ?? 'kept');
+  return { key, turned: false };
 }
 
 /** Best first; a model without the figure stands below, whichever way round. */

@@ -59,7 +59,8 @@ export interface StatsView {
   filter?: ModelFilter;
   /** `all`, or the id of an agent. */
   agent: string;
-  sort: SpeedSort;
+  /** `null` until a column is chosen. */
+  sort: SpeedSort | null;
   onSort(sort: SpeedSort): void;
   routes: StatsRoutes;
   onConnectProvider(): void;
@@ -119,10 +120,11 @@ export function PicksPage({ view }: { view: StatsView }) {
   );
 }
 
-const ModelCell = ({ row, opens }: { row: { model: string; maker: string; effort?: string }; opens?: boolean }) => (
+/** Without the effort most run the model with: the figures beside it are of all its efforts together. */
+const ModelCell = ({ row, opens }: { row: { model: string; maker: string }; opens?: boolean }) => (
   <Cell className="pubstats-who">
     <ModelMark maker={row.maker} model={row.model} />
-    <ModelName model={row.model} effort={row.effort} opens={opens} />
+    <ModelName model={row.model} opens={opens} />
   </Cell>
 );
 
@@ -132,7 +134,7 @@ export function SharePage({ view }: { view: StatsView }) {
   if (!all.length) return nothing(view);
   const wide = small ? 28 : phone ? 32 : tight ? 88 : 168;
   // A single day has no course.
-  const course = all.some((row) => row.course);
+  const course = all.some((row) => (row.course ?? []).filter((day) => day !== null).length > 1);
   return (
     <div className="pubstats-page">
       <StatsList
@@ -260,9 +262,19 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
   // What none of them has a figure for is no column: kept code comes a week after the first reports.
   const facts = SPEED_FACTS.filter(({ key }) => rows.some((row) => row[key] !== undefined));
   const shown = phone ? facts.slice(0, 3) : facts;
-  const sort = speedSort(rows, shown.some(({ key }) => key === wanted.key) ? wanted : { key: 'kept', turned: false });
+  const sort = speedSort(
+    rows,
+    wanted,
+    shown.map(({ key }) => key)
+  );
   const all = speedsOf(figures, agent, sort, filter);
   if (!all.length) return nothing(view);
+  // By the sorted column, best first whichever way it is turned; without a figure in it a model has no place.
+  const ranks = new Map(
+    speedsOf(figures, agent, { ...sort, turned: false }, filter)
+      .filter((row) => row[sort.key] !== undefined)
+      .map(({ model }, index) => [model, index + 1])
+  );
   const leads = new Set((figures.speed.get('lead') ?? []).map(({ model }) => model));
   const words = speedFacts();
   const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : slim ? 'slim' : 'full'];
@@ -271,9 +283,10 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
     <div className="pubstats-page pubstats-speed" data-folded={folded ? '' : undefined}>
       <StatsList
         label={t('Model performance')}
-        cols={`minmax(0,1fr) ${cols}`}
+        cols={`${phone ? '' : tight ? '40px ' : '64px '}minmax(0,1fr) ${cols}`}
         heads={
           <>
+            {!phone && <Head>{t('Rank')}</Head>}
             <Head className="pubstats-in">{t('Model')}</Head>
             {shown.map(({ key, low = false }) => {
               const { name, folded: twoLines, tip } = words[key];
@@ -306,9 +319,11 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
         }}
         row={(index) => {
           const row = all[index];
+          const rank = row && ranks.get(row.model);
           return (
             row && (
               <>
+                {!phone && <Cell>{rank ? <Rank rank={rank} /> : <span className="pubstats-none">—</span>}</Cell>}
                 <ModelCell row={row} opens={leads.has(row.model)} />
                 {shown.map(({ key }, at) => (
                   <Cell key={key} className={at ? 'pubstats-end' : 'pubstats-end pubstats-big'}>
