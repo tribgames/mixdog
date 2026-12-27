@@ -19,6 +19,8 @@ use super::*;
 #[derive(Default)]
 struct Host {
     shown: Mutex<Vec<Value>>,
+    /// The waits whose toast was closed.
+    closed: Mutex<Vec<Value>>,
 }
 
 #[async_trait]
@@ -27,8 +29,11 @@ impl HostChannel for Host {
         Err(HostError::Core(CoreError::ConnectionClosed))
     }
     fn notify(&self, _: HostCapability, method: Method, params: Value) -> Result<(), CoreError> {
-        assert_eq!(method.as_str(), "host/notification/show");
-        self.shown.lock().unwrap().push(params);
+        match method.as_str() {
+            "host/notification/show" => self.shown.lock().unwrap().push(params),
+            "host/notification/close" => self.closed.lock().unwrap().push(params["waitId"].clone()),
+            other => panic!("no notification method: {other}"),
+        }
         Ok(())
     }
 }
@@ -783,10 +788,15 @@ async fn an_approval_docked_in_every_chat_a_hand_off_reaches_is_one_notification
     rig.input.session_state(SessionWait { replay: true, ..waiting("home", copy("home")) });
     advance(0).await;
     assert_eq!(rig.toasts().len(), 1);
-    // Settled everywhere: the next approval of that session is a new wait.
-    for id in ["task", "home", "code"] {
-        rig.input.session_state(cleared(id));
-    }
+    assert_eq!(rig.toasts()[0]["waitId"], "a1");
+    // Settled everywhere: its toast goes with the last chat that showed it, and the next approval of that session is a new wait.
+    rig.input.session_state(cleared("task"));
+    rig.input.session_state(cleared("home"));
+    advance(0).await;
+    assert!(rig.host.closed.lock().unwrap().is_empty());
+    rig.input.session_state(cleared("code"));
+    advance(0).await;
+    assert_eq!(*rig.host.closed.lock().unwrap(), [json!("a1")]);
     rig.input.session_state(waiting("task", json!({ "id": "a2", "kind": "approval", "name": "shell" })));
     advance(0).await;
     assert_eq!(rig.toasts().len(), 2);
@@ -818,6 +828,8 @@ async fn a_commands_question_is_told_once_and_one_that_ended_first_is_not() {
     rig.input.command_prompts(Vec::new());
     advance(0).await;
     assert_eq!((rig.toasts().len(), rig.pushes().len()), (2, 2));
+    assert_eq!(rig.host.closed.lock().unwrap().first(), Some(&json!("task-c1:1")), "the approval beside it stays told");
+    assert!(!rig.host.closed.lock().unwrap().contains(&rig.toasts()[0]["waitId"]));
 }
 /// The takeover a person's own answer to a secret card opened is no second notification; any other takeover is told.
 #[tokio::test(start_paused = true)]

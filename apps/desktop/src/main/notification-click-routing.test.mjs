@@ -49,6 +49,7 @@ function harness({ windows }) {
       handleNotification: (method, handler) => handlers.set(method, handler),
       handleRequest: (method, handler) => handlers.set(method, handler),
       notify: () => {},
+      onClose() {},
     },
     {
       createNotification: (content) => {

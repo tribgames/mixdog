@@ -3,8 +3,8 @@
 //!   (`SessionDirectory::answer_member_approval`).
 //! - **A handed-off question** is answered through the member's own copy
 //!   (`HandoffQuestionsHub::handed_question`, Node's `finishToolApproval` of that runtime).
-//! - **The members' questions** are read from their threads' approvals sections
-//!   (`handoffQuestions`).
+//! - **The members' questions** are those that wait for them now, from the hub, whether or not a member's
+//!   thread is loaded; the answered ones kept as records are in its approvals section (`handoffQuestions`).
 //! - **A room's view** goes out as its log thread's `roomView` section
 //!   (`RoomSummaries::publish_room`, `thread/roomView/updated`), laid as Node's
 //!   `decorateRoomSnapshot` does (`room_approval::room_view`).
@@ -92,13 +92,13 @@ impl RoomApprovals for SessionRoomApprovals {
         owner(Decision { request, connection, device, connection_kind, origin, result }).await.map_err(|error| error.to_string())
     }
 
-    /// A member thread that is not loaded runs no session and holds no copies (Node's rows of it
-    /// carry none).
     fn member_questions(&self, room_id: &str, members: &[String]) -> Vec<Value> {
         let mut out = Vec::new();
         for member in members {
             let Some(session) = room_member_session_id(room_id, member) else { continue };
-            for question in self.directory.member_handoff_questions(&ThreadId::from(session.clone())) {
+            let thread = ThreadId::from(session.clone());
+            let records = self.directory.member_handoff_questions(&thread).into_iter().filter(|question| question.get("record").is_some());
+            for question in records.chain(self.questions.waiting_questions(&thread)) {
                 let Value::Object(mut question) = question else { continue };
                 let id = match question.get("id") {
                     Some(Value::String(id)) if !id.is_empty() => id.clone(),

@@ -828,16 +828,28 @@ async fn a_servers_browser_command_reaches_no_internal_or_unlisted_action() {
 #[tokio::test]
 async fn a_host_notification_of_the_server_is_delivered_to_this_pcs_desktop() {
     let rig = rig().await;
-    let (_link, conn, _) = open_link(&rig).await;
+    let (link, conn, _) = open_link(&rig).await;
     let toast = json!({ "title": "Done", "body": "A turn ended" });
     conn.server_send(&json!({ "method": "host/notification/show", "params": toast }));
+    conn.server_send(&json!({ "method": "host/notification/show", "params": { "title": "Asks", "body": "", "waitId": "w1" } }));
+    conn.server_send(&json!({ "method": "host/notification/close", "params": { "waitId": "w1" } }));
     within(async {
-        while rig.host.notifications.lock().unwrap().is_empty() {
+        while rig.host.notifications.lock().unwrap().len() < 3 {
             tokio::task::yield_now().await;
         }
     })
     .await;
-    assert_eq!(rig.host.notifications.lock().unwrap().clone(), vec![(HostCapability::Notifications, "host/notification/show".to_owned(), toast)]);
+    // A wait is named by its server, so it is never one of this PC's own.
+    let wait = format!("link:{}:w1", link.id());
+    let told = |method: &str, params: Value| (HostCapability::Notifications, method.to_owned(), params);
+    assert_eq!(
+        rig.host.notifications.lock().unwrap().clone(),
+        vec![
+            told("host/notification/show", toast),
+            told("host/notification/show", json!({ "title": "Asks", "body": "", "waitId": wait })),
+            told("host/notification/close", json!({ "waitId": wait })),
+        ]
+    );
 }
 // the diagnostics ring
 
