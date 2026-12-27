@@ -293,6 +293,10 @@ pub async fn list_scoped_files(processes: &Processes, cwd: &Path, paths: &[Strin
     options.timeout = std::time::Duration::from_secs(20);
     // A large repository lists more than the engine capture limit; the listing is never cut.
     options.max_capture = usize::MAX;
+    // `listing_failure` reads git's words.
+    let english = HashMap::from([("LANGUAGE".to_owned(), "en".to_owned())]);
+    options.env = Some(&english);
+    options.inherit_env = true;
     let result = processes.run(&git.to_string_lossy(), &args, options).await;
     if result.code != 0 || !result.error.is_empty() {
         return Err(listing_failure(cwd, &result));

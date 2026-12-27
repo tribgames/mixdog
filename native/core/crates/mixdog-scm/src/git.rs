@@ -193,8 +193,14 @@ impl Git {
         let mut spec = ExecSpec::new("git", cwd);
         spec.args = args.iter().map(|arg| (*arg).to_owned()).collect();
         if !options.bare_env {
-            spec.env_set =
-                vec![("GIT_TERMINAL_PROMPT".into(), "0".into()), ("GIT_EDITOR".into(), "true".into()), ("GIT_SEQUENCE_EDITOR".into(), "true".into())];
+            // LANGUAGE: callers tell failures apart by git's words, which a translated git gives in the person's language. Unlike
+            // LC_ALL it leaves the character set the hooks run with.
+            spec.env_set = vec![
+                ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+                ("GIT_EDITOR".into(), "true".into()),
+                ("GIT_SEQUENCE_EDITOR".into(), "true".into()),
+                ("LANGUAGE".into(), "en".into()),
+            ];
             match &options.index_file {
                 Some(index) => spec.env_set.push(("GIT_INDEX_FILE".into(), index.to_string_lossy().into_owned())),
                 None => spec.env_remove.push("GIT_INDEX_FILE".into()),

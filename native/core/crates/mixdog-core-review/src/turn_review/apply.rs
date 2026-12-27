@@ -322,16 +322,8 @@ pub async fn apply_turn_change_files(
         args.push("-R".into());
     }
     args.extend(["--whitespace=nowarn", "-"].map(String::from));
-    let mut git_opts = GitOptions::timeout(APPLY_TIMEOUT);
-    // Force the C locale so `extract_git_apply_path` sees deterministic `error:` prefixes
-    // regardless of the host system's configured language.
-    git_opts.extra_env = vec![
-        ("LC_ALL".to_owned(), "C".to_owned()),
-        ("LC_MESSAGES".to_owned(), "C".to_owned()),
-        ("LANG".to_owned(), "C".to_owned()),
-        ("LANGUAGE".to_owned(), "C".to_owned()),
-    ];
-    let result = git.run_with(&root, &args, input, &git_opts).await.map_err(|e| ReviewError::coded(TurnReviewErrorCode::Conflict, e))?;
+    let result =
+        git.run_with(&root, &args, input, &GitOptions::timeout(APPLY_TIMEOUT)).await.map_err(|e| ReviewError::coded(TurnReviewErrorCode::Conflict, e))?;
     if result.code != 0 {
         let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
         let stdout = String::from_utf8_lossy(&result.stdout).into_owned();

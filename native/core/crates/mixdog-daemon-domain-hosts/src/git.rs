@@ -1,5 +1,6 @@
 //! `plugins.git`: the `git` that `PluginAdmin` clones and updates plugins with.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,10 @@ impl GitRunner for ProcessGit {
     fn run(&self, args: &[String], timeout: Duration) -> Result<String, String> {
         let mut options = RunOptions::new(&self.cwd);
         options.timeout = timeout;
+        // The same words on every machine: a translated git answers in the person's language.
+        let english = HashMap::from([("LANGUAGE".to_owned(), "en".to_owned())]);
+        options.env = Some(&english);
+        options.inherit_env = true;
         let result = self.runtime.block_on(self.processes.run("git", args, options));
         if result.code != 0 {
             let detail = [js_trim(&result.stderr), js_trim(&result.stdout)].into_iter().find(|text| !text.is_empty());
@@ -96,7 +101,7 @@ mod tests {
             let args: Vec<String> = step["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().replace("<root>", &root)).collect();
             // The words of git's refusal differ between versions: the installed git gives the text the runner must answer whole.
             let as_git = step["error_as_git"].as_bool().unwrap_or(false).then(|| {
-                let direct = std::process::Command::new("git").args(&args).current_dir(&base).output().unwrap();
+                let direct = std::process::Command::new("git").args(&args).current_dir(&base).env("LANGUAGE", "en").output().unwrap();
                 assert!(!direct.status.success());
                 String::from_utf8_lossy(&direct.stderr).trim().to_owned()
             });
