@@ -21,7 +21,6 @@ const user = (key, text, id = key) => ({
   _tag: 'UserMessage',
   key,
   turnKey: key,
-  attachedUser: false,
   item: stored({ kind: 'user', id, text }, `p-${key}`),
 });
 const reply = (key, text) => ({
@@ -42,7 +41,6 @@ test('find counts the messages that hold the query as typed, whatever its case, 
       _tag: 'AssistantPart',
       key: 'live',
       turnKey: 'live',
-      active: true,
       live: true,
       item: { kind: 'assistant', text: 'virtual scroll' },
     },

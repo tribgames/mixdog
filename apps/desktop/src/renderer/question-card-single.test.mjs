@@ -34,6 +34,7 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
 const { transcriptRowNode } = await import('./conversation-support.tsx');
+const { askUserCardKey, questionCardCallId } = await import('./ask-user-record.tsx');
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
 const { hasUnsentInput } = await import('./unsent-input.ts');
 
@@ -55,6 +56,13 @@ const askUser = (id, result) => ({
   name: 'ask_user',
   args: { questions },
   result,
+});
+
+const cardProps = (questionCard, { items, toolApproval }) => ({
+  questionCard,
+  cardKey: questionCard
+    ? askUserCardKey(items, questionCardCallId(questionCard, String(toolApproval?.toolCallId ?? '')))
+    : undefined,
 });
 
 /** Mounts the conversation rows for a changing snapshot; `answerQuestion` reads the latest hook result. */
@@ -89,7 +97,7 @@ async function mountRows(first) {
             snapshot,
             onRetryTurn() {},
             onOpenSettings() {},
-            questionCard: state.approvals.questionCard,
+            ...cardProps(state.approvals.questionCard, snapshot),
           })
         )
       )
@@ -285,7 +293,7 @@ test('a question left without a result does not get a second card that wipes the
             snapshot,
             onRetryTurn() {},
             onOpenSettings() {},
-            questionCard: approvals.questionCard,
+            ...cardProps(approvals.questionCard, snapshot),
           })
         )
       )

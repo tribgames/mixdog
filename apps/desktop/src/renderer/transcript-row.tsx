@@ -22,7 +22,6 @@ import { useRoomContacts } from './agent-room-parts';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
 import { localizeSessionNotice } from './session-notice';
-import MarkdownBody from './MarkdownBody';
 import { MarkdownResponse } from './MarkdownResponse';
 import type { MarkdownAstRoot } from './markdown-ast';
 import {
@@ -67,8 +66,7 @@ import { isForkTarget, isUndoTarget, useMessageUndo } from './message-undo';
 import { FoldedFindHint } from './conversation-find-hint';
 import { PromptMoreMenu, ReplyMoreMenu } from './message-more-menu';
 
-export { routineNoticeText };
-export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
+export { loadAttachmentThumbnail } from './transcript-attachments';
 import {
   extractEscapedFileMarkers,
   extractImageMarkers,
@@ -81,11 +79,6 @@ import {
   stripImageTokens,
   useSentPastedTexts,
 } from './transcript-attachments';
-
-// StreamingMarkdownBody already loads the same renderer in this module.
-// Wrapping history in React.lazy suspended even after preloading completed,
-// holding the first transcript behind React's fallback reveal throttle.
-export { MarkdownBody };
 
 export const SENT_PASTE_PREVIEW_LINES = 20;
 
@@ -101,7 +94,7 @@ export function sentPastePreview(text: string): { head: string; rest: string | n
 }
 
 /** A sent paste inline; past 20 lines only the first 20 are rendered until expanded. */
-export function SentPasteBlock({ text }: { text?: string }) {
+function SentPasteBlock({ text }: { text?: string }) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const keepReadingPoint = useKeepReadingPoint();
@@ -186,12 +179,6 @@ function useStreamFade(
   return { timeline: live ? timeline : null, live };
 }
 
-export function transcriptItemsEqual(previous: TranscriptItem | undefined, next: TranscriptItem | undefined): boolean {
-  // Snapshot deltas preserve identity, avoiding retained value copies of large
-  // tool outputs while still making every replacement a render boundary.
-  return previous === next;
-}
-
 /** The note under a sent message that lost the full-size original of some images (`originalImagesMissing`, the count the core
  *  recorded on the message itself): the same sentence on every reload and device, in the reader's language. Null when the
  *  message lost none. */
@@ -262,7 +249,7 @@ function readsVisible(item: TranscriptItem): boolean {
   const text = userTranscriptDisplayText(item);
   return !(
     (Boolean(sourceText.trim()) && !text && !(Array.isArray(item.images) && item.images.length > 0)) ||
-    /^(?:system|developer|synthetic|internal|hidden)$/i.test(String(item.role || item.kind || '')) ||
+    /^(?:system|developer|synthetic|internal|hidden)$/i.test(String(item.role || '')) ||
     item.internal === true ||
     item.hidden === true ||
     item.synthetic === true ||
@@ -280,7 +267,7 @@ function transcriptSourceLabel(item: TranscriptItem): string {
   return String(item.sender || '').toLowerCase() === 'lead' ? 'LEAD' : '';
 }
 
-/** The name of the bot that sent a user-kind row (trusted romAgent metadata), where a
+/** The name of the bot that sent a user-kind row (`fromAgent`), where a
  *  lead's brief would read LEAD. */
 function BotSourceLabel({ agentId }: { agentId: string }) {
   const { label } = useRoomContacts(true);
@@ -618,7 +605,6 @@ export const TranscriptRow = memo(
     item,
     completion,
     completionActivityKey = '',
-    attachedUser = false,
     disclosureScope = '',
     revealKey = '',
     paced = false,
@@ -651,7 +637,6 @@ export const TranscriptRow = memo(
     item: TranscriptItem;
     completion?: TranscriptItem;
     completionActivityKey?: string;
-    attachedUser?: boolean;
     disclosureScope?: string;
   }) {
     const chatSentAt = useContext(ChatSentAtContext);
@@ -720,7 +705,7 @@ export const TranscriptRow = memo(
         {dayDividerAt ? <TranscriptDayDivider at={dayDividerAt} /> : null}
         <article
           ref={rowRef}
-          className={`message ${user ? 'user' : 'assistant'} ${sourceLabel || (user && item.fromAgent) ? 'sourced-message' : ''} ${streaming || live ? 'streaming' : 'settled'} ${item.pending ? 'pending' : ''} ${user && attachedUser ? 'attached-user' : ''}`}
+          className={`message ${user ? 'user' : 'assistant'} ${streaming || live ? 'streaming' : 'settled'} ${item.pending ? 'pending' : ''}`}
           aria-live={streaming || announceSettled ? 'off' : undefined}
           aria-busy={item.pending === true ? 'true' : undefined}
         >
@@ -825,10 +810,9 @@ export const TranscriptRow = memo(
     );
   },
   (previous, next) =>
-    transcriptItemsEqual(previous.item, next.item) &&
-    transcriptItemsEqual(previous.completion, next.completion) &&
+    previous.item === next.item &&
+    previous.completion === next.completion &&
     previous.completionActivityKey === next.completionActivityKey &&
-    previous.attachedUser === next.attachedUser &&
     previous.footerAfterCards === next.footerAfterCards &&
     previous.responseCopyText === next.responseCopyText &&
     previous.dayDividerAt === next.dayDividerAt &&

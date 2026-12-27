@@ -54,7 +54,7 @@ const HARNESS = `
     // A phone renders a new transcript row slowly; the cost is paid by the
     // pending row's own render, so a deferred (transition) row lands late.
     if (row.item.pending && window.rowCost) for (const until = performance.now() + window.rowCost; performance.now() < until;);
-    return <TranscriptRow item={row.item} disclosureScope={SESSION} attachedUser={row.attachedUser} />;
+    return <TranscriptRow item={row.item} disclosureScope={SESSION} />;
   }
   function Harness() {
     const [settledItems, setSettledItems] = useState(history);

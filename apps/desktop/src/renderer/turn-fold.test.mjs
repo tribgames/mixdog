@@ -73,7 +73,7 @@ const read1 = (row) => {
   return `${flags(row)}${row.item.id}`;
 };
 const shape = (rows) => rows.filter((row) => row._tag !== 'BandRest').map(read1);
-const fold = (rows, input) => createTurnFolder()(rows, { style: 'concise', chosen: NONE, waits: false, ...input });
+const fold = (rows, input) => createTurnFolder()(rows, { folds: true, chosen: NONE, waits: false, ...input });
 
 test('a finished turn is one line over its last words, and opens in order', () => {
   const items = [user('u'), said('a1'), read('t1'), read('t2'), said('a2'), thought('r1'), read('t3'), said('a3')];
@@ -94,7 +94,7 @@ test('a finished turn is one line over its last words, and opens in order', () =
     '|t3',
     'a3',
   ]);
-  assert.equal(fold(rows, { style: 'full' }), rows, 'and nothing folds in the other style');
+  assert.equal(fold(rows, { folds: false }), rows, 'and nothing folds where the style shows all');
 });
 
 test('a message sent meanwhile and the words that answer it stand outside, as does a question', () => {
