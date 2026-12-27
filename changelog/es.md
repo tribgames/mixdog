@@ -66,11 +66,13 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 
 ### Correcciones de errores
 
+- Se corrigió que escribir en el editor de mensajes se sintiera lento en la vista dividida y mientras había una respuesta en curso, incluida la entrada en coreano y japonés.
 - Se corrigió que el indicador de finalización del agente desapareciera y volviera a aparecer.
 - Se corrigió que Visualizar no se abriera después de llevar la aplicación abierta durante mucho tiempo.
 - Se corrigió que permanecieran recuerdos de conversaciones eliminadas, que aparecieran valores sensibles en la salida y que el comportamiento fuera inconsistente al editar documentos repetidamente o usar pestañas de terminal compartidas (#702).
 - Se corrigió que cerrar o actualizar la aplicación descartara los mensajes en espera en la cola y pausara un objetivo activo; ahora ambos continúan tras reiniciar (#705).
 - Se corrigió que los mensajes devueltos al editor de mensajes perdieran adjuntos con el mismo nombre o mezclaran detalles de imagen en el texto.
+- Se corrigió que en conversaciones largas el panel Cambios mostrara «Este archivo es demasiado grande para mostrarlo aquí.» incluso para archivos pequeños recién modificados.
 - Se corrigió que apareciera y desapareciera brevemente una entrada de 0.0% en la lista Contexto, dejando un espacio en blanco.
 - Se corrigió que los elementos creados, editados o eliminados en Bots, Proyectos, Programaciones, Webhooks o Habilidades en el teléfono no aparecieran en el PC (y viceversa) hasta volver a abrir la vista; los cambios ahora aparecen al instante.
 - Se corrigió que las listas desplegables del navegador integrado no se abrieran o no permitieran seleccionar elementos, que las direcciones `localhost` o IP escritas en la barra de direcciones fallaran al abrirse por `https`, y que la pantalla del teléfono fuera a tirones en conexiones lentas o mantuviera la página anterior al cambiar de pestaña.

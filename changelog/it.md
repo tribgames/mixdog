@@ -65,11 +65,13 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 
 ### Correzioni di bug
 
+- Risolta la lentezza durante la digitazione nel campo di input in vista divisa e mentre era in corso una risposta, inclusa la digitazione in coreano e giapponese.
 - Risolto il problema dell’indicatore di completamento dell’agente che scompariva e riappariva.
 - Risolto il mancato avvio di Visualizza dopo che l’app era rimasta aperta a lungo.
 - Risolti i ricordi di conversazioni eliminate che rimanevano, i valori sensibili esposti nell’output e il comportamento incoerente modificando ripetutamente documenti o usando schede del terminale condivise (#702).
 - Risolto il problema per cui chiudere o aggiornare l’app eliminava i messaggi in attesa in coda e metteva in pausa un obiettivo attivo; ora entrambi proseguono dopo il riavvio (#705).
 - Risolto il problema dei messaggi riportati nel campo di input che perdevano allegati con lo stesso nome o mescolavano dettagli dell’immagine nel testo.
+- Risolto il problema per cui nelle conversazioni lunghe il pannello Modifiche mostrava «Questo file è troppo grande per essere visualizzato qui.» anche per file piccoli appena modificati.
 - Risolta una voce 0.0% che compariva brevemente e scompariva nell’elenco Contesto lasciando uno spazio vuoto.
 - Risolto il problema per cui elementi creati, modificati o eliminati in Bot, Progetti, Pianificazioni, Webhook o Skill sul telefono non comparivano sul PC (e viceversa) finché non si riapriva la vista; ora le modifiche appaiono subito.
 - Risolti gli elenchi a discesa nel browser integrato che non si aprivano o non permettevano di selezionare voci, gli indirizzi `localhost` e IP digitati nella barra degli indirizzi che fallivano perché aperti in `https`, e lo schermo del telefono che andava a scatti su connessioni lente o manteneva la pagina precedente dopo il cambio scheda.

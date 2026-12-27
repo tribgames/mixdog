@@ -67,11 +67,13 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 
 ### Bug fixes
 
+- Fixed typing in the composer feeling slow in split view and while a reply was running, including with Korean and Japanese input.
 - Fixed the agent completion indicator disappearing and reappearing.
 - Fixed Visualize failing to open after the app had been running for a long time.
 - Fixed memories from deleted conversations remaining, sensitive values appearing in output, and inconsistent behavior when repeatedly editing documents or using shared terminal tabs (#702).
 - Fixed quitting or updating the app dropping messages waiting in the queue and pausing an active Goal; both now carry on after the restart (#705).
 - Fixed messages returned to the composer losing attachments that share a name or mixing image details into the text.
+- Fixed the Changes panel showing “This file is too large to display here.” in long conversations even for small files that had just been changed.
 - Fixed a 0.0% entry briefly appearing and vanishing in the Context list, leaving a blank space behind.
 - Fixed items created, edited or deleted in Bots, Projects, Schedules, Webhooks or Skills on the phone not showing on the PC (and vice versa) until the view was reopened; changes now appear right away.
 - Fixed drop-down lists in the in-app browser failing to open or select items, `localhost` and IP addresses typed in its address bar failing to load because they opened over `https`, and the phone screen lagging on a slow connection or keeping the previous page on screen after switching tabs.

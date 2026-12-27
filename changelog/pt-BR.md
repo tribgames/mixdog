@@ -65,11 +65,13 @@ Esta versão permite personalizar o campo de mensagem e o menu esquerdo no PC e 
 
 ### Correções de bugs
 
+- Corrigida a lentidão ao digitar no campo de mensagem na visualização dividida e enquanto uma resposta estava em andamento, incluindo digitação em coreano e japonês.
 - Corrigido o indicador de conclusão do agente que sumia e reaparecia.
 - Corrigida a falha ao abrir o Visualizar depois de o aplicativo ficar aberto por muito tempo.
 - Corrigidas memórias de conversas excluídas que permaneciam, valores sensíveis aparecendo na saída e comportamento inconsistente ao editar documentos repetidamente ou usar abas de terminal compartilhadas (#702).
 - Corrigido o problema em que encerrar ou atualizar o aplicativo descartava mensagens aguardando na fila e pausava um objetivo ativo; agora ambos continuam após reiniciar (#705).
 - Corrigido o problema em que mensagens devolvidas ao campo de mensagem perdiam anexos com o mesmo nome ou misturavam detalhes de imagem ao texto.
+- Corrigido o problema em que, em conversas longas, o painel Alterações exibia “Este arquivo é grande demais para ser exibido aqui.” mesmo para arquivos pequenos recém-alterados.
 - Corrigida uma entrada de 0.0% que aparecia rapidamente e sumia na lista Contexto, deixando um espaço em branco.
 - Corrigido o problema em que itens criados, editados ou excluídos em Bots, Projetos, Agendamentos, Webhooks ou Skills no celular não apareciam no PC (e vice-versa) até reabrir a tela; agora as alterações aparecem na hora.
 - Corrigidas listas suspensas no navegador integrado que não abriam ou não selecionavam itens, endereços `localhost` e IP digitados na barra de endereços que falhavam por abrir em `https`, além de travamentos na tela do celular em conexões lentas ou permanência da página anterior após trocar de aba.

@@ -65,11 +65,13 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trá
 
 ### Sửa lỗi
 
+- Sửa lỗi gõ chữ trong ô nhập bị chậm khi chia đôi màn hình và trong lúc câu trả lời đang chạy, bao gồm cả khi nhập tiếng Hàn và tiếng Nhật.
 - Sửa lỗi chỉ báo hoàn tất của agent biến mất rồi hiện lại.
 - Sửa lỗi không mở được “Trực quan hóa” sau khi ứng dụng chạy trong thời gian dài.
 - Sửa lỗi ký ức từ cuộc trò chuyện đã xóa vẫn còn lưu lại, giá trị nhạy cảm xuất hiện trong đầu ra, và hành vi thiếu nhất quán khi chỉnh sửa tài liệu lặp lại hoặc dùng chung thẻ terminal (#702).
 - Sửa lỗi thoát hoặc cập nhật ứng dụng làm mất các tin nhắn đang chờ trong hàng đợi và tạm dừng mục tiêu đang chạy; cả hai nay tiếp tục sau khi khởi động lại (#705).
 - Sửa lỗi tin nhắn được đưa lại vào ô nhập bị mất tệp đính kèm trùng tên hoặc bị lẫn thông tin ảnh vào văn bản.
+- Sửa lỗi trong các cuộc trò chuyện dài, bảng “Thay đổi” vẫn hiện “Tệp này quá lớn để hiển thị ở đây.” ngay cả với các tệp nhỏ vừa được thay đổi.
 - Sửa lỗi một mục 0.0% thoáng hiện rồi biến mất trong danh sách Ngữ cảnh, để lại khoảng trống phía sau.
 - Sửa lỗi các mục tạo, sửa hoặc xóa trong Bot, Dự án, Lịch, Webhook hoặc Kỹ năng trên điện thoại không hiển thị trên máy tính (và ngược lại) cho đến khi mở lại màn hình; thay đổi nay hiện ngay lập tức.
 - Sửa lỗi danh sách thả xuống trong trình duyệt tích hợp không mở hoặc không chọn được mục, địa chỉ `localhost` và IP nhập vào thanh địa chỉ không tải được vì mở bằng `https`, và màn hình điện thoại bị giật trên kết nối chậm hoặc giữ nguyên trang cũ sau khi chuyển thẻ.

@@ -66,11 +66,13 @@ Cette version vous permet de personnaliser la zone de saisie et le menu de gauch
 
 ### Corrections de bugs
 
+- Correction de la saisie dans la zone de saisie qui paraissait lente en vue scindée et pendant qu’une réponse était en cours, y compris avec la saisie en coréen et en japonais.
 - Correction de l’indicateur de fin d’agent qui disparaissait puis réapparaissait.
 - Correction de l’impossibilité d’ouvrir Visualiser après que l’application a fonctionné longtemps.
 - Correction de souvenirs de discussions supprimées qui persistaient, de valeurs sensibles apparaissant dans la sortie et de comportements incohérents lors d’éditions répétées de documents ou avec des onglets de terminal partagés (#702).
 - Correction de la fermeture ou de la mise à jour de l’application qui supprimait les messages en attente dans la file et mettait en pause un objectif actif ; les deux reprennent désormais après le redémarrage (#705).
 - Correction des messages renvoyés dans la zone de saisie qui perdaient les pièces jointes portant le même nom ou mêlaient des détails d’image au texte.
+- Correction du panneau Modifications qui, dans les longues discussions, affichait « Ce fichier est trop volumineux pour être affiché ici. » même pour de petits fichiers tout juste modifiés.
 - Correction d’une entrée 0.0% qui apparaissait brièvement puis disparaissait dans la liste Contexte en laissant un espace vide.
 - Correction des éléments créés, modifiés ou supprimés dans Bots, Projets, Planifications, Webhooks ou Compétences sur téléphone qui n’apparaissaient pas sur PC (et inversement) avant de rouvrir la vue ; les changements apparaissent désormais aussitôt.
 - Correction des listes déroulantes du navigateur intégré impossibles à ouvrir ou à sélectionner, des adresses `localhost` et IP saisies dans la barre d’adresse qui échouaient car elles s’ouvraient en `https`, ainsi que de l’écran du téléphone qui saccadait sur une connexion lente ou gardait la page précédente après un changement d’onglet.

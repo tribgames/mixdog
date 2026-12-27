@@ -65,11 +65,13 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 
 ### Fehlerbehebungen
 
+- In der geteilten Ansicht und während einer laufenden Antwort reagierte das Tippen im Eingabefeld träge, einschließlich koreanischer und japanischer Eingaben.
 - Die Abschlussanzeige für Agenten verschwand und tauchte wieder auf.
 - „Visualisieren“ ließ sich nicht mehr öffnen, nachdem die App lange gelaufen war.
 - Erinnerungen aus gelöschten Unterhaltungen blieben erhalten, sensible Werte erschienen in Ausgaben, und bei wiederholter Dokumentbearbeitung oder gemeinsam genutzten Terminal-Tabs verhielt sich die App uneinheitlich (#702).
 - Beim Beenden oder Aktualisieren der App gingen wartende Nachrichten in der Warteschlange verloren und ein aktives Ziel pausierte; beides läuft nach dem Neustart jetzt weiter (#705).
 - Beim Zurückholen gesendeter Nachrichten ins Eingabefeld gingen gleichnamige Anhänge verloren oder Bilddetails mischten sich in den Text.
+- In langen Unterhaltungen zeigte der Bereich „Änderungen“ selbst bei gerade geänderten kleinen Dateien die Meldung „Diese Datei ist zu groß, um hier angezeigt zu werden.“ an.
 - In der Liste „Kontext“ erschien kurz ein Eintrag mit 0,0 % und verschwand wieder, sodass eine leere Lücke zurückblieb.
 - Einträge, die auf dem Smartphone unter Bots, Projekte, Zeitpläne, Webhooks oder Skills erstellt, bearbeitet oder gelöscht wurden, erschienen am PC (und umgekehrt) erst nach erneutem Öffnen der Ansicht; Änderungen sind jetzt sofort sichtbar.
 - Dropdown-Listen im integrierten Browser ließen sich nicht öffnen oder auswählen, in die Adressleiste eingegebene `localhost`- oder IP-Adressen luden nicht, weil sie über `https` geöffnet wurden, und die Smartphone-Anzeige hakte bei langsamer Verbindung oder zeigte nach einem Tab-Wechsel weiter die vorherige Seite.
