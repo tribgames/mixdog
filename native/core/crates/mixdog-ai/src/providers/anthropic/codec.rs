@@ -5,6 +5,8 @@
 // Private names for existing callback/result shapes; representations are unchanged.
 type CapabilityModelLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 type GatewayEffortLookup = dyn Fn(&ModelRequest) -> Option<String> + Send + Sync;
+/// Whether the user chose progress notes over the reasoning summary, as the setting stands now.
+pub type ProgressNotes = Arc<dyn Fn() -> bool + Send + Sync>;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -104,6 +106,8 @@ pub struct AnthropicConfig {
     /// A custom endpoint's own reasoning fields: their `thinking` and `output_config` replace the engine's effort
     /// handling.
     pub custom_reasoning: Option<CustomReasoningFields>,
+    /// Asked for every request, so a change of the setting needs no new adapter.
+    pub progress_notes: ProgressNotes,
 }
 
 /// A custom endpoint's reasoning fields for a request, from its own model row (`resolveCustomReasoning` on the
@@ -141,6 +145,7 @@ impl AnthropicConfig {
             capability_model: None,
             gateway_effort: None,
             custom_reasoning: None,
+            progress_notes: Arc::new(|| false),
         }
     }
 
@@ -303,6 +308,7 @@ pub(crate) fn vertex_body(
         max_output_tokens: None,
         first_party: first_party_route("vertex-ai", None),
         beta_headers: false,
+        progress_notes: false,
         fast_mode: fast_mode::process(),
         gateway_effort: None,
         custom_reasoning: None,
@@ -450,6 +456,7 @@ impl AnthropicCodec {
             max_output_tokens: self.config.max_output_tokens,
             first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
             beta_headers: !self.config.disable_beta_headers,
+            progress_notes: (self.config.progress_notes)(),
             fast_mode: &self.config.fast_mode,
             message_slots,
         }

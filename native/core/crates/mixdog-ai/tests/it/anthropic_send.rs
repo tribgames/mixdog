@@ -323,7 +323,7 @@ async fn refused_progress_updates_fall_back_to_the_reasoning_summary_for_the_mod
     let beta_refusal = "Unexpected value(s) `thinking-display-updates-2026-08-18` for the `anthropic-beta` header";
     for (model, refused) in [("claude-sonnet-5-8", DISPLAY_REFUSAL), ("claude-sonnet-5-10", beta_refusal)] {
         let endpoint = Endpoint::new([refusal(400, "invalid_request_error", refused), reply(200, OK), reply(200, OK)]);
-        let adapter = adapter(config(display_caps()), &endpoint);
+        let adapter = adapter(AnthropicConfig { progress_notes: Arc::new(|| true), ..config(display_caps()) }, &endpoint);
         assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
         send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
         let sent = endpoint.sent();
@@ -387,7 +387,7 @@ async fn a_floor_refusal_is_replayed_once_per_feature_and_the_next_refusal_surfa
     let model = "claude-sonnet-5-7";
     let refused = || refusal(400, "invalid_request_error", DISPLAY_REFUSAL);
     let endpoint = Endpoint::new([refused(), refused(), refused()]);
-    let adapter = adapter(config(display_caps()), &endpoint);
+    let adapter = adapter(AnthropicConfig { progress_notes: Arc::new(|| true), ..config(display_caps()) }, &endpoint);
     let err = send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect_err("the request without a display is refused too");
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
     assert_eq!(err.status, Some(400));

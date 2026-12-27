@@ -328,6 +328,7 @@ fn builder_over(dir: &tempfile::TempDir, env: Arc<dyn Environment>, http: Option
         keys: ApiKeyStore::new(Arc::new(MemoryVault::default()), env.clone(), false),
         accounts: AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io }),
         anthropic_caps: Arc::new(|_| None),
+        progress_notes: Arc::new(|| false),
         google_traits: Arc::new(Traits),
         route_traits: Arc::new(|_| None),
         openai_facts: Arc::new(NoFacts),

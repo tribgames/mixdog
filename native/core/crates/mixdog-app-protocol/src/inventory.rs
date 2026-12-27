@@ -118,6 +118,8 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Operations, "writeMarkdownDefaultView", Target::Method("config/value/write")),
     (InventoryList::Operations, "readReplyStyle", Target::Section("config")),
     (InventoryList::Operations, "writeReplyStyle", Target::Method("config/value/write")),
+    (InventoryList::Operations, "readClaudeThinking", Target::Section("config")),
+    (InventoryList::Operations, "writeClaudeThinking", Target::Method("config/value/write")),
     (InventoryList::Operations, "readWorkspaceFile", Target::Method("projectFs/workspaceFile/read")),
     (InventoryList::Operations, "searchWorkspaceTextIn", Target::Method("projectFs/searchText")),
     (InventoryList::Operations, "statProjectFileIn", Target::Method("projectFs/stat")),

@@ -16,6 +16,7 @@ import {
   TERMINAL_SCROLLBACK_CHOICES,
 } from '../terminal-scrollback-preference';
 import type { DesktopApi, DesktopEditorSettings } from '../../shared/contract';
+import type { ClaudeThinking } from '../../shared/claude-thinking';
 import type { ReplyStyle } from '../../shared/reply-style';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../../shared/editor-settings';
 import {
@@ -32,6 +33,7 @@ import {
   subscribeNextMessageSuggestion,
 } from '../next-message-suggestion-preference';
 import { getPromptRail, setPromptRail, subscribePromptRail } from '../prompt-rail-preference';
+import { claudeThinkingWritable, saveClaudeThinking, useClaudeThinking } from '../claude-thinking-store';
 import { record } from '../record-utils';
 import { replyStyleWritable, saveReplyStyle, useReplyStyle } from '../reply-style-store';
 import { getStartupView, setStartupView, subscribeStartupView, type StartupView } from '../startup-view-preference';
@@ -379,6 +381,33 @@ function ReplyStyleChoice({ pending }: Pick<PanelContext, 'pending'>) {
   );
 }
 
+function ClaudeThinkingChoice({ pending }: Pick<PanelContext, 'pending'>) {
+  const value = useClaudeThinking();
+  const [error, setError] = useState('');
+  return (
+    <>
+      <SelectRow
+        title={t('Claude thinking')}
+        description={t(
+          'Applies to Opus and Sonnet 5.5 and later. Progress notes show how the work goes in place of the thinking.'
+        )}
+        showDescription
+        value={value}
+        disabled={Boolean(pending) || !claudeThinkingWritable()}
+        options={[
+          { value: 'summary', label: t('Thinking summary') },
+          { value: 'notes', label: t('Progress notes') },
+        ]}
+        onChange={(next) => {
+          setError('');
+          void saveClaudeThinking(next as ClaudeThinking).catch(() => setError(t('The setting could not be saved.')));
+        }}
+      />
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
+}
+
 function ToolActivityExpansionChoice({ pending }: Pick<PanelContext, 'pending'>) {
   const value = useStoredToolActivityExpansion();
   return (
@@ -521,10 +550,12 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
       {remoteSurface ? (
         <Group title={t('Conversation')}>
           <ReplyStyleChoice pending={pending} />
+          <ClaudeThinkingChoice pending={pending} />
         </Group>
       ) : (
         <ConversationGroup pending={pending}>
           <ReplyStyleChoice pending={pending} />
+          <ClaudeThinkingChoice pending={pending} />
         </ConversationGroup>
       )}
       {!remoteSurface && (

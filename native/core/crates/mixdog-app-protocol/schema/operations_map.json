@@ -570,6 +570,22 @@
     },
     {
       "list": "operations",
+      "name": "readClaudeThinking",
+      "target": {
+        "kind": "section",
+        "target": "config"
+      }
+    },
+    {
+      "list": "operations",
+      "name": "writeClaudeThinking",
+      "target": {
+        "kind": "method",
+        "target": "config/value/write"
+      }
+    },
+    {
+      "list": "operations",
       "name": "readWorkspaceFile",
       "target": {
         "kind": "method",

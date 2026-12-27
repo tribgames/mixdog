@@ -76,6 +76,7 @@ const WAITS_FOR_PC = new Set([
   'readActivityRailPins',
   'readAttachmentThumbnail',
   'readCapabilities',
+  'readClaudeThinking',
   'readEditorBackup',
   'readEditorSettings',
   'readHostDisplayPreferences',

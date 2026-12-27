@@ -165,6 +165,8 @@ pub(crate) struct BodyConfig<'a> {
     pub first_party: bool,
     /// `disableBetaHeaders` is off.
     pub beta_headers: bool,
+    /// The user chose progress notes over the reasoning summary (`AnthropicConfig::progress_notes`).
+    pub progress_notes: bool,
     /// The process-wide fast-mode state: a request is built at fast speed only while it allows.
     pub fast_mode: &'a super::fast_mode::FastMode,
     /// A gateway's own reasoning control (`messagesEffort`): replaces the turn's effort, and `none` sends no
@@ -727,8 +729,12 @@ fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCa
     if !(cfg.first_party || cfg.floors == "vertex-ai") || cfg.custom_endpoint || !takes(claude_floors::Feature::ThinkingDisplay) {
         return None;
     }
-    // Such a model writes its notes to the user as thinking blocks, which only this display tells from its reasoning.
-    if caps.thinking_display_updates && (cfg.flavor == Flavor::OAuth || cfg.beta_headers) && takes(claude_floors::Feature::ProgressUpdates) {
+    // The API returns either the notes alone, their reasoning blocks empty, or the summary with the notes mixed in.
+    if cfg.progress_notes
+        && caps.thinking_display_updates
+        && (cfg.flavor == Flavor::OAuth || cfg.beta_headers)
+        && takes(claude_floors::Feature::ProgressUpdates)
+    {
         return Some("updates");
     }
     // Left out, the display means no reasoning text at all on these models.

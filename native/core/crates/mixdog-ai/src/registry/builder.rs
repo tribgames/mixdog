@@ -58,6 +58,7 @@ use crate::providers::anthropic::AnthropicAdapter;
 use crate::providers::anthropic::AnthropicConfig;
 use crate::providers::anthropic::CapsLookup;
 use crate::providers::anthropic::OAuthSession;
+use crate::providers::anthropic::ProgressNotes;
 use crate::providers::compat::adapter::CompatAdapter;
 use crate::providers::compat::adapter::RouteInputs;
 use crate::providers::compat::chat::CompatChatCodec;
@@ -129,6 +130,8 @@ pub struct BuilderEnv {
     pub accounts: AccountStore,
     /// Model capabilities from the Anthropic `/v1/models` catalog.
     pub anthropic_caps: CapsLookup,
+    /// Whether Claude is asked for its progress notes in place of the reasoning summary.
+    pub progress_notes: ProgressNotes,
     /// The Gemini-wire model traits of a provider [`Self::route_traits`] has no catalog for.
     pub google_traits: Arc<dyn ModelTraits>,
     /// The catalog traits of a gateway's models (`getModelsDevRowSync`: the SDK package that names a model's wire), by
@@ -929,6 +932,7 @@ impl DefaultProviderBuilder {
         config.disable_beta_headers = flag(cfg, "disableBetaHeaders").unwrap_or(false);
         config.extra_headers = string_pairs(cfg, "extraHeaders");
         config.listing = self.env.listing.clone();
+        config.progress_notes = self.env.progress_notes.clone();
         let keys = self.key_source("anthropic", cfg);
         // The API-key provider posts through the Anthropic client, the user's headers as its `defaultHeaders`
         // (anthropic.mjs:116-125).
@@ -942,6 +946,7 @@ impl DefaultProviderBuilder {
         config.max_output_tokens = anthropic_max_output_tokens(self.env.env.as_ref());
         config.disable_beta_headers = flag(cfg, "disableBetaHeaders").unwrap_or(false);
         config.listing = self.env.listing.clone();
+        config.progress_notes = self.env.progress_notes.clone();
         let http = self.env.http.clone();
         let mut session = OAuthSession::new(self.file("anthropic-oauth")?, http.clone());
         if let Some(versions) = &self.env.client_versions {
@@ -1985,6 +1990,7 @@ mod credential_probe_tests {
             keys: ApiKeyStore::new(Arc::new(MemoryVault::default()), env.clone(), false),
             accounts: AccountStore::new(dir.path().to_path_buf(), io).with_env(env.clone()),
             anthropic_caps: Arc::new(|_| None),
+            progress_notes: Arc::new(|| false),
             google_traits: Arc::new(Traits),
             route_traits: Arc::new(|_| None),
             openai_facts: Arc::new(NoFacts),

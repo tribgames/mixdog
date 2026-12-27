@@ -834,6 +834,12 @@ impl Config {
         desktop::activity_rail_pins(self.shared.doc.load().get("desktop")?.get("activityRailPins"))
     }
 
+    /// Whether Claude 5.5 and later are asked for their progress notes in place of the reasoning summary; any other stored
+    /// value is the summary.
+    pub fn claude_progress_notes(&self) -> bool {
+        get_in(&self.shared.doc.load(), &parts_of(mixdog_protocol::config::keys::DESKTOP_CLAUDE_THINKING)).and_then(Value::as_str) == Some("notes")
+    }
+
     /// A present canonical key wins even when it normalizes to Preview.
     pub fn markdown_default_view(&self) -> Option<String> {
         self.get(mixdog_protocol::config::keys::DESKTOP_MARKDOWN_DEFAULT_VIEW).map(|value| schema::markdown_view(&value).to_owned())

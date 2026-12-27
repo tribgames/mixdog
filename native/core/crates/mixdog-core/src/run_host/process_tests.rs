@@ -458,6 +458,41 @@ async fn a_remote_client_holds_no_model_credentials() {
     let local = world(&[("OPENAI_API_KEY", "sk-live")], json!({}), Vec::new()).await;
     assert_eq!(builder_env(&local.services).keys.get("openai").await.unwrap().as_deref(), Some("sk-live"));
 }
+/// The adapter an open conversation holds asks for what the setting says at each request; a value no version knows is the default.
+#[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "the config file is written by hand, as an older or newer version leaves it")]
+async fn a_changed_claude_thinking_setting_reaches_the_next_request_of_a_built_adapter() {
+    use mixdog_ai::providers::anthropic::ModelCaps;
+    use mixdog_ai::registry::providers::ProviderBuilder as _;
+    use mixdog_core_api::domain::provider::{Content, Message, Role};
+    let w = world(&[], json!({}), Vec::new()).await;
+    let mut env = builder_env(&w.services);
+    env.anthropic_caps =
+        Arc::new(|_| Some(ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], thinking_display_updates: true, ..ModelCaps::default() }));
+    let adapter = mixdog_ai::registry::builder::DefaultProviderBuilder::new(env).build("anthropic", &json!({"enabled": true, "apiKey": "k"})).await.unwrap();
+    let request = ModelRequest {
+        model: "claude-opus-5-6".into(),
+        messages: vec![Message::new(Role::User, Content::Text("hi".into()))],
+        tools: Vec::new(),
+        options: RequestOptions::default(),
+    };
+    let asked = || {
+        let wire = adapter.codec().encode(&request).unwrap();
+        let body: Value = serde_json::from_slice(&wire.body).unwrap();
+        let beta = wire.headers.iter().any(|(name, value)| name == "anthropic-beta" && value.contains("thinking-display-updates"));
+        (body["thinking"]["display"].as_str().unwrap().to_owned(), beta)
+    };
+    let config = &w.services.config;
+    let key = mixdog_protocol::config::keys::DESKTOP_CLAUDE_THINKING;
+    assert_eq!(asked(), ("summarized".to_owned(), false));
+    config.write(key, json!("notes"), mixdog_protocol::config::ConfigWriteMode::Replace).await.unwrap();
+    assert_eq!(asked(), ("updates".to_owned(), true));
+    let stored = std::fs::read_to_string(config.path()).unwrap().replace("\"notes\"", "\"later\"");
+    std::fs::write(config.path(), stored).unwrap();
+    config.reload_full_config().await.unwrap();
+    assert_eq!(config.get(key), Some(json!("later")));
+    assert_eq!(asked(), ("summarized".to_owned(), false));
+}
 // ---- LadderSources -----------------------------------------------------------------------
 
 #[tokio::test]

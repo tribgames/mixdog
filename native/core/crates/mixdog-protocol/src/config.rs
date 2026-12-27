@@ -45,6 +45,8 @@ pub mod keys {
     pub const DESKTOP_SESSION_AUTO_DELETE_CHECKPOINTS: &str = "desktop.sessionAutoDeleteCheckpoints";
     pub const DESKTOP_MARKDOWN_DEFAULT_VIEW: &str = "desktop.editor.markdownDefaultView";
     pub const DESKTOP_REPLY_STYLE: &str = "desktop.replyStyle";
+    /// What Claude 5.5 and later send while they work: `summary` of their reasoning (default) or their progress `notes`.
+    pub const DESKTOP_CLAUDE_THINKING: &str = "desktop.claudeThinking";
     pub const DESKTOP_RETENTION_STATE: &str = "desktop.retentionState";
     /// When the low-disk notice was last put away on any device (epoch ms).
     pub const DESKTOP_DISK_NOTICE_DISMISSED_AT: &str = "desktop.diskNoticeDismissedAt";
