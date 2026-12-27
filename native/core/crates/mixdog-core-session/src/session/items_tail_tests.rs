@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -113,24 +114,34 @@ async fn create(threads: &Arc<StoreThreads>, tokens: LaneTokens, thread: &str, r
     .expect("job ran")
 }
 
-/// The trait's own `history_tail`: every other method is the store's.
-struct DefaultTail(Arc<StoreThreads>);
+/// The trait's own `history_tail`: every other method is the store's. The whole histories it cuts are read once: no test writes
+/// to a thread it reads through one.
+struct DefaultTail {
+    store: Arc<StoreThreads>,
+    read: Mutex<HashMap<ThreadId, (u64, Vec<ItemRecord>, Vec<super::seams::RowDecor>)>>,
+}
+
+impl DefaultTail {
+    fn over(store: &Arc<StoreThreads>) -> Arc<dyn ThreadStore> {
+        Arc::new(Self { store: store.clone(), read: Mutex::default() })
+    }
+}
 
 impl ThreadStore for DefaultTail {
     fn read_head(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<super::seams::HeadRead, CoreError> {
-        self.0.read_head(lane, id)
+        self.store.read_head(lane, id)
     }
     fn read_header(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<mixdog_store::schema::record::Header, CoreError> {
-        self.0.read_header(lane, id)
+        self.store.read_header(lane, id)
     }
     fn queued_ids(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError> {
-        self.0.queued_ids(lane, id)
+        self.store.queued_ids(lane, id)
     }
     fn read_log_id(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<String, CoreError> {
-        self.0.read_log_id(lane, id)
+        self.store.read_log_id(lane, id)
     }
     fn read_window(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, head: &super::seams::HeadRead) -> Result<super::seams::WindowRead, CoreError> {
-        self.0.read_window(lane, id, head)
+        self.store.read_window(lane, id, head)
     }
     fn decode(
         &self,
@@ -139,16 +150,16 @@ impl ThreadStore for DefaultTail {
         head: super::seams::HeadRead,
         window: super::seams::WindowRead,
     ) -> Result<super::seams::OpenedLog, CoreError> {
-        self.0.decode(lane, id, head, window)
+        self.store.decode(lane, id, head, window)
     }
     fn user_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<ItemRecord>, CoreError> {
-        self.0.user_rows(lane, id)
+        self.store.user_rows(lane, id)
     }
     fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
-        self.0.history_rows(lane, id)
+        self.store.history_rows(lane, id)
     }
     fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
-        self.0.undo_history(lane, id, shown)
+        self.store.undo_history(lane, id, shown)
     }
     fn own_messages(
         &self,
@@ -156,7 +167,7 @@ impl ThreadStore for DefaultTail {
         id: &ThreadId,
         span: mixdog_store::sqlite::rewind::MessageSpan,
     ) -> Result<super::seams::StoredMessages, CoreError> {
-        self.0.own_messages(lane, id, span)
+        self.store.own_messages(lane, id, span)
     }
     /// The seam's own default with the store's marks: the whole history read, then cut to its newest rows.
     fn history_tail_decor(
@@ -165,7 +176,15 @@ impl ThreadStore for DefaultTail {
         id: &ThreadId,
         rows: usize,
     ) -> Result<(u64, Vec<ItemRecord>, Vec<super::seams::RowDecor>, bool), CoreError> {
-        let (rev, mut all, mut decor, _) = self.0.history_tail_decor(lane, id, usize::MAX)?;
+        let held = self.read.lock().unwrap().get(id).cloned();
+        let (rev, mut all, mut decor) = match held {
+            Some(read) => read,
+            None => {
+                let (rev, all, decor, _) = self.store.history_tail_decor(lane, id, usize::MAX)?;
+                self.read.lock().unwrap().insert(id.clone(), (rev, all.clone(), decor.clone()));
+                (rev, all, decor)
+            }
+        };
         let complete = all.len() <= rows;
         let cut = all.len().saturating_sub(rows);
         all.drain(..cut);
@@ -173,16 +192,16 @@ impl ThreadStore for DefaultTail {
         Ok((rev, all, decor, complete))
     }
     fn thread_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError> {
-        self.0.thread_op(lane, id, op)
+        self.store.thread_op(lane, id, op)
     }
     fn committed_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError> {
-        self.0.committed_op(lane, id, op)
+        self.store.committed_op(lane, id, op)
     }
     fn fenced_ops(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError> {
-        self.0.fenced_ops(lane, id)
+        self.store.fenced_ops(lane, id)
     }
     fn history_row(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, iid: &str) -> Result<Option<(u64, ItemRecord)>, CoreError> {
-        self.0.history_row(lane, id, iid)
+        self.store.history_row(lane, id, iid)
     }
     fn rewind_targets(
         &self,
@@ -191,49 +210,49 @@ impl ThreadStore for DefaultTail {
         before: Option<u64>,
         limit: usize,
     ) -> Result<(u64, Vec<mixdog_store::sqlite::rewind::RewindTarget>), CoreError> {
-        self.0.rewind_targets(lane, id, before, limit)
+        self.store.rewind_targets(lane, id, before, limit)
     }
     fn rewind_target(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<Option<crate::session::seams::StoredRewind>, CoreError> {
-        self.0.rewind_target(lane, id, shown)
+        self.store.rewind_target(lane, id, shown)
     }
     fn compaction_entry(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, iid: &str) -> Result<Option<mixdog_store::sqlite::CompactionEntry>, CoreError> {
-        self.0.compaction_entry(lane, id, iid)
+        self.store.compaction_entry(lane, id, iid)
     }
     fn context_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, read: Option<super::seams::ContextRead>) -> Result<super::seams::ContextRead, CoreError> {
-        self.0.context_io(lane, id, read)
+        self.store.context_io(lane, id, read)
     }
     fn context_len(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<usize, CoreError> {
-        self.0.context_len(lane, id)
+        self.store.context_len(lane, id)
     }
     fn context_from_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, skip: usize) -> Result<super::seams::ContextRead, CoreError> {
-        self.0.context_from_io(lane, id, skip)
+        self.store.context_from_io(lane, id, skip)
     }
     fn session_meta(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<Option<super::seams::SessionMeta>, CoreError>> {
-        self.0.session_meta(id)
+        self.store.session_meta(id)
     }
     fn purge_deleted(&self) -> futures::future::BoxFuture<'static, Result<Vec<String>, CoreError>> {
-        self.0.purge_deleted()
+        self.store.purge_deleted()
     }
     fn copies_of(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<super::seams::OffloadCopies, CoreError>> {
-        self.0.copies_of(id)
+        self.store.copies_of(id)
     }
     fn record_offload_scan(&self, session: &str, ordinal: i64, sources: Vec<String>) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
-        self.0.record_offload_scan(session, ordinal, sources)
+        self.store.record_offload_scan(session, ordinal, sources)
     }
     fn context_cpu(&self, lane: &InLane<mixdog_rt::CpuInteractive>, read: super::seams::ContextRead) -> Result<super::seams::ContextStep, CoreError> {
-        self.0.context_cpu(lane, read)
+        self.store.context_cpu(lane, read)
     }
     fn open_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError> {
-        self.0.open_log(lane, id, at)
+        self.store.open_log(lane, id, at)
     }
     fn create_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, session: &CommitRecord) -> Result<(Box<dyn SessionLog>, u64), BarrierError> {
-        self.0.create_log(lane, id, session)
+        self.store.create_log(lane, id, session)
     }
     fn archived_agent_parents(&self, child: &ThreadId) -> futures::future::BoxFuture<'static, Result<Vec<ThreadId>, CoreError>> {
-        self.0.archived_agent_parents(child)
+        self.store.archived_agent_parents(child)
     }
     fn draft_write(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, write: &super::turn_draft::DraftWrite) -> Result<(), CoreError> {
-        self.0.draft_write(lane, id, write)
+        self.store.draft_write(lane, id, write)
     }
 }
 
@@ -243,6 +262,17 @@ fn lanes(tokens: LaneTokens) -> SessionLanes {
 
 /// The page of the whole history, as the reads built it before they read tails.
 async fn whole(store: &Arc<dyn ThreadStore>, tokens: LaneTokens, id: &ThreadId, params: &Value) -> Result<Reply, CoreError> {
+    whole_page(id, &whole_rows(store, tokens, id).await?, params)
+}
+
+/// A whole history's revision and the rows it shows.
+type WholeRows = (u64, Vec<(ThreadItem, usize)>);
+
+fn whole_page(id: &ThreadId, (rev, rows): &WholeRows, params: &Value) -> Result<Reply, CoreError> {
+    Ok(items_window(id, *rev, rows, true, &serde_json::from_value(params.clone()).expect("params"))?.expect("the whole history decides every page"))
+}
+
+async fn whole_rows(store: &Arc<dyn ThreadStore>, tokens: LaneTokens, id: &ThreadId) -> Result<WholeRows, CoreError> {
     let token = CancellationToken::new();
     let (thread, reading) = (id.clone(), store.clone());
     // The whole history as `reads::history` reads it: every record, marked as a page marks it.
@@ -261,7 +291,7 @@ async fn whole(store: &Arc<dyn ThreadStore>, tokens: LaneTokens, id: &ThreadId, 
         .expect("lane")
         .await
         .expect("job ran");
-    Ok(items_window(id, rev, &rows, true, &serde_json::from_value(params.clone()).expect("params"))?.expect("the whole history decides every page"))
+    Ok((rev, rows))
 }
 
 /// The page read from the newest rows, and the most rows it read.
@@ -334,11 +364,12 @@ async fn compare_case(
     label: &str,
     stores: &[(&str, Arc<dyn ThreadStore>)],
     tokens: LaneTokens,
+    history: &WholeRows,
     id: ThreadId,
     mut shape: Value,
 ) -> Result<Option<usize>, String> {
     shape["threadId"] = json!(id);
-    let want = whole(&stores[0].1, tokens, &id, &shape).await;
+    let want = whole_page(&id, history, &shape);
     let mut newest = None;
     for (path, store) in stores {
         let (got, widest) = tailed(store, tokens, &id, &shape).await;
@@ -374,8 +405,15 @@ async fn compare(label: &str, stores: &[(&str, Arc<dyn ThreadStore>)], tokens: L
     let cases = compare_cases();
     use futures::StreamExt;
     let total = cases.len();
+    let mut histories = HashMap::new();
+    for (id, _) in &cases {
+        if !histories.contains_key(id) {
+            histories.insert(id.clone(), whole_rows(&stores[0].1, tokens, id).await.expect("the whole history"));
+        }
+    }
+    let histories = &histories;
     let outcomes: Vec<Result<Option<usize>, String>> =
-        futures::stream::iter(cases).map(|(id, shape)| compare_case(label, stores, tokens, id, shape)).buffer_unordered(16).collect().await;
+        futures::stream::iter(cases).map(|(id, shape)| compare_case(label, stores, tokens, &histories[&id], id, shape)).buffer_unordered(16).collect().await;
     eprintln!("{label}: {total} cases compared");
     let failed: Vec<&String> = outcomes.iter().filter_map(|outcome| outcome.as_ref().err()).collect();
     assert!(
@@ -425,8 +463,8 @@ async fn a_page_from_the_newest_rows_equals_the_page_of_the_whole_history() {
             .expect("the thread store"),
     );
     let real: Arc<dyn ThreadStore> = threads.clone();
-    let default: Arc<dyn ThreadStore> = Arc::new(DefaultTail(threads.clone()));
-    let stores = [("store", real), ("default", default)];
+    let default = DefaultTail::over(&threads);
+    let mut stores = [("store", real), ("default", default)];
     let mut live = vec![create(&threads, tokens, "big", big()).await];
     for n in [128, 129, 200, 201, 256, 257] {
         live.push(create(&threads, tokens, &format!("n{n}"), plain(n)).await);
@@ -435,6 +473,7 @@ async fn a_page_from_the_newest_rows_equals_the_page_of_the_whole_history() {
     compare("live", &stores, tokens).await;
     // The writers gone: the same threads, stored.
     drop(live);
+    stores[1].1 = DefaultTail::over(&threads);
     completeness(&stores, tokens).await;
     compare("stored", &stores, tokens).await;
 }
@@ -460,7 +499,7 @@ async fn a_cursor_naming_an_amended_older_row_and_a_newer_one_picks_the_row_the_
             .expect("the thread store"),
     );
     let real: Arc<dyn ThreadStore> = threads.clone();
-    let default: Arc<dyn ThreadStore> = Arc::new(DefaultTail(threads.clone()));
+    let default = DefaultTail::over(&threads);
     let stores = [("store", real), ("default", default)];
     let mut rows = vec![prompt_message("m0", "old", "item")];
     rows.extend((0..300).map(|i| assistant(i, "t0", true)));
@@ -1037,7 +1076,7 @@ async fn sparse_thread_continues_incrementally_without_rereading_frames() {
             .expect("the thread store"),
     );
     let store: Arc<dyn ThreadStore> = threads.clone();
-    let default_store: Arc<dyn ThreadStore> = Arc::new(DefaultTail(threads.clone()));
+    let default_store = DefaultTail::over(&threads);
 
     // 1,200 visible records, 1 in 4 shown (300 shown rows), with compaction dividers placed right after the zero-row
     // boundary records of the first older fetch (1200 - 151 = 1049) and the first newer fetch (150), plus a shown-row

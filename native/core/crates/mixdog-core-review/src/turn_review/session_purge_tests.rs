@@ -30,8 +30,10 @@ use super::shadow::shadow_session_key;
 use super::store::session_hash;
 use super::testing::forgotten;
 use super::testing::review_at;
+use super::tests::copy_reviewed;
 use super::tests::copy_tree;
 use super::tests::plain;
+use super::tests::reviewed_template;
 use super::tests::seeded_git_repo_template;
 use super::tests::tree_listing;
 use super::undo_to_point::manifest::MANIFEST_VERSION;
@@ -71,6 +73,43 @@ async fn wait_session_start_recovery(review: &TurnReview, session_id: &str) {
 
 fn tool_edit(ws: &Path, rel: &str, before: &[u8], after: &[u8]) -> CallChange {
     CallChange { path: plain(&ws.join(rel)), new_path: None, before: ReviewContent::bytes(before.to_vec()), after: ReviewContent::bytes(after.to_vec()) }
+}
+
+/// `ws` and `data` as the sealed turn `cp1` of `s1` left them and the process that ran it closed them: a repository of `a.txt` and
+/// `b.txt` with an untracked file, where a tool wrote `edited` to `a.txt`.
+fn copy_one_turn(ws: &Path, data: &Path) {
+    let repo = seeded_git_repo_template("purge-reinit-ab", true, &[("a.txt", b"one\n"), ("b.txt", b"two\n")]);
+    let template = reviewed_template("purge-one-turn", &repo, async |ws, data| {
+        let (review, ws_text) = (review_at(&data), plain(&ws));
+        std::fs::write(ws.join("untracked.txt"), b"in no commit\n").unwrap();
+        let turn = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
+        std::fs::write(ws.join("a.txt"), b"edited\n").unwrap();
+        review.record_tool_changes("s1", &ws_text, vec![tool_edit(&ws, "a.txt", b"one\n", b"edited\n")]).await;
+        assert!(review.complete_turn("s1", Some(&turn)).await);
+        wait_session_start_recovery(&review, "s1").await;
+        review.inner.baselines.settle().await;
+    });
+    copy_reviewed(&template, ws, data);
+}
+
+/// The copy of a finished turn is what the turn left, for Git too: its changed file is a change.
+#[test]
+fn a_copied_turns_changed_file_is_a_change_for_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let ws = base.join("ws");
+    copy_one_turn(&ws, &base.join("data"));
+    // Git reads a file anew that is as young as the index; one dated later makes it trust the index's stat.
+    let index = std::fs::File::options().write(true).open(ws.join(".git/index")).unwrap();
+    index.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    drop(index);
+    let status = mixdog_scm::git_launch::std_command()
+        .envs(super::tests::REPOSITORY_CONFIG_ONLY)
+        .args(["--no-optional-locks", "status", "--porcelain"])
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), " M a.txt\n?? untracked.txt\n");
 }
 
 fn read_manifest_json(shadow_dir: &Path) -> Value {
@@ -275,34 +314,26 @@ async fn purge_preserves_legacy_unverified_shadow_store_and_does_not_force_prune
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws"), base.join("data"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws);
+    copy_one_turn(&ws, &data);
     let ws_text = plain(&ws);
 
-    // 1. Seed a turn, then turn its shadow dir into a pre-existing legacy store with expired TTL metadata.
-    let review = review_at(&data);
-    std::fs::write(ws.join("legacy-only.txt"), b"legacy-payload\n").unwrap();
-    let t_legacy = review.begin_turn(&ws_text, "s-legacy", TurnOpen { checkpoint_id: "cp-legacy".into() }).await.unwrap();
-    std::fs::write(ws.join("a.txt"), b"legacy-edit\n").unwrap();
-    review.record_tool_changes("s-legacy", &ws_text, vec![tool_edit(&ws, "a.txt", b"one\n", b"legacy-edit\n")]).await;
-    assert!(review.complete_turn("s-legacy", Some(&t_legacy)).await);
-    wait_session_start_recovery(&review, "s-legacy").await;
+    // 1. Turn the shadow dir of the turn into a pre-existing legacy store with expired TTL metadata.
 
     let shadow_dir = shadow_dirs(&data).pop().unwrap();
     let legacy_record: Value =
-        serde_json::from_slice(&std::fs::read(data.join("turn-snapshots").join(format!("{}.json", session_hash("s-legacy")))).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(data.join("turn-snapshots").join(format!("{}.json", session_hash("s1")))).unwrap()).unwrap();
     let legacy_tree = legacy_record["turns"][0]["baselineTree"].as_str().unwrap().to_owned();
 
     // Remove the ownership manifest and TTL-limited metadata to simulate a legacy store after 7/30d.
     std::fs::remove_file(shadow_dir.join(SHADOW_OWNERSHIP_FILE)).unwrap();
-    std::fs::remove_file(data.join("turn-snapshots").join(format!("{}.json", session_hash("s-legacy")))).unwrap();
-    std::fs::remove_file(data.join("turn-snapshots").join("changes").join(format!("{}.jsonl", session_hash("s-legacy")))).unwrap();
-    drop(review);
+    std::fs::remove_file(data.join("turn-snapshots").join(format!("{}.json", session_hash("s1")))).unwrap();
+    std::fs::remove_file(data.join("turn-snapshots").join("changes").join(format!("{}.jsonl", session_hash("s1")))).unwrap();
 
     // 2. A new session captures into the legacy shadow dir and is then purged.
     let restarted = review_at(&data);
     let t_new = restarted.begin_turn(&ws_text, "s-new", TurnOpen { checkpoint_id: "cp-new".into() }).await.unwrap();
     std::fs::write(ws.join("a.txt"), b"new-edit\n").unwrap();
-    restarted.record_tool_changes("s-new", &ws_text, vec![tool_edit(&ws, "a.txt", b"legacy-edit\n", b"new-edit\n")]).await;
+    restarted.record_tool_changes("s-new", &ws_text, vec![tool_edit(&ws, "a.txt", b"edited\n", b"new-edit\n")]).await;
     assert!(restarted.complete_turn("s-new", Some(&t_new)).await);
     wait_session_start_recovery(&restarted, "s-new").await;
 
@@ -322,7 +353,7 @@ async fn purge_preserves_legacy_unverified_shadow_store_and_does_not_force_prune
     assert!(after_purge["sessions"].get(shadow_session_key("s-new")).is_none());
 
     // Purging an untracked legacy id also succeeds without deleting the legacy shadow store.
-    restarted.purge_session_checkpoints("s-legacy").await.unwrap();
+    restarted.purge_session_checkpoints("s1").await.unwrap();
     assert!(shadow_dir.is_dir());
     let cat2 = git_in_shadow(&shadow_dir, &["cat-file", "-t", &legacy_tree]);
     assert!(cat2.status.success());
@@ -331,23 +362,17 @@ async fn purge_preserves_legacy_unverified_shadow_store_and_does_not_force_prune
     // record still references a live tree in that shadow store, purging the sole tracked owner
     // taints the store and refuses full directory deletion.
     let (ws2, data2) = (base.join("ws2"), base.join("data2"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws2);
-    let ws2_text = plain(&ws2);
+    copy_one_turn(&ws2, &data2);
     let rev2 = review_at(&data2);
-    let t_only = rev2.begin_turn(&ws2_text, "s-only", TurnOpen { checkpoint_id: "cp-only".into() }).await.unwrap();
-    std::fs::write(ws2.join("a.txt"), b"edited\n").unwrap();
-    rev2.record_tool_changes("s-only", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"one\n", b"edited\n")]).await;
-    assert!(rev2.complete_turn("s-only", Some(&t_only)).await);
-    wait_session_start_recovery(&rev2, "s-only").await;
 
     let shadow2 = shadow_dirs(&data2).pop().unwrap();
-    let rec_bytes = std::fs::read(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s-only")))).unwrap();
+    let rec_bytes = std::fs::read(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s1")))).unwrap();
     // Plant a surviving record for an untracked sibling referencing the same live baseline tree.
     let mut foreign: Value = serde_json::from_slice(&rec_bytes).unwrap();
     foreign["sessionId"] = Value::String("s-downgrade".into());
     std::fs::write(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s-downgrade"))), serde_json::to_vec(&foreign).unwrap()).unwrap();
 
-    rev2.purge_session_checkpoints("s-only").await.unwrap();
+    rev2.purge_session_checkpoints("s1").await.unwrap();
     assert!(shadow2.is_dir(), "tracked store with live unpinned surviving record must not be deleted");
     let manifest2 = read_manifest_json(&shadow2);
     assert_eq!(manifest2["legacyTainted"], Value::Bool(true));
@@ -688,17 +713,10 @@ async fn reinit_after_missing_config_preserves_shared_and_legacy_owners() {
 
     // 1. Shared tracked store with `s1`: delete only `config`, restart, capture `s2`.
     let (ws, data) = (base.join("ws-shared"), base.join("data-shared"));
-    copy_tree(&seeded_git_repo_template("purge-reinit-ab", true, &[("a.txt", b"one\n"), ("b.txt", b"two\n")]).join("repo"), &ws);
+    copy_one_turn(&ws, &data);
     let ws_text = plain(&ws);
-    let review = review_at(&data);
-    let t1 = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws.join("a.txt"), b"s1-edit\n").unwrap();
-    review.record_tool_changes("s1", &ws_text, vec![tool_edit(&ws, "a.txt", b"one\n", b"s1-edit\n")]).await;
-    assert!(review.complete_turn("s1", Some(&t1)).await);
-    wait_session_start_recovery(&review, "s1").await;
     let shadow_dir = shadow_dirs(&data).pop().unwrap();
     std::fs::remove_file(shadow_dir.join("config")).unwrap();
-    drop(review);
 
     let restarted = review_at(&data);
     let t2 = restarted.begin_turn(&ws_text, "s2", TurnOpen { checkpoint_id: "cp2".into() }).await.unwrap();
@@ -717,30 +735,21 @@ async fn reinit_after_missing_config_preserves_shared_and_legacy_owners() {
 
     // 2. Legacy store (no manifest): delete both manifest and `config`, restart, capture `s-new`.
     let (ws2, data2) = (base.join("ws-legacy"), base.join("data-legacy"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws2);
+    copy_one_turn(&ws2, &data2);
     let ws2_text = plain(&ws2);
-    let rev2 = review_at(&data2);
-    std::fs::write(ws2.join("legacy.txt"), b"keep-me\n").unwrap();
-    let tl = rev2.begin_turn(&ws2_text, "s-legacy", TurnOpen { checkpoint_id: "cpl".into() }).await.unwrap();
-    std::fs::write(ws2.join("a.txt"), b"legacy-edit\n").unwrap();
-    rev2.record_tool_changes("s-legacy", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"one\n", b"legacy-edit\n")]).await;
-    assert!(rev2.complete_turn("s-legacy", Some(&tl)).await);
-    wait_session_start_recovery(&rev2, "s-legacy").await;
 
     let shadow2 = shadow_dirs(&data2).pop().unwrap();
-    let legacy_rec: Value =
-        serde_json::from_slice(&std::fs::read(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s-legacy")))).unwrap()).unwrap();
+    let legacy_rec: Value = serde_json::from_slice(&std::fs::read(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s1")))).unwrap()).unwrap();
     let legacy_tree = legacy_rec["turns"][0]["baselineTree"].as_str().unwrap().to_owned();
     std::fs::remove_file(shadow2.join(SHADOW_OWNERSHIP_FILE)).unwrap();
     std::fs::remove_file(shadow2.join("config")).unwrap();
-    std::fs::remove_file(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s-legacy")))).unwrap();
-    std::fs::remove_file(data2.join("turn-snapshots").join("changes").join(format!("{}.jsonl", session_hash("s-legacy")))).unwrap();
-    drop(rev2);
+    std::fs::remove_file(data2.join("turn-snapshots").join(format!("{}.json", session_hash("s1")))).unwrap();
+    std::fs::remove_file(data2.join("turn-snapshots").join("changes").join(format!("{}.jsonl", session_hash("s1")))).unwrap();
 
     let restarted2 = review_at(&data2);
     let tn = restarted2.begin_turn(&ws2_text, "s-new", TurnOpen { checkpoint_id: "cpn".into() }).await.unwrap();
     std::fs::write(ws2.join("a.txt"), b"new-edit\n").unwrap();
-    restarted2.record_tool_changes("s-new", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"legacy-edit\n", b"new-edit\n")]).await;
+    restarted2.record_tool_changes("s-new", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"edited\n", b"new-edit\n")]).await;
     assert!(restarted2.complete_turn("s-new", Some(&tn)).await);
     wait_session_start_recovery(&restarted2, "s-new").await;
 
@@ -823,15 +832,8 @@ async fn partial_shadow_removal_preserves_retry_evidence_across_restart() {
     // 1. Partial failure (including with a stale same-root snapshot whose OID is absent) followed
     // by restart and retry.
     let (ws, data) = (base.join("ws1"), base.join("data1"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws);
+    copy_one_turn(&ws, &data);
     let ws_text = plain(&ws);
-    let review = review_at(&data);
-    let t1 = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws.join("a.txt"), b"two\n").unwrap();
-    review.record_tool_changes("s1", &ws_text, vec![tool_edit(&ws, "a.txt", b"one\n", b"two\n")]).await;
-    assert!(review.complete_turn("s1", Some(&t1)).await);
-    wait_session_start_recovery(&review, "s1").await;
-    drop(review);
 
     let store_root = data.join("turn-snapshots");
     let absent_oid = "deadbeef".repeat(5);
@@ -896,15 +898,8 @@ async fn partial_shadow_removal_protects_a_new_owner_from_the_retry() {
 
     // 2. Partial failure followed by a new owner `s2` capturing before `s1` retries.
     let (ws2, data2) = (base.join("ws2"), base.join("data2"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws2);
+    copy_one_turn(&ws2, &data2);
     let ws2_text = plain(&ws2);
-    let rev2 = review_at(&data2);
-    let t1b = rev2.begin_turn(&ws2_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws2.join("a.txt"), b"s1-edit\n").unwrap();
-    rev2.record_tool_changes("s1", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"one\n", b"s1-edit\n")]).await;
-    assert!(rev2.complete_turn("s1", Some(&t1b)).await);
-    wait_session_start_recovery(&rev2, "s1").await;
-    drop(rev2);
 
     let shadow2 = shadow_dirs(&data2).pop().unwrap();
     let stuck_dir2 = shadow2.join("stuck");
@@ -935,7 +930,7 @@ async fn partial_shadow_removal_protects_a_new_owner_from_the_retry() {
     // New owner `s2` starts and completes a turn while `stuck` is still blocking removal.
     let t2 = rev2_retry.begin_turn(&ws2_text, "s2", TurnOpen { checkpoint_id: "cp2".into() }).await.unwrap();
     std::fs::write(ws2.join("a.txt"), b"s2-edit\n").unwrap();
-    rev2_retry.record_tool_changes("s2", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"s1-edit\n", b"s2-edit\n")]).await;
+    rev2_retry.record_tool_changes("s2", &ws2_text, vec![tool_edit(&ws2, "a.txt", b"edited\n", b"s2-edit\n")]).await;
     assert!(rev2_retry.complete_turn("s2", Some(&t2)).await);
     wait_session_start_recovery(&rev2_retry, "s2").await;
 
@@ -971,15 +966,8 @@ async fn partial_shadow_removal_exemption_needs_removing_and_an_untainted_manife
     // 3. Do not extend the certified partial-removal exemption when `removing` was never set, on a
     // legacy/tainted manifest, or when a full Git repo layout still holds a live surviving OID.
     let (ws3, data3) = (base.join("ws3"), base.join("data3"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws3);
+    copy_one_turn(&ws3, &data3);
     let ws3_text = plain(&ws3);
-    let rev3 = review_at(&data3);
-    let t3 = rev3.begin_turn(&ws3_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws3.join("a.txt"), b"edited\n").unwrap();
-    rev3.record_tool_changes("s1", &ws3_text, vec![tool_edit(&ws3, "a.txt", b"one\n", b"edited\n")]).await;
-    assert!(rev3.complete_turn("s1", Some(&t3)).await);
-    wait_session_start_recovery(&rev3, "s1").await;
-    drop(rev3);
 
     let shadow3 = shadow_dirs(&data3).pop().unwrap();
     let store3 = data3.join("turn-snapshots");
@@ -1014,15 +1002,7 @@ async fn partial_shadow_removal_exemption_never_covers_an_intact_layout_holding_
 
     // Intact repo layout with `removing = true` still protects a live surviving OID.
     let (ws4, data4) = (base.join("ws4"), base.join("data4"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws4);
-    let ws4_text = plain(&ws4);
-    let rev4 = review_at(&data4);
-    let t4 = rev4.begin_turn(&ws4_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws4.join("a.txt"), b"edited\n").unwrap();
-    rev4.record_tool_changes("s1", &ws4_text, vec![tool_edit(&ws4, "a.txt", b"one\n", b"edited\n")]).await;
-    assert!(rev4.complete_turn("s1", Some(&t4)).await);
-    wait_session_start_recovery(&rev4, "s1").await;
-    drop(rev4);
+    copy_one_turn(&ws4, &data4);
 
     let shadow4 = shadow_dirs(&data4).pop().unwrap();
     let store4 = data4.join("turn-snapshots");
@@ -1055,13 +1035,7 @@ async fn partial_rmdir_failure_restores_manifest_on_empty_shadow_dir_for_retry()
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws"), base.join("data"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws);
-    let ws_text = plain(&ws);
-    let review = review_at(&data);
-    let t1 = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    assert!(review.complete_turn("s1", Some(&t1)).await);
-    wait_session_start_recovery(&review, "s1").await;
-    drop(review);
+    copy_one_turn(&ws, &data);
 
     let store_dir = data.join("turn-worktree-snapshots-v1");
     let shadow_dir = shadow_dirs(&data).pop().unwrap();
@@ -1167,16 +1141,10 @@ async fn purge_skips_full_history_scan_for_shared_and_legacy_and_fails_closed_fo
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws-shared"), base.join("data-shared"));
-    copy_tree(&seeded_git_repo_template("purge-reinit-ab", true, &[("a.txt", b"one\n"), ("b.txt", b"two\n")]).join("repo"), &ws);
+    copy_one_turn(&ws, &data);
     let ws_text = plain(&ws);
 
     let review = review_at(&data);
-    let t1 = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws.join("a.txt"), b"s1\n").unwrap();
-    review.record_tool_changes("s1", &ws_text, vec![tool_edit(&ws, "a.txt", b"one\n", b"s1\n")]).await;
-    assert!(review.complete_turn("s1", Some(&t1)).await);
-    wait_session_start_recovery(&review, "s1").await;
-
     let t2 = review.begin_turn(&ws_text, "s2", TurnOpen { checkpoint_id: "cp2".into() }).await.unwrap();
     std::fs::write(ws.join("b.txt"), b"s2\n").unwrap();
     review.record_tool_changes("s2", &ws_text, vec![tool_edit(&ws, "b.txt", b"two\n", b"s2\n")]).await;
@@ -1224,15 +1192,10 @@ async fn purge_skips_full_history_scan_for_shared_and_legacy_and_fails_closed_fo
 
     // Legacy store also skips full survivor-history scans.
     let (ws2, data2) = (base.join("ws-legacy"), base.join("data-legacy"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws2);
+    copy_one_turn(&ws2, &data2);
     let ws2_text = plain(&ws2);
-    let rev2 = review_at(&data2);
-    let tl = rev2.begin_turn(&ws2_text, "s-legacy", TurnOpen { checkpoint_id: "cpl".into() }).await.unwrap();
-    assert!(rev2.complete_turn("s-legacy", Some(&tl)).await);
-    wait_session_start_recovery(&rev2, "s-legacy").await;
     let shadow2 = shadow_dirs(&data2).pop().unwrap();
     std::fs::remove_file(shadow2.join(SHADOW_OWNERSHIP_FILE)).unwrap();
-    drop(rev2);
 
     let rev2_next = review_at(&data2);
     let tn = rev2_next.begin_turn(&ws2_text, "s-new", TurnOpen { checkpoint_id: "cpn".into() }).await.unwrap();
@@ -1257,14 +1220,11 @@ async fn purge_blocks_on_sibling_pending_undo_on_same_root_and_allows_unrelated_
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, ws_other, data) = (base.join("ws"), base.join("ws-other"), base.join("data"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws);
+    copy_one_turn(&ws, &data);
     std::fs::create_dir_all(&ws_other).unwrap();
     let ws_text = plain(&ws);
 
     let review = review_at(&data);
-    let t1 = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    assert!(review.complete_turn("s1", Some(&t1)).await);
-    wait_session_start_recovery(&review, "s1").await;
 
     let store_root = data.join("turn-snapshots");
     let shadow_dir = shadow_dirs(&data).pop().unwrap();
@@ -1316,16 +1276,7 @@ async fn purge_ignores_stray_session_refs_and_preserves_store_with_unexpected_re
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws"), base.join("data"));
-    copy_tree(&seeded_git_repo_template("purge-legacy-a", true, &[("a.txt", b"one\n")]).join("repo"), &ws);
-    let ws_text = plain(&ws);
-
-    let review = review_at(&data);
-    let t1 = review.begin_turn(&ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
-    std::fs::write(ws.join("a.txt"), b"edited\n").unwrap();
-    review.record_tool_changes("s1", &ws_text, vec![tool_edit(&ws, "a.txt", b"one\n", b"edited\n")]).await;
-    assert!(review.complete_turn("s1", Some(&t1)).await);
-    wait_session_start_recovery(&review, "s1").await;
-    drop(review);
+    copy_one_turn(&ws, &data);
 
     let shadow_dir = shadow_dirs(&data).pop().unwrap();
     let store_root = data.join("turn-snapshots");

@@ -212,6 +212,13 @@ pub const LAST_READINGS_SQL: &str = "SELECT ts,seen_until FROM quota_samples WHE
 /// Every reading of one window, oldest first.
 pub const WINDOW_ROWS_SQL: &str = "SELECT ts,seen_until,used_pct,reset_at,rolling FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3 ORDER BY ts";
 
+/// The reading of a limit that held at `at`: when it was last confirmed by then, and the percent used.
+pub fn quota_reading_at(conn: &Connection, provider: &str, account: &str, label: &str, at: i64) -> Result<Option<(i64, f64)>> {
+    let last = "SELECT seen_until,used_pct FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3 AND ts<=?4 ORDER BY ts DESC LIMIT 1";
+    let reading = conn.prepare_cached(last)?.query_row(params![provider, account, label, at], |r| Ok((r.get::<_, i64>(0)?.min(at), r.get(1)?)));
+    Ok(reading.optional()?)
+}
+
 #[derive(Clone, Debug)]
 struct Series {
     provider: String,
@@ -2077,7 +2084,7 @@ pub fn quota_text(value: Option<&str>) -> String {
 
 /// `getQuotaHistory` over the ledger, before the account service adds its labels: a window
 /// list page when `page` is given, else the history of the named window or period.
-pub(crate) fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions, in_use: &BTreeMap<String, String>, now: i64) -> Result<Value> {
+pub fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions, in_use: &BTreeMap<String, String>, now: i64) -> Result<Value> {
     let provider = quota_text(options.provider.as_deref());
     let account = quota_text(options.account.as_deref());
     let label = quota_text(options.window.as_deref());

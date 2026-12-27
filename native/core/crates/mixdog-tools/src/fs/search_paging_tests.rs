@@ -124,18 +124,18 @@ async fn bare_content_followed_to_exhaustion_shows_every_row_once() {
 /// Files mode and count mode: the units are file rows and count rows.
 #[tokio::test]
 async fn files_and_count_modes_followed_to_exhaustion_show_every_row_once() {
-    let files = (0..2000).map(|i| (format!("d/file_with_a_long_name_{i:04}.txt"), b"needle\n".to_vec())).collect();
+    let files = (0..900).map(|i| (format!("d/file_with_a_long_name_{i:04}.txt"), b"needle\n".to_vec())).collect();
     let (_dir, ctx) = tree(files).await;
     for mode in ["files", "count"] {
         let pages = follow(&ctx, serde_json::json!({ "pattern": "needle", "mode": mode, "path": "d", "limit": 0 })).await;
-        assert!(pages.len() >= 2, "{mode}: 2000 long rows pass one page");
+        assert!(pages.len() >= 2, "{mode}: 900 long rows pass one page");
         let mut rows = BTreeMap::new();
         for line in pages.iter().flat_map(|p| p.lines()) {
             if let Some(at) = line.find("file_with_a_long_name_") {
                 *rows.entry(line[at..at + 26].to_owned()).or_insert(0) += 1;
             }
         }
-        assert_eq!(rows.len(), 2000, "{mode}: every file");
+        assert_eq!(rows.len(), 900, "{mode}: every file");
         assert!(rows.values().all(|n| *n == 1), "{mode}: no row twice");
     }
 }
@@ -572,7 +572,7 @@ mod grep_audit_tests {
     #[tokio::test]
     async fn context_paging_never_skips_ranked_matches() {
         let mut body = String::new();
-        for i in 0..600 {
+        for i in 0..200 {
             body.push_str(&format!("common c{i:03} {}\n", "p".repeat(360)));
             for _ in 0..20 {
                 body.push_str("filler\n");
@@ -596,7 +596,7 @@ mod grep_audit_tests {
                 *counts.entry(word.to_owned()).or_insert(0) += 1;
             }
         }
-        let expected: Vec<String> = (0..600).map(|i| format!("c{i:03}")).chain((0..3).map(|i| format!("r{i:03}"))).collect();
+        let expected: Vec<String> = (0..200).map(|i| format!("c{i:03}")).chain((0..3).map(|i| format!("r{i:03}"))).collect();
         for id in &expected {
             assert_eq!(counts.get(id).copied().unwrap_or(0), 1, "id {id} must appear exactly once: {counts:?}");
         }

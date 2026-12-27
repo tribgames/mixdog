@@ -109,6 +109,10 @@ pub fn provider(name: &str) -> Id {
     }
 }
 
+pub fn subscriptions() -> BTreeSet<Id> {
+    SUBSCRIPTIONS.iter().map(|(_, id)| Id(id)).collect()
+}
+
 /// The provider ids a subscription is signed in under.
 pub fn signed_in_as(subscription: Id) -> impl Iterator<Item = &'static str> {
     SUBSCRIPTIONS.iter().filter(move |(_, id)| *id == subscription.0).map(|(own, _)| *own)
@@ -138,6 +142,11 @@ pub fn learn<'a>(models: impl Iterator<Item = &'a str>) {
 pub fn language(path: &str) -> Id {
     let extension = std::path::Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_lowercase();
     LANGUAGES.get(extension.as_str()).map_or(OTHER, |id| Id(id))
+}
+
+/// A subscription and its plan by their own names.
+pub fn plan(subscription: &str, tier: &str) -> Option<(Id, Id)> {
+    TIERS.iter().find(|((of, _), id)| *of == subscription && **id == tier).map(|((of, _), id)| (Id(of), Id(id)))
 }
 
 /// The plan a provider told in its own words.

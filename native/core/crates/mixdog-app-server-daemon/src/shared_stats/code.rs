@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -17,6 +19,7 @@ use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_review::turn_review::LaneDisk;
 use mixdog_core_review::turn_review::Store;
 use mixdog_ledger::share::Sent;
+use mixdog_ledger::share::Standing;
 use mixdog_ledger::share::Written;
 use mixdog_rt::LaneTokens;
 use mixdog_rt::MaintenanceIo;
@@ -45,18 +48,13 @@ pub struct Code {
     records: Arc<dyn Fn() -> Store + Send + Sync>,
     git: Git,
     lane: MaintenanceIo,
+    /// Ends the round under way ([`Code::begin`]).
+    stop: Mutex<CancellationToken>,
     /// [`MAX_BLOBS`], which a test lowers.
     pub(super) max_blobs: u64,
 }
 
-/// How many of the lines written into a file still stand.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Standing {
-    pub turn: String,
-    pub path: String,
-    pub written: u32,
-    pub kept: u32,
-}
+type Record = serde_json::Map<String, Value>;
 
 /// What a turn changed in a work tree.
 pub struct Change {
@@ -64,7 +62,16 @@ pub struct Change {
     since: i64,
     last: i64,
     turn: String,
-    record: serde_json::Map<String, Value>,
+    record: Record,
+    /// It was made before anybody noted what was checked out in the work tree.
+    past: bool,
+}
+
+impl Change {
+    /// One of the time before the person took part.
+    pub fn past(turn: String, since: i64, last: i64, record: Record) -> Self {
+        Self { since, last, turn, record, past: true }
+    }
 }
 
 /// Where a work tree is of, and what was checked out in it.
@@ -73,6 +80,25 @@ struct Checkout {
     common: String,
     branch: String,
     base: String,
+    /// Git's log of what `HEAD` was, where a past change asks for it.
+    log: String,
+}
+
+impl Checkout {
+    /// The branch and the commit that were checked out at `at`; none where the log does not reach back so far.
+    fn stood(&self, at: i64) -> Option<(String, String)> {
+        let mut base = None;
+        for line in self.log.lines() {
+            // `<old> <new> <who> <seconds> <zone>\t<what>`
+            let (who, what) = line.split_once('\t').unwrap_or((line, ""));
+            if who.rsplit(' ').nth(1)?.parse::<i64>().ok()? * 1000 <= at {
+                base = who.split(' ').nth(1);
+            } else if let Some((from, _)) = what.strip_prefix("checkout: moving from ").and_then(|moved| moved.split_once(" to ")) {
+                return Some((from.to_owned(), base?.to_owned()));
+            }
+        }
+        Some((self.branch.clone(), base?.to_owned()))
+    }
 }
 
 fn hash(line: &str) -> Option<Line> {
@@ -163,16 +189,18 @@ fn on_this_pc(path: &Path) -> bool {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "one small file, in a job of the maintenance lane")]
-fn checkout(root: &Path) -> Option<Checkout> {
+#[allow(clippy::disallowed_methods, reason = "small files, in a job of the maintenance lane")]
+fn checkout(root: &Path, past: bool) -> Option<Checkout> {
     let identity = repo::discover(root).ok()?;
     let head = std::fs::read_to_string(identity.git_dir.join("HEAD")).ok()?;
+    let log = if past { std::fs::read(identity.git_dir.join("logs/HEAD")).unwrap_or_default() } else { Vec::new() };
     Some(Checkout {
         top: identity.work_tree.clone()?,
         // A linked work tree's Git folder names its common one by steps up.
         common: lexical(&identity.common_dir).to_str()?.to_owned(),
         branch: head.trim().strip_prefix("ref: refs/heads/").unwrap_or_default().to_owned(),
         base: repo::head_oid(&identity).ok()?.map(|oid| oid.0).unwrap_or_default(),
+        log: String::from_utf8_lossy(&log).into_owned(),
     })
 }
 
@@ -194,8 +222,10 @@ fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees
         somebodys.entry((file.repo, file.path)).or_default().extend(lines);
     }
     let mut files = Vec::new();
-    for (day, root, Change { since, turn, record, .. }) in changes {
+    for (day, root, Change { since, last, turn, record, past }) in changes {
         let Some(Some(tree)) = trees.get(&root) else { continue };
+        let stood = if past { tree.stood(last) } else { Some((tree.branch.clone(), tree.base.clone())) };
+        let Some((branch, base)) = stood else { continue };
         for file in record.get("files").and_then(Value::as_array).into_iter().flatten() {
             mixdog_rt::job_progress();
             let text = |key: &str| file.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -214,7 +244,7 @@ fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees
                 continue;
             }
             *count += lines.len();
-            let (repo, branch, base) = (tree.common.clone(), tree.branch.clone(), tree.base.clone());
+            let (repo, branch, base) = (tree.common.clone(), branch.clone(), base.clone());
             files.push((root.clone(), day, Written { turn: turn.clone(), at: since, repo, branch, base, path, lines: packed(&lines) }));
         }
     }
@@ -228,11 +258,26 @@ impl Code {
         let data = data.to_owned();
         // One of its own each time: it keeps an index of what it has read in memory.
         let records = Arc::new(move || Store::new(Arc::new(LaneDisk::in_background(tokens)), &data));
-        Self { records, git: Git::new(Arc::new(Exec::new(processes)), lane), lane, max_blobs: MAX_BLOBS }
+        Self { records, git: Git::new(Arc::new(Exec::in_background(processes)), lane), lane, stop: Mutex::default(), max_blobs: MAX_BLOBS }
+    }
+
+    /// Begins a round: its token ends it, after which nothing more is read or started, and nothing found is whole.
+    pub fn begin(&self) -> CancellationToken {
+        let stop = CancellationToken::new();
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = stop.clone();
+        stop
+    }
+
+    fn stop(&self) -> CancellationToken {
+        self.stop.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop().is_cancelled()
     }
 
     async fn on_lane<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        repo::admit(self.lane, &CancellationToken::new(), job).ok()?.await.ok()
+        repo::admit(self.lane, &self.stop(), job).ok()?.await.ok()
     }
 
     async fn git(&self, folder: &Path, args: &[&str], input: Option<Vec<u8>>) -> Option<Vec<u8>> {
@@ -243,7 +288,7 @@ impl Code {
         // A blob a partial clone lacks is not fetched for this.
         let extra_env = vec![("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned())];
         let options = RunOptions { input, extra_env, max_output: Some(max_output), ..RunOptions::read() };
-        let output = self.git.outcome(&CancellationToken::new(), folder, args, &options).await?;
+        let output = self.git.outcome(&self.stop(), folder, args, &options).await?;
         Ok(match output.code {
             Some(0) => Some(output.stdout),
             // `check-ignore` and `merge-base` say "none" with 1.
@@ -252,27 +297,38 @@ impl Code {
         })
     }
 
-    /// What the turns of `sent` changed in the time between `from` and `to`.
-    pub async fn changes(&self, sent: &[Sent], (from, to): (i64, i64)) -> Vec<Change> {
+    /// The change records of `sessions` from `from` up to `to`, each with its session and its time, the oldest first: whoever
+    /// wrote a line first has it, an agent before the one that called it.
+    pub async fn records(&self, sessions: impl Iterator<Item = &str>, (from, to): (i64, i64)) -> Vec<(String, i64, Record)> {
+        let store = (self.records)();
+        let mut records = Vec::new();
+        for session in sessions {
+            if self.stopped() {
+                break;
+            }
+            for record in store.load_turn_change_records_since(session, from as f64).await {
+                let at = record.get("createdAt").and_then(Value::as_f64).unwrap_or_default() as i64;
+                if at < to {
+                    records.push((session.to_owned(), at, record));
+                }
+            }
+        }
+        records.sort_by_key(|(_, at, _)| *at);
+        records
+    }
+
+    /// What the turns of `sent` changed in `time`.
+    pub async fn changes(&self, sent: &[Sent], time: (i64, i64)) -> Vec<Change> {
         // Each turn's first and last request, by the checkpoint its record names.
         let mut sessions: BTreeMap<&str, HashMap<&str, (&Sent, &Sent)>> = BTreeMap::new();
         for one in sent {
             sessions.entry(&one.session).or_default().entry(&one.checkpoint).or_insert((one, one)).1 = one;
         }
-        let records = (self.records)();
-        let mut changes = Vec::new();
-        for (session, turns) in sessions {
-            for record in records.load_turn_change_records_since(session, from as f64).await {
-                let at = record.get("createdAt").and_then(Value::as_f64).unwrap_or_default() as i64;
-                let turn = record.get("checkpointId").and_then(Value::as_str).and_then(|checkpoint| turns.get(checkpoint));
-                if let Some((first, last)) = turn.filter(|_| at < to) {
-                    changes.push((at, Change { since: first.at, last: last.at, turn: last.turn.clone(), record }));
-                }
-            }
-        }
-        // Whoever wrote a line first has it: an agent before the one that called it.
-        changes.sort_by_key(|(at, _)| *at);
-        changes.into_iter().map(|(_, change)| change).collect()
+        let change = |(session, _, record): (String, i64, Record)| {
+            let (first, last) = sessions[session.as_str()].get(record.get("checkpointId")?.as_str()?)?;
+            Some(Change { since: first.at, last: last.at, turn: last.turn.clone(), record, past: false })
+        };
+        self.records(sessions.keys().copied(), time).await.into_iter().filter_map(change).collect()
     }
 
     /// The lines of `changes`, by the day (`day_of`) of the turn's last request. A line `known` to be somebody's stays theirs.
@@ -286,8 +342,8 @@ impl Code {
                 continue;
             }
             if !trees.contains_key(&root) {
-                let folder = root.clone();
-                trees.insert(root.clone(), self.on_lane(move || checkout(&folder)).await.flatten());
+                let (folder, past) = (root.clone(), change.past);
+                trees.insert(root.clone(), self.on_lane(move || checkout(&folder, past)).await.flatten());
             }
             found.push((day_of(change.last), root, change));
         }

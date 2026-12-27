@@ -128,19 +128,19 @@ pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// Refreshes stat metadata of entries that were stat-clean in `template_repo` so no later git read rewrites
-/// `.git/index` (which watchers report), without spawning `git update-index -q --refresh`.
-fn refresh_copied_index(template_repo: &std::path::Path, copied_repo: &std::path::Path) {
-    let mut index = gix::index::File::at(copied_repo.join(".git/index"), gix::hash::Kind::Sha1, false, gix::index::decode::Options::default()).unwrap();
+/// Refreshes the stat metadata `index` holds of the entries that were stat-clean in `template` so no later git read of `copied`
+/// rewrites the index (which watchers report), without spawning `git update-index -q --refresh`.
+fn refresh_copied_index(index: &std::path::Path, template: &std::path::Path, copied: &std::path::Path) {
+    let mut index = gix::index::File::at(index, gix::hash::Kind::Sha1, false, gix::index::decode::Options::default()).unwrap();
     let stat_opts = gix::index::entry::stat::Options::default();
     for (entry, rel) in index.entries_mut_with_paths() {
         let rel_str = std::str::from_utf8(rel.as_ref()).unwrap();
-        let was_clean = gix::index::fs::Metadata::from_path_no_follow(&template_repo.join(rel_str))
+        let was_clean = gix::index::fs::Metadata::from_path_no_follow(&template.join(rel_str))
             .ok()
             .and_then(|meta| gix::index::entry::Stat::from_fs(&meta).ok())
             .is_some_and(|tpl_stat| entry.stat.matches(&tpl_stat, stat_opts));
         if was_clean
-            && let Ok(meta) = gix::index::fs::Metadata::from_path_no_follow(&copied_repo.join(rel_str))
+            && let Ok(meta) = gix::index::fs::Metadata::from_path_no_follow(&copied.join(rel_str))
             && let Ok(new_stat) = gix::index::entry::Stat::from_fs(&meta)
         {
             entry.stat = new_stat;
@@ -161,7 +161,7 @@ fn copy_fixture_from(template: &std::path::Path) -> (tempfile::TempDir, std::pat
     let repo = std::path::PathBuf::from(canonical.to_string_lossy().trim_start_matches(r"\\?\")).join("repo");
     let template_repo = template.join("repo");
     copy_tree(&template_repo, &repo);
-    refresh_copied_index(&template_repo, &repo);
+    refresh_copied_index(&repo.join(".git/index"), &template_repo, &repo);
     let head = std::fs::read_to_string(template.join("head")).unwrap().trim().to_owned();
     (dir, repo, head)
 }
@@ -1003,24 +1003,104 @@ pub(crate) async fn managed_worktrees<const N: usize>(
     [crate::worktree::registry::WorktreeRecord; N],
     CancellationToken,
 ) {
-    use crate::worktree::manager::CreateRequest;
     use crate::worktree::manager::Worktrees;
     let (guard, repo, _head) = clean_fixture_repo();
     let data = real_tempdir();
+    if N > 0 {
+        copy_managed(&managed_template(&owners), &repo, data.path());
+    }
     let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
     let cancel = CancellationToken::new();
     let mut made = Vec::new();
-    for (session, name) in owners {
-        let request = CreateRequest {
-            project_path: repo.clone(),
-            session_id: session.into(),
-            tx_id: format!("t-{name}"),
-            name_hint: name.into(),
-            ..CreateRequest::default()
-        };
-        made.push(worktrees.create(request, &cancel).await.unwrap());
+    for (_, name) in owners {
+        made.push(worktrees.record(&cancel, name).await.unwrap().unwrap());
     }
     (guard, data, repo, worktrees, made.try_into().unwrap(), cancel)
+}
+
+/// `repo` and `data` as the engine leaves them once it made a worktree for each of `owners`, about ten git processes each.
+fn managed_template(owners: &[(&str, &str)]) -> std::path::PathBuf {
+    use crate::worktree::manager::CreateRequest;
+    use crate::worktree::manager::Worktrees;
+    let name = owners.iter().fold("managed".to_owned(), |all, (session, name)| format!("{all}-{session}-{name}"));
+    cached_template(&name, "made-at", |root| {
+        let make = async {
+            let (repo, data) = (root.join("repo"), root.join("data"));
+            let clean = clean_template_repo().join("repo");
+            copy_tree(&clean, &repo);
+            refresh_copied_index(&repo.join(".git/index"), &clean, &repo);
+            let worktrees = Worktrees::new(scm(), data);
+            for (session, name) in owners {
+                let request = CreateRequest {
+                    project_path: repo.clone(),
+                    session_id: (*session).into(),
+                    tx_id: format!("t-{name}"),
+                    name_hint: (*name).into(),
+                    ..CreateRequest::default()
+                };
+                assert_eq!(worktrees.create(request, &CancellationToken::new()).await.unwrap().id, *name);
+            }
+        };
+        // The build is synchronous and the test that needs it already runs on a runtime.
+        std::thread::scope(|scope| {
+            scope.spawn(|| tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make)).join().unwrap();
+        });
+        std::fs::write(root.join("made-at"), root.to_str().unwrap()).unwrap();
+    })
+}
+
+/// Puts the worktrees of `template` into `repo`, a copy of the same repository, and the empty data folder `data`: every path git
+/// and the registry keep names the new places, and the worktrees are as new as the copy.
+fn copy_managed(template: &std::path::Path, repo: &std::path::Path, data: &std::path::Path) {
+    use crate::worktree::names::managed_root;
+    use crate::worktree::registry::STORE_DIR;
+    let made_at = std::path::PathBuf::from(std::fs::read_to_string(template.join("made-at")).unwrap());
+    let (old_repo, old_data) = (made_at.join("repo"), made_at.join("data"));
+    let (old_root, new_root) = (managed_root(&old_data, &old_repo.join(".git")), managed_root(data, &repo.join(".git")));
+    let moved = |text: &str| {
+        [(&old_root, new_root.as_path()), (&old_repo, repo)].into_iter().fold(text.to_owned(), |text, (old, new)| {
+            let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+            text.replace(old, new).replace(&old.replace('\\', "/"), &new.replace('\\', "/"))
+        })
+    };
+    let rewrite = |file: &Path| std::fs::write(file, moved(&std::fs::read_to_string(file).unwrap())).unwrap();
+
+    std::fs::remove_dir_all(repo).unwrap();
+    copy_tree(&template.join("repo"), repo);
+    refresh_copied_index(&repo.join(".git/index"), &template.join("repo"), repo);
+    copy_tree(&template.join("data"), data);
+    let copied_root = data.join(old_root.strip_prefix(&old_data).unwrap());
+    if copied_root != new_root {
+        std::fs::rename(&copied_root, &new_root).unwrap();
+    }
+    for admin in std::fs::read_dir(repo.join(".git/worktrees")).unwrap() {
+        let admin = admin.unwrap();
+        rewrite(&admin.path().join("gitdir"));
+        rewrite(&admin.path().join("locked"));
+        let checkout = new_root.join(admin.file_name());
+        rewrite(&checkout.join(".git"));
+        let template_checkout = template.join("data").join(old_root.strip_prefix(&old_data).unwrap()).join(admin.file_name());
+        refresh_copied_index(&admin.path().join("index"), &template_checkout, &checkout);
+    }
+    for file in ["registry.json", "registry.json.bak"] {
+        let file = data.join(STORE_DIR).join(file);
+        let Ok(text) = std::fs::read(&file) else { continue };
+        let mut document: Value = serde_json::from_slice(&text).unwrap();
+        for entry in document["entries"].as_object_mut().unwrap().values_mut() {
+            relocate(entry, &moved);
+            entry["createdAt"] = crate::worktree::now_ms().into();
+        }
+        std::fs::write(file, document.to_string()).unwrap();
+    }
+}
+
+fn relocate(value: &mut Value, moved: &dyn Fn(&str) -> String) {
+    match value {
+        Value::String(text) => *text = moved(text),
+        Value::Array(items) => items.iter_mut().for_each(|item| relocate(item, moved)),
+        Value::Object(map) => map.values_mut().for_each(|item| relocate(item, moved)),
+        _ => {}
+    }
 }
 
 pub(crate) const FIRST: (&str, &str) = ("s1", "first");

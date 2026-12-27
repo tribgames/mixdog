@@ -22,7 +22,7 @@ const MAX_PAGE: i64 = 200;
 
 // A provider-local retry's abandoned attempts are part of their request, never a request of
 // their own.
-const NOT_ABANDONED: &str = "NOT (substr(e.id,1,1)=X'01' AND instr(e.id, CAST(':abandoned:' AS BLOB))>0)";
+pub(crate) const NOT_ABANDONED: &str = "NOT (substr(e.id,1,1)=X'01' AND instr(e.id, CAST(':abandoned:' AS BLOB))>0)";
 const COLUMNS: &str = "e.id,e.ts,e.route,e.session,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd,e.duration_ms,
     r.requested_model,r.status,r.attempts,r.elapsed_ms,
     (SELECT f.ttft_ms FROM usage_request_first_output f WHERE f.id=e.id) AS first_output_ms,

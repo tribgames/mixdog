@@ -23,6 +23,7 @@ import {
   restore,
   stash,
   timedPath,
+  warnedPackages,
 } from './lint-check-cache.mjs';
 
 const UNIT = '0123456789abcdef';
@@ -83,6 +84,25 @@ test('the kept packages are the path packages and every package that depends on 
     [...keptPackages(metadata)].sort(),
     [ws, vendored, reg('jsonschema'), reg('over-jsonschema'), reg('cycle-a'), reg('cycle-b')].sort()
   );
+});
+
+test('a package with a warning is not kept: cargo would find it fresh and the warning would not come again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lint-check-warned-'));
+  try {
+    const file = join(dir, 'clippy-warnings.log');
+    assert.deepEqual(warnedPackages(file), new Set(), 'no file: no crate warned');
+    writeFileSync(file, 'crate-a (crate_a)\ncrate-a (it)\n');
+    const metadata = {
+      packages: [
+        { id: 'a', name: 'crate-a', source: null },
+        { id: 'b', name: 'crate-b', source: null },
+      ],
+      resolve: { nodes: [{ id: 'b', deps: [{ pkg: 'a' }] }] },
+    };
+    assert.deepEqual([...keptPackages(metadata, warnedPackages(file))], ['b']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Run 50717525598: metadata over every platform asked for crates no runner downloads, offline.

@@ -17499,6 +17499,10 @@
     "SharedStatsQuery": {
       "additionalProperties": false,
       "properties": {
+        "held": {
+          "description": "Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.",
+          "type": "boolean"
+        },
         "period": {
           "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
           "format": "uint32",
@@ -19679,6 +19683,14 @@
       ],
       "type": "object"
     },
+    "StatsAwaits": {
+      "description": "`report`: the server has not taken the first report yet. `file`: it just has, and the published figures are about to follow.",
+      "enum": [
+        "report",
+        "file"
+      ],
+      "type": "string"
+    },
     "StatsGetSharedStatsParams": {
       "additionalProperties": false,
       "description": "Params of `stats/getSharedStats`.",
@@ -19785,6 +19797,17 @@
         "asked": {
           "description": "The person answered whether to take part, or put it off, on any client: the `desktop.statsAsked` of the `config` section, written with `config/value/write` or by an answer (`stats/setStatsSharing`).",
           "type": "boolean"
+        },
+        "awaits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatsAwaits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is still on its way in the first two minutes after joining."
         },
         "joined": {
           "type": "boolean"

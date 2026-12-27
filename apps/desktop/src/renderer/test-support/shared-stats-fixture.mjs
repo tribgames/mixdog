@@ -146,11 +146,12 @@ const MODULES = {
   autoEffort: { installed: true, enabled: true },
 };
 
-/** The app's host as the statistics use it. `answers` has what the core says for a period; `calls` keeps what is written,
+/** The app's host as the statistics use it. `answers` has what the server says for a period, `kept` what the core holds of it; `calls` keeps what is written,
  *  which its sections then hold. `modules`, `mcpStatus` and `settings`: null is what the host never says. */
 export function sharedStatsHost({
   connected = ['anthropic', 'openai'],
   answers = {},
+  kept = {},
   lead = LEAD,
   agents = [{ id: 'worker', label: 'Worker', routeConfigured: true, route: LEAD }],
   webSearch = FOLLOWS_MAIN,
@@ -158,6 +159,7 @@ export function sharedStatsHost({
   settings = {},
   mcpStatus = { servers: [] },
   failing = [],
+  awaits,
 } = {}) {
   const calls = [];
   const options = modelsOf(connected);
@@ -197,14 +199,18 @@ export function sharedStatsHost({
   return {
     calls,
     asked: [],
+    /** What the core still waits for after joining: the first `report`, or the `file` with it. */
+    awaits,
     routeAutoEffort: true,
     readCapabilities(requests) {
       return Promise.all(
         requests.map(async ({ capability, args }) => {
-          const { period } = args[0];
+          const { period, held } = args[0];
+          const sharing = { offered: true, joined: true, awaits: this.awaits };
+          if (held) return { ok: true, value: { sharing, figures: kept[period] } };
           this.asked.push([capability, period]);
           const answer = (await answers[period]) ?? { figures: sharedFigures(period) };
-          return { ok: true, value: { sharing: { offered: true, joined: true }, unreachable: false, ...answer } };
+          return { ok: true, value: { sharing, unreachable: false, ...answer } };
         })
       );
     },

@@ -8,6 +8,7 @@ use mixdog_core_review::turn_review::Store;
 use mixdog_ledger::share::Sent;
 use mixdog_ledger::share::Written;
 
+use super::super::code::Change;
 use super::*;
 
 fn real_now() -> i64 {
@@ -196,6 +197,21 @@ async fn a_repository_over_the_limit_is_left_out_whole() {
     assert_eq!(code.standing(files).await.len(), 2);
 }
 
+/// Git answers for the first of them before it was asked for the last.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_files_are_measured_as_one_is() {
+    let work = Work::new(&[]);
+    let text = lines("a", 0..1500);
+    work.write("a", &work.top, "a.rs", &text).await;
+    let one = work.noted(&["a"], &[]).await.pop().unwrap();
+    let path = |n: u32| format!("{}/{n}.rs", "a folder of a long name".repeat(5));
+    (0..300).for_each(|n| put(&work.top, &path(n), &text));
+    work.commit();
+    let noted = (0..300).map(|n| (0, Written { path: path(n), ..one.1.clone() })).collect();
+    let standing = work.standing(noted).await;
+    assert_eq!((standing.len(), standing.iter().all(|(_, written, kept)| (*written, *kept) == (1500, 1500))), (300, true));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_never_committed_is_not_measured_until_something_is() {
     let work = Work::new(&[]);
@@ -326,6 +342,109 @@ async fn the_code_of_a_day_is_in_the_report_of_a_week_later_and_goes() {
     let date = chrono::DateTime::from_timestamp_millis((day + 7) * DAY).unwrap().format("%Y-%m-%d").to_string();
     assert!(sent[1].url.ends_with(&date), "{}", sent[1].url);
     let code = json!([{ "role": "lead", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "lang": "rust", "written": 4, "kept": 4, "usd": 0.1, "ms": 9000, "tokens": 1000 }]);
-    assert_eq!(bodies[1], json!({ "v": 1, "measure": 1, "models": [], "code": code, "plans": [], "providers": [] }));
+    assert_eq!(bodies[1], json!({ "rev": 3, "v": 1, "measure": 1, "models": [], "code": code, "plans": [], "providers": [] }));
     assert!(rig.stored("share:code:").is_empty() && rig.stored("share:spent:").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_written_before_anybody_noted_it_is_of_the_branch_that_was_checked_out_then() {
+    let work = Work::new(&[]);
+    let code = code(work.dir.path());
+    let now = real_now();
+    let worked = |branch: &str| now - if branch == "open" { 8 } else { 4 } * HOUR;
+    for branch in ["open", "dropped"] {
+        git_at(&work.top, worked(branch) - HOUR, &["checkout", "-q", "-b", branch, "main"]);
+        work.write(branch, &work.top, &format!("{branch}.rs"), &lines("a", 0..4)).await;
+        work.commit_at(worked(branch) + HOUR);
+        git_at(&work.top, worked(branch) + HOUR, &["checkout", "-q", "main"]);
+    }
+    work.git(&["branch", "-q", "-D", "dropped"]);
+    let found = async |earlier: i64| {
+        let records = code.records(["open", "dropped"].into_iter(), (0, i64::MAX)).await;
+        let past = |(session, _, record): (String, i64, _)| {
+            let at = worked(&session) - earlier;
+            Change::past(session, at, at, record)
+        };
+        let changes = records.into_iter().map(past).collect();
+        let written = code.written(changes, Vec::new(), |_| 0).await.unwrap();
+        (written.iter().map(|(_, file)| file.branch.clone()).collect::<Vec<_>>(), work.standing(written).await)
+    };
+    assert_eq!(found(0).await, (vec!["open".to_owned(), "dropped".to_owned()], vec![row("open.rs", 4, 4)]));
+    assert_eq!(found(9 * DAY).await, (Vec::new(), Vec::new()), "nobody knows what was checked out");
+}
+
+/// The rows of the last report that went out: role, written and kept.
+fn code_told(rig: &Rig) -> Vec<(String, u64, u64)> {
+    let body = rig.reports().last().unwrap().1.clone();
+    let rows = body.get("code").and_then(Value::as_array).cloned().unwrap_or_default();
+    assert!(rows.iter().all(|row| ["usd", "ms", "tokens", "auto"].iter().all(|field| row.get(field).is_none())), "{rows:?}");
+    rows.iter().map(|row| (row["role"].as_str().unwrap().to_owned(), row["written"].as_u64().unwrap(), row["kept"].as_u64().unwrap())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_code_of_a_week_before_joining_is_told_from_the_day_of_joining_where_all_of_it_is_recorded() {
+    let rig = Rig::new("http://stats");
+    let work = Work::new(&[]);
+    let records = Store::new(Arc::new(LaneDisk::new(mixdog_rt::testing::tokens())), rig.dir.path());
+    let now = real_now();
+    let of = |session: &str, model: &str| UsageRecord { session_id: session.to_owned(), model: model.to_owned(), share: None, ..record(session, now) };
+    let write = async |session: &'static str, told: Option<&str>, agents: &[&str], text: &str| {
+        rig.record(of(session, "claude-opus-4-5")).await;
+        if let Some(role) = told {
+            let [role, provider, model, effort] = [role, "anthropic-oauth", "claude-opus-4-5", "high"].map(str::to_owned);
+            TURNS.lock().unwrap().push((session, Turn { at: now - MINUTE, role, provider, model, effort }));
+        }
+        // Another one's file, unless it is the worker's and its Lead's.
+        let path = if session == "lead" { "worker.rs".to_owned() } else { format!("{session}.rs") };
+        put(&work.top, &path, text);
+        let patch = format!("@@ -0,0 +1 @@\n{}", text.lines().map(|line| format!("+{line}\n")).collect::<String>());
+        let agents: Vec<Value> = agents.iter().map(|agent| json!({ "sessionId": agent })).collect();
+        let file = json!({ "path": path, "status": "M", "state": "applied", "patch": patch, "patchEncoding": "utf8" });
+        let record = json!({ "checkpointId": "c", "kind": "git", "root": work.top, "agents": agents, "files": [file] });
+        records.upsert_turn_change_record(session, record.as_object().unwrap()).await.unwrap();
+    };
+    write("worker", Some("worker"), &[], &lines("a", 0..4)).await;
+    write("lead", Some("lead"), &["worker"], &lines("a", 0..7)).await;
+    write("unknown", None, &[], &lines("b", 0..4)).await;
+    write("of an agent that is gone", Some("lead"), &["gone"], &lines("c", 0..4)).await;
+    write("two models", Some("worker"), &[], &lines("d", 0..4)).await;
+    rig.record(UsageRecord { id: "other".to_owned(), ..of("two models", "gpt-5.5") }).await;
+    work.commit();
+
+    rig.clock.store((now.div_euclid(DAY) + 7) * DAY + 12 * HOUR, Ordering::Relaxed);
+    rig.join_telling().await;
+    assert_eq!(code_told(&rig), [], "joining does not wait for it");
+    rig.house.tick().await.unwrap();
+    rig.pass(50 * MINUTE).await;
+    assert_eq!(rig.reports().len(), 1);
+    rig.pass(10 * MINUTE).await;
+    let known = [("worker".to_owned(), 4, 4), ("lead".to_owned(), 3, 3)];
+    assert_eq!((rig.reports().len(), code_told(&rig)), (2, known.to_vec()));
+
+    // Measured once for the day, whatever becomes of the code, and by whichever core.
+    put(&work.top, "worker.rs", &lines("a", 0..1));
+    git_at(&work.top, rig.now(), &["commit", "-q", "-a", "-m", "c"]);
+    let (second, _ledger) = core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", "", &rig.clock);
+    rig.clock.fetch_add(HOUR, Ordering::Relaxed);
+    second.tell().await.unwrap();
+    assert_eq!(rig.reports().len(), 2);
+    rig.request("a").await;
+    rig.clock.fetch_add(HOUR, Ordering::Relaxed);
+    second.tell().await.unwrap();
+    assert_eq!((rig.reports().len(), code_told(&rig)), (3, known.to_vec()));
+    // The PC is off as the day ends.
+    rig.request("b").await;
+    rig.clock.fetch_add(10 * HOUR, Ordering::Relaxed);
+    rig.pass(7 * HOUR).await;
+    assert_eq!((rig.reports().len(), code_told(&rig)), (4, known.to_vec()), "the last report of the day");
+
+    rig.house.set_sharing(false).await.unwrap();
+    assert!(rig.stored("share:ctl:measured").is_empty() && rig.stored("share:code:").is_empty());
+    rig.pass(10 * MINUTE).await;
+    rig.server.seen.lock().unwrap().clear();
+    rig.clock.store((now.div_euclid(DAY) + 7) * DAY + 14 * HOUR, Ordering::Relaxed);
+    rig.join_telling().await;
+    rig.house.tick().await.unwrap();
+    rig.pass(HOUR).await;
+    assert_eq!(code_told(&rig), [("worker".to_owned(), 4, 1), ("lead".to_owned(), 3, 0)], "as after the first time");
 }
