@@ -21,6 +21,7 @@ use crate::providers::anthropic::CapsLookup;
 use crate::providers::anthropic::THINKING_TOKEN_COUNT;
 use crate::providers::anthropic::errors::classify_response;
 use crate::providers::anthropic::vertex_body;
+use crate::providers::anthropic::vertex_summarizes_thinking;
 
 /// `VERTEX_ANTHROPIC_VERSION`.
 const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
@@ -98,10 +99,12 @@ pub struct ClaudeDecoder {
     pricing_model: String,
 }
 
-pub fn decoder(model: &VertexModel, location: &str, known: std::collections::HashSet<String>) -> ClaudeDecoder {
+pub fn decoder(caps: &CapsLookup, request: &ModelRequest, model: &VertexModel, location: &str, known: std::collections::HashSet<String>) -> ClaudeDecoder {
     ClaudeDecoder {
         // `buildAnthropicTurnResult(parsed, { useModel: model })`; the replay is Anthropic's (`createProviderReplay('anthropic', …)`).
-        inner: AnthropicDecoder::for_model(ProviderId::from("anthropic"), &model.id).with_known_tools(known),
+        inner: AnthropicDecoder::for_model(ProviderId::from("anthropic"), &model.id)
+            .with_known_tools(known)
+            .sorting_notes(vertex_summarizes_thinking(caps, request, &model.id)),
         pricing_model: claude_pricing_model(&model.id, location),
     }
 }

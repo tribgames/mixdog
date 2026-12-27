@@ -618,7 +618,7 @@ impl ProviderAdapter for AnthropicAdapter {
         let secret = self.credentials.current().await.map_err(exhausted)?;
         self.drop_refused_speed(&request.model, &mut plain, &secret);
         plain.write(None);
-        self.non_streaming(&request, plain.wire, &secret, plain.manifest.as_ref(), plain.speed).await
+        self.non_streaming(&request, plain.wire, &secret, plain.manifest.as_ref(), plain.speed, plain.summarizes_thinking).await
     }
 
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
@@ -1336,6 +1336,7 @@ impl AnthropicAdapter {
             body: Some(Value::Object(map)),
             known_tools: built.known_tools,
             speed: built.speed,
+            summarizes_thinking: built.summarizes_thinking,
         })
     }
 
@@ -1698,6 +1699,7 @@ impl AnthropicAdapter {
         secret: &Secret,
         manifest: Option<&Arc<WireManifest>>,
         speed: &'static str,
+        summarizes_thinking: bool,
     ) -> Result<Box<dyn ModelStream>, ProviderError> {
         if let Some(body) = super::nonstream::body(&wire.body) {
             wire.body = body;
@@ -1726,7 +1728,8 @@ impl AnthropicAdapter {
         // The turn's replay is owned as the streamed turn's is (the wire's owner, `createProviderReplay('anthropic', …)`,
         // anthropic-request-utils.mjs:552), so the next request of the same route reads it back.
         let relays_updates = super::betas::sent_display_updates(&super::codec::beta_names(&wire));
-        Ok(Box::new(AnthropicStream::ready(super::nonstream::events(self.codec.owner(), &request.model, &message, relays_updates)).with_tail(tail)))
+        let events = super::nonstream::events(self.codec.owner(), &request.model, &message, relays_updates, summarizes_thinking);
+        Ok(Box::new(AnthropicStream::ready(events).with_tail(tail)))
     }
 
     /// Asks the session's cache owner to admit one write of `admit.request`, whose body has the cache layout
@@ -1874,7 +1877,7 @@ impl AnthropicAdapter {
             self.drop_refused_speed(&request.model, &mut plain, &secret);
             let mut plan = self.plan(&request, &mut plain, &secret, directive);
             plain.write(plan.as_ref());
-            let Plain { mut wire, prefix, manifest, known_tools, mut speed, .. } = plain;
+            let Plain { mut wire, prefix, manifest, known_tools, mut speed, summarizes_thinking, .. } = plain;
             if self.engine.is_none() {
                 super::prefix_trace::record_send(session, &options.send_identity, prefix);
             }
@@ -1914,6 +1917,7 @@ impl AnthropicAdapter {
                     let decoder = self.codec.decoder_with_partial_and_tools(
                         &request,
                         super::betas::sent_display_updates(&super::codec::beta_names(&wire)),
+                        summarizes_thinking,
                         known_tools.clone(),
                     );
                     let thread = plan.as_mut().and_then(Plan::take_session).map(|session| session.with_decoder(decoder.clone()));
@@ -2047,7 +2051,7 @@ impl AnthropicAdapter {
                 // A gateway that 404s the streaming endpoint but serves non-streaming: one non-streaming re-issue,
                 // nothing having streamed yet (anthropic.mjs:363-368).
                 if self.codec.flavor() == Flavor::ApiKey && rejected.status == Some(404) {
-                    return self.non_streaming(&request, wire, &secret, manifest.as_ref(), speed).await;
+                    return self.non_streaming(&request, wire, &secret, manifest.as_ref(), speed, summarizes_thinking).await;
                 }
                 if self.codec.flavor() == Flavor::OAuth {
                     word_oauth_refusal(&mut err, &rejected, &refusal, &secret.key);

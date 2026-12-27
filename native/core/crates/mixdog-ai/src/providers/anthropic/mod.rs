@@ -28,6 +28,7 @@ pub(crate) mod policy;
 pub mod prefix_trace;
 mod reminders;
 pub mod replay_blocks;
+mod signature;
 mod threads;
 
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub use codec::DEFAULT_CLI_VERSION;
 pub use codec::Flavor;
 pub use codec::ProgressNotes;
 pub(crate) use codec::vertex_body;
+pub(crate) use codec::vertex_summarizes_thinking;
 pub(crate) use decoder::AnthropicDecoder;
 pub use effort_updates::measured as takes_effort_updates;
 pub use models::AnthropicModel;

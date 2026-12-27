@@ -86,6 +86,11 @@ impl Segments {
         Some(id)
     }
 
+    /// Whether text streams into a segment now.
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Whether the response showed anything yet.
     pub(super) fn shows(&self) -> bool {
         self.calls > 0 || self.open.is_some() || !self.closed.is_empty()

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::Exposure;
@@ -27,6 +28,7 @@ use serde_json::json;
 
 use super::errors::classify_stream_error;
 use super::replay_blocks;
+use super::signature;
 use crate::providers::leak;
 use crate::providers::leak::Dedupe;
 use crate::providers::leak::LeakGuard;
@@ -202,6 +204,13 @@ impl HiddenThinking {
     }
 }
 
+/// The thinking block whose signature has not told yet whether it is reasoning or a note to the user.
+struct Unsorted {
+    index: u64,
+    /// Its text not sent yet.
+    text: String,
+}
+
 #[derive(Default)]
 pub(super) struct UsageAcc {
     input: u64,
@@ -336,6 +345,12 @@ pub(crate) struct AnthropicDecoder {
     /// The request asked for `thinking.display: "updates"` (`relayProgressUpdates`): reasoning streams no text, so thinking
     /// text is a progress update, relayed as [`StreamEvent::ProgressDelta`].
     relays_updates: bool,
+    /// The request asked for `thinking.display: "summarized"`: the notes the model writes to the user come as thinking blocks
+    /// among its reasoning, and only their signature tells them apart ([`signature::narrates`]).
+    sorts_notes: bool,
+    unsorted: Option<Unsorted>,
+    /// The events of other blocks that came while `unsorted` was: they follow it once it is sent.
+    waiting: VecDeque<Value>,
     /// The thinking block still open as other output began: its reasoning is held ([`StreamEvent::ReasoningHeld`]) until its stop.
     held_thinking: Option<u64>,
     /// The thinking block the last relayed progress update belongs to (`progressIndex`).
@@ -478,6 +493,9 @@ impl AnthropicDecoder {
             block_types: Vec::new(),
             output_started: false,
             relays_updates: false,
+            sorts_notes: false,
+            unsorted: None,
+            waiting: VecDeque::new(),
             held_thinking: None,
             progress_index: None,
             text_relayed: false,
@@ -491,6 +509,13 @@ impl AnthropicDecoder {
     /// The request was sent with `thinking.display: "updates"`: its thinking text is relayed as progress updates.
     pub(crate) fn relaying_updates(mut self, relays: bool) -> Self {
         self.relays_updates = relays;
+        self
+    }
+
+    /// The request was sent with `thinking.display: "summarized"`: a thinking block is held until its signature tells whether
+    /// it is reasoning or a note, which is relayed as a progress update.
+    pub(crate) fn sorting_notes(mut self, sorts: bool) -> Self {
+        self.sorts_notes = sorts;
         self
     }
 
@@ -524,7 +549,28 @@ impl AnthropicDecoder {
             Block::ToolUse { done, .. } => done.is_none(),
             Block::NativeCall { done, .. } => !*done,
             _ => false,
-        })
+        }) || self.waiting_input_in_flight()
+    }
+
+    /// Whether a call among the waiting events has not stopped.
+    fn waiting_input_in_flight(&self) -> bool {
+        let mut open = HashSet::new();
+        for event in &self.waiting {
+            let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+            match event.get("type").and_then(Value::as_str) {
+                Some("content_block_start") => {
+                    let kind = event.pointer("/content_block/type").and_then(Value::as_str).unwrap_or("");
+                    if kind == "tool_use" || NATIVE_CALL_TYPES.contains(&kind) {
+                        open.insert(index);
+                    }
+                }
+                Some("content_block_stop") => {
+                    open.remove(&index);
+                }
+                _ => {}
+            }
+        }
+        !open.is_empty()
     }
 
     fn fail(&self, mut err: ProviderError) -> ProviderError {
@@ -641,7 +687,6 @@ impl AnthropicDecoder {
         if name == "error" || kind == "error" || event.get("error").is_some_and(crate::providers::js_value::truthy) {
             return Err(self.fail(classify_stream_error(event)));
         }
-        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
         match kind {
             "message_start" => {
                 let Some(message) = event.get("message").filter(|m| m.is_object()) else {
@@ -661,12 +706,16 @@ impl AnthropicDecoder {
                     self.report_usage(usage, out);
                 }
             }
-            "content_block_start" => self.block_start(index, event.get("content_block"), out),
-            "content_block_delta" => self.block_delta(index, event.get("delta"), out),
-            "content_block_stop" => self.block_stop(index, out),
-            "message_delta" => self.message_delta(event, out)?,
+            "content_block_start" | "content_block_delta" | "content_block_stop" => self.on_block(event, out),
+            "message_delta" => {
+                if event.pointer("/delta/stop_reason").and_then(Value::as_str).is_some_and(|stop| !stop.is_empty()) {
+                    self.sort_all(out);
+                }
+                self.message_delta(event, out)?;
+            }
             "ping" => out.push(StreamEvent::ProviderKeepalive),
             "message_stop" => {
+                self.sort_all(out);
                 if self.receipt.stopped_at == 0 {
                     self.receipt.stopped_at = super::oauth::now_ms().max(1);
                 }
@@ -682,6 +731,69 @@ impl AnthropicDecoder {
             _ => {}
         }
         Ok(())
+    }
+
+    /// An event of a content block. While another block is unsorted, one with its signature still to come, the event waits:
+    /// what follows a block never goes out ahead of its words.
+    fn on_block(&mut self, event: &Value, out: &mut Vec<StreamEvent>) {
+        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        while let Some(unsorted) = self.unsorted.as_ref().filter(|unsorted| unsorted.index != index) {
+            if self.signature_of(unsorted.index).is_empty() {
+                self.waiting.push_back(event.clone());
+                out.push(StreamEvent::Progress(ProgressKind::Reasoning));
+                return;
+            }
+            self.sort_thinking(true, out);
+            self.resume_waiting(out);
+        }
+        match event.get("type").and_then(Value::as_str) {
+            Some("content_block_start") => self.block_start(index, event.get("content_block"), out),
+            Some("content_block_delta") => self.block_delta(index, event.get("delta"), out),
+            _ => self.block_stop(index, out),
+        }
+        self.resume_waiting(out);
+    }
+
+    fn resume_waiting(&mut self, out: &mut Vec<StreamEvent>) {
+        if self.unsorted.is_none() {
+            for event in std::mem::take(&mut self.waiting) {
+                self.on_block(&event, out);
+            }
+        }
+    }
+
+    /// The message ends: no signature comes any more.
+    fn sort_all(&mut self, out: &mut Vec<StreamEvent>) {
+        while self.unsorted.is_some() {
+            self.sort_thinking(true, out);
+            self.resume_waiting(out);
+        }
+    }
+
+    fn signature_of(&self, index: u64) -> &str {
+        match self.blocks.get(&index) {
+            Some(Block::Thinking { signature, .. }) => signature,
+            _ => "",
+        }
+    }
+
+    /// Sends the text of the unsorted block as what its signature names it, or as reasoning when it names nothing and the
+    /// block is `whole`.
+    fn sort_thinking(&mut self, whole: bool, out: &mut Vec<StreamEvent>) {
+        let Some(unsorted) = &self.unsorted else { return };
+        let note = signature::narrates(self.signature_of(unsorted.index));
+        if note.is_none() && !whole {
+            return;
+        }
+        let Some(Unsorted { index, text }) = self.unsorted.take() else { return };
+        if note == Some(true) {
+            if update_shows(&text) {
+                self.show_update(index, &text, out);
+            }
+        } else if !text.is_empty() {
+            self.exposure.text_emitted = true;
+            out.push(StreamEvent::ReasoningDelta(text));
+        }
     }
 
     /// The first output block opening starts the generation (`turn.firstOutputAt ||= Date.now()`).
@@ -702,7 +814,8 @@ impl AnthropicDecoder {
 
     /// A block that is no thinking begins: the reasoning of a thinking block still open is held.
     fn hold_thinking(&mut self, out: &mut Vec<StreamEvent>) {
-        if self.relays_updates || self.held_thinking.is_some() {
+        // Sorted blocks go out whole and in order: none has words to come once other output begins.
+        if self.relays_updates || self.sorts_notes || self.held_thinking.is_some() {
             return;
         }
         self.held_thinking = self.receipt.open.iter().copied().filter(|index| matches!(self.blocks.get(index), Some(Block::Thinking { .. }))).max();
@@ -768,6 +881,9 @@ impl AnthropicDecoder {
                 let has_thinking = block.get("thinking").is_some();
                 let has_signature = block.get("signature").is_some();
                 let extras = extra_fields(block, &["type", "thinking", "signature"]);
+                if self.sorts_notes {
+                    self.unsorted = Some(Unsorted { index, text: String::new() });
+                }
                 self.blocks
                     .insert(index, Block::Thinking { thinking: text_of("thinking"), signature: text_of("signature"), has_thinking, has_signature, extras });
             }
@@ -924,6 +1040,10 @@ impl AnthropicDecoder {
                     }
                 } else if self.relays_updates {
                     self.relay_update(index, piece, out);
+                } else if self.sorts_notes {
+                    self.unsorted.get_or_insert_with(|| Unsorted { index, text: String::new() }).text.push_str(piece);
+                    out.push(StreamEvent::Progress(ProgressKind::Reasoning));
+                    self.sort_thinking(false, out);
                 } else {
                     // Emitted thinking is an exposure boundary like text: the
                     // consumer has seen output a replay would repeat.
@@ -943,6 +1063,7 @@ impl AnthropicDecoder {
                         Block::Thinking { thinking: String::new(), signature: piece.to_owned(), has_thinking: false, has_signature: true, extras: Map::new() },
                     );
                 }
+                self.sort_thinking(false, out);
                 if !piece.is_empty() {
                     out.push(StreamEvent::Progress(ProgressKind::Reasoning));
                 }
@@ -1049,6 +1170,7 @@ impl AnthropicDecoder {
             }
             Some(Block::NativeResult(block)) => out.push(StreamEvent::ServerToolBlock(block.clone())),
             Some(Block::Thinking { .. }) => {
+                self.sort_thinking(true, out);
                 let held = std::mem::take(&mut self.held_update);
                 if update_shows(&held) {
                     self.show_update(index, &held, out);
@@ -1489,6 +1611,102 @@ mod tests {
                 StreamEvent::ReasoningHeld(false),
             ]
         );
+    }
+
+    /// Where notes come among the reasoning's summary, a block goes out whole once its signature names its kind, and as
+    /// reasoning when none does by its stop or the message's end. Held, it is told of as progress and its count, and is no
+    /// output a replay would repeat; what another block brings meanwhile follows it. Without that request the same words
+    /// stream as they come.
+    #[test]
+    fn a_thinking_block_that_may_be_a_note_is_held_until_its_signature() {
+        let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
+        let delta = |index: u64, delta: Value| json!({ "type": "content_block_delta", "index": index, "delta": delta });
+        let stop = |index: u64| json!({ "type": "content_block_stop", "index": index });
+        let thinking = || json!({ "type": "thinking", "thinking": "", "signature": "" });
+        let thinks = |index: u64, text: &str| delta(index, json!({ "type": "thinking_delta", "thinking": text, "estimated_tokens": 50 }));
+        let signs = |index: u64, signature: &str| delta(index, json!({ "type": "signature_delta", "signature": signature }));
+        let (note, reasoning) = (signature::signed("narration", 200), signature::signed("thinking", 200));
+        let run = |sorts: bool, frames: &[Value]| -> Vec<(Vec<StreamEvent>, bool)> {
+            let mut decoder = AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-x").sorting_notes(sorts);
+            decoder.feed(format!("data: {}\n\n", message_start()).as_bytes()).expect("opened");
+            frames
+                .iter()
+                .map(|frame| {
+                    let mut events = decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("decoded");
+                    events.retain(|e| {
+                        matches!(
+                            e,
+                            StreamEvent::ReasoningDelta(_)
+                                | StreamEvent::ProgressDelta(_)
+                                | StreamEvent::TextDelta(_)
+                                | StreamEvent::ToolCallDone(_)
+                                | StreamEvent::ThinkingTokens(_)
+                                | StreamEvent::ReasoningHeld(_)
+                                | StreamEvent::Progress(ProgressKind::Reasoning)
+                        )
+                    });
+                    (events, decoder.exposure().text_emitted)
+                })
+                .collect()
+        };
+        let live = || StreamEvent::Progress(ProgressKind::Reasoning);
+        let pieces = [start(0, thinking()), thinks(0, "Reading "), thinks(0, "it."), signs(0, &note[..40]), signs(0, &note[40..]), stop(0)];
+        assert_eq!(
+            run(true, &pieces),
+            [
+                (vec![live()], false),
+                (vec![StreamEvent::ThinkingTokens(48), live()], false),
+                (vec![StreamEvent::ThinkingTokens(97), live()], false),
+                (vec![live()], false),
+                (vec![StreamEvent::ProgressDelta("Reading it.".into()), live()], true),
+                (vec![], true),
+            ]
+        );
+        assert_eq!(run(false, &pieces)[1], (vec![StreamEvent::ThinkingTokens(48), StreamEvent::ReasoningDelta("Reading ".into())], true));
+
+        let told = |frames: &[Value]| -> Vec<StreamEvent> {
+            let events = run(true, frames).into_iter().flat_map(|(events, _)| events);
+            events.filter(|e| !matches!(e, StreamEvent::ThinkingTokens(_) | StreamEvent::Progress(_))).collect()
+        };
+        let says = |index: u64, text: &str| [start(index, json!({ "type": "text", "text": "" })), delta(index, json!({ "type": "text_delta", "text": text }))];
+        let end = [json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }), json!({ "type": "message_stop" })];
+        // A text and a call that begin before the blocks ahead of them are told apart.
+        let call = [start(3, json!({ "type": "tool_use", "id": "c1", "name": "read", "input": {} })), stop(3)];
+        let open = [&[start(0, thinking()), thinks(0, "Reading")][..], &says(1, "answer"), &[start(2, thinking()), thinks(2, "why")], &call];
+        let late = [thinks(0, " it."), signs(0, &note), stop(0), stop(1), signs(2, &reasoning), stop(2)];
+        let events = told(&[&open.concat()[..], &late, &end].concat());
+        assert!(matches!(&events[4], StreamEvent::ToolCallDone(call) if call.id == "c1"), "{events:?}");
+        assert_eq!(
+            events[..4],
+            [
+                StreamEvent::ProgressDelta("Reading it.".into()),
+                StreamEvent::ProgressDelta("\n\n".into()),
+                StreamEvent::TextDelta("answer".into()),
+                StreamEvent::ReasoningDelta("why".into()),
+            ]
+        );
+        // No signature, one of no known form, and a message that ends with its block open.
+        let bare = [start(0, thinking()), thinks(0, "one"), stop(0), start(1, thinking()), thinks(1, "two"), signs(1, "sig"), start(2, thinking())];
+        let events = told(&[&bare[..], &[thinks(2, "three")], &says(3, "answer"), &end].concat());
+        assert_eq!(
+            events,
+            [
+                StreamEvent::ReasoningDelta("one".into()),
+                StreamEvent::ReasoningDelta("two".into()),
+                StreamEvent::ReasoningDelta("three".into()),
+                StreamEvent::TextDelta("answer".into()),
+            ]
+        );
+        // A stream cut while a call waits: its input is cut unless the call had stopped.
+        for kind in ["tool_use", "server_tool_use"] {
+            let mut decoder = AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-x").sorting_notes(true);
+            let call = start(1, json!({ "type": kind, "id": "c1", "name": "read", "input": {} }));
+            for (frame, cut) in [(message_start(), false), (start(0, thinking()), false), (call, true), (stop(1), false)] {
+                decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("decoded");
+                assert_eq!(decoder.exposure().tool_input_cut, cut, "{kind}: {frame}");
+                assert_eq!(decoder.truncated().exposure.tool_input_cut, cut, "{kind}: {frame}");
+            }
+        }
     }
 
     /// A response cut short can end with an update holding the API's own notice: it is not shown as the model's words, and

@@ -250,46 +250,109 @@ async fn settle_cut_turn(turn: CutTurn) -> CutOutcome {
     CutOutcome { rows, handoff, requests, codec }
 }
 
+/// The frames of the content block `index`.
+fn block_frames(index: u64, block: &Value, deltas: &[Value]) -> Vec<Value> {
+    let mut frames = vec![json!({ "type": "content_block_start", "index": index, "content_block": block })];
+    frames.extend(deltas.iter().map(|delta| json!({ "type": "content_block_delta", "index": index, "delta": delta })));
+    frames.push(json!({ "type": "content_block_stop", "index": index }));
+    frames
+}
+
+fn thinking_frames(index: u64, text: &str, signature: &str) -> Vec<Value> {
+    block_frames(
+        index,
+        &json!({ "type": "thinking", "thinking": "", "signature": "" }),
+        &[json!({ "type": "thinking_delta", "thinking": text }), json!({ "type": "signature_delta", "signature": signature })],
+    )
+}
+
+fn echo_frames(index: u64, id: &str) -> Vec<Value> {
+    let input = json!({ "type": "input_json_delta", "partial_json": format!("{{\"a\":\"{id}\"}}") });
+    block_frames(index, &json!({ "type": "tool_use", "id": id, "name": "echo", "input": {} }), &[input])
+}
+
+/// The events of a response of `blocks` that ends in its calls, decoded as the codec decodes the answer to its own request;
+/// `progress_notes`: the user chose the notes over the reasoning's summary.
+fn decoded(progress_notes: bool, blocks: &[Vec<Value>]) -> Vec<StreamEvent> {
+    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], thinking_display_updates: true, ..ModelCaps::default() };
+    let config = AnthropicConfig { progress_notes: Arc::new(move || progress_notes), ..AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))) };
+    let codec = AnthropicCodec::new(Flavor::OAuth, config);
+    let asked = ModelRequest { model: "claude-opus-5-6".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
+    let mut decoder = codec.decoder(&asked);
+    let mut frames = vec![json!({ "type": "message_start", "message": { "model": "claude-opus-5-6", "usage": { "input_tokens": 1 } } })];
+    frames.extend(blocks.concat());
+    frames.push(json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }));
+    frames.push(json!({ "type": "message_stop" }));
+    let mut events: Vec<StreamEvent> =
+        frames.iter().flat_map(|frame| decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("a decodable frame")).collect();
+    events.extend(decoder.finish().expect("a whole response"));
+    events
+}
+
+/// The notes Claude writes among its summarized reasoning are rows of the reply where they stood, each thought without their
+/// words and the text before or after them a row of its own, the one named the answer, live and on reload; no item shows for the
+/// break between two of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notes_among_summarized_reasoning_are_rows_where_they_stood_live_and_on_reload() {
+    // The header alone: `{2: {1: {8: kind}}}`.
+    let (note, reasoning) = ("Eg0KC0IJbmFycmF0aW9u", "EgwKCkIIdGhpbmtpbmc=");
+    let first = decoded(
+        false,
+        &[
+            thinking_frames(0, "weighing", reasoning),
+            thinking_frames(1, "Reading a.", note),
+            thinking_frames(2, "hm", reasoning),
+            thinking_frames(3, "Reading b.\n\n", note),
+            echo_frames(4, "c1"),
+            thinking_frames(5, "so", reasoning),
+            block_frames(6, &json!({ "type": "text", "text": "" }), &[json!({ "type": "text_delta", "text": "Both look fine." })]),
+            thinking_frames(7, "Reading c.", note),
+            echo_frames(8, "c2"),
+        ],
+    );
+    let turn = start_cut_turn(vec![(first, None), (vec![StreamEvent::TextDelta("all done".into()), done()], None)], Vec::new()).await;
+    until_settled(&turn.handle).await;
+    let frames = turn.rig.feeds.frames(turn.id.as_str());
+    let started: Vec<&str> = frames
+        .iter()
+        .filter(|(_, method, _)| method == "item/started")
+        .filter_map(|(_, _, params)| params["item"]["type"].as_str())
+        .filter(|kind| matches!(*kind, "agentMessage" | "reasoning"))
+        .collect();
+    assert_eq!(started, ["reasoning", "agentMessage", "reasoning", "agentMessage", "reasoning", "agentMessage", "agentMessage", "agentMessage"]);
+    let expected = [
+        "thinking [\"weighing\"]",
+        "Reading a.",
+        "thinking [\"hm\"]",
+        "Reading b.",
+        "card c1",
+        "thinking [\"so\"]",
+        "Both look fine.",
+        "Reading c.",
+        "card c2",
+        "all done",
+    ];
+    let items = turn.handle.view_items();
+    assert_eq!(shown_rows(&items), expected);
+    let answer = turn.rig.store.records(&turn.id).into_iter().find_map(|(_, record)| match record {
+        Record::Item(item) => match &item.body {
+            Slot::Inline(body) => body.pointer("/meta/answerId").and_then(Value::as_str).map(str::to_owned),
+            _ => None,
+        },
+        _ => None,
+    });
+    let answered = items.iter().find(|item| Some(item.id().as_str()) == answer.as_deref()).expect("the answer's row");
+    assert_eq!(shown_rows(std::slice::from_ref(answered)), ["Both look fine."]);
+    assert_eq!(reopened_rows(turn).await, expected, "the reopened rows are the rows shown");
+}
+
 /// A response whose first thinking block is reasoning (no text) and whose second is the note Claude wrote for the user before
 /// two calls, decoded as the codec decodes the answer to its own request: the note is the reply's row ahead of the cards,
 /// live and on reload, no thinking row shows, and the next request carries both blocks back as they came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_note_written_before_parallel_calls_is_shown_live_and_on_reload_and_goes_back_as_it_came() {
     let note = "Reading both files.\n\n";
-    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], thinking_display_updates: true, ..ModelCaps::default() };
-    let config = AnthropicConfig { progress_notes: Arc::new(|| true), ..AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))) };
-    let codec = AnthropicCodec::new(Flavor::OAuth, config);
-    let asked = ModelRequest { model: "claude-opus-5-6".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
-    let mut decoder = codec.decoder(&asked);
-    let block = |index: u64, block: Value, deltas: &[Value]| {
-        let mut frames = vec![json!({ "type": "content_block_start", "index": index, "content_block": block })];
-        frames.extend(deltas.iter().map(|delta| json!({ "type": "content_block_delta", "index": index, "delta": delta })));
-        frames.push(json!({ "type": "content_block_stop", "index": index }));
-        frames
-    };
-    let thinking = |index: u64, text: &str, signature: &str| {
-        block(
-            index,
-            json!({ "type": "thinking", "thinking": "", "signature": "" }),
-            &[json!({ "type": "thinking_delta", "thinking": text }), json!({ "type": "signature_delta", "signature": signature })],
-        )
-    };
-    let echo = |index: u64, id: &str| {
-        let input = json!({ "type": "input_json_delta", "partial_json": format!("{{\"a\":\"{id}\"}}") });
-        block(index, json!({ "type": "tool_use", "id": id, "name": "echo", "input": {} }), &[input])
-    };
-    let frames = [
-        vec![json!({ "type": "message_start", "message": { "model": "claude-opus-5-6", "usage": { "input_tokens": 1 } } })],
-        thinking(0, "", "sig-reasoning"),
-        thinking(1, note, "sig-note"),
-        echo(2, "c1"),
-        echo(3, "c2"),
-        vec![json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }), json!({ "type": "message_stop" })],
-    ]
-    .concat();
-    let mut first: Vec<StreamEvent> =
-        frames.iter().flat_map(|frame| decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("a decodable frame")).collect();
-    first.extend(decoder.finish().expect("a whole response"));
+    let first = decoded(true, &[thinking_frames(0, "", "sig-reasoning"), thinking_frames(1, note, "sig-note"), echo_frames(2, "c1"), echo_frames(3, "c2")]);
 
     let turn = start_cut_turn(vec![(first, None), (vec![StreamEvent::TextDelta("all done".into()), done()], None)], Vec::new()).await;
     until_settled(&turn.handle).await;

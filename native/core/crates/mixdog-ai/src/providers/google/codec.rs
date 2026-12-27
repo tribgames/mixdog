@@ -582,7 +582,7 @@ impl GoogleCodec {
             // The location only prices the answer; a request that cannot be placed was never sent.
             let location = self.partner_location(request, &model, global).map(|(location, _)| location).unwrap_or_default();
             let known = crate::providers::anthropic::known_tool_names(request, "vertex-ai");
-            return Box::new(claude::decoder(&model, &location, known));
+            return Box::new(claude::decoder(&self.claude_caps, request, &model, &location, known));
         }
         Box::new(self.gemini_decoder(request))
     }

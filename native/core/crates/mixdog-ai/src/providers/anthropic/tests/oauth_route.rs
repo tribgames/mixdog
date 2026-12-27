@@ -182,6 +182,68 @@ fn display_caps() -> ModelCaps {
     }
 }
 
+/// A request for the thinking's summary tells the notes among it from the reasoning, streamed and read whole alike, and sends
+/// every block back as it came; a custom endpoint, which is asked for no display, has all of it as reasoning.
+#[tokio::test]
+async fn the_notes_among_summarized_reasoning_are_relayed_as_text_where_they_stood() {
+    use crate::providers::anthropic::signature::signed;
+    let thinking = |text: &str, kind: &str| json!({ "type": "thinking", "thinking": text, "signature": signed(kind, 40) });
+    let blocks = [
+        thinking("weighing", "thinking"),
+        thinking("Reading a.", "narration"),
+        thinking("Reading b.", "narration"),
+        thinking("hm", "thinking"),
+        json!({ "type": "tool_use", "id": "c1", "name": "lookup", "input": {} }),
+        json!({ "type": "text", "text": "Done." }),
+    ];
+    let mut frames = vec![json!({ "type": "message_start", "message": { "model": "claude-opus-5-6", "usage": { "input_tokens": 1 } } })];
+    for (index, block) in blocks.iter().enumerate() {
+        let (opening, deltas) = match block["type"].as_str().unwrap() {
+            "thinking" => (
+                json!({ "type": "thinking", "thinking": "", "signature": "" }),
+                vec![json!({ "type": "thinking_delta", "thinking": block["thinking"] }), json!({ "type": "signature_delta", "signature": block["signature"] })],
+            ),
+            "text" => (json!({ "type": "text", "text": "" }), vec![json!({ "type": "text_delta", "text": block["text"] })]),
+            _ => (block.clone(), Vec::new()),
+        };
+        frames.push(json!({ "type": "content_block_start", "index": index, "content_block": opening }));
+        frames.extend(deltas.into_iter().map(|delta| json!({ "type": "content_block_delta", "index": index, "delta": delta })));
+        frames.push(json!({ "type": "content_block_stop", "index": index }));
+    }
+    frames.push(json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 9 } }));
+    frames.push(json!({ "type": "message_stop" }));
+    let streamed: String = frames.iter().map(|frame| format!("data: {frame}\n\n")).collect();
+    let whole = json!({ "model": "claude-opus-5-6", "content": blocks, "stop_reason": "tool_use", "usage": { "input_tokens": 1, "output_tokens": 9 } });
+
+    let ask = || ask("claude-opus-5-6", RequestOptions::default());
+    async fn shown(mut stream: Box<dyn ModelStream>) -> (Vec<String>, Value) {
+        let (mut shown, mut replay) = (Vec::new(), Value::Null);
+        for item in drain(stream.as_mut()).await {
+            match item.expect("no failure") {
+                StreamEvent::ReasoningDelta(text) => shown.push(format!("reasoning {text}")),
+                StreamEvent::ProgressDelta(text) => shown.push(format!("note {text}")),
+                StreamEvent::TextDelta(text) => shown.push(format!("text {text}")),
+                StreamEvent::ToolCallDone(call) => shown.push(format!("call {}", call.id)),
+                StreamEvent::ReasoningReplay(blocks) => replay = blocks.items,
+                _ => {}
+            }
+        }
+        (shown, replay)
+    }
+    let sorted = ["reasoning weighing", "note Reading a.", "note \n\nReading b.", "reasoning hm", "call c1", "note \n\n", "text Done."].map(str::to_owned);
+    let (adapter, http, _store) = subscription(caps_config(display_caps()), vec![Scripted::body(200, &streamed), Scripted::body(200, &whole.to_string())]);
+    let live = shown(adapter.attempt(ask()).await.expect("the stream opens")).await;
+    assert_eq!(body_of(&http.sent()[0])["thinking"]["display"], "summarized");
+    assert_eq!(live, (sorted.to_vec(), json!(blocks)));
+    let read = shown(adapter.recover_spent(ask()).await.expect("the re-issue answers")).await;
+    assert_eq!(read, (sorted.to_vec(), json!(blocks)), "read whole");
+
+    let custom = AnthropicConfig { custom_endpoint: true, ..caps_config(display_caps()) };
+    let endpoint = AnthropicAdapter::api_key(custom, ScriptedHttp::new([Scripted::body(200, &streamed)]), Arc::new(FixedKey), cpu_bulk());
+    let (live, _) = shown(endpoint.attempt(ask()).await.expect("the stream opens")).await;
+    assert_eq!(live, ["reasoning weighing", "reasoning Reading a.", "reasoning Reading b.", "reasoning hm", "call c1", "text Done."]);
+}
+
 #[tokio::test]
 async fn a_refused_thinking_count_is_replayed_once_without_its_beta_on_the_subscription_route() {
     let model = "claude-sonnet-5-23";

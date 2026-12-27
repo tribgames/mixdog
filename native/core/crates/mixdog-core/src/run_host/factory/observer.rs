@@ -364,7 +364,13 @@ impl PortObserver {
         if text.is_empty() {
             return;
         }
-        let (id, opened) = lock(&self.streaming).extend(&text, update);
+        let mut streaming = lock(&self.streaming);
+        // The break an update leaves before the text after it: with a thought or a call between them it parts nothing.
+        if update && text.trim().is_empty() && !streaming.is_open() {
+            return;
+        }
+        let (id, opened) = streaming.extend(&text, update);
+        drop(streaming);
         if opened {
             let item =
                 ThreadItem::AgentMessage { id: id.clone(), text: MaybeBlob::Inline(String::new()), imported_tool_runs: Vec::new(), meta: ItemMeta::default() };
@@ -515,6 +521,8 @@ impl RunObserver for PortObserver {
                 // Updates are the model's thinking shown as it goes: their time is thinking time until other output follows.
                 if !self.thinking_updates.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingUpdates(true)));
+                    // The reply's own text ahead of them is a row of its own: no update is part of an answer.
+                    self.settle_text();
                 }
                 self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Text);
                 if !text.is_empty() {
