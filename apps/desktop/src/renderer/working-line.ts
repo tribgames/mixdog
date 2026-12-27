@@ -1,7 +1,6 @@
 import {
   type ReactNode,
   type RefObject,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,7 +17,7 @@ import { reducedMotion } from './markdown-stream-fade';
 import { connectorCardIds } from './connectors-model';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
-import { defaultSessionLaneStore } from './session-lane-store';
+import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { formatTurnDuration } from './text-format';
 import { thoughtReader, thoughtTitle } from './thought-text';
 import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
@@ -29,6 +28,7 @@ import {
   isTaskReportCard,
   isThought,
   type ToolActivityRow,
+  type TranscriptRowModel,
   type TurnWorkRow,
   type WokenBy,
 } from './transcript-rows';
@@ -75,11 +75,18 @@ export function callsMade(items: readonly TranscriptItem[]): readonly Transcript
   return calls;
 }
 
+/** How many calls the turn made in `rows`. */
+export const toolsUsed = (rows: readonly TranscriptRowModel[]): number =>
+  rows.reduce((sum, row) => sum + (row._tag === 'ToolActivity' ? callsMade(row.items).length : 0), 0);
+
+export const toolsUsedWords = (count: number): string => t('{{count}} tools used', { count });
+export const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
+
 /** How long thoughts took, where each states when it began and ended. */
 export function thoughtSummary(thoughts: readonly TranscriptItem[]): string {
   if (thoughts.some((thought) => thought.streaming === true)) return thinkingLabel();
   const ms = thoughts.reduce((total, { startedAt, at }) => total + (Number(at) - Number(startedAt)), 0);
-  if (!(ms >= 0)) return t('Thought (group)', { defaultValue: 'Thought' });
+  if (!(ms >= 0)) return thoughtWords();
   return t('Thought for {{elapsed}}', { elapsed: formatTurnDuration(Math.max(1, Math.round(ms / 1_000)) * 1_000) });
 }
 
@@ -188,16 +195,12 @@ export function useLiveThought<T>(
   read: (item: TranscriptItem) => T
 ): T | undefined {
   const live = item?.streaming === true && sessionId !== '';
-  const subscribe = useCallback(
-    (listener: () => void) => (live ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
-    [live, sessionId]
-  );
   // The thought heard last: between its last words and the row it settles in, the lane holds it no more.
   const heard = useRef(item);
-  return useSyncExternalStore(subscribe, () => {
+  return useSessionLaneSelector(live ? sessionId : '', (lane) => {
     if (!item) return undefined;
     if (heard.current?.id !== item.id || !live) heard.current = item;
-    if (live) heard.current = liveThoughtOf(defaultSessionLaneStore.get(sessionId), item.id) ?? heard.current;
+    if (live) heard.current = liveThoughtOf(lane, item.id) ?? heard.current;
     return read(heard.current as TranscriptItem);
   });
 }
@@ -402,12 +405,9 @@ export function useLineWords(
     if (fold?.woke && calls.length === 0) return { ...wokenWords(fold.woke), tool: true };
     if (!fold || !work) return undefined;
     // Without how long a thought took: beside the turn's own time it would be a second one.
-    const count = fold.rows.reduce(
-      (sum, row) => sum + (row._tag === 'ToolActivity' ? callsMade(row.items).length : 0),
-      0
-    );
-    if (count === 0) return { text: t('Thought (group)', { defaultValue: 'Thought' }), tool: true, still: true };
-    return { text: t('{{count}} tools used', { count }), kind: 'used', tool: true, still: true };
+    const count = toolsUsed(fold.rows);
+    if (count === 0) return { text: thoughtWords(), tool: true, still: true };
+    return { text: toolsUsedWords(count), kind: 'used', tool: true, still: true };
   }, [work, fold]);
   const rest = fold?.over || used?.kind !== 'used' ? used : undefined;
   const last = work && !fold?.over ? groupSteps(work).at(-1) : undefined;

@@ -1477,7 +1477,6 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   }
   .live-activity-status,
   .turn-status,
-  .turn-status::before,
   .turn-status-icon {
     animation: none;
   }

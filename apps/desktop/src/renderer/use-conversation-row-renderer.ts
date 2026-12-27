@@ -518,11 +518,9 @@ export function useConversationRowRenderer({
       Boolean(snapshot.commandBusy) ||
       Boolean(snapshot.spinner) ||
       Boolean(snapshot.commandStatus) ||
-      Boolean(snapshot.thinking) ||
       optimisticActivityStartedAt > 0);
   const liveCommandBusy = liveActive && Boolean(snapshot.commandBusy);
   const liveCommandStatus = liveActive ? snapshot.commandStatus : undefined;
-  const liveThinking = liveActive ? snapshot.thinking : undefined;
   const liveHasApproval = liveActive && Boolean(snapshot.toolApproval);
   const liveEffort = liveActive
     ? `${snapshot.turnEffort ?? ''}|${snapshot.effort ?? ''}|${effortAutoKey(snapshot.effortAuto)}|${snapshot.provider ?? ''}|${snapshot.model ?? ''}`
@@ -773,7 +771,6 @@ export function useConversationRowRenderer({
       liveEffort,
       liveHasApproval,
       liveOutput,
-      liveThinking,
       loopSettledKey,
       optimisticActivityStartedAt,
       questionCard,

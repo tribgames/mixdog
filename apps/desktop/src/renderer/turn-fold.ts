@@ -16,7 +16,7 @@ import {
 } from './transcript-rows';
 import { desktopToolActivityCategory, flattenedToolActivityItems } from './transcript-tool-core';
 import { visualizeCardCalls } from './visualize-card-model';
-import { callsMade, leavesCards } from './working-line';
+import { leavesCards, toolsUsed } from './working-line';
 
 type Row = TranscriptRowModel;
 type Rows = readonly Row[];
@@ -451,10 +451,7 @@ function foldRun(
       if (said) own.over = true;
       if (said?._tag === 'AssistantPart' && said.live) own.writing = true;
     } else {
-      own.tools = entries.reduce(
-        (sum, { row }) => sum + (row._tag === 'ToolActivity' ? callsMade(row.items).length : 0),
-        0
-      );
+      own.tools = toolsUsed(own.rows);
       const alone = stretches.length === 1 && !parts.some((other) => other.row && other.divides);
       if (alone && end) own.tools = Math.max(own.tools, Number(end.toolCount) || 0);
     }

@@ -250,7 +250,6 @@ const CONVERSATION_FIELDS = [
   'sessionModel',
   'turnEffort',
   'commandStatus',
-  'thinking',
 ] as const;
 // The open turn loop (turn-loop.ts liveLoopOf), compared by value: a publication may carry a fresh copy of the same loop.
 const TURN_LOOP_FIELDS = ['startedAt'] as const;

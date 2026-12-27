@@ -282,7 +282,6 @@ export type Snapshot = RecordValue & {
   contextTokens?: number;
   contextDefaultPercent?: number;
   selectedContextWindow?: number;
-  thinking?: unknown;
   spinner?: RecordValue | null;
   /** The session's open turn loop (the core's runtime `turnLoop`), absent while none is open: its start and what holds it. */
   turnLoop?: {
