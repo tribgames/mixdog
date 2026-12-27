@@ -6,4 +6,4 @@ export type ReplyStyle = (typeof REPLY_STYLES)[number];
 export const isReplyStyle = (value: unknown): value is ReplyStyle =>
   (REPLY_STYLES as readonly unknown[]).includes(value);
 
-export const replyStyleSetting = (value: unknown): ReplyStyle => (isReplyStyle(value) ? value : 'concise');
+export const replyStyleSetting = (value: unknown): ReplyStyle => (isReplyStyle(value) ? value : 'full');

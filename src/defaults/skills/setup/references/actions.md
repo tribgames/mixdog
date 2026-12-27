@@ -485,7 +485,7 @@ markers are read with `status desktop`.
 - `set_appearance` General / Display fields (back in `status appearance`):
   - `nextMessageSuggestion` bool: a suggested next message after each
     finished reply (one more model call); off clears a shown one.
-  - `replyStyle` `concise` (default) | `full`: turn work shown, everywhere.
+  - `replyStyle` `concise` | `full` (default): turn work shown, everywhere.
   - `startScreen` `last` | `new-projectless`: from the next app launch.
   - `sessionTabs` `multiple` | `single`: open panes switch, tabs kept.
   - `terminalScrollback` lines 1000 | 5000 | 10000 (default) | 50000 |

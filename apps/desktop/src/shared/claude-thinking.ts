@@ -6,4 +6,4 @@ export type ClaudeThinking = (typeof CLAUDE_THINKING)[number];
 export const isClaudeThinking = (value: unknown): value is ClaudeThinking =>
   (CLAUDE_THINKING as readonly unknown[]).includes(value);
 
-export const claudeThinkingSetting = (value: unknown): ClaudeThinking => (isClaudeThinking(value) ? value : 'summary');
+export const claudeThinkingSetting = (value: unknown): ClaudeThinking => (isClaudeThinking(value) ? value : 'notes');

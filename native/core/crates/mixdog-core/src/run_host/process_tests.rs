@@ -484,14 +484,14 @@ async fn a_changed_claude_thinking_setting_reaches_the_next_request_of_a_built_a
     };
     let config = &w.services.config;
     let key = mixdog_protocol::config::keys::DESKTOP_CLAUDE_THINKING;
-    assert_eq!(asked(), ("summarized".to_owned(), false));
-    config.write(key, json!("notes"), mixdog_protocol::config::ConfigWriteMode::Replace).await.unwrap();
     assert_eq!(asked(), ("updates".to_owned(), true));
-    let stored = std::fs::read_to_string(config.path()).unwrap().replace("\"notes\"", "\"later\"");
+    config.write(key, json!("summary"), mixdog_protocol::config::ConfigWriteMode::Replace).await.unwrap();
+    assert_eq!(asked(), ("summarized".to_owned(), false));
+    let stored = std::fs::read_to_string(config.path()).unwrap().replace("\"summary\"", "\"later\"");
     std::fs::write(config.path(), stored).unwrap();
     config.reload_full_config().await.unwrap();
     assert_eq!(config.get(key), Some(json!("later")));
-    assert_eq!(asked(), ("summarized".to_owned(), false));
+    assert_eq!(asked(), ("updates".to_owned(), true));
 }
 // ---- LadderSources -----------------------------------------------------------------------
 

@@ -3,7 +3,7 @@ import { createSharedChoiceStore } from './shared-choice-store';
 
 const store = createSharedChoiceStore<ReplyStyle>({
   heardKey: 'mixdog.desktop.reply-style-heard.v1',
-  fallback: 'concise',
+  fallback: 'full',
   known: isReplyStyle,
   reader: (api) => api.readReplyStyle,
   writer: (api) => api.writeReplyStyle,

@@ -368,8 +368,8 @@ function ReplyStyleChoice({ pending }: Pick<PanelContext, 'pending'>) {
         value={value}
         disabled={Boolean(pending) || !replyStyleWritable()}
         options={[
-          { value: 'concise', label: t('Concise') },
           { value: 'full', label: t('Full') },
+          { value: 'concise', label: t('Concise') },
         ]}
         onChange={(next) => {
           setError('');
@@ -395,8 +395,8 @@ function ClaudeThinkingChoice({ pending }: Pick<PanelContext, 'pending'>) {
         value={value}
         disabled={Boolean(pending) || !claudeThinkingWritable()}
         options={[
-          { value: 'summary', label: t('Thinking summary') },
           { value: 'notes', label: t('Progress notes') },
+          { value: 'summary', label: t('Thinking summary') },
         ]}
         onChange={(next) => {
           setError('');

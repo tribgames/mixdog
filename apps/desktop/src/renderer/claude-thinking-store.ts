@@ -3,7 +3,7 @@ import { createSharedChoiceStore } from './shared-choice-store';
 
 const store = createSharedChoiceStore<ClaudeThinking>({
   heardKey: 'mixdog.desktop.claude-thinking-heard.v1',
-  fallback: 'summary',
+  fallback: 'notes',
   known: isClaudeThinking,
   reader: (api) => api.readClaudeThinking,
   writer: (api) => api.writeClaudeThinking,
