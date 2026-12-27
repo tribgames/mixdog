@@ -44,16 +44,18 @@ use mixdog_ledger::share::Written;
 use serde_json::Value;
 
 use super::catalogue;
-use super::catalogue::Id;
 use super::code::Change;
 use super::code::Code;
 use super::published;
+use super::report::AccountPlan;
 use super::report::CodeRow;
 use super::report::PlanRow;
 use super::report::Setup;
 use super::report::Tally;
 use super::report::UNTOLD;
+use super::report::account_plans_in;
 use super::report::code_rows;
+use super::report::plan_rows;
 use super::report::plans_in;
 use super::report::sent;
 use super::server::Answer;
@@ -139,10 +141,10 @@ pub struct Began {
 #[async_trait]
 pub trait AppFacts: Send + Sync {
     async fn setup(&self) -> Setup;
-    /// The plans of the subscriptions among `used`. The limits of one that is among the `known` are not read again.
-    async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow>;
-    /// The plans of the subscriptions among `used` as they stood at each of `times`, the last of which is now.
-    async fn plans_at(&self, used: &[Id], times: &[i64]) -> Vec<Vec<PlanRow>>;
+    /// The plans of the connected accounts, used or not. The limits of one that is among the `known` are not read again.
+    async fn plans(&self, known: &[AccountPlan]) -> Vec<AccountPlan>;
+    /// The plans of the connected accounts as they stood at each of `times`, the last of which is now.
+    async fn plans_at(&self, times: &[i64]) -> Vec<Vec<AccountPlan>>;
     /// The session and its turns since `since`, with those of the requests `made` in its name that are not its own; none where it
     /// is nobody's work.
     async fn past(&self, session: &str, since: i64, made: Made) -> Option<Past>;
@@ -308,8 +310,12 @@ fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, rout
 }
 
 /// The plans whose limits were read last, while what a percent of them is worth holds: a day.
-fn known_plans(last: Option<&Told>, now: i64) -> Vec<PlanRow> {
-    last.filter(|last| (0..DAY_MS).contains(&(now - last.planned))).map(|last| plans_in(&last.plans)).unwrap_or_default()
+fn known_plans(last: Option<&Told>, now: i64) -> Vec<AccountPlan> {
+    let last = last.filter(|last| (0..DAY_MS).contains(&(now - last.planned)));
+    let mut known = last.map(|last| account_plans_in(&last.plans)).unwrap_or_default();
+    // An earlier build kept no account with them.
+    known.retain(|plan| !plan.account.is_empty());
+    known
 }
 
 fn next_step(control: &Control, now: i64) -> Option<Step> {
@@ -550,7 +556,7 @@ impl House {
     /// sending, and what was used of the day it was given is counted as if the person had taken part. What an earlier consent counted
     /// of them goes in as it was counted. After a ticket was lost, the seven days before the open one are told so. Read in portions,
     /// and given up when the consent is withdrawn meanwhile. Gives the plans of today.
-    async fn earlier(&self) -> Result<Vec<PlanRow>, Failed> {
+    async fn earlier(&self) -> Result<Vec<AccountPlan>, Failed> {
         let _one = self.talking.acquire().await.expect("semaphore is never closed");
         let plans = self.read_earlier().await;
         let id = self.id.clone();
@@ -558,7 +564,7 @@ impl House {
         plans
     }
 
-    async fn read_earlier(&self) -> Result<Vec<PlanRow>, Failed> {
+    async fn read_earlier(&self) -> Result<Vec<AccountPlan>, Failed> {
         let Some(state) = self.awaiting(None).await? else { return Ok(Vec::new()) };
         let (first, closed) = (state.day_of(state.since).max(state.sealed + 1), state.closed.clone().unwrap_or_default());
         let until = state.since.max(state.end_of(first - 1) - 1);
@@ -567,7 +573,6 @@ impl House {
         let mut days = self.tallies(&before, first - 1, false).await?;
         days.retain(|day, _| !closed.contains(day));
         let counted: BTreeSet<i64> = days.keys().copied().collect();
-        let mut today = BTreeSet::new();
         let mut sessions: HashMap<i64, Option<Past>> = HashMap::new();
         // A turn may have begun the day before.
         let (since, made_until) = (begin - DAY_MS, (self.now)());
@@ -591,9 +596,6 @@ impl House {
                         days.entry(day).or_default().add(row);
                     }
                 } else {
-                    if row.request {
-                        today.insert(catalogue::provider(&row.provider));
-                    }
                     open.push((at, id, row));
                 }
             }
@@ -608,12 +610,11 @@ impl House {
         }
         days.retain(|_, tally| !tally.is_empty());
         let now = (self.now)();
-        let used: BTreeSet<Id> = days.values().flat_map(Tally::providers).chain(&today).copied().collect();
         let times: Vec<i64> = days.keys().map(|day| state.end_of(*day) - 1).chain([now]).collect();
-        let mut plans = self.app.plans_at(&used.into_iter().collect::<Vec<_>>(), &times).await.into_iter();
+        let mut plans = self.app.plans_at(&times).await.into_iter();
         let mut reports = Vec::new();
-        for ((day, tally), mut plans) in days.into_iter().zip(plans.by_ref()) {
-            plans.retain(|plan| tally.providers().contains(&plan.provider));
+        for ((day, tally), plans) in days.into_iter().zip(plans.by_ref()) {
+            let mut plans = plan_rows(plans);
             let told = state.before.as_ref().filter(|told| told.day == day);
             if let Some(told) = told {
                 let told = plans_in(&told.body);
@@ -658,7 +659,7 @@ impl House {
 
     /// The report of the open day, where it is due and another than the last. Whether anything was counted since is asked first.
     /// `read` are the plans as they were just read, if they were.
-    async fn draft(&self, state: &State, now: i64, read: Vec<PlanRow>) -> Result<Option<Draft>, Failed> {
+    async fn draft(&self, state: &State, now: i64, read: Vec<AccountPlan>) -> Result<Option<Draft>, Failed> {
         let (day, last) = (open_day(state, now), state.told.clone());
         let early = last.as_ref().is_some_and(|last| (0..EVERY).contains(&(now - last.at)));
         let had_ended = last.as_ref().is_some_and(|last| last.ended);
@@ -684,12 +685,10 @@ impl House {
             return Ok(None);
         }
         let code = if untold { code } else { self.code_of(state, day).await? };
-        let mut known = if last.is_none() { read } else { known_plans(last.as_ref(), now) };
+        let known = if last.is_none() { read } else { known_plans(last.as_ref(), now) };
         let planned = last.as_ref().filter(|_| !known.is_empty()).map_or(now, |last| last.planned);
-        let (body, used) = self.body_so_far(tally, code, &known).await;
-        known.retain(|known| used.iter().all(|plan| plan.provider != known.provider));
-        known.extend(used);
-        let plans = serde_json::json!({ "plans": known }).to_string();
+        let (body, plans) = self.body_so_far(tally, code, &known).await;
+        let plans = serde_json::json!({ "plans": plans }).to_string();
         if let Some(last) = last.clone().filter(|last| last.day == day && last.body == body) {
             let epoch = state.epoch.clone();
             self.write(move |conn| share::told(conn, &epoch, Told { rows, ended, code: measured, plans, planned, ..last })).await?;
@@ -700,12 +699,10 @@ impl House {
         Ok(Some(Draft { epoch: state.epoch.clone(), last, told }))
     }
 
-    /// The report of a day that is not over, and the plans in it. Before the first request every subscription is told of, after it
-    /// those in use.
-    async fn body_so_far(&self, tally: Tally, code: Vec<CodeRow>, known: &[PlanRow]) -> (String, Vec<PlanRow>) {
-        let used = if tally.is_empty() { catalogue::subscriptions() } else { tally.providers().clone() };
-        let plans = self.app.plans(&used.into_iter().collect::<Vec<_>>(), known).await;
-        (tally.report(Some(&self.app.setup().await), plans.clone(), code).body(), plans)
+    /// The report of a day that is not over, and the plans in it.
+    async fn body_so_far(&self, tally: Tally, code: Vec<CodeRow>, known: &[AccountPlan]) -> (String, Vec<AccountPlan>) {
+        let plans = self.app.plans(known).await;
+        (tally.report(Some(&self.app.setup().await), plan_rows(plans.clone()), code).body(), plans)
     }
 
     fn next_due(&self, control: &Control, now: i64) -> i64 {
@@ -814,6 +811,14 @@ impl House {
         Ok((files.into_iter().filter(|(of, _)| *of == day).map(|(_, file)| file).collect(), tasks))
     }
 
+    /// The accounts for the report of a day that has just ended: as they were `read`, else as they are now.
+    async fn plans_now(&self, read: Option<Vec<AccountPlan>>, known: &[AccountPlan]) -> Vec<PlanRow> {
+        plan_rows(match read {
+            Some(read) => read,
+            None => self.app.plans(known).await,
+        })
+    }
+
     /// Sums the days that ended since the last one closed, and keeps their reports for sending.
     async fn close_days(&self, state: State, now: i64) -> Result<(), Failed> {
         let last = closed_day(&state, now);
@@ -830,13 +835,22 @@ impl House {
         if let Some(told) = state.told.as_ref().filter(|told| (state.sealed + 1..=last).contains(&told.day)) {
             days.entry(told.day).or_default();
         }
+        days.retain(|day, _| last - day < LATE_DAYS);
+        let known = known_plans(state.told.as_ref(), now);
+        // The days that ended while the PC was off, and that nothing was told of.
+        let missed: Vec<i64> = days.keys().copied().filter(|day| *day != last && state.told.as_ref().is_none_or(|told| told.day != *day)).collect();
+        let mut plans_of: BTreeMap<i64, Vec<AccountPlan>> = BTreeMap::new();
+        if !missed.is_empty() {
+            let times: Vec<i64> = missed.iter().map(|day| state.end_of(*day) - 1).chain([now]).collect();
+            plans_of.extend(missed.into_iter().chain([last]).zip(self.app.plans_at(&times).await));
+        }
         let mut closed = Vec::new();
         if !code.is_empty() && !days.contains_key(&last) {
-            // A day without a request tells nothing but this.
-            let body = Tally::default().report(None, Vec::new(), std::mem::take(&mut code)).body();
+            // A day without a request tells of the accounts, and this.
+            let plans = self.plans_now(plans_of.remove(&last), &known).await;
+            let body = Tally::default().report(None, plans, std::mem::take(&mut code)).body();
             closed.push((last, Closed { report: Some(Sealed { body, due: now + some_of(SPREAD), revision: 0 }), ..Closed::default() }));
         }
-        days.retain(|day, _| last - day < LATE_DAYS);
         let mut setup = None;
         for (day, tally) in days {
             let of = state.clone();
@@ -852,11 +866,13 @@ impl House {
             if setup.is_none() {
                 setup = Some(self.app.setup().await);
             }
-            // How far a weekly limit is used up is known for now alone, or from what was told on the day.
-            let plans = if day == last && !tally.is_empty() {
-                self.app.plans(&tally.providers().iter().copied().collect::<Vec<_>>(), &known_plans(state.told.as_ref(), now)).await
+            // How far a weekly limit is used up is known for now, from what was told on the day, or as it was read then.
+            let plans = if day == last {
+                self.plans_now(plans_of.remove(&day), &known).await
+            } else if let Some(told) = told {
+                plans_in(&told.body)
             } else {
-                told.map(|told| plans_in(&told.body)).unwrap_or_default()
+                plan_rows(plans_of.remove(&day).unwrap_or_default())
             };
             let body = tally.report(setup.as_ref(), plans, code).body();
             closed.push((day, Closed { report: Some(Sealed { body, due: now + some_of(SPREAD), revision: 0 }), tasks }));

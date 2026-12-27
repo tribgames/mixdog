@@ -181,7 +181,7 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
     <Tile
       name="plans"
       title={t('Plan share')}
-      tip={t('Of all subscriptions in use')}
+      tip={t('Of all connected subscriptions')}
       known={all.length > 0}
       onPress={onPress}
     >

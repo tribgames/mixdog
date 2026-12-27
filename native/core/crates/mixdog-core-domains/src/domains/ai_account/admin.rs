@@ -84,6 +84,14 @@ fn same_identity(a: (&Value, &Value), b: (&Value, &Value)) -> bool {
     !left.1.is_empty() && !right.1.is_empty() && left.1.to_lowercase() == right.1.to_lowercase()
 }
 
+/// Whether two `describe()`s are of the same real account; not where one of them names none.
+pub fn same_account(a: &Value, b: &Value) -> bool {
+    fn identity(auth: &Value) -> (&Value, &Value) {
+        (auth.get("identityId").unwrap_or(&Value::Null), auth.get("email").unwrap_or(&Value::Null))
+    }
+    same_identity(identity(a), identity(b))
+}
+
 fn patch(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Map<String, Value> {
     entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
 }
@@ -763,12 +771,8 @@ impl ProviderAdmin {
     /// account as.
     async fn roster_account_for_identity(&self, oauth: &Arc<dyn OAuthProvider>, id: &str, new_account: &str, auth: &Value) -> Result<Option<String>, Failure> {
         let pool = self.accounts.pool(id).await.map_err(acct)?;
-        let null = Value::Null;
-        let identity = (auth.get("identityId").unwrap_or(&null), auth.get("email").unwrap_or(&null));
         for row in pool.accounts.iter().filter(|r| r.id != "default" && r.id != new_account) {
-            let existing = oauth.describe(&row.id).await;
-            let theirs = (existing.get("identityId").unwrap_or(&null), existing.get("email").unwrap_or(&null));
-            if same_identity(identity, theirs) {
+            if same_account(auth, &oauth.describe(&row.id).await) {
                 return Ok(Some(row.id.clone()));
             }
         }

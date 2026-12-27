@@ -26,8 +26,9 @@ impl Id {
 const AGENTS: [&str; 11] =
     ["lead", "web-search", "explore", "maintainer", "worker", "heavy-worker", "reviewer", "advisor", "security", "front-worker", "writer"];
 const EXTENSIONS: [&str; 11] = ["git", "memory", "browser", "computer", "office", "media", "tidy", "localProvider", "autoEffort", "visualize", "voice"];
-/// The subscriptions, by the provider ids they are signed in under.
-const SUBSCRIPTIONS: [(&str, &str); 12] = [
+/// The subscriptions, by the provider ids they are signed in under. MiMo, Cursor and Devin are not among them: only a developer
+/// option shows them.
+const SUBSCRIPTIONS: [(&str, &str); 9] = [
     ("anthropic-oauth", "anthropic"),
     ("openai-oauth", "openai"),
     ("acp-antigravity", "antigravity"),
@@ -37,12 +38,11 @@ const SUBSCRIPTIONS: [(&str, &str); 12] = [
     ("opencode-go-oauth", "opencode"),
     ("muse-code-oauth", "meta"),
     ("command-code-oauth", "command-code"),
-    ("mimo-oauth", "mimo"),
-    ("cursor-oauth", "cursor"),
-    ("devin-oauth", "devin"),
 ];
 pub const API: Id = Id("api");
 pub const LOCAL: Id = Id("local");
+/// The plan of an account whose plan is not known. The server counts the account, and no plan.
+pub const NO_TIER: Id = Id("");
 
 #[derive(Deserialize)]
 struct Plan {
@@ -100,7 +100,8 @@ pub fn connector(name: &str) -> Option<Id> {
     mixdog_mcp::connectors::connector(name).map(|connector| Id(connector.id))
 }
 
-/// The subscription of a provider id; every API key and every endpoint of the person's own is `api`.
+/// The subscription of a provider id; every API key, every endpoint of the person's own and every sign-in left out of
+/// [`SUBSCRIPTIONS`] is `api`.
 pub fn provider(name: &str) -> Id {
     match SUBSCRIPTIONS.iter().find(|(own, _)| *own == name) {
         Some((_, id)) => Id(id),
@@ -144,8 +145,11 @@ pub fn language(path: &str) -> Id {
     LANGUAGES.get(extension.as_str()).map_or(OTHER, |id| Id(id))
 }
 
-/// A subscription and its plan by their own names.
+/// A subscription and its plan by their own names, or [`NO_TIER`].
 pub fn plan(subscription: &str, tier: &str) -> Option<(Id, Id)> {
+    if tier.is_empty() {
+        return subscriptions().into_iter().find(|id| id.0 == subscription).map(|id| (id, NO_TIER));
+    }
     TIERS.iter().find(|((of, _), id)| *of == subscription && **id == tier).map(|((of, _), id)| (Id(of), Id(id)))
 }
 

@@ -6580,7 +6580,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             probes: feature_probes,
             accounts: account_store.clone(),
             providers: oauth_providers,
-            usage: usage_sources.clone(),
+            usage: oauth_usage.clone(),
             ledger: ledger_source.clone(),
             meter_providers: crate::acp_usage::meter_providers(acp_agents.presets()),
             sessions: catalog_index.clone(),

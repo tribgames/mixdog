@@ -625,9 +625,6 @@ const INKS = new Map([
   ['opencode', 'green'],
   ['meta', 'blue'],
   ['command-code', 'orange'],
-  ['mimo', 'sky'],
-  ['cursor', 'rose'],
-  ['devin', 'lime'],
 ]);
 export const statsInk = (id: string) => `var(--stats-${INKS.get(id) ?? 'grey'})`;
 

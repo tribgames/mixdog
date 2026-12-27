@@ -289,6 +289,10 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub fn is_weekly(&self) -> bool {
+        is_weekly(&self.label)
+    }
+
     fn to_value(&self) -> Value {
         let mut out = Map::new();
         out.insert("provider".into(), self.provider.clone().into());
@@ -2082,6 +2086,12 @@ pub fn quota_text(value: Option<&str>) -> String {
     mixdog_js::slice_utf16(value.unwrap_or(""), 200)
 }
 
+/// The account and window [`get_quota_history`] answers `options` on, without reading the window; it need not be the one asked for.
+pub fn quota_selection(conn: &Connection, options: &QuotaHistoryOptions, in_use: &BTreeMap<String, String>) -> Result<Option<Selection>> {
+    let [provider, account, label] = [&options.provider, &options.account, &options.window].map(|text| quota_text(text.as_deref()));
+    Ok(pick_selection(&list_quota_series(conn)?, &provider, &account, &label, in_use))
+}
+
 /// `getQuotaHistory` over the ledger, before the account service adds its labels: a window
 /// list page when `page` is given, else the history of the named window or period.
 pub fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions, in_use: &BTreeMap<String, String>, now: i64) -> Result<Value> {
@@ -2428,6 +2438,20 @@ mod tests {
         let query = QuotaHistoryQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), ..QuotaHistoryQuery::default() };
         let history = read_quota_history(conn, &query, now as i64).unwrap();
         (history["subscriptions"][0]["windows"].clone(), history["selection"]["label"].clone())
+    }
+
+    #[test]
+    fn an_account_without_a_weekly_window_is_told_before_any_window_is_read() {
+        let mut conn = ledger(&[]);
+        let sample = |account: &str, label: &str| sample_for("prov", account, label, START, 10.0, START + HOUR_MS);
+        record_quota_samples(&mut conn, &[sample("a", "5H"), sample("a", "7D"), sample("b", "5H"), sample("c", "W")]).unwrap();
+        for (account, picked, label, weekly) in [("a", "a", "7D", true), ("b", "b", "5H", false), ("c", "c", "W", true), ("none", "a", "7D", true)] {
+            let options = QuotaHistoryOptions { provider: Some("prov".into()), account: Some(account.into()), window: Some("7D".into()), ..Default::default() };
+            let selection = quota_selection(&conn, &options, &BTreeMap::new()).unwrap().unwrap();
+            assert_eq!((selection.account.as_str(), selection.label.as_str(), selection.is_weekly()), (picked, label, weekly));
+            let history = get_quota_history(&conn, &options, &BTreeMap::new(), (START + MIN_MS) as i64).unwrap();
+            assert_eq!(history["selection"], selection.to_value());
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! What the report says of the app itself, read from the running core: the extensions and connectors that
-//! are on, and the plans of the subscriptions used. Nothing here asks a provider anything: a plan and how far its limit is used
+//! are on, and the plans of the connected accounts. Nothing here asks a provider anything: a plan and how far its limit is used
 //! up are what the app read last.
 
 use std::collections::BTreeMap;
@@ -11,18 +11,22 @@ use async_trait::async_trait;
 use mixdog_agent::effort::EffortSnapshot;
 use mixdog_agent::effort::model_key;
 use mixdog_ai::accounts::AccountStore;
+use mixdog_ai::catalog::account_fingerprint;
 use mixdog_ai::effort::EffortAuto;
+use mixdog_ai::service::oauth_usage::OAuthUsage;
+use mixdog_ai::service::oauth_usage::RouteInfo;
 use mixdog_core::run_host::accounting_scope::role_of;
 use mixdog_core::run_host::workflow_surface::FeatureProbes;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::tool_modules::value::builtin_feature_active;
 use mixdog_core_config::tool_modules::value::module_enabled;
+use mixdog_core_domains::domains::ai_account::admin::same_account;
 use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
-use mixdog_core_domains::domains::ai_account::usage::dashboard::UsageSources;
 use mixdog_ledger::quota::QuotaHistoryOptions;
 use mixdog_ledger::quota::get_quota_history;
 use mixdog_ledger::quota::quota_reading_at;
+use mixdog_ledger::quota::quota_selection;
 use mixdog_ledger::share::Route;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
@@ -39,6 +43,7 @@ use super::house::Began;
 use super::house::Made;
 use super::house::Past;
 use super::house::Turn;
+use super::report::AccountPlan;
 use super::report::PlanRow;
 use super::report::Setup;
 use crate::compose_domains::EnvReader;
@@ -57,7 +62,7 @@ pub struct HostFacts {
     pub probes: Arc<dyn FeatureProbes>,
     pub accounts: AccountStore,
     pub providers: Vec<Arc<dyn OAuthProvider>>,
-    pub usage: Arc<dyn UsageSources>,
+    pub usage: Arc<OAuthUsage>,
     pub ledger: Arc<dyn LedgerAccess>,
     /// Meter provider -> every provider whose turns count against that meter.
     pub meter_providers: BTreeMap<String, Vec<String>>,
@@ -74,6 +79,68 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn told_plan(value: &Value) -> Option<&str> {
     let mut plans = ["plan", "planType", "tier"].into_iter().filter_map(|key| value.get(key));
     plans.find_map(|plan| plan.as_str().or_else(|| plan.get("name")?.as_str()))
+}
+
+fn tier_of(subscription: Id, told: &Value) -> Id {
+    told_plan(told).and_then(|told| catalogue::tier(subscription, told)).unwrap_or(catalogue::NO_TIER)
+}
+
+/// An account that is signed in.
+pub(super) struct Connected {
+    pub(super) subscription: Id,
+    provider: &'static str,
+    /// Its id in the app's list of accounts.
+    id: String,
+    described: Value,
+    pub(super) tier: Id,
+}
+
+impl Connected {
+    /// Tells it from the others, and from another account that is signed in in its place, without a name of either.
+    pub(super) fn key(&self) -> String {
+        let of = |key: &str| text(&self.described, key);
+        account_fingerprint(&[self.provider, &self.id, of("identityId"), of("email"), of("orgId")])
+    }
+}
+
+/// The accounts that are signed in, of every subscription, each with the plan its sign-in names.
+pub(super) async fn signed_in(accounts: &AccountStore, providers: &[Arc<dyn OAuthProvider>]) -> Vec<Connected> {
+    let mut connected = Vec::new();
+    for subscription in catalogue::subscriptions() {
+        for provider in catalogue::signed_in_as(subscription) {
+            // An id of earlier builds has no sign-in of its own.
+            let Some(own) = providers.iter().find(|own| own.id() == provider) else { continue };
+            let mut ids: Vec<String> = accounts.accounts(provider).await.unwrap_or_default().into_iter().map(|account| account.id).collect();
+            if ids.is_empty() {
+                // A provider with a single sign-in may have no list.
+                ids.push("default".to_owned());
+            }
+            for id in ids {
+                let described = own.describe(&id).await;
+                if described.get("authenticated") == Some(&Value::Bool(true)) {
+                    connected.push(Connected { subscription, provider, id, tier: tier_of(subscription, &described), described });
+                }
+            }
+        }
+    }
+    connected
+}
+
+/// The accounts without those that are signed in under another id of their subscription as well: of these, the first whose plan is
+/// known stays.
+pub(super) fn each_once(accounts: Vec<Connected>) -> Vec<Connected> {
+    let mut once: Vec<Connected> = Vec::new();
+    for account in accounts {
+        let same = |other: &&mut Connected| {
+            other.subscription == account.subscription && other.provider != account.provider && same_account(&other.described, &account.described)
+        };
+        match once.iter_mut().find(same) {
+            Some(other) if other.tier == catalogue::NO_TIER => *other = account,
+            Some(_) => {}
+            None => once.push(account),
+        }
+    }
+    once
 }
 
 /// How far the weekly limit of `history` is used up, and what a percent of it is worth: both of a limit read lately alone, as
@@ -168,38 +235,19 @@ impl HostFacts {
         on
     }
 
-    /// The plan of the subscription, and the provider and account it is signed in as.
-    async fn tier(&self, subscription: Id) -> Option<(&'static str, String, Id)> {
-        for provider in catalogue::signed_in_as(subscription) {
-            let account =
-                self.accounts.pool(provider).await.ok().and_then(|pool| pool.selected_id).filter(|id| !id.is_empty()).unwrap_or_else(|| "default".to_owned());
-            let described = match self.providers.iter().find(|own| own.id() == provider) {
-                Some(own) => own.describe(&account).await,
-                None => Value::Null,
-            };
-            let tier = |value: &Value| told_plan(value).and_then(|told| catalogue::tier(subscription, told));
-            let tier = match tier(&described) {
-                Some(tier) => Some(tier),
-                None => self.usage.cached_oauth(provider, true).await.as_ref().and_then(tier),
-            };
-            if let Some(tier) = tier {
-                return Some((provider, account, tier));
+    async fn connected(&self) -> Vec<Connected> {
+        let mut accounts = signed_in(&self.accounts, &self.providers).await;
+        for account in accounts.iter_mut().filter(|account| account.tier == catalogue::NO_TIER) {
+            let route = RouteInfo { provider: account.provider.to_owned(), model: String::new(), account_id: account.id.clone() };
+            if let Some(reading) = self.usage.read_cached(&route, true).await {
+                account.tier = tier_of(account.subscription, &reading);
             }
         }
-        None
+        each_once(accounts)
     }
 
-    async fn plan(&self, subscription: Id, known: &[PlanRow]) -> Option<PlanRow> {
-        let (provider, account, tier) = self.tier(subscription).await?;
-        if let Some(known) = known.iter().find(|row| row.provider == subscription && row.tier == tier) {
-            return Some(known.clone());
-        }
-        let week = self.window(provider, &account, None).await;
-        let (week_pct, usd_per_pct) = week.map(|history| week_of(&history, (self.now)() as f64)).unwrap_or_default();
-        Some(PlanRow { provider: subscription, tier, week_pct, usd_per_pct })
-    }
-
-    /// The history of a weekly limit of the account: of the window called `anchor`, else of the last one.
+    /// The history of a weekly limit of the account: of the window called `anchor`, else of the last one; none, and nothing read,
+    /// where it has no such limit.
     async fn window(&self, provider: &str, account: &str, anchor: Option<String>) -> Option<Value> {
         let options = QuotaHistoryOptions {
             provider: Some(provider.to_owned()),
@@ -209,16 +257,19 @@ impl HostFacts {
             meter_providers: self.meter_providers.clone(),
             ..QuotaHistoryOptions::default()
         };
-        let now = (self.now)();
+        let (now, own) = ((self.now)(), (provider.to_owned(), account.to_owned()));
+        let read = move |conn: &_| {
+            let in_use = BTreeMap::new();
+            let selection = quota_selection(conn, &options, &in_use)?;
+            if !selection.is_some_and(|picked| picked.is_weekly() && (picked.provider, picked.account) == own) {
+                return Ok(None);
+            }
+            get_quota_history(conn, &options, &in_use, now).map(Some)
+        };
         let ledger = self.ledger.ledger().await.ok()?;
         ledger.writer.settle_writes().await;
         // Nobody waits for it: `UsageLedger::get_quota_history` reads at the priority of a screen.
-        let history = ledger.reader.share(false, move |conn| get_quota_history(conn, &options, &BTreeMap::new(), now)).await.ok()?;
-        let selection = &history["selection"];
-        if text(selection, "provider") != provider || text(selection, "account") != account || !matches!(text(selection, "label"), "7D" | "W") {
-            return None;
-        }
-        Some(history)
+        ledger.reader.share(false, read).await.ok()?
     }
 
     /// How far the weekly limit was used up at each of `times`, the last of which is now, and what a percent of it was worth then.
@@ -274,21 +325,30 @@ impl AppFacts for HostFacts {
         }
     }
 
-    async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow> {
+    async fn plans(&self, known: &[AccountPlan]) -> Vec<AccountPlan> {
         let mut plans = Vec::new();
-        for subscription in used {
-            plans.extend(self.plan(*subscription, known).await);
+        for account in self.connected().await {
+            let key = account.key();
+            // A plan that cannot be read just now is the one that was.
+            let same = |tier: Id| account.tier == catalogue::NO_TIER || account.tier == tier;
+            if let Some(known) = known.iter().find(|known| known.account == key && same(known.row.tier)) {
+                plans.push(known.clone());
+                continue;
+            }
+            let week = self.window(account.provider, &account.id, None).await;
+            let (week_pct, usd_per_pct) = week.map(|history| week_of(&history, (self.now)() as f64)).unwrap_or_default();
+            plans.push(AccountPlan { account: key, row: PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct } });
         }
         plans
     }
 
-    async fn plans_at(&self, used: &[Id], times: &[i64]) -> Vec<Vec<PlanRow>> {
+    async fn plans_at(&self, times: &[i64]) -> Vec<Vec<AccountPlan>> {
         let mut plans = vec![Vec::new(); times.len()];
-        for subscription in used {
-            let Some((provider, account, tier)) = self.tier(*subscription).await else { continue };
-            let weeks = self.weeks(provider, &account, times).await;
+        for account in self.connected().await {
+            let weeks = self.weeks(account.provider, &account.id, times).await;
             for (plans, (week_pct, usd_per_pct)) in plans.iter_mut().zip(weeks) {
-                plans.push(PlanRow { provider: *subscription, tier, week_pct, usd_per_pct });
+                let row = PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct };
+                plans.push(AccountPlan { account: account.key(), row });
             }
         }
         plans

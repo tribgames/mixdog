@@ -283,7 +283,7 @@ pub struct Told {
     /// It has the code of the week before.
     #[serde(default)]
     pub code: bool,
-    /// The plans whose limits were read, used on the day or not, in the shape of a `body`.
+    /// The plans whose limits were read, in the shape of a `body`, with a mark of the account each is of.
     #[serde(default)]
     pub plans: String,
     /// When they were read.
