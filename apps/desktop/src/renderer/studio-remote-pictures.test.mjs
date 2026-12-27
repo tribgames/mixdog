@@ -250,7 +250,7 @@ test('a phone tile drawn well over its thumbnail takes the larger picture once i
 });
 
 /** A phone's Studio of two pictures: `sight` brings every tile into sight, `resize` moves the column slider. */
-async function openPhoneGallery(t, { display }) {
+async function openPhoneGallery(t, { display, mediaUrl = () => '' }) {
   const observers = new Set();
   const real = {
     IntersectionObserver: globalThis.IntersectionObserver,
@@ -286,7 +286,7 @@ async function openPhoneGallery(t, { display }) {
   const works = ['work', 'second'].map((id) => ({ ...asset, id }));
   const asked = [];
   const api = {
-    mediaUrl: () => '',
+    mediaUrl,
     invokeCapability: async ({ capability, args = [] }) => {
       let value = null;
       if (capability === 'listMediaLanes') value = [];
@@ -390,4 +390,31 @@ test('a larger picture the PC does not have is asked for once', async (t) => {
   await studio.sight();
   assert.deepEqual(studio.asked.toSorted(), ['second', 'work']);
   assert.equal(studio.sharp(), 0);
+});
+
+test('over the byte lane, too, a larger picture and the answer that there is none are asked for once', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const lane = [];
+  globalThis.fetch = async (url) => {
+    const { pathname, searchParams } = new URL(url);
+    if (searchParams.get('variant') === 'display') lane.push(pathname);
+    return new Response('sharp', { status: pathname === '/media/second' ? 404 : 200 });
+  };
+  const studio = await openPhoneGallery(t, {
+    display: () => null,
+    mediaUrl: (id, variant) => `https://mixdog.test/media/${id}?variant=${variant}`,
+  });
+  await studio.resize(3);
+  await studio.sight();
+  await studio.resize(2);
+  await studio.resize(3);
+  await studio.sight();
+  assert.deepEqual(lane.toSorted(), ['/media/second', '/media/work']);
+  assert.deepEqual(studio.asked, ['second'], 'the PC is asked once whether there is one');
+  assert.deepEqual([studio.sharp(), studio.blobs.size], [1, 1]);
+  await studio.close();
+  assert.equal(studio.blobs.size, 0);
 });

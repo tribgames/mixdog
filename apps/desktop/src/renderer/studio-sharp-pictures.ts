@@ -5,7 +5,7 @@ import type { MediaAsset } from './studio-support';
 
 /** One work's larger picture, as its tile asks for it. */
 export interface StudioSharpPicture {
-  /** The address of the bytes read for it, '' when there are none to be had; undefined: read it. */
+  /** Its address, '' when there is none to be had; undefined: not read yet. */
   held(): string | undefined;
   read(): Promise<string>;
 }
@@ -19,8 +19,7 @@ function createSharpPictures() {
   };
   return {
     held: (id: string) => held.get(id),
-    /** Bytes read, and the answer that there are none, are kept. A failed read is not, and neither is a lane's address,
-     *  which lasts only as long as its connection. */
+    /** A read that fails is not kept, so the work is asked for again. */
     read(id: string, load: () => Promise<string>): Promise<string> {
       const under = reading.get(id);
       if (under) return under;
@@ -28,7 +27,7 @@ function createSharpPictures() {
         (url) => {
           if (reading.get(id) === run) {
             reading.delete(id);
-            if (!url || url.startsWith('blob:')) held.set(id, url);
+            held.set(id, url);
             return url;
           }
           URL.revokeObjectURL(url);

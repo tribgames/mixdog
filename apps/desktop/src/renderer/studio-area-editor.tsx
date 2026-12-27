@@ -308,7 +308,8 @@ export function StudioAreaEditor({
   const begin = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0 || stroke.current) return;
     const canvas = event.currentTarget;
-    canvas.focus({ preventScroll: true });
+    // On a phone it takes the focus after the stroke: the keyboard put away by it moves the picture under the finger.
+    if (!isPhoneSurfaceMarked()) canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     const scale = canvas.width / canvas.getBoundingClientRect().width;
     stroke.current = { pointer: event.pointerId, mark: { tool, size: size * scale, points: [pointAt(event)] } };
@@ -327,6 +328,7 @@ export function StudioAreaEditor({
     const current = stroke.current;
     if (!current || current.pointer !== event.pointerId) return;
     stroke.current = null;
+    if (isPhoneSurfaceMarked()) event.currentTarget.focus({ preventScroll: true });
     setMarks([...marks, current.mark]);
     setUndone([]);
   };

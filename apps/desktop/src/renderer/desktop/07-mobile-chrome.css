@@ -2024,15 +2024,24 @@ html[data-mixdog-mobile-tabs] .studio-paint-presets > button {
 html[data-mixdog-mobile-tabs] .studio-paint-actions > button {
   min-height: var(--mx-touch-main);
 }
-/* While the change is typed the picture keeps the room the keyboard leaves. The pane's own height tells: an Android
-   window shrinks with its keyboard, so nothing marks that one as open (shell-viewport.ts). */
+/* In the room a keyboard leaves, the picture keeps its share and the actions stay in view: the tools and the prompt come
+   first and the rest scrolls under them. Only the pane's height decides. Not the prompt's focus: a tap takes that before
+   its click lands, and the button would move away. Nor the keyboard's mark: an Android window shrinks with its keyboard,
+   so nothing marks that one as open (shell-viewport.ts). */
 @container studio-detail (max-width: 599px) and (max-height: 600px) {
-  html[data-mixdog-mobile-tabs]
-    .studio-paint:has(.studio-paint-prompt:focus)
-    :is(.studio-paint-size, .studio-paint-hint, .studio-paint-presets, .studio-paint-note) {
-    display: none;
+  html[data-mixdog-mobile-tabs] .studio-paint .studio-detail-side {
+    /* At least the tools, the prompt and the actions. */
+    max-height: min(100cqh, max(58cqh, 206px));
+    gap: 8px;
+    padding: 8px 12px;
   }
-  html[data-mixdog-mobile-tabs] .studio-paint-prompt:focus {
+  html[data-mixdog-mobile-tabs] .studio-paint :is(.studio-paint-size, .studio-paint-hint, .studio-paint-presets) {
+    order: 1;
+  }
+  html[data-mixdog-mobile-tabs] .studio-paint :is(.studio-paint-hint, .studio-paint-note) {
+    margin: 0;
+  }
+  html[data-mixdog-mobile-tabs] .studio-paint-prompt {
     min-height: 56px;
   }
 }

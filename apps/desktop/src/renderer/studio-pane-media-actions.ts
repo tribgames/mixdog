@@ -126,10 +126,12 @@ export function createStudioMediaActions({
     return { bytes: base64Bytes(result.base64), mime: result.mime || asset.mime };
   };
 
-  /** The address of a picture in the size the detail view shows: the byte lane's, else its bytes over RPC. */
+  /** A picture in the size the detail view shows, as a Blob address of its bytes: the byte lane's, which no cache keeps,
+   *  else over RPC, whose answer '' says there is none. */
   const readDisplayPicture = async (asset: MediaAsset): Promise<string> => {
     const url = assetUrl(asset.id, 'display');
-    if (url) return url;
+    const lane = url ? await fetch(url).catch(() => null) : null;
+    if (lane?.ok) return URL.createObjectURL(await lane.blob());
     const result = (await callCapability(api, 'readMediaAsset', [
       asset.id,
       { variant: 'display', allowOriginal: false },
