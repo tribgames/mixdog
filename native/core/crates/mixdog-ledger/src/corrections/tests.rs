@@ -242,4 +242,13 @@ async fn a_ledger_is_corrected_once_in_steps_and_goes_on_after_an_interruption()
     correct_once(Arc::downgrade(&writer), reader.clone(), NOON + 1).await.unwrap();
     assert_eq!(writer.commit_stamp().await.unwrap(), stamp);
     assert_eq!(reader.reads_named("corrections"), 1);
+
+    // A correction the note does not name runs, and those it names do not.
+    for (missing, records) in [("priority", count + 2), ("twinSearches", count + 1)] {
+        let mut note: Value = serde_json::from_str(&text(DONE)).unwrap();
+        note["moved"].as_object_mut().unwrap().remove(missing);
+        writer.put_note(DONE, note.to_string()).await.unwrap();
+        correct_once(Arc::downgrade(&writer), reader.clone(), NOON + 1).await.unwrap();
+        assert_eq!(number("SELECT COUNT(*) FROM usage_events"), records, "{missing}");
+    }
 }

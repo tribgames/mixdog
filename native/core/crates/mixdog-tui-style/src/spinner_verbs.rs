@@ -202,10 +202,11 @@ pub const SPINNER_FRAMES: [&str; 5] = ["\u{25c7}", "\u{25c6}", "\u{25c8}", "\u{2
 
 /// Modes that describe a state rather than ongoing work, with the phrase that replaces the pool phrase while the mode
 /// lasts. `reconnecting` is absent on purpose: the engine authors that text itself (the retry countdown).
-pub const SPINNER_MODE_OVERRIDE_VERBS: [(&str, &str); 5] = [
+pub const SPINNER_MODE_OVERRIDE_VERBS: [(&str, &str); 6] = [
     ("compacting", "Compacting conversation"),
     ("auto-clear", "Auto-clearing conversation"),
     ("resuming", "Resuming conversation"),
+    ("worktree-setup", "Installing dependencies"),
     ("task-wait", "\u{c791}\u{c5c5} \u{b300}\u{ae30} \u{c911}"),
     ("model-thinking", "Model thinking"),
 ];

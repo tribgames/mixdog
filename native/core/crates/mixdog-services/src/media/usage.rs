@@ -1,7 +1,7 @@
 //! What an upstream answer reports as usage (`media-usage.mjs`): a normalized object
 //! `{ inputTokens, outputTokens, cachedTokens, inputImageTokens, outputImageTokens, outputVideoTokens,
 //! costUsd, images, seconds, resolution, chat }` holding only what the provider reported (`chat`: the
-//! same of the chat model that ran the image tool). Nothing here estimates:
+//! same of the chat model that ran the image tool; `images`: the pieces made, a song among them). Nothing here estimates:
 //! a field the provider did not report stays absent. An explicit output zero is evidence, not a charge.
 
 use mixdog_js::{json_number, to_number_of, value_to_string};

@@ -25,8 +25,6 @@ use crate::worktree::removal::below;
 
 /// Work of more files and folders than this is looked for again.
 const MOST_FILES: usize = 1000;
-/// Nothing tells of a build or an install somebody ran in a terminal of their own: a search that found nothing stands this long.
-const REST_MS: i64 = 24 * 60 * 60_000;
 
 /// What a look at a worktree depends on besides its files, read without running git.
 #[derive(Clone, PartialEq)]
@@ -81,22 +79,12 @@ impl Work {
     }
 }
 
-/// A look for reproducible folders that found none to take.
-struct Rest {
-    mark: Mark,
-    used_at: i64,
-    /// Only an idle time that reaches this far could find one.
-    until: i64,
-    found_at: i64,
-}
-
 #[derive(Default)]
 struct Known {
     created_at: i64,
     work: Option<Work>,
     /// A write some look found: the last use is no earlier.
     used_at: i64,
-    rest: Option<Rest>,
 }
 
 /// By worktree id, for this process.
@@ -127,20 +115,6 @@ impl Looked {
             known.work = None;
             known.used_at = known.used_at.max(used_at);
         });
-    }
-
-    /// Whether a look for reproducible folders at `before` could find no more than the last one did.
-    pub(crate) fn rests(&self, record: &WorktreeRecord, mark: Option<&Mark>, used_at: i64, before: i64, now: i64) -> bool {
-        self.with(record, |known| {
-            known
-                .rest
-                .as_ref()
-                .is_some_and(|rest| Some(&rest.mark) == mark && rest.used_at == used_at && before < rest.until && (0..REST_MS).contains(&(now - rest.found_at)))
-        })
-    }
-
-    pub(crate) fn found_rest(&self, record: &WorktreeRecord, mark: Option<Mark>, used_at: i64, until: i64, found_at: i64) {
-        self.with(record, |known| known.rest = mark.map(|mark| Rest { mark, used_at, until, found_at }));
     }
 }
 

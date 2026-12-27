@@ -24,7 +24,12 @@ function harness(t, invokeCapability, desktop = {}) {
   dom.window.clearInterval = clock.win.clearInterval;
   dom.window.setTimeout = clock.win.setTimeout;
   dom.window.clearTimeout = clock.win.clearTimeout;
-  dom.window.mixdogDesktop = { invokeCapability, ...desktop };
+  dom.window.mixdogDesktop = {
+    // The test window's section store reads the agent catalog through the same call.
+    invokeCapability: async (request) =>
+      request.capability === 'getSessionReviewDiff' ? invokeCapability(request) : { value: null },
+    ...desktop,
+  };
   const root = createRoot(dom.window.document.querySelector('main'));
   t.after(async () => {
     await act(async () => root.unmount());
@@ -85,6 +90,38 @@ test('session diffs do no hidden, timer or focus polling and read only on change
   await view.advance(60_000);
   assert.equal(calls, 2);
   assert.equal(view.clock.timers.size, 0);
+});
+
+test('a read that failed without a core connection is repeated once it is back', async (t) => {
+  let calls = 0;
+  let online = false;
+  let push;
+  const view = harness(
+    t,
+    async () => {
+      calls += 1;
+      if (!online) throw new Error('offline');
+      return { value: { supported: true, files: [], patch: 'answered' } };
+    },
+    {
+      sections: {
+        snapshot: async () => ({ status: 'reconnecting', entries: [] }),
+        subscribe: (listener) => {
+          push = listener;
+          return () => {};
+        },
+      },
+    }
+  );
+  await view.render({ sessionId: 'offline-start' });
+  assert.match(view.text(), /offline/);
+  assert.equal(calls, 1);
+  online = true;
+  await view.settle(() => push({ kind: 'status', status: 'ready' }));
+  assert.match(view.text(), /answered/);
+  await view.settle(() => push({ kind: 'status', status: 'reconnecting' }));
+  await view.settle(() => push({ kind: 'status', status: 'ready' }));
+  assert.equal(calls, 2, 'an answered signal is not read again');
 });
 
 test("a new session never presents the previous session's diff or an unconfirmed empty result", async (t) => {

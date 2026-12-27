@@ -611,6 +611,17 @@ async fn a_model_id_the_service_does_not_know_is_asked_once_under_its_listed_id(
     assert_eq!((error.status, service.opened()), (Some(404), 1), "{error:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_speed_a_run_is_sent_with_is_noted() {
+    for (model, tier) in [("lookup-model-fast", "fast"), ("lookup-model", "")] {
+        let service = Service::with(vec![answer_frames()]);
+        let request = Arc::new(ModelRequest { model: model.into(), messages: vec![asked()], tools: vec![], options: RequestOptions::default() });
+        let mut stream = adapter(&service).attempt(request.clone()).await.expect("the run opens");
+        drain(&mut stream).await;
+        assert_eq!(request.options.send_identity.dispatched_speed_tier(), tier, "{model}");
+    }
+}
+
 /// The provider behind the service fails a run, before anything was shown, on a conversation a run completed on: the
 /// next request carries a fresh conversation id. A limit of the account, worded as one, keeps the conversation.
 #[tokio::test(start_paused = true)]

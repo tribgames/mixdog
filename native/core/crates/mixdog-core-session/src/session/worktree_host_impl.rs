@@ -242,7 +242,26 @@ impl WorkspaceHost for SessionWorkspaceHost {
 
     async fn run_pending_setup(&self, session_id: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let workspace = self.session(session_id).and_then(|view| view.workspace);
-        let run = self.setup.run_pending(session_id, workspace.as_ref(), cancel).await?;
+        let thread = ThreadId::from(session_id);
+        let (told, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let own = session_id.to_owned();
+        let following = self.setup.on_worktree_setup(Arc::new(move |event| {
+            if event["sessionId"] == own.as_str() {
+                let _ = told.send(event);
+            }
+        }));
+        let show = async {
+            while let Some(event) = events.recv().await {
+                self.directory.show_worktree_setup(&thread, event).await;
+            }
+        };
+        let run = async {
+            let run = self.setup.run_pending(session_id, workspace.as_ref(), cancel).await;
+            drop(following);
+            run
+        };
+        let (run, ()) = tokio::join!(run, show);
+        let run = run?;
         if let Some(notice) = run.notice {
             let mut set = Map::new();
             set.insert("pendingSetupNotice".into(), json!({ "revision": notice.revision, "content": notice.content }));

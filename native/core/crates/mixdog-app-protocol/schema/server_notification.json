@@ -4289,14 +4289,40 @@
       "type": "string"
     },
     "SetupHostRequestParams": {
-      "description": "`setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends.",
+      "description": "`setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends. With `open`, to the apps that show its conversation, a paired phone included: the page the first that claims it opens, and completes with `{ result: { opened } }`; one that does not show the conversation answers `setup/declined`.",
       "properties": {
         "id": {
           "type": "string"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SetupOpenPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "SetupOpenPage": {
+      "description": "The page `target` (a setup `open` target) for the person who has the conversation `thread_id` on screen.",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "threadId"
       ],
       "type": "object"
     },
@@ -10065,7 +10091,7 @@
       "type": "object"
     },
     {
-      "description": "To each Desktop window, never a paired phone: a setup status read any of them may claim.",
+      "description": "To each Desktop window, never a paired phone: a setup status read any of them may claim. With `open`, to the apps that show the conversation: a page to open.",
       "properties": {
         "method": {
           "enum": [

@@ -51,7 +51,6 @@ async function mountRouter(separate) {
       setSettingsSection: (s) => {
         state.settingsSection = s;
       },
-      uiOpenRequest: null,
       sessionId: 's1',
       openConversationCommandSurface: () => {},
       setupUiRequest: null,

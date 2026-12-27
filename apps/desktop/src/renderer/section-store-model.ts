@@ -222,6 +222,22 @@ export function subscribeSectionChanges(store: SectionStore, section: string, li
   });
 }
 
+/** `listener` each time the store's connection is back after it was lost: what changed meanwhile was not pushed. A subscription made
+ *  without a connection is told of its first one through `opened`: a window's normal start is one of these too. */
+export function subscribeConnectionReturn(store: SectionStore, listener: () => void, opened?: () => void): () => void {
+  let connected = store.status() === 'ready';
+  let owed = connected ? undefined : opened;
+  return store.subscribe('*', () => {
+    const ready = store.status() === 'ready';
+    if (connected && !ready) owed = listener;
+    connected = ready;
+    if (!ready || !owed) return;
+    const tell = owed;
+    owed = undefined;
+    tell();
+  });
+}
+
 // ── The window's store ──
 
 let installed: SectionStore | undefined;

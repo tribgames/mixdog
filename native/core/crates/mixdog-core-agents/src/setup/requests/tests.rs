@@ -24,11 +24,11 @@ struct Surface {
 }
 
 fn on(thread: &ThreadId) -> Claimant<'_> {
-    Claimant { thread: Some(thread), window: None }
+    Claimant { thread: Some(thread), connection: None }
 }
 
 fn window(connection: u64) -> Claimant<'static> {
-    Claimant { thread: None, window: Some(ConnectionId(connection)) }
+    Claimant { thread: None, connection: Some(ConnectionId(connection)) }
 }
 
 #[async_trait]
@@ -54,6 +54,18 @@ impl SetupUiSurface for Surface {
     fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
         self.window_seen.lock().unwrap().push((window, request_id.to_owned()));
         self.windows.lock().unwrap().contains(&window)
+    }
+
+    fn phones(&self, _: &ThreadId) -> Vec<ConnectionId> {
+        Vec::new()
+    }
+
+    fn tell_open(&self, _: ConnectionId, _: &str, _: &ThreadId, _: &str) -> bool {
+        false
+    }
+
+    fn terminal(&self, _: &ThreadId) -> Option<ConnectionId> {
+        None
     }
 }
 
@@ -118,7 +130,7 @@ async fn a_claim_from_another_thread_or_without_an_owner_is_refused() {
     });
     let id = first_id(&surface).await;
     assert!(broker.claim(on(&ThreadId::from("other")), &id, "owner").is_none());
-    let window = Claimant { thread: None, window: Some(ConnectionId(7)) };
+    let window = Claimant { thread: None, connection: Some(ConnectionId(7)) };
     assert!(broker.claim(window, &id, "owner").is_none(), "a change is claimed only from its conversation");
     assert!(broker.claim(on(&thread), &id, "  ").is_none());
     assert!(broker.claim(on(&thread), &id, "owner").is_some());
@@ -233,11 +245,11 @@ async fn a_status_read_is_answered_by_a_desktop_window_that_does_not_show_the_co
     assert!(surface.seen.lock().unwrap().is_empty(), "the conversation's own windows are not asked");
     let shown = ThreadId::from("sess_on_screen");
     assert!(broker.claim(on(&thread), &id, "win").is_none(), "not from a Desktop window's socket");
-    let window = Claimant { thread: Some(&shown), window: Some(ConnectionId(2)) };
+    let window = Claimant { thread: Some(&shown), connection: Some(ConnectionId(2)) };
     let claim = broker.claim(window, &id, "win").expect("a window of another conversation claims it");
     assert_eq!(claim["args"], args);
     assert!(broker.is_active(window, &id, "win"));
-    let other = Claimant { thread: Some(&shown), window: Some(ConnectionId(3)) };
+    let other = Claimant { thread: Some(&shown), connection: Some(ConnectionId(3)) };
     assert!(!broker.is_active(other, &id, "win"), "the claim is the claiming window's");
     assert!(!broker.complete(other, &id, "win", &json!({ "result": { "clients": ["forged"] } })).unwrap());
     assert!(broker.complete(window, &id, "win", &json!({ "result": { "clients": [] } })).unwrap());
@@ -371,7 +383,7 @@ async fn a_status_read_is_told_to_a_window_that_opens_and_answers_at_once_when_e
 async fn a_change_every_told_window_declined_or_left_answers_at_once_and_a_claim_before_the_last_decline_holds() {
     let thread = ThreadId::from("sess_a");
     let save = json!({ "action": "save_project" });
-    let from = |connection: u64| Claimant { thread: Some(&thread), window: Some(ConnectionId(connection)) };
+    let from = |connection: u64| Claimant { thread: Some(&thread), connection: Some(ConnectionId(connection)) };
 
     let surface = Surface::holding(&[1, 2]);
     let broker = Arc::new(SetupRequests::new(surface.clone()));

@@ -61,8 +61,8 @@ pub struct Folds {
 }
 
 impl Folds {
-    pub fn of(row: &CatalogRow, labels: &PlaceholderLabels) -> Folds {
-        let (title, title_kind) = session_display_title(row.title.as_deref(), row.preview.as_deref(), labels);
+    pub fn of(row: &CatalogRow) -> Folds {
+        let (title, title_kind) = session_display_title(row.title.as_deref(), row.preview.as_deref());
         let f = |v: &Option<String>| v.as_deref().map(fold);
         Folds {
             title_kind,
@@ -240,14 +240,8 @@ pub(crate) const WITHHELD_COL: &str = "EXISTS (SELECT 1 FROM withheld_sessions w
 
 /// Writes the catalog row of `head` with the message state projected so far; the bytes
 /// of the list row.
-pub(super) fn upsert(
-    tx: &Transaction<'_>,
-    head: &CatalogHead,
-    dirty: DirtyMark,
-    labels: &PlaceholderLabels,
-    archive: Option<&ArchiveSnapshot>,
-) -> rusqlite::Result<usize> {
-    upsert_edge(tx, head, dirty, labels, false, archive).map(|(written, _)| written)
+pub(super) fn upsert(tx: &Transaction<'_>, head: &CatalogHead, dirty: DirtyMark, archive: Option<&ArchiveSnapshot>) -> rusqlite::Result<usize> {
+    upsert_edge(tx, head, dirty, false, archive).map(|(written, _)| written)
 }
 
 /// The archive state of `row` as the archive authority resolves it ([`crate::archive_state`]): an entry overrides the header's
@@ -292,7 +286,6 @@ pub(super) fn upsert_edge(
     tx: &Transaction<'_>,
     head: &CatalogHead,
     dirty: DirtyMark,
-    labels: &PlaceholderLabels,
     watch: bool,
     archive: Option<&ArchiveSnapshot>,
 ) -> rusqlite::Result<(usize, Option<RowEdge>)> {
@@ -308,7 +301,7 @@ pub(super) fn upsert_edge(
     let mut row = crate::summary::catalog_row(head, &stats, now_ms());
     resolve_archive(&mut row, archive);
     let before = if watch { stored_row(tx, &row.id)? } else { None };
-    write_row(tx, &row, dirty, labels)?;
+    write_row(tx, &row, dirty)?;
     // Must follow `write_row`: `acp_sessions_invalidate_*` triggers clear the sidecar row on `sessions` header
     // upserts so older builds that do not write `acp_sessions` invalidate stale rows automatically.
     acp_sessions::write_acp_session(tx, &head.session, &head.header)?;
@@ -399,9 +392,9 @@ pub(super) fn record_offload_scan(tx: &Transaction<'_>, session: &str, ordinal: 
 
 /// Inserts the row, or sets only the columns whose value changed (`dirty` kept under [`DirtyMark::Keep`], `deleted` never
 /// cleared): an unchanged row is not written, and an index over columns that kept their values is not rewritten.
-pub(super) fn write_row(tx: &Transaction<'_>, row: &CatalogRow, dirty: DirtyMark, labels: &PlaceholderLabels) -> rusqlite::Result<()> {
+pub(super) fn write_row(tx: &Transaction<'_>, row: &CatalogRow, dirty: DirtyMark) -> rusqlite::Result<()> {
     use rusqlite::ToSql;
-    let folds = Folds::of(row, labels);
+    let folds = Folds::of(row);
     let title_kind = folds.title_kind.map(TitleKind::as_str);
     let worker = row.worker.as_ref();
     let (worker_map, worker_tag) = (worker.map(|w| &w.map), worker.map(|w| &w.tag));

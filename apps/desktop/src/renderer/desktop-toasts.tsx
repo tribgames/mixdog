@@ -144,14 +144,9 @@ function desktopNoticeToast(notice: DesktopNotice): { text: string; tone: Deskto
     case 'worktrees-first-cleanup':
       return {
         text: t(
-          'Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.',
+          'In a day, unused worktrees ({{count}} so far) are removed. Branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.',
           { count: Number(notice.params.count) }
         ),
-        tone: 'info',
-      };
-    case 'worktrees-removed-for-space':
-      return {
-        text: t('Removed {{count}} worktrees to free space', { count: Number(notice.params.count) }),
         tone: 'info',
       };
     case 'memory-runtime-preparing':

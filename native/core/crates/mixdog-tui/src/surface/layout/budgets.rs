@@ -1,7 +1,7 @@
 //! The rows every bottom-cluster surface reserves this render (prompt box, live meta band, queued band, welcome banner, floating panel) and the layout signature that names them.
 
 use mixdog_js::js_trim;
-use mixdog_markdown_ansi::measure::measure_markdown_rendered_rows;
+use mixdog_tui_widgets::panels::btw_panel::{BTW_CHROME_ROWS, btw_body_rows};
 use mixdog_tui_widgets::question::{question_panel_rows, questions_of};
 use mixdog_tui_widgets::sign_in_url::sign_in_url_layout;
 use mixdog_tui_widgets::spinner::{SpinnerVisibility, is_live_spinner_meta_visible};
@@ -28,19 +28,12 @@ pub const SLASH_PALETTE_ROWS: usize = PANEL_MAX_VISIBLE + PANEL_CHROME_ROWS;
 /// Toast or error text without a live spinner uses the transcript guard row directly above the prompt. Another row is not
 /// reserved: that made a transient hint add a visible newline and prompt jump whenever no spinner was active.
 const OVERLAY_HINT_ROWS: usize = 0;
-/// The `/btw` panel: border (2) + header (1) + footer (1), and at most this many rows of body.
-const BTW_CHROME_ROWS: usize = 4;
+/// The `/btw` panel shows at most this many rows of body.
 const BTW_MAX_BODY_ROWS: usize = 10;
-
-/// `btwContentRows(panel, columns)`: the rows of the answer body (the scrollable content height).
-fn btw_content_rows(panel: &BtwPanel, columns: usize) -> usize {
-    let body = if panel.done { measure_markdown_rendered_rows(&panel.text, columns.saturating_sub(4).max(1), false) } else { panel.text.split('\n').count() };
-    body.max(1)
-}
 
 /// `btwPanelRows(panel, columns)`: the floating rows of the `/btw` panel.
 pub fn btw_panel_rows(panel: &BtwPanel, columns: usize) -> usize {
-    BTW_CHROME_ROWS + BTW_MAX_BODY_ROWS.min(btw_content_rows(panel, columns))
+    BTW_CHROME_ROWS + BTW_MAX_BODY_ROWS.min(btw_body_rows(&panel.text, panel.done, columns))
 }
 
 /// The row budgets of one render, under the names of the Node object.
