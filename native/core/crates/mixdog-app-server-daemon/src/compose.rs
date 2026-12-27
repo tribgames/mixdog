@@ -340,6 +340,8 @@ mod disk_watch_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
+mod maintenance_schedule_tests;
+#[cfg(test)]
 mod owed_rows_start_tests;
 #[cfg(test)]
 mod session_project_flow_tests;

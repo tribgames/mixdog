@@ -112,7 +112,7 @@ test('a low disk stands until its room is back or the user puts it away, and onl
   assert.equal(shown().length, 1);
   assert.match(shown()[0], /C:/);
 
-  const code = 'worktrees-removed-for-space';
+  const code = 'worktrees-first-cleanup';
   await change({ section: 'notice', key: code, revision: 4, value: { key: code, code, params: { count: '3' } } });
-  assert.ok(shown().some((text) => text.endsWith('Removed 3 worktrees to free space')));
+  assert.ok(shown().some((text) => text.includes('unused worktrees (3 so far)')));
 });

@@ -1227,6 +1227,8 @@ pub struct Real {
     pub maintenance_loop: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The sensitive rewrites an earlier process left owed, running behind the serving core: the first stop step ends them.
     pub mark_rewrites: MarkRewritesRun,
+    /// The maintenance schedule itself: its timer holds it weakly, so it ticks for as long as this does.
+    pub maintenance_schedule: Arc<mixdog_core_base::maintenance::MaintenanceSchedule>,
     /// The `worktree-cleanup` registration, kept for the schedule's life.
     pub worktree_task: mixdog_core_base::maintenance::TaskRegistration,
     /// Cancelled by the first stop step, BEFORE the directory shuts down: the worktree maintenance (startup reconcile, hourly cleanup) reads the directory.
@@ -3945,10 +3947,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             snapshot_cleanups.cancel_hook(),
         )
         .with_first_removal_notice({
-            let notices = desktop_notices.clone();
-            Arc::new(move |first| match first {
-                mixdog_scm::worktree::maintenance::FirstRemoval::Coming(count) => notices.worktrees_first_cleanup(count),
-                mixdog_scm::worktree::maintenance::FirstRemoval::Done(count) => notices.worktrees_removed_for_space(count),
+            let (notices, presence) = (desktop_notices.clone(), b.presence.clone());
+            Arc::new(move |count| {
+                let shown = mixdog_core_api::DesktopPresence::desktop_attached(&*presence);
+                if shown {
+                    notices.worktrees_first_cleanup(count);
+                }
+                shown
             })
         }),
     );
@@ -6902,6 +6907,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         goal_recovery,
         worktree_stop,
         maintenance_stop,
+        maintenance_schedule,
         worktree_task,
         maintenance_loop: std::sync::Mutex::new(maintenance_loop),
         mark_rewrites,

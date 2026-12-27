@@ -156,14 +156,9 @@ impl DesktopNotices {
         self.raise("offload-prune-blocked", "offload-prune-blocked", &[("name", name)]);
     }
 
-    /// The automatic cleanup is about to remove worktrees for the first time: how many, and the renderer says where to change it.
+    /// The automatic cleanup is to remove worktrees for the first time, in a day: how many, and the renderer says where to change it.
     pub fn worktrees_first_cleanup(&self, count: usize) {
         self.raise("worktrees-first-cleanup", "worktrees-first-cleanup", &[("count", &count.to_string())]);
-    }
-
-    /// The first ones are gone already: the disk had no room to wait.
-    pub fn worktrees_removed_for_space(&self, count: usize) {
-        self.raise("worktrees-removed-for-space", "worktrees-removed-for-space", &[("count", &count.to_string())]);
     }
 }
 

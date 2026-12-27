@@ -418,7 +418,7 @@ impl Worktrees {
     /// The HEAD commit of a branch worktree's checkout, read while it still exists.
     pub(crate) async fn checkout_head_commit(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let path = PathBuf::from(&record.path);
-        if is_snapshot(record) || !path.exists() {
+        if is_snapshot(record) || self.is_gone(&path) {
             return Ok(None);
         }
         let (ok, stdout, _) = self.git_try(cancel, &path, &["rev-parse", "--verify", "-q", "HEAD"]).await?;
@@ -546,7 +546,7 @@ impl Worktrees {
     ) -> Result<(Vec<RemovalRemnant>, Option<PathBuf>), ScmFailure> {
         self.assert_recovery_stores_clear(record, cancel).await?;
         self.assert_managed_path(record, cancel).await?;
-        if Path::new(&record.path).exists() {
+        if !self.is_gone(Path::new(&record.path)) {
             let Some(registration) = self.registration_for(record, cancel).await? else {
                 return Ok((vec![remnant("directory", Some(&record.path), Some("not-registered"))], None));
             };
@@ -563,7 +563,7 @@ impl Worktrees {
     /// Folder-only cleanup never force-removes a checkout or user files.
     async fn remove_checkout_safely(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Option<PathBuf>, ScmFailure> {
         let registration = self.registration_for(record, cancel).await?;
-        if registration.is_none() && !Path::new(&record.path).exists() {
+        if registration.is_none() && self.is_gone(Path::new(&record.path)) {
             return Ok(None);
         }
         self.assert_managed_path(record, cancel).await?;
@@ -574,7 +574,7 @@ impl Worktrees {
         if locked.as_deref().is_some_and(|reason| reason != owned_lock) {
             return Err(errors::busy_text("The worktree has an external Git lock.".into()));
         }
-        if !Path::new(&record.path).exists() {
+        if self.is_gone(Path::new(&record.path)) {
             self.prune_registration(record, true, cancel).await?;
             return Ok(None);
         }
@@ -716,7 +716,7 @@ impl Worktrees {
 
     /// What follows the folder: the branch, the commits only it held, and the record, or what is left over on it.
     async fn end_deletion(&self, record: &mut WorktreeRecord, remaining: Vec<RemovalRemnant>, cancel: &CancellationToken) -> Result<Deletion, ScmFailure> {
-        if !remaining.is_empty() && deleting_flag(record, "automatic") && Path::new(&record.path).exists() {
+        if !remaining.is_empty() && deleting_flag(record, "automatic") && !self.is_gone(Path::new(&record.path)) {
             return self.keep_incomplete_removal(record, remaining, "git-remove-failed", cancel).await;
         }
         if !remaining.is_empty() {
@@ -777,17 +777,14 @@ impl Worktrees {
 
     /// After a removal, the recorded branch Mixdog created goes when git's `branch -d` accepts
     /// it, or when its changes are all in the merge reference (head-guarded). A branch checked
-    /// out in any worktree stays. Unmerged work stays and is reported `preserved`. An automatic
-    /// removal only measures: `branch -d` also accepts a branch merged into its upstream alone.
+    /// out in any worktree stays, be its folder there or not (its drive can be away). Unmerged work
+    /// stays and is reported `preserved`. An automatic removal only measures: `branch -d` also
+    /// accepts a branch merged into its upstream alone.
     pub(crate) async fn delete_created_branch(&self, record: &WorktreeRecord, name: &str, cancel: &CancellationToken) -> Result<BranchFate, ScmFailure> {
         let cwd = repo_cwd(record);
         let Some(head) = self.branch_commit(&cwd, name, cancel).await? else { return Ok(BranchFate::default()) };
-        let holders: Vec<_> = self.list_git_worktrees(&cwd, cancel).await?.into_iter().filter(|row| row.branch.as_deref() == Some(name)).collect();
-        if holders.iter().any(|row| !row.prunable) {
+        if self.list_git_worktrees(&cwd, cancel).await?.iter().any(|row| row.branch.as_deref() == Some(name)) {
             return Ok(BranchFate::default());
-        }
-        if !holders.is_empty() {
-            self.git_try(cancel, &cwd, &["worktree", "prune"]).await?;
         }
         if !deleting_flag(record, "automatic") && self.git_try(cancel, &cwd, &["branch", "-d", "--", name]).await?.0 {
             return Ok(BranchFate { deleted: true, head: Some(head), ..BranchFate::default() });
@@ -1014,7 +1011,7 @@ impl Worktrees {
     /// as they are here; for a list (`listed`) these are read only where their times do not tell.
     pub(crate) async fn automatic_keep_paths(&self, record: &WorktreeRecord, listed: bool, cancel: &CancellationToken) -> Result<Local, ScmFailure> {
         let path = PathBuf::from(&record.path);
-        if !path.exists() {
+        if self.is_gone(&path) {
             return Ok(Local { dirty: Vec::new(), ignored: Vec::new(), made_again: Vec::new(), artefacts: Vec::new() });
         }
         // Node runs the two reads together (`Promise.all` in `automaticKeepPaths`).
@@ -1047,7 +1044,7 @@ impl Worktrees {
         cancel: &CancellationToken,
     ) -> Result<Option<Kept>, ScmFailure> {
         let path = PathBuf::from(&record.path);
-        if !path.exists() {
+        if self.is_gone(&path) {
             return Ok(None);
         }
         let started = std::time::Instant::now();
@@ -1117,7 +1114,7 @@ impl Worktrees {
             return judged(Some(kept(KeepReason::Unmerged)), Files::new());
         }
         // As assert_removable: an operation in progress keeps the checkout; one git cannot open is not proven free of any.
-        if Path::new(&record.path).exists() {
+        if !self.is_gone(Path::new(&record.path)) {
             let opened = self.scm().open(Path::new(&record.path), cancel).await?;
             if operation_in_progress(&opened.identity.git_dir).is_some() {
                 return judged(Some(kept(KeepReason::Dirty)), Files::new());
@@ -1134,7 +1131,7 @@ impl Worktrees {
     /// that is not merged into the recorded target, or settings of this checkout alone.
     async fn unfit(&self, record: &WorktreeRecord, options: &AutoOptions, cancel: &CancellationToken) -> Result<Option<Kept>, ScmFailure> {
         let path = PathBuf::from(&record.path);
-        if !path.exists() {
+        if self.is_gone(&path) {
             return Ok(options.idle.is_some().then(|| kept(KeepReason::Missing)));
         }
         let before = options.idle.as_ref().map_or(i64::MAX, |idle| idle.before);
@@ -1357,7 +1354,7 @@ impl Worktrees {
         if self.record(cancel, &record.id).await?.as_ref() != Some(record) {
             return Ok(None);
         }
-        if !Path::new(&record.path).exists() {
+        if self.is_gone(Path::new(&record.path)) {
             return self.finish_deletion_held(record, cancel).await.map(Some);
         }
         let deleting = record.extra.get("deleting").cloned().unwrap_or(Value::Null);
@@ -1375,7 +1372,7 @@ impl Worktrees {
     /// was there is told by its marker, and an earlier version's, which does not tell, is only good for a folder without work.
     /// What git cannot answer is an error.
     pub(crate) async fn worked_in_since(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
-        if is_snapshot(record) || !Path::new(&record.path).join(".git").exists() {
+        if is_snapshot(record) || self.is_gone(&Path::new(&record.path).join(".git")) {
             return Ok(false);
         }
         let told = |key: &str| record.extra.get("deleting").and_then(|deleting| deleting.get(key));
@@ -1466,7 +1463,7 @@ impl Worktrees {
             }
             let head = self.checkout_head_commit(current, cancel).await?;
             let mut deleting = json!({ "force": request.force, "safeOnly": request.safe_only, "headCommit": head, "startedAt": now_ms(), "remaining": [] });
-            if !is_snapshot(current) && Path::new(&current.path).join(".git").exists() {
+            if !is_snapshot(current) && !self.is_gone(&Path::new(&current.path).join(".git")) {
                 let local = self.automatic_keep_paths(current, false, cancel).await?;
                 let files = self.files_now(current, local.work(), false, cancel).await?;
                 deleting["held"] = json!(Decided { files, made_again: local.made_again });
@@ -1601,7 +1598,7 @@ impl Worktrees {
             } else if current.state == "deleting" && self.worked_in_since(&current, cancel).await? {
                 self.take_back_deletion(&mut current, cancel).await?;
             }
-            if current.state != "ready" || !Path::new(&current.path).exists() {
+            if current.state != "ready" || self.is_gone(Path::new(&current.path)) {
                 let _users = self.hold_users(&current).await?;
                 // Of a folder that is gone only commits can still be missed.
                 let (tip, unmerged) = self.checkout_unmerged(&current, cancel).await?;
