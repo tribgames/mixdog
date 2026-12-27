@@ -1,4 +1,4 @@
-import { ENVELOPE_TAG_LINE_RE } from '../tool-result-summary.mjs';
+import { ALREADY_GIVEN_LINE_RE, ENVELOPE_TAG_LINE_RE } from '../tool-result-summary.mjs';
 import { titleWord } from '../tool-primitives.mjs';
 import { backgroundTaskFailureStatusParts } from '../err-text.mjs';
 import { parseTaskNotification } from '../../shared/task-notification-envelope.mjs';
@@ -82,7 +82,7 @@ function envelopeHasResponseLine(text) {
     }
     if (/^agent result\b/i.test(trimmed)) continue;
     if (/^(?:undefined|null)$/i.test(trimmed)) continue;
-    if (ENVELOPE_TAG_LINE_RE.test(trimmed)) continue;
+    if (ENVELOPE_TAG_LINE_RE.test(trimmed) || ALREADY_GIVEN_LINE_RE.test(trimmed)) continue;
     if (!sawBlank && BRIDGE_ENVELOPE_HEAD_FIELD_RE.test(trimmed)) continue;
     if (!sawBlank && /^(?:agents|tasks):\s*/i.test(trimmed)) continue;
     if (/^\(no agents or tasks\)$/i.test(trimmed)) continue;

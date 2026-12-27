@@ -33,15 +33,12 @@ async fn another_tasks_end_does_not_cut_a_shell_hold() {
     assert_eq!(body(shell_res), "[exit code: 0]\n\ndone\n");
 }
 
-/// A queued notification ends a foreground shell hold with the notification reason while keeping the process running;
-/// an explicit `background: true` start still reports "started in the background".
+/// New user input ends a foreground shell hold at once and keeps the process running.
 #[tokio::test]
-async fn shell_hold_ends_on_notification_with_reason_and_keeps_process_running() {
+async fn shell_hold_ends_on_user_input_and_keeps_process_running() {
     let rig = rig();
     let hub = rig.runtime.config.wake.clone();
     let t = ThreadId::from("t");
-
-    // Mid-hold notification wakes the foreground hold and backgrounds the process without killing it.
     let fg1 = ctx(&rig, "fg1");
     let call_done = std::sync::atomic::AtomicBool::new(false);
     let shell_call = async {
@@ -49,55 +46,20 @@ async fn shell_hold_ends_on_notification_with_reason_and_keeps_process_running()
         call_done.store(true, std::sync::atomic::Ordering::SeqCst);
         res
     };
-    let notify = async {
+    let message = async {
         while hub.active_waits(&t) == 0 {
             assert!(!call_done.load(std::sync::atomic::Ordering::SeqCst), "shell call returned before entering foreground hold");
             tokio::task::yield_now().await;
         }
-        assert_eq!(hub.notification(&t, Some("task-agent-9")), 1);
+        assert_eq!(hub.user_input(&t), 1);
     };
-    let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(shell_call, notify) })
+    let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(shell_call, message) })
         .await
-        .expect("notification must end foreground shell hold immediately");
+        .expect("new user input must end the foreground shell hold immediately");
     let out = body(res);
-    assert!(out.contains("because a notification arrived (delivered to you now)"), "{out}");
-    assert!(!out.contains("on new user input"), "{out}");
-    assert!(rig.processes.killed.lock().unwrap().is_empty(), "notification must background, never kill");
+    assert!(out.contains("\nmoved to background on new user input after "), "{out}");
+    assert!(rig.processes.killed.lock().unwrap().is_empty(), "the command is never killed for it");
     assert_eq!(rig.runtime.get(&t, "task-fg1").unwrap().status(), JobStatus::Running);
-
-    // Pre-queued notification from the session source releases the next foreground hold once at entry, then never repeats.
-    struct OneShotWake(Mutex<Option<Option<String>>>);
-    impl super::super::wake::QueuedWake for OneShotWake {
-        fn take_queued(&self, _: &ThreadId, waited_task_id: Option<&str>) -> Option<super::super::WakeReason> {
-            let mut slot = self.0.lock().unwrap();
-            let id = slot.as_ref()?;
-            if waited_task_id.is_some() && id.as_deref() == waited_task_id {
-                return None;
-            }
-            Some(super::super::WakeReason::Notification(slot.take().flatten()))
-        }
-    }
-    let queued_wake = Arc::new(OneShotWake(Mutex::new(Some(Some("task-agent-10".into())))));
-    hub.register_queued(queued_wake.clone());
-    let out2 = body(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            rig.shell.call(&ctx(&rig, "fg2"), serde_json::json!({"command": "npm run dev", "wait_ms": 60_000})),
-        )
-        .await
-        .expect("pre-queued notification must release foreground hold at entry"),
-    );
-    assert!(out2.contains("because a notification arrived (delivered to you now)"), "{out2}");
-    let mut fg3 = ctx(&rig, "fg3");
-    fg3.options.answer_by = Some(std::time::Instant::now() + std::time::Duration::from_millis(20));
-    let out3 = body(rig.shell.call(&fg3, serde_json::json!({"command": "npm run dev", "wait_ms": 60_000})).await);
-    assert!(!out3.contains("because a notification arrived"), "consumed notification must not repeat: {out3}");
-
-    // Explicit background: true ignores pending notification wakes.
-    *queued_wake.0.lock().unwrap() = Some(Some("task-agent-11".into()));
-    let bg = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(bg.contains("\nstarted in the background"), "{bg}");
-    assert!(!bg.contains("because a notification arrived"), "{bg}");
 }
 
 /// While `finish_job` has marked a background job finished and is still delivering its notification (before `settled` flips

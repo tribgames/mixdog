@@ -318,6 +318,61 @@ mod agent_calls {
         );
     }
 
+    /// A read that stands for a report gives all of it and says so, until the conversation holds that report by any of its ways
+    /// there; then it gives a pointer to it, and the whole only when asked. A view that stands for none leaves the report to come.
+    #[tokio::test]
+    async fn an_agent_read_gives_a_report_until_the_conversation_holds_it() {
+        struct Read(bool);
+        #[async_trait]
+        impl AgentPort for Read {
+            async fn execute(&self, _: AgentRequest<'_>) -> Result<AgentReply, PortError> {
+                let view = TaskView {
+                    task_id: "job_1".into(),
+                    status: Some("completed".into()),
+                    result: Some(TaskResult::Content("The answer is 42.".into())),
+                    report: self.0.then(|| TaskReport {
+                        executions: vec!["read_1".to_owned(), "job_1".to_owned()],
+                        status: "completed".to_owned(),
+                        rest: "Not done: tests".to_owned(),
+                    }),
+                    ..TaskView::default()
+                };
+                Ok(AgentReply::Task { view, diagnostics: false })
+            }
+        }
+        struct Conversation(bool);
+        #[async_trait]
+        impl CallerFacts for Conversation {
+            async fn is_heartbeat(&self, _: &ThreadId) -> bool {
+                false
+            }
+            async fn is_unattended(&self, _: &ThreadId) -> bool {
+                false
+            }
+            async fn user_available(&self, _: &ThreadId) -> bool {
+                true
+            }
+            async fn result_delivered(&self, _: &ThreadId, execution: &str) -> bool {
+                self.0 && execution == "job_1"
+            }
+        }
+        let whole = "agent task: job_1\nstatus: completed\n\nThe answer is 42.";
+        let reported = format!("{whole}\n\nNot done: tests");
+        let given = "agent task: job_1\nstatus: completed\n\n(already given to you; agent read with output:\"tail\" prints it again)";
+        let stands = json!({ "code": "agent-view", "executionId": "read_1", "status": "completed" });
+        let view = json!({ "code": "agent-view" });
+        for (report, held, output, text, meta) in [
+            (true, false, "new", reported.as_str(), &stands),
+            (true, true, "new", given, &view),
+            (true, true, "tail", &reported, &stands),
+            (false, false, "new", whole, &view),
+        ] {
+            let tool = AgentTool::new(Arc::new(Read(report)), Arc::new(Stub), Arc::new(Conversation(held)));
+            let out = tool.call(&ctx(), json!({"action":"read","tag":"w1","output":output})).await.expect("agent read");
+            assert_eq!((&out.parts[..], out.meta.as_ref()), (&[ToolPart::Text(text.into())][..], Some(meta)), "report {report}, held {held}, {output}");
+        }
+    }
+
     #[tokio::test]
     async fn agent_tool_strips_cross_session_scope_overrides() {
         struct Capture(std::sync::Mutex<Option<Value>>);

@@ -18,6 +18,7 @@ use super::terminal_status::display_terminal_status;
 use super::terminal_status::prefix_elapsed;
 use crate::errors::err_text::background_task_failure_status_label;
 use crate::errors::err_text::is_background_error_only_body;
+use crate::results::summary::is_already_given;
 use crate::tool_primitives::DEFAULT_SUMMARY_MAX;
 use crate::tool_primitives::field;
 use crate::tool_primitives::first_truthy;
@@ -119,6 +120,7 @@ fn parse_header_block(text: &str) -> Option<BackgroundMeta> {
     let blank = rest.iter().position(|line| js_trim(line).is_empty());
     let head_lines = blank.map_or(rest, |at| &rest[..at]);
     let body = blank.map_or_else(String::new, |at| js_trim(&rest[at + 1..].join("\n")).to_owned());
+    let body = if is_already_given(&body) { String::new() } else { body };
     let mut fields: Map<String, Value> = Map::new();
     for line in head_lines {
         if let Some(found) = HEAD_FIELD.captures(js_trim(line)) {

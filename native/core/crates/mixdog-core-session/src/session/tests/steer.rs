@@ -38,64 +38,102 @@ async fn a_stop_ends_a_start_that_waits_for_a_post_that_hangs() {
     assert_eq!(runs_started(&rig, &handle.id), 1, "only the send after the Stop ran");
 }
 
-/// A completion queued while the run goes on, then consumed by the run's own `task wait` (its `task-completion` row):
-/// neither the run's next boundaries nor a turn of its own deliver it again.
+/// The row of a read that gave the result of the finished task `execution`, as the tool whose answers are marked `code` stores it.
+fn read_row(code: &str, execution: &str) -> ItemCommit {
+    ItemCommit {
+        iid: mixdog_core_api::ids::ItemId::from("itm-receipt"),
+        role: Some("tool".into()),
+        model: true,
+        visible: true,
+        body: json!({
+            "role": "tool", "toolCallId": "tc-1", "content": "status: completed",
+            "toolMeta": { "code": code, "executionId": execution, "status": "completed" },
+        }),
+        prompt: None,
+    }
+}
+
+/// Over a restart, what a read gave stays given and what nothing gave stays owed: the read task's notice, sent again, is not
+/// queued, and the one still in the queue is there for the next turn.
 #[tokio::test(start_paused = true)]
-async fn a_completion_a_wait_consumed_is_not_delivered_again() {
+async fn a_restart_neither_repeats_a_read_result_nor_loses_an_undelivered_one() {
     use mixdog_tools::exec::TaskNotifier;
     let rig = Rig::new();
-    let stage = Arc::new(tokio::sync::Notify::new());
-    let done = Arc::new(tokio::sync::Notify::new());
-    let (gate, signal) = (stage.clone(), done.clone());
-    let checks: Arc<Mutex<Vec<usize>>> = Arc::default();
-    let seen = checks.clone();
-    rig.set_script(Arc::new(move |run| {
-        let (gate, signal, seen) = (gate.clone(), signal.clone(), seen.clone());
+    rig.set_script(Arc::new(|run| {
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
-            signal.notify_one();
-            // Once the completion is queued, the run's wait returns that same task's end as its result row.
-            gate.notified().await;
-            let receipt_row = json!({
-                "role": "tool",
-                "toolCallId": "tc-1",
-                "content": "status: completed",
-                "toolMeta": { "code": "task-completion", "executionId": "job-42", "status": "completed" },
-            });
-            run.port
-                .commit_item(ItemCommit {
-                    iid: mixdog_core_api::ids::ItemId::from("itm-receipt"),
-                    role: Some("tool".into()),
-                    model: true,
-                    visible: true,
-                    body: receipt_row,
-                    prompt: None,
-                })
-                .await
-                .expect("commit receipt");
-            // ACP's answer point peeks; a loop boundary takes.
-            let peeked = run.port.peek_steers(drain(DrainStage::PreSend)).await.expect("peek").len();
-            lock(&seen).push(peeked);
-            let taken = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take").len();
-            lock(&seen).push(taken);
+            run.port.commit_item(read_row("task-completion", "job-read")).await.expect("commit receipt");
             RunOutcome::Completed(Default::default())
         })
     }));
     let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
+    let handle = start_with_session(&directory, json!({ "autoWakeCompletions": false })).await;
+    let id = handle.id.clone();
     turn(&handle, "build", "op-1").await;
-    done.notified().await;
-    directory.finished(&handle.id, "shell", "job-42", "completed", "job-42 finished.".into()).await;
-    eventually_on!(&[&handle.cell.stepped], || {
-        rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))).then_some(())
-    })
-    .await;
-    stage.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    assert_eq!(*lock(&checks), [0, 0], "no boundary delivers the consumed completion");
-    mixdog_rt::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(runs_started(&rig, &handle.id), 1, "nor does a turn of its own");
-    assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rig.wakes.delivered(&id, "job-read") == Some(true)).then_some(())).await;
+    directory.queue_completion_durably(&id, "shell", "job-owed", "completed", "job-owed finished.".into()).await.expect("queued");
+
+    let after = Rig::new();
+    after.set_script(echo());
+    for (_, record) in rig.store.records(&id) {
+        after.store.append_record(&id, record);
+    }
+    let restarted = SessionDirectory::new(after.deps());
+    let reopened = restarted.open_handle(&id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("reopen");
+    eventually_on!(&[&reopened.cell.stepped], || (reopened.recovered() && idle(&reopened)).then_some(())).await;
+    restarted.finished(&id, "shell", "job-read", "completed", "job-read finished.".into()).await;
+    let state = |execution: &str| (after.wakes.delivered(&id, execution), after.wakes.notification_queued(&id, execution));
+    assert_eq!(state("job-read"), (Some(true), Some(false)));
+    assert_eq!(state("job-owed"), (Some(false), Some(true)));
+    directory.shutdown().await;
+    restarted.shutdown().await;
+}
+
+/// A completion queued while the run goes on, then consumed by the run's own read of that task (the `task` tool's row, or the
+/// `agent` tool's): neither the run's next boundaries nor a turn of its own deliver it again.
+#[tokio::test(start_paused = true)]
+async fn a_completion_a_read_consumed_is_not_delivered_again() {
+    use mixdog_tools::exec::TaskNotifier;
+    for code in ["task-completion", mixdog_protocol::short_note::AGENT_VIEW] {
+        let rig = Rig::new();
+        let stage = Arc::new(tokio::sync::Notify::new());
+        let done = Arc::new(tokio::sync::Notify::new());
+        let (gate, signal) = (stage.clone(), done.clone());
+        let checks: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let seen = checks.clone();
+        rig.set_script(Arc::new(move |run| {
+            let (gate, signal, seen) = (gate.clone(), signal.clone(), seen.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                signal.notify_one();
+                // Once the completion is queued, the run's read returns that same task's end as its result row.
+                gate.notified().await;
+                run.port.commit_item(read_row(code, "job-42")).await.expect("commit receipt");
+                // ACP's answer point peeks; a loop boundary takes.
+                let peeked = run.port.peek_steers(drain(DrainStage::PreSend)).await.expect("peek").len();
+                lock(&seen).push(peeked);
+                let taken = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take").len();
+                lock(&seen).push(taken);
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, "build", "op-1").await;
+        done.notified().await;
+        directory.finished(&handle.id, "shell", "job-42", "completed", "job-42 finished.".into()).await;
+        eventually_on!(&[&handle.cell.stepped], || {
+            rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))).then_some(())
+        })
+        .await;
+        stage.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        assert_eq!(*lock(&checks), [0, 0], "no boundary delivers the consumed completion");
+        mixdog_rt::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(runs_started(&rig, &handle.id), 1, "nor does a turn of its own");
+        assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(rig.wakes.delivered(&handle.id, "job-42"), Some(true), "and a later read is told the conversation holds it");
+    }
 }
 
 /// `session-flow/steering.mjs:204` (`drainPendingSteering`, the desktop host's queue): every boundary takes each queued

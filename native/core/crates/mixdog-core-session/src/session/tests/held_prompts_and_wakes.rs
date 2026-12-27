@@ -2,14 +2,12 @@
 
 use super::*;
 
-/// A completion queued while a turn runs ends its active wait once with `WakeReason::Notification`, never refuses
-/// waits via `user_pending`, and never repeatedly releases subsequent waits while it stays queued. New user input
-/// ends a wait and holds subsequent waits off until a drain delivers it; the drain delivers both once and leaves
-/// nothing that ends or refuses a wait, nor a turn of its own for the completion.
+/// A completion queued while a turn runs ends no wait of it and refuses none (a held command stays held), and the drain
+/// after the wait delivers it. New user input ends the wait and holds subsequent waits off until a drain delivers it; the
+/// drain delivers both once and leaves nothing that ends or refuses a wait, nor a turn of its own for the completion.
 #[tokio::test(start_paused = true)]
-async fn a_queued_completion_ends_a_wait_once_and_input_holds_waits_until_delivered() {
+async fn a_queued_completion_ends_no_wait_and_input_ends_it_until_delivered() {
     use mixdog_tools::exec::TaskNotifier;
-    use mixdog_tools::exec::WakeReason;
     let rig = Rig::new();
     let wakes = rig.wakes.clone();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -36,22 +34,16 @@ async fn a_queued_completion_ends_a_wait_once_and_input_holds_waits_until_delive
                 lock(&record).push(step);
                 told.notify_waiters();
             };
-            let wait = wakes.begin(&thread);
+            let wait = wakes.watch_user_input(&thread);
             told.notify_waiters();
-            let first_reason = wait.released().await;
             opened.notified().await;
-            note(format!("completion queued: ended {} reason {:?} refused {}", wait.woken(), first_reason, wakes.user_pending(&thread)));
-            drop(wait);
-            // No-repeat: the same completion stays queued without a drain, so a new wait must not end at once.
-            let wait = wakes.begin(&thread);
-            note(format!("next wait: ended {}", wait.woken()));
-            let second_reason = wait.released().await;
-            assert_eq!(second_reason, WakeReason::UserInput);
-            note(format!("input: ended {} refused {} next ended {}", wait.woken(), wakes.user_pending(&thread), wakes.begin(&thread).woken()));
+            note(format!("completion queued: ended {} refused {}", wait.woken(), wakes.user_pending(&thread)));
+            wait.released().await;
+            note(format!("input: ended {} refused {} next ended {}", wait.woken(), wakes.user_pending(&thread), wakes.watch_user_input(&thread).woken()));
             drop(wait);
             let steers = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("take");
             lock(&given).extend(steers.into_iter().map(|steer| steer.content));
-            note(format!("delivered: refused {} next ended {}", wakes.user_pending(&thread), wakes.begin(&thread).woken()));
+            note(format!("delivered: refused {} next ended {}", wakes.user_pending(&thread), wakes.watch_user_input(&thread).woken()));
             RunOutcome::Completed(Default::default())
         })
     }));
@@ -65,18 +57,13 @@ async fn a_queued_completion_ends_a_wait_once_and_input_holds_waits_until_delive
     })
     .await;
     queued.notify_one();
-    eventually_on!(&[&progress], || (lock(&seen).len() == 2).then_some(())).await;
+    eventually_on!(&[&progress], || (lock(&seen).len() == 1).then_some(())).await;
     assert_eq!(turn(&handle, "next", "op-2").await["kind"], "queued");
-    eventually_on!(&[&progress], || (lock(&seen).len() == 4).then_some(())).await;
+    eventually_on!(&[&progress], || (lock(&seen).len() == 3).then_some(())).await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     assert_eq!(
         *lock(&seen),
-        [
-            "completion queued: ended true reason Notification(Some(\"job-7\")) refused false",
-            "next wait: ended false",
-            "input: ended true refused true next ended true",
-            "delivered: refused false next ended false",
-        ]
+        ["completion queued: ended false refused false", "input: ended true refused true next ended true", "delivered: refused false next ended false",]
     );
     let delivered = lock(&delivered).clone();
     assert_eq!(delivered.iter().filter(|content| **content == "next").count(), 1, "{delivered:?}");
@@ -86,12 +73,11 @@ async fn a_queued_completion_ends_a_wait_once_and_input_holds_waits_until_delive
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
 }
 
-/// A `later` prompt queued while a turn runs neither wakes an active passive wait nor sets `user_pending` to block
-/// new waits or suppress background completion wakes; it stays queued through `PreSend` and `Terminal` drains and
+/// A `later` prompt queued while a turn runs neither ends an active passive wait nor sets `user_pending` to block
+/// new waits; it stays queued through `PreSend` and `Terminal` drains, which still deliver a completion queued behind it, and
 /// starts as the next turn when the running turn ends.
 #[tokio::test(start_paused = true)]
 async fn a_later_prompt_neither_wakes_nor_blocks_passive_waits_and_runs_as_the_next_turn() {
-    use mixdog_tools::exec::WakeReason;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::SeqCst;
 
@@ -119,23 +105,21 @@ async fn a_later_prompt_neither_wakes_nor_blocks_passive_waits_and_runs_as_the_n
                 return RunOutcome::Completed(Default::default());
             }
             let thread = run.thread.clone();
-            let active = w.begin(&thread);
+            let active = w.watch_user_input(&thread);
             at.store(1, SeqCst);
             s.notify_waiters();
             g.notified().await;
 
             assert!(!active.woken(), "a later prompt must not wake an active passive wait");
             assert!(!w.user_pending(&thread), "a later prompt must not set user_pending");
-            let second = w.begin_for_task(&thread, Some("job-other"));
+            let second = w.watch_user_input(&thread);
             assert!(!second.woken(), "a later prompt must not release a newly started wait");
             drop(second);
 
             at.store(2, SeqCst);
             s.notify_waiters();
-            let reason = tokio::time::timeout(Duration::from_secs(5), active.released())
-                .await
-                .expect("a completion must still wake a wait while a later prompt is held");
-            assert_eq!(reason, WakeReason::Notification(Some("job-1".into())));
+            g.notified().await;
+            assert!(!active.woken(), "a completion behind it must not either");
             drop(active);
 
             let pre = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend drain");
@@ -174,6 +158,7 @@ async fn a_later_prompt_neither_wakes_nor_blocks_passive_waits_and_runs_as_the_n
 
     eventually_on!(&[&stage], || (reached.load(SeqCst) >= 2).then_some(())).await;
     directory.queue_completion_durably(&handle.id, "shell", "job-1", "completed", "job-1 finished.".into()).await.unwrap();
+    gate.notify_one();
 
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && lock(&started).len() == 2).then_some(())).await;
     let pre = lock(&drained_presend).clone();
@@ -185,12 +170,11 @@ async fn a_later_prompt_neither_wakes_nor_blocks_passive_waits_and_runs_as_the_n
 }
 
 /// Promoting a held `later` prompt ("Send now") still works: `turn/steer` promotes it to `now`, wakes an active
-/// passive wait with `WakeReason::UserInput`, and delivers it into the running turn; `turn/takeover` interrupts the
+/// passive wait, and delivers it into the running turn; `turn/takeover` interrupts the
 /// running turn and starts the held prompt as the next turn.
 #[tokio::test(start_paused = true)]
 async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts_it_next() {
     use mixdog_core_api::ids::QueuedId;
-    use mixdog_tools::exec::WakeReason;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::SeqCst;
 
@@ -215,7 +199,7 @@ async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts
             match text.as_str() {
                 "work-1" => {
                     let thread = run.thread.clone();
-                    let active = w.begin(&thread);
+                    let active = w.watch_user_input(&thread);
                     at.store(1, SeqCst);
                     s.notify_waiters();
                     g.notified().await;
@@ -223,9 +207,7 @@ async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts
                     assert!(!w.user_pending(&thread), "held later prompt must not set user_pending before promotion");
                     at.store(2, SeqCst);
                     s.notify_waiters();
-                    let reason =
-                        tokio::time::timeout(Duration::from_secs(5), active.released()).await.expect("promoting a held later prompt must wake active wait");
-                    assert_eq!(reason, WakeReason::UserInput);
+                    tokio::time::timeout(Duration::from_secs(5), active.released()).await.expect("promoting a held later prompt must wake active wait");
                     assert!(w.user_pending(&thread), "promoted prompt sets user_pending until delivered");
                     drop(active);
                     let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend drain");
@@ -846,106 +828,4 @@ async fn routine_later_firing_during_a_stopped_turn_is_not_held_by_stop() {
     assert_eq!(*lock(&started), vec!["work-1", "Check the build"], "an unattended turn's end must not run what the user stopped");
     assert_eq!(handle.cell.queue.load().len(), 1);
     directory.shutdown().await;
-}
-
-/// Regression: a sibling entering its wait and consuming a published completion at entry must not swallow
-/// the wake of another sibling already waiting — both via entry broadcast and when the actor broadcasts after
-/// the entry already marked the queue id consumed.
-#[tokio::test(start_paused = true)]
-async fn sibling_claiming_completion_at_entry_does_not_suppress_waking_active_sibling() {
-    use mixdog_core_ports::ports::threads::ThreadState;
-    use mixdog_tools::exec::WakeReason;
-    let rig = Rig::new();
-    let wakes = rig.wakes.clone();
-    let stage = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reasons: Arc<Mutex<Vec<Option<WakeReason>>>> = Arc::default();
-    let drained: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
-
-    let (w, s, g, at, counted, r, d) = (wakes.clone(), stage.clone(), gate.clone(), reached.clone(), runs.clone(), reasons.clone(), drained.clone());
-    rig.set_script(Arc::new(move |run| {
-        let (w, s, g, at, r, d) = (w.clone(), s.clone(), g.clone(), at.clone(), r.clone(), d.clone());
-        let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
-        Box::pin(async move {
-            if !first {
-                return RunOutcome::Completed(Default::default());
-            }
-            run.port.input_durable().await.expect("input durable");
-            let thread = run.thread.clone();
-
-            // Part A: A is already waiting; B enters after publication and claims the notification at entry -> both wake.
-            let wait_a = w.begin_for_task(&thread, Some("task-a"));
-            at.store(1, std::sync::atomic::Ordering::SeqCst);
-            s.notify_waiters();
-            g.notified().await;
-            let wait_b = w.begin_for_task(&thread, Some("task-b"));
-            lock(&r).push(wait_b.reason());
-            lock(&r).push(wait_a.reason());
-            drop(wait_b);
-            drop(wait_a);
-
-            // Part B: A2 is waiting while a durable completion's qid is already marked consumed by an entry claim
-            // before the actor broadcasts; once unblocked, the actor still broadcasts and wakes A2, and does not repeat.
-            let wait_a2 = w.begin_for_task(&thread, Some("task-a2"));
-            at.store(2, std::sync::atomic::Ordering::SeqCst);
-            s.notify_waiters();
-            let a2_reason =
-                super::super::testing::awaiting_for(Duration::from_secs(5), || "actor broadcast after the entry claim".into(), wait_a2.released()).await;
-            lock(&r).push(Some(a2_reason));
-            drop(wait_a2);
-
-            let repeat = w.begin(&thread);
-            lock(&r).push(repeat.reason());
-            drop(repeat);
-
-            let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend drain");
-            lock(&d).extend(steers);
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-
-    let directory = Arc::new(SessionDirectory::new(rig.deps()));
-    let threads = crate::session::thread_state::SessionThreads::new(directory.clone());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "batch work", "op-1").await;
-    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 1 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
-
-    // Part A: publish a completion into cell.wake (exact state after refresh_wake_state, before actor broadcast).
-    {
-        let mut wake = handle.cell.wake.lock().unwrap();
-        wake.notifications = vec![("qid-entry-race".into(), Some("job-peer".into()))];
-    }
-    gate.notify_one();
-
-    // Part B: hold route so job-2 is durable without broadcasting yet, then mark qid-2 consumed (as if B took it
-    // at entry before broadcast) and release the route hold so the actor runs sync_wake_pending.
-    eventually_on!(&[&stage], || (reached.load(std::sync::atomic::Ordering::SeqCst) >= 2 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
-    let mut hold = serde_json::Map::new();
-    hold.insert("pendingRoute".into(), json!({ "provider": "p", "model": "next-m" }));
-    threads.patch_header(&handle.id, hold, Vec::new()).await.expect("hold route");
-    directory.queue_completion_durably(&handle.id, "shell", "job-2", "completed", "job-2 finished.".into()).await.unwrap();
-    let qid_2 =
-        handle.cell.queue.load().iter().find(|q| q.entry.get("executionId").and_then(Value::as_str) == Some("job-2")).expect("job-2 queued").qid.clone();
-    handle.cell.wake.lock().unwrap().consumed.insert(qid_2);
-
-    let mut clear = serde_json::Map::new();
-    clear.insert("pendingRoute".into(), Value::Null);
-    threads.patch_header(&handle.id, clear, Vec::new()).await.expect("clear route");
-
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    assert_eq!(
-        *lock(&reasons),
-        vec![
-            Some(WakeReason::Notification(Some("job-peer".into()))),
-            Some(WakeReason::Notification(Some("job-peer".into()))),
-            Some(WakeReason::Notification(Some("job-2".into()))),
-            None,
-        ]
-    );
-    let delivered = lock(&drained).clone();
-    assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].mode, SteerMode::TaskNotification);
-    assert_eq!(delivered[0].content, "job-2 finished.");
 }

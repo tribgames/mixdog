@@ -34,6 +34,8 @@ use super::util::refused;
 use super::util::spec_from_def;
 use super::util::text;
 
+/// What a read shows in place of a report the conversation holds already.
+const ALREADY_GIVEN: &str = "(already given to you; agent read with output:\"tail\" prints it again)";
 const ROSTER_TAIL: usize = 5;
 const ROSTER_MATCH_CAP: usize = 25;
 
@@ -113,6 +115,20 @@ pub struct TaskView {
     pub result: Option<TaskResult>,
     /// The background commands its agent still has running although it is idle ([`WorkerRow::commands`]).
     pub commands: Vec<String>,
+    /// `Some` only on a view that stands for the report of the work it shows.
+    pub report: Option<TaskReport>,
+}
+
+/// The report a read stands for, its reader being the one it goes to.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct TaskReport {
+    /// The executions through which the reader may hold the result already. The read counts as the delivery of the first, which
+    /// is not sent after it.
+    pub executions: Vec<String>,
+    /// How the work ended.
+    pub status: String,
+    /// What the report tells beyond the view's result.
+    pub rest: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -483,6 +499,10 @@ pub fn render_task(v: &TaskView, include_diagnostics: bool) -> String {
             })),
         }
     }
+    if let Some(rest) = v.report.as_ref().map(|report| report.rest.as_str()).filter(|rest| !rest.is_empty()) {
+        lines.push(String::new());
+        lines.push(rest.to_owned());
+    }
     lines.join("\n")
 }
 
@@ -688,7 +708,7 @@ impl Tool for AgentTool {
         // Once copy creation, destination apply, or copy removal has begun inside `execute`,
         // cancellation takes effect only at safe phase boundaries inside the port so we never
         // drop a half-written destination or stranded worktree mid-await.
-        let reply = if runs_to_completion {
+        let mut reply = if runs_to_completion {
             self.port.execute(request).await?
         } else {
             tokio::select! {
@@ -697,8 +717,26 @@ impl Tool for AgentTool {
                 r = self.port.execute(request) => r?,
             }
         };
+        let mut meta = serde_json::json!({ "code": mixdog_protocol::short_note::AGENT_VIEW });
+        if let AgentReply::Task { view, .. } = &mut reply
+            && let Some(report) = &view.report
+        {
+            let mut given = false;
+            if args.get("output").and_then(Value::as_str) != Some("tail") {
+                for execution in &report.executions {
+                    given = given || self.facts.result_delivered(&ctx.thread_id, execution).await;
+                }
+            }
+            if given {
+                view.report = None;
+                view.result = view.result.take().map(|_| TaskResult::Content(ALREADY_GIVEN.to_owned()));
+            } else if let Some(execution) = report.executions.first() {
+                meta["executionId"] = Value::String(execution.clone());
+                meta["status"] = Value::String(report.status.clone());
+            }
+        }
         let mut answer = text(render(&reply, &clean(args.get("tag"))))?;
-        answer.meta = Some(serde_json::json!({ "code": mixdog_protocol::short_note::AGENT_VIEW }));
+        answer.meta = Some(meta);
         Ok(answer)
     }
 }

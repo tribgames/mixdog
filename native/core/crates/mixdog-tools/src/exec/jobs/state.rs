@@ -94,7 +94,7 @@ pub(super) struct JobState {
     pub(super) finished_at: Option<tokio::time::Instant>,
     /// The tool call returned while the process kept running.
     pub(super) detached: bool,
-    /// The unseen output at completion, returned once by the next read until acknowledged.
+    /// The unseen output at completion, returned by the next read until its owner has it ([`Job::pending_completion_output`]).
     pub(super) completion_output: Option<SharedText>,
     /// Pre-rendered tail replay for a finished detached job whose raw stream buffers were released.
     pub(super) finished_tail: Option<FinishedTail>,
@@ -411,13 +411,18 @@ impl Job {
         self.state().survivor_successor.clone()
     }
 
+    /// Whether a survivors task keeps its command's output, the command having been a task itself.
+    pub(crate) fn keeps_output(&self) -> bool {
+        self.state().finished_tail.is_some()
+    }
+
     /// The result body of a survivors task read: its command's output as last read, where the command was a task itself (a
     /// foreground one gave its output with the call). Once the last process ended there is nothing new, except for an explicit
-    /// tail; Node renders a body whenever a result object exists, and only a natural end has one (`readShellTaskOutput` with no
-    /// log paths: `(no new output)`, `(no output)` for an explicit tail).
-    pub(crate) fn survivor_body(&self, tail: bool) -> String {
+    /// tail or a result still `owed`; Node renders a body whenever a result object exists, and only a natural end has one
+    /// (`readShellTaskOutput` with no log paths: `(no new output)`, `(no output)` for an explicit tail).
+    pub(crate) fn survivor_body(&self, tail: bool, owed: bool) -> String {
         let state = self.state();
-        if let Some(kept) = state.finished_tail.as_ref().filter(|_| tail || !state.finished) {
+        if let Some(kept) = state.finished_tail.as_ref().filter(|_| tail || owed || !state.finished) {
             return kept.body.as_str().to_owned();
         }
         if !state.survivor_result {
@@ -828,7 +833,6 @@ impl Job {
             let was_delivered = state.acknowledged || state.notice_sent;
             state.acknowledged = true;
             state.undeliverable = false;
-            state.completion_output = None;
             !was_delivered
         };
         if changed {
@@ -864,10 +868,11 @@ impl Job {
         }
     }
 
-    /// The remainder a finished job's completion notice carries, once.
-    pub fn pending_completion_output(&self) -> Option<String> {
+    /// The remainder a finished job's completion notice carries. A read gives it once, and again while it is `owed`: the owner's
+    /// conversation does not hold it, whatever was sent.
+    pub fn pending_completion_output(&self, owed: bool) -> Option<String> {
         let state = self.state();
-        if state.finished && !state.acknowledged { state.completion_output.as_ref().map(|output| output.as_str().to_owned()) } else { None }
+        if state.finished && (owed || !state.acknowledged) { state.completion_output.as_ref().map(|output| output.as_str().to_owned()) } else { None }
     }
 
     /// How long a running job has been silent, as a warning once past the threshold:

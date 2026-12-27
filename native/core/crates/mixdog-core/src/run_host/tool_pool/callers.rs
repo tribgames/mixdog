@@ -179,4 +179,8 @@ impl CallerFacts for ThreadCallers {
     async fn user_available(&self, thread: &ThreadId) -> bool {
         matches!(self.header(thread).await, Ok(Some(header)) if !approval_implicit(&header))
     }
+
+    async fn result_delivered(&self, thread: &ThreadId, execution: &str) -> bool {
+        matches!(self.header(thread).await, Ok(Some(header)) if mixdog_store::completion_receipts::delivered(&header, execution))
+    }
 }

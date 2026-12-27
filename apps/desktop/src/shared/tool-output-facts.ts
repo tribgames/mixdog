@@ -370,6 +370,8 @@ export const TOOL_ACTIVITY_MODEL_INSTRUCTION: Array<Array<string | RegExp>> = [
     'Wait ceiling reached; task still running. If periodic reports were requested, write the user-facing report now, then call task wait for the next interval; otherwise continue independent work or end the turn.',
   ],
   ['(no result body — use read for full output)'],
+  ['(already given to you; task read with output:"tail" prints it again)'],
+  ['(already given to you; agent read with output:"tail" prints it again)'],
 ];
 const GUIDANCE_TRUNCATED_MIN = 50;
 const GUIDANCE_TRUNCATED_MAX = 80;

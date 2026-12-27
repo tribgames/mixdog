@@ -13,6 +13,7 @@ use mixdog_tools::orch::agent::AgentReply;
 use mixdog_tools::orch::agent::AgentRequest;
 use mixdog_tools::orch::agent::ClosedView;
 use mixdog_tools::orch::agent::HideFailed;
+use mixdog_tools::orch::agent::TaskReport;
 use mixdog_tools::orch::agent::TaskResult;
 use mixdog_tools::orch::agent::TaskView;
 use mixdog_tools::orch::agent::validate_isolation_args;
@@ -598,7 +599,9 @@ impl AgentRuntime {
 
     async fn read_job(&self, args: &Value, scope: &Scope) -> Result<AgentReply, String> {
         let mut job = self.deps.views.get_job_or_worker(args, scope, true).await?;
+        // A view that names its turn holds that turn's kept result already.
         if job.task_id.is_none()
+            && job.view.report.is_none()
             && let Some(handoff) = self.deps.sessions.read_session_handoff(job.session_id.as_deref().unwrap_or_default()).await
             && !handoff.is_empty()
         {
@@ -609,6 +612,9 @@ impl AgentRuntime {
             && let Some(TaskResult::Content(text)) = &mut job.view.result
         {
             *text = self.deps.sessions.redact_text(job.session_id.as_deref().unwrap_or_default(), std::mem::take(text));
+        }
+        if let (Some(task_id), Some(reader), Some(status)) = (job.task_id.clone(), scope.caller_session_id.as_deref(), job.view.status.clone()) {
+            job.view.report = self.deps.tasks.report_read(&task_id, reader).map(|rest| TaskReport { executions: vec![task_id], status, rest });
         }
         Ok(AgentReply::Task { view: job.view, diagnostics: true })
     }

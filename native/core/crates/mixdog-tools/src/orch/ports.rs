@@ -16,6 +16,11 @@ pub trait CallerFacts: Send + Sync {
 
     /// Whether a user can answer a question put to this thread now.
     async fn user_available(&self, thread: &ThreadId) -> bool;
+
+    /// Whether this thread's stored conversation holds the result of `execution` already.
+    async fn result_delivered(&self, _thread: &ThreadId, _execution: &str) -> bool {
+        false
+    }
 }
 
 /// What a heartbeat turn is told when it tries to hand work off.

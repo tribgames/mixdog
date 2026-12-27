@@ -71,7 +71,6 @@ impl SessionActor {
                 Effect::Decided(_) => {}
                 // The draft is what recovers the run when its records do not land: it is written still.
                 Effect::Draft(write, ack) => self.draft_push(write, ack),
-                Effect::WakeNotification { .. } => {}
                 Effect::ChainUndo { before, after } => self.cell.turn_chain.undo(before, &after),
                 Effect::SteerCommit(undo) => self.undo_steer_commit(*undo),
             }

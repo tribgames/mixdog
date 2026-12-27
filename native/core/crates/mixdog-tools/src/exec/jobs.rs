@@ -2161,15 +2161,13 @@ mod tests {
         assert!(!at_end.truncated && at_end.text.is_empty() && at_end.offset == full_view.next_offset);
 
         // Completion and tail reads match the un-released reference byte for byte.
-        assert_eq!(job.pending_completion_output().as_deref(), Some(expected_completion.as_str()));
+        assert_eq!(job.pending_completion_output(false).as_deref(), Some(expected_completion.as_str()));
         assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail);
         assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, digest: true, ..ReadOptions::default() }), expected_tail_digest);
 
-        let before_ack_bytes = job.state().retained_output_bytes();
         job.acknowledge();
-        assert!(job.state().completion_output.is_none(), "acknowledge must release completion_output");
-        assert!(job.state().retained_output_bytes() < before_ack_bytes, "acknowledge must free distinct completion_output");
-        assert!(job.pending_completion_output().is_none());
+        assert!(job.pending_completion_output(false).is_none());
+        assert_eq!(job.pending_completion_output(true).as_deref(), Some(expected_completion.as_str()), "an owed result is still given");
         assert_eq!(job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() }), "(no new output)");
         assert_eq!(job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), expected_tail);
         assert_eq!(job.read_viewer_output(0), full_view);

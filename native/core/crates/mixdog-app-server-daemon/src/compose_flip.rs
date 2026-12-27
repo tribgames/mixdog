@@ -5127,6 +5127,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         .bind(Arc::new(mixdog_core_session::session::completion_holders::ProducerHolds {
             registry: agent_registry.clone(),
             board: job_board.clone(),
+            calls: call_board.clone(),
             shells: b.exec.clone(),
         }))
         .map_err(|_| ComposeError::AlreadyBound("completion holders"))?;

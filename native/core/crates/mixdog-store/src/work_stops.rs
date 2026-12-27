@@ -2,7 +2,8 @@
 //! `work_stop` record (FORMAT.md §5.2) folds into the header, as completion receipts do, so the store's fold and the session's
 //! fold share one owner of it:
 //! - `stoppedWork` maps every identity the stopped work could run or be recreated through (`work:`, `queue:`, `submission:`) to
-//!   its Stop. It is a terminal receipt that outlives the queue entry and is never aged out.
+//!   its Stop. It is a terminal receipt that outlives the queue entry and is never aged out; only a result the model gets after
+//!   all takes its `queue:` identity out, the completion's own receipt standing in for it.
 //! - `owedStops` holds each Stop's body until its `settled` record says the owed outcome (the hand-back, or the cancelled
 //!   outcome) is final: what a restart finishes.
 //!
@@ -47,6 +48,15 @@ pub fn queues(body: &Value) -> Vec<String> {
 /// The Stop that made `identity` terminal, if one did.
 pub fn stopped<'h, H: HeaderMap + ?Sized>(header: &'h H, identity: &str) -> Option<&'h str> {
     header.value(STOPPED).and_then(Value::as_object).and_then(|stopped| stopped.get(identity)).and_then(Value::as_str)
+}
+
+/// `identity` is terminal by its own end from now on, no longer by the Stop.
+pub(crate) fn thaw<H: HeaderMap + ?Sized>(header: &mut H, identity: &str) {
+    if stopped(header, identity).is_some()
+        && let Some(stopped) = header.value_mut(STOPPED).and_then(Value::as_object_mut)
+    {
+        stopped.shift_remove(identity);
+    }
 }
 
 /// The Stops whose outcome is still owed, with their bodies, in record order.
@@ -152,6 +162,24 @@ mod tests {
         // The checkpoint carries the header, so a reopened fold keeps both.
         let state = settled.checkpoint_state();
         assert_eq!(super::stopped(&state.header, &queued("completion_a")), Some("stop-1"));
+    }
+
+    /// A result the model reads after a Stop froze its notice counts as given from then on; the stopped work stays stopped.
+    #[test]
+    fn a_result_read_after_a_stop_froze_its_notice_is_given() {
+        use crate::completion_receipts::delivered;
+        let qid = crate::completion_receipts::queue_id("task-a", "");
+        let body = json!({ "work": [qid], "queues": [qid], "submissions": [], "disposition": "cancelled" });
+        let read = json!({
+            "k": "item", "iid": "i", "role": "tool", "form": "message", "model": true, "visible": true, "refs": [],
+            "body": { "inline": { "role": "tool", "content": "done", "toolMeta": { "code": "task-completion", "executionId": "task-a", "status": "completed" } } }
+        });
+        let mut records = vec![enqueue(&qid), stop("stop-1", WorkStopPhase::Stopped, Some(body))];
+        assert!(!delivered(&fold(&records).header, "task-a"), "frozen, never read");
+        records.push(serde_json::from_value(read).expect("an item record"));
+        let read = fold(&records);
+        assert!(delivered(&read.header, "task-a"));
+        assert_eq!(super::stopped(&read.header, &work(&qid)), Some("stop-1"));
     }
 
     #[test]

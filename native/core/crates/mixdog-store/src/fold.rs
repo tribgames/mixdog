@@ -354,7 +354,7 @@ impl Fold {
             }
             Effect::Item { visible, receipt } => {
                 if let Some(qid) = receipt {
-                    crate::completion_receipts::record(&mut self.header, &qid);
+                    crate::completion_receipts::give(&mut self.header, &qid);
                     self.queue.retain(|q| q.qid != qid);
                 }
                 self.live.push((pos.ordinal, visible));
@@ -409,7 +409,7 @@ impl Fold {
             }
             Effect::Dequeued { qid, delivered } => {
                 if delivered && crate::completion_receipts::is_queue_id(&qid) {
-                    crate::completion_receipts::record(&mut self.header, &qid);
+                    crate::completion_receipts::give(&mut self.header, &qid);
                 }
                 self.queue.retain(|q| q.qid != qid);
             }
