@@ -71,6 +71,10 @@ export type RoomSize = 'tight' | 'slim' | 'full';
 export interface RoomEdges {
   /** What of the room's width is not the page's, on a desktop: its edges, and the scrollbar's room. */
   beside: number;
+  /** The same on a phone; 32 unless said. */
+  besidePhone?: number;
+  /** A phone's page narrower than this is a small one; none is unless said. */
+  small?: number;
   /** As far as a page grows. */
   wide?: number;
   high?: number;
@@ -79,7 +83,7 @@ export interface RoomEdges {
 /** The room under the title, and the page in it. */
 function StatsRoom({
   phone,
-  edges: { beside, wide = Number.POSITIVE_INFINITY, high = Number.POSITIVE_INFINITY },
+  edges: { beside, besidePhone = 32, small: least = 0, wide = Number.POSITIVE_INFINITY, high = Number.POSITIVE_INFINITY },
   onSize,
   children,
 }: {
@@ -106,22 +110,25 @@ function StatsRoom({
   // Windows of about 800 and 990 px: the menu beside the page takes 240 of them.
   const tight = phone || (size.width > 0 && size.width < 660);
   const slim = !tight && size.width < 780;
+  const small = phone && size.width - besidePhone < least;
   useLayoutEffect(() => onSize(tight ? 'tight' : slim ? 'slim' : 'full'), [onSize, tight, slim]);
   const layout = useMemo<StatsLayout>(
     () => ({
       phone,
+      small,
       tight,
       slim,
-      width: Math.max(0, Math.min(wide, size.width - (phone ? 32 : beside))),
+      width: Math.max(0, Math.min(wide, size.width - (phone ? besidePhone : beside))),
       height: Math.min(high, size.height),
     }),
-    [phone, tight, slim, size, beside, wide, high]
+    [phone, small, tight, slim, size, beside, besidePhone, wide, high]
   );
   return (
     <div
       ref={room}
       className="pubstats-room"
       data-phone={phone ? '' : undefined}
+      data-small={small ? '' : undefined}
       data-tight={tight ? '' : undefined}
       data-slim={slim ? '' : undefined}
     >
@@ -201,6 +208,8 @@ export function useStatsContent({
   const answer = bare && longest === undefined ? undefined : found;
   const isCollecting = bare && typeof longest === 'object' && !hasAny(longest);
   const isElsewhere = bare && (typeof longest === 'object' ? has(longest) : !hasAny(found));
+  /** The page has nothing but a word in its middle. */
+  const isEmpty = typeof answer === 'string' || (bare && answer !== undefined);
   // Another period takes the place of the one in sight once it is there.
   const held = useRef<{ figures: StatsFigures; days: StatsPeriod } | null>(null);
   if (typeof answer === 'object') held.current = { figures: answer, days };
@@ -221,12 +230,12 @@ export function useStatsContent({
   ];
 
   // A page is there once any period that was read has something for it; until one was, all of them are.
-  const answers = STATS_PERIODS.map((one) => figures.of(one))
-    .filter((one) => one !== undefined && one !== 'offline')
-    // A period with nothing tells nothing of the pages before the longest one has.
-    .filter((one) => longest !== undefined || one === 'few' || hasAny(one));
+  const read = STATS_PERIODS.map((one) => figures.of(one))
+    .filter((one) => typeof one === 'object')
+    // A period with nothing tells nothing of the pages before the longest one was read.
+    .filter((one) => typeof longest === 'object' || hasAny(one));
   const isOffered = ({ id, has }: MenuPage) =>
-    id === 'dashboard' || id === page || !answers.length || answers.some((one) => typeof one === 'object' && has(one));
+    id === 'dashboard' || id === page || !read.length || read.some((one) => has(one));
 
   const goTo = (next: PageId) => {
     setPage(next);
@@ -253,7 +262,8 @@ export function useStatsContent({
     if (answer && isCollecting) return collecting();
     if (answer && isElsewhere) return <Empty text={t('No data in this period')} />;
     const known = answer === 'few' ? null : shown?.figures;
-    if (!known && page !== 'dashboard') return collecting();
+    // Before anything that was chosen: it is not what leaves the page empty.
+    if (page !== 'dashboard' && !(known && has(known))) return collecting();
     if (choices.includes('models') && models === 'ready' && ready && !routes.connected) {
       return (
         <Empty
@@ -429,5 +439,5 @@ export function useStatsContent({
       </LoadingContext.Provider>
     </StatsRoom>
   );
-  return { page, goTo, title, hint, isOffered, isCollecting, choices, choose, size, room };
+  return { page, goTo, title, hint, isOffered, isEmpty, choices, choose, size, room };
 }
