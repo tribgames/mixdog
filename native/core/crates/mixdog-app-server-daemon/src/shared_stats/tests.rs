@@ -842,7 +842,8 @@ async fn leaving_sends_nothing_more_and_joining_again_goes_on_with_the_ticket() 
     assert_eq!((rig.stored("share:out:").len(), rig.stored("share:row:").len()), (1, 2), "kept, and nothing more is counted");
     assert!(rig.stored("share:ctl:state").is_empty());
     rig.pass(DAY).await;
-    assert_eq!((rig.server.seen.lock().unwrap().len(), rig.house.preview().await.unwrap()), (asked, None));
+    assert_eq!(rig.house.preview().await.unwrap(), None);
+    assert_eq!(rig.server.seen.lock().unwrap().len(), asked);
 
     // The day that was told whole is not told again; the one whose report waited, and the one of leaving, are.
     let told_since = |from: usize| {

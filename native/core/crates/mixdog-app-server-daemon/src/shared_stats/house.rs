@@ -234,7 +234,7 @@ enum Step {
     /// For the consent of this epoch.
     Ticket(String),
     Report {
-        state: State,
+        state: Box<State>,
         ticket: Ticket,
         report: Report,
     },
@@ -304,7 +304,7 @@ fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, rout
         // One that was answered is another's. One that broke off, or was given up, may be the task's: nothing tells.
         let unused = row.failed && row.tokens.is_none() && row.usd.is_none_or(|usd| usd == 0.0);
         let answered = !abandoned && row.request && !row.failed;
-        return (!answered && !unused).then(|| Counted { role, turn, request: false, ..row });
+        return (!answered && !unused).then_some(Counted { role, turn, request: false, ..row });
     }
     let sent = began.sent.as_ref().filter(|(provider, model, _)| *provider == row.provider && *model == model_key(&row.model));
     let effort = sent.map_or(row.effort, |(.., effort)| effort.clone());
@@ -324,7 +324,7 @@ fn next_step(control: &Control, now: i64) -> Option<Step> {
     let state = control.state.clone()?;
     let Some(ticket) = state.ticket.clone() else { return Some(Step::Ticket(state.epoch)) };
     let (day, report) = control.reports.iter().find(|(_, report)| report.due <= now)?;
-    Some(Step::Report { state, ticket, report: Report::Closed(*day, report.clone()) })
+    Some(Step::Report { state: Box::new(state), ticket, report: Report::Closed(*day, report.clone()) })
 }
 
 impl House {
@@ -968,7 +968,7 @@ impl House {
                     new_ticket = true;
                     self.ask_ticket(epoch, control.retry).await?
                 }
-                Step::Report { state, ticket, report } => self.send(state, ticket, report, control.retry, new_ticket).await?,
+                Step::Report { state, ticket, report } => self.send(*state, ticket, report, control.retry, new_ticket).await?,
             };
             if !goes_on {
                 break;
@@ -984,7 +984,8 @@ impl House {
         let Some(ticket) = state.ticket.clone() else { return Ok(None) };
         let day = told.day;
         let revision = self.write(move |conn| share::revise(conn, &epoch, day, last)).await?;
-        Ok(revision.map(|revision| Step::Report { state, ticket, report: Report::Open(Told { revision, ..told }) }))
+        let report = |revision| Report::Open(Told { revision, ..told });
+        Ok(revision.map(|revision| Step::Report { state: Box::new(state), ticket, report: report(revision) }))
     }
 
     fn proof(ticket: &Ticket) -> Vec<(String, String)> {
