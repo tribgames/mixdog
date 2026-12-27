@@ -480,7 +480,15 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
     /// The look at the tree that `table`, read just now, gives.
     pub(crate) fn observe_in(&self, table: &io::Result<Table>) -> Observation {
         let observation = match table {
-            Ok(table) => self.tracker().observe(table, self.reaped.load(Ordering::Acquire)),
+            Ok(table) => {
+                let mut tracker = self.tracker();
+                let observation = tracker.observe(table, self.reaped.load(Ordering::Acquire));
+                if observation == Observation::Gone {
+                    // Asked again one by one: a newer look may have met a process this table was read too early to show.
+                    tracker.tracked.retain(|identity| !self.ended(identity));
+                }
+                observation
+            }
             Err(_) => Observation::Unknown,
         };
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = match &observation {
