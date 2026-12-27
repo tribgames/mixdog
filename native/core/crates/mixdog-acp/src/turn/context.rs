@@ -215,12 +215,27 @@ impl Pictures {
 /// What a turn's owner hears of each tool result: its card diff, where it has one.
 pub type ToolResultHook = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
+#[must_use]
+pub(crate) struct Compacting<'a>(&'a TurnContext);
+
+impl Drop for Compacting<'_> {
+    fn drop(&mut self) {
+        self.0.mark(|progress, now| progress.compaction(false, now));
+    }
+}
+
 impl TurnContext {
     pub(super) fn mark(&self, change: impl FnOnce(&mut RunProgress, i64)) {
         if let Some(progress) = &self.progress {
             let now = (self.now_ms)();
             progress.send_modify(|progress| change(progress, now));
         }
+    }
+
+    /// Marks a compaction until the guard drops: the summary has a limit of its own, longer than a silent agent is given.
+    pub(crate) fn compacting(&self) -> Compacting<'_> {
+        self.mark(|progress, now| progress.compaction(true, now));
+        Compacting(self)
     }
 
     pub(crate) fn settle_progress(&self, end: &TurnEnd) {

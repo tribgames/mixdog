@@ -138,7 +138,7 @@ pub struct CompactSettings {
     /// The session's last measured context footprint when the run starts (`session.lastContextTokens`);
     /// `None` when it has none or it was invalidated.
     pub last_context_tokens: Option<u64>,
-    /// `handoffTimeoutMs`'s stated part: how long a pass's summary may take. `None`: the 300 s ceiling.
+    /// `handoffTimeoutMs`'s stated part: how long a pass's summary may take. `None`: the 10-minute default.
     pub handoff_timeout_ms: Option<u64>,
 }
 

@@ -2,6 +2,82 @@
 
 use super::*;
 
+/// A turn over `progress`, whose summary takes the 10 minutes it may, and what a worker's watchdog says of it: at the summary's end,
+/// just after it, and once the idle window has passed since.
+fn slow_summary(progress: mixdog_core_run::run_host::progress::RunProgress) -> (Turns, Arc<Mutex<Vec<Option<String>>>>) {
+    use mixdog_agent::agent_tool::progress::stale_report;
+    use mixdog_agent::agent_tool::watchdog::{AgentKind, Overrides, resolve_policy};
+    let policy = resolve_policy(AgentKind { name: Some("worker"), ..AgentKind::default() }, Overrides::default(), &|_: &str| None);
+    let (progress, watched) = tokio::sync::watch::channel(progress);
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(10_000));
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let verdict = {
+        let (clock, said) = (clock.clone(), said.clone());
+        move |later: i64| {
+            let at = clock.load(Ordering::SeqCst) + later;
+            let snapshot = watched.borrow().snapshot(at).expect("the turn's progress");
+            said.lock().unwrap().push(stale_report(&snapshot, at, &policy));
+        }
+    };
+    let (during, after, summarizing) = (verdict.clone(), verdict, clock.clone());
+    let turns = Turns {
+        summary: Some(Ok("SLOW_SUMMARY")),
+        progress: Some(progress),
+        clock: Some(clock),
+        on_summary: Some(Arc::new(move || {
+            summarizing.fetch_add(600_000, Ordering::SeqCst);
+            during(0);
+        })),
+        after_summary: Some(Arc::new(move || {
+            after(0);
+            after(policy.idle_stale_ms + 1);
+        })),
+        ..Turns::default()
+    };
+    (turns, said)
+}
+
+fn assert_watched_outside_the_summary_alone(said: &Mutex<Vec<Option<String>>>) {
+    let said = said.lock().unwrap();
+    assert!(matches!(said.as_slice(), [None, None, Some(_), ..]), "{said:?}");
+}
+
+/// A route hop from the loop leaves the failed request's progress live: the hand-over's summary is not read as that request's silence.
+#[tokio::test]
+async fn a_hand_over_after_a_route_hop_outlasts_the_watchdog() {
+    let mut progress = mixdog_core_run::run_host::progress::RunProgress::default();
+    progress.ask_start(1_000);
+    progress.stage_change("requesting", 1_000);
+    let (turns, said) = slow_summary(progress);
+    let end = World::new(&[]).ask(&Surface::default(), "whoami", turns).await;
+    assert!(completed_text(&end).contains("SLOW_SUMMARY"), "{end:?}");
+    assert_watched_outside_the_summary_alone(&said);
+}
+
+/// A continuation round starts on the progress the round before it settled: the compaction before its prompt is not read as idleness.
+#[tokio::test]
+async fn a_continuation_rounds_compaction_outlasts_the_watchdog() {
+    use mixdog_core_run::run_host::progress::StreamKind;
+    let world = World::official(&[]);
+    let first = Surface::default();
+    let end = world.ask(&first, "whoami", Turns::default()).await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+    let mut progress = mixdog_core_run::run_host::progress::RunProgress::default();
+    progress.ask_start(1_000);
+    progress.stage_change("requesting", 1_000);
+    progress.stream_delta(StreamKind::Text, 2_000);
+    progress.settle("done", 3_000, false);
+    let (turns, said) = slow_summary(progress);
+    let turns = Turns { auto_compact: true, last_context_tokens: Some(260_000), context_window: Some(1_048_576), ..turns };
+    let input = json!({ "role": "user", "content": "whoami" });
+    let stored = Some(recorded(&first));
+    let surface = Surface::default();
+    let end = within("the round", world.serve_with(&surface, input, stored, Some("RULES"), "default", CancellationToken::new(), turns)).await;
+    assert!(completed_text(&end).contains("SLOW_SUMMARY"), "{end:?}");
+    assert!(surface.events().iter().any(|event| matches!(event, Event::Compact(CompactStatus::Compacted))), "compacted before the prompt");
+    assert_watched_outside_the_summary_alone(&said);
+}
+
 /// When an ACP session passes the session's compaction trigger on its capped 256k window mid-turn, Mixdog cancels the old
 /// session before the next tool round runs, summarizes via Mixdog compaction, opens a fresh session with Mixdog's
 /// rules and summary, records the fresh session id, and completes the turn with zero agent self-compaction.
@@ -10,11 +86,16 @@ async fn mid_turn_compaction_rolls_over_to_fresh_session_before_next_tool_round(
     let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
     let surface = Surface::default();
     let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let (progress, watched) = tokio::sync::watch::channel(mixdog_core_run::run_host::progress::RunProgress::default());
+    let during = Arc::new(Mutex::new(None));
+    let kept = during.clone();
     let turns = Turns {
         summary: Some(Ok("MIXDOG_MID_TURN_SUMMARY")),
         calls: Some(tools.calls(&surface)),
         auto_compact: true,
         mid_turn_compacts: Some(mid_compacts.clone()),
+        progress: Some(progress),
+        on_summary: Some(Arc::new(move || *kept.lock().unwrap() = watched.borrow().stage())),
         ..Turns::default()
     };
 
@@ -24,6 +105,7 @@ async fn mid_turn_compaction_rolls_over_to_fresh_session_before_next_tool_round(
         other => panic!("expected TurnEnd::Completed after mid-turn rollover, got {other:?}"),
     };
     assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "Mixdog mid-turn compaction must fire once");
+    assert_eq!(during.lock().unwrap().as_deref(), Some("preparing"), "a stage the progress watchdog leaves to the summary's own limit");
     assert_eq!(tool_calls, 2, "accumulated tool_calls across old (read) + fresh (read) sessions");
     assert!(text.contains("session=sess-1"), "fresh session on retired-and-restarted server must answer continuation: {text}");
     assert!(text.contains("resumed=false"), "rollover must open a fresh session, not resume: {text}");

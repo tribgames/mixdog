@@ -57,8 +57,9 @@ pub fn isolated_summary_output_tokens(window: u64, compact_budget_tokens: u64) -
 const COMPACTION_PROMPT_HEADROOM: f64 = 0.85;
 /// Appended after the history when an answer was cut off by the output limit.
 pub const SHORTER_SUMMARY_REQUEST: &str = "\n\n<shorter-summary>\nYour previous answer hit the output limit before it finished. Write the whole summary again from the start, at most about 2,000 words, with no reasoning or notes before it. Keep every section, above all the user's requests and who made them, the constraints and permissions quoted verbatim, the work in progress and the next step; shorten other details, code and quotations first.\n</shorter-summary>";
-/// `HANDOFF_TIMEOUT_MAX_MS` (`session/compact/constants.mjs`): the summary's deadline when the session states none.
-pub const HANDOFF_TIMEOUT_MAX_MS: u64 = 300_000;
+/// The limit on a whole summary call when the session states none (`compaction.timeoutMs`): 10 minutes, as a summary of a
+/// long conversation at a high effort takes more than 5.
+pub const HANDOFF_TIMEOUT_MAX_MS: u64 = 600_000;
 /// The reason `AbortSignal.timeout` aborts with: the failure of a summary past its deadline.
 const SUMMARY_TIMED_OUT: &str = "The operation was aborted due to timeout";
 
