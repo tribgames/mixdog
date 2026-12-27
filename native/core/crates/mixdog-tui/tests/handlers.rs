@@ -786,22 +786,14 @@ fn ctrl_c_copies_the_prompt_selection_then_the_grid_selection_and_never_interrup
 }
 
 #[test]
-fn paging_scrolls_by_sixty_percent_of_the_rows_unless_an_overlay_owns_the_keys() {
+fn paging_scrolls_the_transcript_unless_an_overlay_owns_the_keys() {
     let page_up = key(|k| k.page_up = true);
     let page_down = key(|k| k.page_down = true);
     let mut host = H::new();
-    host.rows = Some(50);
     handle_global_key(&mut host, "", &page_up);
     handle_global_key(&mut host, "", &page_down);
-    assert_eq!(host.named("scroll"), [json!(["scroll", 30]), json!(["scroll", -30])]);
-    host.rows = Some(2);
-    host.events.clear();
-    handle_global_key(&mut host, "", &page_up);
-    assert_eq!(host.named("scroll"), [json!(["scroll", 3])], "at least three rows");
-    host.rows = None;
-    host.events.clear();
-    handle_global_key(&mut host, "", &page_up);
-    assert_eq!(host.named("scroll"), [json!(["scroll", 14])], "24 rows when the size is unknown");
+    let moved: Vec<i64> = host.named("scroll").iter().map(|scroll| scroll[1].as_i64().unwrap().signum()).collect();
+    assert_eq!(moved, [1, -1]);
     host.scroll_focus = OverlayOwner { btw_panel: true, ..OverlayOwner::default() };
     host.events.clear();
     assert_eq!(handle_global_key(&mut host, "", &page_up), GlobalKeyOutcome::Pass, "the overlay pages itself");

@@ -491,3 +491,20 @@ impl Fixture {
         self.seen.log.lock().unwrap().clone()
     }
 }
+
+/// Whether or not the server names STARTTLS, one that refuses it gets neither the credentials nor the mail in clear text.
+#[tokio::test]
+async fn a_server_without_starttls_or_refusing_it_is_asked_for_it_and_sent_nothing_more() {
+    for advertised in [false, true] {
+        let mut script = Script::new(TlsMode::StartTls).reply("starttls", "502 5.5.1 STARTTLS not supported");
+        script.advertise_starttls = advertised;
+        let fixture = start(script).await;
+        let error = failure(&fixture).await;
+        assert_eq!(error.code, MailCode::Tls);
+        assert_eq!(error.code.as_str(), "ETLS");
+        assert_eq!(error.response_code, Some(502));
+        let log = fixture.seen.log.lock().unwrap().clone();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(log[1], "STARTTLS");
+    }
+}

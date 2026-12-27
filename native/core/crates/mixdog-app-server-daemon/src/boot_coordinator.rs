@@ -115,6 +115,10 @@ impl BootCoordinator {
 
 /// What the server tells the coordinator: Node's `onClientRegistered` (`clientKind`; a desktop
 /// only warms the keychain) and `onDesktopReady`.
+#[cfg(test)]
+#[path = "boot_coordinator_tests.rs"]
+mod tests;
+
 pub struct BootHook(pub Arc<BootCoordinator>);
 
 impl ClientHook for BootHook {

@@ -433,6 +433,18 @@ async fn a_confirmation_sends_exactly_the_token_of_the_listing_the_user_saw_once
 
 // ---- the release's bundles: this PC's copy, else a download ----
 
+#[tokio::test]
+async fn server_logins_travel_as_the_model_login_argument_this_pcs_logins_as_nothing() {
+    let (env, ssh) = world(vec![result(json!({}))]);
+    run_bootstrap(&env, &AttemptContext::default(), "pc-logins", Some(ModelLogin::Pc), &all_platforms(), &Phases::default()).await.unwrap();
+    assert!(ssh.program_args(0).get("modelLogin").is_none());
+    let (env, ssh) = world(vec![result(json!({}))]);
+    run_bootstrap(&env, &AttemptContext::default(), "server-logins", Some(ModelLogin::Server), &all_platforms(), &Phases::default()).await.unwrap();
+    assert_eq!(ssh.program_args(0)["modelLogin"], json!("server"));
+    // The probe also asks for the lock timings, so a server on either mode runs the same program.
+    assert_eq!(ssh.program_args(0)["lockWaitMs"], json!(240_000));
+}
+
 /// The release's asset server: answers every download with `answer` and records what it was asked for.
 struct FakeRelease {
     answer: Result<Vec<u8>, String>,

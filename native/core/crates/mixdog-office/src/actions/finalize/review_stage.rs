@@ -217,3 +217,15 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawing_that_covers_cells_or_another_drawing_holds_finalize_even_on_an_authored_document() {
+        for code in ["drawing_covers_cells", "drawing_overlap"] {
+            assert!(blocks_finalize(&json!({ "severity": "warning", "code": code, "source": "format-review" }), "error", true), "{code}");
+        }
+    }
+}

@@ -390,3 +390,69 @@ pub fn start(shared: Arc<Shared>, marker: i64) {
         let _ = wait.recv_timeout(Duration::from_secs(2));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Window 10 (process 100) with a cross-process child 11 (process 110);
+    /// window 20 (process 200); the foreground is `foreground`.
+    struct Fake {
+        foreground: Wid,
+        capture: Option<Wid>,
+        held: bool,
+    }
+
+    impl Lookup for Fake {
+        fn window_at(&self, x: i32, _y: i32) -> Wid {
+            match x {
+                0..=9 => 11,
+                10..=19 => 20,
+                _ => 0,
+            }
+        }
+        fn root(&self, window: Wid) -> Wid {
+            if window == 11 { 10 } else { window }
+        }
+        fn foreground(&self) -> Wid {
+            self.foreground
+        }
+        fn pid_thread(&self, window: Wid) -> (u32, u32) {
+            match window {
+                0 => (0, 0),
+                // A window whose owner cannot be read.
+                30 => (0, 0),
+                window => (window as u32 * 10, window as u32),
+            }
+        }
+        fn capture(&self, _thread: u32) -> Option<Wid> {
+            self.capture
+        }
+        fn button_held(&self) -> bool {
+            self.held
+        }
+    }
+
+    const MOVE: u32 = 0x200;
+
+    #[test]
+    fn capture_and_a_held_button_reach_past_the_window_under_the_pointer() {
+        // A drag out of window 10 keeps going to it wherever the pointer is.
+        let dragging = Fake { foreground: 10, capture: Some(10), held: true };
+        assert_eq!(mouse_processes(MOVE, 15, 0, &dragging), Some([200, 200, 100, 100]));
+        // A button down with the capture unreadable still reaches the foreground.
+        let held = Fake { foreground: 10, capture: None, held: true };
+        assert_eq!(mouse_processes(MOVE, 15, 0, &held), Some([200, 200, 100, 0]));
+    }
+
+    #[test]
+    fn a_mouse_event_nobody_can_place_is_unattributed() {
+        let unreadable = Fake { foreground: 10, capture: None, held: false };
+        assert_eq!(mouse_processes(MOVE, 5, 0, &unreadable), None);
+        // No foreground window: no thread to ask about capture.
+        let none = Fake { foreground: 0, capture: Some(0), held: false };
+        assert_eq!(mouse_processes(MOVE, 5, 0, &none), None);
+        let unknown = Fake { foreground: 30, capture: Some(0), held: false };
+        assert_eq!(mouse_processes(MOVE, 5, 0, &unknown), None);
+    }
+}

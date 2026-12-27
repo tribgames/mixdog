@@ -223,6 +223,19 @@ async fn update_now_stages_the_version_a_check_found() {
 }
 
 #[tokio::test]
+async fn an_older_version_of_the_registry_is_never_offered_or_staged() {
+    let (url, _) = registry(200, r#"{"version":"0.0.1"}"#);
+    let installer = Installer::new(Ok(None));
+    let rig = rig(url, installer.clone(), "1.4.5").await;
+    rig.service.start_boot_check().await.unwrap();
+    let settings = call(&rig, "update/checkForUpdate", json!({ "options": { "force": true } }), Some(1)).await.unwrap();
+    assert_eq!((&settings["latestVersion"], &settings["updateAvailable"]), (&json!("0.0.1"), &json!(false)));
+    assert_eq!(call(&rig, "update/runUpdateNow", json!({}), Some(2)).await.unwrap()["error"], "no update available");
+    assert!(installer.staged.lock().unwrap().is_empty());
+    assert!(rig.notices.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn the_desktop_updater_is_commanded_through_the_host() {
     let rig = rig(closed(), Installer::new(Ok(None)), "1.4.5").await;
     assert!(matches!(call(&rig, "update/desktop/command", json!({ "action": "check" }), Some(1)).await, Err(CoreError::CapabilityUnavailable { .. })));

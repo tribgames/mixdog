@@ -104,6 +104,12 @@ test('nothing is swapped without a completion marker, for a version that is not 
   );
   assert.equal(r.swap(), false, 'the package inside says 1.5.1');
   assert.equal(r.version(), '1.5.0');
+  for (const version of ['1.4.9', '1.5.0']) {
+    const old = rig({ staged: [version] });
+    cleanup(t, old);
+    assert.equal(old.swap(), false, version);
+    assert.equal(old.version(), '1.5.0', version);
+  }
 });
 
 test('a staged package whose verified runtime is not ready never replaces the install, which keeps running with its own', (t) => {
