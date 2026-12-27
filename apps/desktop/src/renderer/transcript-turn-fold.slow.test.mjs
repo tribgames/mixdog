@@ -207,57 +207,63 @@ const says = ({ drawn }) => drawn.map(({ text }) => text).join('');
 test('the line over the work says what its calls do while they run, and what stands of it keeps its place as more joins', async (t) => {
   const { page, turn } = await working(t, 'concise');
   const held = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000, false), command('c2', 3100, false)];
-  await page.evaluate((next) => window.fixture.set({ items: next, busy: true }), turn(...held));
+  const words = (count) => `Read 1 file, edited 1 file, ran ${count} commands`;
+  const { result, completedAt, uiDiff, ...editing } = held[1];
+  await page.evaluate(
+    (next) => window.fixture.set({ items: next, busy: true }),
+    turn(held[0], editing, ...held.slice(2))
+  );
   await page.evaluate(() => window.fixture.settle());
   // The turn glides in after the page has its place.
   await lineThrough(page, [{}]);
   assert.equal(await page.evaluate(() => document.querySelectorAll('.turn-work .tool-diff-counts').length), 0);
 
-  const third = await lineThrough(page, [{ items: turn(...held, command('c3', 3200, false)) }]);
-  const running = [2, 3].map((count) => `Read 1 file, edited 1 file, ran ${count} commands`);
-  assert.equal(says(third.frames[0]), running[0]);
-  assert.deepEqual(new Set(third.frames.slice(1).map(says)), new Set([running[1]]), 'the number is another at once');
-  const [first] = third.frames[0].drawn;
-  assert.ok(
-    third.frames.every(
-      ({ drawn: [words, ...more], arrow }) =>
-        more.length === 0 &&
-        words.ink === 1 &&
-        Math.abs(words.left - first.left) < 0.01 &&
-        Math.abs(words.top - first.top) < 0.01 &&
-        Math.abs(arrow - third.frames[0].arrow) < 0.01
-    ),
-    'in words that are drawn whole, where they stood'
+  const made = await lineThrough(page, [{ items: turn(...held) }]);
+  assert.equal(says(made.frames[0]), words(2));
+  assert.equal(
+    says(made.frames.at(-1)),
+    `${words(2)}+2`,
+    'the lines changed right after the words once the edit is made, an empty side left out'
   );
+  assert.ok(
+    made.frames.every((frame) => says(frame).startsWith(words(2))),
+    'beside words that stay'
+  );
+  assert.ok(new Set(made.frames.map(({ arrow }) => Math.round(arrow))).size > 4, 'the arrow goes along');
+
+  const third = await lineThrough(page, [{ items: turn(...held, command('c3', 3200, false)) }]);
+  assert.equal(says(third.frames[0]), `${words(2)}+2`);
+  assert.deepEqual(
+    new Set(third.frames.slice(1).map(says)),
+    new Set([`${words(3)}+2`]),
+    'the number is another at once'
+  );
+  const [{ drawn: first, arrow }] = third.frames;
+  const stands = (frame) =>
+    Math.abs(frame.arrow - arrow) < 0.01 &&
+    frame.drawn.every(
+      ({ ink, left, top }, index) =>
+        ink === 1 && Math.abs(left - first[index].left) < 0.01 && Math.abs(top - first[index].top) < 0.01
+    );
+  assert.ok(third.frames.every(stands), 'in words that are drawn whole, where they stood');
 
   const over = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000), command('c2', 3100), command('c3', 3200)];
   const answer = say('a1', 'It is done.', 5000);
-  const done1 = await lineThrough(page, [{ items: turn(...over), liveItem: { ...answer, streaming: true } }]);
-  const summary = 'Read 1 file, edited 1 file, ran 3 commands';
-  assert.equal(
-    says(done1.frames.at(-1)),
-    `${summary}+2`,
-    'the lines changed right after the words, an empty side left out'
-  );
-  assert.ok(
-    done1.frames.every((frame) => says(frame).startsWith(summary)),
-    'beside words that stay'
-  );
-  const arrows = done1.frames.map(({ arrow }) => arrow);
-  assert.ok(new Set(arrows.map(Math.round)).size > 4, 'the arrow goes along');
+  const summary = words(3);
+  const answering = await lineThrough(page, [{ items: turn(...over), liveItem: { ...answer, streaming: true } }]);
   assert.equal(
     await page.evaluate(() => [...document.querySelectorAll('.turn-work > [role="status"]')].at(-1).textContent),
     `${summary} Lines changed: +2 −0`
   );
-
   const ended = { ...done('a1'), toolCount: 5 };
   const end = await lineThrough(page, [{ items: turn(...over, answer, ended), liveItem: null, busy: false }]);
+  const last = [...answering.frames, ...end.frames];
   assert.deepEqual(
-    new Set(end.frames.map(says)),
+    new Set(last.map(says)),
     new Set([`${summary}+2`]),
-    'and nothing of it changes as the turn ends'
+    'and nothing of it changes as the answer comes and the turn ends'
   );
-  assert.ok(end.frames.every(({ arrow }) => Math.abs(arrow - arrows.at(-1)) < 0.5));
+  assert.ok(last.every((frame) => Math.abs(frame.arrow - arrow) < 0.5));
 
   await page.setViewport({ width: 240, height: 700 });
   await page.evaluate(() => window.fixture.settle());
@@ -277,7 +283,7 @@ test('the line over the work says what its calls do while they run, and what sta
   assert.deepEqual(narrow, { cut: true, whole: true, height: 24, title: summary, name: 'Lines changed: +2 −0' });
 });
 
-test('the lines changed fade out where they stood as the turn goes on from its words', async (t) => {
+test('the lines changed stand where they stood as the turn goes on from its words', async (t) => {
   const { page, turn } = await working(t, 'concise');
   const made = edit('e1', 3000, 2);
   await page.evaluate((next) => window.fixture.set(next), {
@@ -288,10 +294,16 @@ test('the lines changed fade out where they stood as the turn goes on from its w
   const on = await lineThrough(page, [
     { items: turn(made, say('a1', 'It is done.', 5000), command('c1', 6000, false)), liveItem: null },
   ]);
-  const total = ({ drawn }) => drawn.filter(({ text }) => text === '+' || text === '2');
-  const [stood] = total(on.frames[0]);
-  const leaving = on.frames.filter((frame) => total(frame).some(({ ink }) => ink < 1));
-  assert.ok(leaving.length > 2, 'the lines changed are seen as they go');
-  assert.ok(leaving.every((frame) => total(frame).length === 2 && Math.abs(total(frame)[0].top - stood.top) < 0.5));
-  assert.equal(says(on.frames.at(-1)), 'Edited 1 file, ran 1 command');
+  assert.deepEqual(new Set(on.frames.map(says)), new Set(['Edited 1 file+2', 'Edited 1 file, ran 1 command+2']));
+  const more = await lineThrough(page, [
+    {
+      items: turn(made, say('a1', 'It is done.', 5000), command('c1', 6000), edit('e2', 7000, 3)),
+      liveItem: null,
+    },
+  ]);
+  assert.equal(says(more.frames.at(-1)), 'Edited 2 files, ran 1 command+5');
+  assert.ok(
+    [...on.frames, ...more.frames].every(({ drawn }) => drawn.every(({ ink }) => ink === 1)),
+    'nothing of the line is another in between'
+  );
 });

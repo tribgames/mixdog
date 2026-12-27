@@ -38,9 +38,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row }: { row: TurnWorkR
     chooseWork(row.rows.map(({ key }) => [key, !row.open]));
   };
   const label = turnWorkLabel(row);
-  const changed = useMemo(() => lineCountsOf(callsIn(row.rows)), [row.rows]);
-  // The lines changed are told of once words came after the calls.
-  const counts = row.line && !row.over ? null : changed;
+  const counts = useMemo(() => lineCountsOf(callsIn(row.rows)), [row.rows]);
   return (
     <div className="live-activity-slot" data-busy="true">
       <div className="tool-activity turn-work" data-surface="desktop" data-open={row.open ? 'true' : 'false'}>
