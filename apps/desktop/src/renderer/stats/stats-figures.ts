@@ -25,7 +25,7 @@ export interface ShareRow extends ModelRow {
   course?: Array<number | null>;
 }
 export interface SpeedRow extends ModelRow {
-  /** Code kept after seven days, %. */
+  /** Of the lines written, those still in git 24 hours after each was, %. */
   kept?: number;
   taskTokens?: number;
   /** Of the weekly limit of a $20 subscription, %. */
@@ -38,7 +38,7 @@ interface LanguageRows {
   lang: string;
   rows: Array<{ model: string; maker: string; kept: number }>;
 }
-/** The medians of a model's tasks as Lead, day by day; `kept` is about the code written seven days before its day. */
+/** The medians of a model's tasks as Lead, day by day; `kept` is about the lines whose 24 hours ended that day. */
 interface TrendRow extends ModelRow {
   kept?: Array<number | null>;
   taskMs?: Array<number | null>;
@@ -407,7 +407,7 @@ export function sweetsOf(figures: StatsFigures, filter?: ModelFilter): SweetRow[
     .sort(byLead(figures));
 }
 
-/** Whether a figure of the models' days is known at all: kept code comes a week after the first reports. */
+/** Whether a figure of the models' days is known at all: kept code comes a day after the first reports. */
 const TREND_FACTS = ['kept', 'taskMs', 'tokS'] as const;
 export type TrendFact = (typeof TREND_FACTS)[number];
 export const hasDays = (course?: ReadonlyArray<number | null>) => course?.some((value) => value !== null) ?? false;

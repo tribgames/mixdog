@@ -10,7 +10,12 @@ import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './sta
 type EffortFact = Exclude<keyof EffortRow, 'effort'>;
 
 const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
-  { key: 'kept', name: onOneLine(t('Code kept')), tip: t('Lines still in git after 7 days'), say: whole },
+  {
+    key: 'kept',
+    name: onOneLine(t('Code kept')),
+    tip: t('Lines still in git 24 hours after they were written'),
+    say: whole,
+  },
   { key: 'limit', name: t('Statistics: Limit'), tip: t('Per 100 kept lines'), say: perLines },
   { key: 'ms', name: t('Statistics: Time'), tip: t('Per 100 kept lines'), say: duration },
   { key: 'tokens', name: t('Tokens'), tip: t('Per 100 kept lines'), say: tokens },

@@ -185,7 +185,12 @@ export const speedFacts = (): Record<
   SpeedFact,
   { name: string; folded: string; tip: string; say(value: number): string; none: string }
 > => ({
-  kept: { ...headed(t('Code kept')), tip: t('Lines still in git after 7 days'), say: whole, none: t('No measurement') },
+  kept: {
+    ...headed(t('Code kept')),
+    tip: t('Lines still in git 24 hours after they were written'),
+    say: whole,
+    none: t('No measurement'),
+  },
   taskTokens: {
     ...headed(t('Tokens per task')),
     tip: t('All tokens of one task'),
@@ -255,7 +260,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
   // Words of two take two lines where the columns are slim, and in the languages whose words are long.
   const folded = tight || uiFormatLocale() !== 'ko';
   const rows = (figures.speed.get(agent) ?? []).filter(filter ?? (() => true));
-  // What none of them has a figure for is no column: kept code comes a week after the first reports.
+  // What none of them has a figure for is no column: kept code comes a day after the first reports.
   const facts = SPEED_FACTS.filter(({ key }) => rows.some((row) => row[key] !== undefined));
   const shown = phone ? facts.slice(0, 3) : facts;
   const sort = speedSort(
@@ -350,7 +355,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
             {!phone && <Head>{t('Rank')}</Head>}
             <Head className="pubstats-in">{t('Model')}</Head>
             {!tight && <Head />}
-            <Head className="pubstats-end" tip={t('Lines still in git after 7 days')}>
+            <Head className="pubstats-end" tip={t('Lines still in git 24 hours after they were written')}>
               {t('Code kept')}
             </Head>
           </>
@@ -452,7 +457,7 @@ export function SpeedTrendPage({
           label={words[fact].name}
           figures={figures}
           span={spanOf(curves.map(({ days }) => days))}
-          dayNote={fact === 'kept' ? t('Code written 7 days earlier') : undefined}
+          dayNote={fact === 'kept' ? t('Code that turned 24 hours old') : undefined}
           curves={curves}
           scale={scale}
           high={320}
