@@ -1,7 +1,7 @@
 ---
 name: code-tidy
-description: Format, lint, apply structural rules, and clean up user-selected code with the tidy tool.
-when_to_use: 'Tidy, format, lint, deslop, or clean up code; not new features or bug fixes.'
+description: Format, lint and clean up user-selected code, and clear out useless tests.
+when_to_use: 'Tidy, format, lint, deslop, clean up code; remove useless or too many tests; not features or fixes.'
 metadata:
   requires: tidy
 dependencies:
@@ -35,6 +35,14 @@ fields; this file owns scope, order, and boundaries.
   report-only stays read-only on every layer and lists what would change.
 - An explicit focus restricts every layer. If the tool cannot isolate it, use
   targeted edits, or report the limitation and ask before widening.
+- **Tests.** An ordinary cleanup judges only the tests of the code it touches
+  (`references/test-suite-slop.md`) and never starts clearing the suite. Only
+  when the user asks to clear or review tests, follow
+  `references/clear-tests.md` in place of §§3–4; §§1, 2 and 5–7 still hold.
+  Its inventory is
+  `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/inventory.mjs" <project-root>`
+  (read-only; `--json` for data). Both judge tests by the kinds in
+  `${MIXDOG_SKILL_DIR}/../test-suite/references/junk.md`.
 
 ## 2. Scope
 

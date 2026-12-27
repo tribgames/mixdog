@@ -11,7 +11,7 @@ const TODAY = '2026-10-29';
 const kinds = (text, lang) => scanText(text, TODAY, lang).skips.map((skip) => [skip.line, skip.kind]);
 
 function fixture(t, files) {
-  const root = mkdtempSync(join(tmpdir(), 'test-suite-inventory-'));
+  const root = mkdtempSync(join(tmpdir(), 'test-inventory-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });

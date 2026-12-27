@@ -1,4 +1,4 @@
-//! `test-suite/scripts/inventory.mjs`: a read-only inventory of a project's test files across JS/TS, Python, Go
+//! `code-tidy/scripts/inventory.mjs`: a read-only inventory of a project's test files across JS/TS, Python, Go
 //! and Rust (lane, area, risk markers and skip records), printed as Markdown or, with `--json`, as JSON. It never
 //! writes files, never follows links and never runs anything.
 //!
