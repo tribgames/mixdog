@@ -267,8 +267,8 @@ key's source.
   `summaryMode`: `smart`, `maintainer`, or `self` (Conversation model).
   `status compaction` returns them plus `aiSessionTitles`
   (`set_ai_session_titles`).
-- Memory master state (`set_memory_enabled`) controls the memory tools and
-  background cycles; Core Memory injection stays on regardless.
+- Memory master state (`set_memory_enabled`) controls the memory tools,
+  background cycles and Core Memory injection.
   `set_recap_enabled` changes only the background cycles. Core Memory entries
   are read and changed with the `memory` tool, not setup.
 - If no supported action exposes a requested Memory interval, report it as

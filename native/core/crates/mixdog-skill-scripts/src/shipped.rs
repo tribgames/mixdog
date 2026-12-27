@@ -44,7 +44,7 @@ pub struct Shipped {
 pub const SHIPPED: &[Shipped] = &[
     Shipped {
         path: "skill-creator/scripts/validate-skill.mjs",
-        sha256: "83e02b8d22ec4850822f6fee544b496e053231283a646d6220c76600d2c4aeb8",
+        sha256: "611a9e0104919ec920bc6552609488a00aa6b756966bee8615f68bd7a8a29b54",
         native: Some(Native::ValidateSkill),
     },
     Shipped {
@@ -68,6 +68,7 @@ pub const SHIPPED: &[Shipped] = &[
 /// Digests of earlier shipped versions, which copies of a skill still hold, and the script each is a version of.
 const PREVIOUS: &[(&str, &str)] = &[
     ("cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec", "skill-creator/scripts/validate-skill.mjs"),
+    ("83e02b8d22ec4850822f6fee544b496e053231283a646d6220c76600d2c4aeb8", "skill-creator/scripts/validate-skill.mjs"),
     ("25eb95e83134506369882c8454fa33e8f2bcefa25304688932d18cb2fe44b737", "code-tidy/scripts/inventory.mjs"),
 ];
 

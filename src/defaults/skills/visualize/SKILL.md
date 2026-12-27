@@ -51,18 +51,18 @@ Read `references/craft.md` before the first mockup of a session.
 3. **Write** `design/mockups/<topic>/index.html`, self-contained (inline CSS
    and JS, no network), with realistic sample data marked as sample once; no
    fake metrics or filler sections.
-4. **Show**: `open` the page, then `annotate` each changed element with a short
-   label.
+4. **Show**: `open` the page.
 5. **Look before you report**, fixing in place until clean:
    use `open`'s result as the initial check (off-screen HTML opens already
    report load/layout problems; re-run `check` after edits); `inspect` at
    panel width and `viewport` `{width: 375, height: 812}`, fixed frames
    included (clean except mid-fade text or scaled fixed-frame targets, named
    in report); `capture` against `references/craft.md` §5; `act` on every
-   interaction.
+   interaction. After the last edit `annotate` each changed element with a
+   short label: any reload drops the marks.
 6. **Report** in chat: path, states shown, what to confirm; stop until approved.
 7. **Iterate in place.** Edit the same file (panel versions each save; never
-   copy), then `open` it once after the turn's last edit. Answer `<visualize_feedback>` with `references/feedback.md`.
+   copy), then `open` it once after the turn's last edit, check, and annotate. Answer `<visualize_feedback>` with `references/feedback.md`.
 8. **After approval** mockup values are the spec. `export` beside the page if
    needed, delete staging files, and say so.
 

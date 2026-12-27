@@ -20,9 +20,9 @@ browser, voice, localProvider and tidy.
 ## Connectors
 
 Explain first, in a sentence or two: a connector links an outside service so
-bots and agents can read and act in it, and anything that sends or posts asks
-first through an approval card. Then suggest by what the user does, only
-these:
+bots and agents can read and act in it. A bot asks through an approval card
+before it sends or posts, unless the user allowed that; a coding session does
+not ask. Then suggest by what the user does, only these:
 
 - Gmail: needs a Google app password, which needs 2-Step Verification on the
   Google account; the connect window opens the app-password page in the

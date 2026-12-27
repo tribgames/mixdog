@@ -5,9 +5,9 @@ Read this at the workflow step, before recommending any model or roster.
 ## Model picks
 
 Model lineups change too fast to name models here. Pick from what the user's
-providers offer now: the models and effort levels each signed-in provider
-lists (`status providers`), judged by where a model stands in that provider's
-own lineup.
+providers offer now: the models and effort levels `list_models` gives for each
+signed-in provider, judged by where a model stands in that provider's own
+lineup.
 
 - Use only providers the user is signed in to, and only models their lists
   offer. A subscription sign-in comes first; fall back to a provider billed by
@@ -68,7 +68,7 @@ know, suggest Focused.
 ## Auto reasoning
 
 Right after the models are picked, explain it: Auto adjusts reasoning depth per
-message around a medium baseline, so hard work may come out slightly lower in
+message around a high baseline, so hard work may come out slightly lower in
 quality but cost is much lower. The Lead runs the main coding work, where
 stability matters most, so also recommend fixing the Lead's effort at High or
 above in the model picker (choosing an effort there turns Auto off for that
