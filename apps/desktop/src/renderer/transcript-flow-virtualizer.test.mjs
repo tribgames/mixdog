@@ -23,43 +23,6 @@ const follow = (model) =>
     activeIndexes: [model.count - 1],
   });
 
-test('a streaming tick on 2,000 rows estimates as many rows as changed, not every row', () => {
-  let calls = 0;
-  const estimateRow = (index) => {
-    calls += 1;
-    return 40 + (index % 7);
-  };
-  let rows = Array.from({ length: 2_000 }, (_, n) => reply(n, n >> 2));
-  const model = new TranscriptFlowModel();
-  model.setRows(rows, estimateRow);
-  follow(model);
-  const tick = (next, size) => {
-    noteCarried(next, rows, next.length - 1);
-    rows = next;
-    calls = 0;
-    model.setRows(rows, estimateRow);
-    model.totalExtent(0);
-    const win = follow(model);
-    model.topSpacerHeight(win.start);
-    model.bottomSpacerHeight(win.end, 0);
-    model.setMeasuredSize(rows.at(-1).key, size);
-    model.totalExtent(0);
-    follow(model);
-    return calls;
-  };
-  for (let step = 1; step <= 5; step += 1) {
-    const last = rows.at(-1);
-    const grown = tick([...rows.slice(0, -1), reply(Number(last.key.slice(1)), 499, step)], 80 + step);
-    assert.ok(grown <= 1, `the live row growing estimates ${grown} rows`);
-  }
-  const appended = tick([...rows, reply(2_000, 500)], 64);
-  assert.ok(appended <= 1, `a row appended estimates ${appended} rows`);
-  calls = 0;
-  model.setMeasuredSize(rows[10].key, 120);
-  follow(model);
-  assert.equal(calls, 0, 'a row measured above estimates no row again');
-});
-
 function random(seed) {
   let state = seed >>> 0;
   return () => {

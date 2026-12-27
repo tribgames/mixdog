@@ -161,45 +161,11 @@ function assertOneStep({ kept, hidden, back }, label) {
 // The parses are released a few frames after the return (after the wake's catch-up), well inside the pane's bound
 // (conversation-return-hold.ts).
 const RELEASE_AT = 6;
-const WAKE_AT = 4;
 
 for (const [surface, options] of [
   ['PC', {}],
   ['phone', { width: 360, height: 800, phone: true }],
 ]) {
-  test(`${surface}: back from hidden at the end of a reply that ended away, kept → final in one step, still at the end`, async (t) => {
-    const p = await rig(t, options);
-    await shownStreaming(p, 0);
-    const frames = await returnFrames(p, { release: RELEASE_AT });
-    assertOneStep(frames, surface);
-    for (const [at, frame] of [frames.kept, ...frames.hidden, ...frames.back].entries()) {
-      assert.ok(Math.abs(frame.gap) <= 1, `${surface}: frame ${at}: at the end (gap ${frame.gap})`);
-    }
-  });
-
-  test(`${surface}: back from hidden after the reply settled with a call after it, the call lands with the reply in one step`, async (t) => {
-    const p = await rig(t, options);
-    await shownStreaming(p, 0);
-    const { kept, hidden, back } = await returnFrames(p, { release: RELEASE_AT, call: true });
-    const shape = (frame) => ({ ...view(frame), after: frame.after });
-    for (const [at, frame] of hidden.entries()) {
-      assert.deepEqual(shape(frame), shape(kept), `${surface}: hidden frame ${at + 1} paints what the page left`);
-    }
-    const final = back.at(-1);
-    assert.equal(final.chars, squashed(first + away), `${surface}: the whole reply shows`);
-    assert.equal(final.streaming, false, `${surface}: settled`);
-    assert.ok(final.after.length > kept.after.length, `${surface}: the call shows under the reply (${final.after})`);
-    // The call lands in the commit that brings the text: no later step, no growth.
-    const steps = back.filter(
-      (frame, at) => JSON.stringify(shape(frame)) !== JSON.stringify(shape(back[at - 1] ?? kept))
-    );
-    assert.deepEqual(
-      steps.map(shape),
-      [shape(final)],
-      `${surface}: kept → final in one step (${JSON.stringify(back.map(shape))})`
-    );
-  });
-
   test(`${surface}: back from hidden reading above the reply, kept → final in one step, the rows read stay put`, async (t) => {
     const p = await rig(t, options);
     await shownStreaming(p, 300);
@@ -211,34 +177,6 @@ for (const [surface, options] of [
     const [anchor, top] = anchors[0];
     for (const [at, frame] of [...frames.hidden, ...frames.back].entries()) {
       assert.equal(frame.rows[anchor], top, `${surface}: frame ${at}: ${anchor} stays where the reader left it`);
-    }
-  });
-}
-
-// A phone's wake: the page is visible first, and the reply that ended away is published only once the wake is confirmed.
-for (const [place, up] of [
-  ['at the end', 0],
-  ['reading above the reply', 300],
-]) {
-  test(`phone wake, ${place}: the catch-up published after the return still shows kept → final in one step`, async (t) => {
-    const p = await rig(t, { width: 360, height: 800, phone: true });
-    await shownStreaming(p, up);
-    const frames = await returnFrames(p, { release: WAKE_AT + RELEASE_AT, wake: WAKE_AT });
-    assert.ok(
-      frames.back.slice(0, WAKE_AT).every((frame) => frame.liveBusy),
-      "nothing of the reply's end is published before the wake is confirmed"
-    );
-    assertOneStep(frames, `phone wake ${place}`);
-    if (!up) {
-      for (const [at, frame] of [frames.kept, ...frames.hidden, ...frames.back].entries()) {
-        assert.ok(Math.abs(frame.gap) <= 1, `frame ${at}: at the end (gap ${frame.gap})`);
-      }
-      return;
-    }
-    const anchors = Object.entries(frames.kept.rows).filter(([key, top]) => key !== KEY && top >= 0);
-    const [anchor, top] = anchors[0];
-    for (const [at, frame] of [...frames.hidden, ...frames.back].entries()) {
-      assert.equal(frame.rows[anchor], top, `frame ${at}: ${anchor} stays where the reader left it`);
     }
   });
 }

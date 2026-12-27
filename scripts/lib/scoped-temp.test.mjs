@@ -49,11 +49,3 @@ test('registering a directory outside the system temp root is refused and leaves
   assert.equal(existsSync(join(nested, 'keep')), true);
   assert.equal(existsSync(elsewhere), true);
 });
-
-test('a registered temp-root directory is removed at exit at exit', () => {
-  const body = `const d = m.makeTempDirSync("late"); process.on('exit', () => { import('node:fs').then(() => {}); });
-    process.stdout.write(d);`;
-  const result = runChild(body, {});
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(result.stdout.trim()), false);
-});

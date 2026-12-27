@@ -1801,14 +1801,19 @@ async fn a_backend_that_does_not_serve_the_images_endpoint_falls_back_to_the_hos
         let stream = [
             event(json!({"type": "response.image_generation_call.partial_image", "partial_image_b64": "AAAA"})),
             event(json!({"type": "response.output_item.done", "item": {"type": "image_generation_call", "result": b64(&png()), "model": "gpt-image-2", "revised_prompt": "a brighter lamp"}})),
-            event(json!({"type": "response.completed", "response": {"usage": {"input_tokens": 3, "output_tokens": 4}}})),
+            event(json!({"type": "response.completed", "response": {"usage": {"input_tokens": 3, "output_tokens": 4}, "tool_usage": {"image_gen": {"input_tokens": 50, "input_tokens_details": {"image_tokens": 30, "text_tokens": 20}, "output_tokens": 196, "output_tokens_details": {"image_tokens": 196, "text_tokens": 0}, "total_tokens": 246}}}})),
             "data: [DONE]\n".to_owned(),
         ]
         .concat();
         let http = Http::with(vec![first, answer(200, stream)]);
         let image = codex(&http, &Codex::new(None), json!({"background": "opaque"}), &list(vec![reference("AAAA")])).await.unwrap();
         assert_eq!((image.images, image.revised_prompt.as_deref(), image.actual_model.as_deref()), (vec![png()], Some("a brighter lamp"), Some("gpt-image-2")));
-        assert!(image.usage.is_some());
+        assert_eq!(
+            image.usage,
+            Some(
+                json!({"inputTokens": 50, "outputTokens": 196, "inputImageTokens": 30, "outputImageTokens": 196, "chat": {"inputTokens": 3, "outputTokens": 4}})
+            )
+        );
         let sent = http.sent();
         assert_eq!(sent[1].url, "https://chatgpt.com/backend-api/codex/responses");
         assert_eq!(header(&sent[1], "Accept"), Some("text/event-stream"));

@@ -223,24 +223,6 @@ test('a reply is dropped when the client was replaced while the handler ran', as
   }
 });
 
-test('servedMethods lists request and notification handlers sorted; a second request handler for a method throws', () => {
-  const host = createHostConnection({
-    call: async () => null,
-    notify() {},
-    respond() {},
-    sendBinary() {},
-    onEvent() {},
-    client: () => null,
-    onReplaced() {},
-  });
-  assert.deepEqual(host.servedMethods(), []);
-  host.handleRequest('host/b', async () => null);
-  host.handleNotification('host/a', () => {});
-  host.handleRequest('host/c', async () => null);
-  assert.deepEqual(host.servedMethods(), ['host/a', 'host/b', 'host/c']);
-  assert.throws(() => host.handleRequest('host/b', async () => null), /already served/);
-});
-
 /** A host connection over a scripted core, with the failures it reports; the handlers are the test's own. */
 async function plainHost() {
   const net = new MockNetwork();

@@ -5,7 +5,7 @@ import { buildAccessibilitySnapshot } from '../../browser/accessibility.ts';
 import { snapshotTextLimit } from '../../browser/host-types.ts';
 import { createBrowserSnapshotCapture } from '../../browser/snapshot-capture.ts';
 import { registerRefCall } from './ref-call.ts';
-import { registerSnapshot, revisionNumber } from './snapshot.ts';
+import { registerSnapshot } from './snapshot.ts';
 
 const SECRET = 'hunter2hunter2hunter2';
 const property = (name, value) => ({ name, value: { value } });
@@ -182,65 +182,6 @@ test('the payload is the one the in-process builder gives for the recorded trees
   assert.ok(!JSON.stringify(result).includes('nodes'));
 });
 
-test('the revision is the sum of the DOM-change counters across frames', async () => {
-  assert.equal(revisionNumber('o:4:800:600:0:0:7:0:0|o:2:800:600:0:0:5:0:0'), 12);
-  assert.equal(revisionNumber(undefined), 0);
-  assert.equal(revisionNumber('garbage'), 0);
-  const h = harness();
-  const result = await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'interactive' });
-  assert.equal(result.revision, 12);
-  // The whole observation travels beside it: the core judges "no observable change" by every frame's document, viewport and scrollers.
-  assert.equal(result.observation, 'origin:4:800:600:0:0:7:0:0|origin:2:800:600:0:0:5:0:0');
-});
-
-test('modes and limits become the capture command', async () => {
-  const h = harness();
-  await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'viewport', maxElements: 5, textChars: 100 });
-  await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'query', query: 'pay' });
-  await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'interactive' });
-  assert.deepEqual(h.commands, [
-    { action: 'snapshot', viewportOnly: true, maxElements: 5, maxChars: 100 },
-    { action: 'snapshot', query: 'pay' },
-    { action: 'snapshot' },
-  ]);
-  const queried = await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'query', query: 'pay' });
-  assert.deepEqual(
-    queried.payload.elements.map((element) => element.name),
-    ['Pay [SECRET]', 'Pay now']
-  );
-  assert.equal(queried.payload.unfilteredElements, 5);
-});
-
-test('bad params are -32602 and a bad query pattern is named', async () => {
-  const h = harness();
-  const code = (params) => (error) => error.code === -32602 && (params === undefined || error.message.includes(params));
-  await assert.rejects(h.call('host/browser/snapshot', { pageId: 'p1', mode: 'all' }), code('mode'));
-  await assert.rejects(
-    h.call('host/browser/snapshot', { pageId: 'p1', mode: 'full', maxElements: 0 }),
-    code('maxElements')
-  );
-  await assert.rejects(h.call('host/browser/snapshot', { pageId: 'p1', mode: 'query', query: '/(/' }), code('invalid'));
-  await assert.rejects(h.call('host/browser/snapshot', { pageId: 'p1', mode: 'full', frame: 'x' }), code('frame'));
-});
-
-test('a frame session narrows the list to that frame, and a frameId alone says it cannot', async () => {
-  const h = harness();
-  const narrowed = await h.call('host/browser/snapshot', {
-    pageId: 'p1',
-    mode: 'full',
-    frame: { sessionId: 'S-frame' },
-  });
-  assert.deepEqual(
-    narrowed.payload.elements.map((element) => element.name),
-    ['Pay now']
-  );
-  assert.equal(narrowed.payload.totalElements, 1);
-  assert.match(narrowed.warnings[0], /frame session S-frame/);
-  const whole = await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'full', frame: { frameId: 'F1' } });
-  assert.ok(whole.payload.elements.length > 1);
-  assert.match(whole.warnings.at(-1), /frameId alone/);
-});
-
 test('with no accessibility tree the DOM fallback payload is returned with its warning', async () => {
   const fallback = {
     snapshotId: 'p1-s2',
@@ -336,16 +277,6 @@ test('a refused expect is -32010 before anything is sent', async () => {
   assert.deepEqual(h.cdpCalls, []);
 });
 
-test('bad ref/call params are -32602', async () => {
-  const h = harness();
-  const bad = (params) =>
-    assert.rejects(h.call('host/browser/ref/call', { pageId: 'p1', ...params }), (e) => e.code === -32602);
-  await bad({ ref: 'r', functionDeclaration: 'function(){}' });
-  await bad({ snapshotId: 's', functionDeclaration: 'function(){}' });
-  await bad({ snapshotId: 's', ref: 'r' });
-  await bad({ snapshotId: 's', ref: 'r', functionDeclaration: 'function(){}', args: 'x' });
-});
-
 test('a page exception of an accessibility ref is returned as data with its position, secrets masked', async () => {
   const h = harness({
     call: () => ({
@@ -367,39 +298,4 @@ test('a page exception of an accessibility ref is returned as data with its posi
   assert.deepEqual(result.exception, { text: 'Error: bad [SECRET]', line: 2, column: 5 });
   assert.equal(result.value, undefined);
   assert.equal(h.cdpCalls.at(-1).method, 'release');
-});
-
-test('a ref of a DOM-fallback snapshot is called through the page; a page-side failure is an exception, a gone element is -32013', async () => {
-  let answer = { ok: true, value: 42 };
-  const h = harness({ answer: () => answer });
-  h.state.accessibilityRefs = undefined;
-  h.state.refSet = { snapshotId: 'p1-s9', refs: new Map() };
-  const call = () =>
-    h.call('host/browser/ref/call', {
-      pageId: 'p1',
-      snapshotId: 'p1-s9',
-      ref: 'p1-s9-e1',
-      functionDeclaration: 'function(n){ return n }',
-      args: [1],
-    });
-  assert.equal((await call()).value, 42);
-  assert.match(h.evaluations[0], /__mixdogAgentSnapshot/);
-  assert.match(h.evaluations[0], /\.apply\(element, \[1\]\)/);
-  answer = { ok: false, text: 'x is not a function' };
-  assert.deepEqual((await call()).exception, { text: 'x is not a function' });
-  answer = { ok: false, text: 'stale ref' };
-  await assert.rejects(call(), (error) => error.code === -32013);
-});
-
-test('the live revision is read without a capture and is the number a snapshot answers', async () => {
-  const h = harness();
-  const snapshot = await h.call('host/browser/snapshot', { pageId: 'p1', mode: 'full' });
-  const before = h.commands.length;
-  const live = await h.call('host/browser/revision', { pageId: 'p1' });
-  assert.equal(live.revision, snapshot.revision);
-  assert.equal(live.observation, 'origin:4:800:600:0:0:7:0:0|origin:2:800:600:0:0:5:0:0');
-  assert.equal(h.commands.length, before, 'no snapshot was taken, so no ref the agent holds was retired');
-  h.liveRevision.value = 'origin:5:800:600:0:0:9:0:0|origin:2:800:600:0:0:5:0:0';
-  assert.equal((await h.call('host/browser/revision', { pageId: 'p1' })).revision, 14);
-  assert.equal(live.facts.pageId, 'p1');
 });

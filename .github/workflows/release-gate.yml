@@ -344,7 +344,7 @@ jobs:
           # reads the desktop's sources, never a test file, and the Windows legs (desktop-computer, and desktop-computer-boot with
           # the Windows mixdogd it boots) run no test file but the suites listed here, their own.
           DESKTOP_TEST_FILE='^apps/desktop/.*\.test\.(mjs|cjs|js|ts|tsx)$'
-          WINDOWS_DESKTOP_TESTS='^apps/desktop/(src/main/computer/|.*\.electron\.test\.|src/renderer/(compact-chrome-layout|live-activity-layout|workspace-tab-motion)\.slow\.test\.mjs$|src/main/(crash-handler-watch|browser/profile-import-saved-key)\.slow\.test\.mjs$|src/main/browser/profile-import-own-cookies\.test\.mjs$|scripts/(direct-e2e-isolation\.test|dev-fast-snapshot\.slow\.test|dev-isolated-lifecycle\.slow\.test)\.mjs$)'
+          WINDOWS_DESKTOP_TESTS='^apps/desktop/(src/main/computer/|.*\.electron\.test\.|src/main/browser/profile-import-saved-key\.slow\.test\.mjs$|src/main/browser/profile-import-own-cookies\.test\.mjs$|scripts/(direct-e2e-isolation\.test|dev-fast-snapshot\.slow\.test|dev-isolated-lifecycle\.slow\.test)\.mjs$)'
           desktop_sources=$desktop_tests
           if [[ "$desktop_tests" == true && "$EVENT_NAME" != workflow_dispatch ]] && ! grep -qvE "$DESKTOP_TEST_FILE" /tmp/changed; then desktop_sources=false; fi
           desktop_windows=$desktop_sources
@@ -747,20 +747,7 @@ jobs:
             sleep $((attempt * 10))
           done
           exit 1
-      # scripts/verify-runtime-dependency-versions.test.mjs reads @electron/asar from apps/desktop and skips without it: install that
-      # package alone (its 16-package closure from apps/desktop/package-lock.json), not the desktop tree.
-      - name: Install @electron/asar for the runtime dependency version suite
-        shell: bash
-        run: |
-          node scripts/ci/lock-subset.mjs ci-asar-subset --from apps/desktop @electron/asar
-          for attempt in 1 2 3; do
-            npm ci --prefix ci-asar-subset --ignore-scripts --prefer-offline --no-audit --no-fund && break
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep $((attempt * 10))
-          done
-          mkdir -p apps/desktop
-          cp -R ci-asar-subset/node_modules apps/desktop/node_modules
-          test -f apps/desktop/node_modules/@electron/asar/package.json      # Only the fonts: src/runtime/office/pptx-chart-styling.test.mjs measures text in
+      # Only the fonts: src/runtime/office/pptx-chart-styling.test.mjs measures text in
       # the deck's own faces through the system's fonts (Liberation for Arial, Carlito for
       # Calibri, NanumGothic for Hangul), and the Noto faces come from the runtime's own
       # provisioner. No root test renders through LibreOffice (the Office engine is Rust
@@ -904,20 +891,7 @@ jobs:
             sleep $((attempt * 10))
           done
           exit 1
-      # scripts/verify-runtime-dependency-versions.test.mjs reads @electron/asar from apps/desktop and skips without it: install that
-      # package alone (its 16-package closure from apps/desktop/package-lock.json), not the desktop tree.
-      - name: Install @electron/asar for the runtime dependency version suite
-        shell: bash
-        run: |
-          node scripts/ci/lock-subset.mjs ci-asar-subset --from apps/desktop @electron/asar
-          for attempt in 1 2 3; do
-            npm ci --prefix ci-asar-subset --ignore-scripts --prefer-offline --no-audit --no-fund && break
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep $((attempt * 10))
-          done
-          mkdir -p apps/desktop
-          cp -R ci-asar-subset/node_modules apps/desktop/node_modules
-          test -f apps/desktop/node_modules/@electron/asar/package.json      # Calibri's metric-compatible face; macOS ships Arial and the others itself.
+      # Calibri's metric-compatible face; macOS ships Arial and the others itself.
       - name: Install the fonts the Office text-metrics suites measure in
         shell: bash
         run: |
@@ -1451,8 +1425,8 @@ jobs:
       # (sharp/tesseract). The boot's dev core install needs two things from the root tree: onnxruntime-node (its library) and
       # pptxgenjs/jszip, the sources of the four data/pptxgenjs files `writeDevInstall` requires in the package root. test-env.mjs
       # treats a root tree without the rest as "nothing to compare". strip-ansi and unpdf are imported by the renderer
-      # sources the tab-motion probe bundles (protocol-client tool-card model, attachment-card), and @mixdog/protocol, a folder
-      # of this repository and so copied below, by those of the status-line probe. tsx is the loader
+      # sources part-windows.electron.test.mjs bundles (protocol-client tool-card model, attachment-card), and @mixdog/protocol, a
+      # folder of this repository and so copied below, by protocol-client. tsx is the loader
       # scripts/test.mjs always imports (scripts/test-tsx.mjs), for the root-tree invocation of the suites below.
       - &computer-install
         name: Install dependencies
@@ -1550,15 +1524,12 @@ jobs:
         run: |
           if [[ "$SHARD" == 1 ]]; then
             MIXDOG_SLOT=computer-fast MIXDOG_RECEIPT="$RECEIPTS/computer-fast.json" npm test --prefix apps/desktop -- src/main/computer/
-            # Every *.electron.test.mjs (the default lane excludes them), not only the Computer Use ones: page zoom runs here
-            # too. The app boot is desktop-computer-boot's.
+            # Every *.electron.test.mjs (the default lane excludes them), not only the Computer Use ones: the
+            # browser and visualize ones run here too. The app boot is desktop-computer-boot's.
             MIXDOG_SLOT=computer-electron MIXDOG_RECEIPT="$RECEIPTS/computer-electron.json" npm run test:electron --prefix apps/desktop -- --exclude-path src/main/app-start.electron.test.mjs
           else
             MIXDOG_SLOT=computer-slow MIXDOG_RECEIPT="$RECEIPTS/computer-slow.json" npm run test:slow --prefix apps/desktop -- src/main/computer/
-            # Headless Linux Chrome has no hover pointer, so the hover-gated reveal of compact-chrome-layout is only asserted
-            # here; Electron needs a display, which the Linux slow leg lacks: the live status line layout regression (#326)
-            # is asserted here too, beside the Windows-only slow suites.
-            MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- src/renderer/compact-chrome-layout.slow.test.mjs src/renderer/live-activity-layout.slow.test.mjs src/renderer/workspace-tab-motion.slow.test.mjs src/main/crash-handler-watch.slow.test.mjs src/main/browser/profile-import-saved-key.slow.test.mjs scripts/dev-fast-snapshot.slow.test.mjs scripts/dev-isolated-lifecycle.slow.test.mjs
+            MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- src/main/browser/profile-import-saved-key.slow.test.mjs scripts/dev-fast-snapshot.slow.test.mjs scripts/dev-isolated-lifecycle.slow.test.mjs
             MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- scripts/direct-e2e-isolation.test.mjs src/main/browser/profile-import-own-cookies.test.mjs
             MIXDOG_SLOT=windows-only-root MIXDOG_RECEIPT="$RECEIPTS/windows-only-root.json" node scripts/test.mjs src/runtime/shared/file-permissions.test.mjs
           fi

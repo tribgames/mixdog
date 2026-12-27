@@ -29,6 +29,7 @@ const PROMPT =
 
 const HARNESS = `
   import { createRoot } from "react-dom/client";
+  import { StudioAreaEditor } from "./studio-area-editor";
   import { StudioDetailViewer } from "./studio-media-components";
 
   const root = createRoot(document.getElementById("root"));
@@ -51,6 +52,15 @@ const HARNESS = `
     },
   };
   const engines = [engine, { ...engine, lane: "openai-oauth", laneLabel: "ChatGPT", model: "gpt-image-2", label: "GPT Image 2" }];
+  window.renderAreaEditor = () => root.render(
+    <div className="studio-root">
+      <div className="studio-pane">
+        <div className="studio-shell">
+          <StudioAreaEditor url={still} engine={engine} creditLimit={100} onCancel={noop} onSubmit={noop} />
+        </div>
+      </div>
+    </div>
+  );
   window.renderDetail = ({ remote, promptOpen, prompt }) => {
     const asset = {
       id: "asset-1",
@@ -62,6 +72,7 @@ const HARNESS = `
       mime: "image/png",
       bytes: 2516582,
       createdAt: Date.UTC(2026, 8, 28, 6, 27),
+      credits: remote ? 40 : undefined,
     };
     root.render(
       <div className="studio-root">
@@ -164,6 +175,7 @@ function measureDetail() {
     compact:
       new Set([...actions.querySelectorAll(':scope > button')].filter(shown).map((node) => Math.round(box(node).top)))
         .size === 1,
+    credits: [...actions.querySelectorAll('.studio-detail-credits')].some(shown),
     actionsOverflow: actions.scrollWidth - actions.clientWidth,
     actionLabels: [...actions.querySelectorAll(':scope > button')].filter(shown).map((node) => node.textContent.trim()),
     controls: [...detail.querySelectorAll('button:not(.studio-detail-media-open)')].filter(shown).map((node) => ({
@@ -261,6 +273,7 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
       const frame = await page.evaluate(measureDetail);
 
       assert.ok(frame.actionsOverflow <= 1, `action bar fits its row: ${label}`);
+      if (surface.mobile) assert.equal(frame.credits, false, `the run's credits stay with the wide rail: ${label}`);
       assert.ok(inside(frame.image, frame.stage), `media stays on the stage: ${label}`);
       assert.ok(
         frame.actionLabels.includes(surface.mobile ? 'Save' : 'Folder'),
@@ -321,5 +334,41 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
       }
     }
   }
+
+  // Typing an area's change over a phone's keyboard: the picture keeps a third of what is left. An Android window shrinks
+  // with its keyboard, so nothing marks that one as open.
+  await page.setViewport({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-mixdog-mobile-tabs', '');
+    root.style.setProperty('--harness-top', '56px');
+    window.renderAreaEditor();
+  });
+  await page.waitForSelector('.studio-paint-frame canvas');
+  assert.equal(
+    await page.evaluate(() => document.activeElement.className),
+    'studio-detail studio-paint',
+    'the editor opens without the keyboard'
+  );
+  await page.setViewport({ width: 390, height: 490 });
+  const picture = await page.evaluate(async () => {
+    document.querySelector('.studio-paint-prompt').focus();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const card = document.querySelector('.studio-detail-card').getBoundingClientRect();
+    return {
+      share: (document.querySelector('.studio-paint-frame')?.getBoundingClientRect().height ?? 0) / card.height,
+      go: document.querySelector('.studio-paint-go').getBoundingClientRect().bottom <= card.bottom,
+    };
+  });
+  assert.ok(picture.share >= 1 / 3, `the picture has ${picture.share} of the editor`);
+  assert.equal(picture.go, true, 'Generate stays in view');
+  assert.equal(
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      return document.querySelector('.studio-paint-size').getBoundingClientRect().height > 0;
+    }),
+    true,
+    'a low window at rest keeps the brush’s size'
+  );
   assert.deepEqual(errors, [], 'no renderer errors');
 });

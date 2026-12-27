@@ -12,9 +12,8 @@ const { dom } = installTestDom(null, {
   expose: ['HTMLElement'],
 });
 const { createRoot } = await import('react-dom/client');
-const { useWorkflowEditors, routeEditorModels } = await import('./workflows-editors.tsx');
+const { useWorkflowEditors } = await import('./workflows-editors.tsx');
 const { RouteEditorDialog } = await import('./workflow-dialogs.tsx');
-const { routeWithEditedFallbacks } = await import('./RouteChainEditor.tsx');
 test.after(() => dom.window.close());
 
 const DUPLICATE = { provider: 'anthropic-oauth', model: 'claude-sonnet-5-5' };
@@ -54,38 +53,6 @@ function mount(t, api = {}, run = async () => ({}), renderDialog = null) {
     render: () => act(async () => root.render(React.createElement(Probe))),
   };
 }
-
-test('routeWithEditedFallbacks omits an unchanged list and keeps an edited one', () => {
-  const primaryOnly = { ...STORED, model: 'claude-haiku-5-5' };
-  const omitted = routeWithEditedFallbacks(primaryOnly, STORED);
-  assert.equal('fallbacks' in omitted, false);
-  assert.equal(omitted.model, 'claude-haiku-5-5');
-  // The same rows rebuilt with another key order are still unchanged.
-  const reordered = { ...primaryOnly, fallbacks: [{ model: DUPLICATE.model, provider: DUPLICATE.provider }, OTHER] };
-  assert.equal('fallbacks' in routeWithEditedFallbacks(reordered, STORED), false);
-  const edited = { ...STORED, fallbacks: [OTHER] };
-  assert.deepEqual(routeWithEditedFallbacks(edited, STORED).fallbacks, [OTHER]);
-  const cleared = { ...STORED, fallbacks: [] };
-  assert.deepEqual(routeWithEditedFallbacks(cleared, STORED).fallbacks, []);
-  assert.equal(
-    'fallbacks' in
-      routeWithEditedFallbacks({ provider: 'openai', model: 'a', fallbacks: [] }, { provider: 'openai', model: 'a' }),
-    false
-  );
-});
-
-test('the Explore route editor offers no external agent; other agents and Lead offer every model', () => {
-  const agent = {
-    provider: 'acp-antigravity',
-    model: 'gemini-3.8-pro',
-    display: 'Antigravity ACP · Gemini 3.8 Pro',
-    runner: 'acp',
-  };
-  const models = [agent, { ...OTHER, display: 'GPT-5.4' }];
-  assert.deepEqual(routeEditorModels({ id: 'explore', modelKind: 'agent' }, models, []), [models[1]]);
-  assert.deepEqual(routeEditorModels({ id: 'maintainer', modelKind: 'agent' }, models, []), models);
-  assert.deepEqual(routeEditorModels({ id: 'lead', modelKind: 'main' }, models, []), models);
-});
 
 test('switching an agent on or off sends only the switch, never the stored route', async (t) => {
   const harness = mount(t);

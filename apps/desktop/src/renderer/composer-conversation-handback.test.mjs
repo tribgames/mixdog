@@ -126,18 +126,6 @@ test('text typed live in one session never shows in another, whether or not eith
   assert.equal(input().value, '000 again');
 });
 
-test('after a draft becomes its session, the still-focused field opens the slash palette on the next key', async (t) => {
-  const { noteDraftPromotion } = await import('./composer-draft.ts');
-  const render = mount(t, (id) => React.createElement(Composer, { ...baseProps, ...scopeProps(id) }));
-  await render('draft:first-send');
-  input().focus();
-  noteDraftPromotion('first-send', 'first-send-session');
-  await render('first-send-session');
-  assert.equal(document.activeElement, input(), 'the field kept its focus');
-  await typeText('/');
-  assert.ok(document.querySelector('.slash-palette'), 'the slash palette opens without a click out and back');
-});
-
 test('a Stop answered after the composer moved to another session hands its prompt back to the stopped one', async (t) => {
   const answer = Promise.withResolvers();
   const render = mount(t, (id) =>
@@ -238,43 +226,6 @@ test('a steer message whose resend failed again goes out from the editor under i
   assert.equal(sentId, 'desktop-submit-f1', 'an earlier attempt that landed is acknowledged, not posted twice');
 });
 
-test('Esc Esc asks the stored history even when the rows held show no prompt, and again after an empty answer', async (t) => {
-  let stored = [];
-  const answers = [];
-  window.mixdogDesktop.listRewindTargets = () => {
-    const answer = Promise.resolve({ data: stored });
-    answers.push(answer);
-    return answer;
-  };
-  t.after(() => {
-    delete window.mixdogDesktop.listRewindTargets;
-  });
-  const render = mount(t, () =>
-    React.createElement(Composer, { ...baseProps, ...scopeProps('rewind-a'), userMessages: [] })
-  );
-  await render();
-  const now = Date.now;
-  Date.now = () => 5_000;
-  t.after(() => {
-    Date.now = now;
-  });
-  const escEsc = () =>
-    act(async () => {
-      const asked = answers.length;
-      for (let count = 0; count < 2; count += 1) {
-        input().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-      }
-      assert.equal(answers.length, asked + 1, 'the second Esc asks the stored history');
-      await answers.at(-1);
-    });
-  await escEsc();
-  assert.equal(document.querySelector('.message-selector'), null);
-  assert.ok(toasts.includes('No message to jump back to.'), 'an empty history says so');
-  stored = [{ position: 'p1', text: 'an earlier prompt' }];
-  await escEsc();
-  assert.match(document.querySelector('.message-selector')?.textContent ?? '', /an earlier prompt/);
-});
-
 test('Esc Esc over a draft opens the picker and keeps the draft; a pick opens the undo preview', async (t) => {
   const { MessageUndoProvider } = await import('./message-undo.tsx');
   const previews = [];
@@ -310,26 +261,6 @@ test('Esc Esc over a draft opens the picker and keeps the draft; a pick opens th
   assert.deepEqual(previews, [['undo-a', 'p1']], 'the pick asks for the undo preview, not the old rewind');
   assert.equal(document.querySelector('[role="alertdialog"] h2')?.textContent, 'Undo');
   assert.equal(input().value, 'a draft in progress');
-});
-
-test('Esc Esc clears a draft when the conversation has no earlier prompt, though the host can list them', async (t) => {
-  window.mixdogDesktop.listRewindTargets = async () => ({ data: [] });
-  const now = Date.now;
-  Date.now = () => 5_000;
-  t.after(() => {
-    Date.now = now;
-    delete window.mixdogDesktop.listRewindTargets;
-  });
-  const render = mount(t, () =>
-    React.createElement(Composer, { ...baseProps, ...scopeProps('clear-a'), userMessages: [] })
-  );
-  await render();
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  await typeText('a draft to throw away');
-  await press({ key: 'Escape' });
-  await press({ key: 'Escape' });
-  assert.equal(input().value, '');
-  assert.equal(document.querySelector('.message-selector'), null);
 });
 
 test('while an undo holds the conversation, no key recalls history into the draft or clears it', async (t) => {

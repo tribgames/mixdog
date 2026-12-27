@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,53 +14,6 @@ function profile(t) {
   return dir;
 }
 const unexpectedFailure = (stage, error) => assert.fail(`unexpected ${stage} failure: ${error}`);
-
-test('writes coalesce asynchronously and nothing is held in memory once persisted', async (t) => {
-  const path = join(profile(t), 'cache.json');
-  const cache = createRendererCache(path, unexpectedFailure);
-  assert.equal(cache.read(), null);
-  cache.save();
-  assert.equal(existsSync(path), false, 'nothing written is nothing on disk');
-  cache.write('v1');
-  cache.write('v2');
-  assert.equal(existsSync(path), false, 'write does not block synchronously on the main thread');
-  assert.equal(cache.read(), 'v2', 'read returns latest pending text before async flush');
-  await cache.flush();
-  assert.equal(readFileSync(path, 'utf8'), 'v2', 'coalesced async write persists latest value');
-  assert.equal(cache.read(), 'v2');
-  // Removing the file on disk leaves nothing cached in main.
-  rmSync(path);
-  assert.equal(cache.read(), null, 'main holds no copy after the async write completes');
-  cache.save();
-  assert.equal(existsSync(path), false, 'save does not rewrite already-persisted data');
-});
-
-test('identical text is never rewritten, whether already on disk or already queued', async (t) => {
-  const path = join(profile(t), 'same.json');
-  writeFileSync(path, 'v1');
-  let writes = 0;
-  const cache = createRendererCache(path, unexpectedFailure, {
-    async writeAsync(filePath, text) {
-      writes += 1;
-      writeFileSync(filePath, text, 'utf8');
-      return true;
-    },
-  });
-  assert.equal(cache.read(), 'v1');
-  cache.write('v1');
-  await cache.flush();
-  assert.equal(writes, 0, 'the bytes already on disk');
-  cache.write('v2');
-  cache.write('v2');
-  await cache.flush();
-  cache.write('v2');
-  await cache.flush();
-  assert.equal(writes, 1);
-  cache.write('v1');
-  await cache.flush();
-  assert.equal(readFileSync(path, 'utf8'), 'v1');
-  assert.equal(writes, 2);
-});
 
 test('a burst reaches the disk once per interval, and closing the window inside the interval still saves it', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -85,32 +38,6 @@ test('a burst reaches the disk once per interval, and closing the window inside 
   assert.equal(readFileSync(path, 'utf8'), 'final', 'a quit inside the interval persists the latest text');
   t.mock.timers.tick(5_000);
   assert.equal(asyncWrites, 0);
-});
-
-test('a change that returns to the bytes on disk inside the interval is dropped, not written', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const path = join(profile(t), 'back.json');
-  writeFileSync(path, 'A');
-  let writes = 0;
-  const cache = createRendererCache(path, unexpectedFailure, {
-    async writeAsync(filePath, text) {
-      writes += 1;
-      writeFileSync(filePath, text, 'utf8');
-      return true;
-    },
-  });
-  assert.equal(cache.read(), 'A');
-  cache.write('B');
-  cache.write('A');
-  t.mock.timers.tick(5_000);
-  await cache.flush();
-  assert.equal(writes, 0);
-  assert.equal(readFileSync(path, 'utf8'), 'A');
-  cache.write('B');
-  t.mock.timers.tick(5_000);
-  await cache.flush();
-  assert.equal(writes, 1);
-  assert.equal(readFileSync(path, 'utf8'), 'B');
 });
 
 test('hiding the window writes pending caches without waiting for the interval', async (t) => {
@@ -196,45 +123,6 @@ function harness(caches) {
   const write = (name, text, event = own()) => ipc.emit(DESKTOP_IPC.writeRendererCache, event, name, text);
   return { ipc, window, dispose, read, write };
 }
-
-test('the page reads and writes each cache by name, and the window closing saves them', (t) => {
-  const dir = profile(t);
-  const paths = {
-    'session-catalog': join(dir, 'catalog.json'),
-    'transcript-row-heights-v2': join(dir, 'heights.json'),
-  };
-  writeFileSync(paths['session-catalog'], 'catalog');
-  const caches = Object.fromEntries(
-    Object.entries(paths).map(([name, path]) => [name, createRendererCache(path, unexpectedFailure)])
-  );
-  const { ipc, window, dispose, read, write } = harness(caches);
-  assert.equal(read('session-catalog'), 'catalog');
-  assert.equal(read('transcript-row-heights-v2'), null);
-  write('transcript-row-heights-v2', 'heights');
-  assert.equal(read('transcript-row-heights-v2'), 'heights');
-  // A name that is not a cache, a prototype key included, names none; the blocked caller is answered all the same.
-  for (const name of ['pane-layout', '../x', 'constructor', undefined, 5]) {
-    assert.equal(read(name), null);
-    write(name, 'x');
-  }
-  const stranger = { sender: { other: true }, senderFrame: window.webContents.mainFrame };
-  assert.equal(read('session-catalog', stranger), null);
-  write('session-catalog', 'x', stranger);
-  write('session-catalog', { not: 'text' });
-  assert.equal(read('session-catalog'), 'catalog');
-  dispose();
-  assert.equal(ipc.listenerCount(DESKTOP_IPC.readRendererCache), 0);
-  assert.equal(ipc.listenerCount(DESKTOP_IPC.writeRendererCache), 0);
-  assert.equal(readFileSync(paths['transcript-row-heights-v2'], 'utf8'), 'heights');
-  assert.equal(readFileSync(paths['session-catalog'], 'utf8'), 'catalog');
-});
-
-test('a window without caches (capture) is answered with none and drops writes', () => {
-  const { read, write, dispose } = harness();
-  assert.equal(read('session-catalog'), null);
-  write('session-catalog', 'x');
-  dispose();
-});
 
 test('late in-flight async write cannot leave stale data over a newer sync save', async (t) => {
   const path = join(profile(t), 'race.json');

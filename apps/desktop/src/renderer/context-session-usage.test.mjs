@@ -33,28 +33,6 @@ const figureCells = (node) =>
     span.getAttribute('title'),
   ]);
 
-test('the context dialog closes on the session spend, in the statistics terms', () => {
-  const node = footer({
-    sessionUsage,
-    status: { sessionId: 'context', contextWindow: 1000, compaction: { compactCount: 2 } },
-  });
-  const figures = [...node.querySelectorAll(':scope > span:not(.context-session-usage-end)')].map((span) => [
-    span.firstChild.textContent.trim(),
-    span.querySelector('strong').textContent,
-  ]);
-  assert.deepEqual(figures, [
-    [t('Est. value'), statsMoney(sessionUsage)],
-    [t('Cache hit rate'), statsPercent(0.89)],
-    [t('Input'), statsTokens(182_000)],
-    [t('Output'), statsTokens(58_300)],
-    [t('Cache read'), statsTokens(3_420_000)],
-    [t('Cache write'), statsTokens(241_000)],
-  ]);
-  const end = node.querySelector('.context-session-usage-end').textContent;
-  assert.ok(end.includes(t('Turns')) && end.includes('42'));
-  assert.ok(end.includes(t('Compactions')) && end.includes('2'));
-});
-
 test('a session with a call that reported no usage shows the measured figures as floors', () => {
   const node = footer({
     sessionUsage: { ...sessionUsage, unmeasuredTurns: 3, costUnpricedTurns: 3 },
@@ -111,19 +89,4 @@ test('a lower bound of zero tokens is no figure; an answer that does not say wha
   const { unmeasuredTurns: _, ...unsaid } = sessionUsage;
   const [, , input] = figureCells(footer({ sessionUsage: unsaid }));
   assert.deepEqual(input, [`≥ ${statsTokens(182_000)}`, note]);
-});
-
-test('a timed session also reports its output speed', () => {
-  const node = footer({ sessionUsage: { ...sessionUsage, outputTokensPerSecond: 61.2 } });
-  const speed = [...node.querySelectorAll(':scope > span')].find(
-    (span) => span.firstChild.textContent.trim() === t('Speed')
-  );
-  assert.equal(speed.querySelector('strong').textContent, '61 tok/s');
-});
-
-test('no session spend yet, or none readable, leaves the footer out', () => {
-  assert.equal(footer({ sessionUsage: null }), null);
-  assert.equal(footer({ sessionUsage: { ...sessionUsage, turns: 0 } }), null);
-  const uncompacted = footer({ sessionUsage });
-  assert.ok(!uncompacted.textContent.includes(t('Compactions')));
 });

@@ -165,6 +165,7 @@ impl LedgerRoute {
             cache_write_1h_tokens: 0.0,
             cost_usd: usage.cost.map(|ticks| ticks.0 as f64 / UsdTicks::PER_USD as f64),
             raw_service_tier: None,
+            reported: mixdog_ai::catalog::Reported::NONE,
         };
         if !facts.recordable() {
             return None;

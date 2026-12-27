@@ -137,8 +137,7 @@ export class FileDownloadCancelledError extends Error {
 }
 
 export type FileDownloadSupport =
-  | { state: 'ready'; native: boolean }
-  | { state: 'blocked'; reason: 'host-too-old' | 'no-sink' };
+  { state: 'ready'; native: boolean } | { state: 'blocked'; reason: 'host-too-old' | 'no-sink' };
 
 /** Whether a download can run here: the host must serve them and this device
  *  must have somewhere to put the bytes. */

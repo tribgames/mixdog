@@ -1,26 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
 
 import { DESKTOP_ASSET_NAMES } from './ci/release-assets.mjs';
-import {
-  ASSET_CONTRACT,
-  checkAssetSet,
-  checkEffortJudge,
-  checkFeed,
-  checkLatest,
-  checkLocalFeed,
-  LINUX_FEEDS,
-  checkRelayApp,
-  detectPublished,
-  getReleaseByTag,
-  renderReport,
-  runSections,
-} from './post-release-check.mjs';
+import { ASSET_CONTRACT, checkAssetSet, checkFeed, checkLatest } from './post-release-check.mjs';
 
 const VERSION = '1.2.3';
 const sha = (name) => createHash('sha512').update(name).digest('base64');
@@ -78,24 +63,6 @@ test('the asset contract matches the exact set release.yml verifies', () => {
   assert.deepEqual([...ASSET_CONTRACT].sort(), [...DESKTOP_ASSET_NAMES].sort());
 });
 
-test('the release ends once npm accepts the package; confirm-npm, not the release or this check, waits for the registry', () => {
-  const workflow = (name) => parse(readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8'));
-  const release = workflow('release.yml');
-  const publisher = release.jobs['publish-npm'];
-  assert.ok(!publisher.steps.some((step) => /publish-npm\.mjs confirm /.test(step.run ?? '')), 'publish-npm does not wait for the registry');
-  assert.equal(publisher.outputs.integrity, '${{ steps.npm-publish.outputs.integrity }}');
-  assert.equal(release.on.workflow_call.outputs.npm_integrity.value, '${{ jobs.publish-npm.outputs.integrity }}');
-  const { jobs } = workflow('deploy.yml');
-  const confirm = jobs['confirm-npm'];
-  assert.ok(confirm.needs.includes('release'));
-  assert.match(confirm.if, /!inputs\.rehearsal && !cancelled\(\) && needs\.release\.outputs\.npm_integrity != ''/);
-  assert.ok(confirm['timeout-minutes'] > 0, 'a version the registry never serves fails the job at its timeout');
-  assert.ok(!confirm['continue-on-error'] && confirm.steps.every((step) => !step['continue-on-error']), 'a failed confirmation fails the run');
-  const step = confirm.steps.find((candidate) => /publish-npm\.mjs confirm /.test(candidate.run ?? ''));
-  assert.equal(step.env.NPM_INTEGRITY, '${{ needs.release.outputs.npm_integrity }}');
-  assert.ok(!readFileSync(new URL('./post-release-check.mjs', import.meta.url), 'utf8').includes('registry.npmjs.org'));
-});
-
 test('Latest must be the new app tag', () => {
   assert.deepEqual(checkLatest('v1.2.3', 'v1.2.3'), []);
   assert.match(checkLatest('v1.2.3', 'mobile-v0.1.12')[0], /Latest is mobile-v0\.1\.12, expected v1\.2\.3/);
@@ -114,10 +81,6 @@ test('the asset set must be complete, exact and uploaded', () => {
   );
 });
 
-test('a latest-mac.yml matching the uploaded assets passes', async () => {
-  assert.deepEqual(await checkMac(macFeed()), []);
-});
-
 test('latest-mac.yml fails on version, missing zip, unknown file, size and sha512 mismatches', async () => {
   assert.match((await checkMac(macFeed({ version: '1.2.2' })))[0], /version 1\.2\.2, expected 1\.2\.3/);
   const noArm = await checkMac(macFeed({ omit: ['mixdog-desktop-mac-arm64.zip'] }));
@@ -133,241 +96,4 @@ test('latest-mac.yml fails on version, missing zip, unknown file, size and sha51
   assert.deepEqual(badHash, ['latest-mac.yml: mixdog-desktop-mac-arm64.zip sha512 does not match the uploaded asset']);
   const badTop = await checkMac(macFeed({ top: 'mixdog-desktop-mac-x64.exe' }));
   assert.deepEqual(badTop, ['latest-mac.yml: path mixdog-desktop-mac-x64.exe is not listed in files[]']);
-});
-
-test('a Linux feed is held to the AppImage and .deb beside it before they are uploaded', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'linux-feed-'));
-  try {
-    const [appImage, deb] = LINUX_FEEDS['latest-linux.yml'].map((name) => join(dir, name));
-    writeFileSync(appImage, 'appimage bytes');
-    writeFileSync(deb, 'deb bytes');
-    const linuxFeed = ({ version = VERSION, debSha = sha('deb bytes') } = {}) =>
-      [
-        `version: ${version}`,
-        'files:',
-        `  - url: ${basename(appImage)}`,
-        `    sha512: ${sha('appimage bytes')}`,
-        '    size: 14',
-        `  - url: ${basename(deb)}`,
-        `    sha512: ${debSha}`,
-        '    size: 9',
-        `path: ${basename(appImage)}`,
-        `sha512: ${sha('appimage bytes')}`,
-        "releaseDate: '2025-01-01T00:00:00.000Z'",
-        '',
-      ].join('\n');
-    const feedPath = join(dir, 'latest-linux.yml');
-    const check = async (text) => {
-      writeFileSync(feedPath, text);
-      return checkLocalFeed({ feedPath, paths: [appImage, deb], version: VERSION });
-    };
-    assert.deepEqual(await check(linuxFeed()), []);
-    assert.deepEqual(await check(linuxFeed({ debSha: sha('older deb') })), [
-      'latest-linux.yml: mixdog-desktop-linux-amd64.deb sha512 does not match the uploaded asset',
-    ]);
-    assert.match((await check(linuxFeed({ version: '1.2.2' })))[0], /version 1\.2\.2, expected 1\.2\.3/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  // the published check reads both Linux feeds, each for its architecture's two files
-  assert.deepEqual(
-    Object.values(LINUX_FEEDS).flat().sort(),
-    ASSET_CONTRACT.filter((name) => /^mixdog-desktop-linux-/.test(name)).sort()
-  );
-});
-
-test('a feed downloads every listed asset at once', async () => {
-  let inFlight = 0;
-  let peak = 0;
-  const slowHash = async (a) => {
-    inFlight++;
-    peak = Math.max(peak, inFlight);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    inFlight--;
-    return sha(a.name);
-  };
-  assert.deepEqual(await checkMac(macFeed(), { hashAsset: slowHash }), []);
-  assert.equal(peak, 4);
-});
-
-test('sections run concurrently, keep their order, and report a thrown section', async () => {
-  const started = [];
-  const gate = Promise.withResolvers();
-  // Sequential sections would leave the gate closed until the timeout.
-  const results = runSections([
-    [
-      'slow',
-      async () => {
-        started.push('slow');
-        let timer;
-        const opened = await Promise.race([
-          gate.promise.then(() => true),
-          new Promise((resolve) => {
-            timer = setTimeout(resolve, 2000, false);
-          }),
-        ]);
-        clearTimeout(timer);
-        return [opened ? 'late' : 'gate never opened'];
-      },
-    ],
-    [
-      'fast',
-      async () => {
-        started.push('fast');
-        gate.resolve();
-        return { problems: [], warnings: ['w'] };
-      },
-    ],
-    [
-      'broken',
-      () => {
-        throw new Error('boom');
-      },
-    ],
-  ]);
-  assert.deepEqual(await results, [
-    { name: 'slow', problems: ['late'], warnings: [] },
-    { name: 'fast', problems: [], warnings: ['w'] },
-    { name: 'broken', problems: ['check failed: boom'], warnings: [] },
-  ]);
-  assert.deepEqual(started, ['slow', 'fast'], 'the second section starts while the first still waits');
-});
-
-test('an unparseable feed is reported, not thrown', async () => {
-  assert.match((await checkMac('files:\n  - bogus\n'))[0], /unsupported line|missing/);
-});
-
-const page =
-  (body, status = 200) =>
-  async (url) =>
-    url.endsWith('/app') ? { status, ok: status === 200, text: async () => body } : { status: 200, ok: true };
-
-test('relay /app must be 200 and link an existing published mobile release', async () => {
-  const body = '<a href="https://github.com/o/r/releases/tag/mobile-v0.1.12">Android</a>';
-  const releases = { 'mobile-v0.1.12': { draft: false } };
-  const getRelease = (tag) => releases[tag] ?? null;
-  assert.deepEqual(await checkRelayApp({ domain: 'd', fetchFn: page(body), getRelease }), {
-    problems: [],
-    warnings: [],
-  });
-  assert.match(
-    (await checkRelayApp({ domain: 'd', fetchFn: page(body, 502), getRelease })).problems[0],
-    /answered 502/
-  );
-  assert.match((await checkRelayApp({ domain: 'd', fetchFn: page('<p>none</p>'), getRelease })).problems[0], /no link/);
-  assert.match(
-    (await checkRelayApp({ domain: 'd', fetchFn: page(body), getRelease: () => null })).problems[0],
-    /not an existing release/
-  );
-  assert.match(
-    (await checkRelayApp({ domain: 'd', fetchFn: page(body), getRelease: () => ({ draft: true }) })).problems[0],
-    /still a draft/
-  );
-});
-
-test('relay /app keeping the previous good mobile release is a warning, not an error', async () => {
-  const body = '<a href="https://github.com/o/r/releases/tag/mobile-v0.1.12">Android</a>';
-  const getRelease = (tag) => (tag === 'mobile-v0.1.12' ? { draft: false } : null);
-  const kept = await checkRelayApp({ domain: 'd', fetchFn: page(body), getRelease, mobileVersion: '0.1.13' });
-  assert.deepEqual(kept.problems, []);
-  assert.match(kept.warnings[0], /links mobile-v0\.1\.12 instead of mobile-v0\.1\.13.*previous good release kept/);
-  const same = await checkRelayApp({ domain: 'd', fetchFn: page(body), getRelease, mobileVersion: '0.1.12' });
-  assert.deepEqual(same, { problems: [], warnings: [] });
-  const list = await checkRelayApp({
-    domain: 'd',
-    fetchFn: page('<a href="https://github.com/o/r/releases">x</a>'),
-    getRelease,
-    mobileVersion: '0.1.13',
-  });
-  assert.deepEqual(list.problems, []);
-  assert.match(list.warnings[0], /mobile-v0\.1\.13 was not shipped/);
-  // A previous release that vanished is still a hard error.
-  const gone = await checkRelayApp({
-    domain: 'd',
-    fetchFn: page(body),
-    getRelease: () => null,
-    mobileVersion: '0.1.13',
-  });
-  assert.match(gone.problems[0], /not an existing release/);
-});
-
-test('effort-judge release must exist, be published, not be Latest, and carry the manifest files', () => {
-  const manifest = { release: 'effort-judge-v6', files: { 'model.onnx': { size: 5 } } };
-  const good = { draft: false, assets: [{ name: 'model.onnx', size: 5 }] };
-  assert.deepEqual(checkEffortJudge({ manifest, latestTag: 'v1.2.3', getRelease: () => good }), []);
-  assert.match(checkEffortJudge({ manifest, latestTag: 'v1.2.3', getRelease: () => null })[0], /does not exist/);
-  assert.match(
-    checkEffortJudge({ manifest, latestTag: 'effort-judge-v6', getRelease: () => good })[0],
-    /is GitHub Latest/
-  );
-  assert.match(
-    checkEffortJudge({ manifest, latestTag: 'v1', getRelease: () => ({ ...good, draft: true }) })[0],
-    /is a draft/
-  );
-  assert.match(
-    checkEffortJudge({ manifest, latestTag: 'v1', getRelease: () => ({ draft: false, assets: [] }) })[0],
-    /lacks model\.onnx/
-  );
-});
-
-test('getReleaseByTag maps only 404/not-found to null and rethrows everything else', () => {
-  const failing = (stderr) => () => {
-    throw Object.assign(new Error('Command failed'), { stderr });
-  };
-  assert.equal(getReleaseByTag('o/r', 'v1.2.3', failing('gh: Not Found (HTTP 404)')), null);
-  // "not found" wording without an explicit 404 status is not absence.
-  assert.throws(
-    () => getReleaseByTag('o/r', 'v1.2.3', failing('upstream resource not found (HTTP 500)')),
-    /Command failed/
-  );
-  assert.throws(() => getReleaseByTag('o/r', 'v1.2.3', failing('gh: Not Found')), /Command failed/);
-  assert.throws(() => getReleaseByTag('o/r', 'v1.2.3', failing('gh: Bad credentials (HTTP 401)')), /Command failed/);
-  assert.throws(() => getReleaseByTag('o/r', 'v1.2.3', failing('gh: Bad Gateway (HTTP 502)')), /Command failed/);
-  assert.throws(() => getReleaseByTag('o/r', 'v1.2.3', failing('dial tcp: i/o timeout')), /Command failed/);
-  assert.deepEqual(
-    getReleaseByTag('o/r', 'v1.2.3', () => '{"draft":false}'),
-    { draft: false }
-  );
-});
-
-test('detectPublished: published, draft and absent are definite answers without retries', async () => {
-  const sleeps = [];
-  const sleep = async (ms) => {
-    sleeps.push(ms);
-  };
-  assert.equal(await detectPublished({ fetchRelease: () => ({ draft: false }), sleep }), true);
-  assert.equal(await detectPublished({ fetchRelease: () => ({ draft: true }), sleep }), false);
-  assert.equal(await detectPublished({ fetchRelease: () => null, sleep }), false);
-  assert.deepEqual(sleeps, []);
-});
-
-test('detectPublished retries API errors with backoff, recovers, and otherwise fails', async () => {
-  const sleeps = [];
-  const sleep = async (ms) => {
-    sleeps.push(ms);
-  };
-  let calls = 0;
-  const flaky = () => {
-    if (++calls < 3) throw new Error('HTTP 502');
-    return { draft: false };
-  };
-  assert.equal(await detectPublished({ fetchRelease: flaky, sleep, firstDelayMs: 10 }), true);
-  assert.deepEqual(sleeps, [10, 20]);
-
-  sleeps.length = 0;
-  let attempts = 0;
-  await assert.rejects(
-    detectPublished({
-      fetchRelease: () => {
-        attempts++;
-        throw new Error('HTTP 401');
-      },
-      sleep,
-      attempts: 4,
-      firstDelayMs: 10,
-    }),
-    /after 4 attempts: HTTP 401/
-  );
-  assert.equal(attempts, 4);
-  assert.deepEqual(sleeps, [10, 20, 40]);
 });

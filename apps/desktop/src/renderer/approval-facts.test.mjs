@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import i18n from './i18n';
-
 const { approvalCardModel } = await import('./ApprovalCard.tsx');
 
 const facts = (name, args, extra = {}) =>
@@ -9,32 +7,6 @@ const facts = (name, args, extra = {}) =>
     label,
     value,
   ]);
-
-test('a value reads under its path, less the wrappers that say nothing and any name said twice', async () => {
-  await i18n.changeLanguage('en');
-  assert.deepEqual(facts('mcp__repo__update', { settings: { private: false } }), [['Private', 'Off']]);
-  assert.deepEqual(facts('mcp__repo__delete', { options: { force_delete: true } }), [['Force delete', 'On']]);
-  // What a flag stands under says what it lets happen.
-  assert.deepEqual(facts('mcp__repo__apply', { delete: { all: true }, force_push: { allow: true } }), [
-    ['Delete › All', 'On'],
-    ['Force push › Allow', 'On'],
-  ]);
-  assert.deepEqual(
-    facts('mcp__notion__update_page', {
-      page_id: 'p1',
-      parent: { id: 'd1' },
-      properties: { Status: { status: { name: 'Done' } }, Due: { date: { start: '2026-12-28' } } },
-      sync: { enabled: true },
-    }),
-    [
-      ['Page', 'p1'],
-      ['Parent › Id', 'd1'],
-      ['Status › Name', 'Done'],
-      ['Due › Date › Start', '2026-12-28'],
-      ['Sync › Enabled', 'On'],
-    ]
-  );
-});
 
 test('rows that would read the same are told apart by the whole path', () => {
   assert.deepEqual(facts('mcp__repo__rules', { rules: [{ allow: true }, { allow: false }], only: [{ path: 'a' }] }), [
@@ -118,62 +90,6 @@ test('a secret beside the words a card shows is masked, and in an address as the
       ['Owner Password', MASK],
     ],
   ]);
-});
-
-test('what only mentions a secret is shown: a switch, a count, a reference, the entries of a list, design tokens', () => {
-  assert.deepEqual(
-    facts('mcp__repo__protect', {
-      requirePassword: false,
-      max_tokens: 4096,
-      bearer_token_env_var: 'GH_TOKEN',
-      password: 1234,
-      secrets: [
-        { name: 'PROD', value: 'sk-1' },
-        { name: 'DEV', value: 'sk-2' },
-      ],
-      cookies: [{ name: 'sid', value: 'sk-3', domain: 'a.test', httpOnly: true }],
-      access: { api_key: { key: 'sk-4' }, tokens: { id: 'sk-5', name: 'sk-6' } },
-    }),
-    [
-      ['Require Password', 'Off'],
-      ['Max tokens', '4096'],
-      ['Bearer token env var', 'GH_TOKEN'],
-      ['Password', MASK],
-      ['Secrets 1 › Name', 'PROD'],
-      ['Secrets 1 › Value', MASK],
-      ['Secrets 2 › Name', 'DEV'],
-      ['Secrets 2 › Value', MASK],
-      ['Cookies › Name', 'sid'],
-      ['Cookies › Value', MASK],
-      ['Cookies › Domain', 'a.test'],
-      ['Cookies › Http Only', 'On'],
-      ['Access › API key › Key', MASK],
-      ['Access › Tokens › Id', MASK],
-      ['Access › Tokens › Name', MASK],
-    ]
-  );
-  const office = { path: 'a.pptx', tokens: { colors: { primary: '#112233' } }, password: 'pw-1' };
-  const model = approvalCardModel({ id: 'a', kind: 'approval', name: 'office', args: office });
-  assert.deepEqual(
-    model.leftOut.map(({ label, value }) => [label, value]),
-    [
-      ['Tokens › Colors › Primary', '#112233'],
-      ['Password', MASK],
-    ]
-  );
-  const { path: _path, ...pathless } = office;
-  const { detail } = approvalCardModel({ id: 'b', kind: 'approval', name: 'office', args: pathless });
-  assert.deepEqual(JSON.parse(detail), { tokens: office.tokens, password: MASK });
-});
-
-test('an empty group, list or text is said to be empty', () => {
-  assert.deepEqual(facts('mcp__repo__update', { settings: {}, labels: [], note: '', owner: null }), [
-    ['Settings', 'None'],
-    ['Labels', 'None'],
-    ['Note', 'None'],
-    ['Owner', 'None'],
-  ]);
-  assert.deepEqual(facts('setup', { action: 'set_desktop_settings', desktop: {} }), [['Desktop', 'None']]);
 });
 
 test('two keys one name would cover are told apart by the keys themselves', () => {

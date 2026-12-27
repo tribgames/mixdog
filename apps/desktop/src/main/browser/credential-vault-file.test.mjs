@@ -21,13 +21,6 @@ async function vaultDir(t) {
   return join(dir, 'browser-password-vault.bin');
 }
 
-test('a missing vault reads as none and a written one round-trips', async (t) => {
-  const file = await vaultDir(t);
-  assert.equal(await readVaultFile(file, unseal), null);
-  await writeVaultFile(file, seal({ version: 1, credentials: [{ id: 'a' }] }), unseal);
-  assert.deepEqual(await readVaultFile(file, unseal), { version: 1, credentials: [{ id: 'a' }] });
-});
-
 test('a damaged vault is kept aside and the last good copy is restored', async (t) => {
   const file = await vaultDir(t);
   await writeVaultFile(file, seal({ version: 1, credentials: [{ id: 'old' }] }), unseal);

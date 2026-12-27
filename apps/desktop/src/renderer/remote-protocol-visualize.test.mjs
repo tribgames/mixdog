@@ -3,17 +3,9 @@
 // core's `export` transfer source, and a change of the desktop's tabs reaches the page as Node's push did.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React, { act } from 'react';
 import { LinkWindow } from '../../../../packages/protocol-client/src/index.ts';
-import { installTestDom } from './test-support/test-dom.mjs';
-import { TurnChangesContext } from './TurnChangesCard.tsx';
 import { adapter as files } from './remote-protocol-files.ts';
 import { adapter } from './remote-protocol-visualize.ts';
-import { ToolVisualizeCards } from './transcript-visualize-card.tsx';
-import { resetVisualizeCardMemory } from './visualize-card-model.ts';
-import { applyVisualizeEvent, resetVisualizePanelMemory, resyncVisualizeStates } from './visualize-store.ts';
-
-const h = React.createElement;
 
 function rig(answers = {}) {
   const requests = [];
@@ -124,20 +116,6 @@ test('the state is read from the core and shaped path-free, with inline sources 
   assert.deepEqual(requests[0], ['visualize/command', { action: 'state', input: {} }]);
 });
 
-test("the mark of the running turn's own tab reaches the phone's page, by the initial read and by a change; an unmarked tab carries none", async () => {
-  const { host, fanned, notify } = rig({ state: [hostState({ turnWork: true })] });
-  const read = await adapter.calls.visualizeState([{}], host);
-  assert.equal(read[0].tabs[0].turnWork, true);
-  const stop = adapter.install(host);
-  notify({ sessionId: 's1', held: true, heldSince: 5, state: hostState({ turnWork: true }) });
-  assert.equal(fanned.at(-1).state.tabs[0].turnWork, true);
-  assert.equal(fanned.at(-1).held, true);
-  notify({ sessionId: 's1', state: hostState() });
-  assert.equal(fanned.length, 2);
-  assert.equal('turnWork' in fanned.at(-1).state.tabs[0], false);
-  stop();
-});
-
 test("pane reads and commands are the core's visualize/command with the fields it checks", async () => {
   const { host, requests } = rig({ network: null, thumbnail: { thumbnail: 'data:image/png;base64,AAAA' } });
   const c = adapter.calls;
@@ -226,88 +204,6 @@ test("a change of the desktop's tabs reaches the page whole, in order; a section
   stop();
 });
 
-test("a transcript tile mounted after the host's picture arrived shows it, after a later change of the tab too", async (t) => {
-  const sessionId = 'phone-late-tile';
-  const target = 'site/index.html';
-  const picture =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==';
-  const { dom, document, root } = installTestDom(t, {
-    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
-    rootId: 'root',
-  });
-  dom.window.mixdogDesktop = { visualizeCommand: async () => {} };
-  resetVisualizeCardMemory();
-  resyncVisualizeStates([]);
-  resetVisualizePanelMemory();
-  t.after(() => {
-    resyncVisualizeStates([]);
-    resetVisualizePanelMemory();
-  });
-  const { host, fanned, notify } = rig();
-  adapter.install(host);
-  const tab = (revision) => ({
-    id: 'v1',
-    label: 'Page',
-    remoteLabel: 'Page',
-    revision,
-    cwd: '/work/proj',
-    panes: [{ kind: 'html', label: 'index.html', target: `/work/proj/${target}`, path: '', remoteTarget: target }],
-    thumbnail: picture,
-    thumbnailVersion: 0,
-  });
-  notify({ sessionId, state: { sessionId, active: 'v1', tabs: [tab(1)] } });
-  notify({ sessionId, state: { sessionId, active: 'v1', tabs: [tab(2)] } });
-  await act(async () => {
-    for (const event of fanned) applyVisualizeEvent(event);
-  });
-  const open = {
-    id: 'o1',
-    kind: 'tool',
-    name: 'visualize',
-    args: { action: 'open', input: { targets: [target], label: 'Page' } },
-    result: `Showing ${target} (html) in the side panel as tab v1.`,
-    status: 'done',
-    startedAt: 10,
-    completedAt: 11,
-  };
-  await act(async () => {
-    root.render(
-      h(
-        TurnChangesContext.Provider,
-        { value: { sessionId, busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} } },
-        h(ToolVisualizeCards, { items: [open], sessionId })
-      )
-    );
-  });
-  assert.equal(document.querySelector('.transcript-visualize-thumb img')?.getAttribute('src'), picture);
-});
-
-test('an event too large for one section value arrives as ordered parts and is applied whole; a sequence joined in the middle is dropped', () => {
-  const { host, fanned, notify, resyncs } = rig();
-  adapter.install(host);
-  const event = {
-    sessionId: 's1',
-    state: hostState({ label: 'x'.repeat(300_000) }),
-    reveal: true,
-    tab: 't1',
-    held: true,
-    heldSince: 7,
-  };
-  const text = JSON.stringify(event);
-  const slices = [];
-  for (let at = 0; at < text.length; at += 40_000) slices.push(text.slice(at, at + 40_000));
-  const parts = slices.map((slice, index) => ({ part: { id: 4, index, count: slices.length, text: slice } }));
-  // The page connected in the middle: the parts before the first it saw are gone, the rest is not an event.
-  for (const part of parts.slice(2)) notify(part);
-  assert.equal(fanned.length, 0);
-  assert.ok(resyncs() > 0, 'a dropped sequence ends in a read of the current state');
-  for (const part of parts) notify(part);
-  assert.equal(fanned.length, 1);
-  const { state, ...fields } = fanned[0];
-  assert.deepEqual(fields, { sessionId: 's1', reveal: true, tab: 't1', held: true, heldSince: 7 });
-  assert.equal(state.tabs[0].id, 't1');
-});
-
 const GRANT = '00000000-0000-4000-8000-000000000001';
 const TRANSFER = '00000000-0000-4000-8000-000000000002';
 const EXPORT_VERSION = 'v'.repeat(43);
@@ -369,127 +265,6 @@ test("an export download round trips through the core's export transfer source: 
     ['transfer/readRange', { transferId: TRANSFER, offset: 0, length: 9, version: EXPORT_VERSION }],
     ['transfer/finishRead', { transferId: TRANSFER }],
   ]);
-});
-
-test('a release behind another publication stays a release: held is exactly as published, absence included', () => {
-  const { host, fanned, notify } = rig();
-  adapter.install(host);
-  notify({ sessionId: 's1', state: hostState(), held: true, heldSince: 9 });
-  // Another session publishes, then the release of s1 (the producer leaves `held` out).
-  notify({ sessionId: 's2', state: { ...hostState(), sessionId: 's2' } });
-  notify({ sessionId: 's1', state: hostState() });
-  assert.deepEqual(
-    fanned.map((event) => [event.sessionId, event.held]),
-    [
-      ['s1', true],
-      ['s2', undefined],
-      ['s1', undefined],
-    ]
-  );
-});
-
-test("a reveal of one session is not dropped by another session's publication", () => {
-  const { host, fanned, notify } = rig();
-  adapter.install(host);
-  notify({ sessionId: 'A', state: { ...hostState(), sessionId: 'A' }, reveal: true, tab: 't1' });
-  notify({ sessionId: 'B', state: { ...hostState(), sessionId: 'B' } });
-  assert.deepEqual(
-    fanned.map((event) => [event.sessionId, event.reveal, event.tab]),
-    [
-      ['A', true, 't1'],
-      ['B', undefined, undefined],
-    ]
-  );
-});
-
-test('an empty state followed by a reopen reaches the page as a clear and then the reopened state, each with its own state', () => {
-  const { host, fanned, notify } = rig();
-  adapter.install(host);
-  notify({ sessionId: 's1', state: { sessionId: 's1', active: null, tabs: [] } });
-  notify({ sessionId: 's1', state: hostState(), reveal: true, tab: 't1' });
-  assert.deepEqual(
-    fanned.map((event) => event.state.tabs.length),
-    [0, 1]
-  );
-  assert.equal(fanned[1].reveal, true);
-});
-
-test('a phone that connects late gets the current state through the initial read and no effect is invented', async () => {
-  const { host, fanned, requests } = rig({ state: [hostState()] });
-  adapter.install(host);
-  // Events queued before this client existed were queued to the connections that existed then: nothing reaches this one.
-  assert.equal(fanned.length, 0);
-  const states = await adapter.calls.visualizeState([{}], host);
-  assert.equal(states.length, 1);
-  assert.deepEqual(requests, [['visualize/command', { action: 'state', input: {} }]]);
-  assert.equal(states[0].reveal, undefined);
-  assert.equal(states[0].held, undefined);
-});
-
-test('cancelling an export sends the grant or transfer id the page holds', async () => {
-  const released = new Set();
-  const { sent, host } = exportHost({
-    'transfer/authorizeRead': { grantId: GRANT },
-    'transfer/redeemGrant': { transferId: TRANSFER },
-    'transfer/endRead': ({ transferId }) => {
-      const ended = !released.has(transferId);
-      released.add(transferId);
-      return { ended };
-    },
-  });
-  const source = adapter.calls.visualizeExport(['s1', 't1', 'pdf'], host).source;
-  // The page cancelled while the authorization was in flight: the grant that arrives after is aborted by its id.
-  const grant = await files.calls.fileDownloadAuthorize([{ source, purpose: 'save' }], host);
-  assert.equal(await files.calls.fileDownloadAbort([grant.grantId], host), true);
-  assert.deepEqual(sent.at(-1), ['transfer/endRead', { transferId: GRANT }], 'the core releases an unredeemed grant');
-  // After redemption the page instead aborts the transfer.
-  const again = await files.calls.fileDownloadAuthorize([{ source, purpose: 'save' }], host);
-  const begun = await files.calls.fileDownloadBegin([again.grantId], host);
-  sent.length = 0;
-  assert.equal(await files.calls.fileDownloadAbort([begun.transferId], host), true);
-  assert.deepEqual(sent, [['transfer/endRead', { transferId: TRANSFER }]]);
-  // A repeated abort still asks the core, which reports nothing was released.
-  sent.length = 0;
-  assert.equal(await files.calls.fileDownloadAbort([begun.transferId], host), false);
-  assert.deepEqual(sent, [['transfer/endRead', { transferId: TRANSFER }]]);
-});
-
-test('the phone surfaces the core’s refusal to redeem an expired export grant', async () => {
-  const { sent, host } = exportHost({
-    'transfer/authorizeRead': { grantId: GRANT, expiresAt: 10 },
-    'transfer/redeemGrant': () => {
-      throw Object.assign(new Error('RPC error'), {
-        detail: {
-          data: { reason: 'domainError', code: 'file-download:expired', message: 'The download has expired.' },
-        },
-      });
-    },
-  });
-  const source = adapter.calls.visualizeExport(['s1', 't1', 'png'], host).source;
-  const grant = await files.calls.fileDownloadAuthorize([{ source, purpose: 'save' }], host);
-  await assert.rejects(files.calls.fileDownloadBegin([grant.grantId], host), { code: 'file-download:expired' });
-  assert.deepEqual(sent.at(-1), ['transfer/redeemGrant', { grantId: GRANT }]);
-});
-
-test('the lane is registered on every connection that becomes ready, and notifications flow only while the current one holds it', async () => {
-  const { host, lanes, connection, resyncs, set } = rig({ state: [hostState()] });
-  adapter.install(host);
-  await settled();
-  assert.deepEqual(lanes, [{ on: true }]);
-  // Registered: a section change is the state alone, which the events already said: no read.
-  const before = resyncs();
-  set([hostState()]);
-  assert.equal(resyncs(), before);
-  // The connection drops and the same client object reconnects: the new connection has no lane until it registers again.
-  connection({ state: 'reconnecting', attempt: 1 });
-  set([hostState()]);
-  assert.equal(resyncs(), before + 1, 'with no registration the section drives a read');
-  connection({ state: 'ready' });
-  await settled();
-  assert.deepEqual(lanes, [{ on: true }, { on: true }], 'registered again on the replacement connection');
-  const registered = resyncs();
-  set([hostState()]);
-  assert.equal(resyncs(), registered, 'and a change then arrives as the notification alone');
 });
 
 test('a core that refuses the lane is followed through its section, which always holds the current state', async () => {

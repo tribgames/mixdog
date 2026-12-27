@@ -3,32 +3,10 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import {
-  validateGraphManifest,
-  validatePatchManifest,
-  validateRuntimeManifest,
-  validateSpawnManifest,
-  verifyAssetDownloads,
-} from './verify-release-assets.mjs';
+import { validateSpawnManifest, verifyAssetDownloads } from './verify-release-assets.mjs';
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 const TOOLS = 'src/runtime/agent/orchestrator/tools';
-
-test('the bundled patch, graph, spawn and runtime manifests are what a release may ship', async () => {
-  const [patch, graph, spawn, runtime, patchCargo, spawnCargo, pkg] = await Promise.all([
-    read(`${TOOLS}/patch-manifest.json`),
-    read(`${TOOLS}/graph-manifest.json`),
-    read(`${TOOLS}/spawn-manifest.json`),
-    read('src/runtime/memory/data/runtime-manifest.json'),
-    read('native/mixdog-patch/Cargo.toml'),
-    read('native/mixdog-spawn/Cargo.toml'),
-    read('package.json'),
-  ]);
-  validatePatchManifest(JSON.parse(patch), patchCargo);
-  validateGraphManifest(JSON.parse(graph), JSON.parse(pkg));
-  validateSpawnManifest(JSON.parse(spawn), spawnCargo);
-  validateRuntimeManifest(JSON.parse(runtime));
-});
 
 test('a manifest that points an asset away from its own release is refused', async () => {
   const manifest = JSON.parse(await read(`${TOOLS}/spawn-manifest.json`));

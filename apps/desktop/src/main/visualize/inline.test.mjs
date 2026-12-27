@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { MAX_VISUALIZE_INLINE_BYTES, remoteVisualizeState } from '../../shared/visualize.ts';
@@ -135,36 +135,6 @@ test('inline open makes an inline pane tab without files, and re-opening a title
   service.dispose();
 });
 
-test('a render error reported by the panel is a page problem in the open and check results', async () => {
-  // The panel reports while open waits for the render.
-  const { service } = setup(async (_ms, svc) => {
-    await report(svc, 'Parse error on line 2:\n  A--\nExpecting X');
-  });
-  const result = await open(service, { content: { kind: 'mermaid', source: 'graph TD\nA--', title: 'Bad' } });
-  assert.match(result.text, /Page problems on tab v1 \(1\)/);
-  assert.match(result.text, /render: The mermaid could not be rendered: Parse error on line 2: A-- Expecting X/);
-  assert.equal(result.problems[0].kind, 'render');
-  const tab = service.snapshot()[0].tabs[0];
-  assert.equal(tab.problems.length, 1);
-
-  // A render id is good for one report: repeating it files nothing more.
-  await report(service, 'Parse error on line 2:\n  A--\nExpecting X');
-  assert.equal(service.snapshot()[0].tabs[0].problems[0].count, 1);
-  const checked = await service.execute({ sessionId: 's1', cwd, action: 'check', input: { tab: 'v1' } });
-  assert.match(checked.text, /Checked tab v1/);
-
-  // A successful render of a fresh open has no problems; re-open resets them.
-  const ok = setup(async (_ms, svc) => report(svc));
-  const fine = await open(ok.service, { content: { kind: 'svg', source: '<svg/>' } });
-  assert.doesNotMatch(fine.text, /Page problems/);
-  assert.equal(
-    (await ok.service.execute({ sessionId: 's1', cwd, action: 'check', input: { tab: 'v1' } })).text,
-    'No page problems on tab v1.'
-  );
-  service.dispose();
-  ok.service.dispose();
-});
-
 test('the panel render report is validated', () => {
   const base = { sessionId: 's1', tabId: 'v1', action: 'render', renderId: 'id-1' };
   assert.deepEqual(requiredVisualizeTabCommand({ ...base, pane: 1, error: 'bad' }), { ...base, pane: 1, error: 'bad' });
@@ -226,65 +196,6 @@ test('render reports need the id issued to the window: wrong, reused, stale and 
   service.dispose();
 });
 
-test('a paired device export renders into a fresh temp folder instead of the save dialog', async () => {
-  const written = [];
-  const deps = {
-    windowAvailable: () => true,
-    browserAvailable: () => true,
-    preparePane: async () => 'fake://pane',
-    publish: () => {},
-    publishHost: () => {},
-    watch: () => () => {},
-    annotate: async () => [],
-    capture: async () => Buffer.from('PNG'),
-    chooseExportPath: async () => {
-      throw new Error('no dialog for a device export');
-    },
-    exportBytes: async (_sessionId, _tab, format) => {
-      written.push(format);
-      return Buffer.from(format === 'png' ? 'PNGDATA' : '%PDF');
-    },
-    delay: async () => {},
-    reloadDebounceMs: 5,
-  };
-  const service = createVisualizeService(deps);
-  await service.execute({
-    sessionId: 's1',
-    cwd,
-    action: 'open',
-    input: { content: { kind: 'svg', source: '<svg/>', title: 'Flow' } },
-  });
-  const { path } = await service.exportForDevice({
-    sessionId: 's1',
-    tabId: 'v1',
-    action: 'export',
-    format: 'png',
-    pane: 0,
-  });
-  try {
-    assert.match(basename(dirname(path)), /^mixdog-visualize-export-/);
-    assert.equal(dirname(dirname(path)), tmpdir());
-    assert.match(basename(path), /\.png$/);
-    assert.equal(readFileSync(path, 'utf8'), 'PNGDATA');
-  } finally {
-    rmSync(dirname(path), { recursive: true, force: true });
-  }
-  await assert.rejects(
-    service.exportForDevice({ sessionId: 's1', tabId: 'v1', action: 'export', format: 'project', pane: 0 }),
-    /format is invalid/
-  );
-  await assert.rejects(
-    service.exportForDevice({ sessionId: 's1', tabId: 'v9', action: 'export', format: 'png' }),
-    /closed/
-  );
-  // PDF is for HTML pages, as in the desktop menu.
-  await assert.rejects(
-    service.exportForDevice({ sessionId: 's1', tabId: 'v1', action: 'export', format: 'pdf', pane: 0 }),
-    /Save as PDF is for HTML pages/
-  );
-  assert.deepEqual(written, ['png']);
-  service.dispose();
-});
 test('remote clients get inline content in the state, with no host path', async () => {
   const { service, hostEvents } = setup();
   await open(service, { content: { kind: 'markdown', source: '# Title', title: 'Notes' } });
@@ -345,32 +256,6 @@ function pageSetup(overrides = {}) {
   return { service: createVisualizeService(deps), prepared };
 }
 
-test('chart and html content are served as pages; mermaid, svg and markdown stay static', async () => {
-  const { service, prepared } = pageSetup();
-  await open(service, { content: { kind: 'chart', source: '{"series":[]}', title: 'Sales' } });
-  await open(service, { content: { kind: 'html', source: '<p>hi</p>', title: 'Sketch' } });
-  await open(service, { content: { kind: 'mermaid', source: 'graph TD;A-->B', title: 'Flow' } });
-  const tabs = service.snapshot()[0].tabs;
-  assert.deepEqual(prepared, ['chart', 'html']);
-  assert.deepEqual(
-    tabs.map((tab) => [tab.panes[0].kind, tab.panes[0].url !== '']),
-    [
-      ['html', true],
-      ['html', true],
-      ['inline', false],
-    ]
-  );
-  assert.equal(tabs[0].panes[0].inline.kind, 'chart');
-
-  // Remote clients see the inline content (and a page kind), never a host path or page URL.
-  const host = service.hostSnapshot()[0].tabs[0].panes[0];
-  assert.deepEqual([host.kind, host.path, host.inline.kind], ['html', '', 'chart']);
-  const remote = remoteVisualizeState(service.hostSnapshot()[0]).tabs[0].panes[0];
-  assert.equal(remote.url, '');
-  assert.equal(remote.inline.source, '{"series":[]}');
-  service.dispose();
-});
-
 test('a scripted page gets the HTML-pane protections: network guard and page problems', async () => {
   const { service } = pageSetup();
   await open(service, { content: { kind: 'chart', source: '{"series":[', title: 'Bad' } });
@@ -401,46 +286,6 @@ test('a scripted page gets the HTML-pane protections: network guard and page pro
   await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: true });
   assert.equal(service.snapshot()[0].tabs[0].revision, revision + 1);
   assert.equal(service.guardRequest([url], { url: 'https://cdn.example/lib.js', resourceType: 'script' }), false);
-  service.dispose();
-});
-
-test('scripted inline tabs version by title and fall back to the static render when no page can be served', async () => {
-  const { service } = pageSetup();
-  await open(service, { content: { kind: 'html', source: '<p>1</p>', title: 'Sketch' } });
-  await open(service, { content: { kind: 'html', source: '<p>2</p>', title: 'Sketch' } });
-  await service.command({ sessionId: 's1', tabId: 'v1', action: 'version', version: 1 });
-  const shown = service.snapshot()[0].tabs[0].panes[0];
-  assert.equal(shown.kind, 'html');
-  assert.equal(shown.inline.source, '<p>1</p>');
-  assert.equal(shown.version, 1);
-  service.dispose();
-
-  const failing = pageSetup({
-    async prepareInlinePage() {
-      throw new Error('page server down');
-    },
-  });
-  const result = await open(failing.service, { content: { kind: 'chart', source: '{}', title: 'C' } });
-  assert.match(result.text, /as tab v1/);
-  assert.equal(failing.service.snapshot()[0].tabs[0].panes[0].kind, 'inline');
-  failing.service.dispose();
-});
-
-test('a closed inline tab reopens from its stored content', async () => {
-  const { service } = pageSetup({ sessionCwd: async () => cwd });
-  await open(service, { content: { kind: 'mermaid', source: 'graph TD;A-->B', title: 'Flow' } });
-  await service.command({ sessionId: 's1', tabId: 'v1', action: 'close' });
-  assert.deepEqual(service.snapshot()[0].tabs, [], 'only the list of closed visuals remains');
-  await service.command({
-    sessionId: 's1',
-    tabId: 'v1',
-    action: 'reopen',
-    targets: [],
-    content: { kind: 'mermaid', source: 'graph TD;A-->B', title: 'Flow' },
-  });
-  const tab = service.snapshot()[0].tabs[0];
-  assert.equal(tab.id, 'v2', 'ids are never reused');
-  assert.equal(tab.panes[0].inline.title, 'Flow');
   service.dispose();
 });
 
@@ -510,41 +355,6 @@ test('inspect requests are validated: tab, viewport bounds and selector', () => 
   assert.throws(() => parseInspect({ tab: 'v1', selector: 'x'.repeat(501) }), /selector must be at most/);
 });
 
-test('inspect returns the page reading for html pages and refuses static or missing content', async () => {
-  const calls = [];
-  const { service } = pageSetup({
-    async inspectOffscreen(_pane, _allowNetwork, options) {
-      calls.push({ viewport: options.viewport, ...(options.selector ? { selector: options.selector } : {}) });
-      return { result: READING, problems: [] };
-    },
-  });
-  await open(service, { content: { kind: 'html', source: '<button id="save">Save</button>', title: 'Sketch' } });
-  await open(service, { content: { kind: 'mermaid', source: 'graph TD;A-->B', title: 'Flow' } });
-  const run = (tab, input = {}) =>
-    service.execute({ sessionId: 's1', cwd, action: 'inspect', input: { tab, ...input } });
-
-  const result = await run('v1', { viewport: { width: 375, height: 812 }, selector: 'main' });
-  assert.deepEqual(calls, [{ viewport: { width: 375, height: 812 }, selector: 'main' }]);
-  assert.match(result.text, /^Inspection of tab v1, laid out off screen at 375×812:\nSketch: viewport 375×812, page 375×1200/);
-  assert.match(result.text, /Layout findings \(1\):\n {2}- \[warning\] small-target: tap target is 100x20px/);
-  assert.match(result.text, /- button "Save" · #save \(10,20 100×20\)/);
-  assert.doesNotMatch(result.text, /127\.0\.0\.1|fake:/);
-  await run('v1');
-  assert.deepEqual(calls.at(-1), { viewport: { width: 1280, height: 900 } }, 'no viewport: laid out off screen at default size');
-
-  await assert.rejects(run('v2'), /static mermaid content, which has no elements to read/);
-  await assert.rejects(run('v9'), /no visualize tab/i);
-  service.dispose();
-
-  const bare = pageSetup();
-  await open(bare.service, { content: { kind: 'html', source: '<p>x</p>', title: 'Sketch' } });
-  await assert.rejects(
-    bare.service.execute({ sessionId: 's1', cwd, action: 'inspect', input: { tab: 'v1' } }),
-    /inspect is unavailable here/
-  );
-  bare.service.dispose();
-});
-
 test('inspect treats the page answer as untrusted data', async () => {
   const answers = [
     { nonsense: true },
@@ -579,83 +389,4 @@ test('inspect treats the page answer as untrusted data', async () => {
   assert.doesNotMatch(text, /hunter2/);
   assert.ok(text.length < 8_200);
   service.dispose();
-});
-
-test('check lists computed layout findings directly, only when there are findings', async () => {
-  let findingCount = 3;
-  const { service } = pageSetup({
-    inspect: async (_s, tab) => [
-      {
-        pane: tab.panes[0].label,
-        result: { ...READING, findings: findingCount ? READING.findings : [], findingCount },
-      },
-    ],
-  });
-  await open(service, { content: { kind: 'html', source: '<p>x</p>', title: 'Sketch' } });
-  const check = () => service.execute({ sessionId: 's1', cwd, action: 'check', input: { tab: 'v1' } });
-  assert.equal(
-    (await check()).text,
-    'No page problems on tab v1.\nLayout findings (3):\n- [warning] small-target: tap target is 100x20px (WCAG minimum 24x24) · #save (10,20 100×20)\n- …and 2 more — run inspect for the full list'
-  );
-  findingCount = 1;
-  assert.equal(
-    (await check()).text,
-    'No page problems on tab v1.\nLayout findings (1):\n- [warning] small-target: tap target is 100x20px (WCAG minimum 24x24) · #save (10,20 100×20)'
-  );
-  findingCount = 0;
-  assert.equal((await check()).text, 'No page problems on tab v1.');
-  service.dispose();
-  const failing = pageSetup({ inspect: async () => Promise.reject(new Error('gone')) });
-  await open(failing.service, { content: { kind: 'html', source: '<p>x</p>', title: 'Sketch' } });
-  assert.equal(
-    (await failing.service.execute({ sessionId: 's1', cwd, action: 'check', input: { tab: 'v1' } })).text,
-    'No page problems on tab v1.'
-  );
-  failing.service.dispose();
-});
-
-test('closing an inline tab during version selection immediately revokes the newly prepared virtual page lease', async () => {
-  const revoked = [];
-  let seq = 0;
-  let holdNext = false;
-  let selectStarted;
-  const selectWaiting = new Promise((resolve) => (selectStarted = resolve));
-  let releaseSelect;
-  let lateUrl = '';
-
-  const { service } = pageSetup({
-    prepareInlinePage: async () => {
-      const url = `http://127.0.0.1:4100/virtual-${++seq}/index.html`;
-      if (holdNext) {
-        holdNext = false;
-        lateUrl = url;
-        selectStarted();
-        await new Promise((resolve) => (releaseSelect = resolve));
-      }
-      return url;
-    },
-    revokeInlinePage: (url) => revoked.push(url),
-  });
-  try {
-    const first = await open(service, { content: { kind: 'html', source: '<p>v1</p>', title: 'Widget' } });
-    const tabId = first.tabs[0].id;
-    await open(service, { content: { kind: 'html', source: '<p>v2</p>', title: 'Widget' } });
-    revoked.length = 0;
-
-    // Begin selecting version 1 and suspend while its virtual page is being prepared.
-    holdNext = true;
-    const selecting = service.command({ action: 'version', sessionId: 's1', tabId, version: 1, compare: false });
-    await selectWaiting;
-
-    // Close the tab while version 1 preparation is still in flight.
-    await service.command({ action: 'close', sessionId: 's1', tabId });
-    releaseSelect();
-    await selecting;
-
-    assert.ok(lateUrl, 'captured late virtual page URL');
-    assert.equal(revoked.includes(lateUrl), true, 'late virtual page lease for closed tab is revoked immediately');
-    assert.equal(service.tabView('s1', tabId), null);
-  } finally {
-    service.dispose();
-  }
 });

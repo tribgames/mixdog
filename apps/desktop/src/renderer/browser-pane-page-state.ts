@@ -33,7 +33,7 @@ export function newBrowserGuestBook(): BrowserGuestBook {
 }
 
 /** A guest whose tab left the tab list takes its records with it. */
-export function forgetClosedTabGuests(book: BrowserGuestBook, tabs: readonly DesktopBrowserTab[]) {
+function forgetClosedTabGuests(book: BrowserGuestBook, tabs: readonly DesktopBrowserTab[]) {
   const live = new Set(tabs.map((tab) => tab.webContentsId));
   for (const records of [book.agentViewports, book.appliedViewportPreset] as Map<number, unknown>[]) {
     for (const guestId of records.keys()) if (!live.has(guestId)) records.delete(guestId);
@@ -42,7 +42,7 @@ export function forgetClosedTabGuests(book: BrowserGuestBook, tabs: readonly Des
 /** Bridges one guest's page events onto the pane's state: navigation, load
  *  progress, the tab list, and the failure surface. Returns its own teardown
  *  so the caller effect stays a single wiring statement. */
-export function watchBrowserPageEvents(
+function watchBrowserPageEvents(
   view: BrowserPageElement,
   {
     addressFocused,

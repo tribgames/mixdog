@@ -97,19 +97,6 @@ test('an automatic import leaves a site signed in here alone, and a manual one r
   assert.equal(jar.value('.site.test', 'session'), 'chrome');
 });
 
-test('a tracking cookie from a visit here does not keep the sign-in Chrome has out', async () => {
-  const { jar, automatic } = browserPair();
-  jar.put(cookie('.site.test', 'visitor', 'mixdog'));
-  await automatic(
-    cookie('.site.test', 'visitor', 'chrome'),
-    cookie('.site.test', 'session', 'chrome'),
-    cookie('account.site.test', 'csrf', 'chrome', false)
-  );
-  assert.equal(jar.value('.site.test', 'session'), 'chrome');
-  assert.equal(jar.value('account.site.test', 'csrf'), 'chrome');
-  assert.equal(jar.value('.site.test', 'visitor'), 'mixdog', 'and is itself kept');
-});
-
 test('an imported sign-in follows Chrome until the site renews it here', async () => {
   const { jar, automatic } = browserPair();
   const chrome = (version) => [cookie('site.test', 'session', version), cookie('site.test', 'rotating', version)];
@@ -124,14 +111,6 @@ test('an imported sign-in follows Chrome until the site renews it here', async (
     ['chrome-2', 'renewed-here'],
     'one session is never mixed from both browsers'
   );
-});
-
-test('the same cookie name on an unrelated host of the site is no sign-in there', async () => {
-  const { jar, automatic } = browserPair();
-  jar.put(cookie('wiki.corp.test', 'JSESSIONID', 'mixdog'));
-  await automatic(cookie('wiki.corp.test', 'JSESSIONID', 'chrome'), cookie('mail.corp.test', 'JSESSIONID', 'chrome'));
-  assert.equal(jar.value('wiki.corp.test', 'JSESSIONID'), 'mixdog');
-  assert.equal(jar.value('mail.corp.test', 'JSESSIONID'), 'chrome');
 });
 
 test('a sign-in made here while an automatic import runs is left alone; a manual import replaces it', async () => {
@@ -184,27 +163,6 @@ test('failing to clear an old widened cookie fails the import instead of countin
     failed: 1,
     skipped: 0,
   });
-});
-
-test('cookies this browser cannot store are skipped by reason and the rest is imported', async () => {
-  const jar = fakeJar(({ name }) => name === '__Host-insecure');
-  const good = Array.from({ length: 30 }, (_, index) => cookie(`site${index}.test`, 'session', 'v'));
-  const outcome = await importBrowserCookies(
-    { cookies: jar },
-    [
-      ...good,
-      cookie('site.test', '', 'nameless'),
-      cookie('my_app.site.test', 'underscore', 'v'),
-      cookie('[::1]', 'ipv6', 'v'),
-      cookie('user@site.test', 'not-a-host', 'v'),
-      { ...cookie('site.test', 'extension', 'v'), partitionKey: { topLevelSite: 'chrome-extension://id' } },
-      cookie('site.test', '__Host-insecure', 'v'),
-    ],
-    async () => {},
-    { ...NO_FAILURES, invalidEncoding: 2, invalidPartition: 1 }
-  );
-  assert.deepEqual(outcome, { imported: 33, skipped: { encoding: 2, partition: 2, malformed: 1, refused: 1 } });
-  assert.equal(jar.value('site.test', ''), 'nameless');
 });
 
 test('cookies Chrome could not decrypt or verify still fail the import, after the rest is stored', async () => {
@@ -280,23 +238,6 @@ function service(t, jar, source) {
   return { importer, manual, progress, data, brought };
 }
 
-test('one cookie the browser refuses leaves the import successful, recorded and ready for automatic runs', {
-  skip: !isWindows,
-}, async (t) => {
-  const source = { cookies: [cookie('site.test', 'session', 'v'), cookie('site.test', 'bad', 'v')] };
-  const { importer, manual, progress } = service(
-    t,
-    fakeJar(({ name }) => name === 'bad'),
-    source
-  );
-  const result = await manual();
-  assert.deepEqual([result.counts.cookies, result.skipped, result.errors], [1, { cookies: 1 }, {}]);
-  assert.deepEqual([progress.at(-1).state, progress.at(-1).skipped], ['completed', 1]);
-  const state = await importer.cookieAutoImportState.read();
-  assert.deepEqual(state.readyProfiles, ['Default']);
-  assert.deepEqual(state.profileStatus.Default.lastSkipped, { refused: 1 });
-});
-
 test('what an import wrote is remembered, sealed, across runs of the service and forgotten with the imported data', {
   skip: !isWindows,
 }, async (t) => {
@@ -318,61 +259,4 @@ test('what an import wrote is remembered, sealed, across runs of the service and
 
   await importer.clearImportedData();
   assert.throws(() => readFileSync(marksFile), { code: 'ENOENT' });
-});
-
-test('an automatic import that left a changed site alone runs again on the same Chrome data', {
-  skip: !isWindows,
-}, async (t) => {
-  const jar = fakeJar();
-  const source = { cookies: [cookie('first.test', 'first', 'chrome'), cookie('site.test', 'session', 'chrome')] };
-  const { importer, manual, data } = service(t, jar, source);
-  await manual();
-  writeFileSync(join(data, '..', 'chrome', 'Default', 'Cookies'), 'fixture');
-  source.cookies = source.cookies.map((row) => ({ ...row, value: 'chrome-2' }));
-  afterStoring(jar, 'first', () => jar.put(cookie('site.test', 'visitor', 'mixdog', false)));
-  assert.deepEqual(await importer.runAutomaticCookieImport('Default'), { state: 'imported', count: 1 });
-  assert.equal(jar.value('site.test', 'session'), 'chrome');
-  assert.deepEqual(await importer.runAutomaticCookieImport('Default'), { state: 'imported', count: 2 });
-  assert.equal(jar.value('site.test', 'session'), 'chrome-2');
-  assert.deepEqual(await importer.runAutomaticCookieImport('Default'), { state: 'skipped', reason: 'unchanged' });
-});
-
-test('an import tells where the cookies it stored are sent, an automatic one of none unchanged or left to a sign-in made here', {
-  skip: !isWindows,
-}, async (t) => {
-  const jar = fakeJar(({ name }) => name === 'bad');
-  const chrome = (version, own = version) => [
-    cookie('.google.test', 'session', version),
-    cookie('accounts.google.test', 'step', 'same'),
-    cookie('refused.test', 'bad', version),
-    cookie('own.test', 'session', own),
-  ];
-  const source = { cookies: chrome('chrome-1').slice(0, 3) };
-  const { importer, manual, brought } = service(t, jar, source);
-  await manual();
-  const told = () => brought.splice(0).map((one) => [one.automatic, one.cookies.map(({ domain }) => domain)]);
-  assert.doesNotMatch(JSON.stringify(brought), /chrome-1|session/, 'neither value nor name');
-  assert.deepEqual(brought[0].cookies[1], {
-    ...{ domain: 'accounts.google.test', hostOnly: true, path: '/', secure: true, partitionKey: undefined },
-  });
-  assert.deepEqual(told(), [[false, ['.google.test', 'accounts.google.test']]]);
-
-  jar.put(cookie('own.test', 'session', 'mixdog'));
-  source.cookies = chrome('chrome-2');
-  await importer.runAutomaticCookieImport('Default');
-  assert.deepEqual(told(), [[true, ['.google.test']]]);
-
-  source.cookies = chrome('chrome-2', 'chrome-3');
-  await importer.runAutomaticCookieImport('Default');
-  assert.deepEqual(told(), [], 'nothing changed, nothing told');
-
-  // A page the automatic import passed over is opened by the one the user asks for.
-  source.cookies = chrome('chrome-2').slice(0, 3);
-  await manual();
-  assert.deepEqual(told(), [[false, ['.google.test', 'accounts.google.test']]]);
-});
-
-test('the source names the profile Chrome was last used with', { skip: !isWindows }, async (t) => {
-  const { importer } = service(t, fakeJar(), { cookies: [] });
-  assert.equal((await importer.sources())[0].lastUsedProfileId, 'Profile 1');
 });

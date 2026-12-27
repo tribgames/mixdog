@@ -628,7 +628,7 @@ async fn joining_tells_the_seven_days_before_as_they_would_have_been_told() {
     assert_eq!(reports.iter().map(|(day, _)| day.as_str()).collect::<Vec<_>>(), ["2026-03-03", "2026-03-09", "2026-03-10"]);
     let of = |requests: i64, tokens: i64, usd: f64| json!([{ "role": "lead", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "xhigh", "requests": requests, "tokS": 50, "ttftMs": 700, "taskTokens": tokens, "taskUsd": usd }]);
     let plan = |provider: &str| json!({ "provider": provider, "tier": "max", "weekPct": 58, "usdPerPct": 3.1 });
-    assert_eq!(reports[0].1, json!({ "rev": 1, "v": 1, "measure": 1, "models": of(1, 1000, 0.1), "plans": [plan("anthropic")], "providers": ["anthropic"] }));
+    assert_eq!(reports[0].1, json!({ "rev": 1, "v": 1, "measure": 2, "models": of(1, 1000, 0.1), "plans": [plan("anthropic")], "providers": ["anthropic"] }));
     let yesterday = &reports[1].1;
     // Two tasks: two requests, and one with an attempt that was given up.
     assert_eq!((&yesterday["models"], &yesterday["providers"]), (&of(3, 2000, 0.3), &json!(["anthropic", "openai", "xai"])));
@@ -1337,7 +1337,7 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     let run = |role: &str, provider: &str, model: &str, effort: &str| json!({ "role": role, "provider": provider, "model": model, "effort": effort, "requests": 1, "tokS": 50, "ttftMs": 700, "taskTokens": 1000, "taskUsd": 0.02, "taskMs": 9000 });
     let expected = json!({
         "v": 1,
-        "measure": 1,
+        "measure": 2,
         "models": [run("lead", "anthropic", "claude-opus-4-5", "high"), run("lead", "api", "gpt-5.5", "high"), run("reviewer", "openai", "gpt-5.5", "none")],
         "code": [
             { "role": "worker", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "auto": true, "lang": "rust", "written": 30, "kept": 20, "usd": 0.75, "ms": 6000 },

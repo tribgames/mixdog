@@ -16,7 +16,7 @@ export type ChunkPrefetchName =
 
 const requested = new Set<string>();
 const downloaded = new Set<string>();
-let lists: Readonly<Record<string, readonly string[]>> = chunkFiles;
+const lists: Readonly<Record<string, readonly string[]>> = chunkFiles;
 
 function preloadLink(file: string): Promise<void> | null {
   if (requested.has(file)) return null;
@@ -67,11 +67,4 @@ export async function downloadChunkGraph(
       /* the later import requests it again */
     }
   }
-}
-
-/** Test seam: the built lists, which tests (like the dev server) otherwise lack. */
-export function _setChunkFilesForTest(next: Readonly<Record<string, readonly string[]>>): void {
-  lists = next;
-  requested.clear();
-  downloaded.clear();
 }

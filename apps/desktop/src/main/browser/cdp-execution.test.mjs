@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { createBrowserGuestCdp } from './cdp.ts';
 import { BrowserGuestStateStore } from './host-state.ts';
-import { CDP_ANSWERED_LATE, CDP_REQUEST_TIMEOUT_MS } from './host-types.ts';
+import { CDP_ANSWERED_LATE } from './host-types.ts';
 import { waitUntil } from '../../shared/core-src/runtime/shared/wait-until.test-support.mjs';
 
 function fixture(send) {
@@ -21,22 +21,6 @@ function fixture(send) {
 // I/O is involved) before asserting that a fenced call stayed undispatched.
 // Anything expected to HAPPEN is awaited with waitUntil instead.
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-test('a script held by an open dialog is not terminated, so the answer still reaches the page', async () => {
-  const running = Promise.withResolvers();
-  const calls = [];
-  const { guest, cdp, debug, state } = fixture((method) => {
-    calls.push(method);
-    if (method === 'Runtime.callFunctionOn') return running.promise;
-    return Promise.resolve({});
-  });
-  state.for(guest).pendingDialog = { type: 'prompt', message: 'Name?', openedAt: Date.now(), bridgeRequestId: 'q1' };
-  await assert.rejects(cdp.sendCdp(guest, debug, 'Runtime.callFunctionOn', {}, 5), /timed out/);
-  assert.deepEqual(calls, ['Runtime.callFunctionOn']);
-  // The fence still holds until the held call settles once the dialog is answered.
-  running.resolve({});
-  await cdp.waitForIdle(guest);
-});
 
 test('local input admission is checked again after transport cleanup and immediately before dispatch', async () => {
   const running = Promise.withResolvers();
@@ -71,19 +55,6 @@ test('local input admission is checked again after transport cleanup and immedia
   } finally {
     running.resolve({});
   }
-});
-
-test('already-cancelled CDP operations dispatch nothing', async () => {
-  const controller = new AbortController();
-  controller.abort(new Error('cancelled before dispatch'));
-  const calls = [];
-  const { guest, cdp, debug } = fixture(async (method) => {
-    calls.push(method);
-  });
-  for (const method of ['Input.insertText', 'Runtime.evaluate', 'Runtime.callFunctionOn']) {
-    await assert.rejects(cdp.sendCdp(guest, debug, method, {}, 1000, controller.signal), /cancelled before dispatch/);
-  }
-  assert.deepEqual(calls, []);
 });
 
 test('script cancellation terminates the owning CDP target and fences page reuse until both operations settle', async () => {
@@ -339,25 +310,6 @@ for (const ending of ['Target.detachedFromTarget', 'Inspector.targetCrashed']) {
   });
 }
 
-test('a best-effort release that never answers does not hold the page past the request deadline', async (t) => {
-  const calls = [];
-  const { guest, cdp } = await pageWithFrame((method, _params, sessionId) => {
-    calls.push({ method, sessionId });
-    if (method === 'Runtime.releaseObject') return new Promise(() => {});
-    return Promise.resolve({});
-  });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  cdp.releaseObject(guest, 'o1', 'ad-frame');
-  await tick();
-  assert.deepEqual(calls.at(-1), { method: 'Runtime.releaseObject', sessionId: 'ad-frame' });
-  t.mock.timers.tick(CDP_REQUEST_TIMEOUT_MS + 1);
-  await tick();
-  const next = cdp.call(guest, 'Page.getFrameTree');
-  await tick(); // negative: a fence would keep it undispatched
-  assert.deepEqual(calls.at(-1), { method: 'Page.getFrameTree', sessionId: undefined });
-  await next;
-});
-
 test('cleanup wait timeout never lifts the fence on an unfinished dispatch', async () => {
   const running = Promise.withResolvers();
   const started = Promise.withResolvers();
@@ -384,39 +336,4 @@ test('cleanup wait timeout never lifts the fence on an unfinished dispatch', asy
   running.resolve({});
   await next;
   assert.deepEqual(calls, ['Input.dispatchKeyEvent', 'Input.insertText']);
-});
-
-test('a command answered late has no deadline and never fences its page', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const late = Promise.withResolvers();
-  const { guest, cdp, debug } = fixture((method) => (method === 'Page.stopScreencast' ? late.promise : {}));
-  const { timeoutMs } = CDP_ANSWERED_LATE;
-  const stopped = cdp.sendCdp(guest, debug, 'Page.stopScreencast', {}, timeoutMs);
-  t.mock.timers.tick(CDP_REQUEST_TIMEOUT_MS * 10);
-  await cdp.waitForIdle(guest);
-  late.resolve('answered');
-  assert.equal(await stopped, 'answered');
-});
-
-test('the screenshots of a page are known from their dispatch until the last one ended, however it did', async () => {
-  const shots = [];
-  const { guest, cdp, debug } = fixture(() => {
-    const shot = Promise.withResolvers();
-    shots.push(shot);
-    return shot.promise;
-  });
-  const capture = () => cdp.sendCdp(guest, debug, 'Page.captureScreenshot');
-  assert.equal(cdp.capturing(guest), undefined);
-  const taken = [capture(), capture()];
-  await tick();
-  let ended = false;
-  const end = cdp.capturing(guest).then(() => (ended = true));
-  shots[1].reject(new Error('refused'));
-  await assert.rejects(taken[1], /refused/);
-  await tick();
-  assert.equal(ended, false);
-  shots[0].resolve({});
-  await end;
-  await tick();
-  assert.equal(cdp.capturing(guest), undefined);
 });

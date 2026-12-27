@@ -692,23 +692,30 @@ mod through_the_registry {
             assert_ne!(row.cost_source, NO_USAGE_COST_SOURCE, "billed or explicit zero usage must stay ordinary");
         }
 
-        // 3. Genuine steering settlement without usage stays UNMEASURED with the settled prompt's wall span.
-        let (adapter, sink) = hooked_adapter(
-            "acp-antigravity",
-            true,
-            vec![Box::new(|| {
-                step_disposition()
-                    .unwrap()
-                    .set(StepDisposition::Settled { wall: Some(SettledWall::Epoch { start_ms: STARTED - 28_500, end_ms: STARTED + 1_000 }) });
-                vec![Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None })]
-            })],
-        )
-        .await;
-        let mut s = adapter.attempt(inline_request(None)).await.unwrap();
-        while s.next().await.is_some() {}
-        let row = &sink.0.lock().unwrap()[0];
-        assert_eq!(row.cost_source, "unpriced");
-        assert_eq!((row.ts, row.duration_ms), (STARTED + 1_000, 29_500.0));
+        // 3. The end of a parked pause without any usage is no request; a request that settled without a measurement stays
+        // unknown, with the settled prompt's wall span.
+        let wall = Some(SettledWall::Epoch { start_ms: STARTED - 28_500, end_ms: STARTED + 1_000 });
+        for (disposition, source, times) in [
+            (StepDisposition::Settled { wall }, NO_USAGE_COST_SOURCE, (STARTED + 1_500, 0.0, 1_500.0)),
+            (StepDisposition::Unmeasured { wall }, "unpriced", (STARTED + 1_000, 29_500.0, 0.0)),
+        ] {
+            let (adapter, sink) = hooked_adapter(
+                "acp-antigravity",
+                true,
+                vec![Box::new(move || {
+                    step_disposition().unwrap().set(disposition);
+                    vec![Ok(StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None })]
+                })],
+            )
+            .await;
+            let mut s = adapter.attempt(inline_request(None)).await.unwrap();
+            while s.next().await.is_some() {}
+            let row = &sink.0.lock().unwrap()[0];
+            assert_eq!((row.cost_source.as_str(), row.cost_usd), (source, None));
+            assert_eq!((row.ts, row.duration_ms, row.elapsed_ms), times);
+            let rates: Value = serde_json::from_str(row.rates.as_deref().unwrap()).unwrap();
+            assert_eq!(rates.get("inputTokensKnown").is_none(), source == NO_USAGE_COST_SOURCE);
+        }
 
         // 4. Settled A + parked B: A uses wall span for ledger, active request_ms for UI, and B's parked cancel writes once.
         let parked_cancel_tx = Arc::new(Mutex::new(None));

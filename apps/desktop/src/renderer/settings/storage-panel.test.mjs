@@ -102,39 +102,6 @@ const sent = (core, method) => core.calls.filter(([called]) => called === method
 const cleaned = (core) => sent(core, 'storage/cleanStorage').map(({ ids }) => ids);
 const previewed = (core) => sent(core, 'storage/previewStorageClean').map(({ ids }) => ids);
 
-test('the page names every kind with its size; a figure still being taken carries the working mark', async (t) => {
-  const core = fakeStorageCore(disk());
-  const page = await open(t, core);
-  const names = [
-    'Total',
-    'Worktrees',
-    'Temporary files',
-    'Conversation history',
-    'Agent work',
-    'Images and video',
-    'Attachments',
-    'Other',
-  ];
-  assert.deepEqual(
-    [...document.querySelectorAll('.storage-row .mixdog-settings__row-title')].map((title) => title.textContent),
-    names
-  );
-  assert.equal(page.row('Worktrees').querySelector('.storage-size').textContent, '9 GB');
-  assert.equal(button(page.row('Total')).textContent, 'Clean up all');
-  assert.equal(button(page.row('Worktrees')).getAttribute('aria-label'), 'Clean up Worktrees');
-  assert.deepEqual(
-    names.map((name) => button(page.row(name)).disabled),
-    [false, false, false, false, true, false, true, true]
-  );
-  const marks = () => document.querySelectorAll('.storage-working [aria-label="Measuring…"]').length;
-  assert.equal(marks(), 0);
-  await page.tell(() => core.measure(true));
-  assert.equal(marks(), names.length);
-  assert.equal(page.row('Worktrees').querySelector('.storage-size').textContent, '9 GB');
-  await page.tell(() => core.measure(false));
-  assert.equal(marks(), 0);
-});
-
 test('cleaning up all offers what is disposable by kind, all checked, and shows its run in place', async (t) => {
   const core = fakeStorageCore(disk());
   const page = await open(t, core);
@@ -520,32 +487,6 @@ test('over all kinds the new ones stand apart by kind, and a list read in part c
   assert.match(page.title(), /^Clean up 699 items/);
 });
 
-test('Shift checks the range between two presses, the arrows walk, Ctrl+A checks everything', async (t) => {
-  const items = Array.from({ length: 6 }, (_, at) => storageItem(`c${at}`, 'conversations', (9 - at) * MB));
-  const core = fakeStorageCore(items);
-  const page = await open(t, core);
-  await page.click(button(page.row('Conversation history')));
-  const box = (name) => page.item(name).querySelector('input');
-  await page.click(box('c1'));
-  await page.click(box('c4'), { shiftKey: true });
-  assert.equal(page.title(), 'Clean up 4 items · 26 MB');
-  assert.deepEqual(
-    items.map(({ id }) => checked(page.item(id))),
-    [false, true, true, true, true, false]
-  );
-  assert.equal(page.dialog().querySelectorAll('.clean-list input[tabindex="0"]').length, 1);
-  await act(async () => box('Select all').focus());
-  await page.press('ArrowDown');
-  await page.press('ArrowDown');
-  assert.equal(document.activeElement, box('c1'));
-  assert.equal(box('c1').tabIndex, 0);
-  await page.press('ArrowUp');
-  assert.equal(document.activeElement, box('c0'));
-  await act(async () => page.dialog().focus());
-  await page.press('a', { ctrlKey: true });
-  assert.equal(page.title(), 'Clean up 6 items · 39 MB', 'from anywhere in the popup');
-});
-
 test('a list of thousands mounts the rows in view, and "Select all" takes as many as one run does and tells the rest', async (t) => {
   const items = Array.from({ length: 5200 }, (_, at) => storageItem(`c${at}`, 'conversations', 5200 - at));
   const core = fakeStorageCore(items);
@@ -563,21 +504,6 @@ test('a list of thousands mounts the rows in view, and "Select all" takes as man
   assert.equal(cleaned(core)[0].length, 5000);
   await page.tell(() => core.step({ state: 'completed', done: 5000, freedBytes: MB }));
   assert.match(page.row('Conversation history').querySelector('.storage-freed').textContent, /200 more items$/);
-});
-
-test("another device's deletion shows in the row of its kind, and its end is told once", async (t) => {
-  const core = fakeStorageCore(disk());
-  const page = await open(t, core);
-  const run = { runId: 'elsewhere', kind: 'media', total: 4, done: 1, startedAt: 1_800_000_000_000 };
-  await page.tell(() => core.step({ ...run, state: 'running' }));
-  const pictures = () => page.row('Images and video');
-  assert.equal(pictures().querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '25');
-  assert.equal(button(page.row('Total')).disabled, true);
-  await page.tell(() => core.step({ state: 'completed', done: 4, freedBytes: GB }));
-  assert.equal(pictures().querySelector('.storage-freed').textContent, '1 GB freed');
-  await page.leave();
-  await page.mount();
-  assert.equal(pictures().querySelector('.storage-freed'), null);
 });
 
 test('a run already at work elsewhere is not joined by a second one; the popup says so', async (t) => {

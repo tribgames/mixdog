@@ -135,7 +135,7 @@ function restoreDockHeader(header: HTMLElement): void {
  *  is a 1px border (left only with the sidebar folded), a constant because
  *  computed style is read before expanding flips which element draws it. */
 const EXPANDED_FRAME_WIDTH = 1;
-export function expandedSheetBounds(panelNode: Element): { left: number; top: number; width: number; bottom: number } {
+function expandedSheetBounds(panelNode: Element): { left: number; top: number; width: number; bottom: number } {
   const bounds = panelNode.getBoundingClientRect();
   const view = panelNode.ownerDocument.defaultView;
   const framed =

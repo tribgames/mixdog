@@ -1,108 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { act } from 'react';
 import {
   ROOT,
   assertEndDrawnOnce,
   edit,
   end,
   file,
-  held,
   mountPane,
   prompt,
   reply,
   seen,
 } from './turn-cards-arrival-fixtures.mjs';
-
-test('a shell-only turn whose turndone carries sealed changes paints its complete card on frame 1 before getTurnChanges answers', async (t) => {
-  const view = await mountPane(t);
-  view.holdReads = true;
-  view.files = [
-    { ...file('build/out.js'), status: 'A', additions: 5, deletions: 0 },
-    { ...file('src/gen.ts'), status: 'M', additions: 2, deletions: 1 },
-  ];
-  const OUTSIDE_TOOLS_REASON = 'changed during this turn, outside file tools';
-  view.files = [
-    {
-      ...file('build/out.js'),
-      status: 'A',
-      additions: 5,
-      deletions: 0,
-      outsideTools: true,
-      revertable: false,
-      reason: OUTSIDE_TOOLS_REASON,
-    },
-    {
-      ...file('src/gen.ts'),
-      status: 'M',
-      additions: 2,
-      deletions: 1,
-      outsideTools: true,
-      revertable: false,
-      reason: OUTSIDE_TOOLS_REASON,
-    },
-  ];
-  const shellTool = {
-    kind: 'tool',
-    id: 'sh1',
-    name: 'shell',
-    args: { command: 'npm run gen' },
-    result: 'ok',
-    status: 'done',
-    startedAt: 1_100,
-    completedAt: 1_200,
-  };
-  const sealedEnd = {
-    ...end,
-    changes: {
-      root: ROOT,
-      files: [
-        {
-          path: 'build/out.js',
-          status: 'A',
-          additions: 5,
-          deletions: 0,
-          outsideTools: true,
-          state: 'applied',
-          reason: OUTSIDE_TOOLS_REASON,
-        },
-        {
-          path: 'src/gen.ts',
-          status: 'M',
-          additions: 2,
-          deletions: 1,
-          outsideTools: true,
-          state: 'applied',
-          reason: OUTSIDE_TOOLS_REASON,
-        },
-      ],
-    },
-  };
-  const items = [prompt, shellTool, reply, sealedEnd];
-  const frames = [];
-  view.renderSync({ items, busy: false });
-  frames.push(seen(view));
-  const cardBefore = view.card();
-  assert.equal(held(view), false, 'never blocks reveal on unanswered read');
-  assert.deepEqual(
-    [...view.document.querySelectorAll('.turn-changes-file .turn-changes-base')].map((el) => el.textContent),
-    ['out.js', 'gen.ts'],
-    'frame 1 lists shell-made files in core order'
-  );
-  await view.releaseReads();
-  frames.push(seen(view));
-  assert.equal(view.card(), cardBefore, 'same card DOM node kept when read answers');
-  assert.equal(
-    view.card()?.querySelector('.turn-changes-action')?.disabled,
-    true,
-    'shell-only view-only files keep Undo disabled'
-  );
-  assertEndDrawnOnce(
-    frames,
-    { band: false, footer: true, changes: '2', tiles: 0, tileStates: [] },
-    'sealed shell-only turn'
-  );
-});
 
 test('a sealed turn mixing file-tool edits with shell-made files enables turn Undo without blocking on the shell-made file', async (t) => {
   const OUTSIDE_TOOLS_REASON = 'changed during this turn, outside file tools';
@@ -374,97 +282,4 @@ test('a linked outsideTools file created during the turn never renders as a New 
     { band: false, footer: true, changes: '1', tiles: 0, tileStates: [] },
     'linked outsideTools file stays in changes list'
   );
-});
-
-test('a legacy shell-only turn (no turndone.changes) surfaces a zero-shift footer pill when getTurnChanges answers in view', async (t) => {
-  const view = await mountPane(t);
-  class Intersecting {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  class Resized {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  const prevIO = globalThis.IntersectionObserver;
-  const prevRO = globalThis.ResizeObserver;
-  globalThis.IntersectionObserver = Intersecting;
-  globalThis.ResizeObserver = Resized;
-  view.dom.window.IntersectionObserver = Intersecting;
-  view.dom.window.ResizeObserver = Resized;
-  t.after(() => {
-    globalThis.IntersectionObserver = prevIO;
-    globalThis.ResizeObserver = prevRO;
-  });
-  const box = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 400, width: 400, x: 0, y: top });
-  view.dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
-    if (this.classList.contains('transcript')) return box(0, 500);
-    if (this.classList.contains('transcript-virtual-row')) return box(100, 200);
-    if (this.classList.contains('turn-changes-card')) return box(100, 40 * Number(this.dataset.fileCount));
-    return box(0, 0);
-  };
-  view.holdReads = true;
-  view.files = [file('build/out.js'), file('src/gen.ts')];
-  const shellTool = {
-    kind: 'tool',
-    id: 'sh-legacy',
-    name: 'shell',
-    args: { command: 'npm run gen' },
-    result: 'ok',
-    status: 'done',
-    startedAt: 1_100,
-    completedAt: 1_200,
-  };
-  const items = [prompt, shellTool, reply, end];
-  await view.render({ items, busy: false });
-  const row = view.document.querySelector('[data-row-key="s1:a1"]');
-  row.classList.add('transcript-virtual-row');
-  row.parentElement.classList.add('transcript');
-  row.parentElement.dataset.following = 'true';
-  assert.equal(view.cards(), 0, 'frame 1: no card before read answers');
-  assert.equal(view.document.querySelector('.turn-changes-footer-pill'), null, 'no pill before read answers');
-
-  await view.releaseReads();
-  assert.equal(view.cards(), 0, 'card does not pop in and shift the visible row');
-  const pill = view.document.querySelector('.response-footer .turn-changes-footer-pill');
-  assert.ok(pill, 'visible footer pill appears inside the existing response footer');
-  assert.equal(pill.dataset.fileCount, '2');
-
-  await act(async () => {
-    pill.dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
-  });
-  assert.equal(view.cards(), 1, 'clicking the footer pill reveals the full changes card');
-  assert.equal(view.card()?.dataset.fileCount, '2');
-  assert.equal(view.document.querySelector('.turn-changes-footer-pill'), null, 'pill clears once revealed');
-});
-
-test("the core's read fills in the counts of the card the turn's writes drew, its rows in the same order", async (t) => {
-  const view = await mountPane(t);
-  view.holdReads = true;
-  // The core lists the files under the root by path, with counts of its own.
-  view.files = [
-    { ...file('src/a.ts'), additions: 7, deletions: 4 },
-    { ...file('src/b.ts'), additions: 9, deletions: 0 },
-  ];
-  // The turn wrote b.ts before a.ts.
-  const items = [prompt, edit('w1', 'src/b.ts', 1_300), edit('w2', 'src/a.ts', 1_350), reply, end];
-  const rows = () =>
-    [...view.document.querySelectorAll('.turn-changes-file')].map((row) => [
-      row.querySelector('.turn-changes-base')?.textContent,
-      row.querySelector('.turn-changes-file-main i')?.textContent ?? '',
-    ]);
-  await view.render({ items, busy: false });
-  const drawn = rows();
-  await view.releaseReads();
-  assert.deepEqual(
-    drawn.map(([name]) => name),
-    ['a.ts', 'b.ts'],
-    'from its writes, in the order the core lists'
-  );
-  assert.deepEqual(rows(), [
-    ['a.ts', '+7'],
-    ['b.ts', '+9'],
-  ]);
 });

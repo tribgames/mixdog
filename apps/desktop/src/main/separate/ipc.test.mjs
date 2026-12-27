@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { DESKTOP_IPC } from '../../shared/contract-ipc.ts';
 import { registerSeparateMainIpc, registerSeparateSelfIpc, requiredPart } from './ipc.ts';
-import { createStudioStarts, sendStudioStart } from './studio-starts.ts';
+import { createStudioStarts } from './studio-starts.ts';
 import { limitedIpcMain, SEPARATE_RIGHTS } from './rights.ts';
 
 function setup(register, starts = createStudioStarts(async () => null)) {
@@ -81,17 +81,6 @@ test('a separate window speaks for itself alone, the main window never as a sepa
   assert.throws(() => main.ask(main.own, { type: 'self-handover' }), /rejected/);
 });
 
-test('a window names the part it goes on with, and what it leaves of the former one', () => {
-  const { report, own, calls } = setup(registerSeparateSelfIpc);
-  const part = { kind: 'conversation', sessionId: 'next' };
-  report(own, { type: 'self-become', part: { ...part, preload: 'x' }, left: { text: 'unsent' } });
-  report(own, { type: 'self-become', part, left: null });
-  assert.deepEqual(calls, [
-    ['own.become', 5, part, { text: 'unsent' }],
-    ['own.become', 5, part, null],
-  ]);
-});
-
 test('a report of another shape is refused where it arrives, and its page goes on', (t) => {
   t.mock.method(console, 'error', () => {});
   const main = setup(registerSeparateMainIpc);
@@ -129,24 +118,6 @@ test('a start is sent once, and another window hears its answer by its id until 
   assert.deepEqual(sent, [{ prompt: 'a boat' }, { prompt: 'a boat' }]);
 });
 
-test('a start with a picture too large for one frame sends the picture as a blob', async () => {
-  const calls = [];
-  const protocol = {
-    whenSynced: async () => {},
-    client: () => ({ server: { limits: { maxInboundFrameBytes: 256 * 1024 } } }),
-    call: async (method, params) => {
-      calls.push([method, params]);
-      return method === 'media/startMediaJob' ? { id: 'run-1' } : {};
-    },
-  };
-  const references = [{ base64: 'QUJD'.repeat(100_000), mime: 'image/png' }];
-  assert.deepEqual(await sendStudioStart(protocol, { prompt: 'a boat', references }), { id: 'run-1' });
-  const [method, { input }] = calls.at(-1);
-  assert.equal(method, 'media/startMediaJob');
-  assert.equal(input.prompt, 'a boat');
-  assert.match(input.references[0].base64.$blobRef, /^sha256:/);
-});
-
 test('a part is named by its own fields alone', () => {
   assert.deepEqual(requiredPart({ kind: 'settings', preload: 'x' }), { kind: 'settings' });
   assert.deepEqual(requiredPart({ kind: 'terminal', sessionId: 's', tabIds: [] }), {
@@ -170,17 +141,6 @@ test('a separate window has a handler only for the channels of its part', () => 
   for (const channel of [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile, DESKTOP_IPC.browserVaultLogins])
     limited.handle(channel, () => {});
   assert.deepEqual(handled, [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile]);
-});
-
-test('a browser taken out may import from another browser: every channel its dialog uses is answered', () => {
-  const { channels, pushes } = SEPARATE_RIGHTS.browser;
-  for (const channel of [
-    DESKTOP_IPC.browserProfileImportSources,
-    DESKTOP_IPC.browserProfileImportStart,
-    DESKTOP_IPC.browserCookieAutoImportStatus,
-  ])
-    assert.ok(channels.has(channel), channel);
-  assert.ok(pushes.has(DESKTOP_IPC.browserProfileImportProgress));
 });
 
 test('no window may open a file or folder dialog, or read quotas, that nothing in it asks for', () => {

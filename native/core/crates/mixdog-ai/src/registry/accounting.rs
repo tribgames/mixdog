@@ -28,6 +28,7 @@ use super::accounted::AccountOf;
 use crate::accounts::ACCOUNT_PROVIDERS;
 use crate::catalog::PricedUsage;
 use crate::catalog::PricingCatalog;
+use crate::catalog::Reported;
 use crate::catalog::UsageArgs;
 use crate::service::admin_route::jnum;
 
@@ -151,6 +152,7 @@ pub struct Facts {
     pub cache_write_1h_tokens: f64,
     pub cost_usd: Option<f64>,
     pub raw_service_tier: Option<String>,
+    pub reported: Reported,
 }
 
 impl Facts {
@@ -165,6 +167,7 @@ impl Facts {
         cache_write_1h_tokens: 0.0,
         cost_usd: None,
         raw_service_tier: None,
+        reported: Reported::NONE,
     };
     /// A failure that reported nothing: zero tokens, zero cost.
     pub const FAILED: Facts = Facts {
@@ -177,6 +180,7 @@ impl Facts {
         cache_write_1h_tokens: 0.0,
         cost_usd: Some(0.0),
         raw_service_tier: None,
+        reported: Reported::NONE,
     };
     /// A completed send that only parked work on an open upstream prompt: zero placeholders, no cost.
     pub const DEFERRED: Facts = Facts {
@@ -189,6 +193,7 @@ impl Facts {
         cache_write_1h_tokens: 0.0,
         cost_usd: None,
         raw_service_tier: None,
+        reported: Reported::NONE,
     };
     /// Tokens, or a provider-reported cost (a cost-only report is still a billed request).
     pub fn recordable(&self) -> bool {
@@ -214,6 +219,7 @@ impl From<&Usage> for Facts {
                 .and_then(|raw| raw.get("service_tier"))
                 .filter(|tier| crate::service::admin_route::truthy(Some(tier)))
                 .map(mixdog_js::value_to_string),
+            reported: usage.raw.as_ref().map_or(Reported::NONE, Reported::of),
         }
     }
 }
@@ -274,8 +280,8 @@ pub struct Completed {
 /// How a send ended.
 pub enum Outcome<'a> {
     Completed(Completed),
-    /// A completed send that only parked work on an open upstream prompt: written as a request-log-only
-    /// `cost_source = "none"` row, excluded from statistics and quota totals.
+    /// A completed send that only parked work on an open upstream prompt, or ended such a pause that used nothing: written
+    /// as a request-log-only `cost_source = "none"` row, excluded from statistics and quota totals.
     Deferred(Completed),
     /// The user cancelled; `reported` is the last observed usage and `model` is its serving model when known.
     Cancelled {
@@ -398,7 +404,8 @@ pub fn make_usage_record(args: &RecordArgs, pricing: &dyn UsagePricing, new_id: 
 
 /// [`make_usage_record`] with the attempt's dispatched tier (`priority`, `fast`, `ultrafast`, `flex`, or empty): only
 /// speed tiers (`priority`, `fast`, `ultrafast`) are written beside the price snapshot as `sentSpeedTier` so `flex`
-/// still groups as Standard speed; pricing reads `args.request_service_tier`.
+/// still groups as Standard speed, as does a `fast` one reported served at standard speed; pricing reads
+/// `args.request_service_tier`.
 pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn UsagePricing, new_id: &dyn Fn() -> String) -> Result<UsageRow, String> {
     make_usage_record_inner(args, speed_tier, false, pricing, new_id)
 }
@@ -439,6 +446,7 @@ fn make_usage_record_inner(
         kind: Some(kind.to_owned()),
         ts: Some(args.ts as f64),
         media: args.media.clone(),
+        reported: facts.reported.clone(),
         ..UsageArgs::default()
     });
     let supplied = facts.cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
@@ -464,8 +472,8 @@ fn make_usage_record_inner(
     if !facts.output_tokens_known && !no_usage {
         rates_obj.insert("outputTokensKnown".into(), Value::Bool(false));
     }
-    if matches!(speed_tier, "priority" | "fast" | "ultrafast") {
-        rates_obj.insert("sentSpeedTier".into(), json!(speed_tier));
+    if let Some(tier @ ("priority" | "fast" | "ultrafast")) = facts.reported.served(Some(speed_tier)) {
+        rates_obj.insert("sentSpeedTier".into(), json!(tier));
     }
     let cost_source = if no_usage { NO_USAGE_COST_SOURCE } else { cost_source_of(kind, cost_usd.is_some(), reported) };
     let session_id = match args.session_id.as_deref() {

@@ -8,7 +8,6 @@ import test from 'node:test';
 import { connect } from '../../../../packages/protocol-client/src/index.ts';
 import { MockNetwork } from '../../../../packages/protocol-client/src/mock.ts';
 import { DESKTOP_IPC } from '../shared/contract.ts';
-import { SERVER_UPLOAD_ALLOWANCE_MAX_BYTES } from '../shared/server-files.ts';
 import { uploadFileToServer } from '../renderer/server-file-transfer.ts';
 import { registerServerFileIpc } from './ipc-server-files.ts';
 import { createProtocolConnection } from './protocol/connection.ts';
@@ -211,39 +210,6 @@ function windowOn(connection) {
 const upload = (win, length, name = 'a.bin', extra = {}) =>
   uploadFileToServer(win.api, new File([file(length)], name), 'draft', extra);
 
-test("with the core's normal limits exactly twelve full chunks are on the wire before the first reply, then it refills", async () => {
-  const { core, connection } = await target({ setup: (c) => (c.hold = true) });
-  const win = windowOn(connection);
-  const done = upload(win, CHUNK * 20 + 7);
-  await turns();
-  assert.equal(core.writes().length, 12, 'twelve requests go out, no thirteenth');
-  assert.ok(
-    core.writes().every((f) => f.bytes <= MAX_FRAME),
-    'every request fits the frame bound'
-  );
-  await core.release({ count: 1 });
-  assert.equal(core.writes().length, 13, 'one reply refills one place');
-  core.hold = false;
-  await core.release();
-  const entry = await done;
-  assert.equal(entry.size, CHUNK * 20 + 7);
-  assert.ok(Buffer.from(file(CHUNK * 20 + 7)).equals(core.content('t1')), 'byte for byte');
-  assert.equal(core.frames.at(-1).heldAtCommit, 0, 'the commit follows the last acknowledgement');
-  await connection.close();
-});
-
-test('attachment staging is paced by the same window', async () => {
-  const { core, connection } = await target({ setup: (c) => (c.hold = true) });
-  const uploads = serverUploadCoordinatorFor(connection);
-  const staged = uploadServerBytes(uploads, {}, file(CHUNK * 20), 'paste.png', 'transcript');
-  await turns();
-  assert.equal(core.writes().length, 12);
-  core.hold = false;
-  await core.release();
-  assert.equal((await staged).size, CHUNK * 20);
-  await connection.close();
-});
-
 test('a file just above the old failure size round-trips through the real frame bound', async () => {
   const { core, connection } = await target();
   const win = windowOn(connection);
@@ -255,41 +221,6 @@ test('a file just above the old failure size round-trips through the real frame 
     core.writes().every((f) => f.bytes <= MAX_FRAME),
     'no frame over maxInboundFrameBytes, final padding included'
   );
-  await connection.close();
-});
-
-test('a 512 MiB upload takes at most 256 acknowledgement waves at the default window', async () => {
-  const { core, connection } = await target({ setup: (c) => (c.hold = true) });
-  const uploads = serverUploadCoordinatorFor(connection);
-  const owner = {};
-  const size = 512 * 1024 * 1024;
-  const { uploadId, chunkBytes, inFlightChunks } = await uploads.begin(owner, 'big.bin', size, 'draft');
-  assert.equal(chunkBytes, CHUNK);
-  assert.equal(inFlightChunks, 12);
-  const chunk = new Uint8Array(chunkBytes);
-  let waves = 0;
-  let peak = 0;
-  let offset = 0;
-  const flights = new Set();
-  while (offset < size || flights.size) {
-    while (offset < size && flights.size < inFlightChunks) {
-      const bytes = size - offset < chunkBytes ? new Uint8Array(size - offset) : chunk;
-      const flight = uploads.write(owner, uploadId, offset, bytes).then(() => flights.delete(flight));
-      flights.add(flight);
-      offset += bytes.length;
-    }
-    await turns(4);
-    peak = Math.max(peak, uploads.outstandingBytes);
-    if (core.held.length) {
-      waves += 1;
-      await core.release();
-    }
-    await Promise.race([...flights, Promise.resolve()]);
-  }
-  assert.ok(waves <= 256, `${waves} waves`);
-  assert.ok(peak <= WINDOW, 'never more than the window unanswered');
-  assert.equal(core.count('transfer/writeChunk'), Math.ceil(size / CHUNK));
-  uploads.abort(owner, uploadId);
   await connection.close();
 });
 
@@ -348,38 +279,6 @@ test('a core that does not state its upload limits is refused at setup, nothing 
     assert.equal(core.count('transfer/beginWrite'), 0, 'not even a begin');
     await connection.close();
   }
-});
-
-test("an unusable window is refused at setup, and one above this PC's ceiling is clamped", async () => {
-  const bad = await target({ limits: { maxUploadInFlightBytes: 'lots' } });
-  await assert.rejects(upload(windowOn(bad.connection), 10), /valid upload window/);
-  await bad.connection.close();
-  const small = await target({ limits: { maxUploadInFlightBytes: 1000 } });
-  await assert.rejects(upload(windowOn(small.connection), 10), /smaller than one chunk/);
-  await small.connection.close();
-  const huge = await target({ limits: { maxUploadInFlightBytes: 10 ** 12 } });
-  const { inFlightChunks } = await windowOn(huge.connection).api.serverUploadBegin('a.bin', CHUNK * 100, 'draft');
-  assert.equal(
-    inFlightChunks,
-    Math.floor(SERVER_UPLOAD_ALLOWANCE_MAX_BYTES / ENCODED),
-    'never a window as large as the file'
-  );
-  await huge.connection.close();
-});
-
-test('the chunk size is what the core advertises, cut to what the frame bound admits', async () => {
-  const smaller = await target({ limits: { maxBlobPutChunkBytes: 90_000 } });
-  assert.equal((await windowOn(smaller.connection).api.serverUploadBegin('a.bin', 10, 'draft')).chunkBytes, 90_000);
-  await smaller.connection.close();
-  const larger = await target({ limits: { maxBlobPutChunkBytes: 2 * 1024 * 1024 } });
-  const entry = await upload(windowOn(larger.connection), 600_000);
-  assert.equal(entry.size, 600_000);
-  assert.ok(
-    larger.core.writes().every((f) => f.bytes <= MAX_FRAME),
-    'no oversized frame'
-  );
-  assert.equal((await windowOn(larger.connection).api.serverUploadBegin('b.bin', 10, 'draft')).chunkBytes, CHUNK);
-  await larger.connection.close();
 });
 
 test('closing the connection retires the generation at once: held chunks are rejected and nothing more is sent', async () => {

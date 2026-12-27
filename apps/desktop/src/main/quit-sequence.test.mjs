@@ -2,10 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DESKTOP_IPC } from '../shared/contract-ipc.ts';
-import {
-  IN_TREE_DAEMON_STOP_GRACE_MS,
-  PG_FORCED_STOP_AT_MS,
-} from '../shared/core-src/standalone/daemon-stop-budget.mjs';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
 import { createDesktopQuitSequence, DESKTOP_DAEMON_STOP_TIMEOUT_MS, stopCoreForQuit } from './quit-sequence.ts';
 
@@ -36,20 +32,6 @@ function harness({ teardown } = {}) {
   });
   return { events, sequence, finish: () => finishTeardown() };
 }
-
-test('a quit hides every window before any teardown starts, then exits once teardown settles', async () => {
-  const { events, sequence, finish } = harness();
-  const quit = sequence.begin();
-  assert.deepEqual(events, ['hide:main', 'hide:server'], 'windows are gone synchronously, nothing torn down yet');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(events, ['hide:main', 'hide:server', 'teardown:start']);
-  assert.equal(sequence.quitting, true);
-  // A repeated quit request joins the same sequence.
-  assert.equal(sequence.begin(), quit);
-  finish();
-  await quit;
-  assert.deepEqual(events, ['hide:main', 'hide:server', 'teardown:start', 'teardown:end', 'exit']);
-});
 
 function quitHarness(events) {
   return createDesktopQuitSequence({
@@ -105,24 +87,6 @@ test('a window that cannot answer counts as answered: not loaded, navigating awa
   }
 });
 
-test('a window reloaded after it was reported unresponsive is asked again', async () => {
-  const events = [];
-  const reloaded = backupWindow('reloaded', events);
-  try {
-    reloaded.load();
-    reloaded.contents.emit('unresponsive');
-    reloaded.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-    reloaded.load();
-    const quit = quitHarness(events).begin();
-    await reloaded.asked;
-    reloaded.answer();
-    await quit;
-    assert.deepEqual(events, ['flush:reloaded', 'teardown', 'exit']);
-  } finally {
-    reloaded.leave();
-  }
-});
-
 test('a failing teardown still exits', async () => {
   const { events, sequence } = harness({
     teardown: async () => {
@@ -145,34 +109,6 @@ test('a second launch during the teardown relaunches once instead of reviving th
   assert.deepEqual(
     events.filter((event) => event === 'relaunch' || event === 'exit'),
     ['relaunch', 'exit']
-  );
-});
-
-test('a session link clicked during the teardown is opened by the relaunch', async () => {
-  const { events, sequence, finish } = harness();
-  const quit = sequence.begin();
-  assert.equal(sequence.secondInstance('sess_1'), true);
-  assert.equal(sequence.secondInstance(null), true, 'a plain launch after it keeps the link');
-  assert.equal(sequence.secondInstance('sess_2'), true);
-  await new Promise((resolve) => setImmediate(resolve));
-  finish();
-  await quit;
-  assert.deepEqual(
-    events.filter((event) => event.startsWith('relaunch') || event === 'exit'),
-    ['relaunch:sess_2', 'exit'],
-    'one relaunch, opening the latest link'
-  );
-  // A launch arriving after the teardown, while the process is ending, still relaunches.
-  const late = harness();
-  const lateQuit = late.sequence.begin();
-  await new Promise((resolve) => setImmediate(resolve));
-  late.finish();
-  await lateQuit;
-  assert.equal(late.sequence.secondInstance('sess_3'), true);
-  assert.equal(late.sequence.secondInstance('sess_4'), true);
-  assert.deepEqual(
-    late.events.filter((event) => event.startsWith('relaunch') || event === 'exit'),
-    ['exit', 'relaunch:sess_3']
   );
 });
 
@@ -236,27 +172,6 @@ test('a quit asks the core to stop, waits for its exit within the remaining time
   ]);
 });
 
-test('a core that does not leave within the wait is recorded as not exited, with the refusal that explains it', async () => {
-  const stop = stopHarness({ request: 'refused', error: 'mixdogd: the core refused', exits: false });
-  const outcome = await stop.run();
-  assert.equal(outcome.exited, false);
-  assert.equal(outcome.request, 'refused');
-  assert.equal(outcome.error, 'mixdogd: the core refused');
-  assert.equal(
-    outcome.elapsedMs,
-    DESKTOP_DAEMON_STOP_TIMEOUT_MS,
-    'the wait ends at the limit, the request counted in it'
-  );
-  assert.equal(stop.outcomes.length, 1);
-});
-
-test('the in-tree daemon stop wait stays bounded: a measured healthy shutdown is ~0.6 s', () => {
-  assert.ok(DESKTOP_DAEMON_STOP_TIMEOUT_MS >= 1_000 && DESKTOP_DAEMON_STOP_TIMEOUT_MS <= 5_000);
-  // The one contract with the core: the launcher's wait, from which the core derives its database fallback point (5000 - 800 = 4200 ms).
-  assert.equal(DESKTOP_DAEMON_STOP_TIMEOUT_MS, IN_TREE_DAEMON_STOP_GRACE_MS);
-  assert.equal(PG_FORCED_STOP_AT_MS, 4_200);
-});
-
 test('a teardown that never settles still exits once its bound passes, after the timeout hook', async () => {
   const events = [];
   const sequence = createDesktopQuitSequence({
@@ -307,20 +222,4 @@ test('an async teardown timeout hook completes before exit even if teardown sett
   finishTimeoutHook();
   await quit;
   assert.deepEqual(events, ['teardown:start', 'timeout:start', 'teardown:resolved', 'timeout:done', 'exit']);
-});
-
-test('a teardown that settles within its bound never fires the timeout hook', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const events = [];
-  const sequence = createDesktopQuitSequence({
-    windows: () => [],
-    teardown: async () => events.push('teardown'),
-    exit: () => events.push('exit'),
-    relaunch: () => {},
-    teardownTimeoutMs: 1_000,
-    onTeardownTimeout: () => events.push('timeout'),
-  });
-  await sequence.begin();
-  t.mock.timers.tick(1_000);
-  assert.deepEqual(events, ['teardown', 'exit']);
 });

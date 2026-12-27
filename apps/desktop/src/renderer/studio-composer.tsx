@@ -1,5 +1,7 @@
 import { ArrowUp, Plus, X, Zap } from 'lucide-react';
 import {
+  type ChangeEvent,
+  type ComponentProps,
   type Dispatch,
   type RefObject,
   type SetStateAction,
@@ -12,7 +14,11 @@ import {
 
 import { t } from './i18n';
 import { isMobileDeviceSurface, usePhoneSurfaceMarked } from './mobile-surface';
+import { ComposerTray, EASED_BOX_STYLE, typedInput, useEasedHeight } from './ComposerTray';
+import { zoneDraws } from './composer-surface-layout';
+import { useComposerView } from './composer-zones';
 import { isComposerNewlineChord } from './renderer-logic.mjs';
+import { holdFieldFocusOnPress } from './surface-input-focus';
 import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
 import { StudioModelSelect } from './studio-model-select';
 import { StudioDurationChip, StudioPriceCheck, StudioPriceSlot } from './studio-composer-popovers';
@@ -40,24 +46,33 @@ import { StudioInputIcon, StudioPicture } from './studio-input-icon';
 import { StudioAttachMenu } from './studio-attach-menu';
 import type { StudioRecentItem } from './studio-pane-references';
 import { studioRoomSize } from './studio-request-options';
-import { MEDIA_KINDS, type MediaKind, type StudioClip, type StudioInput, type StudioRoom } from './studio-support';
+import {
+  creditsLeftText,
+  MEDIA_KINDS,
+  type MediaKind,
+  mediaKindLabel,
+  type StudioClip,
+  type StudioInput,
+  type StudioRoom,
+} from './studio-support';
 import type { StudioPrice } from './studio-price';
 import { StudioOptionSelect } from './studio-option-select';
 import { ProgressSpinner } from './ProgressSpinner';
+import { Segmented } from './ui/segments';
 import { useComposerIme } from './use-composer-ime';
 
 /** What one press spends on a lane that prices in credits; nothing on other lanes. `over`: more than one run
- *  may spend. */
-function StudioPriceTag({ price, over }: { price: StudioPrice; over: boolean }) {
+ *  may spend. `left`: what the account has, beside the price. */
+function StudioPriceTag({ price, over, left = '' }: { price: StudioPrice; over: boolean; left?: string }) {
   if (!price.pending && price.credits === null && !price.error) return null;
   return (
     <StudioPriceSlot>
-      <StudioPriceState price={price} over={over} />
+      <StudioPriceState price={price} over={over} left={left} />
     </StudioPriceSlot>
   );
 }
 
-function StudioPriceState({ price, over }: { price: StudioPrice; over: boolean }) {
+function StudioPriceState({ price, over, left }: { price: StudioPrice; over: boolean; left: string }) {
   if (price.pending) {
     const text = t('Checking cost…');
     return (
@@ -75,18 +90,29 @@ function StudioPriceState({ price, over }: { price: StudioPrice; over: boolean }
       <span
         className="studio-price"
         role="status"
-        aria-label={text}
+        aria-label={left ? `${text} · ${t('Dreamina credits left')} ${left}` : text}
         data-tooltip={text}
         data-tone={over ? 'warning' : undefined}
       >
         <Zap size={14} aria-hidden="true" />
         {total}
         {price.cutout ? '+' : ''}
+        {left && <span className="studio-price-left">/ {left}</span>}
       </span>
     );
   }
   return <StudioPriceCheck error={price.error} onRecheck={price.recheck} />;
 }
+
+/** The face of an attached file: a small tile on a PC and in the session panel, the session composer's attachment card
+ *  on a phone. */
+const REF_TILE = { list: 'studio-refs', item: 'studio-ref', open: 'studio-ref-open', remove: 'studio-ref-remove' };
+const REF_CARD = {
+  list: 'composer-attachments',
+  item: 'attachment-card thumb',
+  open: 'attachment-card-open',
+  remove: 'attachment-card-remove',
+};
 
 export function StudioReferenceChips({
   references,
@@ -114,6 +140,8 @@ export function StudioReferenceChips({
   slots?: { max: number; addLabel: string; onAttach(): void };
 }) {
   const drag = useStudioSlotDrops(onSlotMove);
+  const cards = usePhoneSurfaceMarked() && !slots;
+  const face = cards ? REF_CARD : REF_TILE;
   if (!slots && references.length === 0 && clips.length === 0 && keptCount <= 0) return null;
   const referenceKeys = contentKeys(references.map((reference) => reference.url));
   const videos = clips.filter((clip) => clip.kind === 'video');
@@ -136,7 +164,7 @@ export function StudioReferenceChips({
     return (
       <span
         key={key}
-        className="studio-ref studio-ref-clip"
+        className={cards ? 'attachment-card' : 'studio-ref studio-ref-clip'}
         data-clip={clip.kind}
         data-target={cue ? '' : undefined}
         title={clip.name}
@@ -146,13 +174,29 @@ export function StudioReferenceChips({
         {...drag.drag(entry)}
         {...drag.drop(target, true)}
       >
-        <button type="button" className="studio-ref-open" aria-label={label} {...drag.box(entry, order, label)}>
-          <StudioInputIcon input={clip.kind} />
+        <button
+          type="button"
+          className={cards ? 'attachment-card-file' : 'studio-ref-open'}
+          aria-label={label}
+          {...drag.box(entry, order, label)}
+        >
+          {cards ? (
+            <>
+              <span className="attachment-card-shot">
+                <StudioInputIcon input={clip.kind} />
+              </span>
+              <span className="attachment-card-bar">
+                <span className="attachment-card-name">{clip.name || label}</span>
+              </span>
+            </>
+          ) : (
+            <StudioInputIcon input={clip.kind} />
+          )}
           <SlotCue action={cue} />
         </button>
         <button
           type="button"
-          className="studio-ref-remove"
+          className={face.remove}
           aria-label={t('Remove clip')}
           onClick={() => onSlotRemove(target)}
         >
@@ -164,7 +208,7 @@ export function StudioReferenceChips({
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: label names the reference group without adding a role, which would change screen-reader semantics
     <div
-      className={slots ? 'studio-refs studio-ref-slots' : 'studio-refs'}
+      className={slots ? 'studio-refs studio-ref-slots' : face.list}
       aria-label={t('Reference images')}
       {...drag.strip}
     >
@@ -175,7 +219,7 @@ export function StudioReferenceChips({
         return (
           <span
             key={referenceKeys[index]}
-            className="studio-ref"
+            className={face.item}
             data-target={cue ? '' : undefined}
             data-reordering={drag.isDragging(target) ? 'true' : undefined}
             data-drop-line="column"
@@ -185,7 +229,7 @@ export function StudioReferenceChips({
           >
             <button
               type="button"
-              className="studio-ref-open"
+              className={face.open}
               aria-label={`${t('Open image')} ${index + 1}`}
               {...drag.box(entry, imageOrder, studioReferenceName(reference, index))}
               onClick={() => {
@@ -202,7 +246,7 @@ export function StudioReferenceChips({
             )}
             <button
               type="button"
-              className="studio-ref-remove"
+              className={face.remove}
               aria-label={t('Remove reference')}
               onClick={() => onSlotRemove(target)}
             >
@@ -253,6 +297,7 @@ function StudioPromptTextarea({
   onFiles,
   onGenerate,
   onPromptChange,
+  onTyped,
 }: {
   kind: MediaKind;
   placeholder: string;
@@ -263,6 +308,8 @@ function StudioPromptTextarea({
   onFiles: (files: FileList | File[]) => Promise<void>;
   onGenerate: () => void;
   onPromptChange: (prompt: string) => void;
+  /** Before a typed change is drawn. */
+  onTyped?: (event: ChangeEvent<HTMLTextAreaElement>) => void;
 }) {
   const composingRef = useRef(false);
   const suppressImeLineBreakRef = useRef(false);
@@ -340,6 +387,7 @@ function StudioPromptTextarea({
       aria-label={t('Generation prompt')}
       placeholder={placeholder}
       onChange={(event) => {
+        onTyped?.(event);
         const value = event.currentTarget.value;
         promptValueRef.current = value;
         draftRef.current = value;
@@ -437,7 +485,34 @@ function StudioPromptTextarea({
   );
 }
 
+/** The prompt in the session composer's own field on a phone, whose height eases as it does there. */
+function StudioPhoneField(props: Omit<ComponentProps<typeof StudioPromptTextarea>, 'onTyped'>) {
+  const follow = useEasedHeight(props.promptRef, '');
+  return (
+    <div className="composer-input-row">
+      <div className="composer-text-field" style={EASED_BOX_STYLE}>
+        <StudioPromptTextarea
+          {...props}
+          onTyped={(event) => {
+            const { inputType, isComposing } = event.nativeEvent as InputEvent;
+            if (typedInput(inputType)) follow(!isComposing && !inputType.includes('Composition'));
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** The room of the line a conversation keeps under its composer on a phone, so the Studio's card stands where that one
+ *  does. */
+export function StudioPhoneLine() {
+  const view = useComposerView({ phone: true });
+  const drawn = view.look ? view.look !== 'simple' : zoneDraws(view, 'below');
+  return drawn ? <div className="composer-model-line" /> : null;
+}
+
 export function StudioComposer({
+  balance = null,
   block = null,
   boardId,
   boards,
@@ -448,6 +523,7 @@ export function StudioComposer({
   keptCount = 0,
   kept = [],
   kind,
+  kindsOffered = [],
   lane,
   model,
   modelEmptyText,
@@ -470,6 +546,7 @@ export function StudioComposer({
   onForgetRecent,
   onAttach,
   onClearKept,
+  onKindChange,
   onFiles,
   onPickedFiles,
   onGenerate,
@@ -480,6 +557,8 @@ export function StudioComposer({
   onSelectBoard,
   onSelectModel,
 }: {
+  /** The credits a connector account has left, shown beside the price on a phone. */
+  balance?: number | string | null;
   /** Why Generate cannot run besides an empty prompt: the models loading, no provider, a missing input, a price
    *  over the limit. */
   block?: StudioNotice | null;
@@ -497,6 +576,8 @@ export function StudioComposer({
   keptCount?: number;
   kept?: StudioKeptItem[];
   kind: MediaKind;
+  /** The kinds a phone switches between here; a PC has the switch over its gallery. */
+  kindsOffered?: readonly MediaKind[];
   lane: string;
   model: string;
   /** Why the model catalog is empty before any search. */
@@ -528,6 +609,7 @@ export function StudioComposer({
   onForgetRecent?: (entry: StudioRecentItem) => void;
   onAttach?: (target?: StudioSlotTarget) => void;
   onClearKept?: () => void;
+  onKindChange?: (kind: MediaKind) => void;
   onFiles: (files: FileList | File[]) => Promise<void>;
   /** Files chosen from `fileInput` (separate from paste so a clicked slot target applies only to its picker). */
   onPickedFiles?: (files: FileList | File[]) => Promise<void>;
@@ -605,7 +687,7 @@ export function StudioComposer({
     else fileInput.current?.click();
   };
   const hub = useStudioDrag();
-  const card = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement & HTMLFormElement>(null);
   const attachButton = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   // With files used lately, + opens a menu of Choose a file and those; without, it opens the picker.
@@ -637,19 +719,17 @@ export function StudioComposer({
   if (ways?.rework && ways.way === 'extend') placeholder = t('Describe what happens next…');
   if (ways?.rework && ways.way === 'edit') placeholder = t('Describe the changes…');
   if (kind === 'audio') placeholder = t('Enter speech text or describe music…');
-  const textarea = (
-    <StudioPromptTextarea
-      kind={kind}
-      placeholder={placeholder}
-      prompt={prompt}
-      promptRef={promptRef}
-      room={room}
-      ways={ways}
-      onFiles={onFiles}
-      onGenerate={triggerGenerate}
-      onPromptChange={onPromptChange}
-    />
-  );
+  const field = {
+    kind,
+    placeholder,
+    prompt,
+    promptRef,
+    room,
+    ways,
+    onFiles,
+    onGenerate: triggerGenerate,
+    onPromptChange,
+  };
   // Disables with a spinner only until startMediaJob answers; once the tile
   // lands, the next press can queue another run behind it.
   let sendLabel = t('Generate');
@@ -663,7 +743,9 @@ export function StudioComposer({
       aria-busy={starting || undefined}
       data-tooltip={sendLabel}
       disabled={!canGenerate || starting}
+      onMouseDown={holdFieldFocusOnPress}
       onClick={triggerGenerate}
+      data-no-edge-swipe=""
     >
       {starting ? (
         <ProgressSpinner className="composer-mic-spinner" size={16} aria-hidden="true" />
@@ -690,106 +772,130 @@ export function StudioComposer({
   );
   if (hidden) return picker;
 
+  const attached = (
+    <>
+      {ways ? (
+        <StudioWaySlots
+          choice={ways}
+          room={room}
+          references={references}
+          clips={clips}
+          keptCount={keptCount}
+          kept={kept}
+          onClearKept={onClearKept}
+          place="composer"
+          onAttach={openAttach}
+          onOpenReference={onOpenReference}
+          onSlotMove={onSlotMove}
+          onSlotRemove={onSlotRemove}
+        />
+      ) : (
+        <StudioReferenceChips
+          references={shownReferences}
+          clips={clips}
+          keptCount={keptCount}
+          kept={kept}
+          onClearKept={onClearKept}
+          onOpenReference={onOpenReference}
+          onSlotMove={onSlotMove}
+          onSlotRemove={onSlotRemove}
+        />
+      )}
+      <StudioDropNote />
+    </>
+  );
+  const cardDrop = {
+    'data-dropping': dropping || hub?.over?.action === 'add' ? 'true' : undefined,
+    onDragOver: hub?.anywhere.onDragOver,
+    onDrop: hub?.anywhere.onDrop,
+  };
+  const attachMenu = menuOpen && offersRecent && onAddRecent && onForgetRecent && (
+    <StudioAttachMenu
+      anchor={card}
+      trigger={attachButton}
+      chooseDisabled={!attachable}
+      items={recent}
+      refusal={recentRefusal}
+      onClose={() => setMenuOpen(false)}
+      onChooseFile={() => openAttach()}
+      onPick={onAddRecent}
+      onForget={onForgetRecent}
+    />
+  );
+
+  // A phone's Studio is the session window's composer: its chips line, its card and the room under it. A phone has no
+  // session panel, so the kinds, the board and each option ride the chips line.
+  if (phone) {
+    return (
+      <>
+        {picker}
+        <div className="composer-context-line">
+          <div className="composer-model-line-context">
+            {kindsOffered.length > 1 && onKindChange && (
+              <Segmented
+                size="sm"
+                label={t('Media kind')}
+                value={kind}
+                options={kindsOffered.map((value) => ({ value, label: mediaKindLabel(value) }))}
+                onChange={onKindChange}
+              />
+            )}
+            <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
+            {optionChips}
+          </div>
+        </div>
+        {ways && ways.ways.length > 1 && (
+          <div className="composer-context-line">
+            <StudioWayPicker choice={ways} place="phone" />
+          </div>
+        )}
+        {notice && <StudioNoticeLine notice={notice} />}
+        <form ref={card} className="composer" data-card="" onSubmit={(event) => event.preventDefault()} {...cardDrop}>
+          <ComposerTray scope="">{attached}</ComposerTray>
+          {attachMenu}
+          <StudioPhoneField {...field} />
+          <div className="composer-footer">
+            {attach}
+            <span className="composer-model-line-controls">
+              {modelMenu}
+              <StudioPriceTag price={price} over={priceOver} left={balance === null ? '' : creditsLeftText(balance)} />
+            </span>
+            <span className="composer-primary-actions">{send}</span>
+          </div>
+        </form>
+        <StudioPhoneLine />
+      </>
+    );
+  }
+
   return (
     <>
       {picker}
-      {/* A phone has no session panel: the board and each option ride a line of chips over the card,
-      as the session composer's context does there. */}
-      {phone && (
-        <div className="studio-composer-chips">
-          <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
-          {optionChips}
-        </div>
-      )}
       {ways && !railTaken && <StudioWayPicker choice={ways} place="composer" />}
       {notice && <StudioNoticeLine notice={notice} />}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for a recent file or a gallery work; the + menu and Use as reference are the keyboard path */}
-      <div
-        ref={card}
-        className="studio-composer"
-        data-dropping={dropping || hub?.over?.action === 'add' ? 'true' : undefined}
-        data-layout={phone ? 'stacked' : undefined}
-        onDragOver={hub?.anywhere.onDragOver}
-        onDrop={hub?.anywhere.onDrop}
-      >
-        {!railTaken &&
-          (ways ? (
-            <StudioWaySlots
-              choice={ways}
-              room={room}
-              references={references}
-              clips={clips}
-              keptCount={keptCount}
-              kept={kept}
-              onClearKept={onClearKept}
-              place="composer"
-              onAttach={openAttach}
-              onOpenReference={onOpenReference}
-              onSlotMove={onSlotMove}
-              onSlotRemove={onSlotRemove}
-            />
-          ) : (
-            <StudioReferenceChips
-              references={shownReferences}
-              clips={clips}
-              keptCount={keptCount}
-              kept={kept}
-              onClearKept={onClearKept}
-              onOpenReference={onOpenReference}
-              onSlotMove={onSlotMove}
-              onSlotRemove={onSlotRemove}
-            />
-          ))}
-        {/* With the session panel open the note sits under its slots there. */}
-        {!railTaken && <StudioDropNote />}
-        {menuOpen && offersRecent && onAddRecent && onForgetRecent && (
-          <StudioAttachMenu
-            anchor={card}
-            trigger={attachButton}
-            chooseDisabled={!attachable}
-            items={recent}
-            refusal={recentRefusal}
-            onClose={() => setMenuOpen(false)}
-            onChooseFile={() => openAttach()}
-            onPick={onAddRecent}
-            onForget={onForgetRecent}
-          />
-        )}
-        {phone ? (
-          <>
-            {textarea}
-            <div className="studio-composer-foot">
-              {attach}
-              {modelMenu}
-              <StudioPriceTag price={price} over={priceOver} />
-              <span className="studio-composer-controls-gap" aria-hidden="true" />
-              {send}
-            </div>
-          </>
-        ) : (
-          <div className="studio-composer-bar">
-            {attach}
-            {textarea}
-            {send}
-          </div>
-        )}
+      <div ref={card} className="studio-composer" {...cardDrop}>
+        {!railTaken && attached}
+        {attachMenu}
+        <div className="studio-composer-bar">
+          {attach}
+          <StudioPromptTextarea {...field} />
+          {send}
+        </div>
       </div>
       {/* Like the chat composer's footer, a slim line under the card: the board and each option on the
       left, every one opening its own menu, the model and its price on the right. With the session panel
       open it holds them all, and the line stays empty. */}
-      {!phone && (
-        <div className="studio-composer-controls">
-          {!railTaken && (
-            <>
-              <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
-              {optionChips}
-              <span className="studio-composer-controls-gap" aria-hidden="true" />
-              {modelMenu}
-              <StudioPriceTag price={price} over={priceOver} />
-            </>
-          )}
-        </div>
-      )}
+      <div className="studio-composer-controls">
+        {!railTaken && (
+          <>
+            <StudioBoardPicker boards={boards} openId={boardId} onSelect={onSelectBoard} />
+            {optionChips}
+            <span className="studio-composer-controls-gap" aria-hidden="true" />
+            {modelMenu}
+            <StudioPriceTag price={price} over={priceOver} />
+          </>
+        )}
+      </div>
     </>
   );
 }

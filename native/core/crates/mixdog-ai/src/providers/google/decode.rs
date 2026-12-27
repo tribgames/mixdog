@@ -815,6 +815,14 @@ impl GeminiDecoder {
                 summed.insert(family[0].to_owned(), json!(total));
             }
         }
+        for keys in [["promptTokensDetails", "prompt_tokens_details"], ["cacheTokensDetails", "cache_tokens_details"]] {
+            let entries: Vec<Value> =
+                metas.iter().filter_map(|meta| keys.iter().find_map(|key| meta.get(*key)).and_then(Value::as_array)).flatten().cloned().collect();
+            if !entries.is_empty() {
+                summed.shift_remove(keys[1]);
+                summed.insert(keys[0].to_owned(), Value::Array(entries));
+            }
+        }
         // The context holds the first hop's prompt plus what was generated, which the summed prompt overstates: the
         // first hop's prompt and cache counts ride the usage as Node's `initialPromptTokenCount` (`sumGeminiHopUsage`).
         let first = metas[0];

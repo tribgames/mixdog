@@ -360,6 +360,7 @@ mod tests {
                 cache_write_1h_tokens: 0.0,
                 cost_usd: None,
                 raw_service_tier: None,
+                reported: mixdog_ai::catalog::Reported::NONE,
             },
             input_tokens_inclusive: false,
             media: None,

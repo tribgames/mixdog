@@ -51,7 +51,7 @@ const COLOR = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([^)]*\))$/i;
 const dataUrl = (image: VisualizePinImage): string => `data:${image.mimeType};base64,${image.data}`;
 
 /** The cards for the queue: its pins in order, one per pick, then one for the tweaks. */
-export function visualizeFeedbackCards(value: VisualizeFeedback): VisualizeFeedbackCard[] {
+function visualizeFeedbackCards(value: VisualizeFeedback): VisualizeFeedbackCard[] {
   const cards: VisualizeFeedbackCard[] = value.pins.map((pin, index) => ({
     type: 'pin',
     id: pin.id,

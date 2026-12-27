@@ -144,8 +144,3 @@ export function resetToolOutputPrefetch(): void {
   registered.clear();
   stopListening();
 }
-
-/** Diagnostics and tests: whether the scroll listener or an idle wait is live. */
-export function toolOutputPrefetchListening(): boolean {
-  return listening || idleTimer !== null;
-}

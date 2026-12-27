@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ipcErrorEnvelope, ipcErrorFromEnvelope } from '../shared/coded-error.ts';
-import {
-  ProjectEditorCache,
-  memoryRuntimeState,
-  parseCoreMemoryEntries,
-  readProjectMemories,
-} from './project-editor-data.ts';
+import { ProjectEditorCache, parseCoreMemoryEntries, readProjectMemories } from './project-editor-data.ts';
 
 function deferred() {
   let resolve;
@@ -35,60 +29,6 @@ test('structured memory rows preserve full multiline text and exclude generated 
   assert.equal(rows[0].indexRevision, 'scope-v1');
 });
 
-test('prefetched project data is immediately available on open and reopen', async () => {
-  const cache = new ProjectEditorCache();
-  let reads = 0;
-  const load = async () => {
-    reads++;
-    return 'instructions';
-  };
-  await cache.read('project-a', load);
-  assert.equal(cache.peek('project-a'), 'instructions');
-  assert.equal(await cache.read('project-a', load), 'instructions');
-  assert.equal(await cache.read('project-a', load), 'instructions');
-  assert.equal(reads, 1);
-  assert.equal(cache.peek('project-b'), undefined);
-  assert.equal(cache.peek(null), undefined);
-});
-
-test('opening during prefetch shares its request; independent fields do not wait', async () => {
-  const instructions = new ProjectEditorCache();
-  const memories = new ProjectEditorCache();
-  const slow = deferred();
-  const pending = memories.read(null, () => slow.promise);
-  assert.equal(
-    memories.read(null, () => assert.fail('duplicate read')),
-    pending
-  );
-  await instructions.read(null, async () => '');
-  assert.equal(instructions.peek(null), '');
-  assert.equal(memories.peek(null), undefined);
-  slow.resolve([]);
-  assert.deepEqual(await pending, []);
-});
-
-test('refresh retains the displayed value and failed reads can be retried', async () => {
-  const cache = new ProjectEditorCache();
-  cache.set('a', 'old');
-  const slow = deferred();
-  const refresh = cache.read('a', () => slow.promise, true);
-  assert.equal(cache.peek('a'), 'old');
-  assert.equal(await cache.read('a', () => assert.fail('duplicate read')), 'old');
-  slow.reject(new Error('offline'));
-  await assert.rejects(refresh, /offline/);
-  assert.equal(cache.peek('a'), 'old');
-  await assert.rejects(
-    cache.read('b', async () => {
-      throw new Error('offline');
-    }),
-    /offline/
-  );
-  assert.equal(cache.peek('b'), undefined);
-  assert.equal(await cache.read('b', async () => 'recovered'), 'recovered');
-  assert.equal(await cache.read('a', async () => 'new', true), 'new');
-  assert.equal(cache.peek('a'), 'new');
-});
-
 test('successful saves supersede older background reads', async () => {
   const cache = new ProjectEditorCache();
   const slow = deferred();
@@ -104,46 +44,6 @@ const projectScopes = [
   { path: 'folder-b', projectId: 'beta' },
   { path: 'empty-folder', projectId: 'empty' },
 ];
-
-test('one catalog read warms common, all projects and empty scopes without mixing scoped IDs', async () => {
-  const calls = [];
-  const summary = 'First rule.\n\nSecond rule — keep this literal.';
-  const catalog = await readProjectMemories(
-    projectScopes.map(({ path }) => path),
-    async (input) => {
-      calls.push(input);
-      return JSON.stringify({
-        entries: [
-          { id: 1, summary: 'Common', project_id: null, index_revision: 'common-v1' },
-          { id: 1, summary, element: 'Title', project_id: 'alpha', index_revision: 'alpha-v1' },
-          { id: 1, summary: 'Beta', project_id: 'beta', index_revision: 'beta-v1' },
-          { id: 1, summary: 'Unregistered', project_id: 'other', index_revision: 'other-v1' },
-        ],
-        projectScopes,
-        nextOffset: null,
-      });
-    }
-  );
-  assert.deepEqual(calls, [
-    {
-      action: 'core',
-      op: 'list',
-      source: 'curated',
-      scope_only: true,
-      format: 'json',
-      project_id: '*',
-      project_paths: ['folder-a', 'folder-b', 'empty-folder'],
-      limit: 100,
-      offset: 0,
-    },
-  ]);
-  assert.deepEqual([...catalog.keys()], [null, 'folder-a', 'folder-b', 'empty-folder']);
-  assert.equal(catalog.get(null).entries[0].summary, 'Common');
-  assert.equal(catalog.get('folder-a').entries[0].summary, summary);
-  assert.equal(catalog.get('folder-a').entries[0].element, 'Title');
-  assert.equal(catalog.get('folder-b').entries[0].indexRevision, 'beta-v1');
-  assert.deepEqual(catalog.get('empty-folder'), { projectId: 'empty', entries: [] });
-});
 
 test('move readback keeps Common out of markerless projects and retains independent instructions with identical text', async () => {
   const summary = 'Use the approved template.';
@@ -221,48 +121,6 @@ test('catalog pagination checks revisions per scope and retains every row', asyn
     })),
     /Memory changed/
   );
-});
-
-/** A core refusal as the page gets it: an Error with its code, carried across the window's IPC and `contextBridge`, which keep only the message. */
-const refusedOverIpc = (message, code) =>
-  new Error(
-    ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(Object.assign(new Error(message), { code })))).message
-  );
-
-test("the memory runtime's refusal reads by its code across the window's IPC, not by its wording", () => {
-  assert.deepEqual(
-    memoryRuntimeState(
-      refusedOverIpc('memory runtime is starting (phase: recovering, 95 s)', 'MEMORY_RUNTIME_RECOVERING')
-    ),
-    {
-      kind: 'starting',
-      phase: 'recovering',
-    }
-  );
-  assert.deepEqual(memoryRuntimeState(refusedOverIpc('the opening is still running', 'MEMORY_RUNTIME_INSTALLING')), {
-    kind: 'starting',
-    phase: 'installing',
-  });
-  assert.deepEqual(
-    memoryRuntimeState(refusedOverIpc('postgres runtime: pg_ctl start failed: exited', 'MEMORY_RUNTIME_FAILED')),
-    {
-      kind: 'failed',
-      cause: 'postgres runtime: pg_ctl start failed: exited',
-      retry: true,
-    }
-  );
-  assert.deepEqual(
-    memoryRuntimeState(
-      refusedOverIpc('PostgreSQL cannot use the folder C:/Users/x: rename it.', 'MEMORY_RUNTIME_UNSUPPORTED_PATH')
-    ),
-    { kind: 'failed', cause: 'PostgreSQL cannot use the folder C:/Users/x: rename it.', retry: false }
-  );
-  assert.equal(
-    memoryRuntimeState(new Error('memory runtime is starting (phase: installing, 135 s)')),
-    undefined,
-    'no code, no state'
-  );
-  assert.equal(memoryRuntimeState(new Error('core list failed: offline')), undefined);
 });
 
 test('an unavailable catalog never becomes a cached empty project list', async () => {

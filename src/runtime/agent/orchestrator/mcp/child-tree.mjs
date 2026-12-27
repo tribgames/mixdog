@@ -174,20 +174,6 @@ async function collectDescendants(rootPid) {
   return descendantsOf(childrenOf, rootPid, tokenOf);
 }
 
-/** Descendant pids WITH their image names and identity tokens (creation
- *  time), from one batched process-table read. */
-export async function collectDescendantProcesses(rootPid, { strict = false } = {}) {
-  const snapshot = enumerate({ strict });
-  const { childrenOf, nameOf, tokenOf } = strict
-    ? await snapshot
-    : await snapshot.catch(() => ({ childrenOf: new Map(), nameOf: new Map(), tokenOf: new Map() }));
-  return descendantsOf(childrenOf, rootPid, tokenOf).map((pid) => ({
-    pid,
-    name: nameOf.get(pid) || '',
-    token: tokenOf.get(pid) ?? null,
-  }));
-}
-
 const positivePids = (pids) => [...new Set((pids || []).map(Number).filter((pid) => Number.isInteger(pid) && pid > 0))];
 
 // The Windows tree kill, one PowerShell pass. taskkill /T is never used: it

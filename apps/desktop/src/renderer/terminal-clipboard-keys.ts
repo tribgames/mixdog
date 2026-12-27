@@ -11,11 +11,7 @@ type ChordEvent = Pick<KeyboardEvent, 'keyCode' | 'ctrlKey' | 'shiftKey' | 'altK
 /** The clipboard action a key asks of the terminal: Cmd+C/V on macOS;
  *  elsewhere Ctrl+Shift+C/V, Ctrl+V, and Ctrl+C only over a selection (without
  *  one it stays the program's interrupt). */
-export function terminalClipboardChord(
-  event: ChordEvent,
-  isMac: boolean,
-  hasSelection: boolean
-): TerminalClipboardChord {
+function terminalClipboardChord(event: ChordEvent, isMac: boolean, hasSelection: boolean): TerminalClipboardChord {
   if (event.altKey || (event.keyCode !== KEY_C && event.keyCode !== KEY_V)) return null;
   const copy = event.keyCode === KEY_C;
   if (isMac) {

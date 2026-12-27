@@ -160,7 +160,7 @@ const DIAGRAM_MIN_SCALE = 0.6;
 
 /** The SVG drawn at min(natural width, pane width), centered: never upscaled,
  *  scaled down (aspect kept) only to ~0.6x natural, then it scrolls. */
-export function fitDiagram(svg: string): string {
+function fitDiagram(svg: string): string {
   const viewBox = /viewBox="[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+[\d.]+"/.exec(svg);
   const natural = viewBox ? Math.ceil(Number(viewBox[1])) : 0;
   const bounds = natural > 0 ? `;max-width:${natural}px;min-width:${Math.ceil(natural * DIAGRAM_MIN_SCALE)}px` : '';

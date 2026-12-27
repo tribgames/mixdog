@@ -19,10 +19,8 @@ import {
   readyRuntime,
   runtimeCacheRoot,
   runtimeFolder,
-  selectTarget,
 } from '../bin/runtime.mjs';
-import { PLATFORMS } from './npm-platforms.mjs';
-import { LEGACY_ENTRY, runtimeManifest, tarHeader, writeRuntimeArchive } from './npm-runtime-assets.mjs';
+import { runtimeManifest, tarHeader, writeRuntimeArchive } from './npm-runtime-assets.mjs';
 import { writePackage } from './npm-test-fixture.mjs';
 
 const VERSION = '7.8.9';
@@ -181,19 +179,6 @@ test('extraction takes exactly the listed regular files, each once at its size, 
   assert.equal(readFileSync(join(target, 'mixdog'), 'utf8'), 'hi');
 });
 
-test('Windows on Arm runs the x64 runtime; no other machine takes another\'s', async (t) => {
-  const { manifest } = await release(scratch(t));
-  assert.equal(selectTarget(manifest, 'win32', 'arm64').key, 'win32-x64');
-  assert.equal(selectTarget(manifest, 'win32', 'x64').key, 'win32-x64');
-  assert.equal(selectTarget(manifest, 'linux', 'arm64'), undefined);
-  assert.equal(selectTarget(manifest, 'freebsd', 'x64'), undefined);
-  assert.deepEqual(
-    PLATFORMS.map(({ key }) => key).sort(),
-    ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'],
-    'the five targets the release builds'
-  );
-});
-
 test('a manifest of another version, without a program or with a path out of its folder is not the package\'s', async (t) => {
   const { manifest } = await release(scratch(t));
   assert.match(manifestProblems(manifest, '7.8.10').join('\n'), /the version "7\.8\.9" is not the package's 7\.8\.10/);
@@ -239,25 +224,6 @@ const fromAssets = (archives, asked = []) => async ({ url, file, length }) => {
 const unreachable = async () => {
   throw new Error('getaddrinfo ENOTFOUND github.com');
 };
-
-test('prefetch installs the runtime of this machine from the release once, and status then says it is installed', async (t) => {
-  const dir = scratch(t);
-  const { archives, manifest } = await release(dir);
-  const packageRoot = writePackage(join(dir, 'node_modules', 'mixdog'), { version: VERSION, manifest });
-  const data = join(dir, 'data');
-  const asked = [];
-  const options = { packageRoot, data, env: {}, platform: 'linux', arch: 'x64', fetchArchive: fromAssets(archives, asked) };
-  assert.equal(await runCli(['status'], { ...options, ...streams() }), 1, 'not installed yet');
-  const io = streams();
-  assert.equal(await runCli(['prefetch'], { ...options, ...io }), 0, io.stderr.text);
-  assert.deepEqual(asked, [assetUrl(manifest, manifest.targets['linux-x64'])]);
-  assert.match(io.stderr.text, /fetching the native runtime of mixdog 7\.8\.9 for linux-x64/);
-  assert.equal(await runCli(['prefetch'], { ...options, ...streams() }), 0);
-  assert.equal(asked.length, 1, 'a ready runtime is not fetched again');
-  const status = streams();
-  assert.equal(await runCli(['status'], { ...options, ...status }), 0);
-  assert.match(status.stdout.text, /\(installed\)/);
-});
 
 test('prefetch --out saves verified archives of any target for a machine without the network, and keeps no wrong bytes', async (t) => {
   const dir = scratch(t);
@@ -319,17 +285,6 @@ test('the postinstall of a staged update fails the update when its runtime is no
   assert.ok(readyRuntime({ cacheRoot: runtimeCacheRoot(data), key: 'linux-x64', entry: manifest.targets['linux-x64'] }));
 });
 
-test('the postinstall of the core updater\'s staged install leaves the runtime to the updater: npm\'s proxy route need not reach GitHub', async (t) => {
-  const dir = scratch(t);
-  const { manifest } = await release(dir);
-  const data = join(dir, 'data');
-  const packageRoot = writePackage(join(data, 'staging', VERSION, 'install', 'node_modules', 'mixdog'), { version: VERSION, manifest });
-  const env = { MIXDOG_DATA_DIR: data, MIXDOG_RUNTIME_PROVISION: 'updater' };
-  const io = streams();
-  assert.equal(await runCli(['postinstall'], { packageRoot, env, platform: 'linux', arch: 'x64', fetchArchive: unreachable, ...io }), 0);
-  assert.equal(io.stderr.text, '');
-});
-
 test('the runtime is fetched only into a cache of the user who runs mixdog, never as root for another user', (t) => {
   const dir = scratch(t);
   const owner = statSync(dir).uid;
@@ -338,11 +293,4 @@ test('the runtime is fetched only into a cache of the user who runs mixdog, neve
   assert.equal(ownsLocation(below, { platform: 'linux', uid: owner + 1, env: {} }), false);
   assert.equal(ownsLocation(below, { platform: 'linux', uid: 0, env: { SUDO_UID: '1000' } }), false, 'sudo installing for its user');
   assert.equal(ownsLocation(below, { platform: 'win32', env: {} }), true);
-});
-
-test('the command an install made by 1.4.5 links to is written into the package beside the manifest', (t) => {
-  const dir = scratch(t);
-  const packageRoot = writePackage(join(dir, 'pkg'), { version: VERSION, targets: {} });
-  assert.match(readFileSync(join(packageRoot, LEGACY_ENTRY), 'utf8'), /import \{ main \} from '\.\.\/bin\/mixdog\.mjs';\n\nawait main\(\);/);
-  assert.ok(existsSync(join(packageRoot, 'bin', 'runtime-manifest.json')));
 });

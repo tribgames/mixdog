@@ -133,7 +133,7 @@ const LIVE_ACTIVITY_ARC_FLOW: ReadonlyArray<readonly [number, number]> = [
   [0.11, -118.6],
   [0, -119.36],
 ];
-export const LIVE_ACTIVITY_ARC_FRAMES: ReadonlyArray<readonly [number, number]> = [
+const LIVE_ACTIVITY_ARC_FRAMES: ReadonlyArray<readonly [number, number]> = [
   [80, -20],
   ...LIVE_ACTIVITY_ARC_FLOW.slice(0, -1).flatMap(([dash, offset], index) => {
     const [nextDash, nextOffset] = LIVE_ACTIVITY_ARC_FLOW[index + 1];
@@ -147,7 +147,7 @@ export const LIVE_ACTIVITY_ARC_FRAMES: ReadonlyArray<readonly [number, number]> 
  *  Chromium places dashes through the ring's measured length, uneven along
  *  the path (up to ~1.4deg), and doubles the cap of a dash at its start/end
  *  point. A zero-length dash is a round dot. */
-export function liveActivityArcPath(dash: number, offset: number): string {
+function liveActivityArcPath(dash: number, offset: number): string {
   const point = (degrees: number) => {
     const radians = (degrees * Math.PI) / 180;
     return `${+(12 + 8.5 * Math.cos(radians)).toFixed(3)} ${+(12 + 8.5 * Math.sin(radians)).toFixed(3)}`;
@@ -1418,7 +1418,7 @@ export function hadLiveActivity(sessionId: string, turnKey: string): boolean {
 
 /** Background work still running for the session, or undefined when none.
  *  Same facts as goalHasBackgroundWork: shell jobs plus non-queued agents. */
-export function backgroundWorkCounts(work: Omit<SessionWorkFacts, 'turnLoop'>): LoopWaiting | undefined {
+function backgroundWorkCounts(work: Omit<SessionWorkFacts, 'turnLoop'>): LoopWaiting | undefined {
   const agent = liveAgentRows(work).filter((row) => !row.queued).length;
   const shell = Math.max(Number(work.shellJobs?.count) || 0, work.shellJobs?.jobs?.length || 0);
   return goalHasBackgroundWork(work, agent > 0) ? { shell, agent } : undefined;

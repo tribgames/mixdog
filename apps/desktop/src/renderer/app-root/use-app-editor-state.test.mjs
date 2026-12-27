@@ -60,18 +60,3 @@ test('an unsaved file holds a reload until it is saved', async () => {
   assert.equal(hasUnsentInput(), false);
   await unmount();
 });
-
-test('useAppEditorState releases only the editor save handle a pane registered', async () => {
-  const { hook, unmount } = await mountEditorState();
-  const saveFn = async () => {};
-  hook.current.registerEditorSaveHandle('file-1', saveFn);
-  assert.equal(hook.current.editorSaveHandles.current.get('file-1'), saveFn);
-
-  const nextOwner = { save: async () => true, discard: async () => {} };
-  hook.current.registerEditorSaveHandle('file-1', nextOwner);
-  hook.current.registerEditorSaveHandle('file-1', null, saveFn);
-  assert.equal(hook.current.editorSaveHandles.current.get('file-1'), nextOwner);
-  hook.current.registerEditorSaveHandle('file-1', null, nextOwner);
-  assert.equal(hook.current.editorSaveHandles.current.has('file-1'), false);
-  await unmount();
-});

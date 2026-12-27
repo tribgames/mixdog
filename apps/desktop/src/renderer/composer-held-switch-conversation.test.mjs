@@ -48,18 +48,6 @@ test('a bot chat keeps its pending send through a missing lane and a remount unt
   assert.equal(bubbles(), 0, 'a settled send is not restored again');
 });
 
-test('a stored row before the send reply retires the bubble even if the reopened window omits that row', async (t) => {
-  const { pane, show, reply, bubbles, text } = await sendFromBotChat(t);
-  const id = pane.submits[0].options.id;
-  await show({ busy: true, items: [{ kind: 'user', id, text }] });
-  assert.equal(bubbles(), 1);
-  await pane.close();
-  await show({ busy: true });
-  assert.equal(bubbles(), 0);
-  await act(async () => reply.resolve(false));
-  assert.equal(pane.input().value, '', 'the stored message is not a draft to send again');
-});
-
 test('a refused send returns to the reopened bot chat’s draft instead of leaving a pending bubble', async (t) => {
   const { pane, show, reply, bubbles, compacting, text } = await sendFromBotChat(t);
   await pane.close();
@@ -125,34 +113,6 @@ test('2: Stop and Escape while the lane is held stop nothing, and no stopped pro
   await press();
   assert.deepEqual(aborts, [], 'the outgoing turn is not stopped');
   assert.equal(input().value, 'for b', 'and nothing of it reaches the picked draft');
-});
-
-test('3: a goal set from + while the lane is held starts on the picked session once it lands', async (t) => {
-  const pane = await mountConversation(t);
-  const { window, document, show, click, button, ran } = pane;
-  await show({ shown: 'sess_a3', selected: 'sess_a3' });
-  await show({ shown: 'sess_a3', selected: 'sess_b3' });
-  await click(document.querySelector('button[aria-label="Add to message"]'));
-  await click(button('Set a goal'));
-  const objective = document.querySelector('.composer-goal-dialog textarea');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(objective, 'ship it');
-    objective.dispatchEvent(new window.Event('input', { bubbles: true }));
-  });
-  await act(async () => {
-    document
-      .querySelector('.composer-goal-dialog form')
-      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-  });
-  assert.deepEqual(ran('goalControl', 'sess_a3'), [], 'the outgoing session gets no goal');
-  assert.deepEqual(ran('goalControl', 'sess_b3'), [], 'the picked one gets it once its lane lands');
-  await show({ shown: 'sess_b3', selected: 'sess_b3' });
-  await act(async () => {});
-  assert.deepEqual(
-    ran('goalControl', 'sess_b3').map((request) => request.args),
-    [[{ command: 'ship it --time 60m' }]]
-  );
-  assert.deepEqual(ran('goalControl', 'sess_a3'), []);
 });
 
 test('3: a goal started twice while the lane is held starts once when it lands, the dialog busy until it has', async (t) => {

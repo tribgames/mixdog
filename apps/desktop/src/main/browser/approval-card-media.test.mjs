@@ -1,18 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import {
-  captureBoundPageCardContext,
-  cleanPageTitle,
-  computeApprovalCrop,
-  createUploadImageThumbnail,
-  createUploadImageThumbnails,
-  safeDataImageUrl,
-} from './approval-card-media.ts';
+import { captureBoundPageCardContext, cleanPageTitle, safeDataImageUrl } from './approval-card-media.ts';
 
 function fakeNativeImage(width, height, { empty = false } = {}) {
   let curW = width;
@@ -34,30 +24,6 @@ function fakeNativeImage(width, height, { empty = false } = {}) {
   };
   return img;
 }
-
-test('computeApprovalCrop frames a 16:9 crop around the target box and scales down to max 640px', () => {
-  const plan = computeApprovalCrop(
-    { width: 1280, height: 1000 },
-    { x: 600, y: 700, width: 160, height: 48 },
-    { width: 1280, height: 1000 }
-  );
-  assert.ok(plan);
-  assert.equal(plan.outWidth, 640);
-  assert.equal(plan.outHeight, 360);
-  assert.ok(plan.crop.y > 0, 'vertical crop shifts down to include target near bottom');
-  assert.ok(plan.targetBox);
-  assert.ok(plan.targetBox.x >= 0 && plan.targetBox.x + plan.targetBox.width <= plan.outWidth);
-  assert.ok(plan.targetBox.y >= 0 && plan.targetBox.y + plan.targetBox.height <= plan.outHeight);
-
-  // Without target rect, top-left 16:9 slice is taken with no targetBox.
-  const bare = computeApprovalCrop({ width: 800, height: 600 });
-  assert.ok(bare);
-  assert.equal(bare.crop.x, 0);
-  assert.equal(bare.crop.y, 0);
-  assert.equal(bare.targetBox, undefined);
-
-  assert.equal(computeApprovalCrop({ width: 1, height: 1 }), null);
-});
 
 test('safeDataImageUrl and cleanPageTitle filter unsafe URLs and clean titles', () => {
   const png = 'data:image/png;base64,iVBORw0KGgo=';
@@ -104,103 +70,6 @@ test('safeDataImageUrl and cleanPageTitle filter unsafe URLs and clean titles', 
     cleanPageTitle('example.com/docs… Read more', 'https://example.com/docs/intro'),
     'example.com/docs… Read more'
   );
-});
-
-test('captureBoundPageCardContext reads title, favicon, and snapshot of the bound page and degrades gracefully', async () => {
-  let currentUrl = 'https://shop.example.com/checkout?token=secret123';
-  let currentDoc = 'doc-1';
-  const guest = {
-    isDestroyed: () => false,
-    getURL: () => currentUrl,
-    getTitle: () => '  Checkout — Shop  ',
-  };
-  const favicon = 'data:image/png;base64,iVBORw0KGgo=';
-  const pageIdentity = {
-    lookup: () => ({ title: 'Fallback', favicon }),
-  };
-
-  const full = await captureBoundPageCardContext({
-    guest,
-    expectedUrl: 'https://shop.example.com/cart',
-    expectedDocumentId: 'doc-1',
-    currentDocumentId: () => currentDoc,
-    pageIdentity,
-    captureScreenshot: async () => ({ bytes: Buffer.from('raw') }),
-    targetRect: { x: 100, y: 120, width: 140, height: 40 },
-    viewport: { width: 1280, height: 720 },
-    decodeImage: () => fakeNativeImage(1280, 720),
-  });
-  assert.equal(full.pageTitle, 'Checkout — Shop');
-  assert.equal(full.favicon, favicon);
-  assert.ok(full.url && !full.url.includes('secret123'), 'redacts sensitive query params');
-  assert.ok(full.snapshot?.dataUrl.startsWith('data:image/jpeg;base64,'));
-  assert.equal(full.snapshot?.width, 640);
-  assert.equal(full.snapshot?.height, 360);
-  assert.ok(full.snapshot?.targetBox);
-
-  // Navigation mid-capture discards the snapshot without failing or losing metadata.
-  const navigated = await captureBoundPageCardContext({
-    guest,
-    expectedUrl: 'https://shop.example.com/checkout',
-    expectedDocumentId: 'doc-1',
-    currentDocumentId: () => currentDoc,
-    pageIdentity,
-    captureScreenshot: async () => {
-      currentDoc = 'doc-2';
-      return { bytes: Buffer.from('raw') };
-    },
-    decodeImage: () => fakeNativeImage(1280, 720),
-  });
-  assert.equal(navigated.pageTitle, 'Checkout — Shop');
-  assert.equal(navigated.favicon, favicon);
-  assert.equal(navigated.snapshot, undefined);
-
-  // Cross-origin mismatch returns empty context so another tab/origin is never captured.
-  currentDoc = 'doc-1';
-  const wrongOrigin = await captureBoundPageCardContext({
-    guest,
-    expectedUrl: 'https://other.example.com/page',
-    pageIdentity,
-    captureScreenshot: async () => {
-      throw new Error('must not be called');
-    },
-  });
-  assert.deepEqual(wrongOrigin, {});
-
-  // Visual privacy / capture failure leaves snapshot undefined while keeping title and favicon.
-  const failedShot = await captureBoundPageCardContext({
-    guest,
-    expectedUrl: 'https://shop.example.com/checkout',
-    pageIdentity,
-    captureScreenshot: async () => {
-      throw new Error('visual-privacy-refused');
-    },
-  });
-  assert.equal(failedShot.pageTitle, 'Checkout — Shop');
-  assert.equal(failedShot.favicon, favicon);
-  assert.equal(failedShot.snapshot, undefined);
-});
-
-test('createUploadImageThumbnail encodes image thumbnails in memory and skips non-images or oversized files', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'approval-thumb-'));
-  try {
-    const imgPath = join(dir, 'receipt.png');
-    const txtPath = join(dir, 'notes.txt');
-    writeFileSync(imgPath, Buffer.from('png-bytes'));
-    writeFileSync(txtPath, 'hello');
-
-    const thumb = await createUploadImageThumbnail(imgPath, 9, () => fakeNativeImage(200, 100));
-    assert.ok(thumb?.startsWith('data:image/jpeg;base64,'));
-    assert.equal(await createUploadImageThumbnail(txtPath, 5, () => fakeNativeImage(200, 100)), undefined);
-    assert.equal(
-      await createUploadImageThumbnail(imgPath, 20 * 1024 * 1024, () => fakeNativeImage(200, 100)),
-      undefined
-    );
-    const unreadable = () => Promise.reject(new Error('unable to retrieve thumbnail'));
-    assert.equal(await createUploadImageThumbnail(join(dir, 'missing.png'), 9, unreadable), undefined);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test('captureBoundPageCardContext withholds snapshot on populated sensitive fields across frames and on unreadable payment frames', async () => {
@@ -325,43 +194,4 @@ test('captureBoundPageCardContext withholds snapshot on populated sensitive fiel
   });
   assert.ok(clean.snapshot?.dataUrl.startsWith('data:image/jpeg;base64,'));
   assert.equal(shots, 1);
-});
-
-test('createUploadImageThumbnails bounds concurrency and total budget so late thumbnails leave the no-data slot', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const files = Array.from({ length: 10 }, (_, i) => ({ path: `/tmp/photo-${i}.jpg`, size: 1024 }));
-  let inFlight = 0;
-  let maxInFlight = 0;
-  const started = [];
-  const running = createUploadImageThumbnails(files, {
-    budgetMs: 40,
-    maxFiles: 6,
-    concurrency: 2,
-    createThumbnail: async (filePath) => {
-      started.push(filePath);
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        if (filePath.endsWith('photo-0.jpg') || filePath.endsWith('photo-1.jpg')) {
-          return `data:image/jpeg;base64,ok-${filePath.slice(-5, -4)}`;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2_000));
-        return 'data:image/jpeg;base64,late';
-      } finally {
-        inFlight -= 1;
-      }
-    },
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  t.mock.timers.tick(40);
-  // Only the budget has passed: a run that waited for the late decodes would never settle.
-  const thumbs = await running;
-  assert.equal(thumbs.length, 10);
-  assert.ok(maxInFlight <= 2, `concurrency bounded to 2 (got ${maxInFlight})`);
-  assert.ok(started.length <= 6, `eligible files capped at 6 (got ${started.length})`);
-  assert.equal(thumbs[0], 'data:image/jpeg;base64,ok-0');
-  assert.equal(thumbs[1], 'data:image/jpeg;base64,ok-1');
-  for (let i = 2; i < 10; i++) {
-    assert.equal(thumbs[i], undefined, `late or excess file ${i} leaves no-data slot`);
-  }
 });

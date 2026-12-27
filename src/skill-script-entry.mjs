@@ -16,7 +16,7 @@ const { canonicalSkillScriptPath, decodeSkillArgv, SKILL_ARGV_ENV } = await impo
 );
 
 // The PowerShell `mixdog-skill-node` function passes its arguments in the
-// environment (see renderPowerShellSkillFunction); the script never sees them.
+// environment; the script never sees them.
 const envArgv = process.argv.length === 2 ? decodeSkillArgv(process.env[SKILL_ARGV_ENV]) : null;
 delete process.env[SKILL_ARGV_ENV];
 const [execPath, , target, ...args] = envArgv ? [process.argv[0], process.argv[1], ...envArgv] : process.argv;

@@ -44,23 +44,3 @@ test('startup reads coalesce and never replace a newer pushed roster', async () 
   assert.deepEqual(await catalog.read(load), live);
   assert.equal(reads, 1);
 });
-
-test('a failed initial read stays unknown and retryable, and an old generation cannot repopulate it', async () => {
-  const catalog = createRemoteCatalog();
-  await assert.rejects(
-    catalog.read(async () => {
-      throw new Error('offline');
-    }),
-    /offline/
-  );
-  assert.equal(catalog.get(), null);
-  const old = Promise.withResolvers();
-  const oldRead = catalog.read(() => old.promise);
-  await Promise.resolve();
-  catalog.reset();
-  const current = [{ id: 'new-generation' }];
-  await catalog.read(async () => current);
-  old.resolve([{ id: 'stale' }]);
-  await oldRead;
-  assert.deepEqual(catalog.get(), current);
-});

@@ -182,7 +182,7 @@ impl UsageSink for Refuse {
 }
 
 fn call<'a>(lane: &'a str, usage: Option<&'a Value>) -> MediaUsageCall<'a> {
-    MediaUsageCall { lane, model: "m", pricing_model: None, usage, session_id: "sess", source_type: "lead", account: "acct@x.com" }
+    MediaUsageCall { lane, model: "m", usage, session_id: "sess", source_type: "lead", account: "acct@x.com" }
 }
 
 #[tokio::test]

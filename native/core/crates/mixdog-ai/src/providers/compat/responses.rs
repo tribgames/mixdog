@@ -460,6 +460,7 @@ impl CompatResponsesCodec {
         let label = if self.is_socket() { "xAI WS".to_owned() } else { format!("{}:responses", self.profile.id) };
         let decoder =
             profile.decoder_for(request, framing, Arc::new(ClockOnly)).with_label(label).with_known_tools(known).traced(self.profile.id, request, None);
+        let decoder = if self.profile.responses == ResponsesShape::Xai { decoder.xai_usage() } else { decoder };
         // Over HTTP/SSE a compatible route is folded by Node's compatible events collector; its socket by the WebSocket one.
         if self.is_socket() { decoder } else { decoder.compat_events() }
     }

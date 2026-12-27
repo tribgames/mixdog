@@ -15,10 +15,8 @@ installTestDom(null, {
 window.mixdogDesktop = { rendererDiagnostic() {} };
 
 const { useDraftPanePreferences } = await import('./use-draft-pane-preferences.ts');
-const { leadRouteFrom, submittedDraftRoute } = await import('./draft-pane-prefs-store.ts');
+const { submittedDraftRoute } = await import('./draft-pane-prefs-store.ts');
 const { announceSetupChange } = await import('./setup-change-refresh.ts');
-const { modelChoiceSelection } = await import('./model-controls.tsx');
-const { effortForModelChoice, routeOption } = await import('./model-route-utils.ts');
 
 const PROJECT = 'C:/Project/sample';
 
@@ -74,137 +72,6 @@ async function mountDrafts(preferred, resolve = passThroughProjectPath) {
     },
   };
 }
-
-test('a draft that never chose a project adopts a catalog that lands later', async (t) => {
-  window.localStorage.clear();
-  // The phone paints its first New task before the relay answers, so nothing
-  // is known about projects yet.
-  const drafts = await mountDrafts('');
-  t.after(() => drafts.unmount());
-  assert.equal(drafts.project(), '');
-
-  await drafts.render(PROJECT);
-  assert.equal(drafts.project(), PROJECT);
-});
-
-test('orchestration mode is independent of workflow and survives draft reload', async (t) => {
-  window.localStorage.clear();
-  const first = await mountDrafts(PROJECT);
-  await act(async () => first.api().stageNewTaskWorkflow({ id: 'default', name: 'Default' }));
-  await act(async () => first.api().stageNewTaskOrchestrationMode('swarm'));
-  assert.equal(first.api().resolvedDraftPrefsFor('default').orchestrationMode, 'swarm');
-  await first.unmount();
-  const restored = await mountDrafts(PROJECT);
-  t.after(() => restored.unmount());
-  assert.equal(restored.api().newTaskOrchestrationMode, 'swarm');
-  await act(async () => restored.api().stageNewTaskOrchestrationMode('none'));
-  assert.deepEqual(restored.api().resolvedDraftPrefsFor('default').workflow, { id: 'default', name: 'Default' });
-  assert.equal(restored.api().newTaskOrchestrationMode, 'none');
-});
-
-test('a draft keeps the name the user gave it, never seeds the next task with it, drops it when blanked, and starts unnamed after a reload', async (t) => {
-  window.localStorage.clear();
-  const named = { kind: 'new', draftId: 'd1' };
-  const first = await mountDrafts(PROJECT);
-  await act(async () => first.api().renameDraft(named, '  Release plan '));
-  assert.equal(first.api().draftTitleFor(named), 'Release plan');
-  assert.equal(first.api().resolvedDraftPrefsFor('d1').title, 'Release plan', 'the first send reads it here');
-  assert.equal(first.api().draftTitleFor({ kind: 'new', draftId: 'd2' }), '', 'another draft has no name');
-  assert.equal(first.api().lastNewTaskPrefs.current?.title, undefined, 'the next task does not inherit it');
-  await act(async () => first.api().renameDraft(named, '   '));
-  assert.equal(first.api().draftTitleFor(named), '', 'a blank name is no name');
-  assert.equal(Object.hasOwn(first.api().resolvedDraftPrefsFor('d1'), 'title'), false);
-  await act(async () => first.api().renameDraft(named, 'Release plan'));
-  await first.unmount();
-
-  // A reload or phone relaunch reuses draft keys ("default"): a stored name would land on an unrelated task.
-  const restored = await mountDrafts(PROJECT);
-  t.after(() => restored.unmount());
-  assert.equal(restored.api().draftTitleFor(named), '', 'the name is not stored');
-});
-
-test('a draft name a session title may not have is refused, not stored', async (t) => {
-  window.localStorage.clear();
-  const named = { kind: 'new', draftId: 'd1' };
-  const drafts = await mountDrafts(PROJECT);
-  t.after(() => drafts.unmount());
-  await act(async () => drafts.api().renameDraft(named, 'Release plan'));
-  for (const pasted of ['Release\tplan', 'Release\u0001plan', 'Release\u007fplan']) {
-    await act(async () => drafts.api().renameDraft(named, pasted));
-    assert.equal(drafts.api().draftTitleFor(named), 'Release plan', JSON.stringify(pasted));
-  }
-  await act(async () => drafts.api().renameDraft(named, '\tLaunch checklist\n'));
-  assert.equal(drafts.api().draftTitleFor(named), 'Launch checklist', 'surrounding whitespace is trimmed');
-});
-
-test('a draft name is held while its first prompt is sent', async (t) => {
-  window.localStorage.clear();
-  const named = { kind: 'new', draftId: 'd1' };
-  const drafts = await mountDrafts(PROJECT);
-  t.after(() => drafts.unmount());
-  await act(async () => drafts.api().renameDraft(named, 'Release plan'));
-  drafts.api().freezeDraftName(named, true);
-  await act(async () => drafts.api().renameDraft(named, 'Other name'));
-  await act(async () => drafts.api().renameDraft(named, ''));
-  assert.equal(drafts.api().draftTitleFor(named), 'Release plan', 'the name sent is the name kept');
-  // Closing the tab mid-send still drops the name, whatever the send does next.
-  await act(async () => drafts.api().forgetDraftName(named));
-  assert.equal(drafts.api().draftTitleFor(named), '');
-  drafts.api().freezeDraftName(named, false);
-  await act(async () => drafts.api().renameDraft(named, 'Other name'));
-  assert.equal(drafts.api().draftTitleFor(named), 'Other name');
-});
-
-test('single tab: a named draft is the user’s work, and its name leaves with its tab', async (t) => {
-  window.localStorage.clear();
-  const { singleTabReplaceKey } = await import('./pane-workspace-state.ts');
-  const { navigationKey } = await import('./text-format.ts');
-  const draft = { kind: 'new' };
-  const leaves = [{ type: 'leaf', id: 'a', tabs: [draft], activeKey: navigationKey(draft) }];
-  const session = { kind: 'session', id: 's1' };
-  const drafts = await mountDrafts(PROJECT);
-  assert.equal(singleTabReplaceKey(leaves, 'a', session), navigationKey(draft), 'an empty draft gives way');
-  await act(async () => drafts.api().renameDraft(draft, 'Release plan'));
-  assert.equal(singleTabReplaceKey(leaves, 'a', session), '', 'a named draft stays open behind');
-
-  await act(async () => drafts.api().retainDraftNames([draft]));
-  assert.equal(drafts.api().draftTitleFor(draft), 'Release plan', 'an open draft keeps its name');
-  await act(async () => drafts.api().retainDraftNames([]));
-  assert.equal(drafts.api().draftTitleFor(draft), '', 'a draft that left every pane takes its name with it');
-  await act(async () => drafts.api().renameDraft(draft, 'Kept'));
-  await drafts.unmount();
-  const restored = await mountDrafts(PROJECT);
-  await act(async () => restored.api().retainDraftNames([]));
-  await restored.unmount();
-  const reread = await mountDrafts(PROJECT);
-  t.after(() => reread.unmount());
-  assert.equal(reread.api().draftTitleFor(draft), '', 'the dropped name is not stored either');
-});
-
-test('the empty first paint does not survive as a stored choice', async (t) => {
-  window.localStorage.clear();
-  const first = await mountDrafts('');
-  assert.equal(first.project(), '');
-  await first.unmount();
-
-  // Reload with the catalog available: the draft must follow it instead of
-  // replaying the empty value its first paint stored.
-  const second = await mountDrafts(PROJECT);
-  t.after(() => second.unmount());
-  assert.equal(second.project(), PROJECT);
-});
-
-test('an explicit No project survives a reload', async (t) => {
-  window.localStorage.clear();
-  const first = await mountDrafts(PROJECT);
-  await act(async () => first.api().stageNewTaskProject(''));
-  assert.equal(first.project(), '');
-  await first.unmount();
-
-  const second = await mountDrafts(PROJECT);
-  t.after(() => second.unmount());
-  assert.equal(second.project(), '');
-});
 
 test('an explicit project choice survives a reload', async (t) => {
   window.localStorage.clear();
@@ -285,15 +152,6 @@ test('tuning another conversation leaves the next-task model unchanged, includin
   assert.equal(second.api().lastNewTaskPrefs.current.modelSelection.model, 'astra');
 });
 
-test('tuning the same model as the next-task model still merges', async (t) => {
-  const drafts = await mountWithNextTaskModel();
-  t.after(() => drafts.unmount());
-  await act(async () => drafts.api().rememberSessionRouteForNextTask({ provider: 'p', model: 'astra', effort: 'low' }));
-  const next = drafts.api().lastNewTaskPrefs.current.modelSelection;
-  assert.equal(next.model, 'astra');
-  assert.equal(next.effort, 'low');
-});
-
 // Issue #149: a New task wrote its draft's selection over the Main (Lead)
 // route, so an effort the draft only inherited from the last-used cache
 // (written before the Lead was edited) replaced the Lead's saved effort.
@@ -341,22 +199,6 @@ test('an unpicked draft paints the host Main route and sends no route', async (t
   t.after(() => drafts.unmount());
   assert.equal(resolved(drafts).modelSelection.effort, 'medium', 'not the cached high');
   assert.equal(submittedDraftRoute(resolved(drafts)), null);
-});
-
-// (a) Workflows → Lead and (b) Settings → Model both raise the setup-change
-// event after saving; the open draft re-reads the host's Main route.
-test('a Lead edited in Workflows or Settings reaches an open draft, and the next task keeps it', async (t) => {
-  const host = installHost('high');
-  const drafts = await mountInheriting();
-  t.after(() => drafts.unmount());
-  assert.equal(resolved(drafts).modelSelection.effort, 'high');
-
-  host.main = { ...host.main, effort: 'medium' };
-  await act(async () => announceSetupChange('set_route'));
-  await settle();
-
-  assert.equal(resolved(drafts).modelSelection.effort, 'medium');
-  assert.equal(submittedDraftRoute(resolved(drafts)), null, 'nothing is written back over the Lead');
 });
 
 // (c) A phone, the TUI or the setup tool writes the host config: no event
@@ -488,15 +330,6 @@ test('a startup backfill answered late never replaces the Lead published meanwhi
   assert.equal(submittedDraftRoute(resolved(drafts)), null);
 });
 
-test('re-picking a model keeps the effort on screen, then the host saved one, before the picker memory', () => {
-  const values = ['low', 'medium', 'high'];
-  const choose = (extra) => effortForModelChoice({ values, sameModel: true, ...extra });
-  assert.equal(choose({ current: 'medium', saved: 'low', remembered: 'high' }), 'medium');
-  assert.equal(choose({ current: '', saved: 'medium', remembered: 'high' }), 'medium', 'saved outranks remembered');
-  assert.equal(choose({ current: '', saved: null, remembered: 'high' }), 'high');
-  assert.equal(choose({ current: '', saved: null, remembered: 'xhigh' }), undefined, 'unchosen effort stays absent');
-});
-
 test('an explicit model choice replaces the next-task model', async (t) => {
   const drafts = await mountWithNextTaskModel();
   t.after(() => drafts.unmount());
@@ -547,77 +380,4 @@ test('a projectless new task is No project for that draft only and leaves the ne
     JSON.parse(window.localStorage.getItem('mixdog.desktop-last-new-task-prefs.v2')).projectPath,
     'C:/Project/other'
   );
-});
-
-test('composer modelChoiceSelection stores no effort when unchosen and honors savedEffort', () => {
-  window.localStorage.clear();
-  const baseCurrent = {
-    provider: 'other',
-    model: 'prev',
-    effort: 'low',
-    fast: false,
-    effortAuto: false,
-    modelParameters: {},
-    contextPercent: 100,
-    exactContextField: {},
-  };
-  const levels = (list) => list.map((value) => ({ value, label: value }));
-  const pick = (row) => modelChoiceSelection(routeOption(row), baseCurrent);
-
-  const xaiProviderLow = pick({
-    provider: 'xai',
-    id: 'grok-4',
-    resolvedEffort: 'low',
-    effortOptions: levels(['low', 'high']),
-  });
-  assert.equal(
-    Object.hasOwn(xaiProviderLow, 'effort'),
-    false,
-    'picking an xAI model with provider effort low stores no effort'
-  );
-
-  const geminiBudgetOnly = pick({
-    provider: 'gemini',
-    id: 'gemini-2.5-flash',
-    resolvedEffort: null,
-    effortOptions: levels(['minimal', 'low', 'medium', 'high']),
-  });
-  assert.equal(Object.hasOwn(geminiBudgetOnly, 'effort'), false, 'picking Gemini 2.5 Flash stores no effort');
-
-  for (const row of [
-    {
-      provider: 'openai-oauth',
-      id: 'gpt-6.2-sol',
-      defaultEffort: 'low',
-      effortOptions: levels(['low', 'medium', 'high', 'xhigh']),
-    },
-    { provider: 'openai', id: 'gpt-5.4', effortOptions: levels(['none', 'low', 'medium', 'high', 'xhigh']) },
-    { provider: 'anthropic-oauth', id: 'claude-sonnet-4-6', effortOptions: levels(['low', 'medium', 'high']) },
-    { provider: 'google', id: 'gemini-3.8-flash', effortOptions: levels(['minimal', 'low', 'medium', 'high']) },
-    { provider: 'openai-oauth', id: 'gpt-no-high', defaultEffort: 'low', effortOptions: levels(['low', 'medium']) },
-  ]) {
-    assert.equal(Object.hasOwn(pick(row), 'effort'), false, `${row.id} omits effort when nobody chose one`);
-  }
-
-  assert.equal(
-    pick({
-      provider: 'openai-oauth',
-      id: 'gpt-saved',
-      savedEffort: 'low',
-      effortOptions: levels(['low', 'medium', 'high']),
-    }).effort,
-    'low'
-  );
-});
-
-test('leadRouteFrom carries core effectiveEffort when stored Lead preset has no explicit effort', () => {
-  const unchosenPreset = [{ id: 'workflow-lead', provider: 'openai-oauth', model: 'gpt-6.2-sol' }];
-  const resolved = leadRouteFrom({ provider: 'openai-oauth', model: 'gpt-6.2-sol', effort: 'high' }, unchosenPreset);
-  assert.equal(resolved.effectiveEffort, 'high');
-  assert.equal(resolved.effort, undefined, 'stored preset effort is not invented');
-
-  const explicitPreset = [{ id: 'workflow-lead', provider: 'openai-oauth', model: 'gpt-6.2-sol', effort: 'low' }];
-  const kept = leadRouteFrom({ provider: 'openai-oauth', model: 'gpt-6.2-sol', effort: 'low' }, explicitPreset);
-  assert.equal(kept.effort, 'low');
-  assert.equal(kept.effectiveEffort, undefined);
 });

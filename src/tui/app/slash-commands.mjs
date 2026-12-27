@@ -112,20 +112,6 @@ export function compareSlashCommands(a, b) {
   return String(a?.name || '').localeCompare(String(b?.name || ''), 'en', { sensitivity: 'base' });
 }
 
-/** Prompt-owned overlays absorb PageUp/PageDown and wheel scroll instead of the transcript. */
-export function overlayBlocksGlobalTranscriptScroll(owner = {}) {
-  return !!(
-    owner.slashPaletteOpen ||
-    owner.picker ||
-    owner.toolApproval ||
-    owner.contextPanel ||
-    owner.usagePanel ||
-    owner.btwPanel ||
-    owner.providerPrompt ||
-    owner.settingsPrompt
-  );
-}
-
 // Name/alias lookups run per keystroke (argument hints, palette accept), so the
 // registry is indexed once instead of scanned per call. First registration
 // wins, matching the `find` order these tables replaced.
@@ -158,11 +144,6 @@ export function recognisedAgentRoomSlash(text) {
   return AGENT_ROOM_SLASH_TOKENS.has(recognisedSlashToken(text));
 }
 
-export function normalizeSlashCommandName(cmd) {
-  const name = String(cmd || '').toLowerCase();
-  return SLASH_COMMAND_BY_TOKEN.get(name)?.name || name;
-}
-
 export function slashCommandTokenForPaletteAccept(command, draftValue = '') {
   if (!command) return '';
   const text = String(draftValue ?? '').trim();
@@ -173,16 +154,4 @@ export function slashCommandTokenForPaletteAccept(command, draftValue = '') {
     return typedToken;
   }
   return command.name;
-}
-
-function slashCommandForName(cmd) {
-  return SLASH_COMMAND_BY_NAME.get(normalizeSlashCommandName(cmd)) || null;
-}
-
-export function slashArgumentHint(value) {
-  const text = String(value ?? '');
-  const match = text.match(/^\/([^\s]+)\s+$/);
-  if (!match) return '';
-  const command = slashCommandForName(match[1]);
-  return command?.params ? `${command.usage} ${command.params}` : '';
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatAdapter } from './remote-protocol-chat.ts';
 import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
-import { isPartialCatalog, withPartialCatalogRows } from '../shared/session-catalog.ts';
+import { isPartialCatalog } from '../shared/session-catalog.ts';
 // The scripted client answers in promises alone: every one of them has settled by the event loop's next turn.
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 // ── the phone paints its list from the first page ────────────────────────────────────────────────────────────────────────────────────
@@ -117,13 +117,4 @@ test('a walk that fails after the first page ends in an error for the next read,
     ['t0', 't1', 't2', 't3']
   );
   assert.deepEqual(published, [['t0', 't1', 't2', 't3']]);
-});
-
-test('a first page adds and updates rows and removes none', () => {
-  const row = (id, title) => ({ id, title });
-  const merged = withPartialCatalogRows([row('a', 'old'), row('z', 'cached')], [row('b', 'new'), row('a', 'fresh')]);
-  assert.deepEqual(
-    merged.map((r) => `${r.id}:${r.title}`),
-    ['b:new', 'a:fresh', 'z:cached']
-  );
 });

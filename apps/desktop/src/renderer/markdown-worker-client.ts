@@ -36,7 +36,7 @@ function rememberStreamingMarkdownAst(text: string, root: MarkdownAstRoot): void
   astCache.set(text, root);
 }
 
-export const HIDDEN_WORKER_RECLAIM_MS = 15_000;
+const HIDDEN_WORKER_RECLAIM_MS = 15_000;
 const observedDocuments = new WeakSet<Document>();
 
 function idleTimeoutMsForVisibility(): number {
@@ -67,10 +67,6 @@ registerIdleReclaim(() => {
   pageParseFailed.clear();
   workerHost.terminateIdle();
 });
-
-export function isMarkdownWorkerActive(): boolean {
-  return workerHost.active;
-}
 
 export function terminateIdleMarkdownWorker(): boolean {
   return workerHost.terminateIdle();

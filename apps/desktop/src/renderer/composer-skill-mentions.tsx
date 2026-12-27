@@ -31,7 +31,7 @@ type ComposerSkillCatalog = {
 
 const EMPTY_CATALOG: ComposerSkillCatalog = { selectable: [], enabled: new Set(), disabled: new Set() };
 
-export function composerSkillCatalog(value: unknown): ComposerSkillCatalog {
+function composerSkillCatalog(value: unknown): ComposerSkillCatalog {
   const status = value as {
     skills?: Array<Parameters<typeof skillAvailable>[0] & { name?: unknown }>;
   } | null;
@@ -100,11 +100,6 @@ const appliedReads = new Map<string, number>();
 const SKILL_CATALOG_MIN_AGE_MS = 2000;
 const inflightReads = new Map<string, Promise<ComposerSkillCatalog>>();
 const readFinishedAt = new Map<string, number>();
-
-export function resetSkillCatalogReadsForTests(): void {
-  inflightReads.clear();
-  readFinishedAt.clear();
-}
 
 export function refreshSkillCatalog(
   sessionId?: string | null,
@@ -237,7 +232,7 @@ export function filterSkillMentions(skills: ComposerSkill[], query: string): Ski
 type SkillMentionSegment = { text: string; skill?: string };
 
 /** `text` split into plain runs and recognised `$name` tokens. */
-export function skillMentionSegments(text: string, isSkill: (name: string) => boolean): SkillMentionSegment[] {
+function skillMentionSegments(text: string, isSkill: (name: string) => boolean): SkillMentionSegment[] {
   const segments: SkillMentionSegment[] = [];
   let cursor = 0;
   for (const mention of skillMentions(text, isSkill)) {
@@ -253,10 +248,7 @@ type ComposerHighlightSegment = SkillMentionSegment & { slash?: boolean };
 
 /** `text` split into plain runs, recognised `$name` tokens and a recognised
  *  leading `/command` (colour only; never changes the text). */
-export function composerHighlightSegments(
-  text: string,
-  isSkill: (name: string) => boolean
-): ComposerHighlightSegment[] {
+function composerHighlightSegments(text: string, isSkill: (name: string) => boolean): ComposerHighlightSegment[] {
   const span = recognisedSlashSpan(text);
   if (!span) return skillMentionSegments(text, isSkill);
   const segments: ComposerHighlightSegment[] = [];

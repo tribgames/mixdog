@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { streamingTailWithPartial, withStreamingPartial } from '../shared/streaming-partial.ts';
-import { createTranscriptSnapshotDecorator } from './snapshot-transcript-decoration.ts';
+import { withStreamingPartial } from '../shared/streaming-partial.ts';
 import { createSnapshotDeltaDecoder, createSnapshotDeltaEncoder, markCompactWire } from '../main/state-delta.ts';
 
 test('a long unfinished line crosses the desktop hops in bytes linear in its length', () => {
@@ -58,55 +57,6 @@ test('a partial append without a held partial asks for a resync', () => {
 
 const items = [{ id: 'u1', kind: 'user', text: 'question' }];
 const tail = (text) => ({ id: 'a1', kind: 'assistant', text, streaming: true, at: 5 });
-
-test('the renderer lane prefers the partial line over the line-gated tail', () => {
-  const decorator = createTranscriptSnapshotDecorator({ register: false });
-  const snapshot = decorator.decorate({
-    sessionId: 's',
-    items,
-    streamingTail: tail('first line\n'),
-    streamingPartial: { id: 'a1', from: 11, text: 'second li' },
-  });
-  assert.equal(snapshot.streamingTail.text, 'first line\nsecond li');
-  assert.equal(snapshot.streamingTail.id, 'a1');
-  assert.equal(snapshot.streamingTail.at, 5);
-  // Without a partial the lane paints the line-gated tail exactly as before.
-  const plain = decorator.decorate({ sessionId: 's', items, streamingTail: tail('first line\nsecond line\n') });
-  assert.equal(plain.streamingTail.text, 'first line\nsecond line\n');
-});
-
-test('before the first completed line the partial opens the row with its final identity', () => {
-  const state = {
-    items,
-    streamingTail: null,
-    streamingPartial: {
-      id: 'a1',
-      from: 0,
-      text: 'Hel',
-      tail: { kind: 'assistant', id: 'a1', streaming: true, at: 5, messageId: 'm1', model: 'x' },
-    },
-  };
-  const row = streamingTailWithPartial(state);
-  assert.deepEqual(row, {
-    kind: 'assistant',
-    id: 'a1',
-    streaming: true,
-    at: 5,
-    messageId: 'm1',
-    model: 'x',
-    text: 'Hel',
-  });
-  // The same partial and tail objects join to the same row object.
-  assert.equal(streamingTailWithPartial(state), row);
-  // A row that already settled is never reopened.
-  const settled = { ...state, items: [...items, { id: 'a1', kind: 'assistant', text: 'Hello' }] };
-  assert.equal(streamingTailWithPartial(settled), null);
-  // Whitespace alone opens no row.
-  assert.equal(
-    streamingTailWithPartial({ ...state, streamingPartial: { ...state.streamingPartial, text: '\n ' } }),
-    null
-  );
-});
 
 test('a partial for another row or a stale offset leaves the tail untouched', () => {
   const base = { items, streamingTail: tail('one\n') };

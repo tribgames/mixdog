@@ -126,7 +126,7 @@ pub fn usage_from(raw: &JsonValue, cost: CostField) -> Usage {
     .flatten()
     .next()
     .unwrap_or(0.0);
-    Usage {
+    let mut usage = Usage {
         input_tokens: to_u64(get(&["prompt_tokens"]).or(get(&["input_tokens"])).unwrap_or(0.0)),
         output_tokens: to_u64(get(&["completion_tokens"]).or(get(&["output_tokens"])).unwrap_or(0.0)),
         cache_read_tokens: to_u64(cached),
@@ -136,7 +136,11 @@ pub fn usage_from(raw: &JsonValue, cost: CostField) -> Usage {
         reasoning_incomplete: false,
         raw: Some(raw.clone()),
         cost: reported_cost(raw, cost),
+    };
+    if cost == CostField::UsdTicks {
+        crate::providers::openai::decoder::count_outside_reasoning(&mut usage);
     }
+    usage
 }
 
 /// What the provider billed, when it says; `null`, negative or absent is "not

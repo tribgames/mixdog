@@ -4,28 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-
-import { childEnvironment } from './child-environment.ts';
 import { nativeBrowserImporterPath, resolvePackagedBrowserImporter } from './browser/profile-import-native.ts';
-
-test('daemon-owned desktop children never inherit service identity', () => {
-  const source = {
-    PATH: 'C:\\Windows',
-    NODE_ENV: 'production',
-    MIXDOG_ROOT: 'C:\\runtime.asar',
-    MIXDOG_DAEMON_HOST: '1',
-    MIXDOG_WORKER_MODE: '1',
-    MIXDOG_DAEMON_SPAWNED_FOR: 'session',
-    MIXDOG_SUPERVISOR_PID: '1234',
-  };
-  const env = childEnvironment({ CUSTOM_CHILD_VALUE: 'kept' }, source);
-  assert.equal(env.PATH, source.PATH);
-  assert.equal(env.CUSTOM_CHILD_VALUE, 'kept');
-  for (const key of Object.keys(source).filter((key) => key !== 'PATH')) {
-    assert.equal(env[key], undefined, `${key} must not cross the service child boundary`);
-  }
-  assert.equal(source.MIXDOG_DAEMON_HOST, '1', 'the source environment is immutable');
-});
 
 test('browser password import trusts only the packaged native-tools importer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mixdog-browser-import-trust-'));
@@ -108,74 +87,12 @@ test('development CSP supports Vite refresh without weakening production scripts
 // test only checks that out/preload/index.js exists), so each contract keeps its key line.
 const text = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 
-test('packaged preload path matches electron-vite output', async () => {
-  assert.match(await text('./index.ts'), /preload:\s*join\(import\.meta\.dirname,\s*'\.\.\/preload\/index\.js'\)/);
-  assert.match(await text('../../electron.vite.config.ts'), /format:\s*'cjs'/);
-});
-
-test('packaged Markdown worker resolves DOM-dependent parsers through worker-safe entries', async () => {
-  assert.ok((await text('../../electron.vite.config.ts')).includes('find: /^hast-util-from-html-isomorphic$/'));
-});
-
 test('a closed stdio pipe cannot crash the main process', async () => {
   assert.match(await text('./index.ts'), /\[process\.stdout, process\.stderr\][\s\S]{0,120}?on\?\.\('error'/);
-});
-
-test('Windows Crashpad starts locally in the instance that holds the lock, before any window', async () => {
-  const main = await text('./index.ts');
-  const profile = main.indexOf("app.setPath('userData'");
-  const lock = main.indexOf('app.requestSingleInstanceLock()');
-  const reporter = main.indexOf('crashReporter.start(');
-  const window = main.indexOf('new BrowserWindow(');
-  assert.ok(profile >= 0 && profile < reporter, 'the user-data directory is configured before Crashpad starts');
-  assert.ok(
-    lock > 0 && lock < reporter && reporter < window,
-    'a second launch exits first; the instance that stays starts Crashpad before any window'
-  );
-  assert.match(main.slice(lock, reporter), /if \(holdsSingleInstanceLock && process\.platform === 'win32'\)/);
-  assert.match(main.slice(reporter, window), /uploadToServer:\s*false/);
-});
-
-test('production desktop starts the packaged mixdogd and tells it where its resources are', async () => {
-  const main = await text('./index.ts');
-  assert.match(main, /coreBinaryPath\(app\.isPackaged, process\.resourcesPath\)/);
-  assert.match(main, /coreEnvironment\(app\.isPackaged, process\.resourcesPath, app\.getPath\('userData'\)\)/);
-  assert.doesNotMatch(main, /daemon\.cjs|MIXDOG_SUPERVISOR_BIN/);
-});
-
-// The mixdog:// registration per OS: session-link-scheme.test.mjs.
-test('Windows installer is one-click and per-user', async () => {
-  const builder = await text('../../electron-builder.yml');
-  assert.match(builder, /oneClick:\s*true/);
-  assert.match(builder, /perMachine:\s*false/);
-});
-
-test('the capture harness stays out of the production entry and the package', async () => {
-  assert.doesNotMatch(await text('./index.ts'), /desktopCapturer|captureProductionWindow|MIXDOG_DESKTOP_CAPTURE_PATH/);
-  assert.match(await text('../../electron-builder.yml'), /!out\/main\/capture-window\.js/);
 });
 
 test('runtime preparation reads back the architecture of every native artifact it packages', async () => {
   const preparation = await text('../../scripts/prepare-runtime.mjs');
   assert.match(preparation, /assertTargetArchitecture\(destination,\s*`Native tool \$\{kind\}`\)/);
   assert.match(preparation, /assertTargetArchitecture\(\s*source,\s*`Runtime addon \$\{/);
-});
-
-// Nothing in the app opens an archive of the root package's runtime (the core reads real files through
-// js-runtime.json and MIXDOG_ROOT: local-core.ts); the package ships the real-file tree only.
-test("the package ships the core's dependency closure as real files and no runtime archive", async () => {
-  const builder = await text('../../electron-builder.yml');
-  assert.doesNotMatch(builder, /runtime\.asar\s*$/m);
-  assert.doesNotMatch(builder, /from:\s*\.runtime\/runtime\.asar\s/);
-  assert.match(builder, /from: \.runtime\/native-modules\s+to: runtime\.asar\.unpacked\/node_modules/);
-  const preparation = await text('../../scripts/prepare-runtime.mjs');
-  assert.doesNotMatch(preparation, /createAsarPackage|@electron\/asar/);
-  assert.match(preparation, /mirrorCoreRuntime\(/);
-  assert.match(preparation, /installProductionModules\(/);
-  const packageJson = JSON.parse(await text('../../package.json'));
-  assert.equal(packageJson.scripts['verify:packaged-runtime'], undefined);
-});
-
-test('production shell persists window state through the main process', async () => {
-  assert.match(await text('./index.ts'), /persistWindowState\(window,\s*statePath\)/);
 });

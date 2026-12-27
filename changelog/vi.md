@@ -31,7 +31,7 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính v
 - **Kiểu trả lời** — Thêm khả năng thu gọn quá trình xử lý của mỗi lượt thành một dòng phía trên câu trả lời kèm thời gian thực hiện và số công cụ đã dùng. Chọn “Ngắn gọn” (mặc định), “Đầy đủ” hoặc “Chỉ câu trả lời” trong Cài đặt → Chung → Kiểu trả lời.
 - **Hiển thị suy luận** — Thêm khả năng giữ phần suy luận của mô hình ở trạng thái thu gọn phía trên câu trả lời để bạn mở rộng khi cần.
 - **Bộ nhớ lưu trữ** — Thêm mục Cài đặt → Bộ nhớ lưu trữ để xem phần nào đang chiếm dung lượng, xem trước những gì sẽ bị xóa và dọn từng mục hoặc dùng “Dọn dẹp tất cả”. Các lượt tải xuống mới cũng như việc tạo ảnh, video sẽ tự tạm dừng khi dung lượng đĩa trống xuống thấp.
-- **Thống kê** — Thêm cửa sổ “Thống kê” để so sánh các mô hình phổ biến, gói đăng ký và hiệu năng. Dữ liệu chỉ lấy từ người dùng đồng ý ở lời nhắc một lần “Tham gia thống kê” (tắt cho đến khi bạn đồng ý), không bao giờ thu thập thông tin cá nhân, cuộc trò chuyện, mã nguồn hay tệp, và mỗi trang chỉ mở khi có đủ người tham gia.
+- **Thống kê** — Thêm cửa sổ “Thống kê” để so sánh các mô hình phổ biến, gói đăng ký và hiệu năng; một cửa sổ bật lên hỏi tham gia một lần duy nhất, tính ngay 7 ngày gần nhất của bạn và hiển thị số liệu ngay từ người tham gia đầu tiên. Ứng dụng chỉ thu thập số liệu sử dụng — không bao giờ thu thập thông tin cá nhân hay nội dung cuộc trò chuyện, mã nguồn hoặc tệp — và bạn có thể tắt việc tham gia bất cứ lúc nào trong Cài đặt → Chung, còn số lượt kết nối và phiên bản ứng dụng vẫn được đếm bất kể bạn có tham gia hay không.
 - **Bố cục ô nhập** — Thêm bố cục ô nhập riêng cho máy tính và điện thoại, cũng như riêng cho “Tác vụ mới” và cuộc trò chuyện. Trong Cài đặt → Ô nhập, chọn từ Mức dùng, Ngữ cảnh, Thời gian, Dự án, Cuộc trò chuyện khác, PR, Kết quả, Lịch và Studio; mỗi mục mở ngay phía trên ô nhập.
 - **Chế độ cửa sổ riêng** — Thêm cửa sổ riêng cho cuộc trò chuyện, terminal, trình duyệt, Trực quan hóa, Studio và Cài đặt, kể cả trên màn hình khác. Kéo thẻ hoặc tiêu đề bảng ra ngoài để mở và kéo ngược vào trong để đưa về chỗ cũ; đóng cửa sổ của terminal đã tách sẽ kết thúc terminal đó (#420).
 - **Bảng linh hoạt** — Thêm khả năng xếp chồng, sắp xếp lại và tách rời các bảng như Tệp và Mức dùng giữa các bảng bên và khung chia bằng cách kéo biểu tượng hoặc tiêu đề của bảng.
@@ -49,7 +49,7 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính v
 - Các lệnh terminal đang chờ nhập liệu (như `sudo`, mật khẩu hoặc `y/n`) nay hiển thị theo cùng kiểu thẻ với thẻ phê duyệt để bạn trả lời ngay.
 - Các bản cập nhật có tính năng mới nay mở một cửa sổ bật lên nhỏ một lần để giới thiệu những điểm nổi bật.
 - Cửa sổ bật lên, ô nhập, hộp kiểm và nút bấm nay dùng chung một giao diện thống nhất giữa máy tính và điện thoại.
-- Thẻ phê duyệt nay đặt câu hỏi bằng lời lẽ dễ hiểu và hiện lệnh hoặc nội dung trước. Cả máy tính và điện thoại đều đặt “Từ chối”, “Luôn cho phép” và “Cho phép một lần” cạnh nhau và không làm nổi bật hành động không thể hoàn tác.
+- Thẻ phê duyệt nay đặt câu hỏi bằng lời lẽ dễ hiểu và hiện lệnh hoặc nội dung trước. Cạnh “Từ chối” và “Cho phép một lần” chỉ có tối đa một nút cho phép lâu dài tùy theo yêu cầu, như “Cho phép trong cuộc trò chuyện này”; các hành động không thể hoàn tác không bao giờ được làm nổi bật.
 - Các phiên trên máy tính mặc định mở ở chế độ “Một tab” để tiết kiệm bộ nhớ; có thể chuyển lại sang “Nhiều tab” trong Cài đặt → Hiển thị → Tab phiên.
 - Cuộc trò chuyện mở lại nay tải các tin nhắn đang hiển thị trước, và ứng dụng điện thoại hiển thị ngay cuộc trò chuyện gần nhất cùng danh sách trò chuyện đã lưu mã hóa cục bộ trong lúc đang kết nối với máy tính.
 - Với các lệnh chạy lâu, agent nay thỉnh thoảng kiểm tra tiến độ và giữ im lặng khi không có gì cần báo. Danh sách chạy nền chỉ hiển thị những lệnh đã chạy quá 5 giây.
@@ -57,17 +57,21 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính v
 - Mục “Ngữ cảnh” nay giữ số token của từng phần sát với mức dùng thực tế hơn ở các mô hình hỗ trợ và không còn hiện dấu xấp xỉ trước con số.
 - Danh sách “Mức dùng” và Cài đặt → Nhà cung cấp nay dùng chung một thứ tự nhà cung cấp tùy chỉnh; kéo tên nhà cung cấp để sắp xếp lại.
 - Cơ chế tự động chọn kỹ năng nay đọc tối đa 250 ký tự mô tả của mỗi kỹ năng thay vì 100 ký tự (#570).
+- Studio trên điện thoại nay được bố trí giống màn hình trò chuyện, gom các công cụ kích thước, chọn và dọn dẹp lên phía trên, đồng thời hiển thị ảnh lớn sắc nét thay vì bị mờ.
 
 ### Sửa lỗi
 
 - Sửa lỗi chỉ báo hoàn tất của agent biến mất rồi hiện lại.
 - Sửa lỗi không mở được “Trực quan hóa” sau khi ứng dụng chạy trong thời gian dài.
 - Sửa lỗi ký ức từ cuộc trò chuyện đã xóa vẫn còn lưu lại, giá trị nhạy cảm xuất hiện trong đầu ra, và hành vi thiếu nhất quán khi chỉnh sửa tài liệu lặp lại hoặc dùng chung thẻ terminal (#702).
+- Sửa lỗi thoát hoặc cập nhật ứng dụng làm mất các tin nhắn đang chờ trong hàng đợi và tạm dừng mục tiêu đang chạy; cả hai nay tiếp tục sau khi khởi động lại (#705).
+- Sửa lỗi tin nhắn được đưa lại vào ô nhập bị mất tệp đính kèm trùng tên hoặc bị lẫn thông tin ảnh vào văn bản.
 - Sửa lỗi một mục 0.0% thoáng hiện rồi biến mất trong danh sách Ngữ cảnh, để lại khoảng trống phía sau.
 - Sửa lỗi các mục tạo, sửa hoặc xóa trong Bot, Dự án, Lịch, Webhook hoặc Kỹ năng trên điện thoại không hiển thị trên máy tính (và ngược lại) cho đến khi mở lại màn hình; thay đổi nay hiện ngay lập tức.
-- Sửa lỗi danh sách thả xuống trong trình duyệt tích hợp không mở hoặc không chọn được mục, và màn hình điện thoại bị giật trên kết nối chậm hoặc giữ nguyên trang cũ sau khi chuyển thẻ.
+- Sửa lỗi danh sách thả xuống trong trình duyệt tích hợp không mở hoặc không chọn được mục, địa chỉ `localhost` và IP nhập vào thanh địa chỉ không tải được vì mở bằng `https`, và màn hình điện thoại bị giật trên kết nối chậm hoặc giữ nguyên trang cũ sau khi chuyển thẻ.
 - Sửa lỗi cuộc trò chuyện dừng lại kèm thông báo lỗi sau khi đổi nhà cung cấp, tài khoản hoặc mô hình giữa chừng.
-- Sửa lỗi khóa OpenAI API từ tổ chức chưa xác minh bị thất bại trên các mô hình suy luận.
+- Sửa lỗi khóa OpenAI API từ tổ chức chưa xác minh bị thất bại trên các mô hình suy luận, và nhà cung cấp tùy chỉnh dùng địa chỉ tương thích OpenAI của Google bị lỗi ngay khi mô hình Gemini gọi công cụ.
+- Sửa lỗi tính sai một số chi phí sử dụng, gồm tìm kiếm web, đầu vào âm thanh, chế độ nhanh, yêu cầu Grok Fast dài và ảnh tạo bằng gói đăng ký ChatGPT. Các khoản trước đây có thể xác nhận sai từ lịch sử, như tìm kiếm web bị tính hai lần hoặc sai đơn giá, cũng được điều chỉnh lại một lần.
 - Sửa lỗi phím terminal không đọc được ở giao diện sáng trên điện thoại và giao diện tối không áp dụng cho ô nhập trên điện thoại.
 - Sửa lỗi vị trí đọc bị nhảy khi đổi kích thước cửa sổ, khi câu trả lời dài đang được viết, hoặc khi công cụ hay câu trả lời kết thúc, và văn bản vẫn tiếp tục trôi sau khi cuộn nhẹ lên trên trong lúc đang trả lời.
 - Sửa lỗi cạnh phải của danh sách phiên bị cắt khi cửa sổ hẹp.
@@ -77,12 +81,13 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập trên máy tính v
 - Sửa lỗi xuất hiện khoảng trống ở vị trí nhánh hoặc tệp phía trên ô nhập điện thoại khi quay lại ứng dụng; các thao tác đọc bị gián đoạn do mất kết nối nay tự thử lại thay vì báo lỗi.
 - Sửa lỗi “Trực quan hóa” trên điện thoại không mở được trong lúc máy tính đang tính thay đổi, đè lên bảng bên đang mở khác khi câu trả lời kết thúc, hoặc không hiện ảnh hay phiên bản trên thẻ Trực quan hóa trong cuộc trò chuyện trên điện thoại.
 - Sửa lỗi không thể thay đổi “Chế độ xem Markdown mặc định” trong Cài đặt → Chung trên điện thoại.
-- Sửa lỗi chữ đang gõ bị đè lên đường dẫn thư mục ở đầu dòng trên Windows sau khi di chuyển terminal sang vị trí hẹp hơn hoặc đổi chiều rộng.
+- Sửa lỗi terminal đang ở cuối bị trôi lên trên khi đổi kích thước hoặc mức thu phóng, và chữ đang gõ bị đè lên đường dẫn thư mục ở đầu dòng trên Windows sau khi di chuyển terminal sang vị trí hẹp hơn hoặc đổi chiều rộng.
 - Sửa lỗi Windows bị sập sau thời gian dài xử lý ảnh (#699) và tiến trình chạy nền tự thoát khi Windows từ chối cấp bộ nhớ cho luồng mới.
 - Sửa lỗi tiến trình chạy nền bị sập khi khởi động trên macOS 15 và câu trả lời bỏ qua ngôn ngữ ưu tiên của macOS, kể cả khi mở từ Dock (#695).
-- Sửa lỗi “Lịch” không hiển thị thời điểm chạy tiếp theo cho lịch vừa lưu, và thời gian commit trong lịch sử của Quản lý mã nguồn luôn hiện bằng tiếng Anh.
+- Sửa lỗi “Lịch” không hiển thị thời điểm chạy tiếp theo cho lịch vừa lưu, thời gian commit trong lịch sử của Quản lý mã nguồn luôn hiện bằng tiếng Anh, và trợ từ tiếng Hàn không khớp với cách phát âm của tên tiếng Anh đứng trước.
 - Sửa lỗi các lệnh `gh api` chỉ đọc được chuyển tiếp (pipe) sang chương trình khác lại hỏi phê duyệt xóa (#697).
-- Sửa lỗi tài liệu Word tạo từ HTML để lại tệp PDF kiểm tra trong cùng thư mục (#338).
+- Sửa lỗi tài liệu Word tạo từ HTML để lại tệp PDF kiểm tra trong cùng thư mục, và tài liệu đã chỉnh sửa khi lưu dưới tên khác để lại bản sao chỉnh sửa tại đó (#338).
+- Sửa lỗi agent làm việc trên bản sao riêng của dự án không khởi động được khi không thể cài đặt các gói phụ thuộc.
 
 ## v1.5.9 - 2026-12-24
 

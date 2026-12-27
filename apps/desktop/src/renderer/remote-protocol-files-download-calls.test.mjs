@@ -120,9 +120,3 @@ test('a range one byte over the public 4 MiB limit is refused before acquiring t
   );
   assert.equal(client.mock.callCount(), 0);
 });
-
-test("abort of an id that is no export of ours ends the core's transfer and answers whether it ended", async () => {
-  const { sent, call } = scripted({ 'transfer/endRead': { ended: true } });
-  assert.equal(await call('fileDownloadAbort', [GRANT]), true);
-  assert.deepEqual(sent, [{ method: 'transfer/endRead', params: { transferId: GRANT } }]);
-});

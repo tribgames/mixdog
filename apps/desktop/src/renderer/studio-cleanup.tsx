@@ -1,10 +1,12 @@
-import { CalendarClock, Download, ImageOff, LayoutGrid, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { CalendarClock, Download, ImageOff, LayoutGrid, type LucideIcon, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import { OpenSelect } from './OpenSelect';
 import type { StudioBoard } from './studio-boards';
+import { Button } from './ui/primitives';
 
 /** A bulk-delete request; the Studio adds the current kind. */
 interface StudioCleanupFilter {
@@ -22,6 +24,37 @@ const AGE_PRESETS = [7, 30, 90] as const;
 const MOVE_PROMPT = '\u0000move';
 /** The board select's "New board…": a name is asked for first. */
 const NEW_BOARD = '\u0000new';
+
+/** The bulk deletions of the tab: by age, missing files, everything. */
+export function studioCleanups(onCleanUp: StudioCleanupRequest) {
+  const cleanups: { id: string; icon: LucideIcon; label: string; run(): void }[] = AGE_PRESETS.map((days) => ({
+    id: `older-${days}`,
+    icon: CalendarClock,
+    label: t('Delete items older than {{days}} days', { days }),
+    run: () =>
+      onCleanUp({ before: Date.now() - days * DAY_MS }, (total) =>
+        t("Delete {{total}} items older than {{days}} days? This can't be undone.", { total, days })
+      ),
+  }));
+  cleanups.push(
+    {
+      id: 'missing',
+      icon: ImageOff,
+      label: t('Remove missing items'),
+      run: () => onCleanUp({ missing: true }, (total) => t('Remove {{total}} missing items?', { total })),
+    },
+    {
+      id: 'all',
+      icon: Trash2,
+      label: t('Delete all in tab'),
+      run: () =>
+        onCleanUp({ all: true }, (total) =>
+          t("Delete all {{total}} items in this tab? This can't be undone.", { total })
+        ),
+    }
+  );
+  return cleanups;
+}
 
 /** The selection's actions, in the composer's place while selecting: leave, how many, select all, then
  *  move to a board, download and delete. */
@@ -56,7 +89,11 @@ export function StudioSelectionBar({
   onDelete: () => void;
   onExit: () => void;
 }) {
-  const barRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLElement | null>(null);
+  const holdBar = useCallback((node: HTMLElement | null) => {
+    barRef.current = node;
+  }, []);
+  const phone = usePhoneSurfaceMarked();
   const ownsPageRef = useRef(ownsPage);
   ownsPageRef.current = ownsPage;
   const selectAllRef = useRef(onSelectAll);
@@ -98,8 +135,74 @@ export function StudioSelectionBar({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onExit]);
   const none = selectedCount === 0;
+  const count = t('{{total}} selected', { total: selectedCount });
+  const all =
+    allSelected && onDeselectAll
+      ? { word: t('Deselect all'), disabled: false, onClick: onDeselectAll }
+      : { word: t('Select all'), disabled: !visibleCount, onClick: onSelectAll };
+  const toBoard = (boards.length > 0 || onNewBoard) && (
+    <OpenSelect
+      className="studio-selection-board"
+      ariaLabel={t('Move to board')}
+      leading={<LayoutGrid size={14} aria-hidden="true" />}
+      value={MOVE_PROMPT}
+      displayValue={t('Move to board')}
+      disabled={none}
+      options={[
+        ...boards.map((board) => ({ value: board.id, label: board.name })),
+        ...(onNewBoard ? [{ value: NEW_BOARD, label: t('New board…'), separatorBefore: boards.length > 0 }] : []),
+        ...(boards.length ? [{ value: '', label: t('Remove from board'), separatorBefore: true }] : []),
+      ]}
+      onChange={(value) => (value === NEW_BOARD ? onNewBoard?.() : onMoveToBoard(value))}
+    />
+  );
+  // A phone keeps the composer's own card: how many and Select all where the prompt was, the actions in its row.
+  if (phone) {
+    return (
+      <form
+        ref={holdBar}
+        className="composer studio-selection-card"
+        data-card=""
+        role="toolbar"
+        aria-label={t('Selection')}
+      >
+        <div className="composer-input-row">
+          <span className="studio-selection-count">{count}</span>
+          <Button size="sm" variant="quiet" disabled={all.disabled} onClick={all.onClick}>
+            {all.word}
+          </Button>
+        </div>
+        <div className="composer-footer">
+          <button type="button" className="composer-tool" aria-label={t('Cancel')} onClick={onExit}>
+            <X size={16} aria-hidden="true" />
+          </button>
+          <span className="composer-primary-actions">
+            {toBoard}
+            <button
+              type="button"
+              className="composer-tool"
+              aria-label={t('Download')}
+              disabled={none}
+              onClick={onDownload}
+            >
+              <Download size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="composer-tool studio-cleanup-danger"
+              aria-label={t('Delete')}
+              disabled={none}
+              onClick={onDelete}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      </form>
+    );
+  }
   return (
-    <div ref={barRef} className="studio-selection-bar" role="toolbar" aria-label={t('Selection')}>
+    <div ref={holdBar} className="studio-selection-bar" role="toolbar" aria-label={t('Selection')}>
       <button
         type="button"
         className="studio-selection-exit"
@@ -109,47 +212,32 @@ export function StudioSelectionBar({
       >
         <X size={16} aria-hidden="true" />
       </button>
-      <span className="studio-selection-count">{t('{{total}} selected', { total: selectedCount })}</span>
-      {allSelected && onDeselectAll ? (
-        <button type="button" onClick={onDeselectAll}>
-          {t('Deselect all')}
-        </button>
-      ) : (
-        <button type="button" disabled={!visibleCount} onClick={onSelectAll}>
-          {t('Select all')}
-        </button>
-      )}
+      <span className="studio-selection-count">{count}</span>
+      <button type="button" className="studio-selection-all" disabled={all.disabled} onClick={all.onClick}>
+        {all.word}
+      </button>
       <span className="studio-selection-gap" aria-hidden="true" />
-      {boards.length > 0 || onNewBoard ? (
-        <OpenSelect
-          className="studio-selection-board"
-          ariaLabel={t('Move to board')}
-          leading={<LayoutGrid size={14} aria-hidden="true" />}
-          value={MOVE_PROMPT}
-          displayValue={t('Move to board')}
-          disabled={none}
-          options={[
-            ...boards.map((board) => ({ value: board.id, label: board.name })),
-            ...(onNewBoard ? [{ value: NEW_BOARD, label: t('New board…'), separatorBefore: boards.length > 0 }] : []),
-            ...(boards.length ? [{ value: '', label: t('Remove from board'), separatorBefore: true }] : []),
-          ]}
-          onChange={(value) => (value === NEW_BOARD ? onNewBoard?.() : onMoveToBoard(value))}
-        />
-      ) : null}
-      <button type="button" disabled={none} onClick={onDownload}>
+      {toBoard}
+      <button type="button" aria-label={t('Download')} disabled={none} onClick={onDownload}>
         <Download size={14} aria-hidden="true" />
-        {t('Download')}
+        <span className="studio-selection-word">{t('Download')}</span>
       </button>
       <span className="studio-selection-rule" aria-hidden="true" />
-      <button type="button" className="studio-cleanup-danger" disabled={none} onClick={onDelete}>
+      <button
+        type="button"
+        className="studio-cleanup-danger"
+        aria-label={t('Delete')}
+        disabled={none}
+        onClick={onDelete}
+      >
         <Trash2 size={14} aria-hidden="true" />
-        {t('Delete')}
+        <span className="studio-selection-word">{t('Delete')}</span>
       </button>
     </div>
   );
 }
 
-/** Gallery top-right: the cleanup menu (by age, missing files, everything); hidden while selecting. */
+/** Gallery top-right on a PC: the cleanup menu; hidden while selecting. */
 export function StudioCleanupBar({
   selecting,
   visibleCount,
@@ -183,10 +271,6 @@ export function StudioCleanupBar({
 
   if (selecting) return null;
 
-  const run = (action: () => void) => {
-    setOpen(false);
-    action();
-  };
   return (
     <div className="studio-cleanup" ref={menuNode}>
       {/* Icon-only trash trigger; the name rides the tooltip and the accessible label. */}
@@ -202,57 +286,25 @@ export function StudioCleanupBar({
       >
         <Trash2 size={16} aria-hidden="true" />
       </button>
-      {open ? (
+      {open && (
         <div className="studio-cleanup-menu" role="menu">
-          {AGE_PRESETS.map((days) => (
+          {studioCleanups(onCleanUp).map(({ id, icon: Icon, label, run }) => (
             <button
-              key={days}
+              key={id}
               type="button"
               role="menuitem"
               className="studio-cleanup-danger"
-              onClick={() =>
-                run(() =>
-                  onCleanUp({ before: Date.now() - days * DAY_MS }, (total) =>
-                    t("Delete {{total}} items older than {{days}} days? This can't be undone.", {
-                      total,
-                      days,
-                    })
-                  )
-                )
-              }
+              onClick={() => {
+                setOpen(false);
+                run();
+              }}
             >
-              <CalendarClock size={14} aria-hidden="true" />
-              {t('Delete items older than {{days}} days', { days })}
+              <Icon size={14} aria-hidden="true" />
+              {label}
             </button>
           ))}
-          <button
-            type="button"
-            role="menuitem"
-            className="studio-cleanup-danger"
-            onClick={() =>
-              run(() => onCleanUp({ missing: true }, (total) => t('Remove {{total}} missing items?', { total })))
-            }
-          >
-            <ImageOff size={14} aria-hidden="true" />
-            {t('Remove missing items')}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="studio-cleanup-danger"
-            onClick={() =>
-              run(() =>
-                onCleanUp({ all: true }, (total) =>
-                  t("Delete all {{total}} items in this tab? This can't be undone.", { total })
-                )
-              )
-            }
-          >
-            <Trash2 size={14} aria-hidden="true" />
-            {t('Delete all in tab')}
-          </button>
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

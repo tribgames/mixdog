@@ -14,13 +14,19 @@ installTestDom(null, {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
+const { StudioBoardPicker } = await import('./studio-board-components.tsx');
 const { StudioSelectionBar } = await import('./studio-cleanup.tsx');
 const { StudioDetailStage } = await import('./studio-detail-stage.tsx');
 const { useStudioMediaUrls } = await import('./studio-media-urls.ts');
+const { justifiedRows, STUDIO_GRID_GAP, studioGridColumns, studioTargetRowHeight } = await import(
+  './studio-gallery-layout.ts'
+);
 const { groupStudioGalleryAssets } = await import('./studio-pane-layout.ts');
 const { createStudioMediaActions } = await import('./studio-pane-media-actions.ts');
 const { StudioPaneOverlays } = await import('./studio-pane-overlays.tsx');
 const { useStudioSelectedPreview } = await import('./studio-pane-preview.ts');
+const { useStudioPaneStrip } = await import('./studio-pane-strip.tsx');
+const { StudioStripTools } = await import('./studio-strip-tools.tsx');
 
 const dispatchEscape = (target) => {
   const event = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
@@ -843,5 +849,111 @@ test('StudioDetailStage renders no empty src attribute on video or audio when th
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+test('a phone gallery packs its rows for its own width: two a row at rest, one to four by the slider', () => {
+  const width = 366;
+  const works = Array.from({ length: 12 }, (_, index) => ({ id: String(index) }));
+  const rowsOf = (step, ratios) => {
+    const height = studioTargetRowHeight(studioGridColumns(step, true), width);
+    return justifiedRows(works, ratios, width, height, STUDIO_GRID_GAP, width, true);
+  };
+  const square = Object.fromEntries(works.map(({ id }) => [id, 1]));
+  assert.deepEqual(
+    [3, 4, 5, 6].map((step) => rowsOf(step, square)[0].length),
+    [1, 2, 3, 4]
+  );
+  const portrait = Object.fromEntries(works.map(({ id }) => [id, 9 / 16]));
+  assert.deepEqual(
+    rowsOf(3, portrait).map((row) => row.map((tile) => Math.round(tile.width))),
+    works.map(() => [width]),
+    'one column: each picture fills its line, the last one too'
+  );
+  const shapes = [1, 9 / 16, 16 / 9, 3 / 4, 1, 3 / 2, 21 / 9, 4 / 5, 9 / 16, 16 / 9, 2 / 3, 1];
+  const mixed = rowsOf(4, Object.fromEntries(works.map(({ id }, index) => [id, shapes[index]])));
+  for (const tile of mixed.flat()) {
+    assert.ok(tile.width >= 90 && tile.height >= 110, `${tile.width} x ${tile.height}`);
+  }
+  assert.equal(studioGridColumns(4, false), 4, 'a PC keeps a column a step');
+});
+
+test('on a phone the strip sizes, selects and cleans up, and the boards open as a sheet', async () => {
+  document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const done = [];
+  let sizing;
+  function Studio({ works, selecting }) {
+    ({ sizing } = useStudioPaneStrip({
+      pane: 'p',
+      balance: 1240,
+      total: 30,
+      visibleCount: works,
+      selecting,
+      onSelecting: (next) => done.push(next),
+      onCleanUp: (filter) => done.push(filter),
+    }));
+    const board = { boards: [{ id: 'winter', name: 'Winter' }], openId: '', onSelect: (id) => done.push(id) };
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(StudioStripTools, { leafId: 'p' }),
+      React.createElement(StudioStripTools, { leafId: 'another pane' }),
+      React.createElement(StudioBoardPicker, board)
+    );
+  }
+  const draw = (props) => act(async () => root.render(React.createElement(Studio, props)));
+  const press = (node) =>
+    act(async () => {
+      node.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+      node.click();
+    });
+  const tools = () => [...host.querySelectorAll('.pane-dock-toggle')];
+  const rows = () => [...document.querySelectorAll('[data-phone-sheet] button[data-action-id]')];
+  try {
+    await draw({ works: 30, selecting: false });
+    assert.equal(tools().length, 3, 'the pane’s own three, none on another’s strip');
+    const [size, select, more] = tools();
+    await press(size);
+    assert.equal(sizing, true);
+    assert.equal(size.getAttribute('aria-pressed'), 'true');
+    await press(select);
+    await press(more);
+    assert.deepEqual(
+      rows().map((row) => [row.dataset.actionId, row.classList.contains('danger')]),
+      [
+        ['credits', false],
+        ['older-7', true],
+        ['older-30', true],
+        ['older-90', true],
+        ['missing', true],
+        ['all', true],
+      ]
+    );
+    assert.match(rows()[0].textContent, /1,240/);
+    assert.match(rows().at(-1).textContent, /30/);
+    await press(rows().at(-1));
+    assert.equal(rows().length, 0);
+
+    await draw({ works: 30, selecting: true });
+    assert.equal(select.getAttribute('aria-pressed'), 'true');
+    await press(more);
+    assert.equal(rows().length, 0, 'nothing is cleaned up while selecting');
+    await press(select);
+
+    await draw({ works: 0, selecting: false });
+    await press(select);
+    assert.equal(select.getAttribute('aria-disabled'), 'true', 'nothing to select');
+
+    await press(host.querySelector('.mx-select-trigger'));
+    const sheet = document.querySelector('[data-phone-sheet]');
+    await press([...sheet.querySelectorAll('[role="option"]')].at(-1));
+    assert.deepEqual(done, [true, { all: true }, false, 'winter']);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
   }
 });

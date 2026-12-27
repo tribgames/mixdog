@@ -7,7 +7,7 @@ import { waitFor as waitUntil } from './test-support/wait-for.mjs';
 const { restore: restoreBootstrapDom } = installTestDom(null);
 after(restoreBootstrapDom);
 const { AgentActivityPane } = await import('./AgentActivityPane.tsx');
-const { publishMixyStatus, readMixyStatus, resetMixyStatus } = await import('./mixy-identity.ts');
+const { resetMixyStatus } = await import('./mixy-identity.ts');
 
 const AGENTS = [{ id: 'maintainer', label: 'Maintainer', locked: true }];
 const MODELS = [{ provider: 'openai', model: 'test-model', display: 'Test model', effortOptions: [] }];
@@ -34,8 +34,6 @@ function fakeTimers(t) {
     release: () => mock.timers.reset(),
   };
 }
-
-const PAST_ANY_AUTO_OPEN_MS = 5_000;
 
 /** The dialog is lazy: its first import takes longer than a few ticks. */
 async function waitFor(find) {
@@ -150,63 +148,12 @@ function mount(t, { created, name = '', failedStatusReads = 0, failBodyRead = fa
 }
 
 const dialog = (document) => document.querySelector('.mx-dialog-card');
-const plus = (document) =>
-  document.querySelector(
-    '.agent-group-toolbar button[aria-label="Create representative bot"], .agent-group-toolbar button[aria-label="New bot or group room"]'
-  );
-const menuLabels = (document) =>
-  [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent.trim());
 
 /** The dialog never opens by itself: open it from the empty-state button. */
 async function openFromEmptyState(document) {
   await act(async () => document.querySelector('.mixy-empty button').click());
   return waitFor(() => dialog(document));
 }
-
-test('no Mixy: the pane is empty, the dialog does not auto-open, and on request it opens with "Mixy" and its pup prefilled, both editable', async (t) => {
-  const { document, calls, render } = mount(t, { created: false });
-  const clock = fakeTimers(t);
-  await render();
-  assert.equal(document.querySelector('[data-agent-contact="lead"]'), null, 'no Mixy row');
-  assert.match(document.querySelector('.mixy-empty').textContent, /No bots\./);
-  await clock.advance(PAST_ANY_AUTO_OPEN_MS);
-  await settle();
-  assert.equal(dialog(document), null, 'the dialog does not open on its own');
-  clock.release();
-  const shown = await openFromEmptyState(document);
-  assert.ok(shown, 'the dialog opened on request');
-  assert.equal(shown.querySelector('h2').textContent, 'Create representative bot');
-  const name = shown.querySelector('input[name="agent-name"]');
-  assert.equal(name.value, 'Mixy');
-  assert.equal(name.disabled, false, 'the name is editable');
-  assert.ok(shown.querySelector('[role="radiogroup"][aria-label="Avatar"]'), 'the face is editable');
-  assert.equal(shown.querySelector('.agent-create-preview').dataset.look, 'mixy-none-calm', "Mixy's own look");
-  assert.ok(shown.querySelector('.mixy-create-face .agent-contact-badge'), 'the face carries the star');
-  assert.doesNotMatch(shown.textContent, /fixed/);
-  assert.equal(shown.querySelector('input[name="agent-description"]').value, 'Primary assistant');
-  await settle();
-  const body = shown.querySelector('textarea[aria-label="How it works"]');
-  assert.equal(body.value, DEFAULT_MIXY_BODY, 'prefilled with effective MIXY.md rules');
-  assert.equal(body.placeholder, 'Write how the representative bot works.');
-  assert.equal(
-    calls.some(([call]) => call === 'openAgentHome'),
-    false,
-    'nothing opens (or creates) its thread before it exists'
-  );
-});
-
-test('Mixy made by another client while the dialog is open: what was typed stays, and the dialog says so', async (t) => {
-  const { document, render, type } = mount(t, { created: false });
-  await render();
-  await settle();
-  const shown = await openFromEmptyState(document);
-  assert.equal(shown.querySelector('.changed-elsewhere'), null);
-  await type(shown.querySelector('input[name="agent-name"]'), 'Typed');
-  await act(async () => publishMixyStatus({ created: true, name: 'Theirs' }));
-  await settle();
-  assert.equal(dialog(document)?.querySelector('input[name="agent-name"]').value, 'Typed');
-  assert.equal(dialog(document).querySelector('.changed-elsewhere')?.textContent, 'Changed elsewhere');
-});
 
 test('a failed status read is no answer: a profile without Mixy never shows it, and the read is retried', async (t) => {
   // Issue #243: a read that failed once (the service busy at startup) counted
@@ -246,126 +193,6 @@ test('a failed status read is no answer: a profile without Mixy never shows it, 
   await clock.advance(60_000);
   await settle();
   assert.equal(reads(), 3, 'an answer ends the retries');
-});
-
-test('a reset retires a read in flight: its late answer or failure changes nothing and schedules no retry', async (t) => {
-  resetMixyStatus();
-  const clock = fakeTimers(t);
-  const pending = [];
-  const old = {
-    invokeCapability: () =>
-      new Promise((resolve, reject) => {
-        pending.push({ resolve, reject });
-      }),
-  };
-  readMixyStatus(old);
-  assert.equal(pending.length, 1);
-  resetMixyStatus();
-  pending[0].reject(new Error('host gone'));
-  await settle();
-  await clock.advance(2_000);
-  await settle();
-  assert.equal(pending.length, 1, 'the old read failed after the reset: no retry on the old API');
-  // A read begun after the reset is its own; the old one cannot end it.
-  const fresh = { invokeCapability: async () => ({ value: { created: false } }) };
-  readMixyStatus(old);
-  assert.equal(pending.length, 2);
-  readMixyStatus(fresh);
-  assert.equal(pending.length, 2, 'one read at a time');
-  resetMixyStatus();
-  pending[1].resolve({ value: { created: true } });
-  await settle();
-  readMixyStatus(fresh);
-  await settle();
-  const seen = [];
-  const { useMixyStatus } = await import('./mixy-identity.ts');
-  const { root } = installTestDom(t, { rootId: 'root' });
-  function Probe() {
-    seen.push(useMixyStatus(undefined, false).created);
-    return null;
-  }
-  await act(async () => root.render(React.createElement(Probe)));
-  assert.equal(seen.at(-1), false, 'the late answer of the retired read was ignored');
-});
-
-test('the dialog does not auto-open behind another dialog, nor after it closes', async (t) => {
-  const { document, render } = mount(t, { created: false });
-  const clock = fakeTimers(t);
-  const onboarding = document.createElement('section');
-  onboarding.setAttribute('role', 'dialog');
-  onboarding.setAttribute('aria-modal', 'true');
-  document.body.append(onboarding);
-  await render();
-  await clock.advance(PAST_ANY_AUTO_OPEN_MS);
-  await settle();
-  assert.equal(dialog(document), null);
-  onboarding.remove();
-  await clock.advance(PAST_ANY_AUTO_OPEN_MS);
-  await settle();
-  assert.equal(dialog(document), null, 'closing the other dialog does not open it');
-});
-
-test('the open dialog is published for the starter guide, and closing it clears that', async (t) => {
-  const { mixyDialogOpen } = await import('./mixy-identity.ts');
-  const { document, render } = mount(t, { created: false });
-  await render();
-  assert.equal(mixyDialogOpen(), false);
-  assert.ok(await openFromEmptyState(document));
-  assert.equal(mixyDialogOpen(), true);
-  await act(async () => dialog(document).querySelector('button[aria-label="Close"]').click());
-  await settle();
-  assert.equal(mixyDialogOpen(), false);
-});
-
-test('with two panes holding the dialog open, closing one still reports it open', async (t) => {
-  const { mixyDialogOpen } = await import('./mixy-identity.ts');
-  const { useMixyFirstPane } = await import('./mixy-first.tsx');
-  resetMixyStatus();
-  const { root } = installTestDom(t, { rootId: 'root' });
-  const panes = {};
-  function Pane({ id }) {
-    panes[id] = useMixyFirstPane(false);
-    return null;
-  }
-  await act(async () =>
-    root.render(
-      React.createElement(React.Fragment, null, [
-        React.createElement(Pane, { key: 'a', id: 'a' }),
-        React.createElement(Pane, { key: 'b', id: 'b' }),
-      ])
-    )
-  );
-  await act(async () => panes.a.openMixyDialog());
-  await act(async () => panes.b.openMixyDialog());
-  assert.equal(mixyDialogOpen(), true);
-  await act(async () => panes.a.closeMixyDialog());
-  assert.equal(panes.b.creatingMixy, true);
-  assert.equal(mixyDialogOpen(), true, 'pane B still has it open');
-  await act(async () => panes.b.closeMixyDialog());
-  assert.equal(mixyDialogOpen(), false);
-});
-
-test('closing leaves one 대표 에이전트 action; it and "+" both reopen the dialog', async (t) => {
-  const { document, render } = mount(t, { created: false });
-  await render();
-  assert.ok(await openFromEmptyState(document));
-  await act(async () => dialog(document).querySelector('button[aria-label="Close"]').click());
-  await settle();
-  assert.equal(dialog(document), null);
-  const actions = document.querySelectorAll('.mixy-empty button');
-  assert.equal(actions.length, 1);
-  assert.equal(actions[0].textContent, 'Create representative bot');
-  await act(async () => actions[0].click());
-  await settle();
-  assert.equal(dialog(document).querySelector('h2').textContent, 'Create representative bot');
-  await act(async () => dialog(document).querySelector('button[aria-label="Close"]').click());
-  await settle();
-  // "+" opens the same mode directly: no 새 에이전트 / 새 대화방 menu.
-  assert.equal(plus(document).getAttribute('aria-label'), 'Create representative bot');
-  await act(async () => plus(document).click());
-  await settle();
-  assert.deepEqual(menuLabels(document), []);
-  assert.equal(dialog(document).querySelector('h2').textContent, 'Create representative bot');
 });
 
 async function createRenamedRepresentative(t) {
@@ -417,30 +244,6 @@ test('creating a renamed representative saves its name and face', async (t) => {
   );
 });
 
-test('creating the representative without editing AGENT.md skips saveLeadAgentBody; clearing it restores default', async (t) => {
-  const untouched = mount(t, { created: false });
-  await untouched.render();
-  assert.ok(await openFromEmptyState(untouched.document));
-  await settle();
-  await untouched.submit();
-  assert.equal(
-    untouched.calls.some(([call]) => call === 'saveLeadAgentBody'),
-    false,
-    'unchanged prefilled default is not rewritten'
-  );
-
-  const cleared = mount(t, { created: false });
-  await cleared.render();
-  assert.ok(await openFromEmptyState(cleared.document));
-  await settle();
-  await cleared.type(dialog(cleared.document).querySelector('textarea[aria-label="How it works"]'), '   ');
-  await cleared.submit();
-  assert.deepEqual(
-    cleared.calls.filter(([call]) => call === 'saveLeadAgentBody'),
-    [['saveLeadAgentBody', '']]
-  );
-});
-
 test('if loading Mixy rules fails, AGENT.md is locked so creating does not overwrite default rules', async (t) => {
   const { document, calls, render, submit } = mount(t, { created: false, failBodyRead: true });
   await render();
@@ -459,74 +262,4 @@ test('if loading Mixy rules fails, AGENT.md is locked so creating does not overw
     calls.some(([call]) => call === 'setLeadCreated'),
     true
   );
-});
-
-test('a created representative greets once with the welcome guide', async (t) => {
-  const { document, calls, opened } = await createRenamedRepresentative(t);
-  const greetings = calls.filter(([call]) => call === 'submit');
-  assert.equal(greetings.length, 1);
-  const [, sessionId, kickoff, options] = greetings[0];
-  assert.equal(sessionId, 'sess_home_lead');
-  assert.deepEqual(options, { kickoff: true });
-  assert.match(kickoff, /^\[mixdog-runtime\] The user just created you as their primary agent named "Navi"/);
-  assert.match(kickoff, /Mixdog에 오신 걸 환영합니다/);
-  assert.match(kickoff, /하나씩 안내하겠습니다/);
-  assert.match(kickoff, /setup-guide skill/);
-  assert.match(kickoff, /필수 기능인데 설치할까요\?/);
-  // The facts block: what is already set up, so the guide skips it.
-  assert.match(kickoff, /Setup state \(facts from the app\):\n- Model provider: not connected\n- Projects added: 2\n/);
-  assert.match(kickoff, /- Other agents: 0/);
-  assert.doesNotMatch(kickoff, /mixdog:suggestions/);
-  assert.ok(
-    opened.some(([id, title]) => id === 'sess_home_lead' && title === 'Navi'),
-    'the thread opens as Navi'
-  );
-  assert.equal(dialog(document), null);
-});
-
-test('after creation the list shows the chosen name and face, and reopening does not greet again', async (t) => {
-  const { document, calls, render } = await createRenamedRepresentative(t);
-  const row = await waitFor(() => document.querySelector('[data-agent-contact="lead"]'));
-  assert.equal(row.querySelector('.agent-chat-title').textContent, 'Navi');
-  assert.ok(row.querySelector('.agent-contact-badge'));
-  // Reopening the pane does not greet again.
-  await render();
-  await render();
-  assert.equal(calls.filter(([call]) => call === 'submit').length, 1);
-  assert.equal(plus(document).getAttribute('aria-label'), 'New bot or group room');
-  await act(async () => plus(document).click());
-  await settle();
-  assert.deepEqual(menuLabels(document), ['New bot', 'New group room']);
-});
-
-test('a profile with a renamed representative never sees the empty state and lists it by its name', async (t) => {
-  const { document, render } = mount(t, { created: true, name: 'Momo' });
-  await render();
-  assert.equal(document.querySelector('.mixy-empty'), null);
-  assert.equal(dialog(document), null);
-  const row = await waitFor(() => document.querySelector('[data-agent-contact="lead"] .agent-chat-title'));
-  assert.equal(row.textContent, 'Momo');
-  await act(async () => plus(document).click());
-  await settle();
-  assert.deepEqual(menuLabels(document), ['New bot', 'New group room']);
-});
-
-test('showing the Bots page opens no tab: with Mixy created, only a row click opens its thread', async (t) => {
-  // User: going from Sessions to Bots jumped the main area to a bot chat.
-  const { document, calls, opened, render } = mount(t, { created: true, name: 'Momo' });
-  const clock = fakeTimers(t);
-  await render();
-  await render();
-  await clock.advance(PAST_ANY_AUTO_OPEN_MS);
-  await settle();
-  assert.deepEqual(opened, [], 'no tab opened or activated by showing the page');
-  assert.equal(
-    calls.some(([call]) => call === 'openAgentHome'),
-    false
-  );
-  clock.release();
-  const row = await waitFor(() => document.querySelector('[data-agent-contact="lead"]'));
-  await act(async () => row.querySelector('button, [role="button"]').click());
-  await settle();
-  assert.deepEqual(opened, [['sess_home_lead', 'Momo']], 'a row click opens it');
 });

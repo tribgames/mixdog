@@ -79,6 +79,8 @@ pub struct PriceRequest {
     pub ts: i64,
     /// Imports are priced at their day, live records at their exact request time.
     pub historical: bool,
+    /// The rates the record is stored with: they hold the counts it has no column for (searches, audio and picture tokens).
+    pub stored_rates: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +247,7 @@ fn reprice_signature(
             kind: kind.to_owned(),
             ts: row.ts,
             historical: text_at(signature, 6) != "live",
+            stored_rates: old_rates.cloned(),
         })?
     };
     let cost = priced.cost_usd;
@@ -323,18 +326,18 @@ pub fn plan_repair(
 
 /// What a repair must leave untouched of a record; `day` as `daily` names it.
 #[derive(PartialEq)]
-struct Kept {
-    ts: i64,
-    day: String,
-    session: i64,
-    input: f64,
-    output: f64,
-    cache_read: f64,
-    cache_write: f64,
-    duration_ms: f64,
+pub(crate) struct Kept {
+    pub ts: i64,
+    pub day: String,
+    pub session: i64,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub duration_ms: f64,
 }
 
-fn kept(tx: &Transaction, id: &[u8]) -> Result<Kept> {
+pub(crate) fn kept(tx: &Transaction, id: &[u8]) -> Result<Kept> {
     let sql =
         format!("SELECT ts,{day},session,input,output,cache_read,cache_write,duration_ms FROM usage_events WHERE id=?1", day = day_text_sql("usage_events"));
     Ok(tx.prepare_cached(&sql)?.query_row([id], |r| {
@@ -352,25 +355,24 @@ fn kept(tx: &Transaction, id: &[u8]) -> Result<Kept> {
 }
 
 /// What records leave or join, by route signature and day.
-type Moved<'a> = BTreeMap<&'a str, BTreeMap<String, DailyAmount>>;
+pub(crate) type Moved<'a> = BTreeMap<&'a str, BTreeMap<String, DailyAmount>>;
 
-fn note_moved<'a>(moved: &mut Moved<'a>, change: &'a Change, record: &Kept) {
-    for (signature, cost, sign) in [(&change.row.signature, change.row.cost_usd, -1_i32), (&change.encoded, change.cost, 1)] {
-        let amount = moved.entry(signature).or_default().entry(record.day.clone()).or_default();
-        let signed = f64::from(sign);
-        amount.turns += i64::from(sign);
-        amount.input += signed * record.input;
-        amount.output += signed * record.output;
-        amount.cache_read += signed * record.cache_read;
-        amount.cache_write += signed * record.cache_write;
-        amount.cost_usd += signed * cost.unwrap_or(0.0);
-        amount.duration_ms += signed * record.duration_ms;
-    }
+/// `record` leaves (`sign` -1) or joins (1) the totals of the route `signature`.
+pub(crate) fn note_moved<'a>(moved: &mut Moved<'a>, signature: &'a str, cost: Option<f64>, sign: i32, record: &Kept) {
+    let amount = moved.entry(signature).or_default().entry(record.day.clone()).or_default();
+    let signed = f64::from(sign);
+    amount.turns += i64::from(sign);
+    amount.input += signed * record.input;
+    amount.output += signed * record.output;
+    amount.cache_read += signed * record.cache_read;
+    amount.cache_write += signed * record.cache_write;
+    amount.cost_usd += signed * cost.unwrap_or(0.0);
+    amount.duration_ms += signed * record.duration_ms;
 }
 
 /// Moves the records' share of the `daily` totals. A row's `imported` stays when its imported records leave: it is read as
 /// a fact of the day, and they stay in their day.
-fn move_daily(tx: &Transaction, moved: &Moved<'_>) -> Result<()> {
+pub(crate) fn move_daily(tx: &Transaction, moved: &Moved<'_>) -> Result<()> {
     for (signature, days) in moved {
         let signature: Vec<Value> = serde_json::from_str(signature)?;
         let [provider, model, kind, source_type, cost_source, origin] = [0, 1, 2, 3, 4, 6].map(|index| text_at(&signature, index));
@@ -411,7 +413,8 @@ fn apply_planned(tx: &Transaction, mut report: RepairReport, changes: &[Change],
         if kept(tx, &change.row.id)? != before {
             return Err(LedgerError::RepairIntegrity);
         }
-        note_moved(&mut moved, change, &before);
+        note_moved(&mut moved, &change.row.signature, change.row.cost_usd, -1, &before);
+        note_moved(&mut moved, encoded, change.cost, 1, &before);
     }
     move_daily(tx, &moved)?;
     let written = report.integrity.unwrap_or(0) + changes.len() as u64;

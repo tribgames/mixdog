@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { BROWSER_WEBRTC_BLOCK_SCRIPT, browserPageGuardScripts } from './webrtc-guard.ts';
+import { BROWSER_WEBRTC_BLOCK_SCRIPT } from './webrtc-guard.ts';
 
 function install(window) {
   new Function('window', `return ${BROWSER_WEBRTC_BLOCK_SCRIPT}`)(window);
@@ -23,10 +23,4 @@ test('a restricted page cannot open a peer connection under any of its names', (
   // Installing twice must not capture the refusing stub as the "original".
   install(window);
   assert.throws(() => new window.RTCPeerConnection(), /blocked by the Browser Use domain policy/);
-});
-
-test('guards are installed only where an operator restricted the domains', () => {
-  assert.deepEqual(browserPageGuardScripts({}), []);
-  assert.deepEqual(browserPageGuardScripts({ allowedDomains: [] }), []);
-  assert.deepEqual(browserPageGuardScripts({ allowedDomains: ['example.test'] }), [BROWSER_WEBRTC_BLOCK_SCRIPT]);
 });

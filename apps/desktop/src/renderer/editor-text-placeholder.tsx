@@ -21,7 +21,7 @@ export interface EditorTextPlaceholderContent {
  *  cover; previews, documents and rendered kinds (Markdown, SVG, tables) open
  *  in a different view, so a text cover would be replaced by a re-layout, and a
  *  file only the OS opens (Hangul, archives) shows the binary notice. */
-export function editorTextPlaceholderEligible(relPath: string): boolean {
+function editorTextPlaceholderEligible(relPath: string): boolean {
   return (
     !filePreviewTypeForPath(relPath) &&
     !documentPreviewFormatForPath(relPath) &&
@@ -32,7 +32,7 @@ export function editorTextPlaceholderEligible(relPath: string): boolean {
 
 /** The first lines of `content` and its total line count, without splitting a
  *  large file. */
-export function editorPlaceholderLines(content: string): Pick<EditorTextPlaceholderContent, 'lines' | 'lineCount'> {
+function editorPlaceholderLines(content: string): Pick<EditorTextPlaceholderContent, 'lines' | 'lineCount'> {
   const lines: string[] = [];
   let lineCount = 1;
   let start = 0;

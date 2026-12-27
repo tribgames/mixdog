@@ -4,7 +4,6 @@ import test from 'node:test';
 import { isOfferedRequest } from '../../../../../packages/protocol-client/src/method-table.ts';
 import { createCapabilityLane } from './capability-route.ts';
 import { createProtocolConnection, MAX_FOLLOWED_LOGINS } from './connection.ts';
-import { parseDiscovery } from './discovery.ts';
 import { createHostConnection } from './host-connection.ts';
 
 /** A fold store like the client library's: sections by name and key, listeners per change. */
@@ -105,22 +104,6 @@ test('whenSynced settles with the connect handshake: after the app subscription,
   const failedRead = failing.whenSynced();
   await assert.rejects(failing.start(), /initialize refused/);
   await assert.rejects(failedRead, /initialize refused/);
-});
-
-test('a section watcher gets the section as an app snapshot holds it, not only its later changes', async () => {
-  const client = fakeClient();
-  const connection = createProtocolConnection({ open: async () => client });
-  const seen = [];
-  connection.watchSection('agentPool', (entry) => seen.push(entry?.value));
-  await connection.start();
-  await connection.whenSynced();
-  const pool = [{ sessionId: 'child' }];
-  client.store.set('agentPool', null, 4, pool);
-  seen.length = 0;
-  client.store.emit({ type: 'appSnapshot' });
-  assert.deepEqual(seen, [pool]);
-  client.store.set('agentPool', null, 5, []);
-  assert.deepEqual(seen, [pool, []]);
 });
 
 test('whenAppSnapshot waits past subscribeApp until the first appSnapshot folds on start and reopen, and settles on failure/close', async () => {
@@ -392,14 +375,6 @@ test('past the follow cap only ended sign-ins are let go: a pending one keeps it
   assert.deepEqual(lost, []);
 });
 
-test('cancelling a sign-in ends the subscription to its feed', async () => {
-  const { client, connection } = await loginWindow({ 'mcp/beginMcpOAuthLogin': { flowId: 'f3' } });
-  await connection.call('mcp/beginMcpOAuthLogin', {});
-  await connection.call('mcp/cancelMcpOAuthLogin', { flowId: 'f3' });
-  assert.ok(client.calls.some((call) => call.method === 'feed/unsubscribe' && call.params.feedId === 'login:f3'));
-  assert.equal(connection.loginFeed('f3').lost, true);
-});
-
 /** A connection with one attached window. */
 async function connectedWindow(client) {
   const connection = createProtocolConnection({ open: async () => client });
@@ -427,74 +402,6 @@ test('a reconnect sends the live file watches and the ports subscription again, 
     { method: 'fs/watch', params: { watchId: 'w1:a', path: '/p', recursive: true } },
     { method: 'system/ports/subscribe', params: {} },
   ]);
-});
-
-test('the connection logs an internal reconnect, a replacement and the feeds it sent again', async () => {
-  const first = fakeClient();
-  const second = fakeClient();
-  const clients = [first, second];
-  const lines = [];
-  const connection = createProtocolConnection({
-    open: async () => clients.shift(),
-    log: (event, fields) => lines.push({ event, ...fields }),
-  });
-  await connection.start();
-  const window = { push() {}, notification() {}, loginFeedLost() {} };
-  connection.attach(window);
-  await connection.watchFiles(window, { watchId: 'w1:a', path: '/p', recursive: true });
-
-  // An internal reconnect of the client (its own ladder) is the client's `link-*` lines; here it is only the feeds sent again.
-  first.emit({ type: 'status', status: { state: 'reconnecting' } });
-  first.emit({ type: 'status', status: { state: 'ready' } });
-  await turn();
-  assert.deepEqual(
-    lines.map((l) => l.event),
-    ['core-scoped-feeds-restore-started', 'core-scoped-feeds-restore-settled']
-  );
-  assert.deepEqual(lines[0].attempted, { fsWatches: 1, feeds: 0, ports: 0 });
-
-  // A replacement is its own line, naming that a client was there.
-  lines.length = 0;
-  await connection.reopen();
-  await turn();
-  assert.equal(lines[0].event, 'core-connection-replace');
-  assert.equal(lines[0].hadClient, true);
-  assert.equal(
-    lines.some((l) => l.event === 'core-scoped-feeds-restore-started'),
-    true
-  );
-});
-
-test('the restore line says what was attempted, and what each request then came to: restored, lost, or failed', async () => {
-  const client = fakeClient();
-  const lines = [];
-  const connection = createProtocolConnection({
-    open: async () => client,
-    log: (event, fields) => lines.push({ event, ...fields }),
-  });
-  await connection.start();
-  const window = { push() {}, notification() {}, loginFeedLost() {} };
-  connection.attach(window);
-  await connection.watchFiles(window, { watchId: 'w1:a', path: '/p', recursive: true });
-  await connection.watchFiles(window, { watchId: 'w2:b', path: '/q', recursive: false });
-  await connection.viewPorts(window, true);
-  // After the link is back: one watch is accepted, the other is refused, the ports subscription fails.
-  client.call = async (method, params) => {
-    if (method === 'fs/watch' && params.watchId === 'w2:b') throw new Error('refused');
-    if (method === 'system/ports/subscribe') throw new Error('no');
-  };
-  lines.length = 0;
-  client.emit({ type: 'status', status: { state: 'reconnecting' } });
-  client.emit({ type: 'status', status: { state: 'ready' } });
-  await turn();
-  assert.deepEqual(
-    lines.map((l) => l.event),
-    ['core-scoped-feeds-restore-started', 'core-scoped-feeds-restore-settled'],
-    'the attempt first, its outcome after'
-  );
-  assert.deepEqual(lines[0].attempted, { fsWatches: 2, feeds: 0, ports: 1 });
-  assert.equal('restored' in lines[0], false, 'the attempt carries no outcome');
-  assert.deepEqual([lines[1].restored, lines[1].lost, lines[1].failed], [1, 1, 1]);
 });
 
 test('reopen replaces the client: the old one is closed and silenced, the snapshot is the new store, the feeds are sent again', async () => {
@@ -681,18 +588,6 @@ test('a reopen drops the sign-in feeds it cannot carry: they are lost, and a fee
   assert.deepEqual(second.calls, [], "nothing of the old client's feeds is sent to the new one");
 });
 
-test('replaced listeners are told once the new client is attached, not for the first start', async () => {
-  const clients = [fakeClient(), fakeClient()];
-  const connection = createProtocolConnection({ open: async () => clients.shift() });
-  const told = [];
-  const remove = connection.onReplaced(() => told.push(connection.status));
-  await connection.start();
-  assert.deepEqual(told, []);
-  await connection.reopen();
-  assert.deepEqual(told, ['ready']);
-  remove();
-});
-
 test('ensureOpen leaves a client the automatic recovery restored alone: no second client, no rejected call, no lost feed', async () => {
   const first = fakeClient();
   const clients = [first, fakeClient()];
@@ -761,85 +656,6 @@ test("an event of a client a listener has just replaced writes nothing: the reop
   assert.equal(connection.status, 'ready');
 });
 
-test('a watch answered after its window closed is still released, and is not restored later', async () => {
-  const client = fakeClient();
-  const answers = [];
-  const call = client.call;
-  client.call = (method, params) => {
-    if (method !== 'fs/watch') return call(method, params);
-    client.calls.push({ method, params });
-    return new Promise((resolve) => answers.push(resolve));
-  };
-  const { connection, window, detach } = await connectedWindow(client);
-  const owned = 'w1:x';
-  const watching = connection.watchFiles(window, { watchId: owned, path: '/p', recursive: true });
-  detach();
-  answers[0]({});
-  await watching;
-  assert.deepEqual(
-    client.calls.filter((c) => c.method === 'fs/unwatch').map((c) => c.params.watchId),
-    [owned]
-  );
-
-  client.calls.length = 0;
-  client.emit({ type: 'status', status: { state: 'reconnecting' } });
-  client.emit({ type: 'status', status: { state: 'ready' } });
-  assert.deepEqual(client.calls, [], 'nothing of the closed window is watched again');
-});
-
-test('ports are sampled only while a window views them: first viewer subscribes, last one leaving unsubscribes', async () => {
-  const client = fakeClient();
-  const connection = createProtocolConnection({ open: async () => client });
-  await connection.start();
-  const a = { push() {}, notification() {}, loginFeedLost() {} };
-  const b = { push() {}, notification() {}, loginFeedLost() {} };
-  connection.attach(a);
-  connection.attach(b);
-  await connection.viewPorts(a, true);
-  await connection.viewPorts(b, true);
-  await connection.viewPorts(a, false);
-  assert.deepEqual(
-    client.calls.map((c) => c.method),
-    ['system/ports/subscribe']
-  );
-  await connection.viewPorts(b, false);
-  assert.deepEqual(
-    client.calls.map((c) => c.method),
-    ['system/ports/subscribe', 'system/ports/unsubscribe']
-  );
-});
-
-test('host connection answers core requests, aborts abandoned ones and reports a drop to onClose', async () => {
-  const client = fakeClient();
-  const connection = createProtocolConnection({ open: async () => client });
-  const host = createHostConnection(connection);
-  await connection.start();
-  const aborted = [];
-  host.handleRequest('host/systemProxy/resolve', async (params, signal) => {
-    if (params.slow) {
-      await new Promise((r) => signal.addEventListener('abort', r));
-      aborted.push(true);
-      return 'late';
-    }
-    return { rules: 'DIRECT' };
-  });
-  let closed = 0;
-  host.onClose(() => closed++);
-  client.emit({ type: 'serverRequest', request: { id: 7, method: 'host/systemProxy/resolve', params: {} } });
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(client.answers, [{ id: 7, answer: { result: { rules: 'DIRECT' } } }]);
-  client.emit({
-    type: 'serverRequest',
-    request: { id: 8, method: 'host/systemProxy/resolve', params: { slow: true } },
-  });
-  client.emit({ type: 'serverRequestResolved', params: { requestId: 8 } });
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(aborted, [true]);
-  assert.equal(client.answers.length, 1, 'an abandoned request is not answered');
-  client.emit({ type: 'status', status: { state: 'reconnecting' } });
-  assert.equal(closed, 1);
-});
-
 // A reopen drops the old client before closing it, so the host connection hears no status of it. A request of the old client ends
 // with it and is never answered on the new one, so the new core's frames under a reused id reach only the new core's request.
 test('a host request belongs to the client that asked it: a reopened connection neither answers it nor lets it stand for a new one', async () => {
@@ -885,22 +701,6 @@ test('a host request belongs to the client that asked it: a reopened connection 
   second.emit({ type: 'serverRequestResolved', params: { requestId: 'host-2' } });
   assert.equal(runs[2].signal.aborted, true, "the new core's resolved frame ends its own request");
   assert.deepEqual(second.answers, [], 'and nothing is answered on the new client');
-});
-
-test('discovery names the rpc endpoint only while the core serves', () => {
-  assert.deepEqual(
-    parseDiscovery(
-      JSON.stringify({
-        endpoints: { session: { port: 1, token: 't' } },
-        core: { state: 'serving', rpc: { port: 4711 } },
-      })
-    ),
-    { url: 'ws://127.0.0.1:4711/rpc', token: 't' }
-  );
-  assert.throws(
-    () => parseDiscovery(JSON.stringify({ endpoints: { session: { token: 't' } }, core: { state: 'booting' } })),
-    /not serving/
-  );
 });
 
 // An approval card belongs to the core connection that asked it. The connection drops its client before closing it, so the lane

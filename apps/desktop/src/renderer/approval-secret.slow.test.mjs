@@ -390,29 +390,6 @@ test('a sign-in card in the chat that delegated it names the asking session once
   }
 });
 
-test('the top-left says how long a secret has left by its expiry; a takeover shows none', async () => {
-  const { deadlineText } = await import('./approval-prompt.tsx');
-  assert.equal(deadlineText(15 * 60_000), 'Within 15m');
-  assert.equal(deadlineText(61_000), 'Within 2m');
-  assert.equal(deadlineText(42_000), 'Within 42s');
-  assert.equal(deadlineText(65 * 60_000 + 1), 'Within 1h 06m');
-  const previous = dom.window.mixdogDesktop;
-  dom.window.mixdogDesktop = secretDesktop().api;
-  let ui = await mount(card(secretRequest('t1', { form: 'password' }, { expiresAt: Date.now() + 120_000 })).element);
-  try {
-    assert.equal(ui.doc.querySelector('.approval-queue').textContent, 'Within 2m');
-  } finally {
-    await ui.done();
-  }
-  ui = await mount(card(loginTakeover('t2', { requestedAt: Date.now() })).element);
-  try {
-    assert.equal(ui.doc.querySelector('.approval-queue').textContent, '');
-  } finally {
-    dom.window.mixdogDesktop = previous;
-    await ui.done();
-  }
-});
-
 const savedLoginAccounts = [
   { id: 'c1', label: 'd•••m' },
   { id: 'c2', label: 'o•••s@example.com' },

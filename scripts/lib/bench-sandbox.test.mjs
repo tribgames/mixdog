@@ -3,12 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {
-  authArtifactNamesForSandbox,
-  copyAuthArtifacts,
-  extractSessionId,
-  readUnifiedConfig,
-} from './bench-sandbox.mjs';
+import { authArtifactNamesForSandbox, copyAuthArtifacts } from './bench-sandbox.mjs';
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), 'bench-sandbox-'));
@@ -18,23 +13,6 @@ function withDir(run) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-test('extractSessionId prefers the labelled id, then any sess_ token', () => {
-  assert.equal(extractSessionId('sessionId: sess_abc123 other sess_zzz'), 'sess_abc123');
-  assert.equal(extractSessionId('noise sess_q9 end'), 'sess_q9');
-  assert.equal(extractSessionId('nothing here'), null);
-  assert.equal(extractSessionId(undefined), null);
-});
-
-test('readUnifiedConfig returns an object, and {} for a missing or non-object file', () => {
-  withDir((dir) => {
-    assert.deepEqual(readUnifiedConfig(dir), {});
-    writeFileSync(join(dir, 'mixdog-config.json'), '{"a":1}');
-    assert.deepEqual(readUnifiedConfig(dir), { a: 1 });
-    writeFileSync(join(dir, 'mixdog-config.json'), 'null');
-    assert.deepEqual(readUnifiedConfig(dir), {});
-  });
-});
 
 test('auth artifacts: provider files plus every oauth/credentials json in the real dir', () => {
   withDir((real) => {

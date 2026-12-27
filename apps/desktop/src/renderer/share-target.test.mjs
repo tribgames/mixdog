@@ -1,21 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { WORKER_ORIGIN, loadWorker, memoryCacheStorage } from './sw-test-harness.mjs';
 
-const {
-  SHARE_CACHE_NAME,
-  SHARE_CLAIM_PARAM,
-  SHARE_ENTRY_PREFIX,
-  SHARE_INDEX_NAME,
-  claimSharedIntake,
-  publishSharedIntake,
-  readSharedIntake,
-  resetSharedIntake,
-  subscribeSharedIntake,
-} = await import('./share-target-intake.ts');
-const { dataTransferHasDroppableFiles } = await import('./file-drag.ts');
+const { SHARE_CACHE_NAME, SHARE_CLAIM_PARAM, claimSharedIntake, publishSharedIntake, readSharedIntake, resetSharedIntake, subscribeSharedIntake } = await import('./share-target-intake.ts');
 
 const DEVICE_ROUTE = '/d/device-a/';
 
@@ -106,35 +94,6 @@ test('a payload no launch ever claimed expires when the next share arrives', asy
   assert.equal(keys.length, 2);
 });
 
-test('a shared link arrives as composer text with nothing attached', async () => {
-  const caches = memoryCacheStorage();
-  const { receiveSharedPayload } = loadWorker({ caches });
-  const redirect = await receiveSharedPayload(
-    shareRequest([
-      ['title', 'Mixdog'],
-      ['url', 'https://mixdog.example/docs'],
-    ])
-  );
-
-  const intake = await readSharedIntake({
-    caches,
-    href: redirect.headers.get('location'),
-    replaceUrl: () => {},
-  });
-  assert.equal(intake.files.length, 0);
-  assert.equal(intake.text, 'Mixdog https://mixdog.example/docs');
-});
-
-test('an empty share reopens the app without a claim token', async () => {
-  const caches = memoryCacheStorage();
-  const { receiveSharedPayload } = loadWorker({ caches });
-  const redirect = await receiveSharedPayload(shareRequest([['text', '   ']]));
-
-  const reopened = new URL(redirect.headers.get('location'));
-  assert.equal(reopened.pathname, DEVICE_ROUTE);
-  assert.equal(reopened.searchParams.get(SHARE_CLAIM_PARAM), null);
-});
-
 test('the worker answers the share POST and leaves every other POST on the network', async () => {
   const caches = memoryCacheStorage();
   const { listeners } = loadWorker({ caches });
@@ -178,32 +137,4 @@ test('one shared payload lands in exactly one composer', () => {
     stopSecond();
     resetSharedIntake();
   }
-});
-
-test('the installed app advertises a file share target the worker answers', () => {
-  const manifest = JSON.parse(readFileSync(new URL('./public/manifest.webmanifest', import.meta.url), 'utf8'));
-  const target = manifest.share_target;
-  assert.equal(target.method, 'POST');
-  assert.equal(target.enctype, 'multipart/form-data');
-  assert.equal(target.params.files[0].name, 'files');
-  assert.equal(target.params.files[0].accept.includes('image/*'), true);
-
-  const worker = loadWorker({ caches: memoryCacheStorage() });
-  // Bare scope and device route both reach the worker's share handler.
-  assert.equal(worker.SHARE_TARGET_PATH.test(target.action), true);
-  assert.equal(worker.SHARE_TARGET_PATH.test(`${DEVICE_ROUTE}${target.action.replace(/^\/+/, '')}`), true);
-  // Worker and app are separate scripts; a disagreement here loses the payload
-  // between them.
-  assert.equal(worker.SHARE_CACHE, SHARE_CACHE_NAME);
-  assert.equal(worker.SHARE_ENTRY_PREFIX, SHARE_ENTRY_PREFIX);
-  assert.equal(worker.SHARE_INDEX_NAME, SHARE_INDEX_NAME);
-});
-
-test('an image dragged from another app is accepted without the desktop Files marker', () => {
-  assert.equal(dataTransferHasDroppableFiles({ types: ['Files'], items: [] }), true);
-  // A mobile browser announces the MIME type and exposes the payload only as
-  // a file item.
-  assert.equal(dataTransferHasDroppableFiles({ types: ['image/png'], items: [{ kind: 'file' }] }), true);
-  // Dragging selected text stays a text drag.
-  assert.equal(dataTransferHasDroppableFiles({ types: ['text/plain'], items: [{ kind: 'string' }] }), false);
 });

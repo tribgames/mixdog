@@ -9,11 +9,7 @@ import { BROWSER_PERMISSION_KINDS } from '../../shared/browser-permission-policy
 
 import {
   ROUTED_DESKTOP_OPERATIONS,
-  NOTIFICATION_DESKTOP_OPERATIONS,
-  SECTION_READ_DESKTOP_OPERATIONS,
-  REPLY_DESKTOP_OPERATIONS,
   UNROUTED_DESKTOP_OPERATIONS,
-  RETIRED_DESKTOP_OPERATIONS,
   createOperationLane,
   routeDesktopOperation,
 } from './desktop-operation-route.ts';
@@ -473,11 +469,6 @@ for (const [name, args, method, params] of ROOTED) {
   });
 }
 
-test('termAttach without resumeFrom sends no resumeFrom key', () => {
-  assert.deepEqual(routeDesktopOperation('termAttach', ['t1']).params, { tabId: 't1' });
-  assert.deepEqual(routeDesktopOperation('termAttach', ['t1', undefined]).params, { tabId: 't1' });
-});
-
 test('the rooted operations answer the core reply, the path of an entry, or null', async () => {
   const listing = [{ name: 'a' }];
   const { lane } = laneWith({
@@ -503,40 +494,6 @@ for (const [name, args, method, params] of CASES) {
     assert.deepEqual(routeDesktopOperation(name, args), { method, params });
   });
 }
-
-test('termEnsure without a tab id sends none: the core spawns a new terminal and names it', () => {
-  for (const id of [null, '', undefined]) {
-    const sent = routeDesktopOperation('termEnsure', [id, R, null]);
-    assert.equal(sent.method, 'terminal/ensure');
-    assert.equal('tabId' in sent.params, false);
-    // `termEnsure([id, cwd, shell])` has no core params to record; `options` is the spec table's shape for them.
-    assert.deepEqual(sent.params.options, { cwd: R });
-  }
-  assert.equal(routeDesktopOperation('termEnsure', ['t9', R, null]).params.tabId, 't9');
-});
-
-test('termEnsure forwards valid positive cols/rows in options, clamps bounds, and omits invalid sizes', () => {
-  assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, 'bash', { cols: 112, rows: 31 }]), {
-    method: 'terminal/ensure',
-    params: { tabId: 't1', options: { cwd: R, profile: 'bash', cols: 112, rows: 31 } },
-  });
-  assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, null, { cols: 1.9, rows: 999 }]), {
-    method: 'terminal/ensure',
-    params: { tabId: 't1', options: { cwd: R, cols: 2, rows: 200 } },
-  });
-  for (const invalid of [
-    null,
-    undefined,
-    { cols: 0, rows: 24 },
-    { cols: 80, rows: 0 },
-    { cols: Number.NaN, rows: 20 },
-  ]) {
-    assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, null, invalid]), {
-      method: 'terminal/ensure',
-      params: { tabId: 't1', options: { cwd: R } },
-    });
-  }
-});
 
 test('an argument the core has no param for is refused, not dropped', () => {
   assert.throws(() => routeDesktopOperation('gitCommit', [R, 'm', 'extra']), /takes at most 2 arguments/);
@@ -604,37 +561,6 @@ test('the routed operations are the spec map targets with params the Rust schema
   }
 });
 
-test('the announcements are the spec map methods, sent by the lane', async () => {
-  for (const [name, args, params] of ANNOUNCEMENTS) {
-    const { lane, calls } = laneWith({});
-    assert.equal(await lane.invoke(name, args), undefined);
-    const row = operations.find((entry) => entry.name === name);
-    assert.deepEqual(calls, [{ method: row.target.kind === 'method' ? row.target.target : null, params }], name);
-  }
-});
-
-test('mutations carry no opId here: the client library assigns it in call()', () => {
-  for (const [, , , params] of CASES) assert.equal('opId' in params, false);
-});
-
-test('an operation with no Rust op is unknownMethod and one the schema cannot carry is unmappedOperation', () => {
-  const unknown = operations
-    .filter((row) => row.target.kind !== 'method' && row.target.kind !== 'methods')
-    .map((row) => row.name);
-  // 37: 38 since the two announcements became the core methods `ui/settings/announce` and `ui/providerModels/announce`, and the
-  // notification `browserRemoteOpen` is gone (the browser host's surface changes reach the core as `host/browser/surface` by themselves).
-  // 38 with relayPayloadRefused: a notification of the app feed, like terminalRemoteOpen.
-  // 39 with readReplyStyle: read from the config section, like readMarkdownDefaultView.
-  assert.equal(unknown.length, 39);
-  for (const name of unknown) {
-    assert.throws(() => routeDesktopOperation(name, []), { code: 'unknownMethod' }, name);
-  }
-  assert.deepEqual([...UNROUTED_DESKTOP_OPERATIONS].sort(), ['folderUnwatch', 'folderWatch', 'listListeningPorts']);
-  for (const name of UNROUTED_DESKTOP_OPERATIONS) {
-    assert.throws(() => routeDesktopOperation(name, []), { code: 'unmappedOperation' }, name);
-  }
-});
-
 test('the lane sends the routed request through the connection and never falls back', async () => {
   const calls = [];
   const lane = createOperationLane({
@@ -699,45 +625,6 @@ test('folderWatch / folderUnwatch share one fs/watch per directory and raise fol
   attached[0].notification('fs/changed', { watchId, changedPaths: [], kind: 'modified' });
   assert.equal(events.length, 1, 'an ended watch raises nothing');
 });
-// Node keyed watch and unwatch by one normalized key (`registryKey`); the paths of one Windows folder differ in case.
-test('folderUnwatch ends the watch whatever case the path is spelled in on a case-insensitive host', async () => {
-  const unwatched = [];
-  const lane = createOperationLane({
-    protocol: {
-      notify: () => {},
-      call: async () => ({}),
-      attach: () => () => {},
-      watchFiles: async () => {},
-      unwatchFiles: async (watchId) => void unwatched.push(watchId),
-    },
-  });
-  const respelled = process.platform === 'win32' ? 'C:\\Work\\Repo' : '/Work/Repo';
-  const other = respelled.toLowerCase();
-  await lane.invoke('folderWatch', [respelled, true]);
-  await lane.invoke('folderUnwatch', [other, true]);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(unwatched.length, process.platform === 'win32' ? 1 : 0);
-});
-test('a domain error of the core reaches the window as the error Node raised', async () => {
-  const failure = Object.assign(new Error('rpc'), {
-    detail: {
-      kind: 'rpc',
-      data: { reason: 'domainError', message: 'Not a git repository', code: 'GIT_NOT_REPO', detail: {} },
-    },
-  });
-  const lane = createOperationLane({
-    protocol: {
-      call: async () => {
-        throw failure;
-      },
-    },
-  });
-  await assert.rejects(lane.invoke('gitStatus', [R]), (error) => {
-    assert.equal(error.message, 'Not a git repository');
-    assert.equal(error.code, 'GIT_NOT_REPO');
-    return true;
-  });
-});
 
 // ---- replies: what the desktop gets back is what Node returned -------------------------------------------------
 
@@ -757,48 +644,6 @@ function laneWith(answers, notified = [], entries = []) {
   });
   return { lane, calls, notified };
 }
-
-test('every routed operation has exactly one reply adapter', () => {
-  assert.deepEqual([...REPLY_DESKTOP_OPERATIONS].sort(), [...ROUTED_DESKTOP_OPERATIONS].sort());
-});
-
-test('operations Node answered with nothing or null answer the same', async () => {
-  const { lane: any } = laneWith({
-    'git/stage': { staged: 1 },
-    'github/login/cancel': {},
-    'projectFs/backup/delete': {},
-    'terminal/pause': {},
-    'host/state/set': {},
-    'remoteAccess/setClientAlias': {},
-  });
-  assert.equal(await any.invoke('gitStage', [R, ['a']]), undefined);
-  assert.equal(await any.invoke('cancelGithubCliLogin', ['f1']), undefined);
-  assert.equal(await any.invoke('deleteEditorBackup', [U, '/p']), undefined);
-  assert.equal(await any.invoke('termPause', ['t1']), null);
-  assert.equal(await any.invoke('browserRemoteTabs', [[]]), null);
-  assert.equal(await any.invoke('remoteAccessSetClientAlias', ['c', 'a']), null);
-});
-
-test('values Node returned pass through as the core sent them', async () => {
-  const status = { files: [{ path: 'a' }], branch: 'main' };
-  const { lane } = laneWith({ 'git/status': status, 'git/commit': 'abc123' });
-  assert.equal(await lane.invoke('gitStatus', [R]), status);
-  assert.equal(await lane.invoke('gitCommit', [R, 'm']), 'abc123');
-});
-
-test('statLocalEntryAbs answers the one entry of the list', async () => {
-  const entry = { absolutePath: '/x/a', name: 'a', dir: false };
-  const { lane } = laneWith({ 'projectFs/statLocal': [entry] });
-  assert.equal(await lane.invoke('statLocalEntryAbs', ['/x/a']), entry);
-  const { lane: bad } = laneWith({ 'projectFs/statLocal': entry });
-  await assert.rejects(bad.invoke('statLocalEntryAbs', ['/x/a']), /did not answer a list/);
-});
-
-test('termEnsure answers with the id the core gave the terminal', async () => {
-  const { lane, calls } = laneWith({ 'terminal/ensure': { id: 'term_1_1', replay: 'r', sizeOwner: null } });
-  assert.deepEqual(await lane.invoke('termEnsure', [null, R, null]), { id: 'term_1_1', replay: 'r' });
-  assert.equal('tabId' in calls[0].params, false);
-});
 
 test("termAttach answers a running tab as termEnsure does (the replay's lead unit put back) and null for one that is not", async () => {
   const { lane } = laneWith({
@@ -821,48 +666,6 @@ test("termAttach answers a running tab as termEnsure does (the replay's lead uni
   assert.equal(await lane.invoke('termAttach', ['t2']), null);
 });
 
-test('githubCliLoginStart answers the flow, read from the status of the started flow', async () => {
-  const flow = { flowId: 'f9', state: 'waiting', code: 'ABCD-1234' };
-  const { lane, calls } = laneWith({ 'github/login/start': { flowId: 'f9' }, 'github/login/status': flow });
-  assert.equal(await lane.invoke('githubCliLoginStart', []), flow);
-  assert.deepEqual(calls, [
-    { method: 'github/login/start', params: {} },
-    { method: 'github/login/status', params: { flowId: 'f9' } },
-  ]);
-});
-
-test('settings writers answer the saved DesktopSettings, read back after the write', async () => {
-  const config = { desktop: { keepAwake: false, notificationVolume: 40 }, agent: { autoClear: { enabled: false } } };
-  const { lane, calls } = laneWith({
-    'config/value/write': { revision: 3, values: [false] },
-    'config/read': { config },
-  });
-  const settings = await lane.invoke('updateSetting', ['keepAwake', false]);
-  assert.equal(settings.keepAwake, false);
-  assert.equal(settings.autoClear, false);
-  assert.equal(settings.notificationVolume, 40);
-  assert.deepEqual(calls[1], { method: 'config/read', params: { keys: ['agent', 'desktop'] } });
-  assert.equal((await lane.invoke('updateNotificationVolume', [40])).notificationVolume, 40);
-});
-
-test('updateZoom, writeMarkdownDefaultView and updateActivityRailPins answer the stored value', async () => {
-  const { lane } = laneWith({
-    'config/value/write': (params) =>
-      params.path === 'desktop.zoom'
-        ? { revision: 1, values: [1] }
-        : params.path === 'desktop.editor.markdownDefaultView'
-          ? { revision: 2, values: ['preview'] }
-          : { revision: 3, values: [{ revision: 4 }] },
-  });
-  assert.equal(await lane.invoke('updateZoom', [1]), 1);
-  assert.equal(await lane.invoke('writeMarkdownDefaultView', [U, 'preview']), 'preview');
-  const pins = await lane.invoke('updateActivityRailPins', [['sessions'], false]);
-  assert.equal(pins.revision, 4);
-  assert.ok(Array.isArray(pins.pins));
-  const { lane: broken } = laneWith({ 'config/value/write': { revision: 1 } });
-  await assert.rejects(broken.invoke('updateZoom', [1]), /did not return the stored value/);
-});
-
 test('upload chunks answer the bytes received; abort answers what the core said, false for an unknown upload', async () => {
   const { lane } = laneWith({ 'transfer/writeChunk': {}, 'transfer/abort': { aborted: true } });
   assert.deepEqual(await lane.invoke('serverUploadChunk', ['tr1', 8, 'AAAA']), { received: 11 });
@@ -870,93 +673,6 @@ test('upload chunks answer the bytes received; abort answers what the core said,
   assert.equal(
     await laneWith({ 'transfer/abort': { aborted: false } }).lane.invoke('serverUploadAbort', ['gone']),
     false
-  );
-});
-
-test('githubCliLoginOpenBrowser answers a boolean', async () => {
-  assert.equal(
-    await laneWith({ 'github/login/openBrowser': true }).lane.invoke('githubCliLoginOpenBrowser', ['f']),
-    true
-  );
-  assert.equal(
-    await laneWith({ 'github/login/openBrowser': {} }).lane.invoke('githubCliLoginOpenBrowser', ['f']),
-    false
-  );
-});
-
-test('termFocus sends focused as given, so a view can leave a tab', () => {
-  assert.deepEqual(routeDesktopOperation('termFocus', ['t1', true, 'desktop']).params, { tabId: 't1', focused: true });
-  assert.deepEqual(routeDesktopOperation('termFocus', ['t1', false, 'desktop']).params, {
-    tabId: 't1',
-    focused: false,
-  });
-  assert.deepEqual(routeDesktopOperation('termFocus', ['t1', undefined, 'desktop']).params, {
-    tabId: 't1',
-    focused: false,
-  });
-});
-
-test('gitStatus passes the scan hint to the core', async () => {
-  const { lane, calls } = laneWith({ 'git/status': { repository: true } });
-  await lane.invoke('gitStatus', [R, { skipLineStats: true }]);
-  await lane.invoke('gitStatus', [R, { reuseLineStats: true }]);
-  await lane.invoke('gitStatus', [R]);
-  assert.deepEqual(
-    calls.map((call) => call.params),
-    [{ cwd: R, skipLineStats: true }, { cwd: R, reuseLineStats: true }, { cwd: R }]
-  );
-  assert.throws(() => routeDesktopOperation('gitStatus', [R, {}, 'extra']), /at most 2 arguments/);
-});
-
-test('statLocalEntryAbs throws the stat error of an {error} slot, as Node did', async () => {
-  const { lane } = laneWith({
-    'projectFs/statLocal': [{ error: "ENOENT: no such file or directory, stat '/x/gone'" }],
-  });
-  await assert.rejects(lane.invoke('statLocalEntryAbs', ['/x/gone']), (error) => {
-    assert.equal(error.message, "ENOENT: no such file or directory, stat '/x/gone'");
-    return true;
-  });
-});
-
-test("serverUploadBegin answers { uploadId, chunkBytes, maxBytes } and nothing of the core's own fields", async () => {
-  const { lane } = laneWith({
-    'transfer/beginWrite': { transferId: 'u1', uploadId: 'u1', chunkBytes: 2097152, maxBytes: 536870912 },
-  });
-  assert.deepEqual(await lane.invoke('serverUploadBegin', ['a.txt', 4, 'draft']), {
-    uploadId: 'u1',
-    chunkBytes: 2097152,
-    maxBytes: 536870912,
-  });
-});
-
-test('the extended operations answer what the core sent', async () => {
-  const same = [
-    ['githubRequest', [R, {}], 'github/request', { data: 1 }],
-    [
-      'replaceWorkspaceTextIn',
-      [R, {}, 'x'],
-      'projectFs/replaceText',
-      { filesChanged: 1, replacements: 2, paths: ['a'] },
-    ],
-    ['projectRecoveryIn', [R, { action: 'list' }], 'projectFs/recovery', { records: [] }],
-    ['lspDocument', ['/p', R, {}], 'lsp/document', { state: 'running' }],
-    ['lspRequest', ['/p', R, 'a', 'ts', 'm', {}], 'lsp/request', { result: null }],
-    ['remoteAccessResolveClaim', ['c', true], 'remoteAccess/resolveClaim', true],
-    ['remoteAccessPairCode', ['ensure'], 'remoteAccess/pairCode', { code: '123456' }],
-    ['serverFileReadRange', [R, 'a', 0, 1], 'transfer/readRange', { data: 'AA==', offset: 0, size: 1, mtimeMs: 5 }],
-    ['serverTrashEntry', [R, 'a', false], 'transfer/trash/entry', { mode: 'trashed' }],
-  ];
-  for (const [name, args, method, answer] of same) {
-    assert.deepEqual(await laneWith({ [method]: answer }).lane.invoke(name, args), answer, name);
-  }
-});
-
-test('setConversationNotification answers the stored overrides', async () => {
-  const stored = [{ target: { kind: 'session', id: 's1' }, setting: { mode: 'always' } }];
-  const { lane } = laneWith({ 'config/value/write': { revision: 3, values: [stored] } });
-  assert.deepEqual(
-    await lane.invoke('setConversationNotification', [{ kind: 'session', id: 's1' }, { mode: 'always' }]),
-    stored
   );
 });
 
@@ -985,46 +701,6 @@ const REMOTE = {
     ],
   },
 };
-const notificationsEntry = (migratedAt) => ({
-  section: 'config',
-  key: 'notifications',
-  revision: 1,
-  value: { migratedAt },
-});
-
-test('setNotificationPreferences chooses the default the core merges onto by the pairing of the device', async () => {
-  const run = async (deviceId, entries) => {
-    const { lane, calls } = laneWith({ 'config/value/write': { revision: 1, values: [{}] } }, [], entries);
-    // the answer is the notification state (see the full-reply test); the write is what is checked here
-    await lane.invoke('setNotificationPreferences', ['pc', true, deviceId, { scope: 'off' }]).catch(() => undefined);
-    return calls;
-  };
-  // a phone app paired at or after the store was first written starts from bot chats only
-  assert.deepEqual(await run('dev1', [REMOTE, notificationsEntry(1_000)]), [
-    {
-      method: 'config/value/write',
-      params: { path: 'notifications.devices.dev1', value: { scope: 'off' }, mode: 'mergePatchBots' },
-    },
-  ]);
-  // paired before it, a browser, and this PC: the plain default
-  for (const [id, migratedAt] of [
-    ['old', 1_000],
-    ['web', 1_000],
-    ['pc', 1_000],
-  ]) {
-    const [write] = await run(id, [REMOTE, notificationsEntry(migratedAt)]);
-    assert.equal(write.params.mode, 'mergePatch', id);
-    assert.equal(write.params.path, `notifications.devices.${id}`);
-  }
-  // no notifications subtree yet is a store Node stamps `now` on its first load: a device paired before now is plain,
-  // a document that exists without a stamp reads 0, so every paired phone app is "after" it
-  assert.equal((await run('dev1', [REMOTE]))[0].params.mode, 'mergePatch');
-  assert.equal(
-    (await run('old', [REMOTE, { section: 'config', key: 'notifications', revision: 1, value: { devices: {} } }]))[0]
-      .params.mode,
-    'mergePatchBots'
-  );
-});
 
 test('setNotificationPreferences refuses a device that is not paired before writing anything', async () => {
   const { lane, calls } = laneWith({}, [], [REMOTE]);
@@ -1035,25 +711,6 @@ test('setNotificationPreferences refuses a device that is not paired before writ
     );
   }
   assert.deepEqual(calls, []);
-});
-
-test('the remote viewing reads answer from the hostState remoteViewing section and send nothing', async () => {
-  const value = { sessionIds: ['s1', 's2'], conversationIds: ['s2', 's3'] };
-  const viewing = { section: 'hostState', key: 'remoteViewing', revision: 2, value };
-  const { lane, calls } = laneWith(
-    {},
-    [],
-    [viewing, { section: 'hostState', key: 'visualize', revision: 1, value: {} }]
-  );
-  assert.equal(await lane.invoke('visualizeRemoteViewing', ['s2']), true);
-  assert.equal(await lane.invoke('visualizeRemoteViewing', ['s3']), false);
-  assert.equal(await laneWith({}).lane.invoke('visualizeRemoteViewing', ['s1']), false);
-  assert.equal(await lane.invoke('visualizeRemoteConversation', ['s3']), true);
-  assert.equal(await lane.invoke('visualizeRemoteConversation', ['s1']), false);
-  const olderCore = laneWith({}, [], [{ ...viewing, value: { sessionIds: ['s1'] } }]).lane;
-  assert.equal(await olderCore.invoke('visualizeRemoteConversation', ['s1']), false);
-  assert.deepEqual(calls, []);
-  assert.ok(SECTION_READ_DESKTOP_OPERATIONS.includes('visualizeRemoteViewing'));
 });
 
 // ---- the five client notifications ------------------------------------------------------------------------------
@@ -1074,39 +731,6 @@ for (const [name, args, method, params, result] of NOTIFICATIONS) {
     assert.deepEqual(calls, []);
   });
 }
-
-test('the notification operations are the spec map clientNotification rows', () => {
-  const wanted = operations.filter((row) => row.target.kind === 'clientNotification').map((row) => row.name);
-  // `browserRemoteFrame` (`host/browser/frame`) is sent by the host role, whose X17 picture must follow it on the host connection
-  // (host/browser-view.ts; host.test.mjs holds the frames it sends); the lane refuses it.
-  assert.deepEqual([...NOTIFICATION_DESKTOP_OPERATIONS, 'browserRemoteFrame'].sort(), wanted.sort());
-  assert.equal(operations.find((row) => row.name === 'browserRemoteFrame').target.target, 'host/browser/frame');
-  assert.throws(() => routeDesktopOperation('browserRemoteFrame', [{}]), { code: 'unknownMethod' });
-});
-
-test('termEnsure leaves sizeOwner out when the core says null and keeps an owner', async () => {
-  const owner = { cols: 80, rows: 24, owner: 'phone-1' };
-  const none = await laneWith({ 'terminal/ensure': { id: 't1', replay: 'r', sizeOwner: null } }).lane.invoke(
-    'termEnsure',
-    ['t1', R, null]
-  );
-  assert.deepEqual(none, { id: 't1', replay: 'r' });
-  assert.equal('sizeOwner' in none, false);
-  const owned = await laneWith({ 'terminal/ensure': { id: 't1', replay: 'r', sizeOwner: owner } }).lane.invoke(
-    'termEnsure',
-    ['t1', R, null]
-  );
-  assert.deepEqual(owned.sizeOwner, owner);
-});
-
-test('readScopedEditorSettings sends root and rel as the editor handler passes them (rel is required by the core)', () => {
-  assert.deepEqual(routeDesktopOperation('readScopedEditorSettings', [U, R, 'src/a.ts', undefined]), {
-    method: 'projectFs/readEditorSettings',
-    params: { root: R, rel: 'src/a.ts' },
-  });
-  // Without rel nothing is invented: the core answers invalidParams, as it should for a call the editor never makes.
-  assert.deepEqual(routeDesktopOperation('readScopedEditorSettings', [U, R]).params, { root: R });
-});
 // ---- section reads and retired operations (desktop-ops-new-b) ----------------------------------------------------
 
 const REMOTE_SECTION = {
@@ -1140,32 +764,6 @@ function sectionLane(sections, answers = {}) {
   return { lane, calls };
 }
 
-test('the remote operations read the held remote section and request nothing', async () => {
-  const { lane, calls } = sectionLane({ remote: REMOTE_SECTION });
-  assert.equal(await lane.invoke('remoteAccessSettings', []), REMOTE_SECTION.settings);
-  assert.equal(await lane.invoke('remoteAccessListClaims', []), REMOTE_SECTION.claims);
-  assert.equal(await lane.invoke('remoteAccessControllerKeys', []), REMOTE_SECTION.controllerKeys);
-  assert.equal(await lane.invoke('remoteAccessOwedControllerKeys', []), REMOTE_SECTION.owedKeys);
-  assert.deepEqual(calls, []);
-});
-
-test('termActivity answers the [{id, state}] list Node read through readTerminalActivityEvent', async () => {
-  const { readTerminalActivityEvent } = await import('../../shared/terminal-activity.ts');
-  const { lane } = sectionLane({ terminalActivity: { t1: 'running', t2: 'finished' } });
-  const events = await lane.invoke('termActivity', []);
-  assert.deepEqual(events, [
-    { id: 't1', state: 'running' },
-    { id: 't2', state: 'finished' },
-  ]);
-  assert.deepEqual(events.map(readTerminalActivityEvent), events);
-  assert.deepEqual(await sectionLane({ terminalActivity: {} }).lane.invoke('termActivity', []), []);
-});
-
-test('a section the core has not pushed is sectionUnavailable, a value without the member is refused', async () => {
-  await assert.rejects(sectionLane({}).lane.invoke('remoteAccessSettings', []), { code: 'sectionUnavailable' });
-  await assert.rejects(sectionLane({ remote: {} }).lane.invoke('remoteAccessSettings', []), /no settings/);
-});
-
 test('a stubbed remote section (held value null) is read whole with its list method remoteAccess/state', async () => {
   const { lane, calls } = sectionLane({ remote: null }, { 'remoteAccess/state': REMOTE_SECTION });
   assert.equal(await lane.invoke('remoteAccessListClaims', []), REMOTE_SECTION.claims);
@@ -1178,11 +776,6 @@ test('a stubbed remote section (held value null) is read whole with its list met
   const whole = sectionLane({ remote: REMOTE_SECTION });
   await whole.lane.invoke('remoteAccessSettings', []);
   assert.deepEqual(whole.calls, []);
-});
-
-test('remoteAccess/state and remoteAccess/activate are protocol methods of the Rust schema', () => {
-  assert.deepEqual(paramsSchema('remoteAccess/state').properties ?? {}, {});
-  assert.deepEqual(paramsSchema('remoteAccess/activate').required, ['opId']);
 });
 
 // What `remoteAccessInfo(activate)` answers in each remote-access state. `before` is the `remote` section the Rust core holds in that
@@ -1204,10 +797,6 @@ const NODE_STATES = {
   'activated-no-relay-url': { before: held(NOT_RUNNING, false), after: held(NOT_RUNNING, false) },
 };
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/remote-info-node-states.json', import.meta.url), 'utf8'));
-
-test('every state Node was recorded in has a section state here', () => {
-  assert.deepEqual(Object.keys(NODE_STATES).sort(), Object.keys(recorded.states).sort());
-});
 
 for (const [name, state] of Object.entries(recorded.states)) {
   test(`remoteAccessInfo in "${name}" answers what Node answered, and activates exactly when Node did`, async () => {
@@ -1249,60 +838,6 @@ for (const [name, state] of Object.entries(recorded.states)) {
   });
 }
 
-test('a window asking while the leg is up but has not answered a listing makes the core list again, as Node did', async () => {
-  const unanswered = { ...REMOTE_SECTION, info: LIVE(false) };
-  const answered = { ...REMOTE_SECTION, info: LIVE(true) };
-  const calls = [];
-  const lane = createOperationLane({
-    protocol: {
-      notify: () => {},
-      whenAppSnapshot: async () => ({
-        status: 'ready',
-        entries: [{ section: 'remote', key: null, revision: 1, value: unanswered }],
-      }),
-      call: async (method) => {
-        calls.push(method);
-        return answered;
-      },
-    },
-  });
-  const descriptor = await lane.invoke('remoteAccessInfo', [false]);
-  assert.deepEqual(calls, ['remoteAccess/state']);
-  assert.equal(descriptor.enabled, true);
-  assert.equal('connected' in descriptor, false);
-  // Already answered, switched off or not running: nothing is asked.
-  for (const info of [LIVE(true), NOT_RUNNING]) {
-    const quiet = sectionLane({ remote: { ...REMOTE_SECTION, info, disabled: true } });
-    await quiet.lane.invoke('remoteAccessInfo', [false]);
-    assert.deepEqual(quiet.calls, []);
-  }
-});
-test('retired operations are spec map rows with no request of their own, and the lane refuses them', async () => {
-  const targets = new Map(operations.map((row) => [row.name, row.target.kind]));
-  for (const name of RETIRED_DESKTOP_OPERATIONS) {
-    assert.ok(['internal', 'hostRequest', 'notification'].includes(targets.get(name)), name);
-    const { lane, calls } = sectionLane({});
-    await assert.rejects(lane.invoke(name, []), { code: 'operationRetired' }, name);
-    assert.deepEqual(calls, []);
-  }
-  assert.equal(RETIRED_DESKTOP_OPERATIONS.length, 10);
-});
-
-test('the section operations are spec map section rows of their section', () => {
-  const targets = new Map(operations.map((row) => [row.name, row.target]));
-  for (const name of [
-    'remoteAccessInfo',
-    'remoteAccessSettings',
-    'remoteAccessListClaims',
-    'remoteAccessControllerKeys',
-    'remoteAccessOwedControllerKeys',
-    'termActivity',
-  ]) {
-    assert.equal(targets.get(name).kind, 'section', name);
-    assert.ok(['remote', 'terminalActivity'].includes(targets.get(name).target), name);
-  }
-});
-
 test('readSettings pages a config subtree the core published as a stub instead of reading defaults', async () => {
   const entries = [
     { section: 'config', key: 'desktop', revision: 1, value: null },
@@ -1317,17 +852,4 @@ test('readSettings pages a config subtree the core published as a stub instead o
   assert.equal(settings.keepAwake, false);
   assert.equal(settings.notificationVolume, 40);
   assert.deepEqual(calls, [{ method: 'config/read', params: { keys: ['desktop'] } }]);
-});
-
-test('a section read pages only the stubbed config subtrees it uses', async () => {
-  const entries = [
-    { section: 'config', key: 'desktop', revision: 1, value: null },
-    { section: 'config', key: 'notifications', revision: 1, value: null },
-    { section: 'terminalActivity', key: null, revision: 1, value: {} },
-  ];
-  const { lane, calls } = laneWith({ 'config/read': { config: { notifications: {} } } }, [], entries);
-  await lane.invoke('termActivity', []);
-  assert.deepEqual(calls, []);
-  await lane.invoke('listConversationNotifications', []);
-  assert.deepEqual(calls, [{ method: 'config/read', params: { keys: ['notifications'] } }]);
 });

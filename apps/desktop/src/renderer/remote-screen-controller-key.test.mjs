@@ -111,16 +111,6 @@ test('the store keeps the key for the page and clears it with the pairing', asyn
   assert.equal(await loadControllerKey(SCOPE, factory), null);
 });
 
-test('a pairing keeps only its key: no automatic-request mark is stored beside it', async () => {
-  const factory = fakeIndexedDB();
-  const keys = createControllerKeys(() => SCOPE, factory);
-  await keys.ensure();
-  const store = factory.databases.get('mixdog-remote-screen-controller').get('keys');
-  assert.deepEqual([...store.keys()], [SCOPE]);
-  await keys.clear();
-  assert.equal(store.size, 0);
-});
-
 test('the pairing scope is the key the shim stores the credential under', () => {
   const device = 'abcdef01-2345';
   const expected = remotePairingKeys('https://relay.example', device).token;
