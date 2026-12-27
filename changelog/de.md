@@ -31,7 +31,7 @@ Mit dieser Version passen Sie das Eingabefeld auf PC und Smartphone frei an, öf
 - **Antwortansicht** — Die Arbeitsschritte eines Durchgangs lassen sich jetzt samt verstrichener Zeit und Tool-Anzahl in einer einzelnen Zeile über der Antwort zusammenklappen. Wählen Sie unter Einstellungen → Allgemein → Antwortansicht zwischen „Kompakt“ (Standard), „Vollständig“ und „Nur Antwort“.
 - **Reasoning-Anzeige** — Die Überlegungen eines Modells bleiben jetzt eingeklappt über der Antwort stehen und lassen sich bei Bedarf aufklappen.
 - **Speicher** — Unter Einstellungen → Speicher sehen Sie, was Speicherplatz belegt, prüfen vorab die zu löschenden Einträge und entfernen sie einzeln oder über „Alles aufräumen“. Bei knappem freiem Speicherplatz pausieren außerdem neue Downloads sowie die Bild- und Videoerstellung.
-- **Statistiken** — Im neuen Fenster „Statistiken“ vergleichen Sie beliebte Modelle, Abonnements und Leistungswerte. Berücksichtigt werden nur Nutzer, die der einmaligen Abfrage „An der Statistik teilnehmen“ zustimmen (standardmäßig aus). Persönliche Daten, Chats, Code oder Dateien werden nicht erfasst, und jede Seite öffnet sich erst ab einer ausreichenden Teilnehmerzahl.
+- **Statistiken** — Im neuen Fenster „Statistiken“ vergleichen Sie beliebte Modelle, Abonnements und Leistungswerte; ein einmaliges Pop-up fragt nach der Teilnahme, rechnet bei Zustimmung Ihre letzten 7 Tage sofort mit ein und zeigt Werte ab dem ersten Teilnehmer an. Erfasst werden nur Nutzungszahlen – niemals persönliche Daten oder Inhalte von Chats, Code oder Dateien –, und die Teilnahme lässt sich jederzeit unter Einstellungen → Allgemein ausschalten, während Verbindungszahlen und App-Version unabhängig von einer Teilnahme gezählt werden.
 - **Eingabefeld-Layout** — Für PC und Smartphone sowie für „Neue Aufgabe“ und laufende Chats gibt es jetzt getrennte Layouts für das Eingabefeld. Wählen Sie unter Einstellungen → Eingabefeld aus Nutzung, Kontext, Uhrzeit, Projekt, Andere Unterhaltungen, PR, Ergebnisse, Zeitpläne und Studio; jedes Element öffnet sich direkt über dem Eingabefeld.
 - **Modus für separate Fenster** — Unterhaltungen, Terminal, Browser, Visualisieren, Studio und Einstellungen lassen sich jetzt in eigenen Fenstern öffnen – auch auf einem anderen Monitor. Ziehen Sie einen Tab oder Bereichstitel zum Öffnen heraus und zum Zurückholen wieder hinein; das Schließen eines abgelösten Terminal-Fensters beendet das Terminal (#420).
 - **Flexible Bereiche** — Bereiche wie „Dateien“ und „Nutzung“ lassen sich durch Ziehen ihrer Symbole oder Titel in Seitenleisten und geteilten Ansichten stapeln, neu anordnen und ablösen.
@@ -49,7 +49,7 @@ Mit dieser Version passen Sie das Eingabefeld auf PC und Smartphone frei an, öf
 - Terminalbefehle, die auf eine Eingabe warten (wie `sudo`, Passwörter oder `y/n`), erscheinen jetzt im selben Kartenstil wie Freigabekarten, sodass Sie direkt antworten können.
 - Updates mit neuen Funktionen öffnen nach der Aktualisierung einmalig ein kleines Pop-up mit den wichtigsten Neuerungen.
 - Pop-ups, Eingabefelder, Kontrollkästchen und Schaltflächen teilen sich jetzt auf PC und Smartphone ein einheitliches Erscheinungsbild.
-- Freigabekarten fragen jetzt in klaren Worten nach und zeigen zuerst den Befehl oder Inhalt an. PC und Smartphone stellen „Ablehnen“, „Immer erlauben“ und „Einmal zulassen“ nebeneinander dar und heben unumkehrbare Aktionen nicht mehr hervor.
+- Freigabekarten fragen jetzt in klaren Worten nach und zeigen zuerst den Befehl oder Inhalt an. Neben „Ablehnen“ und „Einmal zulassen“ erscheint je nach Anfrage höchstens eine Schaltfläche zum dauerhaften Erlauben wie „Für diese Unterhaltung erlauben“; unumkehrbare Aktionen werden nicht hervorgehoben.
 - PC-Sitzungen öffnen standardmäßig im Modus „Einzelner Tab“, um Arbeitsspeicher zu sparen; unter Einstellungen → Anzeige → Sitzungs-Tabs wechseln Sie zurück zu „Mehrere Tabs“.
 - Erneut geöffnete Unterhaltungen laden zuerst die sichtbaren Nachrichten, und die Smartphone-App zeigt während des Verbindens mit dem PC sofort die lokal verschlüsselt gespeicherte letzte Unterhaltung samt Chatliste an.
 - Bei lang laufenden Befehlen schaut der Agent ab und zu nach dem Stand und bleibt still, solange es nichts zu berichten gibt. Die Hintergrundliste zeigt Befehle erst nach 5 Sekunden an.
@@ -57,17 +57,21 @@ Mit dieser Version passen Sie das Eingabefeld auf PC und Smartphone frei an, öf
 - Im Bereich „Kontext“ entsprechen die Token-Werte je Abschnitt – sofern unterstützt – näher dem tatsächlichen Verbrauch und zeigen kein Näherungszeichen mehr vor den Zahlen.
 - Die Liste „Nutzung“ und Einstellungen → Anbieter teilen sich jetzt eine eigene Anbieterreihenfolge; ziehen Sie Anbieternamen zum Umsortieren.
 - Die automatische Skill-Auswahl liest jetzt bis zu 250 statt 100 Zeichen der Beschreibung jedes Skills (#570).
+- Studio auf dem Smartphone ist jetzt wie eine Unterhaltung aufgebaut, sammelt Werkzeuge für Größe, Auswahl und Aufräumen oben und zeigt große Bilder scharf statt unscharf an.
 
 ### Fehlerbehebungen
 
 - Die Abschlussanzeige für Agenten verschwand und tauchte wieder auf.
 - „Visualisieren“ ließ sich nicht mehr öffnen, nachdem die App lange gelaufen war.
 - Erinnerungen aus gelöschten Unterhaltungen blieben erhalten, sensible Werte erschienen in Ausgaben, und bei wiederholter Dokumentbearbeitung oder gemeinsam genutzten Terminal-Tabs verhielt sich die App uneinheitlich (#702).
+- Beim Beenden oder Aktualisieren der App gingen wartende Nachrichten in der Warteschlange verloren und ein aktives Ziel pausierte; beides läuft nach dem Neustart jetzt weiter (#705).
+- Beim Zurückholen gesendeter Nachrichten ins Eingabefeld gingen gleichnamige Anhänge verloren oder Bilddetails mischten sich in den Text.
 - In der Liste „Kontext“ erschien kurz ein Eintrag mit 0,0 % und verschwand wieder, sodass eine leere Lücke zurückblieb.
 - Einträge, die auf dem Smartphone unter Bots, Projekte, Zeitpläne, Webhooks oder Skills erstellt, bearbeitet oder gelöscht wurden, erschienen am PC (und umgekehrt) erst nach erneutem Öffnen der Ansicht; Änderungen sind jetzt sofort sichtbar.
-- Dropdown-Listen im integrierten Browser ließen sich nicht öffnen oder auswählen, und die Smartphone-Anzeige hakte bei langsamer Verbindung oder zeigte nach einem Tab-Wechsel weiter die vorherige Seite.
+- Dropdown-Listen im integrierten Browser ließen sich nicht öffnen oder auswählen, in die Adressleiste eingegebene `localhost`- oder IP-Adressen luden nicht, weil sie über `https` geöffnet wurden, und die Smartphone-Anzeige hakte bei langsamer Verbindung oder zeigte nach einem Tab-Wechsel weiter die vorherige Seite.
 - Unterhaltungen brachen mit einem Fehler ab, wenn mitten im Chat Anbieter, Konto oder Modell gewechselt wurden.
-- OpenAI-API-Schlüssel nicht verifizierter Organisationen schlugen bei Reasoning-Modellen fehl.
+- OpenAI-API-Schlüssel nicht verifizierter Organisationen schlugen bei Reasoning-Modellen fehl, und eigene Anbieter mit Googles OpenAI-kompatiblem Endpunkt scheiterten, sobald ein Gemini-Modell ein Tool nutzte.
+- Einige Nutzungskosten wurden falsch berechnet, darunter Websuchen, Audioeingaben, Schnellmodus, lange Grok-Fast-Anfragen und mit einem ChatGPT-Abo erstellte Bilder. Nachweislich falsche frühere Beträge – wie doppelt gezählte Websuchen oder ein falscher Tarif – werden ebenfalls einmalig korrigiert.
 - Im hellen Smartphone-Design waren Terminal-Tasten unlesbar, und das dunkle Design wurde nicht auf das Smartphone-Eingabefeld angewendet.
 - Beim Ändern der Fenstergröße, während eine lange Antwort geschrieben wurde oder wenn ein Tool oder eine Antwort endete, sprang die Leseposition, und nach leichtem Hochscrollen während einer Antwort bewegte sich der Text weiter.
 - In einem schmalen Fenster wurde die rechte Seite der Sitzungsliste abgeschnitten.
@@ -77,12 +81,13 @@ Mit dieser Version passen Sie das Eingabefeld auf PC und Smartphone frei an, öf
 - Bei der Rückkehr zur Smartphone-App blieben über dem Eingabefeld leere Lücken, wo Branch oder Dateien stehen sollten; durch Verbindungsabbruch unterbrochene Lesevorgänge werden jetzt wiederholt, statt Fehler anzuzeigen.
 - „Visualisieren“ auf Smartphones ließ sich nicht öffnen, während der PC Änderungen berechnete, überdeckte nach Abschluss einer Antwort einen anderen geöffneten Seitenbereich oder zeigte auf der Visualisieren-Karte in Smartphone-Unterhaltungen weder Bild noch Version an.
 - Auf dem Smartphone ließ sich „Markdown-Standardansicht“ unter Einstellungen → Allgemein nicht ändern.
-- Unter Windows überlappte eingegebener Text den Ordnerpfad am Zeilenanfang, nachdem ein Terminal an eine schmalere Stelle verschoben oder in der Breite geändert worden war.
+- Ein am Ende stehendes Terminal rutschte beim Ändern von Größe oder Zoom nach oben, und unter Windows überlappte eingegebener Text den Ordnerpfad am Zeilenanfang, nachdem ein Terminal an eine schmalere Stelle verschoben oder in der Breite geändert worden war.
 - Unter Windows stürzte die App nach längerer Bildverarbeitung ab (#699), und der Hintergrundprozess beendete sich, wenn Windows Speicher für einen neuen Thread verweigerte.
 - Unter macOS 15 stürzte der Hintergrundprozess beim Start ab, und Antworten ignorierten die bevorzugte macOS-Sprache – auch beim Start über das Dock (#695).
-- „Zeitpläne“ zeigte für einen frisch gespeicherten Zeitplan nicht die nächste Ausführungszeit an, und Commit-Zeiten im Verlauf der Quellcodeverwaltung erschienen immer auf Englisch.
+- „Zeitpläne“ zeigte für einen frisch gespeicherten Zeitplan nicht die nächste Ausführungszeit an, Commit-Zeiten im Verlauf der Quellcodeverwaltung erschienen immer auf Englisch, und koreanische Partikeln passten nicht zur Aussprache englischer Namen davor.
 - Nur lesende `gh api`-Befehle, deren Ausgabe an ein anderes Programm weitergeleitet wurde, fragten nach einer Löschfreigabe (#697).
-- Aus HTML erstellte Word-Dokumente hinterließen eine Prüf-PDF im selben Ordner (#338).
+- Aus HTML erstellte Word-Dokumente hinterließen eine Prüf-PDF im selben Ordner, und unter anderem Namen gespeicherte bearbeitete Dokumente ließen dort eine Arbeitskopie zurück (#338).
+- Agenten, die in einer eigenen Arbeitskopie des Projekts arbeiten, starteten nicht, wenn sich dessen Abhängigkeiten nicht installieren ließen.
 
 ## v1.5.9 - 2026-12-24
 

@@ -660,8 +660,11 @@ struct PromptTiming {
     settled: Duration,
     active_wall_start: Option<Instant>,
     active_parked: bool,
+    active_steered: bool,
     settled_wall: Option<(Instant, Instant)>,
     settled_any: bool,
+    /// A prompt that opened its own request settled without a measurement.
+    settled_unmeasured: bool,
     settled_spans_sends: bool,
 }
 
@@ -675,6 +678,13 @@ impl PromptTiming {
     fn start_prompt(&mut self, at: Instant) {
         self.active_wall_start = Some(at);
         self.active_parked = false;
+        self.active_steered = false;
+    }
+
+    /// A prompt that takes a parked one over: until it answers, the turn goes on under the usage of the prompts around it.
+    fn start_steered(&mut self, at: Instant) {
+        self.start_prompt(at);
+        self.active_steered = true;
     }
 
     fn park(&mut self) {
@@ -702,6 +712,7 @@ impl PromptTiming {
         }
         let wall_spans = self.active_parked || self.settled_any;
         self.active_parked = false;
+        self.settled_unmeasured |= usage.is_none() && !std::mem::take(&mut self.active_steered);
         self.settled_any = true;
         if wall_spans {
             self.settled_spans_sends = true;
@@ -722,18 +733,23 @@ impl PromptTiming {
 
     fn take_disposition(&mut self, parked_open_prompt: bool) -> crate::registry::accounted::StepDisposition {
         let settled_any = std::mem::take(&mut self.settled_any);
+        let settled_unmeasured = std::mem::take(&mut self.settled_unmeasured);
         let settled_spans_sends = std::mem::take(&mut self.settled_spans_sends);
         let settled_wall = self.settled_wall.take();
         if parked_open_prompt && !settled_any {
             return crate::registry::accounted::StepDisposition::ParkedOnly;
         }
         let wall = settled_spans_sends.then_some(settled_wall).flatten().map(|(start, end)| crate::registry::accounted::SettledWall::Monotonic { start, end });
+        if parked_open_prompt && settled_unmeasured {
+            return crate::registry::accounted::StepDisposition::Unmeasured { wall };
+        }
         crate::registry::accounted::StepDisposition::Settled { wall }
     }
 
     fn restore_settled(&mut self, prior: Self) {
         self.settled += prior.settled;
         self.settled_any |= prior.settled_any;
+        self.settled_unmeasured |= prior.settled_unmeasured;
         self.settled_spans_sends |= prior.settled_spans_sends;
         if let Some((start, end)) = prior.settled_wall {
             self.settled_wall = Some(match self.settled_wall {
@@ -1605,7 +1621,7 @@ impl AgyHost {
                         }
                     }
                 }
-                self.prompt_timing.start_prompt(steer_start);
+                self.prompt_timing.start_steered(steer_start);
                 self.reset_if_active_prompt_settled().await;
                 if self.active_prompt.is_none() {
                     for (parked, _) in parked_replies {
@@ -12351,6 +12367,27 @@ mod tests {
         assert_eq!(records[5], (9, None, Some(StepDisposition::Settled { wall: None })));
 
         host.shutdown().await;
+    }
+
+    /// A turn's own prompt that ends without a measurement stays a request of unknown usage; the prompts that took a parked
+    /// one over do not.
+    #[test]
+    fn a_step_that_parks_again_tells_an_unmeasured_request_from_the_end_of_a_parked_pause() {
+        use crate::registry::accounted::StepDisposition;
+
+        let mut timing = PromptTiming::default();
+        let start = Instant::now();
+        timing.start_prompt(start);
+        timing.park();
+        assert_eq!(timing.take_disposition(true), StepDisposition::ParkedOnly);
+        timing.settle_at(None, start + Duration::from_secs(3));
+        timing.start_steered(start + Duration::from_secs(2));
+        timing.park();
+        assert!(matches!(timing.take_disposition(true), StepDisposition::Unmeasured { wall: Some(_) }));
+        timing.settle_at(None, start + Duration::from_secs(5));
+        timing.start_steered(start + Duration::from_secs(4));
+        timing.park();
+        assert!(matches!(timing.take_disposition(true), StepDisposition::Settled { wall: Some(_) }));
     }
 
     #[tokio::test(start_paused = true)]

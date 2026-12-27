@@ -197,6 +197,8 @@ pub struct ResponsesDecoder {
     held_item: Option<u64>,
     /// The stream is a compatible route's, folded by Node's compatible events collector.
     compat: bool,
+    /// The usage is xAI's ([`count_outside_reasoning`]), which bills every step of a web search.
+    xai: bool,
     /// `state.model`: the model the response named (`response.created`, a terminal frame).
     model: Option<String>,
     /// Model last emitted through [`StreamEvent::ServedModel`], so early publication is not duplicated on completion.
@@ -318,6 +320,15 @@ fn usage_from(usage: &Value, service_tier: Option<&str>, compat: bool) -> Usage 
     }
 }
 
+/// xAI reports the reasoning beside the output, and bills both as output: its own total tells whether the output already
+/// holds it (<https://docs.x.ai/developers/rest-api-reference/inference/responses>).
+pub(crate) fn count_outside_reasoning(usage: &mut Usage) {
+    let total = usage.raw.as_ref().and_then(|raw| raw.get("total_tokens")).and_then(Value::as_u64);
+    let reasoning = usage.reasoning_tokens.unwrap_or(0);
+    if total == Some(usage.input_tokens.saturating_add(usage.output_tokens).saturating_add(reasoning)) {
+        usage.output_tokens += reasoning;
+    }
+}
 /// The cost the provider reports (xAI ticks, or a USD amount); never priced
 /// locally.
 fn billed_cost(usage: &Value) -> Option<UsdTicks> {
@@ -536,6 +547,7 @@ impl ResponsesDecoder {
             held_item: None,
             last_reasoning_summary: None,
             compat: false,
+            xai: false,
             model: None,
             served_emitted: None,
             label: String::new(),
@@ -1020,6 +1032,12 @@ impl ResponsesDecoder {
         self
     }
 
+    /// The stream of an xAI route.
+    pub fn xai_usage(mut self) -> Self {
+        self.xai = true;
+        self
+    }
+
     /// What a finished item does to the tool-in-flight state and the collected reasoning ids.
     fn settle_flight(&mut self, item: &Value) {
         let collector = self.collector();
@@ -1379,12 +1397,11 @@ impl ResponsesDecoder {
         }
         self.note_served_model(str_of(response, "model"), out);
         self.search_sources(response, out);
-        let service_tier = self.reported_tier(response);
         if !self.outcome.output_items.is_empty() {
             out.push(StreamEvent::ReasoningReplay(ProviderReplay { owner: self.replay_owner.clone(), items: Value::Array(self.outcome.output_items.clone()) }));
         }
-        if let Some(usage) = response.get("usage").filter(|u| u.is_object()) {
-            out.push(StreamEvent::Usage(usage_from(usage, service_tier, self.collector() == Collector::Compat)));
+        if let Some(usage) = self.response_usage(response) {
+            out.push(StreamEvent::Usage(usage));
         }
         if let Some(report) = &self.state {
             let response_id = response
@@ -1501,9 +1518,41 @@ impl ResponsesDecoder {
             .or_else(|| (self.collector() != Collector::Compat).then(|| response.get("serviceTier").and_then(Value::as_str)).flatten())
     }
 
+    /// The usage of a terminal frame, with the service tier and the web searches the response states outside it.
+    fn response_usage(&self, response: &Value) -> Option<Usage> {
+        let reported = response.get("usage").filter(|u| u.is_object())?;
+        let mut usage = usage_from(reported, self.reported_tier(response), self.collector() == Collector::Compat);
+        if self.xai {
+            count_outside_reasoning(&mut usage);
+        }
+        let searches = self.web_searches(response, reported);
+        if let Some(raw) = usage.raw.as_mut().and_then(Value::as_object_mut).filter(|_| searches > 0) {
+            raw.insert("tool_usage".into(), json!({ "web_search": { "num_requests": searches } }));
+        }
+        Some(usage)
+    }
+
+    /// The billed web searches the usage object does not count itself: the response's own count, else its finished calls.
+    /// OpenAI bills the searches only, not the pages opened or searched after one.
+    fn web_searches(&self, response: &Value, usage: &Value) -> u64 {
+        if usage.get("server_side_tool_usage_details").is_some_and(Value::is_object) {
+            return 0;
+        }
+        if let Some(count) = response.pointer("/tool_usage/web_search/num_requests").and_then(Value::as_u64) {
+            return count;
+        }
+        let billed = |item: &&Value| {
+            let action = item.pointer("/action/type").and_then(Value::as_str);
+            str_of(item, "type") == "web_search_call"
+                && str_of(item, "status") == "completed"
+                && (self.xai || !matches!(action, Some("open_page" | "find_in_page")))
+        };
+        self.outcome.output_items.iter().filter(billed).count() as u64
+    }
+
     fn billed(&self, mut err: ProviderError, response: &Value, with_model: bool) -> ProviderError {
-        if let Some(usage) = response.get("usage").filter(|u| u.is_object()) {
-            err.partial_usage = Some(Box::new(usage_from(usage, self.reported_tier(response), self.collector() == Collector::Compat)));
+        if let Some(usage) = self.response_usage(response) {
+            err.partial_usage = Some(Box::new(usage));
         }
         if with_model {
             let model = self.model.as_deref().or_else(|| Some(str_of(response, "model")).filter(|m| !m.is_empty()));
