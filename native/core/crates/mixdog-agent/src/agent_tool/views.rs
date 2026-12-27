@@ -11,6 +11,7 @@ use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 use mixdog_tools::orch::agent::JobRow;
 use mixdog_tools::orch::agent::ResponseActivityView;
+use mixdog_tools::orch::agent::TaskReport;
 use mixdog_tools::orch::agent::TaskResult;
 use mixdog_tools::orch::agent::TaskView;
 use mixdog_tools::orch::agent::WorkerRow;
@@ -108,6 +109,8 @@ pub struct WorkerFacts {
     pub client_host_pid: Option<u64>,
     /// `workerResultText`: the last assistant message, else the last handoff, else a placeholder.
     pub result_text: String,
+    /// The turn `result_text` is the kept result of; `None` when it was looked up in the messages.
+    pub result_turn: Option<String>,
 }
 
 /// The runtime state a progress read is a function of.
@@ -225,6 +228,7 @@ struct JobData {
     finished_at: Option<String>,
     error: Option<String>,
     result: Option<TaskResult>,
+    report: Option<TaskReport>,
     meta: JobMeta,
     turn_stage: Option<(TurnStage, i64)>,
     live_allowed: bool,
@@ -240,6 +244,7 @@ impl JobData {
             finished_at: s.finished_ms.map(iso_from_ms),
             error: s.error,
             result: s.result,
+            report: None,
             meta: s.meta,
             turn_stage: s.turn_stage,
             live_allowed,
@@ -442,6 +447,7 @@ impl JobViews {
         view.elapsed = elapsed_from_stamps(job.started_at.as_deref().unwrap_or_default(), job.finished_at.as_deref().unwrap_or_default(), now);
         if include_result {
             view.result = job.result.clone();
+            view.report = job.report.clone();
         }
         Job { task_id: job.task_id, session_id: meta.session_id.clone().filter(|s| !s.is_empty()), view }
     }
@@ -485,6 +491,7 @@ impl JobViews {
         let Some(session_id) = self.registry.resolve_tag_before_id(target, scope, opts).await? else { return Ok(None) };
         let Some(session) = self.workers.session(&session_id).await else { return Ok(None) };
         let status = worker_status(&session);
+        let report = session.result_turn.as_deref().zip(scope.caller_session_id.as_deref()).map(|(turn, reader)| self.turn_report(&session_id, turn, reader));
         Ok(Some(JobData {
             task_id: None,
             operation: "worker".to_owned(),
@@ -494,6 +501,7 @@ impl JobViews {
             finished_at: None,
             error: None,
             result: Some(TaskResult::Content(session.result_text.clone())),
+            report,
             meta: JobMeta {
                 tag: if session_id != target { Some(target.to_owned()) } else { session.tag.clone() },
                 session_id: Some(session_id),
@@ -508,6 +516,17 @@ impl JobViews {
             turn_stage: None,
             live_allowed: true,
         }))
+    }
+
+    /// What a read of the kept result of `turn` is to `reader` once no job of it is left. The report of a task the turn ran for
+    /// may tell more than that result, so the read leaves a receipt of its own and never the task's.
+    fn turn_report(&self, session_id: &str, turn: &str, reader: &str) -> TaskReport {
+        let ran = |work: &mixdog_core_api::work_provenance::LaunchProvenance| {
+            work.worker_session_id.as_deref() == Some(session_id) && work.worker_turn_id.as_deref() == Some(turn)
+        };
+        let tasks = self.board.provenance().map(|provenance| provenance.list_for_thread(reader)).unwrap_or_default();
+        let executions = std::iter::once(format!("agent-read:{session_id}:{turn}")).chain(tasks.into_iter().filter(ran).map(|work| work.task_id));
+        TaskReport { executions: executions.collect(), status: "completed".to_owned(), rest: String::new() }
     }
 }
 
@@ -827,6 +846,51 @@ mod route_sync_tests {
         assert_eq!(views.card(&spawning_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
         assert_eq!(views.card(&task_id, &lead("lead"), false).await.unwrap().view.response_activity, None);
         assert_eq!(workers.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// A read of a worker whose job left the board names the tasks its last turn ran for, by which the reader may have the result
+    /// already, and leaves a receipt that is not theirs. A task of another turn, or of another session's, is not among them.
+    #[tokio::test]
+    async fn a_read_without_a_job_names_the_tasks_of_the_turn_it_shows() {
+        use mixdog_core_api::work_provenance::{LaunchProvenance, WorkKind, WorkProvenance, WorkState};
+        mixdog_rt::testing::tokens();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let provenance = mixdog_store::work_provenance::WorkProvenanceStore::in_memory();
+        for (task, owner, turn) in [("task_old", "lead", "turn-1"), ("task_last", "lead", "turn-2"), ("task_foreign", "other", "turn-2")] {
+            let launched = LaunchProvenance {
+                task_id: task.into(),
+                kind: WorkKind::AgentTask,
+                origin_thread: owner.into(),
+                turn_id: None,
+                tool_call_id: None,
+                parent_task_id: None,
+                operation: None,
+                label: None,
+                worker_session_id: None,
+                worker_turn_id: None,
+                queued_id: None,
+                owns_worker_session: false,
+                promoted: false,
+                has_survivors: false,
+                host_pid: 0,
+                runtime_id: String::new(),
+                state: WorkState::Admitted,
+                admitted_at_ms: 0,
+                settled_at_ms: None,
+                completion_qid: None,
+            };
+            drop(provenance.admit(launched).await.unwrap());
+            provenance.bind_worker_turn(task, "sess_p", turn).await;
+        }
+        let board = JobBoard::new(clock.clone(), None, None);
+        board.set_provenance(provenance);
+        let facts = WorkerFacts { id: "sess_p".into(), result_text: "The answer.".into(), result_turn: Some("turn-2".into()), ..WorkerFacts::default() };
+        let views = JobViews::new(board, Arc::new(StubRegistry(vec![("pruned", "sess_p", "lead")])), Arc::new(StubWorkers::new(facts)), clock);
+        for target in [json!({ "tag": "pruned" }), json!({ "sessionId": "sess_p" })] {
+            let read = views.get_job_or_worker(&target, &lead("lead"), true).await.unwrap().view;
+            assert_eq!(read.report.expect("it shows a turn's result").executions, ["agent-read:sess_p:turn-2", "task_last"], "{target}");
+            assert_eq!(views.get_job_or_worker(&target, &lead("lead"), false).await.unwrap().view.report, None, "a status gives no result");
+        }
     }
 
     #[test]

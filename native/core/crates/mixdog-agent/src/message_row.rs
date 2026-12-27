@@ -575,6 +575,10 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
     if changed(&|w| w.compact_stub == m.compact_stub) {
         set_or_remove(&mut meta, "compactStub", m.compact_stub.as_ref().map(compact_stub_value));
     }
+    // Marked only as its row is first made: a row stored without the mark was sent without it.
+    if was.is_none() && (m.source == Some(Source::TaskNotification) || (m.typed && m.source == Some(Source::Steering))) {
+        meta.insert(mixdog_protocol::short_note::SENT_SHORT.into(), json!(true));
+    }
     if !any {
         return None;
     }

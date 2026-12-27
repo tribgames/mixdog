@@ -61,6 +61,14 @@
     "detail": "Running"
   },
   {
+    "says": "a read of a result the model has already",
+    "args": { "action": "read", "task_id": "bvonu4i" },
+    "result": "background task\ntask_id: task-call_9\nsurface: shell\nlabel: npm test\nstatus: completed\n\n(already given to you; task read with output:\"tail\" prints it again)",
+    "label": "Check result",
+    "summary": "npm test",
+    "detail": "Finished"
+  },
+  {
     "says": "a stopped agent the result alone tells, its tag spelled as an id is",
     "args": { "action": "cancel", "task_id": "builder" },
     "result": "status: completed\ntask_id: builder\ncancelled: agent/spawn",

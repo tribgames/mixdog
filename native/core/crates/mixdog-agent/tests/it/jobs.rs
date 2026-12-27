@@ -290,6 +290,37 @@ async fn agent_declined_cancel_report_while_delivering_is_undeliverable() {
     assert!(board.session_undeliverable("s_cancel", Some("t_cancel")));
 }
 
+/// A read of a cancelled job stands for its report only once the run has left what it left: until then the report is still to
+/// come, whichever tool read the job, and it is only ever the owner's.
+#[tokio::test]
+async fn a_read_before_a_cancelled_jobs_report_does_not_stand_for_it() {
+    use mixdog_agent::agent_tool::host::Tasks;
+    use mixdog_tools::exec::AgentTasks;
+    backend();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(Arc::new(TestClock(AtomicI64::new(1_000))), Some(Arc::new(ControlledNotices(tx))), None);
+    board
+        .register(NewJob {
+            task_id: Some("t1".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            notify_on_cancel: true,
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.set_report_appendix("t1", Arc::new(|_: Option<&str>| "Not done: tests".to_owned()));
+    board.cancel("t1", "stopped", CancelNotice::Default);
+    assert!(AgentTasks::reports_later(&board, "t1"));
+    assert_eq!(board.report_read("t1", "lead"), None);
+    board.settle_cancelled("t1", Some(TaskResult::Content("partial".into())));
+    let (id, _reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("the report goes out").unwrap();
+    assert_eq!(id, "t1");
+    assert_eq!((board.report_read("t1", "lead").as_deref(), board.report_read("t1", "other")), (Some("Not done: tests"), None));
+    let view = AgentTasks::view(&board, &ThreadId::from("lead"), "t1").expect("the owner's row");
+    assert!(view.text.ends_with("\n\npartial\n\nNot done: tests") && !view.head.contains("partial"), "{}", view.text);
+    assert!(!AgentTasks::reports_later(&board, "t1"));
+}
+
 #[test]
 fn agent_missing_board_record_is_undeliverable() {
     let (board, clock, scope) = lead_board();

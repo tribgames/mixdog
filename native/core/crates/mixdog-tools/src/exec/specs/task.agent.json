@@ -8,7 +8,7 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Manage background work by task_id: b… (shell), c… (tool call), or an agent's tag; sess_* rejected. Completions and check-ins arrive automatically as notifications that start your next turn—never poll or sleep; do other work while a task runs. When only waiting remains, report what is still running and end the turn; never state or predict a pending task's result. Read output only on a check-in or when asked for progress. Shell read defaults to new output (tail prioritized on completion); read also names the log file: read or grep it for omitted or live output.",
+  "description": "Manage background work by task_id: b… (shell), c… (tool call), or an agent's tag; sess_* rejected. Completions and check-ins arrive automatically as notifications that start your next turn—never poll or sleep; do other work while a task runs. When only waiting remains, report what is still running and end the turn; never state or predict a pending task's result. Read output only on a check-in or when asked for progress. Read gives only what no notice or read gave you yet (tail prioritized on completion); a shell read also names the log file: read or grep it for omitted or live output.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -31,7 +31,7 @@
           "new",
           "tail"
         ],
-        "description": "read: new (default) or tail (recent output without advancing cursor). Up to 10,000 chars shared across stdout/stderr; full logs preserved."
+        "description": "read: new (default) or tail (recent output again, without advancing cursor). Up to 10,000 chars shared across stdout/stderr; full logs preserved."
       }
     },
     "required": [

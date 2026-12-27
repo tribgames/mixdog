@@ -301,6 +301,10 @@ const BRACKETED_FIELD_LINE_RE = /^\[[a-z-]+:\s*[^\]]*\]$/i;
 export const ENVELOPE_TAG_LINE_RE =
   /^<\/?(?:final-answer|task-id|tool-use-id|output-file|result|status|summary|usage|total_tokens|tool_uses|duration_ms|worktree|worktreePath|worktreeBranch)[^>]*>$/i;
 
+// What a task or agent read says to the model in place of a result it already has: no result of the card's.
+export const ALREADY_GIVEN_LINE_RE =
+  /^\(already given to you; (?:task|agent) read with output:"tail" prints it again\)$/;
+
 function firstAgentResultLine(text) {
   const notification = parseTaskNotification(text);
   if (notification) return firstAgentResultLine(notification.result);
@@ -313,6 +317,7 @@ function firstAgentResultLine(text) {
     if (ENVELOPE_TAG_LINE_RE.test(trimmed)) continue;
     if (ENVELOPE_FIELD_LINE_RE.test(trimmed)) continue;
     if (BRACKETED_FIELD_LINE_RE.test(trimmed)) continue;
+    if (ALREADY_GIVEN_LINE_RE.test(trimmed)) continue;
     return truncateSingleLine(trimmed, AGENT_SURFACE_BRIEF_MAX);
   }
   return '';

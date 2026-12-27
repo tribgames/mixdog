@@ -582,8 +582,7 @@ pub struct SessionDeps {
     pub room_members: Arc<dyn RoomMemberEvents>,
     /// The rooms' side of the listing: `thread/read` of a room's log carries the room as its list row does.
     pub rooms: Arc<dyn thread_list::ListRooms>,
-    /// Released on user input or a deliverable notification, ending a passive `task wait` or
-    /// shell hold of the thread as today.
+    /// Released on user input, ending a passive shell hold of the thread.
     pub wakes: Arc<mixdog_tools::exec::WakeHub>,
     /// The session-search copy, written once per completed turn.
     pub search: Arc<dyn TurnIngest>,

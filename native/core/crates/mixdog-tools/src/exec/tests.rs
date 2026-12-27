@@ -695,6 +695,7 @@ impl crate::exec::AgentTasks for FakeAgentTasks {
             operation: "spawn".into(),
             status: self.status(),
             text: format!("background task\ntask_id: task_agent_1\nstatus: {}", self.status()),
+            head: "head".into(),
             images: Vec::new(),
         })
     }

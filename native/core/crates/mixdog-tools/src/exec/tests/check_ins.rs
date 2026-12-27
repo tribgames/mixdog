@@ -53,9 +53,6 @@ struct CheckInQueue {
 }
 
 impl super::super::wake::QueuedWake for CheckInQueue {
-    fn take_queued(&self, _: &ThreadId, _: Option<&str>) -> Option<super::super::WakeReason> {
-        None
-    }
     fn queued(&self, _: &ThreadId, execution_id: &str) -> Option<bool> {
         self.loaded.load(std::sync::atomic::Ordering::SeqCst).then(|| self.held.lock().unwrap().as_deref() == Some(execution_id))
     }

@@ -5374,17 +5374,9 @@ impl SessionActor {
             }
             return;
         }
-        let mut effects = Vec::new();
-        if live && origin.is_none() && self.run.is_some() {
-            let wake_task_id = mixdog_js::js_trim(&task_id);
-            let wake_task_id = (!wake_task_id.is_empty()).then(|| wake_task_id.to_owned());
-            effects.push(Effect::WakeNotification { qid: qid.clone(), task_id: wake_task_id });
-        }
-        effects.extend(acks(durable));
         let record = Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Enqueue, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
-        self.accept_record(record, Class::Normal, Display::None, Vec::new(), effects);
-        // A running turn takes the completion where it next takes its queue; once durable, a deliverable completion
-        // ends its passive waits so it reaches the turn now.
+        self.accept_record(record, Class::Normal, Display::None, Vec::new(), acks(durable));
+        // A running turn takes the completion where it next takes its queue.
         if live && self.run.is_none() {
             self.start_next_queued();
         }

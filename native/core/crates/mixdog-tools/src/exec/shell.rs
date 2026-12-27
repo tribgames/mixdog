@@ -98,7 +98,6 @@ use super::shell_choice::chosen_shell;
 use super::shell_choice::default_program;
 use super::snapshot::SnapshotRequest;
 use super::spill;
-use super::wake::WakeReason;
 use super::warning::place_warnings_after_status;
 use super::warning::prepend_warning;
 use crate::orch::util::spec_from_def;
@@ -133,8 +132,6 @@ pub(super) enum PromotionReason {
     Timeout,
     /// New user input.
     Input,
-    /// A queued task notification arrived.
-    Notification,
 }
 
 fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
@@ -142,7 +139,6 @@ fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
     match reason {
         PromotionReason::Timeout => format!("moved to background at timeout after {secs}s"),
         PromotionReason::Input => format!("moved to background on new user input after {secs}s"),
-        PromotionReason::Notification => format!("moved to background after {secs}s because a notification arrived (delivered to you now)"),
         PromotionReason::Background => "started in the background".to_owned(),
         PromotionReason::Threshold => format!("moved to background after the {secs}s hold"),
     }
@@ -961,7 +957,9 @@ fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> To
     }
     let mut output = text_output(prepend_warning(command, lines.join("\n")));
     // The task-report chain reads this meta: a reported turn's answer waits for this job's completion turn.
-    output.meta = Some(serde_json::json!({ "code": "shell-report", "executionId": job.id, "card": job.start_card() }));
+    let mut meta = mixdog_protocol::short_note::start_meta(&job.id);
+    meta["card"] = job.start_card();
+    output.meta = Some(meta);
     Ok(output)
 }
 
@@ -1782,8 +1780,8 @@ impl ShellTool {
         }
         let started = StartedCommand { runtime, ctx, job, command, analysis_command, rewrite_note, guard_note, tee_path, time_limit, background_limit };
         let job = &started.job;
-        // New user input (when the active caller can receive mid-turn steering) or a queued notification ends a foreground hold; an explicit `background: true` start is never labelled as ended by either.
-        let wait = (hold > 0 && !background).then(|| runtime.config.wake.begin_with_options(&ctx.thread_id, None, !ctx.options.ignore_user_input_wake));
+        // New user input ends a foreground hold when the active caller can receive it mid-turn; nothing else does before its time, and an explicit `background: true` start is never labelled as ended by it.
+        let wait = (hold > 0 && !background && !ctx.options.ignore_user_input_wake).then(|| runtime.config.wake.watch_user_input(&ctx.thread_id));
         let ends = hold_ends(hold, at_hold_end, ctx.options.answer_by);
         let hold_timer = async {
             match ends {
@@ -1804,10 +1802,10 @@ impl ShellTool {
                 None => std::future::pending::<()>().await,
             }
         };
-        let wait_released = async {
+        let new_input = async {
             match &wait {
-                Some(w) => w.released().await,
-                None => std::future::pending::<WakeReason>().await,
+                Some(wait) => wait.released().await,
+                None => std::future::pending().await,
             }
         };
         let reason = tokio::select! {
@@ -1844,12 +1842,9 @@ impl ShellTool {
                 return started.finish().await;
             }
             () = hold_timer => ends.map_or(PromotionReason::Threshold, |(_, reason)| reason),
-            wake = wait_released => match wake {
-                WakeReason::UserInput => PromotionReason::Input,
-                WakeReason::Notification(_) => PromotionReason::Notification,
-            },
+            () = new_input => PromotionReason::Input,
         };
-        // The hold's wake registration ends with the hold, before the promotion.
+        // The hold's watch ends with the hold, before the promotion.
         drop(wait);
         started.promote(lease, reason, env).await
     }

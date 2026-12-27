@@ -1852,17 +1852,21 @@ impl ExecRuntime {
         }
     }
 
-    /// The task ids of `owner`'s jobs whose completion this runtime can still deliver: the jobs it holds and those it adopted.
+    /// The task ids of `owner`'s jobs whose completion this runtime can still deliver or show: the jobs it holds, those it adopted,
+    /// and the finished ones of an earlier runtime whose record still answers a read ([`Self::kept`]).
     /// Answered once the start's [`Self::reconcile_lost_jobs`] has ended (until then a record an earlier runtime left running
     /// is owed too); `None` when that pass did not read and settle every such record: this runtime then never lists what it
     /// holds, for a record it missed is owed by the next start.
     pub async fn held_by(&self, owner: &ThreadId) -> Option<Vec<String>> {
         let mut ended = self.reconciled.subscribe();
         let whole = ended.wait_for(Option::is_some).await.ok().and_then(|whole| *whole)?;
-        whole.then(|| {
-            let mut held: Vec<String> = self.list(owner).iter().map(|job| job.id.clone()).collect();
-            held.extend(lock(&self.adopted).iter().filter(|(_, of)| *of == owner).map(|(id, _)| id.clone()));
-            held
-        })
+        if !whole {
+            return None;
+        }
+        let kept = self.kept_jobs(owner, &CancellationToken::new()).await;
+        let mut held: Vec<String> = kept.into_iter().filter(|kept| kept.end().is_some()).map(|kept| kept.id).collect();
+        held.extend(self.list(owner).iter().map(|job| job.id.clone()));
+        held.extend(lock(&self.adopted).iter().filter(|(_, of)| *of == owner).map(|(id, _)| id.clone()));
+        Some(held)
     }
 }

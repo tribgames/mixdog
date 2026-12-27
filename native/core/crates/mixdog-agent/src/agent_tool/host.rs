@@ -600,6 +600,11 @@ pub trait Tasks: Send + Sync {
     /// The agent `session_id` was closed or is gone (`lostResults.delete(sessionId)`): no result is lost by it or to it
     /// any more, nor by `owner`'s `tag` (either may be empty).
     fn forget_lost(&self, _session_id: &str, _tag: &str, _owner: &str) {}
+    /// What the report of the ended `task_id` tells beside its result, when a read by `reader` stands for that report: `reader` is
+    /// the session it goes to, and no report with more is still to come. `None` when the read does not.
+    fn report_read(&self, _task_id: &str, _reader: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The readers over the job board and the tag registry. Listing and lookup refresh the

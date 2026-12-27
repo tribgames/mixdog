@@ -35,6 +35,23 @@ test('failed effects do not claim success', () => {
   assert.equal(aggregate.detailLine, 'Failed');
 });
 
+test('a pointer to a result the model has already is no result of the card', () => {
+  const pointer = (tool) => `(already given to you; ${tool} read with output:"tail" prints it again)`;
+  const task = C(
+    'task',
+    { action: 'read', task_id: 'b1' },
+    `background task\ntask_id: b1\nsurface: shell\nlabel: npm test\nstatus: completed\n\n${pointer('task')}`
+  );
+  const agent = C(
+    'agent',
+    { action: 'read', tag: 'rev' },
+    `agent task: t\nstatus: completed\nagent: reviewer\n\n${pointer('agent')}`
+  );
+  assert.equal(task.backgroundMeta.hasResponse, false);
+  assert.deepEqual([task.resultSummary, task.detailLine], [null, 'Finished']);
+  assert.deepEqual([agent.resultSummary, agent.detailLine], [null, '']);
+});
+
 test('a description that says nothing leaves the command shown', () => {
   assert.equal(summarizeToolArgs('shell', { command: 'npm test', description: 'Run the tests' }), 'Run the tests');
   for (const description of [' \n', '', 3, null, { text: 'x' }]) {

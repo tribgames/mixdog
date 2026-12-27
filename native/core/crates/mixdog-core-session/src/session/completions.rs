@@ -126,7 +126,7 @@ pub fn card_meta(meta: Option<Value>, entries: &[Value]) -> Option<Value> {
 /// The input row of the turn a completion starts: stored as a task notification with its
 /// execution, never as the user speaking (`ask-queue.mjs` `tailTurnFor`/`queuedTurnInput`).
 pub fn input_row(entry: &Value) -> Value {
-    let mut meta = json!({ "source": MODE });
+    let mut meta = json!({ "source": MODE, mixdog_protocol::short_note::SENT_SHORT: true });
     if let Some(execution) = execution(entry) {
         meta["execution"] = execution;
     }
@@ -248,8 +248,8 @@ mod tests {
             let id = meta["transcript"]["messageId"].as_str().expect("a message id").to_owned();
             assert!(id.strip_prefix("msg_").is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit())), "{id}");
             meta["transcript"]["messageId"] = json!("ID");
-            assert_eq!(meta.as_object().unwrap().keys().collect::<Vec<_>>(), ["transcript", "source", "execution"]);
-            assert_eq!(meta, json!({ "transcript": transcript, "source": "task-notification", "execution": execution }));
+            assert_eq!(meta.as_object().unwrap().keys().collect::<Vec<_>>(), ["transcript", "source", "short", "execution"]);
+            assert_eq!(meta, json!({ "transcript": transcript, "source": "task-notification", "short": true, "execution": execution }));
             assert_eq!(meta["transcript"].as_object().unwrap().keys().next().map(String::as_str), Some("messageId"));
         };
         let one = json!({ "surface": "agent", "id": "t1", "status": "completed" });

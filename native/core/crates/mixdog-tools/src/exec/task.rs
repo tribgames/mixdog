@@ -31,6 +31,9 @@ use crate::orch::util::spec_from_def;
 /// The answer to the removed blocking `task wait`: what the model does instead.
 const WAIT_REMOVED: &str = "Error: task action \"wait\" was removed. Completions and check-ins arrive automatically as a task notification that starts your next turn: say what is still running and end the turn instead of waiting.";
 
+/// What a read shows in place of a result the conversation holds already.
+pub(super) const ALREADY_GIVEN: &str = "(already given to you; task read with output:\"tail\" prints it again)";
+
 /// One agent task of the caller as `task list` shows it (`renderBackgroundTaskList`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct AgentTaskRow {
@@ -48,6 +51,8 @@ pub struct AgentTaskView {
     /// `running`, or how it ended.
     pub status: String,
     pub text: String,
+    /// `text` without the result.
+    pub head: String,
     /// What its result holds beside the text (a tool call's images), given after it.
     pub images: Vec<ToolPart>,
 }
@@ -77,7 +82,11 @@ pub trait AgentTasks: Send + Sync {
     }
     /// The actual cancellation transition, or `None` when `owner` has no such task.
     fn cancel(&self, owner: &mixdog_protocol::ThreadId, task_id: &str, reason: &str) -> Option<AgentTaskCancellation>;
-    /// A terminal read is the consumer's ACK.
+    /// Whether the task's report is still to come: a read shows less than it and does not stand for it.
+    fn reports_later(&self, _task_id: &str) -> bool {
+        false
+    }
+    /// The result reached its owner: it is not announced any more.
     fn acknowledge(&self, task_id: &str);
 }
 
@@ -270,38 +279,58 @@ async fn kept_task(runtime: &ExecRuntime, ctx: &ToolContext, (id, kept): (&str, 
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 fn task_completion(text: String, id: &str, status: &str) -> ToolOutcome {
-    Ok(ToolOutput {
-        parts: vec![ToolPart::Text(text)],
-        meta: Some(serde_json::json!({ "code": "task-completion", "executionId": id, "status": status })),
-        ..ToolOutput::default()
-    })
+    Ok(ToolOutput { parts: vec![ToolPart::Text(text)], meta: Some(mixdog_protocol::short_note::completion_meta(id, status)), ..ToolOutput::default() })
 }
 
 /// `led`: the caller leads the agent whose task it is. Its read shows the recent output and changes nothing of what the agent
 /// itself has read or is still to be told.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn read_task(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, tail: bool, led: bool) -> ToolOutcome {
-    let tail = tail || led;
     let left = runtime.left_running(std::slice::from_ref(&job), &ctx.cancel).await.pop().flatten();
+    // The answer of a cancelled call may reach nobody: it shows what is there and counts for nothing, as a lead's look.
+    let peek = led || ctx.cancel.is_cancelled();
+    // The conversation's own record says whether the result reached it: a notice or an earlier read may not have.
+    let told = if peek { None } else { runtime.config.wake.delivered(&ctx.thread_id, &job.id) };
+    let owed = told == Some(false);
     let status = job.status();
     let running = status == JobStatus::Running;
-    let pending = if !running && !tail { job.pending_completion_output() } else { None };
-    let body = if job.survivors { Some(job.survivor_body(tail)) } else { pending }
-        .unwrap_or_else(|| job.read_output(ReadOptions { tail, terminal: !running, ..ReadOptions::default() }));
+    // A survivors task holds the output of its command where that was a task itself.
+    let holds_result = if job.survivors { job.keeps_output() } else { !running };
+    let given = told == Some(true) && holds_result && !tail;
+    let tail = tail || peek;
+    let pending = if !running && !tail { job.pending_completion_output(owed) } else { None };
+    let body = if given {
+        Some(ALREADY_GIVEN.to_owned())
+    } else if job.survivors {
+        Some(job.survivor_body(tail, owed))
+    } else {
+        pending
+    }
+    .unwrap_or_else(|| job.read_output(ReadOptions { tail, terminal: !running, ..ReadOptions::default() }));
     let silence = if running && !job.survivors { job.silence_note(runtime.now_ms()) } else { None };
     let rendered = job.render_with(false, Some(&body), silence.as_deref(), left.as_deref());
-    if !running && !led {
+    if !running && !peek {
         job.acknowledge();
-        runtime.config.wake.clear_notification(&ctx.thread_id, &job.id);
         return task_completion(rendered, &job.id, status.as_str());
+    }
+    if running && owed && holds_result {
+        return task_completion(rendered, &job.id, job.shown_status().as_str());
     }
     seen(TASK_VIEW, &job.id, rendered)
 }
 
 /// `executeTaskTool` for a task of the agent tool (`task-tool.mjs:466-514`, the non-shell branches): a read shows it, a cancel
-/// stops it.
+/// stops it. A read shows a result the conversation holds already only when asked for its `tail`.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-fn agent_task(runtime: &ExecRuntime, tasks: &dyn AgentTasks, ctx: &ToolContext, (id, name): (&str, &str), view: AgentTaskView, action: &str) -> ToolOutcome {
+fn agent_task(
+    runtime: &ExecRuntime,
+    tasks: &dyn AgentTasks,
+    ctx: &ToolContext,
+    (id, name): (&str, &str),
+    view: AgentTaskView,
+    action: &str,
+    tail: bool,
+) -> ToolOutcome {
     if action == "cancel" {
         return match tasks.cancel(&ctx.thread_id, id, "cancelled by task control") {
             Some(AgentTaskCancellation::Cancelled { operation }) => {
@@ -312,14 +341,21 @@ fn agent_task(runtime: &ExecRuntime, tasks: &dyn AgentTasks, ctx: &ToolContext, 
             None => not_found(name),
         };
     }
-    let AgentTaskView { status, text: rendered, images, .. } = view;
-    let answer = if status == "running" {
-        seen(TASK_VIEW, id, rendered)
-    } else {
+    let AgentTaskView { status, text: rendered, head, images, .. } = view;
+    if status == "running" {
+        return seen(TASK_VIEW, id, rendered);
+    }
+    // The answer of a cancelled call may reach nobody, and a report still to come tells more: neither read counts.
+    let peek = ctx.cancel.is_cancelled() || tasks.reports_later(id);
+    let told = if peek { None } else { runtime.config.wake.delivered(&ctx.thread_id, id) };
+    // Until the conversation holds this answer its task still announces the result.
+    if !peek && told != Some(false) {
         tasks.acknowledge(id);
-        runtime.config.wake.clear_notification(&ctx.thread_id, id);
-        task_completion(rendered, id, &status)
-    };
+    }
+    if !tail && told == Some(true) {
+        return task_completion(format!("{head}\n\n{ALREADY_GIVEN}"), id, &status);
+    }
+    let answer = if peek { seen(TASK_VIEW, id, rendered) } else { task_completion(rendered, id, &status) };
     answer.map(|mut output| {
         output.parts.extend(images);
         output
@@ -592,7 +628,7 @@ impl TaskTool {
                 let led = job.owner != ctx.thread_id;
                 read_task(&self.runtime, ctx, job, tail, led).await
             }
-            Named::Row(tasks, own, view) => agent_task(&self.runtime, tasks.as_ref(), ctx, (&own, id), view, &action),
+            Named::Row(tasks, own, view) => agent_task(&self.runtime, tasks.as_ref(), ctx, (&own, id), view, &action, tail),
             Named::Kept(kept) => kept_task(&self.runtime, ctx, (id, kept), action == "cancel", tail).await,
         }
     }

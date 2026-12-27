@@ -1702,30 +1702,15 @@ impl SessionDirectory {
         }));
         struct SessionQueuedWake(std::sync::Weak<DirInner>);
         impl mixdog_tools::exec::QueuedWake for SessionQueuedWake {
-            fn take_queued(&self, thread: &ThreadId, waited_task_id: Option<&str>) -> Option<mixdog_tools::exec::WakeReason> {
-                let handle = self.0.upgrade()?.loaded(thread)?;
-                lock(&handle.cell.wake).take_queued(waited_task_id)
-            }
-
-            fn take_queued_notification(&self, thread: &ThreadId, waited_task_id: Option<&str>) -> Option<Option<String>> {
-                let handle = self.0.upgrade()?.loaded(thread)?;
-                lock(&handle.cell.wake).take_queued_notification(waited_task_id)
-            }
-
-            fn has_notification(&self, thread: &ThreadId) -> bool {
-                self.0.upgrade().and_then(|dir| dir.loaded(thread)).is_some_and(|handle| lock(&handle.cell.wake).has_notification())
-            }
-
-            fn acknowledge(&self, thread: &ThreadId, task_id: &str) {
-                if let Some(handle) = self.0.upgrade().and_then(|dir| dir.loaded(thread)) {
-                    lock(&handle.cell.wake).acknowledge(task_id);
-                }
-            }
-
             fn queued(&self, thread: &ThreadId, execution_id: &str) -> Option<bool> {
                 let qid = mixdog_store::completion_receipts::queue_id(execution_id, "");
                 let handle = self.0.upgrade()?.loaded(thread)?;
                 Some(handle.cell.queued.load().contains(&qid))
+            }
+
+            fn delivered(&self, thread: &ThreadId, execution_id: &str) -> Option<bool> {
+                let handle = self.0.upgrade()?.loaded(thread)?;
+                Some(mixdog_store::completion_receipts::delivered(&**handle.cell.header.load(), execution_id))
             }
 
             fn agent_left(&self, thread: &ThreadId) -> bool {

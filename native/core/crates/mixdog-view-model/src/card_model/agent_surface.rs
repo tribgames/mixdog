@@ -11,6 +11,7 @@ use mixdog_js::number_to_string;
 use serde_json::Value;
 
 use crate::errors::err_text::background_task_failure_status_label;
+use crate::results::summary::is_already_given;
 use crate::tool_primitives::field;
 use crate::tool_primitives::picked_text;
 use crate::tool_primitives::text_or_empty;
@@ -131,7 +132,7 @@ fn envelope_has_response_line(text: &str) -> bool {
             saw_blank = true;
             continue;
         }
-        if AGENT_RESULT_LINE.is_match(trimmed) || NULLISH_LINE.is_match(trimmed) || ENVELOPE_TAG.is_match(trimmed) {
+        if AGENT_RESULT_LINE.is_match(trimmed) || NULLISH_LINE.is_match(trimmed) || ENVELOPE_TAG.is_match(trimmed) || is_already_given(trimmed) {
             continue;
         }
         if !saw_blank && ENVELOPE_HEAD_FIELD.is_match(trimmed) {

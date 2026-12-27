@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// A finished tool call that is still on its board can be read again: its owner's receipt of it is held with those of the agents
+/// and the commands.
+#[tokio::test]
+async fn a_background_tool_call_on_its_board_holds_its_receipt() {
+    use crate::session::completion_holders::{HeldCompletions, Holding, ProducerHolds};
+    use mixdog_agent::agent_tool::board::{Completion, JobBoard, JobOwner, NewJob};
+    let (rig, dir) = (Rig::new(), tempfile::tempdir().unwrap());
+    let shells = crate::session::undo_work_tests::exec_runtime(dir.path(), None);
+    shells.reconcile_lost_jobs(Arc::new(|_| false)).await;
+    let clock = Arc::new(crate::session::SystemClock);
+    let calls = JobBoard::of_tool_calls(clock.clone(), None);
+    let owner = JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() };
+    calls.register(NewJob { task_id: Some("task_call_1".into()), operation: "media".into(), owner, ..NewJob::default() }).unwrap();
+    calls.complete("task_call_1", Completion::new("completed"));
+    let holds = ProducerHolds { registry: Arc::new(rig.registry()), board: JobBoard::new(clock, None, None), calls, shells };
+    assert_eq!(holds.held(&"lead".into()).await, Holding::Held(vec!["task_call_1".to_owned()]));
+    assert_eq!(holds.held(&"other".into()).await, Holding::Held(Vec::new()));
+}
+
 /// A row kept for a session deleted while the core runs lives on as Node's does. Node's index file keeps it
 /// (`gone-rows.mjs:214-226`, `forgetDeletedSession` takes only settled rows); `notifyRestartFailures` (`restart-notify.mjs:136`,
 /// run at start and on each restart settlement, `agent-tool.mjs:103-105`, `:408-409`) tells its owner once and stamps it; and
