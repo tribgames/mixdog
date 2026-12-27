@@ -159,8 +159,8 @@ test('the rows, turn keys, failed turns and turn index carried on through a sess
         `rows, ${where}`
       );
       assert.deepEqual(
-        [carried.currentTurnKey, carried.previousRowWasUser, carried.itemCount, carried.endsWithFoldedCompletion],
-        [fresh.currentTurnKey, fresh.previousRowWasUser, fresh.itemCount, fresh.endsWithFoldedCompletion],
+        [carried.currentTurnKey, carried.itemCount, carried.endsWithCompletion],
+        [fresh.currentTurnKey, fresh.itemCount, fresh.endsWithCompletion],
         `projection state, ${where}`
       );
       for (const probe of [items.at(-1)?.id, items[0]?.id, 'u1', 't2', 'absent']) {

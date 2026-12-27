@@ -94,7 +94,6 @@ test('the rows shown while a turn runs: the settled rows an event brings and the
       const settled = {
         rows,
         currentTurnKey: 'steered-away',
-        previousRowWasUser: false,
         itemCount: rows.length,
         openTurnKey: 'steered-away',
         afterEndTurnKey: '',

@@ -301,7 +301,6 @@ test('parking a transcript at zero height keeps the live reply and question choi
       _tag: 'AssistantPart',
       key: 'reply',
       turnKey: 'live',
-      active: true,
       live: true,
       item: { kind: 'assistant', text: 'Writing' },
     },

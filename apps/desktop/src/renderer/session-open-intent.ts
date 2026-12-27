@@ -47,8 +47,8 @@ function prepareSessionRows(sessionId: string): void {
     turnKeys,
     failedTurns: new Set(lane.failedTurnKeys || []),
   });
-  const style = isAgentChatSession(sessionId) ? 'full' : getReplyStyle();
-  const shown = createTurnFolder()(rows, { style, chosen: new Map(chosenWorkOf(sessionId)), waits: false });
+  const folds = !isAgentChatSession(sessionId) && getReplyStyle() !== 'full';
+  const shown = createTurnFolder()(rows, { folds, chosen: new Map(chosenWorkOf(sessionId)), waits: false });
   const mounted = rowsMountedAtEnd(sessionId, shown);
   prepareMarkdownAsts(mounted.map(settledReplyText));
   for (const row of mounted) {

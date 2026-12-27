@@ -628,10 +628,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-body p {
   margin: 0 0 14px;
 }
-/* Turn rhythm: the LAST paragraph's bottom margin stacked on the thread's
-   16px row gap and read as a two-line hole between turns — collapse
-   it so turn-to-turn spacing is the single 16px gap. A reply's paragraph is
-   alone in its `.markdown-unit`, so only the reply's last one is reset
+/* The LAST paragraph has no margin under it: the space to the row below is that row's own step or the turn gap. A
+   reply's paragraph is alone in its `.markdown-unit`, so only the reply's last one is reset
    (22-markdown.css). */
 .message-body p:last-child:not(.markdown-unit > p) {
   margin-bottom: 0;
@@ -639,8 +637,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message {
   position: relative;
 }
-/* Hover meta overlays float over the 16px gap; lift the hovered message (and
-   its virtual row) above the next sibling so the actions stay clickable. */
+/* The hovered or focused message, and its virtual row, stand above the rows after them. */
 .message:hover,
 .message:focus-within {
   z-index: 1;
@@ -648,11 +645,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .transcript-virtual-row:hover,
 .transcript-virtual-row:focus-within {
   z-index: 1;
-}
-.message:focus-visible {
-  border-radius: var(--mx-radius-md);
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 4px;
 }
 /* No content-visibility on settled rows: the transcript is already
    virtualized, and the 88px intrinsic placeholder made off-screen rows paint
@@ -697,12 +689,9 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   outline: 2px solid var(--mx-focus);
   outline-offset: 2px;
 }
-.message-actions[data-copied="true"],
-.message-actions.copied {
+.message-actions[data-copied="true"] {
   color: var(--mx-text);
 }
-/* A user prompt carries NO footer (see TranscriptView): the clock + copy row
-   below the bubble is gone, so no .message-meta-line grammar lives here. */
 .response-footer {
   /* The list moves it down by the part of a device pixel its reply ends short of one (transcript-list-geometry.ts). */
   position: relative;
@@ -813,8 +802,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 .message.assistant:hover .response-footer .message-actions,
 .message.assistant:focus-within .response-footer .message-actions,
-.transcript-live-part:hover ~ [data-height-seat] .response-footer-trailing .message-actions,
-.transcript-live-part:focus-within ~ [data-height-seat] .response-footer-trailing .message-actions,
 .response-footer-trailing:hover .message-actions,
 .response-footer-trailing:focus-within .message-actions,
 .message.assistant .response-footer .message-actions:hover,

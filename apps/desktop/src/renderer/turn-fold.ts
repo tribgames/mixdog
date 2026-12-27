@@ -1,4 +1,3 @@
-import type { ReplyStyle } from '../shared/reply-style';
 import { type Handoff, handoffLinesAt, handoffPlaces, taskReportIsQuiet } from './agent-chat-place';
 import { holdsAskUser, toolCallsOf } from './ask-user-record';
 import type { TranscriptItem } from './desktop-types';
@@ -187,7 +186,8 @@ type Entry = { row: Row; does: 'work' | 'text' | 'kept' | 'aside' };
 type Part = { entries: Entry[]; row?: undefined } | { entries?: undefined; row: Row; divides: boolean };
 
 export interface TurnFoldInput {
-  style: ReplyStyle;
+  /** false: the rows stay as they are. */
+  folds: boolean;
   /** What the reader opened or shut, by the keys of the rows behind the line. */
   chosen: ReadonlyMap<string, boolean>;
   /** The reader is at something above the end: what he sees of the last turn stays until he is back. */
@@ -499,8 +499,8 @@ const NO_KEYS: ReadonlySet<string> = new Set();
 /** Folds a pane's rows, carried on from the ones it folded before: the runs before the first row that changed stand. */
 export function createTurnFolder() {
   let prior: Folded | null = null;
-  return (rows: Rows, { style, chosen, waits, compacting, rest = false }: TurnFoldInput): Rows => {
-    if (style === 'full') {
+  return (rows: Rows, { folds, chosen, waits, compacting, rest = false }: TurnFoldInput): Rows => {
+    if (!folds) {
       prior = null;
       return rows;
     }

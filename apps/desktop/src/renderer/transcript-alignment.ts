@@ -288,7 +288,7 @@ function findTranscriptAlignment(
 ): AlignmentCandidate | null {
   const shorter = incoming.length < previous.length;
   const source = transcriptSourceAlignment(previous, incoming);
-  const signatures = new WeakMap<TranscriptItem, string>();
+  const signatures = new Map<TranscriptItem, string>();
   const signature = (item: TranscriptItem): string => {
     let value = signatures.get(item);
     if (value === undefined) {

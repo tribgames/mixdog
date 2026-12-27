@@ -471,7 +471,6 @@ const turnRows = (paths, checkpointId = 'cp') => [
     key: 'u',
     turnKey: 't',
     item: { kind: 'user', id: checkpointId, text: 'do it' },
-    attachedUser: false,
   },
   ...paths.map((path, at) => ({
     _tag: 'ToolActivity',
@@ -532,7 +531,6 @@ test("a turn's own records name the files it changed: the write calls of its own
       key: 'u0',
       turnKey: 't0',
       item: { kind: 'user', id: 'p0', text: 'before' },
-      attachedUser: false,
     },
     {
       _tag: 'ToolActivity',
@@ -920,7 +918,6 @@ test('recordedTurnChanges resolves relative tool writes from another cwd as outs
       key: 'u',
       turnKey: 't',
       item: { kind: 'user', id: 'cp', text: 'build preview' },
-      attachedUser: false,
     },
     {
       _tag: 'ToolActivity',
