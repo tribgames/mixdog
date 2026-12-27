@@ -196,6 +196,8 @@ export const DIRECT_KEYS = {
     'readActivityRailPins',
     'updateActivityRailPins',
     'subscribeActivityRailPins',
+    'updateActivityRailLayout',
+    'activityRailMovesAll',
     'notifyProviderModelsChanged',
     'subscribeProviderModelsChanged',
     'setNotificationVolume',

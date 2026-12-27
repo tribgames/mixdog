@@ -318,8 +318,10 @@ html[data-mixdog-skin] :is(.workbench-side-panel[data-side="left"], .main-panel)
 :root[data-mixdog-skin] .activity-rail {
   color: var(--mx-skin-chrome-muted);
 }
-:root[data-mixdog-skin] .activity-rail > button:is(:hover, :focus-visible, .selected, .is-active),
-:root[data-mixdog-skin] .workbench-side-icon-bar.is-vertical > button:is(:hover, .active) {
+:root[data-mixdog-skin] .activity-rail > button:is(:hover, :focus-visible),
+:root[data-mixdog-skin]
+  .workbench-side-icon-bar.is-vertical
+  > button:is(:hover, :focus-visible, .active, .is-active):not(.rail-update-slot) {
   color: var(--mx-skin-chrome-ink);
 }
 :root[data-mixdog-skin] .workspace-tab {

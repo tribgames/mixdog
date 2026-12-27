@@ -37,6 +37,7 @@ listed and no longer exists. `node scripts/regress-clients.mjs --list-mobile-imp
 - `apps/desktop/src/renderer/remote-shim-payload-limit.ts`
 - `apps/desktop/src/renderer/remote-ui-projection.ts`
 - `apps/desktop/src/renderer/remote-webrtc-stats.ts`
+- `apps/desktop/src/shared/activity-rail-layout.ts`
 - `apps/desktop/src/shared/activity-rail-pins.ts`
 - `apps/desktop/src/shared/browser-page-control.ts`
 - `apps/desktop/src/shared/browser-permission-policy.ts`

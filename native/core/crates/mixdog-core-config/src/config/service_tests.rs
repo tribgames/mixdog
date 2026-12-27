@@ -201,6 +201,12 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
         json!({ "path": "desktop.replyStyle", "value": "answer", "announce": "desktop" }),
         json!({ "path": "agent.autoClear.enabled", "value": false }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions", "agents"] }),
+        json!({ "path": "desktop.activityRailLayout", "value": {
+            "upper": ["usage", "sessions", "agents", "schedules", "workflows", "projects", "extensions", "skills", "source-control", "search", "webhooks", "studio"],
+            "lower": ["statistics", "settings"],
+            "hidden": ["search"],
+            "revision": config.activity_rail_pins().unwrap().revision + 1,
+        } }),
         json!({ "path": "desktop.diskNoticeDismissedAt", "value": 1_800_000_000_000_i64 }),
         json!({ "path": "desktop.diskNoticeDismissedAt", "value": { "volume": "C:", "at": 1_800_000_000_000_i64 } }),
         json!({ "path": "desktop.statsAsked", "value": true }),

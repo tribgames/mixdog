@@ -35,6 +35,8 @@ pub mod keys {
     pub const QUOTA_AUTO_RESUME: &str = "quotaAutoResume";
     pub const DESKTOP: &str = "desktop";
     pub const DESKTOP_ACTIVITY_RAIL_PINS: &str = "desktop.activityRailPins";
+    /// Every activity rail item's section, place and visibility; written with the pins, under their revision.
+    pub const DESKTOP_ACTIVITY_RAIL_LAYOUT: &str = "desktop.activityRailLayout";
     pub const DESKTOP_NOTIFICATION_VOLUME: &str = "desktop.notificationVolume";
     pub const DESKTOP_ZOOM: &str = "desktop.zoom";
     pub const DESKTOP_BROWSER_PERMISSIONS: &str = "desktop.browserPermissions";

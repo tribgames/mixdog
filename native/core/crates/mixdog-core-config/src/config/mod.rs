@@ -32,6 +32,7 @@
 //! | `mixdog-scm` `service.rs` `github/status` | a phone cannot refresh | Node's phone call took no arguments |
 //! | `mixdog-tools` `orch/status.rs` `tools/toolsStatus` | snapshot for `Local` only (a window is `Local`, or `Ssh` and refused as before) | a remote origin gets the plain readout |
 
+mod activity_rail;
 pub mod agent_routes;
 mod agent_store;
 mod canonical;
@@ -1184,7 +1185,11 @@ impl Shared {
             }));
         }
         if matches!(key.kind, schema::Kind::Pins) {
-            return write_pins(doc, &edit.value, edit.mode, path);
+            let pins = schema::normalize_pins(&edit.value).expect("accepted by the key schema");
+            return activity_rail::write_pins(doc, &pins, edit.mode, path);
+        }
+        if matches!(key.kind, schema::Kind::RailLayout) {
+            return activity_rail::write_layout(doc, &edit.value);
         }
         if matches!(key.kind, schema::Kind::MarkdownView) {
             if edit.mode != ConfigWriteMode::InitializeIfMissing || get_in(doc, &parts).is_none() {
@@ -1245,21 +1250,4 @@ fn epoch_ms() -> i64 {
         Ok(since) => since.as_millis() as i64,
         Err(before) => -(before.duration().as_millis() as i64),
     }
-}
-/// `desktop.activityRailPins`: the revision is assigned inside the write transaction; the default list is never stored, the
-/// revision alone keeps ordering.
-fn write_pins(doc: &mut Doc, value: &Value, mode: ConfigWriteMode, path: &str) -> Result<(), ConfigError> {
-    let pins = schema::normalize_pins(value).expect("accepted by the key schema");
-    let previous = desktop::activity_rail_pins(get_in(doc, &["desktop", "activityRailPins"]));
-    if mode == ConfigWriteMode::InitializeIfMissing && previous.is_some() {
-        return Ok(());
-    }
-    let revision = previous.map_or(0, |p| p.revision) + 1;
-    if revision > (1 << 53) - 1 {
-        return Err(ConfigError::InvalidParams { path: path.to_owned(), expected: "Activity rail pin revision is exhausted.".into() });
-    }
-    let is_default = pins == schema::DEFAULT_ACTIVITY_RAIL_PINS;
-    let stored = if is_default { serde_json::json!({ "revision": revision }) } else { serde_json::json!({ "pins": pins, "revision": revision }) };
-    set_in(doc, &["desktop", "activityRailPins"], stored);
-    Ok(())
 }

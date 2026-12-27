@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopSettingKey } from '../shared/contract-settings';
 import { beginBootSurface, reportBootSurfaceReady } from './boot-metrics';
 import { useBotOrder } from './bot-order-store';
 import { REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
-import { usagePinRowHeight, usagePinVisibleCount } from './rail-usage-pin-room';
+import { usagePinBlockHeight, usagePinRowHeight, usagePinVisibleCount } from './rail-usage-pin-room';
 import { useUsageAccountPools } from './usage-account-pools';
 import type { UsageApi, UsageDashboardSnapshot } from './usage-dashboard-store';
 import {
@@ -273,14 +273,9 @@ function useRailPrefs(enabled: boolean) {
 /** Keep pin restoration and its measured first frame in one owner. */
 export function useUsageRailPin(
   snapshot: UsageDashboardSnapshot,
-  refs: {
-    rail: RefObject<HTMLElement | null>;
-    nav: RefObject<HTMLElement | null>;
-    settings: RefObject<HTMLElement | null>;
-  },
   enabled: boolean,
-  /** Height of rail cells below the destinations besides Settings (the update slot). */
-  extraHeight = 0,
+  /** What the rail leaves the block, its other cells taken off (unmeasured: any height). */
+  room = Number.POSITIVE_INFINITY,
   api?: UsageApi
 ) {
   const {
@@ -351,36 +346,13 @@ export function useUsageRailPin(
     writeRailRoster(drawnRoster);
     setRemembered(drawnRoster);
   }, [liveResult, drawnSignature]);
-  // How many slots the rail has room for (unmeasured: all of them).
-  const [pinRoom, setPinRoom] = useState(Number.POSITIVE_INFINITY);
   const [scrollStart, setScrollStart] = useState(0);
-  const { rail, nav, settings } = refs;
   const rowHeight = usagePinRowHeight(railPercent, railBars === 'short-long');
-  useLayoutEffect(() => {
-    const element = rail.current;
-    if (!element || wanted.length === 0) return;
-    const measure = () =>
-      setPinRoom(
-        usagePinVisibleCount({
-          railHeight: element.clientHeight,
-          navHeight: nav.current?.scrollHeight ?? 0,
-          settingsHeight: (settings.current?.offsetHeight ?? 0) + extraHeight,
-          total: wanted.length,
-          limit: slotLimit,
-          rowHeight,
-        })
-      );
-    // Measure before paint, not after a provisional tall stack was visible.
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [nav, rail, settings, wanted.length, extraHeight, slotLimit, rowHeight]);
   // Without accounts expanded the stack is all or nothing, as before; with a
   // slot limit it shows a window of slots that the chevrons and wheel move.
-  const room = Math.min(wanted.length, slotLimit, pinRoom);
+  const fitting = usagePinVisibleCount({ room, total: wanted.length, limit: slotLimit, rowHeight });
   const hasAccountSlots = wanted.some((entry) => entry.accountIndex !== undefined);
-  const visibleCount = hasAccountSlots || room === wanted.length ? room : 0;
+  const visibleCount = hasAccountSlots || fitting === wanted.length ? fitting : 0;
   const start = Math.max(0, Math.min(scrollStart, wanted.length - visibleCount));
   const usagePinScroll = {
     hasPrev: visibleCount > 0 && start > 0,
@@ -418,6 +390,12 @@ export function useUsageRailPin(
     toggleUsageRow,
     loading,
     usagePinRows: wanted.slice(start, start + visibleCount),
+    /** Of the whole block, scroll chevrons included. */
+    usageHeight: usagePinBlockHeight(
+      visibleCount,
+      rowHeight,
+      Number(usagePinScroll.hasPrev) + Number(usagePinScroll.hasNext)
+    ),
     usagePinScroll,
   };
 }

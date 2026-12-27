@@ -1,216 +1,383 @@
-import { ChartColumn, MoreHorizontal } from 'lucide-react';
-import { useCallback, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { ScmContextMenu } from './ScmContextMenu';
-import { t } from './i18n';
-import { openSharedStats } from './shared-stats-window';
-import { holdSideView } from './side-view-drag';
-import { useStatsEntry } from './stats/use-stats-entry';
-import { useActivityRailPins } from './use-activity-rail-pins';
+import { MoreHorizontal, RotateCcw } from 'lucide-react';
 import {
-  pinnedRailViews,
-  workbenchSideBarDropTarget,
-  type WorkbenchSideViewDescriptor,
-  type WorkbenchSideViewId,
-} from './workbench-side-view-layout';
+  type ComponentPropsWithoutRef,
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useRef,
+  useState,
+} from 'react';
+import { flushSync } from 'react-dom';
+import {
+  type ActivityRailItemId,
+  type ActivityRailLayout,
+  DEFAULT_ACTIVITY_RAIL_LAYOUT,
+} from '../shared/activity-rail-layout';
+import { ACTIVITY_RAIL_PIN_IDS } from '../shared/activity-rail-pins';
+import { RAIL_GAP_KEY, useRailGlide } from './activity-rail-motion';
+import {
+  hideRailItem,
+  isRailItem,
+  moveRailItem,
+  RAIL_CELL,
+  type RailItems,
+  railItems,
+  type RailPlace,
+  type RailSection,
+  railItemsWithout,
+  railPlaceOf,
+  railStep,
+  samePlace,
+  showRailItem,
+} from './activity-rail-places';
+import { phoneSafeInsets } from './anchored-panel';
+import { t } from './i18n';
+import { usePhoneSurfaceMarked } from './mobile-surface';
+import { ScmContextMenu, type ScmContextMenuItem } from './ScmContextMenu';
+import { useSideViewArrangement } from './side-view-title';
+import type { useActivityRailLayout } from './use-activity-rail-layout';
+import { useRailDrag } from './use-activity-rail-drag';
+import type { WorkbenchSideViewId } from './workbench-side-view-model';
 
-const PIN_DRAG_MIME = 'application/x-mixdog-activity-rail-pin';
+/** The menu's distance from the window's edges. */
+const MENU_EDGE = 8;
 
-/** The pins with `source` moved before or after `target`, or null when that changes nothing. */
-function movedPins(
-  pins: readonly string[],
-  source: WorkbenchSideViewId,
-  target: { root: WorkbenchSideViewId; placement: 'before' | 'after' }
-): string[] | null {
-  if (source === target.root || !pins.includes(source)) return null;
-  const next = pins.filter((pin) => pin !== source);
-  const index = next.indexOf(target.root) + (target.placement === 'after' ? 1 : 0);
-  next.splice(index, 0, source);
-  return next.some((pin, at) => pin !== pins[at]) ? next : null;
+/** What the rail and More show of one destination. */
+export interface RailItem {
+  /** One of the layout's ids; any other (a server window's Ports) has no place on the rail and stands in More alone. */
+  id: string;
+  label: string;
+  icon(size: number): ReactNode;
+  /** What its button shows instead of the icon. */
+  face?: ReactNode;
+  active: boolean;
+  /** The button's own attributes, beside those every item has. */
+  button?: ComponentPropsWithoutRef<'button'> & { [data: `data-${string}`]: string | undefined };
+  /** Cells of its own over and under the button. */
+  above?: ReactNode;
+  below?: ReactNode;
+  /** The side view it is, which can also stand among the side panels'. */
+  view?: WorkbenchSideViewId;
+  onSelect(): void;
+  onPrefetch?(): void;
+  /** It is picked up, or hidden. */
+  onTake?(): void;
 }
 
-/** Drag-to-reorder of the rail's pinned destinations: the drop mark follows the pointer, a drop saves the new order. */
-function usePinReorder(pins: readonly string[], savePins: (pins: string[]) => void) {
-  const [drop, setDrop] = useState<ReturnType<typeof workbenchSideBarDropTarget>>(null);
-  const [source, setSource] = useState<WorkbenchSideViewId | null>(null);
-  const draggingPin = useRef<WorkbenchSideViewId | null>(null);
-  const targetAt = (bar: HTMLElement, clientY: number) =>
-    workbenchSideBarDropTarget(
-      [...bar.querySelectorAll<HTMLButtonElement>(':scope > button[data-side-view]')].map((button) => {
-        const bounds = button.getBoundingClientRect();
-        return { root: button.dataset.sideView as WorkbenchSideViewId, start: bounds.top, end: bounds.bottom };
-      }),
-      clientY,
-      drop
-    );
-  const railDropProps = {
-    onDragOver(event: React.DragEvent<HTMLElement>) {
-      const held = draggingPin.current;
-      if (!held || !Array.from(event.dataTransfer.types).includes(PIN_DRAG_MIME)) return;
-      const target = targetAt(event.currentTarget, event.clientY);
-      setDrop(target);
-      // Where the pins would keep their order the rail refuses the drop: no line, the no-drop cursor.
-      if (!target || !movedPins(pins, held, target)) {
-        event.dataTransfer.dropEffect = 'none';
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-    },
-    onDragLeave(event: React.DragEvent<HTMLElement>) {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(null);
-    },
-    onDrop(event: React.DragEvent<HTMLElement>) {
-      const held = draggingPin.current;
-      if (!held || !Array.from(event.dataTransfer.types).includes(PIN_DRAG_MIME)) return;
-      event.preventDefault();
-      const target = targetAt(event.currentTarget, event.clientY);
-      draggingPin.current = null;
-      setDrop(null);
-      setSource(null);
-      const next = target && movedPins(pins, held, target);
-      if (next) savePins(next);
-    },
-  };
-  const pinDragProps = (id: WorkbenchSideViewId, shown: readonly WorkbenchSideViewId[]) => ({
-    draggable: true,
-    'data-drag-handle': '',
-    'data-reordering': source === id ? 'true' : undefined,
-    'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
-    onDragStart(event: DragEvent<HTMLButtonElement>) {
-      draggingPin.current = id;
-      event.dataTransfer.setData(PIN_DRAG_MIME, id);
-      holdSideView(event.nativeEvent, { id, by: 'icon', picture: event.currentTarget });
-      setSource(id);
-    },
-    onDragEnd() {
-      draggingPin.current = null;
-      setDrop(null);
-      setSource(null);
-    },
-    onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-      if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-      const down = event.key === 'ArrowDown';
-      const neighbour = shown[shown.indexOf(id) + (down ? 1 : -1)];
-      const next = neighbour && movedPins(pins, id, { root: neighbour, placement: down ? 'after' : 'before' });
-      if (!next) return;
-      event.preventDefault();
-      const button = event.currentTarget;
-      savePins(next);
-      // The icon moved in the document, which drops focus: it keeps it.
-      requestAnimationFrame(() => button.focus());
-    },
-  });
-  const shownDrop = drop && source && movedPins(pins, source, drop) ? drop : null;
-  return { drop: shownDrop, railDropProps, pinDragProps };
-}
-
-/** Destinations open independently of their pins; new pins append above More. */
-export function ActivityRailNavigation({
-  entries,
-  activeIds,
-  onSelect,
-}: {
-  entries: readonly WorkbenchSideViewDescriptor[];
-  /** The views on screen: a group's stand together. */
-  activeIds: readonly WorkbenchSideViewId[];
-  onSelect(id: WorkbenchSideViewId): void;
-}) {
-  const { pins, savePins } = useActivityRailPins();
-  const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
-  const { drop, railDropProps, pinDragProps } = usePinReorder(pins, savePins);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const statsOffered = useStatsEntry();
-  const close = useCallback(() => setPoint(null), []);
-  const togglePin = (id: WorkbenchSideViewId) => {
-    savePins(pins.includes(id) ? pins.filter((pin) => pin !== id) : [...pins, id]);
-  };
-  const descriptors = new Map(entries.map((entry) => [entry.id, entry]));
-  const activeInMenu = activeIds.some((id) => descriptors.has(id) && !pins.includes(id));
-  const shown = pinnedRailViews(
-    pins,
-    entries.map((entry) => entry.id)
+const isDefault = ({ upper, lower, hidden }: ActivityRailLayout) =>
+  [upper, lower, hidden].join('|') ===
+  [DEFAULT_ACTIVITY_RAIL_LAYOUT.upper, DEFAULT_ACTIVITY_RAIL_LAYOUT.lower, DEFAULT_ACTIVITY_RAIL_LAYOUT.hidden].join(
+    '|'
   );
-  return (
-    <div className="workbench-side-icon-bar is-vertical activity-rail-navigation" {...railDropProps}>
-      {shown.map((id) => {
-        const descriptor = descriptors.get(id);
-        if (!descriptor) return null;
-        const Icon = descriptor.icon;
-        const active = activeIds.includes(descriptor.id);
-        return (
-          <button
-            key={id}
-            type="button"
-            className={active ? 'active selected' : ''}
-            data-side-view={id}
-            aria-label={descriptor.label}
-            aria-current={active ? 'page' : undefined}
-            data-tooltip={descriptor.tooltip || descriptor.label}
-            data-drop-position={drop?.root === id ? drop.placement : undefined}
-            onPointerEnter={descriptor.onPrefetch}
-            onFocus={descriptor.onPrefetch}
-            onPointerDown={(event) => {
-              if (event.button === 0) descriptor.onPrefetch?.();
-            }}
-            {...pinDragProps(descriptor.id, shown)}
-            onClick={() => onSelect(descriptor.id)}
-          >
-            <Icon size={24} aria-hidden="true" />
-          </button>
-        );
-      })}
-      {statsOffered && (
+
+const isPin = (id: string) => (ACTIVITY_RAIL_PIN_IDS as readonly string[]).includes(id);
+
+/** The rail's two sections with More at the end of the upper one, and what changes them: a drag, the keys and More's
+ *  pins. */
+export function ActivityRailNavigation({
+  rail,
+  room,
+  destinations,
+  items,
+  layout: { layout, saveLayout, resetLayout, movesAll },
+  usageHeight,
+  news,
+  update,
+}: {
+  rail: RefObject<HTMLElement | null>;
+  /** The rail's height without what stands over the upper section. */
+  room: number;
+  /** Everything offered here, in the order More lists it. */
+  destinations: readonly RailItem[];
+  /** Those on the rail. */
+  items: RailItems;
+  layout: ReturnType<typeof useActivityRailLayout>;
+  usageHeight: number;
+  /** A cell over the lower section. */
+  news: ReactNode;
+  /** A cell directly over Settings, at the rail's bottom while Settings is elsewhere. */
+  update: ReactNode;
+}) {
+  const phone = usePhoneSurfaceMarked();
+  const [point, setPoint] = useState<{ x: number; y: number; flipY: number } | null>(null);
+  const [said, setSaid] = useState('');
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => setPoint(null), []);
+  const mark = useRailGlide(rail);
+  const byId = new Map(destinations.map((item) => [item.id, item]));
+  const nameOf = (id: string) => byId.get(id)?.label ?? '';
+  const buttonOf = (id: string) => rail.current?.querySelector<HTMLElement>(`[data-rail-key="${id}"]`);
+
+  const change = (next: ActivityRailLayout, id: ActivityRailItemId) => {
+    const place = railPlaceOf(railItems(next, new Set(byId.keys())), id);
+    const words = { name: nameOf(id), index: (place?.index ?? 0) + 1 };
+    let said = t('{{name}}, hidden', words);
+    if (place?.section === 'upper') said = t('{{name}}, number {{index}} at the top', words);
+    if (place?.section === 'lower') said = t('{{name}}, number {{index}} at the bottom', words);
+    mark();
+    flushSync(() => {
+      saveLayout(next);
+      setSaid(said);
+    });
+  };
+  const move = (id: ActivityRailItemId, place: RailPlace) => change(moveRailItem(layout, items, id, place), id);
+  const hide = (id: ActivityRailItemId) => {
+    byId.get(id)?.onTake?.();
+    change(hideRailItem(layout, id), id);
+  };
+  const show = (id: ActivityRailItemId) => change(showRailItem(layout, id), id);
+
+  const updateHeight = update ? RAIL_CELL : 0;
+  const settingsBelow = (held?: string) => held !== 'settings' && items.lower.includes('settings');
+  const heightOf = (id: ActivityRailItemId) => {
+    if (id === 'usage') return usageHeight;
+    return id === 'settings' && settingsBelow() ? RAIL_CELL + updateHeight : RAIL_CELL;
+  };
+  const canMove = (id: string): id is ActivityRailItemId => isRailItem(layout, id) && (movesAll || isPin(id));
+  // An icon among the side panels is another arrangement: an older host's rail lets it go there too.
+  const arranges = useSideViewArrangement() !== null;
+  const { drag, landing, handleProps } = useRailDrag({
+    rail,
+    phone,
+    items,
+    heightOf,
+    lowerTail: (held) => (settingsBelow(held) ? 0 : updateHeight),
+    allows: (id, to) => canMove(id) && (to === 'more' ? id !== 'settings' : movesAll || to === 'upper'),
+    nameOf,
+    mark,
+    onTake: (id) => byId.get(id)?.onTake?.(),
+    onMove: move,
+    onHide: hide,
+  });
+
+  const stepOf = (id: ActivityRailItemId, down: boolean): RailPlace | null => {
+    const place = railStep(items, id, down);
+    return place && (movesAll || place.section === 'upper') ? place : null;
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, id: ActivityRailItemId, inMenu = false) => {
+    if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      // More's own arrows go from row to row.
+      event.stopPropagation();
+      const place = stepOf(id, event.key === 'ArrowDown');
+      if (!place) return;
+      move(id, place);
+      const button = buttonOf(id);
+      button?.focus();
+      if (inMenu) {
+        returnFocus.current = button ?? null;
+        close();
+      }
+      return;
+    }
+    if (inMenu || id === 'settings' || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+    event.preventDefault();
+    hide(id);
+    moreRef.current?.focus();
+  };
+
+  const keyshortcuts = (id: ActivityRailItemId, inMenu = false) =>
+    [stepOf(id, false) && 'Alt+ArrowUp', stepOf(id, true) && 'Alt+ArrowDown', !inMenu && id !== 'settings' && 'Delete']
+      .filter(Boolean)
+      .join(' ') || undefined;
+  const cell = (id: ActivityRailItemId) => {
+    const item = byId.get(id);
+    if (!item) return null;
+    const { button = {}, active } = item;
+    const movable = canMove(id);
+    const handle = movable || (item.view && arranges) ? handleProps(id, item.view) : undefined;
+    const held = drag?.id === id;
+    return (
+      <Fragment key={id}>
+        {!held && item.above}
         <button
           type="button"
-          data-open-stats
-          aria-label={t('Statistics')}
-          aria-haspopup="dialog"
-          data-tooltip={t('Statistics')}
-          onClick={openSharedStats}
+          aria-label={item.label}
+          aria-current={active ? 'page' : undefined}
+          aria-keyshortcuts={movable ? keyshortcuts(id) : undefined}
+          data-tooltip={held ? '' : item.label}
+          {...handle}
+          {...button}
+          className={`${active ? 'active selected' : ''} ${button.className ?? ''}`.trim()}
+          data-rail-key={id}
+          data-held={held ? '' : undefined}
+          data-landing={landing === id ? '' : undefined}
+          onPointerEnter={(event) => {
+            item.onPrefetch?.();
+            button.onPointerEnter?.(event);
+          }}
+          onFocus={(event) => {
+            item.onPrefetch?.();
+            button.onFocus?.(event);
+          }}
+          onPointerDown={(event) => {
+            if (event.button === 0) item.onPrefetch?.();
+            button.onPointerDown?.(event);
+            handle?.onPointerDown?.(event);
+          }}
+          onContextMenu={(event) => {
+            button.onContextMenu?.(event);
+            handle?.onContextMenu?.(event);
+          }}
+          onKeyDown={(event) => {
+            button.onKeyDown?.(event);
+            if (movable && !event.defaultPrevented) onKeyDown(event, id);
+          }}
+          onClick={item.onSelect}
         >
-          <ChartColumn size={24} aria-hidden="true" />
+          {item.face ?? item.icon(24)}
         </button>
-      )}
-      <button
-        type="button"
-        ref={moreRef}
-        className={point || activeInMenu ? 'active selected' : ''}
-        data-activity-more
-        aria-label={t('More')}
-        aria-haspopup="menu"
-        aria-expanded={point !== null}
-        aria-current={activeInMenu ? 'page' : undefined}
-        data-tooltip={t('More')}
-        onClick={(event) => {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          setPoint((current) => (current ? null : { x: bounds.right + 4, y: bounds.top }));
-        }}
+        {!held && item.below}
+      </Fragment>
+    );
+  };
+  const gapHeight = drag?.id === 'usage' ? usageHeight : RAIL_CELL;
+  const gap = drag?.gap && (
+    <div
+      // Another element at each place: a held button must not be moved in the document, which would end its drag.
+      key={`${RAIL_GAP_KEY}-${drag.gap.section}-${drag.gap.index}`}
+      className="rail-gap"
+      data-rail-key={RAIL_GAP_KEY}
+      data-line={drag.over === 'rail' && !samePlace(drag.gap, drag.home) ? '' : undefined}
+      data-idle={drag.over === 'more' ? '' : undefined}
+      style={{ height: gapHeight }}
+    />
+  );
+  const cells = (section: RailSection) => {
+    const at = drag?.gap?.section === section ? drag.gap.index : -1;
+    const nodes: ReactNode[] = [];
+    let index = 0;
+    for (const id of items[section]) {
+      if (drag?.id !== id) {
+        if (index === at) nodes.push(gap);
+        if (id === 'settings' && section === 'lower') nodes.push(<Fragment key="update">{update}</Fragment>);
+        index += 1;
+      }
+      nodes.push(cell(id));
+    }
+    if (index === at) nodes.push(gap);
+    if (section === 'lower' && !settingsBelow(drag?.id)) nodes.push(<Fragment key="update">{update}</Fragment>);
+    return nodes;
+  };
+
+  const rest = drag ? railItemsWithout(items, drag.id) : items;
+  const taken =
+    [...rest.upper, ...rest.lower].reduce((total, id) => total + heightOf(id), 0) +
+    (drag?.gap ? gapHeight : 0) +
+    (settingsBelow(drag?.id) ? 0 : updateHeight) +
+    (news ? RAIL_CELL : 0) +
+    RAIL_CELL;
+  // A phone's rail scrolls as a whole.
+  const short = !phone && taken > room ? '' : undefined;
+  const activeInMenu = destinations.some((item) => item.active && !railPlaceOf(items, item.id));
+
+  const menuItem = (item: RailItem): ScmContextMenuItem => {
+    const { id } = item;
+    const base = {
+      id,
+      label: item.label,
+      icon: item.icon(16),
+      active: item.active,
+      onSelect: item.onSelect,
+      onPrefetch: item.onPrefetch,
+    };
+    if (!canMove(id)) return base;
+    const hidden = layout.hidden.includes(id);
+    return {
+      ...base,
+      held: drag?.id === id,
+      handle: {
+        // Without its view: under the menu a side panel would take the drop.
+        ...handleProps(id),
+        'aria-keyshortcuts': keyshortcuts(id, true),
+        onKeyDown: (event) => onKeyDown(event, id, true),
+      },
+      pinned: !hidden,
+      onTogglePin: id === 'settings' ? undefined : () => (hidden ? show(id) : hide(id)),
+    };
+  };
+  return (
+    <>
+      <nav className="sidebar-primary-nav" aria-label={t('Sidebar')} data-short={short}>
+        <div className="workbench-side-icon-bar is-vertical activity-rail-navigation" data-rail-section="upper">
+          {cells('upper')}
+          <button
+            type="button"
+            ref={moreRef}
+            className={point || activeInMenu ? 'active selected' : ''}
+            data-activity-more
+            data-rail-key="more"
+            data-drop-position={drag?.over === 'more' && drag.home ? 'inside' : undefined}
+            data-refuses={drag?.id === 'settings' ? '' : undefined}
+            aria-label={t('More')}
+            aria-haspopup="menu"
+            aria-expanded={point !== null}
+            aria-current={activeInMenu ? 'page' : undefined}
+            data-tooltip={t('More')}
+            onClick={(event) => {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              const lowest = window.innerHeight - MENU_EDGE - phoneSafeInsets().bottom;
+              returnFocus.current = null;
+              setPoint((current) => (current ? null : { x: bounds.right + 5, y: bounds.top, flipY: lowest }));
+            }}
+          >
+            <MoreHorizontal size={24} aria-hidden="true" />
+          </button>
+        </div>
+      </nav>
+      <div className="activity-rail-spacer" />
+      {news}
+      <div
+        className="workbench-side-icon-bar is-vertical activity-rail-foot"
+        data-rail-section="lower"
+        data-short={short}
       >
-        <MoreHorizontal size={24} aria-hidden="true" />
-      </button>
+        {cells('lower')}
+      </div>
+      {/* What a row of More is held as. */}
+      {point &&
+        destinations.map((item) => (
+          <span key={item.id} className="rail-held-tile" data-rail-tile={item.id} aria-hidden="true">
+            {item.icon(24)}
+          </span>
+        ))}
+      <div className="sr-only" role="status">
+        {said}
+      </div>
       <ScmContextMenu
+        className="rail-more-menu"
+        floating
         anchorRef={moreRef}
+        returnFocusRef={returnFocus}
         onClose={close}
         state={
           point && {
             ...point,
-            label: t('Sidebar'),
-            items: entries.map((entry) => {
-              const Icon = entry.icon;
-              return {
-                id: entry.id,
-                label: entry.tooltip || entry.label,
-                icon: <Icon size={16} aria-hidden="true" />,
-                active: activeIds.includes(entry.id),
-                pinned: pins.includes(entry.id),
-                onSelect: () => onSelect(entry.id),
-                onPrefetch: entry.onPrefetch,
-                onTogglePin: () => togglePin(entry.id),
-              };
-            }),
+            label: t('More'),
+            items: [
+              ...destinations.map(menuItem),
+              {
+                id: 'reset',
+                label: t('Reset to the default layout'),
+                icon: <RotateCcw size={16} aria-hidden="true" />,
+                separatorBefore: true,
+                disabled: isDefault(layout),
+                onSelect: () => {
+                  mark();
+                  flushSync(() => {
+                    resetLayout();
+                    setSaid(t('Default layout'));
+                  });
+                },
+              },
+            ],
           }
         }
       />
-    </div>
+    </>
   );
 }

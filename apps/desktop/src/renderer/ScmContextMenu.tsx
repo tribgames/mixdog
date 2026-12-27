@@ -51,6 +51,19 @@ export interface ScmContextMenuItem {
   pinned?: boolean;
   /** A separate pin control keeps the destination menu open. */
   onTogglePin?(): void;
+  /** What the item is picked up by, for a menu whose items can be dragged out of it. */
+  handle?: Pick<
+    React.HTMLAttributes<HTMLElement>,
+    | 'draggable'
+    | 'onDragStart'
+    | 'onPointerDown'
+    | 'onContextMenu'
+    | 'onClickCapture'
+    | 'onKeyDown'
+    | 'aria-keyshortcuts'
+  > & { 'data-drag-handle': string };
+  /** It is held now: its row stands empty. */
+  held?: boolean;
   /** A submenu that opens beside the item. */
   children?: Omit<ScmContextMenuItem, 'children'>[];
 }
@@ -175,6 +188,7 @@ function ScmContextMenuRow({
       }
       disabled={item.disabled}
       title={item.title}
+      {...item.handle}
       {...intent}
       onPointerEnter={(event) => {
         item.onPrefetch?.();
@@ -186,6 +200,7 @@ function ScmContextMenuRow({
       }}
       onPointerDown={(event) => {
         if (event.button === 0) item.onPrefetch?.();
+        item.handle?.onPointerDown?.(event);
       }}
       onClick={opener ? opener.onClick : () => onActivate(item)}
     >
@@ -196,23 +211,25 @@ function ScmContextMenuRow({
       {opener && <ChevronRight size={12} aria-hidden="true" />}
     </button>
   );
-  if (!item.onTogglePin) return action;
+  if (!item.onTogglePin && !item.handle) return action;
   return (
-    <div className="dock-scm-context-menu-row" role="none">
+    <div className="dock-scm-context-menu-row" role="none" data-lifted={item.held ? '' : undefined}>
       {action}
-      <button
-        type="button"
-        className="dock-scm-context-pin"
-        data-pin-id={item.id}
-        role="menuitemcheckbox"
-        aria-checked={item.pinned}
-        aria-label={`${item.pinned ? t('Unpin') : t('Pin')}: ${item.label}`}
-        title={item.pinned ? t('Unpin') : t('Pin')}
-        {...submenu?.item()}
-        onClick={item.onTogglePin}
-      >
-        <RailPinIcon pinned={Boolean(item.pinned)} size={14} />
-      </button>
+      {item.onTogglePin && (
+        <button
+          type="button"
+          className="dock-scm-context-pin"
+          data-pin-id={item.id}
+          role="menuitemcheckbox"
+          aria-checked={item.pinned}
+          aria-label={`${item.pinned ? t('Unpin') : t('Pin')}: ${item.label}`}
+          title={item.pinned ? t('Unpin') : t('Pin')}
+          {...submenu?.item()}
+          onClick={item.onTogglePin}
+        >
+          <RailPinIcon pinned={Boolean(item.pinned)} size={14} />
+        </button>
+      )}
     </div>
   );
 }
@@ -222,12 +239,17 @@ export function ScmContextMenu({
   onClose,
   anchorRef,
   returnFocusRef,
+  className = '',
+  floating = false,
 }: {
   state: ScmContextMenuState | null;
   onClose(): void;
   anchorRef?: React.RefObject<HTMLElement | null>;
   /** Where focus goes when the menu closes, instead of the element that held it when the menu opened. */
   returnFocusRef?: React.RefObject<HTMLElement | null>;
+  className?: string;
+  /** On a phone too the menu stands beside what opened it, which stays in reach. */
+  floating?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const subPanel = useRef<HTMLDivElement>(null);
@@ -247,7 +269,7 @@ export function ScmContextMenu({
     close: () => setSubmenuId(null),
     panel: () => subPanel.current,
   });
-  const phoneSheet = usePhoneSheet(open, onClose);
+  const phoneSheet = usePhoneSheet(open && !floating, onClose) && !floating;
 
   useLayoutEffect(() => {
     if (!open || phoneSheet) return;
@@ -315,7 +337,7 @@ export function ScmContextMenu({
 
   return createPortal(
     <div
-      className="dock-scm-context-menu"
+      className={`dock-scm-context-menu ${className}`.trim()}
       role="menu"
       ref={panel}
       aria-label={state.label}

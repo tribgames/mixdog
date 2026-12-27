@@ -21,6 +21,11 @@
   box-shadow: var(--mx-popup-shadow);
   animation: mx-menu-in var(--mx-motion-chrome);
 }
+/* Usage stands in the rail's upper section: the script sets the top. */
+.rail-usage-popup[data-opens="down"] {
+  bottom: auto;
+  max-height: min(560px, calc(var(--vvh, 100dvh) - 16px));
+}
 .rail-usage-popup[data-state="closed"] {
   display: none;
 }

@@ -2,6 +2,8 @@
 // the argument checks with their texts come first, then one core request, then the value the relay frame carries. Inputs are inline.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { normalizeActivityRailLayout } from '../shared/activity-rail-layout.ts';
+import { DEFAULT_ACTIVITY_RAIL_PINS } from '../shared/activity-rail-pins.ts';
 import { adapter } from './remote-protocol-settings.ts';
 
 function scripted({ replies = {}, sections = {}, browserId } = {}) {
@@ -13,7 +15,11 @@ function scripted({ replies = {}, sections = {}, browserId } = {}) {
       if (reply instanceof Error) throw reply;
       return (typeof reply === 'function' ? reply(params) : reply) ?? {};
     },
-    store: { section: (name, key = null) => sections[`${name}:${key}`], subscribe: () => () => {} },
+    store: {
+      appFeed: () => ({}),
+      section: (name, key = null) => sections[`${name}:${key}`],
+      subscribe: () => () => {},
+    },
     on: () => () => {},
   };
   const host = { ctx: { browserId }, client: () => client, declareLane() {} };
@@ -65,6 +71,28 @@ test('rail pins: a list of unsupported destinations is refused before any write;
   await assert.rejects(unsaved.call('updateActivityRailPins', [['sessions']]), {
     message: 'The config write did not return valid activity rail pins.',
   });
+});
+
+test('the rail layout names the revision it was made from; refused as stale, the newer rail is the held one', async () => {
+  const layout = normalizeActivityRailLayout(null);
+  const desktop = { activityRailPins: { revision: 5 }, activityRailLayout: { ...layout, revision: 5 } };
+  const value = { ...layout, revision: 4 };
+  const write = { method: 'config/value/write', params: { path: 'desktop.activityRailLayout', value } };
+  const state = { pins: [...DEFAULT_ACTIVITY_RAIL_PINS], revision: 5, layout: desktop.activityRailLayout };
+  const taken = scripted({ replies: { 'config/value/write': { values: [null], config: { desktop } } } });
+  assert.deepEqual(await taken.call('updateActivityRailLayout', [layout, 4]), { saved: true, state });
+  assert.deepEqual(taken.sent, [write]);
+
+  const stale = Object.assign(new Error('domainError'), {
+    detail: { kind: 'rpc', data: { reason: 'domainError', domain: 'config', code: 'ACTIVITY_RAIL_STALE' } },
+  });
+  const late = scripted({
+    replies: { 'config/value/write': stale },
+    sections: { 'config:desktop': { value: desktop } },
+  });
+  assert.deepEqual(await late.call('updateActivityRailLayout', [layout, 4]), { saved: false, state });
+  assert.deepEqual(late.sent, [write]);
+  assert.equal(await late.call('activityRailMovesAll', []), false, 'a host that does not say so stores the pins alone');
 });
 
 test('update commands go to the core as check or install, and install is confirmed only by a literal true', async () => {
