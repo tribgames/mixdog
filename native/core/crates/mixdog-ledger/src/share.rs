@@ -147,6 +147,14 @@ fn insert(tx: &Transaction, ts: i64, id: &str, counted: &Counted) -> Result<()> 
     Ok(())
 }
 
+/// Changes what is counted of a record whose stored figures were corrected, if it still is.
+pub(crate) fn recount(tx: &Transaction, ts: i64, id: &str, change: impl FnOnce(&mut Counted)) -> Result<()> {
+    let key = format!("{}:{id}", row_key(ts));
+    let Some(mut counted) = get::<Counted>(tx, &key)? else { return Ok(()) };
+    change(&mut counted);
+    put(tx, &key, &counted)
+}
+
 /// The tasks that ended since: their run ends after its last request is counted, so they ride on the next write.
 fn count_ends(tx: &Transaction, ended: Vec<mixdog_rt::uses::Ended>) -> Result<()> {
     ended.into_iter().try_for_each(|end| {

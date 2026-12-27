@@ -32,6 +32,7 @@ use crate::append::MAX_APPEND_ROWS;
 use crate::append::UsageRecord;
 use crate::append::append_rows;
 use crate::append::encode_usage_id;
+use crate::corrections::Correction;
 use crate::db::Connection;
 use crate::db::TransactionBehavior;
 use crate::error::LedgerError;
@@ -96,6 +97,12 @@ enum Command {
         now_ms: i64,
         reply: ReplyTx<Result<RepairReport>>,
     },
+    /// A step of the corrections; the statistics are told after the `last`.
+    Correct {
+        step: Vec<Correction>,
+        last: bool,
+        reply: ReplyTx<Result<usize>>,
+    },
     /// `liveSince` and `importedThrough`.
     HistoryState {
         reply: ReplyTx<Result<HistoryState>>,
@@ -131,6 +138,7 @@ impl Command {
             Self::Quota { .. } => "quota",
             Self::Stamp { .. } => "stamp",
             Self::Repair { .. } => "repair",
+            Self::Correct { .. } => "corrections",
             Self::HistoryState { .. } => "history_state",
             Self::History { .. } => "history",
             Self::Note { .. } => "note",
@@ -483,6 +491,17 @@ fn run(mut conn: Connection, commands: mpsc::Receiver<Command>, context: Context
                 }
                 reply.send(applied);
             }
+            Command::Correct { step, last, reply } => {
+                let applied = crate::corrections::apply(&mut conn, &step);
+                if let Some(flight) = build.flight.as_mut() {
+                    flight.stale = true;
+                }
+                if context.changed.is_some() && last {
+                    rollups.unchecked = true;
+                    owner_unaware = true;
+                }
+                reply.send(applied);
+            }
             Command::HistoryState { reply } => reply.send(read_state(&conn)),
             Command::History { write, reply, mark } => {
                 let applied = write.apply(&mut conn);
@@ -675,5 +694,11 @@ impl UsageWriter {
             let options = options.clone();
             report = self.enqueue(|reply| Command::Repair { report, changes: step, options, now_ms, reply })?.await??;
         }
+    }
+
+    /// Applies a step of the corrections; how many of its records were not as planned any more.
+    pub(crate) fn correct(&self, step: Vec<Correction>, last: bool) -> impl Future<Output = Result<usize>> + Send + 'static + use<> {
+        let queued = self.enqueue(|reply| Command::Correct { step, last, reply });
+        async move { queued?.await? }
     }
 }

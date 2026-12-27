@@ -176,6 +176,16 @@ fn service_tier(provider_out: &Value, usage: &Value) -> Option<String> {
     clean_string(get(provider_out, "serviceTier")).or_else(|| clean_string(get(usage, "raw").and_then(|raw| raw.get("service_tier"))))
 }
 
+/// The service tier a request was sent with: the one its result names, else the route's, whose `ultrafast` counts only
+/// while the route is fast.
+fn sent_tier(route: &Value, provider_out: &Value) -> Option<String> {
+    let fast = get(route, "fast") == Some(&Value::Bool(true));
+    let of_route = || clean_string(get(route, "modelParameters").and_then(|parameters| parameters.get("serviceTier")));
+    clean_string(get(provider_out, "requestServiceTier"))
+        .or_else(|| of_route().map(|tier| mixdog_js::js_to_lowercase(&tier)).filter(|tier| fast || tier != "ultrafast"))
+        .or_else(|| fast.then(|| "fast".to_owned()))
+}
+
 /// `usageCostUsd(routeInfo, providerOut)`.
 fn usage_cost_usd(route: &Value, provider_out: &Value, usage: &Value, pricing: &dyn UsagePricing) -> f64 {
     let provider_cost = to_number_of(get(usage, "costUsd"));
@@ -191,9 +201,10 @@ fn usage_cost_usd(route: &Value, provider_out: &Value, usage: &Value, pricing: &
         model: text("model"),
         pricing_model: get(provider_out, "pricingModel").filter(|v| truthy(Some(v))).map(value_to_string),
         kind: Some(kind),
-        request_service_tier: get(provider_out, "requestServiceTier").filter(|v| truthy(Some(v))).map(value_to_string),
+        request_service_tier: sent_tier(route, provider_out),
         service_tier: tier,
         input_tokens: tokens(get(usage, "inputTokens")),
+        input_tokens_inclusive: Some(is_inclusive(get(route, "provider"))),
         output_tokens: tokens(get(usage, "outputTokens")),
         cache_read_tokens: tokens(nullish(get(usage, "cachedTokens"), get(usage, "cacheReadTokens"))),
         cache_write_tokens: tokens(get(usage, "cacheWriteTokens")),
@@ -398,9 +409,46 @@ pub fn event_of(summary: &Value, now: i64) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use mixdog_ai::catalog::PricedUsage;
+    use mixdog_ai::catalog::UsageArgs;
     use serde_json::json;
 
     use super::event_of;
+
+    /// Keeps what it was asked to price.
+    #[derive(Default)]
+    struct Asked(Mutex<Vec<UsageArgs>>);
+
+    impl super::UsagePricing for Asked {
+        fn price_usage(&self, args: &UsageArgs) -> PricedUsage {
+            self.0.lock().unwrap().push(args.clone());
+            PricedUsage { input: args.input_tokens, cost_usd: Some(1.0), rates: Default::default() }
+        }
+    }
+
+    #[test]
+    fn an_event_is_priced_by_the_tier_its_request_was_sent_with_and_the_reading_of_its_input() {
+        let asked = |route: serde_json::Value, answer: serde_json::Value| {
+            let pricing = Asked::default();
+            super::summarize(&mut Default::default(), &pricing, &route, &answer, &json!(null), None, 1);
+            let args = pricing.0.into_inner().unwrap().remove(0);
+            (args.input_tokens_inclusive, args.request_service_tier)
+        };
+        let usage = json!({ "usage": { "inputTokens": 9 } });
+        let ultrafast = json!({ "serviceTier": "ultrafast" });
+        for (route, answer, inclusive, tier) in [
+            (json!({ "provider": "openai-oauth", "model": "m" }), usage.clone(), true, None),
+            (json!({ "provider": "openai-oauth", "model": "m", "fast": true }), usage.clone(), true, Some("fast")),
+            (json!({ "provider": "openai-oauth", "model": "m", "fast": true, "modelParameters": ultrafast }), usage.clone(), true, Some("ultrafast")),
+            (json!({ "provider": "openai-oauth", "model": "m", "fast": false, "modelParameters": ultrafast }), usage.clone(), true, None),
+            (json!({ "provider": "vertex-ai", "model": "m", "modelParameters": { "serviceTier": "Flex" } }), usage.clone(), true, Some("flex")),
+            (json!({ "provider": "anthropic-oauth", "model": "m" }), json!({ "usage": {}, "requestServiceTier": "priority" }), false, Some("priority")),
+        ] {
+            assert_eq!(asked(route.clone(), answer), (Some(inclusive), tier.map(str::to_owned)), "{route}");
+        }
+    }
 
     fn strategy_of(summary: serde_json::Value) -> serde_json::Value {
         event_of(&summary, 1)["cacheStrategy"].clone()
