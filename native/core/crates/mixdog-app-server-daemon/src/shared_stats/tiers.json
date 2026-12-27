@@ -26,11 +26,5 @@
   { "provider": "meta", "told": "power", "tier": "power" },
   { "provider": "meta", "told": "Muse Power", "tier": "power" },
   { "provider": "meta", "told": "maximum", "tier": "maximum" },
-  { "provider": "meta", "told": "Muse Maximum", "tier": "maximum" },
-  { "provider": "cursor", "told": "Plus", "tier": "plus" },
-  { "provider": "cursor", "told": "Pro", "tier": "pro" },
-  { "provider": "cursor", "told": "Premium", "tier": "premium" },
-  { "provider": "cursor", "told": "Pro+", "tier": "pro-plus" },
-  { "provider": "cursor", "told": "Super", "tier": "super" },
-  { "provider": "cursor", "told": "Ultra", "tier": "ultra" }
+  { "provider": "meta", "told": "Muse Maximum", "tier": "maximum" }
 ]

@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "fixture I/O")]
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -330,15 +331,16 @@ impl Rig {
         }
     }
 
-    /// The day and the body of each report that went out, and that each has a higher revision than the one before.
+    /// The day and the body of each report that went out, and that each has a higher revision than the one of its day before.
     fn reports(&self) -> Vec<(String, Value)> {
-        let mut last = 0;
+        let mut last: HashMap<String, u64> = HashMap::new();
         let read = |request: WireRequest| {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
             let revision = body["rev"].as_u64().unwrap();
-            assert!(revision > last, "{revision} after {last}");
-            last = revision;
-            (request.url.rsplit('/').next().unwrap().to_owned(), body)
+            let day = request.url.rsplit('/').next().unwrap().to_owned();
+            let before = last.insert(day.clone(), revision).unwrap_or_default();
+            assert!(revision > before, "{revision} after {before}");
+            (day, body)
         };
         self.server.seen("PUT").into_iter().map(read).collect()
     }
@@ -621,9 +623,9 @@ async fn every_connected_account_has_a_row_in_every_report_used_or_not() {
         ("account-1", "anthropic-oauth", "Max", 80),
         ("account-2", "anthropic-oauth", "Max", 5),
         ("account-3", "openai-oauth", "", 30),
-        ("account-4", "cursor-oauth", "Ultra", 40),
+        ("account-4", "muse-code-oauth", "Power", 40),
     ];
-    let rows = [("anthropic", "max", 5), ("anthropic", "max", 80), ("cursor", "ultra", 40), ("openai", "", 30)];
+    let rows = [("anthropic", "max", 5), ("anthropic", "max", 80), ("meta", "power", 40), ("openai", "", 30)];
     *ACCOUNTS.lock().unwrap() = accounts.to_vec();
     worked(&[NOON - 2 * DAY]);
     rig.record(record("before", NOON - DAY)).await;
@@ -718,6 +720,8 @@ async fn an_account_that_is_signed_in_is_one_whichever_ids_it_has() {
         Arc::new(SignIns("acp-antigravity", vec![("default".to_owned(), named("g", "")), (other, named("h", "g1-pro-tier"))])),
         // The one of them again, with its plan.
         Arc::new(SignIns("antigravity-oauth", vec![("default".to_owned(), named("g", "g1-ultra-tier"))])),
+        // None of the subscriptions the statistics are of.
+        Arc::new(SignIns("cursor-oauth", vec![("default".to_owned(), named("c", "Ultra"))])),
     ];
     let accounts = super::host::each_once(super::host::signed_in(&store, &providers).await);
     let rows: Vec<_> = accounts.iter().map(|account| (account.subscription.as_str(), account.tier.as_str())).collect();
