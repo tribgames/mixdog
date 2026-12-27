@@ -599,12 +599,19 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-control input:disabled {
   color: var(--mx-text-muted);
 }
-/* A command's question (ShellPromptCard.tsx): its command in two lines at most, one field as wide as the card. */
+/* A command's question (ShellPromptCard.tsx): the program's own words in a plate, one field as wide as the card. */
+.approval-words.shell-prompt-question {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--mx-surface-plate);
+}
+.approval-words.shell-prompt-question > .approval-sbar {
+  right: 4px;
+}
 .approval-prompt[data-approval="terminal"] .approval-quiet {
-  display: -webkit-box;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @container approval-prompt (min-width: 560px) {
   .approval-prompt[data-approval="terminal"] .approval-controls {
@@ -696,6 +703,19 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   min-height: 28px;
   justify-content: center;
 }
+.approval-prompt .approval-buttons:has(> [data-aside]) {
+  flex: 1 1 auto;
+}
+.approval-prompt .approval-button[data-aside] {
+  margin-inline-end: auto;
+  padding-inline: 0;
+  color: var(--mx-text-muted);
+  box-shadow: none;
+}
+.approval-prompt .approval-button[data-aside]:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: none;
+}
 .approval-prompt .approval-button:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 55%, transparent);
@@ -712,6 +732,9 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   .approval-prompt .approval-button {
     flex: 1 1 0;
     min-width: max-content;
+  }
+  .approval-prompt .approval-button[data-aside] {
+    flex: none;
   }
 }
 html[data-mixdog-mobile-tabs] .approval-prompt .approval-button {

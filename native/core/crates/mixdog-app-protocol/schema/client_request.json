@@ -11753,7 +11753,7 @@
     "ShellPromptAction": {
       "oneOf": [
         {
-          "description": "Close the card; the command goes on waiting and shows none again.",
+          "description": "Close the card; the command goes on waiting, and a later question of it is shown.",
           "enum": [
             "dismiss"
           ],

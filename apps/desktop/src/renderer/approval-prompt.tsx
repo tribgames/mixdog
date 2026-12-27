@@ -46,6 +46,8 @@ export interface ApprovalButton {
   /** deny: Esc's button; with `onDeny` a press denies at once, with no reason. */
   deny?: boolean;
   disabled?: boolean;
+  /** Stands quietly at the row's left end, away from the answers. */
+  aside?: boolean;
   /** "Always allow": never the initial focus and never the card's own Enter;
    *  pressed only by a click, or Enter / Space on it once focused on purpose. */
   always?: boolean;
@@ -454,6 +456,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
                     className={`composer-island-button approval-button${filled ? ' composer-island-button-primary' : ''}`}
                     data-tone={button.tone}
                     data-deny={button.deny || undefined}
+                    data-aside={button.aside || undefined}
                     data-initial={index === initialIndex || undefined}
                     disabled={busy || button.disabled}
                     title={button.hint || button.label}
@@ -612,15 +615,17 @@ function ApprovalScroll({
 function MoreButton({
   ref,
   open,
+  label = t('Show more'),
   onToggle,
 }: {
   ref?: RefObject<HTMLButtonElement | null>;
   open: boolean;
+  label?: string;
   onToggle(): void;
 }) {
   return (
     <button ref={ref} type="button" className="approval-more" aria-expanded={open} onClick={onToggle}>
-      {open ? t('Show less') : t('Show more')}
+      {open ? t('Show less') : label}
       <ChevronDown aria-hidden="true" />
     </button>
   );
@@ -645,8 +650,8 @@ export function ApprovalWords({
   );
 }
 
-/** The request as it was sent, behind "Show more". */
-export function ApprovalRaw({ text }: { text: string }) {
+/** The request as it was sent, behind "Show more" or `label`. */
+export function ApprovalRaw({ text, label }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -655,7 +660,7 @@ export function ApprovalRaw({ text }: { text: string }) {
           <pre className="approval-detail">{spelled(text)}</pre>
         </ApprovalWords>
       )}
-      <MoreButton open={open} onToggle={() => setOpen(!open)} />
+      <MoreButton open={open} label={label} onToggle={() => setOpen(!open)} />
     </>
   );
 }

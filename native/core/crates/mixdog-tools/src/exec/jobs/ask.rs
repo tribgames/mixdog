@@ -1,8 +1,9 @@
-//! The questions running commands ask a person. A command run interactively ([`super::super::pty_text`]) that waits for an answer
-//! has one open prompt here, shown to every client; the first person's reply takes it, a later one is told whose it was, and
-//! output or the command's end withdraws it. The model never answers: it reads only that the command waits, was answered, was
-//! stopped or waited too long. An ordinary command found waiting ([`super::prompt`]) has nothing that could type an answer, so a
-//! person can only stop it or have it run again interactively.
+//! The questions running commands ask a person. A command run interactively ([`super::super::pty_text`]) that asks
+//! ([`PromptCertainty`]) has one open prompt here, shown to every client; the first person's reply takes it, a later one is told
+//! whose it was, and output or the command's end withdraws it. An unanswered prompt ends nothing: it stays open while the command
+//! waits. The model never answers: it reads only that the command waits, was answered or was stopped. An ordinary command found
+//! waiting ([`super::prompt`]) has nothing that could type an answer, so a person can only stop it or have it run again
+//! interactively.
 
 use std::sync::OnceLock;
 
@@ -22,12 +23,14 @@ const QUIET: Duration = Duration::from_millis(700);
 /// The time between the two looks at what the processes use, while they work doubled up to [`LOOK_LONGEST`].
 const LOOK: Duration = Duration::from_millis(300);
 const LOOK_LONGEST: Duration = Duration::from_secs(5);
+/// How often a terminal that tells it is asked whether it hides what is typed: no output tells when that begins.
+const LOOK_AT_INPUT: Duration = Duration::from_secs(1);
 /// The system tells whether a program reads its terminal ([`ProcessManager::pty_is_read`]).
 const TELLS_READS: bool = cfg!(target_os = "linux");
 /// How soon lines that may still change are looked at again.
 const SETTLING: Duration = Duration::from_millis(250);
-/// How long a person may take for one answer; a sign-in the user is handed waits as long.
-pub(super) const ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
+/// How long the deadlines of a command stand still for one question to a person; a sign-in the user is handed waits as long.
+const ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
 /// The most a prompt shows of its command, and the longest answer, in UTF-16 units.
 const SHOWN_COMMAND: usize = 2_000;
 const LONGEST_ANSWER: usize = 4_096;
@@ -63,7 +66,7 @@ impl PromptKind {
         matches!(self, Self::Password | Self::Code)
     }
 
-    fn of(line: &str) -> Self {
+    pub(super) fn of(line: &str) -> Self {
         if YES_NO.is_match(line) {
             Self::YesNo
         } else if ANY_KEY.is_match(line) {
@@ -78,6 +81,15 @@ impl PromptKind {
     }
 }
 
+/// How surely a command asks a person.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum PromptCertainty {
+    /// It was silent and idle for long behind a line that may ask, or reads its terminal behind one that does not say so.
+    Maybe,
+    /// The line reads as a request, or the terminal hides what is typed.
+    Asked,
+}
+
 /// One question a command waits on.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ShellPrompt {
@@ -85,28 +97,30 @@ pub struct ShellPrompt {
     pub id: String,
     pub task_id: String,
     pub owner: ThreadId,
+    /// What the agent says the command does, when its call said it.
+    pub description: Option<String>,
     pub command: String,
     pub cwd: String,
     pub question: String,
     /// What the command said to the previous answer.
     pub reply: Option<String>,
     pub kind: PromptKind,
+    /// A `Maybe` turns into an `Asked` under the same id when its terminal begins to hide what is typed.
+    pub certainty: PromptCertainty,
     /// It takes an answer; `false` for an ordinary command, which can only be stopped or run again.
     pub interactive: bool,
     /// [`PromptReply::RunInteractively`] is offered.
     pub can_rerun: bool,
     pub asked_ms: u64,
-    pub expires_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PromptEnd {
     Answered,
-    /// A person closed it: the command asks no more this way.
+    /// A person closed it: the command waits on, and its next question is asked.
     Dismissed,
     Stopped,
     RunAgain,
-    Expired,
     /// The command went on or ended by itself.
     Withdrawn,
 }
@@ -162,29 +176,41 @@ pub enum PromptRefusal {
 /// What the model reads of the person's part in a command.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(in crate::exec) enum InputNote {
+    /// A [`PromptCertainty::Maybe`] stands.
+    MayWait,
     Waiting,
+    /// The deadlines no longer stand still for the question, which still does.
+    Unanswered,
+    /// The run limit ended the command at its question.
+    NeverAnswered,
     Answered,
     Stopped,
     RunAgain(String),
-    Expired,
 }
 
 impl InputNote {
     pub(in crate::exec) fn text(&self) -> String {
         match self {
+            Self::MayWait => "may be waiting for the user, who is shown its last line".to_owned(),
             Self::Waiting => "waiting for the user".to_owned(),
+            Self::Unanswered => "the user has not answered yet; the command still waits".to_owned(),
+            Self::NeverAnswered => "the user had not answered when its run limit was reached".to_owned(),
             Self::Answered => "answered by the user".to_owned(),
             Self::Stopped => "stopped by the user at its question".to_owned(),
             Self::RunAgain(id) => {
                 format!("stopped by the user at its question and run again interactively as task {id}, whose completion arrives on its own")
             }
-            Self::Expired => format!("expired: the user did not answer within {} minutes, so the command was ended", ANSWER_WAIT.as_secs() / 60),
         }
     }
 
-    /// The command was ended over its question.
+    /// A person ended the command at its question.
     pub(in crate::exec) fn ended(&self) -> bool {
-        matches!(self, Self::Stopped | Self::RunAgain(_) | Self::Expired)
+        matches!(self, Self::Stopped | Self::RunAgain(_))
+    }
+
+    /// A person is asked for certain.
+    pub(super) fn asked(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Unanswered)
     }
 }
 
@@ -197,14 +223,41 @@ pub(in crate::exec) struct Rerun {
 /// The pseudo-terminal of an interactive command.
 pub(super) struct PtyJob {
     text: Arc<PtyText>,
-    /// A person is asked now: the command's deadlines stand still.
-    asking: watch::Sender<bool>,
+    /// Until when the command's deadlines stand still for the person asked now.
+    asking: watch::Sender<Option<Instant>>,
+    /// The question they last stood still for and what is left of its time: one asked again goes on with that.
+    left: Mutex<(String, Duration)>,
+}
+
+impl PtyJob {
+    /// The deadlines stand still for `question`, for [`ANSWER_WAIT`] at the most; `false` when that was used up before.
+    fn hold(&self, question: &str) -> bool {
+        let mut last = lock(&self.left);
+        if last.0 != question {
+            *last = (question.to_owned(), ANSWER_WAIT);
+        }
+        self.asking.send_replace(Some(Instant::now() + last.1));
+        !last.1.is_zero()
+    }
+
+    /// The question ended; with a person's reply (`replied`) the next one has its whole time, whatever it asks.
+    fn release(&self, replied: bool) {
+        let mut last = lock(&self.left);
+        if let Some(until) = self.asking.send_replace(None) {
+            last.1 = until.saturating_duration_since(Instant::now());
+        }
+        if replied {
+            last.0.clear();
+        }
+    }
 }
 
 struct Open {
     prompt: ShellPrompt,
     /// What stood there when it was asked: the screen's revision, or the bytes an ordinary command had written.
     seen: u64,
+    /// [`LastLine::writes`] then.
+    writes: u64,
 }
 
 #[derive(Default)]
@@ -240,12 +293,15 @@ struct Look {
     revision: u64,
     used: Option<(Instant, Option<TreeUse>)>,
     pause: Duration,
-    asked: Option<Instant>,
+    /// When the terminal was last found not to be read.
+    unread: Option<Instant>,
+    /// A person was asked, and whether the terminal hid what is typed then.
+    asked: Option<bool>,
 }
 
 /// Fills `slot` for a command in a pseudo-terminal: what its process's output goes through.
 pub(super) fn open_pty(slot: &PtySlot) -> Box<dyn OutputFilter> {
-    slot.get_or_init(|| PtyJob { text: PtyText::new(), asking: watch::channel(false).0 }).text.filter()
+    slot.get_or_init(|| PtyJob { text: PtyText::new(), asking: watch::channel(None).0, left: Mutex::default() }).text.filter()
 }
 
 /// Ends an interactive `job` at its run limit, the time a person is asked not counted. The process manager's own limit does not
@@ -259,6 +315,12 @@ pub(super) fn limit_interactive(job: &Arc<Job>, processes: &Arc<dyn ProcessManag
         tokio::select! {
             () = job.settled() => {}
             () = job.unasked(Duration::from_millis(job.time_limit_ms)) => {
+                {
+                    let mut state = job.state();
+                    if state.input.as_ref().is_some_and(InputNote::asked) {
+                        state.input = Some(InputNote::NeverAnswered);
+                    }
+                }
                 let _ = processes.arm_time_limit(&job.handle, Duration::ZERO);
             }
         }
@@ -274,18 +336,25 @@ impl Job {
         self.state().input.clone()
     }
 
-    /// Sleeps for `limit`, the time a person is asked not counted.
+    /// Sleeps for `limit`, the time the deadlines stand still for a person not counted.
     pub(in crate::exec) async fn unasked(&self, limit: Duration) {
         let Some(pty) = self.pty.get() else { return mixdog_rt::time::sleep(limit).await };
         let mut asking = pty.asking.subscribe();
         let mut left = limit;
+        // The sender lives in `self`: a change always comes before its end.
         loop {
-            // The sender lives in `self`.
-            let _ = asking.wait_for(|asking| !*asking).await;
             let from = Instant::now();
+            let until = *asking.borrow_and_update();
+            if let Some(until) = until.filter(|until| *until > from) {
+                tokio::select! {
+                    () = mixdog_rt::time::sleep_until(until) => {}
+                    _ = asking.changed() => {}
+                }
+                continue;
+            }
             tokio::select! {
                 () = mixdog_rt::time::sleep(left) => return,
-                _ = asking.wait_for(|asking| *asking) => left = left.saturating_sub(from.elapsed()),
+                _ = asking.changed() => left = left.saturating_sub(from.elapsed()),
             }
         }
     }
@@ -311,85 +380,104 @@ impl ExecRuntime {
         self.prompts.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Asks a person what `line` asks; `hidden`: the terminal shows nothing of what is typed, so it asks for a secret whatever it says.
-    fn ask(&self, job: &Job, line: LastLine, interactive: bool, hidden: bool) {
-        let kind = match PromptKind::of(&line.text) {
-            kind if hidden && !kind.secret() => PromptKind::Password,
-            kind => kind,
-        };
-        let chars = line.text.chars().count();
-        let question: String = line.text.chars().skip(chars.saturating_sub(prompt::LONGEST_PROMPT)).collect();
+    /// Asks a person what `line` asks; `hidden`: the terminal shows nothing of what is typed, so it asks for a secret whatever it
+    /// says. What a person answered or closed is not asked again while nothing was written since, unless it asks more surely now.
+    fn ask(&self, job: &Job, line: LastLine, certainty: PromptCertainty, interactive: bool, hidden: bool) {
         let now = self.now_ms();
         {
             let mut book = lock(&self.prompts.book);
-            let mut state = job.state();
-            // Its end, once marked, withdraws what is open; output after the look did the same for an ordinary command.
-            if state.finished
-                || state.closed_to_prompts
-                || (!interactive && state.written() != line.revision)
-                || book.open.iter().any(|open| open.prompt.task_id == job.id)
-            {
-                return;
+            if let Some(open) = book.open.iter_mut().find(|open| open.prompt.task_id == job.id) {
+                if !hidden || open.seen != line.revision {
+                    return;
+                }
+                job.asks_in_private(&mut open.prompt);
+            } else {
+                {
+                    let state = job.state();
+                    // Its end, once marked, withdraws what is open; output after the look did the same for an ordinary command.
+                    if state.finished
+                        || (!interactive && state.written() != line.revision)
+                        || state.dealt_with.is_some_and(|(writes, before)| writes == line.writes && before >= certainty)
+                    {
+                        return;
+                    }
+                }
+                book.asked += 1;
+                let mut prompt = ShellPrompt {
+                    id: format!("{}:{}", job.id, book.asked),
+                    task_id: job.id.clone(),
+                    owner: job.owner.clone(),
+                    description: job.shown_description(),
+                    command: shown_command(job),
+                    cwd: job.cwd.clone(),
+                    question: shown_question(&line.text),
+                    reply: line.reply,
+                    kind: PromptKind::of(&line.text),
+                    certainty,
+                    interactive,
+                    can_rerun: !interactive && job.rerun.get().is_some(),
+                    asked_ms: now,
+                };
+                if hidden {
+                    job.asks_in_private(&mut prompt);
+                } else {
+                    job.stand_still(&prompt);
+                }
+                book.open.push(Open { prompt, seen: line.revision, writes: line.writes });
             }
-            if interactive {
-                state.input = Some(InputNote::Waiting);
-            }
-            drop(state);
-            book.asked += 1;
-            let prompt = ShellPrompt {
-                id: format!("{}:{}", job.id, book.asked),
-                task_id: job.id.clone(),
-                owner: job.owner.clone(),
-                command: shown_command(job),
-                cwd: job.cwd.clone(),
-                question,
-                reply: line.reply,
-                kind,
-                interactive,
-                can_rerun: !interactive && job.rerun.get().is_some(),
-                asked_ms: now,
-                expires_ms: interactive.then(|| now + self.answer_wait().as_millis() as u64),
-            };
-            book.open.push(Open { prompt, seen: line.revision });
-        }
-        if let Some(pty) = job.pty.get() {
-            pty.asking.send_replace(true);
         }
         self.prompts_changed();
     }
 
-    /// The prompt of `job` ends without a person's reply unless the command still stands at `seen`; `false` when none was open.
-    fn end_prompt(&self, job: &Job, end: PromptEnd, seen: Option<u64>) -> bool {
+    /// When the deadlines of `job` stop standing still for its question; once they have, the model is told that it has no answer yet.
+    fn wait_for_answer(&self, job: &Arc<Job>) -> Option<Duration> {
+        let until = (*job.pty.get()?.asking.borrow())?;
+        let left = until.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        {
+            let mut state = job.state();
+            if state.input != Some(InputNote::Waiting) {
+                return None;
+            }
+            state.input = Some(InputNote::Unanswered);
+        }
+        self.tell_unanswered(job);
+        None
+    }
+
+    /// The prompt of `job` ends without a person's reply unless the command still stands at `seen`.
+    fn end_prompt(&self, job: &Job, seen: Option<u64>) {
         {
             let mut book = lock(&self.prompts.book);
-            let Some(at) = book.open.iter().position(|open| open.prompt.task_id == job.id && seen != Some(open.seen)) else { return false };
-            book.close(at, end, None);
+            let Some(at) = book.open.iter().position(|open| open.prompt.task_id == job.id && seen != Some(open.seen)) else { return };
+            book.close(at, PromptEnd::Withdrawn, None);
+            job.no_longer_asks(None, false);
         }
-        job.replied((end == PromptEnd::Expired).then_some(InputNote::Expired));
         self.prompts_changed();
-        true
     }
 
     /// `job` wrote or ended: what it asked is no longer waited for.
     pub(super) fn withdraw_prompt(&self, job: &Job) {
-        self.end_prompt(job, PromptEnd::Withdrawn, None);
+        self.end_prompt(job, None);
     }
 
     /// An ordinary background command found waiting at its last line.
     pub(super) fn ask_of_ordinary(&self, job: &Job, now: u64) {
         let line = {
             let mut state = job.state();
-            state.waiting_prompt(now).map(|text| LastLine { revision: state.written(), text, open: true, reply: None })
+            state.waiting_prompt(now).map(|text| LastLine { revision: state.written(), writes: state.written(), text, open: true, reply: None })
         };
         if let Some(line) = line {
-            self.ask(job, line, false, false);
+            self.ask(job, line, PromptCertainty::Asked, false, false);
         }
     }
 
     /// A person's reply to prompt `id`, from the device `by`. The first one for a prompt that still stands takes it.
     pub async fn reply_to_prompt(&self, processes: &Arc<dyn ProcessManager>, id: &str, reply: PromptReply, by: &str) -> Result<PromptOutcome, PromptRefusal> {
         let (mut typed, mut again) = (None, None);
-        let (job, ended, note) = {
+        let (job, ended, unanswered) = {
             let mut book = lock(&self.prompts.book);
             let Some(at) = book.open.iter().position(|open| open.prompt.id == id) else {
                 return Ok(book.ended.iter().find(|ended| ended.id == id).cloned().map_or(PromptOutcome::Gone, PromptOutcome::Ended));
@@ -414,7 +502,7 @@ impl ExecRuntime {
                     let secret = matches!(reply, PromptReply::Secret(_)).then_some(answer.0.as_str());
                     // The terminal began to hide what is typed after the question was shown.
                     if secret.is_none() && input.is_some_and(|input| input.hidden) {
-                        book.open[at].prompt.kind = PromptKind::Password;
+                        job.asks_in_private(&mut book.open[at].prompt);
                         drop(book);
                         self.prompts_changed();
                         return Err(PromptRefusal::SecretOnly);
@@ -428,14 +516,14 @@ impl ExecRuntime {
                     }
                 }
             };
-            let ended = book.close(at, end, (end != PromptEnd::Withdrawn).then_some(by));
-            if end == PromptEnd::Dismissed {
-                job.state().closed_to_prompts = true;
+            if matches!(end, PromptEnd::Answered | PromptEnd::Dismissed) {
+                let open = &book.open[at];
+                job.state().dealt_with = Some((open.writes, open.prompt.certainty));
             }
-            (job, ended, note)
+            let ended = book.close(at, end, (end != PromptEnd::Withdrawn).then_some(by));
+            let unanswered = job.no_longer_asks(note, end != PromptEnd::Withdrawn) == Some(InputNote::Unanswered);
+            (job, ended, unanswered)
         };
-        let ends = note.as_ref().is_some_and(InputNote::ended);
-        job.replied(note);
         self.prompts_changed();
         if ended.end == PromptEnd::Withdrawn {
             return Ok(PromptOutcome::Ended(ended));
@@ -444,9 +532,13 @@ impl ExecRuntime {
             // A program that ended meanwhile takes no answer; its end is told by itself.
             let _ = processes.write_stdin_whole(&job.handle, typed).await;
         }
-        if ends {
+        if matches!(ended.end, PromptEnd::Stopped | PromptEnd::RunAgain) {
             // A kill of a process that just exited is not an error.
             let _ = processes.kill(&job.handle);
+        }
+        if unanswered {
+            // The notice that nobody answered, if it still waits to be read.
+            self.withdraw_job_check_in(&job).await;
         }
         if let Some(rerun) = again {
             self.run_again(job, rerun);
@@ -517,20 +609,11 @@ impl ExecRuntime {
                 logs.push(0, bytes).await;
             }
             if exit.is_none() {
-                wake = self.look_at_screen(job, &text, &mut look, processes).await;
-                if unsettled {
-                    wake = Some(wake.map_or(SETTLING, |after| after.min(SETTLING)));
-                }
+                let next = self.look_at_screen(job, &text, &mut look, processes).await;
+                wake = [next, self.wait_for_answer(job), unsettled.then_some(SETTLING)].into_iter().flatten().min();
             }
         }
         exit
-    }
-
-    /// Nobody answered `job` in time: it is ended, unless a person's reply took the prompt first.
-    pub(in crate::exec) fn expire_prompt(&self, job: &Job, processes: &Arc<dyn ProcessManager>) {
-        if self.end_prompt(job, PromptEnd::Expired, None) {
-            let _ = processes.kill(&job.handle);
-        }
     }
 
     /// One look at an interactive command's last line: when to look again without output.
@@ -538,46 +621,53 @@ impl ExecRuntime {
         let revision = text.revision();
         if look.revision != revision {
             *look = Look { revision, pause: LOOK, ..Look::default() };
-            self.end_prompt(job, PromptEnd::Withdrawn, Some(revision));
+            self.end_prompt(job, Some(revision));
         }
-        if let Some(asked) = look.asked {
-            // The person's reply ended it, or a person closed it.
-            if !lock(&self.prompts.book).open.iter().any(|open| open.prompt.task_id == job.id) {
-                return None;
+        let input = processes.pty_input(&job.handle);
+        let hidden = input.is_some_and(|input| input.hidden);
+        let again = input.map(|_| LOOK_AT_INPUT);
+        let Some((line, quiet)) = text.last_line().filter(|(line, _)| line.revision == revision) else { return again };
+        // Of a line that stands as it was asked, only the hiding is new.
+        if look.asked.is_some_and(|before| before || !hidden) {
+            return again;
+        }
+        let sign = if hidden { Some(PromptCertainty::Asked) } else { prompt::certainty(&shown_question(&line.text), line.open) };
+        let needed = match sign {
+            Some(PromptCertainty::Asked) if TELLS_READS => LOOK,
+            Some(PromptCertainty::Asked) => QUIET,
+            None if !TELLS_READS => return again,
+            Some(PromptCertainty::Maybe) | None => Duration::from_millis(prompt::PROMPT_QUIET_MS),
+        };
+        let sooner = |pause: Duration| Some(again.map_or(pause, |again| again.min(pause)));
+        if quiet < needed {
+            return sooner(needed - quiet);
+        }
+        let read = match sign {
+            Some(PromptCertainty::Asked) => TELLS_READS && self.terminal_is_read(job, processes).await,
+            Some(PromptCertainty::Maybe) => false,
+            None => {
+                if look.unread.is_some_and(|at| at.elapsed() < LOOK_LONGEST) {
+                    return again;
+                }
+                if !self.terminal_is_read(job, processes).await {
+                    look.unread = Some(Instant::now());
+                    return again;
+                }
+                false
             }
-            let left = self.answer_wait().saturating_sub(asked.elapsed());
-            if !left.is_zero() {
-                return Some(left);
-            }
-            self.expire_prompt(job, processes);
-            return None;
-        }
-        if job.state().closed_to_prompts {
-            return None;
-        }
-        let (line, quiet) = text.last_line().filter(|(line, _)| line.revision == revision)?;
-        let first = if TELLS_READS { LOOK } else { Duration::ZERO };
-        if quiet < first {
-            return Some(first - quiet);
-        }
-        if !(TELLS_READS && self.terminal_is_read(job, processes).await) {
-            let needed = match (line.open, prompt::asks(&line.text, true)) {
-                (true, true) => QUIET,
-                // The command was said to ask: a line left open, or a question with its end, is one after a while.
-                (true, false) | (false, true) => Duration::from_millis(prompt::PROMPT_QUIET_MS),
-                (false, false) => return None,
-            };
-            if quiet < needed {
-                return Some(needed - quiet);
+        };
+        // A prompt that already stands was found idle.
+        if !read && look.asked.is_none() {
+            if quiet < QUIET {
+                return sooner(QUIET - quiet);
             }
             if let Some(pause) = self.still_works(job, look).await {
-                return Some(pause);
+                return sooner(pause);
             }
         }
-        look.asked = Some(Instant::now());
-        let hidden = processes.pty_input(&job.handle).is_some_and(|input| input.hidden);
-        self.ask(job, line, true, hidden);
-        Some(self.answer_wait())
+        look.asked = Some(hidden);
+        self.ask(job, line, sign.unwrap_or(PromptCertainty::Maybe), true, hidden);
+        again
     }
 
     /// Whether a program blocks reading `job`'s terminal: it waits for input, whatever its last line says.
@@ -608,17 +698,38 @@ impl ExecRuntime {
 }
 
 impl Job {
-    /// The person is asked no more: what the model reads of it.
-    fn replied(&self, note: Option<InputNote>) {
-        {
-            let mut state = self.state();
-            if note.is_some() || state.input == Some(InputNote::Waiting) {
-                state.input = note;
-            }
+    /// Its terminal hides what is typed for `prompt`: it asks for certain, and for a secret.
+    fn asks_in_private(&self, prompt: &mut ShellPrompt) {
+        if !prompt.kind.secret() {
+            prompt.kind = PromptKind::Password;
+        }
+        prompt.certainty = PromptCertainty::Asked;
+        self.stand_still(prompt);
+    }
+
+    /// What the model reads while `prompt` stands, and the deadlines' halt for one that asks for certain. One that asked for certain
+    /// before goes on as it was.
+    fn stand_still(&self, prompt: &ShellPrompt) {
+        let Some(pty) = self.pty.get() else { return };
+        let mut state = self.state();
+        if prompt.certainty == PromptCertainty::Maybe {
+            state.input = Some(InputNote::MayWait);
+        } else if !state.input.as_ref().is_some_and(InputNote::asked) {
+            state.input = Some(if pty.hold(&prompt.question) { InputNote::Waiting } else { InputNote::Unanswered });
+        }
+    }
+
+    /// The person is asked no more: what the model reads of it (`note`), and what it read before. `replied`: the person ended it.
+    fn no_longer_asks(&self, note: Option<InputNote>, replied: bool) -> Option<InputNote> {
+        let mut state = self.state();
+        let before = state.input.clone();
+        if note.is_some() || before.as_ref().is_some_and(|before| before.asked() || *before == InputNote::MayWait) {
+            state.input = note;
         }
         if let Some(pty) = self.pty.get() {
-            pty.asking.send_replace(false);
+            pty.release(replied);
         }
+        before
     }
 }
 
@@ -638,6 +749,11 @@ fn shown_command(job: &Job) -> String {
     let command = job.written_command();
     let shown = mixdog_js::slice_utf16(&command, SHOWN_COMMAND);
     if shown.len() < command.len() { format!("{shown}…") } else { shown }
+}
+
+/// The end of a last line that a person is shown as the question, and that it is judged by.
+fn shown_question(line: &str) -> String {
+    line.chars().skip(line.chars().count().saturating_sub(prompt::LONGEST_PROMPT)).collect()
 }
 
 /// Whether Enter goes behind `answer` to a program with this `input`; an empty answer is the key itself. A pseudo-console does not

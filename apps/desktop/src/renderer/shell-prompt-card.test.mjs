@@ -6,7 +6,6 @@ import test from 'node:test';
 import { act, dom, mount, React, settle } from './test-support/approval-card-env.mjs';
 
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
-const { TooltipLayer } = await import('./TooltipLayer.tsx');
 
 const HOME = 'sess_home';
 const doc = dom.window.document;
@@ -20,6 +19,7 @@ const prompt = (extra = {}) => ({
   cwd: 'C:\\work',
   question: 'package name:',
   kind: 'text',
+  certainty: 'asked',
   interactive: true,
   canRunInteractively: false,
   askedAt: 1,
@@ -74,6 +74,7 @@ function Dock({ snapshot = {}, docked = true }) {
     React.Fragment,
     null,
     approvals.approvalDock,
+    approvals.commandInput,
     React.createElement('output', null, approvals.shellPromptFlash?.text ?? '')
   );
 }
@@ -86,7 +87,8 @@ async function open(options, snapshot) {
     field: () => doc.querySelector('.approval-prompt input'),
     lock: () => doc.querySelector('.approval-lock'),
     queue: () => doc.querySelector('.approval-queue')?.textContent,
-    lines: () => doc.querySelector('.approval-detail')?.textContent ?? '',
+    lines: () => [...doc.querySelectorAll('.approval-detail')].at(-1).textContent,
+    more: () => ui.click(doc.querySelector('.approval-more')),
     asks: () => doc.getElementById(doc.querySelector('.approval-prompt').getAttribute('aria-describedby')).textContent,
     flash: () => doc.querySelector('output').textContent,
     /** The card's place without the prompt, as the core tells every window once it has ended. */
@@ -94,15 +96,19 @@ async function open(options, snapshot) {
   });
 }
 
-test('a yes-or-no question shows the last lines and its own words, and is answered by a press or a key', async () => {
-  const ui = await open({ output: 'one\ntwo\nthree\nfour\nfive\nsix\n' });
+test('a yes-or-no question shows its own words and what the command is for, and is answered by a press or a key', async () => {
+  const ui = await open({ output: 'one\ntwo\n' });
   try {
-    const first = prompt({ kind: 'yesNo', question: 'Remove 3 files? [y/N]', command: 'rm-old --all' });
+    const first = prompt({
+      kind: 'yesNo',
+      question: 'Remove 3 files? [y/N]',
+      command: 'rm-old --all',
+      description: 'Clears old logs',
+    });
     await ui.core.publish([first]);
     assert.equal(ui.title(), 'Answer yes or no');
-    assert.equal(ui.lines(), 'two\nthree\nfour\nfive\nsix');
     assert.equal(ui.asks(), 'Remove 3 files? [y/N]', "the program's own words, whole");
-    assert.match(doc.querySelector('.approval-quiet').textContent, /C:\\work · rm-old --all/);
+    assert.equal(doc.querySelector('.approval-text').textContent, 'Clears old logs');
     assert.deepEqual(ui.rows(), ['Stop command', 'No', 'Yes']);
     assert.equal(doc.activeElement, ui.button('Yes'));
     assert.equal(ui.queue(), '', 'alone it counts nothing');
@@ -136,29 +142,47 @@ test('a yes-or-no question shows the last lines and its own words, and is answer
   }
 });
 
-test('a press on the command shows it whole and answers nothing', async () => {
+test('the answers a program lists stand over its question; the command and what else it wrote are one press away', async () => {
+  const ui = await open({ output: 'Creating\nReady\n1) React\n2) Vue\n' });
+  try {
+    await ui.core.publish([prompt({ question: 'Select a framework [1-2]:' })]);
+    assert.equal(ui.asks(), '1) React\n2) Vue\nSelect a framework [1-2]:');
+    assert.equal(doc.querySelector('.approval-quiet').textContent, 'npm init', 'a command its agent said nothing of');
+    await settle();
+    await ui.more();
+    assert.equal(ui.lines(), 'C:\\work\nnpm init\n\nCreating\nReady\n1) React\n2) Vue');
+    assert.deepEqual(ui.core.calls, []);
+  } finally {
+    await ui.done();
+  }
+});
+
+test('a command that may be asking leaves the composer alone until it surely asks or the person takes it up', async () => {
   const ui = await open();
   try {
-    await ui.show(
-      React.createElement(
-        React.Fragment,
-        null,
-        [Dock, TooltipLayer].map((part) => React.createElement(part, { key: part.name }))
-      )
-    );
-    const command = `node ${'folder/'.repeat(60)}setup.js`;
-    await ui.core.publish([prompt({ command })]);
-    assert.equal(doc.activeElement, ui.field(), 'the field keeps the keyboard until then');
+    const maybe = prompt({ certainty: 'maybe', question: 'Name:' });
+    const pill = () => doc.querySelector('.composer-island-seg');
+    await ui.core.publish([maybe]);
+    assert.equal(doc.querySelector('.approval-prompt'), null);
+    await ui.click(pill());
+    assert.equal(ui.asks(), 'Name:');
+    assert.equal(pill(), null);
+    const asked = prompt();
+    const second = prompt({ certainty: 'maybe' });
+    await ui.core.publish([second, asked]);
+    assert.equal(ui.asks(), asked.question, 'what surely asks comes first');
+    assert.equal(ui.queue(), '');
+    await ui.core.publish([second]);
+    assert.ok(pill());
+    await ui.core.publish([{ ...second, certainty: 'asked' }]);
+    assert.ok(ui.field(), 'it turned out to ask');
+    const unsure = prompt({ certainty: 'maybe', kind: 'yesNo', question: 'Continue? [y/n]' });
+    await ui.core.publish([unsure]);
+    await ui.click(pill());
+    assert.deepEqual(ui.rows(), ['Stop command', 'Close', 'No', 'Yes']);
     await settle();
-    const line = doc.querySelector('.approval-quiet');
-    const shown = () => doc.querySelector('[role="tooltip"]')?.textContent;
-    // A tap: it focuses the line and never hovers it.
-    await act(async () => line.focus());
-    assert.equal(shown(), undefined);
-    await ui.click(line);
-    await act(() => new Promise((done) => setTimeout(done, 20)));
-    assert.equal(shown(), `C:\\work · ${command}`);
-    assert.deepEqual(ui.core.calls, []);
+    await ui.key('Escape');
+    assert.deepEqual(ui.core.calls, [['act', unsure.promptId, 'dismiss']], 'put away, nothing is typed');
   } finally {
     await ui.done();
   }
@@ -188,7 +212,7 @@ test('any other question has a field: what is typed goes on Enter, an empty line
     assert.deepEqual(ui.rows(), ['Stop command', 'Close', 'Enter']);
     assert.equal(doc.activeElement, ui.field(), 'the field has the keyboard');
     assert.equal(ui.field().type, 'text');
-    assert.equal(ui.field().getAttribute('aria-describedby'), doc.querySelector('.approval-text').id);
+    assert.equal(ui.field().getAttribute('aria-describedby'), doc.querySelector('.approval-detail').id);
     await settle();
     await ui.type(ui.field(), 'my-app');
     await ui.key('Enter');
@@ -199,7 +223,7 @@ test('any other question has a field: what is typed goes on Enter, an empty line
     assert.equal(ui.field().value, '', 'nothing of the last answer');
     await ui.key('Enter');
     assert.deepEqual(ui.core.calls.at(-1), ['answer', second.promptId, ''], "the program's own default");
-    // Closed, the command waits on and no card comes back; stopped, it ends.
+    // Closed, the command waits on; stopped, it ends.
     const third = prompt();
     await ui.core.publish([third]);
     await settle();
@@ -243,9 +267,8 @@ test('the lock hides an ordinary answer, sends it privately and leaves nothing o
     // Taken away while typed in: the field that leaves keeps nothing.
     await ui.type(ui.field(), 'tok-2');
     const leaving = ui.field();
-    await ui.end(second.promptId, 'expired');
+    await ui.end(second.promptId, 'withdrawn');
     assert.equal(leaving.value, '');
-    assert.equal(ui.flash(), 'Terminal input · Expired');
   } finally {
     await ui.done();
   }
@@ -261,7 +284,7 @@ test('a password and a code are private by themselves and go as typed, once the 
     assert.equal(ui.field().type, 'password');
     assert.equal(ui.lock().getAttribute('aria-pressed'), 'true');
     assert.ok(ui.lock().disabled, 'the core takes it in no other way');
-    assert.match(doc.querySelector('.approval-quiet').textContent, /^Goes to this command only · /);
+    assert.match(doc.querySelector('.approval-note').textContent, /^Goes to this command only/);
     await settle();
     await ui.type(ui.field(), 'hunter2');
     await ui.click(ui.button('Enter'));
@@ -311,7 +334,8 @@ test('an ordinary command found waiting is stopped, or run again so that it can 
     const first = prompt({ ...waiting, canRunInteractively: true });
     await ui.core.publish([first]);
     assert.equal(ui.title(), 'Command waiting for input');
-    assert.equal(ui.lines(), 'Checking');
+    await ui.more();
+    assert.match(ui.lines(), /\n\nChecking$/);
     assert.equal(ui.field(), null);
     assert.equal(
       doc.querySelector('.approval-note').textContent,

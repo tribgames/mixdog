@@ -159,8 +159,9 @@ pub(super) struct JobState {
     pub(super) input: Option<InputNote>,
     /// The last native code a PowerShell script in a pseudo-terminal left behind while it ended well itself.
     pub(super) last_exit_code: Option<i32>,
-    /// A person closed its prompt: it shows none any more.
-    pub(super) closed_to_prompts: bool,
+    /// Where the output stood (`writes` of the prompt's last line) when a person last answered or closed a prompt, and how surely
+    /// that one asked: the same is not asked again.
+    pub(super) dealt_with: Option<(u64, ask::PromptCertainty)>,
 }
 
 impl JobState {
@@ -206,7 +207,7 @@ impl JobState {
             by_lead: false,
             input: None,
             last_exit_code: None,
-            closed_to_prompts: false,
+            dealt_with: None,
         }
     }
 
@@ -880,12 +881,13 @@ impl Job {
         describe_silence(self.silent_ms(&state, now_ms))
     }
 
-    /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
-    /// None while it waits for a person, who is asked on a card.
+    /// [`Self::quiet_ms`]; none while a person is asked on a card: the owner is told of that by itself.
     pub(super) fn silent_ms(&self, state: &JobState, now_ms: u64) -> u64 {
-        if state.input == Some(InputNote::Waiting) {
-            return 0;
-        }
+        if state.input.as_ref().is_some_and(InputNote::asked) { 0 } else { self.quiet_ms(state, now_ms) }
+    }
+
+    /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
+    pub(super) fn quiet_ms(&self, state: &JobState, now_ms: u64) -> u64 {
         let since = state.last_output_ms.unwrap_or(0).max(self.shown_started(state)).max(state.spawned_ms.unwrap_or(0));
         now_ms.saturating_sub(since)
     }
@@ -1042,12 +1044,14 @@ impl Job {
         registry::masked(&self.mask, &self.owner, text)
     }
 
+    /// The description the owner gave the command, for a person.
+    pub(super) fn shown_description(&self) -> Option<String> {
+        self.description.as_ref().map(|description| self.masked(description))
+    }
+
     /// What its owner and a person know the command by: the description the owner gave it, else what the command runs.
     fn shown_name(&self) -> String {
-        match &self.description {
-            Some(description) => self.masked(description),
-            None => row_label(&self.written_command(), self.powershell),
-        }
+        self.shown_description().unwrap_or_else(|| row_label(&self.written_command(), self.powershell))
     }
 
     pub fn label(&self) -> String {
@@ -1118,6 +1122,15 @@ impl Job {
     pub(super) fn prompt_notification(&self, silent_ms: u64, line: &str) -> String {
         let result = format!(
             "This is a check-in; the task is still running. It appears to wait for an answer: its last output line reads as a prompt, it wrote nothing since, and its processes are idle. Nobody can type into a background shell: cancel it (task cancel), then run it again with the answer given up front (a flag such as --yes, an argument, or piped input). If it needs no answer, leave it and end the turn without writing to the user.\n\nPrompt: {line}"
+        );
+        self.running_notification(silent_ms, &result)
+    }
+
+    /// The one check-in of a job whose question to the user has no answer yet.
+    pub(super) fn unanswered_notification(&self, silent_ms: u64) -> String {
+        let limit = if self.time_limit_ms > 0 { " Its run limit counts again." } else { "" };
+        let result = format!(
+            "This is a check-in; the task is still running. It asked the user a question, who has not answered yet. The command still waits, and the user can still answer.{limit} Do not cancel it for this and do not run it again: go on with other work, or end the turn. This is told once; its completion arrives on its own."
         );
         self.running_notification(silent_ms, &result)
     }

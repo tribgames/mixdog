@@ -54,6 +54,8 @@ interface ComposerDockProps {
   goalSubmissionId: string;
   /** The live tool approval card; the island grows into it. */
   approval?: ReactNode;
+  /** The pill of a command that may be asking for input. */
+  commandInput?: ReactNode;
   /** The id of the question that waits in the transcript, '' without one. */
   question?: string;
   islandFlash?: ComposerIslandFlash | null;
@@ -149,6 +151,7 @@ export function ComposerDock({
   goalIsland,
   goalSubmissionId,
   approval,
+  commandInput,
   question = '',
   islandFlash,
   quotaCard,
@@ -271,11 +274,16 @@ export function ComposerDock({
   // session has none remembered (see ComposerIsland carriedHeight).
   const lastIsland = useRef('');
   // Beside the session panel the island stays only for what the panel does not
-  // show (hiddenInPanel), a live approval card, a waiting quota resume (its
-  // cancel), and an approval's result notice while it shows.
+  // show (hiddenInPanel), a live approval card, a command that may be asking, a
+  // waiting quota resume (its cancel), and an approval's result notice while it shows.
   const flashShowing = useFlashShowing(islandFlash);
   const islandCarries =
-    goalInIsland || shellsInIsland || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing;
+    goalInIsland ||
+    shellsInIsland ||
+    Boolean(dockedApproval) ||
+    Boolean(commandInput) ||
+    Boolean(quotaResume) ||
+    flashShowing;
   // With nothing of its own beside the panel, the island stays mounted with nothing in it (no box): a card docking,
   // answered and its slot closing then change the dock's height through the slot's motion and grace, not by the island
   // mounting and unmounting under the transcript's tail.
@@ -326,6 +334,7 @@ export function ComposerDock({
           git={gitHas('git') ? git : undefined}
           approval={dockedApproval}
           flash={islandFlash ?? (sessionId && worktreeFlash?.sessionId === sessionId ? worktreeFlash.flash : null)}
+          commandInput={commandInput}
           quotaResume={quotaResume}
           carriedHeight={carriedHeight}
           closeSnapKey={goalHere ? goalSubmissionId : ''}

@@ -5,6 +5,10 @@
 //! once, but a Windows program can also read keys from the hidden console it runs in (`choice`, `ReadKey`, `getch`) and waits
 //! there for ever. On Linux and macOS the shell leads a session without a terminal, so there is nothing else to read from.
 
+use std::ops::ControlFlow;
+
+use super::ask::PromptCertainty;
+use super::ask::PromptKind;
 use super::*;
 
 /// How long nothing was written after a prompt before it counts as waiting.
@@ -24,6 +28,15 @@ static ASKED: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("static pattern")
 });
+/// What the last line of a command that was said to ask may ask for, before the sign a value is typed behind. A log uses the same
+/// words, so an ordinary command is not judged by them.
+static VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:code|user ?name|login|enter|type|input|choose|select|specify)\b|입력|선택|入力|選択|输入|选择|輸入|選擇").expect("static pattern")
+});
+/// A question with what an empty answer stands for behind it: `Ok to proceed? (y)`.
+static WITH_DEFAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[?？]\s*[\[(][^\])]*[\])]\s*[:>›]?$").expect("static pattern"));
+/// A question drawn behind its mark, with a default or a hint at its end: `? Project name: (app)`.
+static MARKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[?？]\s").expect("static pattern"));
 
 /// What was seen of a job's last line.
 #[derive(Default)]
@@ -34,18 +47,29 @@ pub(super) struct PromptLook {
     seen: Option<(u64, u64, TreeUse)>,
 }
 
-/// Whether `line` reads as a prompt. A bare colon or arrow at its end is one of an `interactive` command alone, which was said to
-/// ask; a log ends lines so too.
-pub(super) fn asks(line: &str, interactive: bool) -> bool {
-    line.chars().count() <= LONGEST_PROMPT
-        && (CHOICE.is_match(line) || ASKED.is_match(line) || ask::ANY_KEY.is_match(line) || (interactive && line.ends_with([':', '：', '>', '›', '»'])))
+/// Whether the last line of an ordinary command reads as a prompt.
+fn asks(line: &str) -> bool {
+    line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || ASKED.is_match(line) || ask::ANY_KEY.is_match(line))
+}
+
+/// How surely a command that was said to ask does so with `line`, the end of its last line; `open`: the line has no end yet. `None`
+/// where nothing in it asks: a command that only writes, or is silent, waits for nobody.
+pub(super) fn certainty(line: &str, open: bool) -> Option<PromptCertainty> {
+    let behind = line.ends_with([':', '：', '>', '›', '»']);
+    if asks(line) || WITH_DEFAULT.is_match(line) || (behind && (PromptKind::of(line) != PromptKind::Text || VALUE.is_match(line))) {
+        return Some(if open { PromptCertainty::Asked } else { PromptCertainty::Maybe });
+    }
+    if open && MARKED.is_match(line) {
+        return Some(PromptCertainty::Asked);
+    }
+    (open && behind).then_some(PromptCertainty::Maybe)
 }
 
 /// The prompt `text` ends with: a last line without an end, behind which the cursor stands. A finished line is a log's, whatever
 /// it says: a program that waits for an answer reads it behind its question.
 fn prompt_line(text: &str) -> Option<String> {
     let line = mixdog_js::js_trim(text.rsplit(['\n', '\r']).next()?);
-    asks(line, false).then(|| line.to_owned())
+    asks(line).then(|| line.to_owned())
 }
 
 impl JobState {
@@ -118,12 +142,51 @@ impl ExecRuntime {
         };
         Some((task_id, job.prompt_notification(silent_ms, &line)))
     }
+
+    /// Tells the owner of a background `job`, once an earlier check-in left its queue, that nobody has answered its question. A call
+    /// that still holds the command says it in its own result.
+    pub(super) fn tell_unanswered(&self, job: &Arc<Job>) {
+        let (weak, job) = (self.weak.clone(), job.clone());
+        mixdog_rt::spawn("shell-unanswered", TaskClass::Work, async move {
+            while let Some(runtime) = weak.upgrade() {
+                {
+                    let _gate = runtime.check_in_gate.lock().await;
+                    if let ControlFlow::Break(told) = runtime.unanswered_pass(&job) {
+                        if let Some((task_id, notification)) = told {
+                            runtime.deliver_check_in(&job, &task_id, notification).await;
+                        }
+                        return;
+                    }
+                }
+                drop(runtime);
+                mixdog_rt::time::sleep(Duration::from_millis(PROMPT_LOOK_MS)).await;
+            }
+        });
+    }
+
+    /// The notice that `job`'s question has no answer yet, with its execution id; `Break(None)` when there is nothing to tell any
+    /// more, `Continue` while an earlier check-in may still wait in the owner's queue.
+    fn unanswered_pass(&self, job: &Job) -> ControlFlow<Option<(String, String)>> {
+        let now = self.now_ms();
+        let mut owners = lock(&self.check_ins);
+        let Some(entry) = owners.get_mut(&job.owner) else { return ControlFlow::Break(None) };
+        let waits = self.check_in_waits(&job.owner, entry);
+        let mut state = job.state();
+        if state.finished || state.promoted_ms.is_none() || state.input != Some(InputNote::Unanswered) {
+            return ControlFlow::Break(None);
+        }
+        if waits {
+            return ControlFlow::Continue(());
+        }
+        let (silent_ms, task_id) = (job.quiet_ms(&state, now), entry.told(job, &mut state, now));
+        drop(state);
+        ControlFlow::Break(Some((task_id, job.unanswered_notification(silent_ms))))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::asks;
-    use super::prompt_line;
+    use super::*;
 
     #[test]
     fn a_prompt_is_told_from_a_log_line() {
@@ -161,6 +224,26 @@ mod tests {
             assert_eq!(prompt_line(log), None, "{log:?}");
         }
         assert_eq!(prompt_line("50%\rProceed? ").as_deref(), Some("Proceed?"));
-        assert!(asks("Name:", true) && !asks("Name:", false) && !asks("Downloading 10%", true));
+    }
+
+    #[test]
+    fn only_a_sign_of_a_request_asks_a_person() {
+        use PromptCertainty::Asked;
+        use PromptCertainty::Maybe;
+        for (line, open, ended) in [
+            ("Password:", Some(Asked), Some(Maybe)),
+            ("Username for 'https://github.com':", Some(Asked), Some(Maybe)),
+            ("행사 이름을 입력하세요:", Some(Asked), Some(Maybe)),
+            ("Ok to proceed? (y)", Some(Asked), Some(Maybe)),
+            ("? Project name: (app)", Some(Asked), None),
+            ("Name:", Some(Maybe), None),
+            ("sftp>", Some(Maybe), None),
+            ("Preparing: 100.0%", None, None),
+            ("[=====>    ] 45%", None, None),
+            ("⠋ Installing 3 of 10", None, None),
+            ("Type the name of the site", None, None),
+        ] {
+            assert_eq!((certainty(line, true), certainty(line, false)), (open, ended), "{line}");
+        }
     }
 }

@@ -193,22 +193,23 @@ fn a_workers_prompt_is_shown_in_its_owners_conversation() {
         id: "task-c1:1".into(),
         task_id: "task-c1".into(),
         owner: ThreadId::from("worker"),
+        description: Some("Publish the site".into()),
         command: "./publish.ps1".into(),
         cwd: "C:\\site".into(),
         question: "인증 코드 6자리:".into(),
         reply: None,
         kind: PromptKind::Code,
+        certainty: PromptCertainty::Maybe,
         interactive: true,
         can_rerun: false,
         asked_ms: 5,
-        expires_ms: Some(9),
     };
     assert_eq!(
         serde_json::to_value(shown(prompt, ThreadId::from("lead"))).unwrap(),
         json!({
-            "promptId": "task-c1:1", "threadId": "lead", "originThreadId": "worker", "taskId": "task-c1", "command": "./publish.ps1",
-            "cwd": "C:\\site", "question": "인증 코드 6자리:", "kind": "code", "interactive": true, "canRunInteractively": false,
-            "askedAt": 5, "expiresAt": 9
+            "promptId": "task-c1:1", "threadId": "lead", "originThreadId": "worker", "taskId": "task-c1",
+            "description": "Publish the site", "command": "./publish.ps1", "cwd": "C:\\site", "question": "인증 코드 6자리:",
+            "kind": "code", "certainty": "maybe", "interactive": true, "canRunInteractively": false, "askedAt": 5
         })
     );
 }

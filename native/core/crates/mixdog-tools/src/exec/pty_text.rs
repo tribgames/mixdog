@@ -37,8 +37,10 @@ const LONGEST_HELD: usize = 64 * 1024;
 /// The line the cursor stands on or under, as [`PtyText::last_line`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LastLine {
-    /// Moves with every change of the screen.
+    /// Moves with every change of the screen, the cursor's place included.
     pub(super) revision: u64,
+    /// Moves only with what is written or wiped: the same line behind a cursor that was moved about is no new question.
+    pub(super) writes: u64,
     pub(super) text: String,
     /// The cursor stands behind the text: the line has no end yet.
     pub(super) open: bool,
@@ -168,6 +170,8 @@ struct Screen {
     col: usize,
     /// The last column is written: the next character starts a row.
     wrap_pending: bool,
+    /// A row and the column up to which it was written in one go from its start, whatever stood there before.
+    run: (usize, usize),
     saved: (usize, usize),
     /// A program draws its own full screen (an editor, a pager): none of it is output.
     alternate: Option<(usize, usize)>,
@@ -181,6 +185,7 @@ struct Screen {
     /// The row an answer was given on.
     answered: Option<usize>,
     revision: u64,
+    writes: u64,
     moved: Instant,
     ended: bool,
 }
@@ -207,6 +212,7 @@ impl Screen {
             row: 0,
             col: 0,
             wrap_pending: false,
+            run: (0, 0),
             saved: (0, 0),
             alternate: None,
             done: String::new(),
@@ -216,6 +222,7 @@ impl Screen {
             short: None,
             answered: None,
             revision: 0,
+            writes: 0,
             moved: Instant::now(),
             ended: false,
         }
@@ -362,8 +369,22 @@ impl Screen {
         reply
     }
 
+    /// What was written up to the cursor over a longer line, which goes on behind it (`Password:` over a progress line). Not told
+    /// near a secret: a piece of one, cut there, would not be known for it.
+    fn over_longer(&self) -> Option<String> {
+        let row = &self.rows[self.row];
+        let goes_on = row.wrapped || self.rows.get(self.row + 1).is_some_and(|below| below.wrapped);
+        if self.run != (self.row, self.col) || goes_on || row.fresh.is_some() || row.held.is_some() {
+            return None;
+        }
+        let whole = text_of(&row.cells);
+        let own = text_of(row.cells.get(..self.col)?).trim().to_owned();
+        (!own.is_empty() && self.masked(whole.clone()) == whole).then_some(own)
+    }
+
     fn touch(&mut self) {
         self.revision += 1;
+        self.writes += 1;
         self.moved = Instant::now();
         let at = self.row;
         self.rows[at].changed = self.moved;
@@ -440,6 +461,11 @@ impl Screen {
             self.down(true);
         }
         let (row, col) = (self.row, self.col);
+        self.run = match self.run {
+            _ if col == 0 => (row, wide),
+            run if run == (row, col) => (row, col + wide),
+            _ => (row, 0),
+        };
         let cell = Cell { ch: Some(c), marks: Vec::new() };
         if self.stays_back(c) {
             self.touch();
@@ -677,11 +703,20 @@ impl PtyText {
         if screen.rows.range(at..=screen.row).any(|row| row.sealed) {
             return None;
         }
+        let told = |at: usize, text: String, open: bool| {
+            (LastLine { revision: screen.revision, writes: screen.writes, text, open, reply: screen.reply_before(at) }, screen.moved.elapsed())
+        };
+        if !open
+            && at == screen.row
+            && let Some(own) = screen.over_longer()
+        {
+            return Some(told(at, own, true));
+        }
         while at > 0 && screen.rows[at].wrapped && screen.rows[at].fresh.is_none() {
             at -= 1;
         }
         let text = screen.question(at);
-        (!text.is_empty()).then(|| (LastLine { revision: screen.revision, text, open, reply: screen.reply_before(at) }, screen.moved.elapsed()))
+        (!text.is_empty()).then(|| told(at, text, open))
     }
 
     pub(super) fn revision(&self) -> u64 {
@@ -843,5 +878,18 @@ mod tests {
         text.feed(b"\r\n");
         assert!(!text.answer_at(asked, None));
         assert!(text.answer_at(text.revision(), None));
+    }
+
+    /// A shorter line drawn over a longer one ends where the cursor stands, unless a secret is on it.
+    #[test]
+    fn a_question_over_a_longer_line_is_told_by_itself_and_never_cuts_a_secret() {
+        let open = |text: &PtyText| text.last_line().map(|(line, _)| (line.text, line.open)).unwrap();
+        let text = PtyText::new();
+        text.feed(b"Preparing: 100.0%\rPassword: ");
+        assert_eq!(open(&text), ("Password:".to_owned(), true));
+        assert!(text.answer_at(text.revision(), Some("hunter2")));
+        text.feed(b"hunter2\r\nhunter2\rhunt");
+        assert_eq!(open(&text), (HIDDEN.to_owned(), false));
+        assert!(!all(&text).contains("hunt"));
     }
 }

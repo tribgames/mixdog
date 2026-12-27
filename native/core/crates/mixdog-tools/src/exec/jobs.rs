@@ -94,6 +94,7 @@ mod viewer;
 pub use activity::TreeUse;
 pub use ask::EndedPrompt;
 pub(super) use ask::InputNote;
+pub use ask::PromptCertainty;
 pub use ask::PromptEnd;
 pub use ask::PromptKind;
 pub use ask::PromptOutcome;

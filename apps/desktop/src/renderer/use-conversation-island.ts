@@ -62,6 +62,7 @@ export function useConversationIsland({
   );
   return {
     approval: approvals.approvalDock,
+    commandInput: approvals.commandInput,
     question: approvals.questionId,
     answerQuestion,
     answerHint,

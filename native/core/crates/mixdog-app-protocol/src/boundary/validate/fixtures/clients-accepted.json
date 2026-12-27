@@ -477,6 +477,26 @@
   },
   {
     "client": "phone",
+    "method": "shell/prompt/answer",
+    "params": {
+      "promptId": "promptId-1",
+      "text": "text-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:shell/prompt/answer",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "shell/prompt/act",
+    "params": {
+      "action": "dismiss",
+      "promptId": "promptId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:shell/prompt/act",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
     "method": "room/remove",
     "params": {
       "input": {},
@@ -2108,13 +2128,6 @@
   },
   {
     "client": "desktop",
-    "method": "browser/screenDisplays",
-    "params": {},
-    "source": "apps/desktop/src/main/host/screen-displays.ts:browser/screenDisplays",
-    "case": "required fields"
-  },
-  {
-    "client": "desktop",
     "method": "host/screen/displaysChanged",
     "params": {},
     "source": "apps/desktop/src/main/host/screen-displays.ts:host/screen/displaysChanged",
@@ -2892,6 +2905,26 @@
   },
   {
     "client": "desktop",
+    "method": "shell/prompt/answer",
+    "params": {
+      "promptId": "promptId-1",
+      "text": "text-1"
+    },
+    "source": "apps/desktop/src/renderer/core-direct/api-sessions.ts:shell/prompt/answer",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "shell/prompt/act",
+    "params": {
+      "action": "dismiss",
+      "promptId": "promptId-1"
+    },
+    "source": "apps/desktop/src/renderer/core-direct/api-sessions.ts:shell/prompt/act",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "desktop/attachment/resolve",
     "params": {
       "attachmentId": "attachmentId-1",
@@ -2939,6 +2972,16 @@
       "secret": "secret-1"
     },
     "source": "apps/desktop/src/renderer/core-direct/api-takeover.ts:approval/provideSecret",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "shell/prompt/provideSecret",
+    "params": {
+      "promptId": "promptId-1",
+      "secret": "secret-1"
+    },
+    "source": "apps/desktop/src/renderer/core-direct/api-takeover.ts:shell/prompt/provideSecret",
     "case": "required fields"
   },
   {
@@ -3112,6 +3155,13 @@
       "signal": {}
     },
     "source": "apps/desktop/src/renderer/remote-protocol-browser.ts:browser/webrtcSignal",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "browser/screenDisplays",
+    "params": {},
+    "source": "apps/desktop/src/renderer/remote-protocol-browser.ts:browser/screenDisplays",
     "case": "required fields"
   },
   {
@@ -3682,6 +3732,15 @@
     "method": "account/listWebSearchModels",
     "params": {},
     "source": "apps/desktop/src/renderer/sidebar-reference-cache.ts:account/listWebSearchModels",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "stats/getSharedStats",
+    "params": {
+      "input": {}
+    },
+    "source": "apps/desktop/src/renderer/stats/stats-figures.ts:stats/getSharedStats",
     "case": "required fields"
   },
   {
@@ -4868,6 +4927,7 @@
           "windows": true
         },
         "modelProxy": true,
+        "openPages": true,
         "optOutNotificationMethods": [
           "optOutNotificationMethods-1"
         ],
@@ -5171,6 +5231,26 @@
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo/abandon",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "shell/prompt/answer",
+    "params": {
+      "promptId": "promptId-1",
+      "text": "text-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:shell/prompt/answer",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "shell/prompt/act",
+    "params": {
+      "action": "dismiss",
+      "promptId": "promptId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:shell/prompt/act",
     "case": "every optional field"
   },
   {
@@ -5704,6 +5784,12 @@
       "input": {
         "confirmed": [
           {
+            "copies": [
+              "copies-1"
+            ],
+            "files": [
+              "files-1"
+            ],
             "id": "id-1",
             "stamp": "stamp-1",
             "uncommitted": 1,
@@ -5792,6 +5878,12 @@
       "input": {
         "confirmed": [
           {
+            "copies": [
+              "copies-1"
+            ],
+            "files": [
+              "files-1"
+            ],
             "id": "id-1",
             "stamp": "stamp-1",
             "uncommitted": 1,
@@ -7414,6 +7506,16 @@
   },
   {
     "client": "desktop",
+    "method": "shell/prompt/provideSecret",
+    "params": {
+      "promptId": "promptId-1",
+      "secret": "secret-1"
+    },
+    "source": "apps/desktop/src/renderer/core-direct/api-takeover.ts:shell/prompt/provideSecret",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
     "method": "setup/declined",
     "params": {
       "id": "id-1"
@@ -7451,6 +7553,19 @@
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/renderer/sidebar-reference-cache.ts:account/listWebSearchModels",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
+    "method": "stats/getSharedStats",
+    "params": {
+      "input": {
+        "held": true,
+        "period": 1
+      },
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/stats/stats-figures.ts:stats/getSharedStats",
     "case": "every optional field"
   },
   {
@@ -11247,6 +11362,12 @@
       "input": {
         "confirmed": [
           {
+            "copies": [
+              "copies-1"
+            ],
+            "files": [
+              "files-1"
+            ],
             "id": "id-1",
             "stamp": "stamp-1",
             "uncommitted": 1,
@@ -11270,6 +11391,12 @@
       "input": {
         "confirmed": [
           {
+            "copies": [
+              "copies-1"
+            ],
+            "files": [
+              "files-1"
+            ],
             "id": "id-1",
             "stamp": "stamp-1",
             "uncommitted": 1,
@@ -11303,6 +11430,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {
+        "held": true,
         "period": 1
       }
     },

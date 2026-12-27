@@ -17540,7 +17540,7 @@
     "ShellPromptAction": {
       "oneOf": [
         {
-          "description": "Close the card; the command goes on waiting and shows none again.",
+          "description": "Close the card; the command goes on waiting, and a later question of it is shown.",
           "enum": [
             "dismiss"
           ],
@@ -17584,13 +17584,12 @@
           "enum": [
             "answered",
             "stopped",
-            "runInteractively",
-            "expired"
+            "runInteractively"
           ],
           "type": "string"
         },
         {
-          "description": "Closed by a person: this command shows no further card.",
+          "description": "Closed by a person: the command waits on, and its next question is shown.",
           "enum": [
             "dismissed"
           ],
