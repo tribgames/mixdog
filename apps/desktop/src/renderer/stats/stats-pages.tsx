@@ -8,7 +8,7 @@ import { uiFormatLocale, t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { ConnectorAct, connectorName, extensionName, useConnectorServers, useStatsExtensions } from './stats-addons';
 import { PlanFlow, Rod, Spark } from './stats-charts';
-import { CurveChart, spanOf, stepOf } from './stats-curves';
+import { CurveChart, percentScale, spanOf, stepOf } from './stats-curves';
 import {
   type AddonKind,
   addonsOf,
@@ -395,8 +395,6 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
 
 /** As many curves as can be told apart. */
 const TREND_MODELS = 6;
-/** Kept code is measured seven days after it was written. */
-const KEPT_LATER = 7;
 
 /** A time as its curve has it: beyond a minute to ten seconds. */
 const roundTime = (ms: number) => {
@@ -439,13 +437,7 @@ export function SpeedTrendPage({
   const values = curves.flatMap(({ days: line }) => line.map(({ value }) => value));
   const top = Math.max(...values) * 1.12 || 1;
   const scale = {
-    // A difference of a few points would not show from nothing.
-    kept: {
-      base: Math.min(70, Math.floor(Math.min(...values) / 10) * 10),
-      top: 100,
-      step: tight ? 10 : 5,
-      tick: whole,
-    },
+    kept: { ...percentScale(values), tick: whole },
     taskMs: {
       top,
       step: stepOf([15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000], top, 6.6),
@@ -461,7 +453,7 @@ export function SpeedTrendPage({
           label={words[fact].name}
           figures={figures}
           span={spanOf(curves.map(({ days }) => days))}
-          later={fact === 'kept' ? KEPT_LATER : 0}
+          dayNote={fact === 'kept' ? t('Code written 7 days earlier') : undefined}
           curves={curves}
           scale={scale}
           side={tight ? 0 : 212}

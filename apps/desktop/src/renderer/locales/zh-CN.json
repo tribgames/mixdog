@@ -1574,6 +1574,7 @@
   "Code size": "代码大小",
   "Code Tidy": "代码整理",
   "Code Tidy engine status is unavailable on this host.": "此主机上无法获取代码整理引擎状态。",
+  "Code written 7 days earlier": "编写满 7 天的代码",
   "Codes are not available on this connection server yet. Use the QR code.": "此连接服务器暂不支持使用代码。请使用二维码。",
   "Codes aren’t available right now": "暂时无法使用连接码",
   "Codex": "Codex",

@@ -135,6 +135,21 @@ export const spanOf = (lines: ReadonlyArray<readonly CurveDay[]>) =>
 export const stepOf = (sizes: readonly number[], top: number, most: number) =>
   sizes.find((size) => top / size <= most) ?? sizes.at(-1) ?? top;
 
+/** The least a scale of percents spans: a point more or less is no leap. */
+const LEAST_POINTS = 10;
+/** From a little under the lowest of these percents to a little over the highest, four to seven lines across: a difference
+ *  of a few points would not show from nothing. */
+export function percentScale(values: readonly number[]) {
+  const [low, high] = [Math.min(...values), Math.max(...values)];
+  const room = Math.max(high - low, LEAST_POINTS) * 1.2;
+  const from = Math.max(0, Math.min((low + high - room) / 2, 100 - room));
+  const to = Math.min(100, from + room);
+  const on = (unit: number) => ({ base: Math.floor(from / unit) * unit, top: Math.ceil(to / unit) * unit });
+  const [fives, tens] = [on(5), on(10)];
+  if (fives.top - fives.base <= 30) return { ...fives, step: 5 };
+  return tens.top - tens.base <= 60 ? { ...tens, step: 10 } : { ...on(20), step: 20 };
+}
+
 /** The room a date takes under a chart, and the first one, which begins where the chart does. */
 const DAY_WORD = 62;
 const FIRST_WORD = 84;
@@ -158,7 +173,7 @@ export function CurveChart({
   label,
   figures,
   span,
-  later = 0,
+  dayNote,
   curves,
   scale: { base = 0, top, step, tick },
   side,
@@ -175,8 +190,8 @@ export function CurveChart({
   figures: StatsFigures;
   /** From how many days before the last one: the first that is known. */
   span: number;
-  /** How many days before the last one of the figures its own last day is. */
-  later?: number;
+  /** What is said of the day one points at, beside its name. */
+  dayNote?: string;
   curves: readonly Curve[];
   scale: CurveScale;
   /** The room for the names, in px. */
@@ -200,7 +215,7 @@ export function CurveChart({
   const slim = right - left < 340;
   const x = (ago: number) => cut(left + (1 - ago / span) * (right - left));
   const y = (value: number) => cut(foot - ((value - base) / (top - base)) * (foot - 8));
-  const told = (ago: number) => dated(figures, ago + later);
+  const told = (ago: number) => dated(figures, ago);
   const on = ({ days }: Curve, ago: number) => {
     const value = valueOn(days, ago);
     return value === null ? null : y(value);
@@ -398,6 +413,12 @@ export function CurveChart({
               r="3.5"
             />
           ))}
+          {/* A single day makes no line. */}
+          {ends
+            .filter(({ curve }) => curve.days.length === 1)
+            .map(({ curve, x: till, y: from }) => (
+              <circle key={curve.id} data-front={lead(curve)} style={own(curve)} cx={till} cy={from} r="3.5" />
+            ))}
         </svg>
         {steps.map((value) => (
           <small key={value} className="pubstats-chart-y" style={{ top: y(value) }}>
@@ -456,7 +477,7 @@ export function CurveChart({
               })}
             </div>
             <PointCard
-              title={told(day)}
+              title={dayNote ? `${told(day)} · ${dayNote}` : told(day)}
               rows={rows}
               front={front.id}
               place={({ offsetWidth: wide }) => ({

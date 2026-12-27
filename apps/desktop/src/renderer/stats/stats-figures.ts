@@ -38,7 +38,7 @@ interface LanguageRows {
   lang: string;
   rows: Array<{ model: string; maker: string; kept: number }>;
 }
-/** The medians of a model's tasks as Lead, day by day; `kept` is about the code written `KEPT_LATER` days before. */
+/** The medians of a model's tasks as Lead, day by day; `kept` is about the code written seven days before its day. */
 interface TrendRow extends ModelRow {
   kept?: Array<number | null>;
   taskMs?: Array<number | null>;

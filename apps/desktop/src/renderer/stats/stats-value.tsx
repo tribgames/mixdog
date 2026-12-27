@@ -233,8 +233,9 @@ export function ValueTrendPage({
     <div ref={page} className="pubstats-page pubstats-trend">
       {all.map(({ provider, plans }) => {
         const { name, icon, ink } = subscriptionOf(provider);
-        const top =
-          Math.max(...plans.flatMap(({ was, changes }) => [was, ...changes.map(({ factor }) => factor)])) * 1.12 || 1;
+        // A day may lie well over the level of its limit.
+        const drawn = plans.flatMap(({ factor, days: line }) => [factor, ...line.map(({ value }) => value)]);
+        const top = Math.max(...drawn) * 1.12 || 1;
         return (
           <section key={provider} className="pubstats-frame" data-provider={provider} style={inked(ink)}>
             <h3>
