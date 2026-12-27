@@ -522,14 +522,15 @@ impl House {
             if day > state.measured.max(state.sealed) {
                 let (epoch, measured) = (state.epoch.clone(), self.measure(state, day).await?);
                 self.write(move |conn| share::note_measured(conn, &epoch, &measured)).await?;
+                self.open_rest.store(0, Ordering::Relaxed);
             }
         }
         self.rest.store(self.next_due(&control, now), Ordering::Relaxed);
         Ok(())
     }
 
-    /// Tells the server of the open day: once the person takes part, with the days before, once the first task ended, and an hour
-    /// after the last time.
+    /// Tells the server of the open day: once the person takes part, with the days before, once the first task ended, once the code
+    /// of the week before was looked at, and an hour after the last time.
     pub async fn tell(&self) -> Result<(), Failed> {
         let (now, ends) = ((self.now)(), mixdog_rt::uses::ends());
         if !self.offered() || (rests(&self.open_rest, now) && ends <= self.ends.load(Ordering::Relaxed)) {
@@ -683,25 +684,25 @@ impl House {
         let (day, last) = (open_day(state, now), state.told.clone());
         let early = last.as_ref().is_some_and(|last| (0..EVERY).contains(&(now - last.at)));
         let had_ended = last.as_ref().is_some_and(|last| last.ended);
-        if state.ticket.is_none() || day <= state.sealed || (early && had_ended) {
+        // The code of the week before is looked at once a day and told of at once.
+        let measured = state.measured == day;
+        let untold = measured && last.as_ref().is_some_and(|last| last.day == day && !last.code);
+        let code = if untold { self.code_of(state, day).await? } else { Vec::new() };
+        let of_code = untold && !code.is_empty();
+        if state.ticket.is_none() || day <= state.sealed || (early && had_ended && !of_code) {
             return Ok(None);
         }
         // Written behind the requests counted so far.
         self.write(share::note_ends).await?;
         let of = state.clone();
         let rows = self.read(false, move |conn| share::rows_of(conn, &of, day)).await?;
-        let measured = state.measured == day;
-        // The code of the week before is looked at once a day, at a quiet moment, and goes with the next report after it.
-        let untold = measured && last.as_ref().is_some_and(|last| last.day == day && !last.code);
-        let code = if untold { self.code_of(state, day).await? } else { Vec::new() };
-        let of_code = untold && !code.is_empty();
         if !of_code && last.as_ref().is_some_and(|last| rows == if last.day == day { last.rows } else { 0 }) {
             return Ok(None);
         }
         let tally = self.tallies(&State { sealed: day - 1, ..state.clone() }, day, false).await?.remove(&day).unwrap_or_default();
         // The first task that ends after joining is told of at once. Joining itself is, with nothing counted yet.
         let ended = had_ended || tally.has_ended();
-        if last.is_some() && ((tally.is_empty() && !of_code) || (early && !ended)) {
+        if last.is_some() && !of_code && (tally.is_empty() || (early && !ended)) {
             return Ok(None);
         }
         let code = if untold { code } else { self.code_of(state, day).await? };

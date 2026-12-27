@@ -749,16 +749,50 @@ async fn a_report_under_way_at_leaving_counts_as_told_and_its_failure_holds_noth
     }
 }
 
-#[tokio::test]
-async fn what_no_quiet_moment_comes_for_is_done_beside_the_tasks() {
+/// Two lines a worker wrote a week before `NOON` are noted; they stand in the repository that comes back.
+async fn wrote_a_week_ago(ledger: &UsageLedger) -> code::Work {
+    let work = code::Work::new(&[]);
+    work.write("worker", &work.top, "a.rs", "let a = 1;\nlet b = 2;\n").await;
+    let day = NOON.div_euclid(DAY) - share::KEPT_DAYS;
+    let files: Vec<_> = work.noted(&["worker"], &[]).await.into_iter().map(|(_, file)| (day, share::Written { at: NOON, ..file })).collect();
+    work.commit();
+    let spent = Spent {
+        role: "worker".to_owned(),
+        provider: "openai-oauth".to_owned(),
+        model: "gpt-5.5".to_owned(),
+        effort: "high".to_owned(),
+        auto: true,
+        usd: Some(0.5),
+        ms: Some(60_000.0),
+        tokens: Some(4000.0),
+    };
+    let tasks = Tasks::from([("turn of worker".to_owned(), spent)]);
+    let seed = move |conn: &mut Connection| {
+        let state = share::control(conn)?.state.unwrap();
+        share::note_code(conn, &state.epoch, state.noted, state.noted, &files)?;
+        conn.execute("INSERT INTO metadata VALUES (?1,?2)", [format!("share:spent:{day:07}"), json!(tasks).to_string()])?;
+        Ok(())
+    };
+    ledger.writer.share(seed).await.unwrap();
+    work
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_no_quiet_moment_comes_for_is_done_beside_the_tasks_and_told_at_once() {
     let rig = Rig::new("http://stats");
     rig.join_telling().await;
-    assert!(rig.stored("share:ctl:measured").is_empty());
+    let _work = wrote_a_week_ago(&rig.ledger).await;
+    assert_eq!(rig.reports().len(), 1, "joining");
     rig.house.overdue().await.unwrap();
-    assert_eq!(rig.stored("share:ctl:measured").len(), 1, "the code of the week before");
+    rig.minutes(1).await;
+    let reports = rig.reports();
+    assert_eq!(reports.len(), 2);
+    assert_eq!((&reports[1].1["code"][0]["written"], &reports[1].1["code"][0]["kept"]), (&json!(2), &json!(2)), "the code of the week before");
+    rig.minutes(5).await;
+    assert_eq!(rig.reports().len(), 2);
     rig.request("a").await;
     let before = rig.stored("share:ctl:state");
-    rig.clock.fetch_add(HOUR + 9 * MINUTE, Ordering::Relaxed);
+    rig.clock.store(NOON + HOUR + 9 * MINUTE, Ordering::Relaxed);
     rig.house.overdue().await.unwrap();
     assert_eq!(rig.stored("share:ctl:state"), before, "a quiet moment may still come");
     rig.clock.fetch_add(MINUTE, Ordering::Relaxed);
@@ -1098,30 +1132,7 @@ async fn the_real_server_takes_and_gives_all_of_it() {
     ledger.writer.record_queued(record("b", NOON)).await.unwrap();
     let body = house.preview().await.unwrap().unwrap().body;
     assert!(body.contains("claude-99-sample"), "new in the signed file: {body}");
-    // Code of the week before.
-    let work = code::Work::new(&[]);
-    work.write("worker", &work.top, "a.rs", "let a = 1;\nlet b = 2;\n").await;
-    let week_ago = NOON.div_euclid(DAY) - share::KEPT_DAYS;
-    let files: Vec<_> = work.noted(&["worker"], &[]).await.into_iter().map(|(_, file)| (week_ago, share::Written { at: NOON, ..file })).collect();
-    work.commit();
-    let spent = Spent {
-        role: "worker".to_owned(),
-        provider: "openai-oauth".to_owned(),
-        model: "gpt-5.5".to_owned(),
-        effort: "high".to_owned(),
-        auto: true,
-        usd: Some(0.5),
-        ms: Some(60_000.0),
-        tokens: Some(4000.0),
-    };
-    let tasks = Tasks::from([("turn of worker".to_owned(), spent)]);
-    let seed = move |conn: &mut Connection| {
-        let state = share::control(conn)?.state.unwrap();
-        share::note_code(conn, &state.epoch, state.noted, state.noted, &files)?;
-        conn.execute("INSERT INTO metadata VALUES (?1,?2)", [format!("share:spent:{week_ago:07}"), json!(tasks).to_string()])?;
-        Ok(())
-    };
-    ledger.writer.share(seed).await.unwrap();
+    let _work = wrote_a_week_ago(&ledger).await;
     for at in 1..=8 * 6 {
         set(NOON + 11 * HOUR + at * 10 * MINUTE);
         house.tick().await.unwrap();
