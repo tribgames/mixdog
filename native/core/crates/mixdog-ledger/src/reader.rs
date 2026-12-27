@@ -57,9 +57,10 @@ use stats_reads::{Claim, ReadKey, StatsReads};
 #[allow(clippy::disallowed_methods, reason = "opens a connection inside a lane job; never on an async task")]
 pub(crate) fn open_reader(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    // Reads by mapping the file (shared with the OS page cache) instead of copying pages into a private 2 MB cache: the
-    // usage scans read the same pages again and again.
-    conn.execute_batch("PRAGMA query_only=1; PRAGMA mmap_size=268435456")?;
+    // Reads by mapping the file (shared with the OS page cache), as much of it as SQLite maps, instead of copying pages into a
+    // private 2 MB cache: the usage scans read the same pages again and again. What a scan sorts stays in memory while it
+    // runs: past 2 MB it would be written to a file.
+    conn.execute_batch("PRAGMA query_only=1; PRAGMA mmap_size=2147418112; PRAGMA temp_store=MEMORY")?;
     Ok(conn)
 }
 

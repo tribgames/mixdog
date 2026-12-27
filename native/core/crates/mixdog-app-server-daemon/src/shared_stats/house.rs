@@ -556,7 +556,9 @@ impl House {
         }
         self.rest.store(now + RETRY, Ordering::Relaxed);
         self.code.begin();
-        self.round(now, 1).await
+        let done = self.round(now, 1).await;
+        self.code.end();
+        done
     }
 
     /// What is due, at a quiet moment: a round an hour, and one when a day has ended. A task that starts ends it; the rest is done
@@ -577,6 +579,7 @@ impl House {
                 round.await
             }
         };
+        self.code.end();
         if stop.is_cancelled() {
             self.rest.store(due, Ordering::Relaxed);
             return Ok(());

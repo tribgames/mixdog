@@ -50,6 +50,8 @@ pub struct Code {
     records: Arc<dyn Fn() -> Store + Send + Sync>,
     git: Git,
     lane: MaintenanceIo,
+    /// The records read in the round under way, with the index it keeps of them.
+    kept: Mutex<Option<Arc<Store>>>,
     /// Ends the round under way ([`Code::begin`]).
     stop: Mutex<CancellationToken>,
     /// [`MAX_BLOBS`], which a test lowers.
@@ -286,9 +288,16 @@ impl Code {
     pub fn new(processes: Arc<dyn ProcessManager>, tokens: LaneTokens, data: &Path) -> Self {
         let lane = tokens.maintenance_io;
         let data = data.to_owned();
-        // One of its own each time: it keeps an index of what it has read in memory.
+        // One of its own each round: it keeps an index of what it has read in memory.
         let records = Arc::new(move || Store::new(Arc::new(LaneDisk::in_background(tokens)), &data));
-        Self { records, git: Git::new(Arc::new(Exec::in_background(processes)), lane), lane, stop: Mutex::default(), max_blobs: MAX_BLOBS }
+        Self {
+            records,
+            git: Git::new(Arc::new(Exec::in_background(processes)), lane),
+            lane,
+            kept: Mutex::default(),
+            stop: Mutex::default(),
+            max_blobs: MAX_BLOBS,
+        }
     }
 
     /// Begins a round: its token ends it, after which nothing more is read or started, and nothing found is whole.
@@ -296,6 +305,11 @@ impl Code {
         let stop = CancellationToken::new();
         *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = stop.clone();
         stop
+    }
+
+    /// After a round: what it read of the records leaves the memory.
+    pub fn end(&self) {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     fn stop(&self) -> CancellationToken {
@@ -330,7 +344,7 @@ impl Code {
     /// The change records of `sessions` from `from` up to `to`, each with its session and its time, the oldest first: whoever
     /// wrote a line first has it, an agent before the one that called it.
     pub async fn records(&self, sessions: impl Iterator<Item = &str>, (from, to): (i64, i64)) -> Vec<(String, i64, Record)> {
-        let store = (self.records)();
+        let store = self.kept.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| Arc::new((self.records)())).clone();
         let mut records = Vec::new();
         for session in sessions {
             if self.stopped() {

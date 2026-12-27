@@ -722,7 +722,7 @@ pub fn records_between<L: IoLane>(
             file => file.map_err(err(IoOp::Open, &path))?,
         };
         let size = if at.file_no == to.file_no { to.offset } else { file.metadata().map_err(err(IoOp::Read, &path))?.len() };
-        let mut file = io::BufReader::with_capacity(1024, file);
+        let mut file = io::BufReader::with_capacity(16 * 1024, file);
         file.seek(SeekFrom::Start(at.offset)).map_err(err(IoOp::Read, &path))?;
         while at.offset < size {
             let mut head = [0; HEADER_LEN];
