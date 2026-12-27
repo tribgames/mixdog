@@ -4,7 +4,7 @@ import React, { act } from 'react';
 
 import { publishAutoEffort } from '../auto-effort-store.ts';
 import { __resetMobileBackForTest } from '../mobile-back.ts';
-import { sharedFigures, sharedStatsHost } from '../test-support/shared-stats-fixture.mjs';
+import { figuresOfDay, sharedFigures, sharedStatsHost } from '../test-support/shared-stats-fixture.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { waitFor } from '../test-support/wait-for.mjs';
 import StatsWindow from './StatsWindow.tsx';
@@ -105,7 +105,7 @@ test('the agents are the shipped ones the figures tell of, as the app names them
   ];
   const { all, texts, goTo, click } = await open(t, {
     agents,
-    answers: { 7: { figures: sharedFigures(7, { share }) } },
+    answers: { 1: { figures: sharedFigures(1, { share }) }, 7: { figures: sharedFigures(7, { share }) } },
   });
   assert.deepEqual(texts('.is-picks small > span:first-child'), ['Lead', 'Builder', 'Reviewer']);
   await goTo('Recommended models');
@@ -151,8 +151,36 @@ const odd = (period) => {
   });
 };
 
+test('a page about one day opens on the newest one with figures, and shows the one that is chosen', async (t) => {
+  const without = { ...sharedFigures(1), to: '2026-12-25', share: {}, plans: { rows: [] } };
+  const { host, all, texts, click, goTo } = await open(t, {
+    page: 'Share',
+    later: 1,
+    answers: {
+      1: { figures: without },
+      '2026-12-24': { figures: figuresOfDay('2026-12-24') },
+      '2026-12-21': { figures: figuresOfDay('2026-12-21', { plans: { rows: [] } }) },
+    },
+  });
+  const days = () => all('.pubstats-tools button').at(-1);
+  assert.equal(days().textContent.trim(), 'Dec 24');
+  assert.ok(texts('.pubstats-page').length, 'the day before stands in for one without a report');
+  await click(days());
+  assert.deepEqual(texts('[role="option"]'), ['Dec 24', 'Dec 23', 'Dec 21']);
+  await click(all('[role="option"]')[2]);
+  assert.deepEqual(texts('.pubstats-empty'), ['No data on this day']);
+  await goTo('Value');
+  assert.equal(days().textContent.trim(), 'Dec 21', 'chosen for the other pages of a day as well');
+  assert.ok(texts('.pubstats-worth section').length);
+  const spans = [1, 30, '2026-12-24', '2026-12-21'];
+  assert.ok(
+    host.asked.every(([, span]) => spans.includes(span)),
+    `${host.asked}`
+  );
+});
+
 test('figures that do not fit leave every page standing', async (t) => {
-  const answers = { 7: { figures: odd(7) }, 30: { figures: odd(30) } };
+  const answers = { 1: { figures: odd(1) }, 7: { figures: odd(7) }, 30: { figures: odd(30) } };
   const { all, click, document } = await open(t, { answers });
   const pages = all('.pubstats-menu button').length;
   assert.ok(pages >= 10, `${pages} pages`);

@@ -36,8 +36,9 @@ function Statistics({ page, tools, onPage }: Around & { page: PageId }) {
     if (page !== stats.page) stats.goTo(page);
   }, [page]);
 
-  // The period keeps the end of the line; the rest has it before it, or a line of its own.
-  const rest = stats.isEmpty ? [] : stats.choices.filter((one) => one !== 'period');
+  // The period or the day keeps the end of the line; the rest has it before it, or a line of its own.
+  const when = stats.choices.includes('day') ? 'day' : 'period';
+  const rest = stats.isEmpty ? [] : stats.choices.filter((one) => one !== when);
   const ownLine = rest.length > (phone || stats.size === 'tight' ? 0 : 3);
   const choices = (
     <StatsTools line={ownLine}>
@@ -50,7 +51,7 @@ function Statistics({ page, tools, onPage }: Around & { page: PageId }) {
       {createPortal(
         <>
           {!ownLine && rest.length > 0 && choices}
-          {stats.choose('period', phone ? 88 : 96)}
+          {stats.choose(when, phone ? 88 : 96)}
         </>,
         tools
       )}

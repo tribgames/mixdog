@@ -7,6 +7,8 @@ import { usageProviderLabel } from '../usage-format';
 
 export const STATS_PERIODS = [1, 7, 30] as const;
 export type StatsPeriod = (typeof STATS_PERIODS)[number];
+/** What published figures are asked for by: the days they cover up to today, or the one day before it they are about. */
+export type StatsSpan = StatsPeriod | string;
 
 /** Places or points won since the period before; null: it was not there then; undefined: there was no such period. */
 export type Move = number | null | undefined;
@@ -87,6 +89,8 @@ interface ValueRow {
 export interface StatsFigures {
   /** The last day they cover, `YYYY-MM-DD`. */
   to: string;
+  /** The days that have figures of their own, the newest first; only those of today name them. */
+  days: string[];
   /** By built-in agent, and `all` of them together. */
   share: ReadonlyMap<string, ShareRow[]>;
   speed: ReadonlyMap<string, SpeedRow[]>;
@@ -248,6 +252,7 @@ const isDay = (value: unknown): value is string =>
 
 const read = (figures: RecordValue, to: string, days: StatsPeriod): StatsFigures => ({
   to,
+  days: Array.isArray(figures.days) ? figures.days.filter(isDay).slice(0, STATS_PERIODS.at(-1)) : [],
   share: byAgent(figures.share, sharesIn(days)),
   speed: byAgent(figures.speed, speedsIn),
   languages: listOf(figures.languages, languageIn, ({ lang }) => lang),
@@ -577,11 +582,11 @@ export function valuesOf(figures: StatsFigures): ProviderValue[] {
 }
 
 /** How many days the last day of the figures lies back: they end today, or when they were kept. */
-export const daysBehind = ({ to }: StatsFigures, now = Date.now()) =>
+export const daysBehind = ({ to }: Pick<StatsFigures, 'to'>, now = Date.now()) =>
   Math.max(0, Math.floor((now - dayStart(to)) / DAY));
 
 /** The date `ago` days before the last day of the figures. */
-export const dayOf = ({ to }: StatsFigures, ago: number, locale: string) =>
+export const dayOf = ({ to }: Pick<StatsFigures, 'to'>, ago: number, locale: string) =>
   new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(dayStart(to) - ago * DAY);
 
 // ── names ──

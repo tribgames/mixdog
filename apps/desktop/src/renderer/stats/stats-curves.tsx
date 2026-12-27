@@ -7,7 +7,7 @@ import { type CurveDay, dayOf, daysBehind, type StatsFigures, valueOn } from './
 import { inked, useStatsLayout, Word } from './stats-parts';
 
 /** The day `ago` days before the last one of the figures, in words. */
-export const dated = (figures: StatsFigures, ago: number) =>
+export const dated = (figures: Pick<StatsFigures, 'to'>, ago: number) =>
   ago || daysBehind(figures) ? dayOf(figures, ago, uiFormatLocale()) : t('Today');
 
 /** A figure with the small words beside it, which stand before or after it, as the language has them. */

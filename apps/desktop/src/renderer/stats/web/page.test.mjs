@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { act } from 'react';
 
-import { sharedFigures } from '../../test-support/shared-stats-fixture.mjs';
+import { figuresOfDay, sharedFigures } from '../../test-support/shared-stats-fixture.mjs';
 import { installTestDom } from '../../test-support/test-dom.mjs';
 
 globalThis.STATS_WORDS = JSON.parse(readFileSync(new URL('../../locales/ko.json', import.meta.url), 'utf8'));
@@ -12,7 +12,7 @@ const { createStatistics } = await import('./page.tsx');
 
 const tagOf = (figures) => `"${createHash('sha256').update(JSON.stringify(figures)).digest('hex')}"`;
 
-/** The page around, and a server whose files are `files`, by period: figures, or a status. */
+/** The page around, and a server whose files are `files`, by period or day: figures, or a status. */
 async function open(t, page, files = { 1: sharedFigures(1), 7: sharedFigures(7), 30: sharedFigures(30) }) {
   let statistics;
   // Before the document goes, whose own end is registered next.
@@ -30,7 +30,7 @@ async function open(t, page, files = { 1: sharedFigures(1), 7: sharedFigures(7),
   }
   const asked = [];
   t.mock.method(globalThis, 'fetch', async (path, { headers }) => {
-    const file = files[/^\/v1\/public\/(\d+)\.json$/.exec(path)[1]];
+    const file = files[/^\/v1\/public\/([\d-]+)\.json$/.exec(path)[1]];
     asked.push([path, headers['If-None-Match'] ?? null]);
     if (file instanceof Error) throw file;
     if (typeof file === 'number') return new Response(null, { status: file });
@@ -83,6 +83,16 @@ test('only the file of the page and period in sight is asked for, by its tag, an
   await click(all('[role="option"]').find(({ textContent }) => textContent.trim() === '1일'));
   await show('valueTrend');
   assert.deepEqual([...new Set(asked.map(([path]) => path))], ['/v1/public/1.json', '/v1/public/30.json']);
+});
+
+test('a page about one day has the day at the end of the line, and asks for the file of the one chosen', async (t) => {
+  const files = { 1: sharedFigures(1), '2026-12-23': figuresOfDay('2026-12-23') };
+  const { asked, click, all } = await open(t, 'value', files);
+  assert.equal(all('#tools .mx-pick > button').length, 1);
+  await click(all('#tools .mx-pick > button')[0]);
+  await click(all('[role="option"]')[1]);
+  assert.deepEqual([...new Set(asked.map(([path]) => path))], ['/v1/public/1.json', '/v1/public/2026-12-23.json']);
+  assert.ok(all('.pubstats-worth section').length);
 });
 
 test('a page without figures says they are being gathered, whatever maker was chosen on another one', async (t) => {

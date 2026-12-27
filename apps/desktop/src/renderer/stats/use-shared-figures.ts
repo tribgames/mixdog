@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { record } from '../record-utils';
-import { readStatsFigures, type StatsFigures, type StatsPeriod } from './stats-figures';
+import { readStatsFigures, type StatsFigures, type StatsSpan } from './stats-figures';
 import type { StatsApi } from './stats-routes';
 
-/** What the core answered for a period: figures, none yet (`few`), or none because the server is out of reach. */
+/** What the core answered for a period or a day: figures, none yet (`few`), or none because the server is out of reach. */
 type SharedFigures = StatsFigures | 'few' | 'offline';
 
 interface Answer {
@@ -17,7 +17,8 @@ interface Answer {
 const OFFLINE: Answer = { figures: 'offline' };
 const AGAIN_MS = 3_000;
 
-async function readFigures(api: StatsApi | undefined, query: { period: StatsPeriod; held?: true }): Promise<Answer> {
+async function readFigures(api: StatsApi | undefined, span: StatsSpan, held?: true): Promise<Answer> {
+  const query = { ...(typeof span === 'string' ? { day: span } : { period: span }), ...(held && { held }) };
   const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [query] }])) ?? [];
   if (!answer?.ok) return OFFLINE;
   const { figures, unreachable, sharing } = record(answer.value);
@@ -27,13 +28,13 @@ async function readFigures(api: StatsApi | undefined, query: { period: StatsPeri
   return { figures: unreachable === true ? 'offline' : 'few', awaits };
 }
 
-/** The figures of the wanted periods. Each is asked of the server once while the window is open, and after joining until
- *  the person's own are in; what the core holds of it stands until then. undefined: not answered yet. */
-export function useSharedFigures(api: StatsApi | undefined, wanted: readonly StatsPeriod[]) {
-  const [read, setRead] = useState<Partial<Record<StatsPeriod, SharedFigures>>>({});
-  const asked = useRef(new Set<StatsPeriod>());
-  const following = useRef(new Set<StatsPeriod>());
-  const texts = useRef(new Map<StatsPeriod, string | undefined>());
+/** The figures of the wanted periods and days. Each is asked of the server once while the window is open, and after joining
+ *  until the person's own are in; what the core holds of it stands until then. undefined: not answered yet. */
+export function useSharedFigures(api: StatsApi | undefined, wanted: readonly StatsSpan[]) {
+  const [read, setRead] = useState<Partial<Record<StatsSpan, SharedFigures>>>({});
+  const asked = useRef(new Set<StatsSpan>());
+  const following = useRef(new Set<StatsSpan>());
+  const texts = useRef(new Map<StatsSpan, string | undefined>());
   const inSight = useRef(wanted);
   const live = useRef(true);
   useEffect(() => {
@@ -42,61 +43,59 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
       live.current = false;
     };
   }, []);
-  const show = useCallback((period: StatsPeriod, answer?: Answer) => {
-    texts.current.set(period, answer?.text);
-    if (live.current) setRead((now) => ({ ...now, [period]: answer?.figures }));
+  const show = useCallback((span: StatsSpan, answer?: Answer) => {
+    texts.current.set(span, answer?.text);
+    if (live.current) setRead((now) => ({ ...now, [span]: answer?.figures }));
   }, []);
   const follow = useCallback(
-    async (period: StatsPeriod, awaited: unknown) => {
-      if (!awaited || following.current.has(period)) return;
-      following.current.add(period);
+    async (span: StatsSpan, awaited: unknown) => {
+      if (!awaited || following.current.has(span)) return;
+      following.current.add(span);
       let renewed = false;
       for (let awaits: unknown = awaited; awaits; ) {
         await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
         if (!live.current) break;
-        if (!inSight.current.includes(period)) {
+        if (!inSight.current.includes(span)) {
           // Asked for when it is chosen again.
-          asked.current.delete(period);
+          asked.current.delete(span);
           break;
         }
         // Until the report is taken, the server has nothing new to say.
-        const answer = await readFigures(api, awaits === 'report' ? { period, held: true } : { period }).catch(
-          () => OFFLINE
-        );
-        const changed = Boolean(answer.text) && answer.text !== texts.current.get(period);
-        if (changed) show(period, answer);
+        const answer = await readFigures(api, span, awaits === 'report' ? true : undefined).catch(() => OFFLINE);
+        const changed = Boolean(answer.text) && answer.text !== texts.current.get(span);
+        if (changed) show(span, answer);
         // The days before joining may come in two files: it ends with one that stays the same.
         if (awaits === 'file' && renewed && !changed) break;
         renewed ||= changed && awaits === 'file';
         awaits = answer.awaits;
       }
-      following.current.delete(period);
+      following.current.delete(span);
     },
     [api, show]
   );
   const ask = useCallback(
-    async (period: StatsPeriod) => {
-      asked.current.add(period);
-      show(period);
-      const newest = readFigures(api, { period }).catch(() => OFFLINE);
-      const held = readFigures(api, { period, held: true }).catch(() => OFFLINE);
+    async (span: StatsSpan) => {
+      asked.current.add(span);
+      show(span);
+      const newest = readFigures(api, span).catch(() => OFFLINE);
+      const held = readFigures(api, span, true).catch(() => OFFLINE);
       const first = await Promise.race([newest, held]);
-      if (first.text) show(period, first);
+      if (first.text) show(span, first);
       const last = await newest;
       // Held figures stay where the server is out of reach, and are not drawn again where they are the newest.
-      if (!first.text || (last.text && last.text !== first.text)) show(period, last);
-      void follow(period, last.awaits);
+      if (!first.text || (last.text && last.text !== first.text)) show(span, last);
+      void follow(span, last.awaits);
     },
     [api, show, follow]
   );
   useEffect(() => {
     inSight.current = wanted;
-    for (const period of wanted) if (!asked.current.has(period)) void ask(period);
+    for (const span of wanted) if (!asked.current.has(span)) void ask(span);
   });
   return {
-    of: (period: StatsPeriod) => read[period],
+    of: (span: StatsSpan) => read[span],
     again: () => {
-      for (const period of wanted) void ask(period);
+      for (const span of wanted) void ask(span);
     },
   };
 }

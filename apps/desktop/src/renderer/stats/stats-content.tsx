@@ -6,6 +6,7 @@ import { t } from '../i18n';
 import type { SettingsSection } from '../slash-commands';
 import { Select } from '../ui/select';
 import { ChartGrounds } from './stats-charts';
+import { dated } from './stats-curves';
 import { DashboardPage } from './stats-dashboard';
 import {
   languageName,
@@ -16,6 +17,7 @@ import {
   STATS_PERIODS,
   type StatsFigures,
   type StatsPeriod,
+  type StatsSpan,
   statsAgents,
   type TrendFact,
   trendFacts,
@@ -62,7 +64,7 @@ const NOBODY: StatsRoutes = {
   apply: async () => undefined,
 };
 
-/** Reads the figures of the wanted periods; from where, and when anew, is its own affair. */
+/** Reads the figures of the wanted periods and days; from where, and when anew, is its own affair. */
 export type UseFigures = typeof useSharedFigures;
 
 /** Rooms of a window of about 800, 990 and 1040 px. */
@@ -181,6 +183,8 @@ export function useStatsContent({
 }) {
   const [page, setPage] = useState<PageId>(first);
   const [period, setPeriod] = useState<StatsPeriod>(7);
+  const [chosenDay, setDay] = useState<string | null>(null);
+  const [today, setToday] = useState<StatsFigures | null>(null);
   const [agent, setAgent] = useState('all');
   const [models, setModels] = useState('all');
   const [sort, setSort] = useState<SpeedSort | null>(null);
@@ -192,14 +196,20 @@ export function useStatsContent({
   const routes = person?.routes ?? NOBODY;
 
   const { title, hint, choices: offered, curves, noDay, has } = PAGES[page];
-  const days = curves ? (spans[page] ?? LONGEST) : noDay && period === 1 ? 7 : period;
+  const byDay = offered.includes('day');
+  // The newest day with figures is not today before the first report of it.
+  const day = today && (chosenDay && today.days.includes(chosenDay) ? chosenDay : (today.days[0] ?? today.to));
+  const days = byDay ? 1 : curves ? (spans[page] ?? LONGEST) : noDay && period === 1 ? 7 : period;
   // One day has no course of its own: its curves are the end of the seven days'.
-  const from = curves && days === 1 ? 7 : days;
+  const from: StatsSpan = byDay && day && day !== today.to ? day : curves && days === 1 ? 7 : days;
   // With nothing for the page in this period, the longest one tells whether there is any at all.
   const [isBare, setBare] = useState(false);
-  const wanted: StatsPeriod[] = page === 'dashboard' && days === 1 ? [1, 7] : [from];
+  // The figures of today name the days there are.
+  const wanted: StatsSpan[] = byDay && from !== 1 ? [1, from] : [from];
   if (isBare && from !== LONGEST) wanted.push(LONGEST);
   const figures = useFigures(person?.api, wanted);
+  const newest = figures.of(1);
+  if (byDay && typeof newest === 'object' && newest !== today) setToday(newest);
   const found = figures.of(from);
   const bare = typeof found === 'object' && !has(found);
   if (bare !== isBare) setBare(bare);
@@ -209,7 +219,7 @@ export function useStatsContent({
   const isElsewhere = bare && (typeof longest === 'object' ? has(longest) : !hasAny(found));
   /** The page has nothing but a word in its middle. */
   const isEmpty = typeof answer === 'string' || (bare && answer !== undefined);
-  // Another period takes the place of the one in sight once it is there.
+  // Another period or day takes the place of the one in sight once it is there.
   const held = useRef<{ figures: StatsFigures; days: StatsPeriod } | null>(null);
   if (typeof answer === 'object') held.current = { figures: answer, days };
   else if (answer) held.current = null;
@@ -258,7 +268,7 @@ export function useStatsContent({
       return <Empty text={t('Not connected')} action={t('Try again')} onAction={figures.again} />;
     }
     if (answer && isCollecting) return collecting();
-    if (answer && isElsewhere) return <Empty text={t('No data in this period')} />;
+    if (answer && isElsewhere) return <Empty text={byDay ? t('No data on this day') : t('No data in this period')} />;
     const known = answer === 'few' ? null : shown?.figures;
     // Before anything that was chosen: it is not what leaves the page empty.
     if (page !== 'dashboard' && !(known && has(known))) return collecting();
@@ -282,12 +292,10 @@ export function useStatsContent({
       onConnectProvider: () => person?.onLeave('providers'),
     };
     switch (page) {
-      case 'dashboard': {
-        const worth = shown?.days === 1 ? figures.of(7) : known;
+      case 'dashboard':
         return (
           <DashboardPage
             view={view}
-            worth={typeof worth === 'object' ? worth : null}
             onPage={goTo}
             onDiscipline={(key) => {
               setAgent('lead');
@@ -297,7 +305,6 @@ export function useStatsContent({
             }}
           />
         );
-      }
       case 'picks':
         return <PicksPage view={view} />;
       case 'share':
@@ -375,6 +382,20 @@ export function useStatsContent({
             }}
           />
         );
+      case 'day':
+        return (
+          <Select
+            key={which}
+            label={t('Statistics: Date')}
+            width={width}
+            value={day ?? ''}
+            options={(today?.days.length ? today.days : [day ?? '']).map((one) => ({
+              value: one,
+              label: one ? dated({ to: one }, 0) : t('Today'),
+            }))}
+            onChange={setDay}
+          />
+        );
       case 'agent':
         return (
           <Select
@@ -428,7 +449,7 @@ export function useStatsContent({
   const room = (
     <StatsRoom phone={phone} edges={edges} onSize={setSize}>
       <LoadingContext.Provider value={loading}>
-        <StatsScroller key={`${page} ${days} ${agent} ${models} ${lang} ${loading}`}>
+        <StatsScroller key={`${page} ${from} ${days} ${agent} ${models} ${lang} ${loading}`}>
           <div
             className="pubstats-body"
             data-loading={loading ? '' : undefined}

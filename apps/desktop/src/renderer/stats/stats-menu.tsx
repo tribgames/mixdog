@@ -31,7 +31,8 @@ export type PageId =
   | 'valueTrend'
   | 'extensions'
   | 'connectors';
-export type Choice = 'period' | 'agent' | 'models' | 'lang';
+/** `day` in place of `period`: the page is about one day. */
+export type Choice = 'period' | 'day' | 'agent' | 'models' | 'lang';
 
 export interface MenuPage {
   id: PageId;
@@ -65,7 +66,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Dashboard'),
         title: t('Dashboard'),
         icon: LayoutDashboard,
-        choices: ['period'],
+        choices: ['day'],
         has: hasAny,
       },
       {
@@ -95,7 +96,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Performance'),
         title: t('Model performance'),
         icon: Gauge,
-        choices: ['period', 'agent', 'models', 'lang'],
+        choices: ['day', 'agent', 'models', 'lang'],
         has: ({ speed }) => some(speed),
       },
       {
@@ -128,7 +129,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Plan share'),
         hint: t('Of all connected subscriptions'),
         icon: LayoutPanelLeft,
-        choices: ['period'],
+        choices: ['day'],
         has: ({ plans }) => plans.length > 0,
       },
       {
@@ -136,7 +137,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Combinations'),
         title: t('Plan combinations'),
         icon: Layers,
-        choices: ['period'],
+        choices: ['day'],
         has: ({ mix }) => mix.length > 0,
       },
       {
@@ -145,9 +146,8 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Plan value'),
         hint: VALUE,
         icon: Coins,
-        choices: ['period'],
+        choices: ['day'],
         has: ({ value }) => value.length > 0,
-        noDay: true,
       },
       {
         id: 'valueTrend',

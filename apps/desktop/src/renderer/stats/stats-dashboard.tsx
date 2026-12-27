@@ -232,9 +232,9 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
 }
 
 /** The best plan of each provider as a slim column; pointing says what its full limit is worth. */
-function ValueTile({ figures, onPress }: { figures: StatsFigures | null; onPress(): void }) {
+function ValueTile({ figures, onPress }: { figures: StatsFigures; onPress(): void }) {
   const [pointed, setPointed] = useState<string | null>(null);
-  const all = (figures ? valuesOf(figures) : [])
+  const all = valuesOf(figures)
     .slice(0, MOST_PARTS)
     .flatMap(({ provider, plans: [best] }) => (best ? [{ provider, best, row: worthRow(best, best.factor) }] : []));
   const most = all[0]?.best.factor || 1;
@@ -324,13 +324,10 @@ function AddonsTile({
 
 export function DashboardPage({
   view,
-  worth,
   onPage,
   onDiscipline,
 }: {
   view: StatsView;
-  /** The figures with the plan values: one day has none, seven stand in for it. */
-  worth: StatsFigures | null;
   onPage(page: Target): void;
   /** Opens the performance of the models used as Lead, sorted by it. */
   onDiscipline(key: SpeedFact): void;
@@ -365,7 +362,7 @@ export function DashboardPage({
           {first('taskMs', t('Fastest'))}
           <FactTile
             label={t('Statistics: Rising')}
-            tip={t('Against the period before')}
+            tip={t('Against the day before')}
             figure={risen ? points(risen.gain ?? 0) : undefined}
             model={risen?.model}
             onPress={() => onPage('share')}
@@ -411,7 +408,7 @@ export function DashboardPage({
           />
         </div>
         <PlansTile figures={figures} onPress={() => onPage('plans')} />
-        <ValueTile figures={worth} onPress={() => onPage('value')} />
+        <ValueTile figures={figures} onPress={() => onPage('value')} />
       </div>
     </div>
   );
