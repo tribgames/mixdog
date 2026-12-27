@@ -7,11 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::{Content, ContentPart, Role};
 use mixdog_js::js_trim;
-use mixdog_rt::{CancellationToken, InLane, InteractiveIo, LaneToken};
+use mixdog_rt::{CancellationToken, InLane, InteractiveIo, LaneToken, Scope};
 use serde_json::{Map, Value, json};
 
 use super::dropped::Redactor;
@@ -28,16 +30,23 @@ const MAX_INDEX_FILES: usize = 10;
 pub const MAX_RESTORED_FILES: usize = 5;
 /// Maximum disk read attempts per compaction (bounds latency when many files are missing/unavailable).
 const MAX_DISK_READ_ATTEMPTS: usize = 8;
-/// Share of the post-compaction target restored excerpts may take, so a small window keeps room for the work.
-const RESTORE_BUDGET_TARGET_RATIO: f64 = 0.5;
-/// Hard token ceiling for post-compaction file restoration across all window sizes.
-pub const RESTORE_BUDGET_MAX_TOKENS: u64 = 50_000;
 /// Per-file token ceiling for a restored excerpt.
 pub const PER_FILE_MAX_TOKENS: u64 = 5_000;
-/// Character cap aligned with [`PER_FILE_MAX_TOKENS`] (~4 chars/token).
-const PER_FILE_MAX_CHARS: usize = 20_000;
+/// An excerpt of less would say little beside its header.
+const MIN_EXCERPT_TOKENS: u64 = 64;
+/// The compactions in a row a file is restored at with nothing reading or editing it in between.
+const MAX_IDLE: u64 = 1;
+/// Of an edited file too long to restore whole, the lines before and after the edit.
+const EDIT_LINES_BEFORE: u64 = 40;
+const EDIT_LINES_AFTER: u64 = 160;
+/// A shorter line (`}`, `return`) stands in many places of a file.
+const MIN_EDITED_LINE_BYTES: usize = 12;
 /// Do not read files larger than 2 MiB into memory during compaction restore.
 const MAX_DISK_READ_BYTES: u64 = 2 * 1024 * 1024;
+/// What one compaction waits in all for its skills, the permissions of its files and their content. A healthy disk answers
+/// in milliseconds and a hook that starts a process in some tenths of a second, so every attempt fits; past this the model
+/// has the few files it needs sooner by reading them.
+const RESTORE_TIME: Duration = Duration::from_secs(5);
 /// Maximum grep result headers scanned per tool call to surface active files.
 const MAX_GREP_FILES_PER_CALL: usize = 6;
 /// Maximum characters for a single query summary line in the exploration index.
@@ -146,7 +155,8 @@ pub trait FileRestorer: Send + Sync {
         false
     }
 
-    async fn read_slice(&self, path: &str, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome;
+    /// The lines of `path` in `window`, or, where they do not hold the line `edited`, those around it.
+    async fn read_slice(&self, path: &str, window: Option<LineWindow>, edited: Option<&str>, max_chars: usize) -> DiskReadOutcome;
 }
 
 /// Supplies only the session `cwd` for lexical path canonicalization and cwd-relative index
@@ -172,25 +182,87 @@ impl FileRestorer for IndexOnlyFileRestorer {
         false
     }
 
-    async fn read_slice(&self, _path: &str, _window: Option<LineWindow>, _max_chars: usize) -> DiskReadOutcome {
+    async fn read_slice(&self, _path: &str, _window: Option<LineWindow>, _edited: Option<&str>, _max_chars: usize) -> DiskReadOutcome {
         DiskReadOutcome::Unavailable
     }
 }
 
-/// Reads current file slices directly from disk relative to the session's `cwd`.
+/// What is left of [`RESTORE_TIME`], shared by everything one compaction restores.
 #[derive(Clone, Debug)]
+pub struct RestoreTime(Arc<Mutex<Duration>>);
+
+impl Default for RestoreTime {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(RESTORE_TIME)))
+    }
+}
+
+impl RestoreTime {
+    /// What `work` gives, or `None` where the time ends first: `work` is dropped then, or never started.
+    pub(super) async fn within<F: Future>(&self, work: F) -> Option<F::Output> {
+        let left = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if left.is_zero() {
+            return None;
+        }
+        let started = tokio::time::Instant::now();
+        let out = Scope::new().within(left).run(work).await.done();
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = left.saturating_sub(started.elapsed());
+        out
+    }
+}
+
+/// `inner` for as long as `time` lasts; after that nothing more can be restored.
+pub(super) struct TimedRestorer<'a> {
+    pub(super) inner: &'a dyn FileRestorer,
+    pub(super) time: RestoreTime,
+}
+
+#[async_trait]
+impl FileRestorer for TimedRestorer<'_> {
+    fn cwd(&self) -> Option<&Path> {
+        self.inner.cwd()
+    }
+
+    fn reads_disk(&self) -> bool {
+        self.inner.reads_disk()
+    }
+
+    async fn literal_file_exists(&self, path: &str) -> bool {
+        self.time.within(self.inner.literal_file_exists(path)).await.unwrap_or(false)
+    }
+
+    async fn read_slice(&self, path: &str, window: Option<LineWindow>, edited: Option<&str>, max_chars: usize) -> DiskReadOutcome {
+        self.time.within(self.inner.read_slice(path, window, edited, max_chars)).await.unwrap_or(DiskReadOutcome::Unavailable)
+    }
+}
+
+/// What a session may have put into its context unasked.
+#[async_trait]
+pub trait SessionReads: Send + Sync {
+    /// Whether the session's own `read` opens `path` now without asking anyone.
+    async fn may_read(&self, path: &Path) -> bool;
+
+    /// Whether `path`, or what its links lead to, is a file that holds credentials.
+    fn holds_secrets(&self, lane: &InLane<InteractiveIo>, path: &Path) -> bool;
+}
+
+/// Reads current file slices directly from disk relative to the session's `cwd`.
+#[derive(Clone)]
 pub struct DiskFileRestorer {
     cwd: Option<PathBuf>,
     io: InteractiveIo,
+    reads: Arc<dyn SessionReads>,
 }
 
 impl DiskFileRestorer {
-    pub fn new(cwd: Option<PathBuf>, io: InteractiveIo) -> Self {
-        Self { cwd, io }
+    pub fn new(cwd: Option<PathBuf>, io: InteractiveIo, reads: Arc<dyn SessionReads>) -> Self {
+        Self { cwd, io, reads }
     }
 
+    /// Cancel-safe: a job still queued when the caller is dropped does not run.
     async fn on_lane<R: Send + 'static>(&self, job: impl FnOnce(&InLane<InteractiveIo>) -> R + Send + 'static) -> Option<R> {
         let cancel = CancellationToken::new();
+        let _withdrawn = cancel.clone().drop_guard();
         let handle = self.io.submit_wait(&cancel, job).await.ok()?;
         handle.await.ok()
     }
@@ -210,7 +282,7 @@ impl FileRestorer for DiskFileRestorer {
         self.on_lane(move |lane| literal_magic_path_exists_sync(lane, &cwd, &owned)).await.unwrap_or(false)
     }
 
-    async fn read_slice(&self, path: &str, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
+    async fn read_slice(&self, path: &str, window: Option<LineWindow>, edited: Option<&str>, max_chars: usize) -> DiskReadOutcome {
         let trimmed = path.trim();
         if trimmed.is_empty() || trimmed.contains("://") || has_wildcard_glob(trimmed) || is_non_text_path(trimmed) {
             return DiskReadOutcome::Unavailable;
@@ -218,12 +290,20 @@ impl FileRestorer for DiskFileRestorer {
         let Some(cwd) = self.cwd.clone() else {
             return DiskReadOutcome::Unavailable;
         };
-        let owned = trimmed.to_owned();
+        // Judged by the one path that is then read.
+        let Some(named) = mixdog_tools::fs::read_root(&cwd, trimmed) else {
+            return DiskReadOutcome::Unavailable;
+        };
+        if !self.reads.may_read(&named).await {
+            return DiskReadOutcome::Unavailable;
+        }
+        let (reads, edited) = (self.reads.clone(), edited.map(str::to_owned));
         self.on_lane(move |lane| {
-            let Some(resolved) = mixdog_tools::fs::admit_read_path_sync(&cwd, &owned) else {
-                return DiskReadOutcome::Unavailable;
-            };
-            read_disk_slice_sync(lane, &resolved, window, max_chars)
+            let admitted = mixdog_tools::fs::admit_read_path_sync(&cwd, &named.to_string_lossy());
+            match admitted.filter(|path| !reads.holds_secrets(lane, path)) {
+                Some(path) => read_disk_slice_sync(lane, &path, window, edited.as_deref(), max_chars),
+                None => DiskReadOutcome::Unavailable,
+            }
         })
         .await
         .unwrap_or(DiskReadOutcome::Unavailable)
@@ -231,7 +311,7 @@ impl FileRestorer for DiskFileRestorer {
 }
 
 #[allow(clippy::disallowed_methods, reason = "runs only as an interactive-io lane job body (lane proof argument)")]
-fn read_disk_slice_sync(_lane: &InLane<InteractiveIo>, path: &Path, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
+fn read_disk_slice_sync(_lane: &InLane<InteractiveIo>, path: &Path, window: Option<LineWindow>, edited: Option<&str>, max_chars: usize) -> DiskReadOutcome {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return DiskReadOutcome::Deleted,
@@ -253,7 +333,16 @@ fn read_disk_slice_sync(_lane: &InLane<InteractiveIo>, path: &Path, window: Opti
     let Ok(text) = String::from_utf8(bytes) else {
         return DiskReadOutcome::Unavailable;
     };
-    slice_text_lines(&text, window, max_chars, bytes_len)
+    let slice = slice_text_lines(&text, window, max_chars, bytes_len);
+    let edited_at = edited.and_then(|edited| text.lines().position(|line| line.trim() == edited)).map(|index| index as u64 + 1);
+    match (&slice, edited_at) {
+        (DiskReadOutcome::Content(shown), Some(at)) if at < shown.start_line || at > shown.end_line => {
+            let around =
+                LineWindow { offset: Some(at.saturating_sub(EDIT_LINES_BEFORE).max(1)), limit: Some(EDIT_LINES_BEFORE + EDIT_LINES_AFTER), tail: None };
+            slice_text_lines(&text, Some(around), max_chars, bytes_len)
+        }
+        _ => slice,
+    }
 }
 
 /// Slices `text` by `window` and caps cleanly at line boundaries within `max_chars`.
@@ -358,7 +447,7 @@ fn path_to_slash(path: &Path) -> String {
 
 fn canonical_path_key(path: &str, cwd: Option<&Path>) -> String {
     let resolved = cwd
-        .and_then(|base| mixdog_tools::fs::result_root(base, path))
+        .and_then(|base| mixdog_tools::fs::read_root(base, path))
         .map(|p| path_to_slash(&p))
         .unwrap_or_else(|| normalize_path(path).unwrap_or_else(|| path.replace('\\', "/")));
     if cfg!(windows) { resolved.to_ascii_lowercase() } else { resolved }
@@ -369,7 +458,7 @@ fn canonical_path_key(path: &str, cwd: Option<&Path>) -> String {
 fn display_path_for(raw: &str, cwd: Option<&Path>) -> Option<String> {
     let norm = normalize_path(raw)?;
     if let Some(base) = cwd
-        && let Some(resolved) = mixdog_tools::fs::result_root(base, &norm)
+        && let Some(resolved) = mixdog_tools::fs::read_root(base, &norm)
     {
         let res_s = path_to_slash(&resolved);
         let base_s = path_to_slash(base);
@@ -704,7 +793,13 @@ struct FileEntry {
     modified: bool,
     direct_read: bool,
     window: Option<LineWindow>,
+    /// A line the last edit wrote, where no read came after it.
+    edited: Option<String>,
     last_seen: usize,
+    /// When it was last read or edited itself; `None` for one only searches named.
+    worked_at: Option<usize>,
+    /// The compactions since then.
+    idle: u64,
     touch_count: usize,
     /// Where the last result about it is recorded, as `archive:line`.
     place: Option<String>,
@@ -730,15 +825,17 @@ pub(super) struct FileRestoreState {
     place: Option<String>,
     next_seq: usize,
     had_previous: bool,
+    /// Where in the kept tail the steps that show their results whole start.
+    whole_from: usize,
 }
 
 /// Budget and mode controls for [`FileRestoreState::build`].
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RestoreOptions {
-    /// The post-compaction target the rebuilt conversation is sized to.
-    pub(super) target_tokens: u64,
+    /// What the whole message may take.
     pub(super) available_budget: u64,
-    pub(super) reclaimed_cap: u64,
+    /// What the excerpts may take of it.
+    pub(super) excerpt_tokens: u64,
     /// What the index itself may take, in estimated tokens.
     pub(super) index_tokens: u64,
     pub(super) preview: bool,
@@ -763,6 +860,7 @@ impl FileRestoreState {
         state.next_seq = state.next_seq.max(10_000);
         // Beside a summary the steps before the newest are quotes, which the next compaction may leave out: listed as well.
         let whole = if quoted { tail_volatile.iter().rposition(|m| !m.tool_calls().is_empty()).unwrap_or(tail_volatile.len()) } else { 0 };
+        state.whole_from = whole;
         let kept_ids = tail_verbatim_tool_call_ids(&tail_volatile[whole..]);
         let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
         for (index, msg) in live.iter().enumerate() {
@@ -778,10 +876,11 @@ impl FileRestoreState {
                 continue;
             }
             let Some(id) = msg.tool_call_id() else { continue };
-            if kept_ids.contains(id) {
+            let Some(&(tool_name, raw_args)) = calls.get(id) else { continue };
+            // A kept step shows what it did; of a file it edited it shows only the edit, which the file read from disk completes.
+            if kept_ids.contains(id) && !(restorer.is_some() && matches!(tool_name, "edit" | "write" | "apply_patch")) {
                 continue;
             }
-            let Some(&(tool_name, raw_args)) = calls.get(id) else { continue };
             let result_text = message_text(&msg.message.content);
             // Archived/superseded stubs from an earlier compaction were already recorded into
             // `previous` when they were excluded from `kept_ids`; do not re-count them.
@@ -828,14 +927,19 @@ impl FileRestoreState {
                 }
                 let key = canonical_path_key(&path, self.cwd.as_deref());
                 let seq = self.bump_seq();
+                let modified = item.get("modified").and_then(Value::as_bool).unwrap_or(false);
+                let direct_read = item.get("directRead").and_then(Value::as_bool).unwrap_or(false);
                 self.files.insert(
                     key,
                     FileEntry {
                         path,
-                        modified: item.get("modified").and_then(Value::as_bool).unwrap_or(false),
-                        direct_read: item.get("directRead").and_then(Value::as_bool).unwrap_or(false),
+                        modified,
+                        direct_read,
                         window: LineWindow::from_json(item.get("window")),
+                        edited: None,
                         last_seen: seq,
+                        worked_at: (modified || direct_read).then_some(seq),
+                        idle: item.get("idle").and_then(Value::as_u64).unwrap_or(0).saturating_add(1),
                         touch_count: 1,
                         place: item.get("place").and_then(Value::as_str).map(str::to_owned),
                     },
@@ -865,22 +969,42 @@ impl FileRestoreState {
         }
         let key = canonical_path_key(&path, self.cwd.as_deref());
         let seq = self.bump_seq();
-        self.files
-            .entry(key)
-            .and_modify(|e| {
-                e.path = path.clone();
-                e.modified |= modified;
-                e.direct_read |= direct_read;
-                if window.is_some() {
-                    e.window = window;
-                } else if direct_read {
-                    e.window = None;
-                }
-                e.last_seen = e.last_seen.max(seq);
-                e.touch_count += 1;
-                e.place = self.place.clone().or(e.place.take());
-            })
-            .or_insert_with(|| FileEntry { path, modified, direct_read, window, last_seen: seq, touch_count: 1, place: self.place.clone() });
+        let place = self.place.clone();
+        let entry = self.files.entry(key).or_insert_with(|| FileEntry {
+            path: String::new(),
+            modified: false,
+            direct_read: false,
+            window: None,
+            edited: None,
+            last_seen: 0,
+            worked_at: None,
+            idle: 0,
+            touch_count: 0,
+            place: None,
+        });
+        entry.path = path;
+        entry.modified |= modified;
+        entry.direct_read |= direct_read;
+        if direct_read {
+            entry.window = window;
+            entry.edited = None;
+        }
+        if modified || direct_read {
+            entry.worked_at = Some(seq);
+            entry.idle = 0;
+        }
+        entry.last_seen = seq;
+        entry.touch_count += 1;
+        entry.place = place.or(entry.place.take());
+    }
+
+    /// Notes what the last edit of `raw_path` wrote: its longest line, by which the edit is found in the file as it is now.
+    fn note_edited<'a>(&mut self, raw_path: &str, written: impl Iterator<Item = &'a str>) {
+        let longest = written.map(str::trim).max_by_key(|line| line.len()).filter(|line| line.len() >= MIN_EDITED_LINE_BYTES);
+        let key = canonical_path_key(raw_path, self.cwd.as_deref());
+        if let (Some(line), Some(entry)) = (longest, self.files.get_mut(&key)) {
+            entry.edited = Some(line.to_owned());
+        }
     }
 
     fn record_query(&mut self, key: String, label: String) {
@@ -894,15 +1018,19 @@ impl FileRestoreState {
             "edit" | "write" => {
                 if let Some(path) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
                     self.touch_file(path, true, false, None);
+                    let written = args.get("edits").and_then(Value::as_array).into_iter().flatten().filter_map(|edit| edit.get("text"));
+                    self.note_edited(path, written.chain(args.get("new_string")).filter_map(Value::as_str).flat_map(str::lines));
                 }
             }
             "apply_patch" => {
                 let base_path = args.get("base_path").and_then(Value::as_str);
                 let patch = args.get("patch").or_else(|| args.get("input")).and_then(Value::as_str).unwrap_or_default();
+                let mut written: Vec<(String, Vec<&str>)> = Vec::new();
                 for line in patch.lines() {
                     if let Some(p) = line.strip_prefix("*** Update File: ").or_else(|| line.strip_prefix("*** Add File: ")) {
                         let full = join_base_path(base_path, p);
                         self.touch_file(&full, true, false, None);
+                        written.push((full, Vec::new()));
                     } else if let Some(p) = line.strip_prefix("*** Delete File: ") {
                         let full = join_base_path(base_path, p);
                         if let Some(norm) = normalize_path(&full) {
@@ -911,7 +1039,15 @@ impl FileRestoreState {
                     } else if let Some(p) = line.strip_prefix("+++ b/") {
                         let full = join_base_path(base_path, p);
                         self.touch_file(&full, true, false, None);
+                        written.push((full, Vec::new()));
+                    } else if let Some(added) = line.strip_prefix('+')
+                        && let Some((_, lines)) = written.last_mut()
+                    {
+                        lines.push(added);
                     }
+                }
+                for (path, lines) in written {
+                    self.note_edited(&path, lines.into_iter());
                 }
             }
             "read" => self.record_read(args, result_text, restorer).await,
@@ -1111,9 +1247,9 @@ impl FileRestoreState {
     }
 
     /// Builds a single synthetic [`Source::CompactFileRestore`] message carrying
-    /// the bounded exploration index and, when `restorer` is available and budget
-    /// allows, up to [`MAX_RESTORED_FILES`] fresh disk excerpts excluded from
-    /// `tail_volatile`.
+    /// the bounded exploration index and, when `restorer` reads the disk, up to
+    /// [`MAX_RESTORED_FILES`] fresh excerpts of the files last read or edited that
+    /// `tail_volatile` does not show.
     pub(super) async fn build(
         mut self,
         tail_volatile: &[AgentMessage],
@@ -1125,80 +1261,67 @@ impl FileRestoreState {
         if opts.available_budget == 0 {
             return None;
         }
-        let excerpt_cap = opts.available_budget.min(opts.reclaimed_cap);
-        let restore_budget = restore_budget_tokens(opts.target_tokens).min(excerpt_cap);
-
         let restorer = restorer.filter(|r| r.reads_disk());
-        let visible_in_tail = tail_visible_read_windows(tail_volatile, self.cwd.as_deref(), restorer).await;
+        let whole = &tail_volatile[self.whole_from.min(tail_volatile.len())..];
+        let visible_in_tail = tail_visible_read_windows(whole, self.cwd.as_deref(), restorer).await;
         let mut excerpts: Vec<String> = Vec::new();
         let mut missing_keys: Vec<String> = Vec::new();
 
         if !opts.preview
             && let Some(restorer) = restorer
-            && restore_budget > 128
         {
-            // Only files with trusted per-file read or edit provenance are eligible for fresh disk excerpts;
-            // search-only hits (`grep` / `code_graph` without direct read/edit) stay index-only.
+            // Only files read or edited themselves are worth their content; search hits stay names.
             let mut candidates: Vec<(String, FileEntry)> = self
                 .files
                 .iter()
                 .filter(|(key, entry)| {
-                    (entry.modified || entry.direct_read)
+                    entry.worked_at.is_some()
+                        && entry.idle <= MAX_IDLE
                         && !visible_in_tail.get(*key).is_some_and(|windows| windows.iter().any(|tw| window_covers(*tw, entry.window)))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            candidates.sort_by(|(_, a), (_, b)| {
-                let tier = |e: &FileEntry| u8::from(e.modified);
-                tier(b)
-                    .cmp(&tier(a))
-                    .then_with(|| b.last_seen.cmp(&a.last_seen))
-                    .then_with(|| b.touch_count.cmp(&a.touch_count))
-                    .then_with(|| a.path.cmp(&b.path))
-            });
+            candidates.sort_by(|(_, a), (_, b)| b.worked_at.cmp(&a.worked_at).then_with(|| a.path.cmp(&b.path)));
 
-            let mut used_excerpt_tokens = 0u64;
-            let mut restored_files = 0usize;
+            let mut left = opts.excerpt_tokens;
             for (key, entry) in candidates.into_iter().take(MAX_DISK_READ_ATTEMPTS) {
-                if restored_files >= MAX_RESTORED_FILES {
+                if excerpts.len() >= MAX_RESTORED_FILES || left < MIN_EXCERPT_TOKENS {
                     break;
                 }
-                let remaining_tokens = restore_budget.saturating_sub(used_excerpt_tokens);
-                if remaining_tokens < 64 {
-                    break;
-                }
-                let file_token_cap = remaining_tokens.min(PER_FILE_MAX_TOKENS);
-                let char_cap = ((file_token_cap as usize).saturating_mul(4)).min(PER_FILE_MAX_CHARS);
-                match restorer.read_slice(&entry.path, entry.window, char_cap).await {
+                let cap = left.min(PER_FILE_MAX_TOKENS);
+                let excerpt = match restorer.read_slice(&entry.path, entry.window, entry.edited.as_deref(), cap as usize * 4).await {
                     DiskReadOutcome::Deleted => {
                         missing_keys.push(key);
+                        continue;
                     }
-                    DiskReadOutcome::Unavailable => {}
+                    DiskReadOutcome::Unavailable => continue,
                     DiskReadOutcome::TooLarge { total_lines, .. } => {
                         let lines_note = total_lines.map_or_else(String::new, |n| format!(" ({n} lines)"));
-                        let pointer = format!("- [omitted: `{}`{lines_note} — exceeds restore cap; use `read` with `offset`/`limit` if needed]", entry.path);
-                        let cost = meter.text_tokens_of(&pointer);
-                        if used_excerpt_tokens + cost <= restore_budget {
-                            used_excerpt_tokens += cost;
-                            excerpts.push(pointer);
-                            restored_files += 1;
-                        }
+                        format!("- [omitted: `{}`{lines_note} — exceeds restore cap; use `read` with `offset`/`limit` if needed]", entry.path)
                     }
                     DiskReadOutcome::Content(mut slice) => {
+                        let part = slice.start_line > 1 || slice.end_line < slice.total_lines;
+                        if entry.edited.is_some()
+                            && part
+                            && let Some(kept) = self.files.get_mut(&key)
+                        {
+                            // The next compaction no longer knows the edit, only where it was.
+                            kept.window = Some(LineWindow { offset: Some(slice.start_line), limit: Some(slice.end_line + 1 - slice.start_line), tail: None });
+                        }
                         slice.body = redact_raw_secret_string(&slice.body);
                         let rendered = format_excerpt(&entry.path, &slice);
-                        let cost = meter.text_tokens_of(&rendered);
-                        if cost <= file_token_cap && used_excerpt_tokens + cost <= restore_budget {
-                            used_excerpt_tokens += cost;
-                            excerpts.push(rendered);
-                            restored_files += 1;
-                        } else if let Some(shrunk) = shrink_excerpt_to_budget(&entry.path, &slice, meter, file_token_cap.min(remaining_tokens)) {
-                            let cost = meter.text_tokens_of(&shrunk);
-                            used_excerpt_tokens += cost;
-                            excerpts.push(shrunk);
-                            restored_files += 1;
+                        if meter.text_tokens_of(&rendered) <= cap {
+                            rendered
+                        } else {
+                            let Some(shrunk) = shrink_excerpt_to_budget(&entry.path, &slice, meter, cap) else { continue };
+                            shrunk
                         }
                     }
+                };
+                let cost = meter.text_tokens_of(&excerpt);
+                if cost <= left {
+                    left -= cost;
+                    excerpts.push(excerpt);
                 }
             }
         }
@@ -1212,13 +1335,10 @@ impl FileRestoreState {
         }
 
         let (mut index_text, mut persisted_meta) = self.render_index(meter, opts.index_tokens);
-        // Shed disk excerpts until the message fits within `excerpt_cap` (which enforces
-        // `reclaimed_cap` so short rollovers never inflate with disk excerpts). Once excerpts
-        // are empty, let the bounded exploration index itself survive within `available_budget`.
+        // The excerpts go first where the message does not fit, then the names.
         loop {
             let msg = assemble_restore_message(&redact_raw_secret_string(&index_text), &excerpts, &persisted_meta, redactor);
-            let limit = if excerpts.is_empty() { opts.available_budget } else { excerpt_cap };
-            if meter.compact_message(&msg) <= limit {
+            if meter.compact_message(&msg) <= opts.available_budget {
                 return Some(msg);
             }
             if excerpts.pop().is_none() {
@@ -1256,6 +1376,9 @@ impl FileRestoreState {
 
         let placed = |f: &FileEntry| f.place.as_ref().map_or_else(String::new, |place| format!(" @{place}"));
         let mut lines: Vec<String> = Vec::new();
+        if !(modified.is_empty() && read_files.is_empty()) {
+            lines.push("What these files hold is here only where <restored-files> or a step below shows it: read what else you need.".to_owned());
+        }
         if modified.iter().chain(&read_files).any(|f| f.place.is_some()) {
             lines.push("@archive:line is where the last result about a file is recorded.".to_owned());
         }
@@ -1317,6 +1440,9 @@ impl FileRestoreState {
                 o.insert("path".into(), json!(f.path));
                 o.insert("modified".into(), json!(f.modified));
                 o.insert("directRead".into(), json!(f.direct_read));
+                if f.idle > 0 {
+                    o.insert("idle".into(), json!(f.idle));
+                }
                 if let Some(w) = f.window {
                     o.insert("window".into(), w.to_json());
                 }
@@ -1332,13 +1458,6 @@ impl FileRestoreState {
 
         (lines.join("\n"), json!({ "files": files_json, "queries": queries_json, "names": names }))
     }
-}
-
-/// Total tokens restored excerpts may take after a compaction to `target_tokens`: half the target, at most
-/// [`RESTORE_BUDGET_MAX_TOKENS`]. The room the target leaves after the summary, tail and skills, and half the
-/// tokens the compaction reclaimed, bound it further; each file takes at most [`PER_FILE_MAX_TOKENS`] of what remains.
-pub fn restore_budget_tokens(target_tokens: u64) -> u64 {
-    ((target_tokens as f64 * RESTORE_BUDGET_TARGET_RATIO).floor() as u64).min(RESTORE_BUDGET_MAX_TOKENS)
 }
 
 fn format_excerpt(path: &str, slice: &DiskFileSlice) -> String {

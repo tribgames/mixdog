@@ -176,6 +176,7 @@ mod images;
 mod isolated_summary;
 mod kept_and_dropped;
 mod pressure;
+mod restore;
 mod summary_calls;
 
 /// A message whose text mentions ATTACHMENT carries a stored attachment worth 7,000 tokens; carried by

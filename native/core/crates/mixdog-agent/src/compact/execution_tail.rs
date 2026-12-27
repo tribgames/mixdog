@@ -96,8 +96,6 @@ pub struct TailOutput {
     pub messages: Vec<AgentMessage>,
     pub tool_tokens: u64,
     pub tool_budget: u64,
-    /// What of the room for recent work nothing took.
-    pub room_left: u64,
     pub retained_groups: usize,
     pub omitted_groups: usize,
 }
@@ -604,18 +602,18 @@ pub(super) async fn build_execution_tail_fitting(
         ..Books::default()
     };
     let source = TailSource { ctx, messages: &messages, transcript, previous_recovery: &previous_recovery, groups: &groups, stale: &stale };
-    let (budget, room_left) = if options.preserve_conversation {
+    let budget = if options.preserve_conversation {
         let budget = room(WITHOUT_SUMMARY_MAX_TOKENS);
         source.keep_whole_steps(budget, &mut books).await?;
         if replay_fit.is_none() {
             books.rows.always.extend((0..messages.len()).filter(|index| source.loaded_by_newest_step(*index)));
         }
-        (budget, budget.saturating_sub(books.tokens))
+        budget
     } else {
         let (newest, recent) = (room(NEWEST_STEP_MAX_TOKENS), room(options.sizes.recent_work));
         let words = replay_fit.is_none().then(|| room(options.sizes.user_words));
-        let left = source.keep_beside_summary(newest, recent, words, uncovered, &mut books).await?;
-        (newest + recent, left)
+        source.keep_beside_summary(newest, recent, words, uncovered, &mut books).await?;
+        newest + recent
     };
     let Books { mut kept, mut tokens, mut archive, mut recovery, rows } = books;
     if execution_tokens(ctx, &recovery) > budget {
@@ -724,7 +722,7 @@ pub(super) async fn build_execution_tail_fitting(
     let tool_tokens = tokens + execution_tokens(ctx, &recovery);
     let mut out = recovery;
     out.extend(tail);
-    Ok(TailOutput { messages: out, tool_tokens, tool_budget: budget, room_left, retained_groups, omitted_groups })
+    Ok(TailOutput { messages: out, tool_tokens, tool_budget: budget, retained_groups, omitted_groups })
 }
 
 /// What a pass keeps so far.
@@ -779,8 +777,8 @@ impl TailSource<'_> {
 
     /// Beside a summary: the newest step whole within `newest`; the steps and notifications before it quoted within `recent`,
     /// newest first; everything the summary does not cover (from `uncovered`) and what nothing has read yet, whatever it
-    /// takes; and the user's own messages within `words`. What `recent` has left.
-    async fn keep_beside_summary(&self, newest: u64, recent: u64, words: Option<u64>, uncovered: usize, books: &mut Books) -> Result<u64, String> {
+    /// takes; and the user's own messages within `words`.
+    async fn keep_beside_summary(&self, newest: u64, recent: u64, words: Option<u64>, uncovered: usize, books: &mut Books) -> Result<(), String> {
         let (ctx, messages) = (self.ctx, self.messages);
         // Named in every quote; the reminder names it only once something is cut or left out.
         let dump = transcript_dump(ctx, self.transcript).await;
@@ -904,7 +902,7 @@ impl TailSource<'_> {
         if shortened {
             self.ensure_archive(books).await?;
         }
-        Ok(recent.saturating_sub(used))
+        Ok(())
     }
 
     /// `group` with each observation a later one of the same page or window replaced reduced to its outcome and a reference

@@ -272,6 +272,12 @@ impl CompactPolicy {
         legacy.min(raw_trigger - 1).max(1)
     }
 
+    /// The size, in estimated tokens, up to which a compaction may fill the conversation with restored files and skills: with
+    /// the request's own share, half of what starts the next compaction, whatever the window and the limit set in it.
+    pub(crate) fn restore_ceiling(&self) -> u64 {
+        (self.raw(self.trigger_tokens) / 2).saturating_sub(self.request_reserve_tokens)
+    }
+
     /// What a summary written ahead is timed and sized by.
     pub(crate) fn prep_limits(&self) -> crate::compact::prep::PrepLimits {
         crate::compact::prep::PrepLimits {
