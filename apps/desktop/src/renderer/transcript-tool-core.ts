@@ -40,22 +40,6 @@ export {
   type ToolOutputBasics,
 };
 
-export interface ToolCardModel {
-  pending: boolean;
-  labelText: string;
-  summaryText: string;
-  headerFailure?: ToolHeaderFailure | null;
-  failureInfo?: ToolHeaderFailure | null;
-  headerFailureText: string;
-  detailLine: string;
-  detailIsPlaceholder: boolean;
-  terminalStatus: string;
-}
-
-export function isHookApprovalDenialToolItem(item: TranscriptItem) {
-  return Boolean(item.isError) && toolOutputBasics(item).hookDenied;
-}
-
 /** The output facts of `toolOutputFacts` that tone and summary read: from the
  *  row's own output, with the whole output's where a phone's cut copy carries them. */
 function toolOutputBasics(item: TranscriptItem): ToolOutputBasics {
@@ -113,7 +97,7 @@ export interface ToolCallOutcome {
   tone: ToolCallTone;
 }
 
-const COMMAND_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait)$/;
+export const COMMAND_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait)$/;
 
 /** A call's outcome. A stop is its own outcome, never a failure: a call whose
  *  result says "cancelled" was stopped unless the word is a cancel action's

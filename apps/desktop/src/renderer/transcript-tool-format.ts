@@ -1,5 +1,5 @@
 import { VISUALIZE_INLINE_KINDS } from '../shared/visualize';
-import { shortMachineId, shortTaskId, TOOL_ACTIVITY_ROUTINE_RESULT } from '../shared/tool-output-facts';
+import { shortMachineId, shortTaskId } from '../shared/tool-output-facts';
 import { t } from './i18n';
 import { asRecord, formatElapsed, oneLine } from './text-format';
 import { boundedTextOf } from './transcript-tool-core';
@@ -8,7 +8,7 @@ import { visualizeInlineKindLabel } from './visualize-card-model';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { patchOperationProfile } from '../../../../packages/protocol-client/src/rows/tool-work-units.mjs';
 
-export { shortMachineId, TOOL_ACTIVITY_ROUTINE_RESULT };
+export { shortMachineId };
 
 // Getters: each read resolves in the ACTIVE language, not the boot language.
 export const TOOL_DETAIL_LABELS = {

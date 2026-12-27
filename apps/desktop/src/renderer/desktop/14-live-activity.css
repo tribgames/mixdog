@@ -1,13 +1,9 @@
 /* Desktop layer 14 — Live activity band, turn status, milestones.
    Loaded in fixed order from ../desktop.css; the cascade depends on that
    order, so rules must never move between layers or be re-sorted. */
-/* Busy-band slot: no box at all while idle (display: contents keeps the
-   thread's flex/gap grammar identical to the band being a direct child), but
-   a reserved 24px box for the WHOLE busy turn — the band flickering null
-   during a snapshot source swap must not shift the thread (진입/전환 튐). */
-.live-activity-slot {
-  display: contents;
-}
+/* Busy-band slot: a reserved 24px box for the WHOLE busy turn — the band
+   flickering null during a snapshot source swap must not shift the thread
+   (진입/전환 튐). */
 .live-activity-slot[data-busy="true"] {
   position: relative;
   display: flex;
@@ -37,19 +33,6 @@
      text. */
   color: var(--mx-text-muted);
 }
-.live-activity-reasoning {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 2;
-  padding-top: 4px;
-}
-.live-activity-reasoning .thinking-disclosure pre {
-  padding: 6px 8px;
-  border-radius: var(--mx-radius-sm);
-  background: var(--mx-workspace-sheet);
-}
 /* Only ongoing work has an entrance: completed statuses remain static.
    The fade belongs to work that STARTS on screen, never to a band
    restored by re-entering the session. */
@@ -64,10 +47,6 @@
   display: grid;
   place-items: center;
   line-height: 0;
-  /* No optical nudge. The -1px lift belonged to stroke icons whose ink hangs
-     high in their viewBox; the rhombus is drawn centred in its own 12px box,
-     and the settled ◈ is now centred by box math too — with the lift the mark
-     hopped a pixel at the exact moment the turn settled. */
 }
 /* Mixdog logo-flow mark: three arcs chase around the ring; the star at the
    centre holds its static logo pose. The arc frames are precomputed from the design's buildFlow
@@ -159,10 +138,8 @@
 .live-activity [data-slot="text-shimmer-char"] {
   font-variant-numeric: tabular-nums;
 }
-/* The byline is STATIC and one tier down: it reports numbers, the verb
-   reports the work. Keeping it out of the shimmer is what lets the sweep run
-   to completion (see TranscriptView), and the smaller muted type stops the
-   band from reading as one long emphasised sentence. */
+/* The byline is STATIC: it reports numbers, the words report the work.
+   Keeping it out of the shimmer is what lets the sweep run to completion. */
 .live-activity-meta {
   min-width: 0;
   color: var(--mx-text-muted);
@@ -284,42 +261,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
 .live-activity-status[data-tight] .live-activity-tokens {
   display: none;
 }
-.thinking-disclosure {
-  max-width: 100%;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-medium);
-}
-.thinking-disclosure summary {
-  width: max-content;
-  border-radius: var(--mx-radius-sm);
-  color: var(--mx-text-muted);
-  cursor: pointer;
-  line-height: var(--mx-line-ui);
-}
-.thinking-disclosure summary:focus-visible {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.thinking-disclosure pre {
-  max-width: 100%;
-  max-height: 280px;
-  margin: 8px 0 0;
-  padding: 4px 0 0;
-  overflow: auto;
-  border-radius: 0;
-  color: var(--mx-text-muted);
-  /* Reasoning part: quiet muted prose, no boxed plate. */
-  background: transparent;
-  box-shadow: none;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
-}
 .turn-status.complete,
-.turn-status.success,
 .turn-status.failed,
 .turn-status.interrupted {
   width: max-content;
@@ -328,11 +270,6 @@ html[data-pet-over-transcript] .live-activity-tokens,
      the 24px copy control all share it, so nothing shifts between states and
      the icons line up. */
   min-height: 24px;
-  /* The phrase — not the marker — has to carry the row's baseline out to the
-     footer: a flex container reports its first baseline-aligned item, and the
-     mark is an empty box that would synthesise one from its border edge. So
-     the mark leaves the flex flow entirely (absolute, see ::before) and the
-     span is the only item left, centred in the full 24px box. */
   position: relative;
   align-items: center;
   justify-content: flex-start;
@@ -342,8 +279,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-medium);
 }
-.turn-status.complete,
-.turn-status.success {
+.turn-status.complete {
   color: var(--mx-text-muted);
   /* A settled turn is history, not news: regular weight, so "Response
      complete" stops reading as loud as the answer above it. */
@@ -354,8 +290,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   line-height: var(--mx-line-ui);
   font-variant-numeric: tabular-nums;
 }
-.turn-status.complete .turn-status-icon,
-.turn-status.success .turn-status-icon {
+.turn-status.complete .turn-status-icon {
   color: currentColor;
   transform: none;
 }
@@ -464,23 +399,16 @@ html[data-pet-over-transcript] .live-activity-tokens,
      is the 2.25 stroke of the 24-unit grid. */
   stroke-width: 1.5px;
 }
-.turn-status.complete small,
-.turn-status.success small {
-  /* The clock is the settled twin of the live band's `4m 36s · 12.7k tokens`
-     readout, so it takes that exact spec — muted behind a quiet middot —
-     instead of floating with no separator. */
+.turn-status.complete small {
+  /* A detail beside the phrase: muted behind a quiet middot, in the smaller
+     metadata face the end time takes (.response-time). */
   color: var(--mx-text-muted);
-  /* One size and one line box for every text on the settled row (phrase,
-     detail, clock): a smaller face centred in the same row carries its own
-     baseline, and that remainder is what read as unaligned. Colour, not size,
-     keeps this rung quiet. */
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
 }
-.turn-status.complete small::before,
-.turn-status.success small::before {
+.turn-status.complete small::before {
   content: "\00B7";
   margin-right: 7px;
   color: var(--mx-text-faint);

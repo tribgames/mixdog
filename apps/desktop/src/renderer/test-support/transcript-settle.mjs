@@ -6,7 +6,7 @@
 // streaming row's held shrink (transcript-list-held-shrinks.ts) leaves its slot taller than its box while frames agree;
 // the reader's place and the dock's chrome are not asked (each case places its reader, and no dock is mounted); and
 // agreement across two frames is the caller's, over what its cases read.
-import { transcriptScrollPosition } from '../transcript-follow-rules';
+import { scrollMetrics } from '../transcript-follow-rules';
 import { transcriptDockInset } from '../transcript-list-dock-inset';
 import { ceilRowHeight, transcriptThreadInset } from '../transcript-list-geometry';
 import { TRANSCRIPT_BOTTOM_SPACER, TRANSCRIPT_RELEARN_ATTRIBUTE } from '../transcript-virtual-cache';
@@ -23,7 +23,7 @@ const offset = (value) => Number.parseFloat(value) || 0;
  *  final boxes, as a reason ('' when nothing). */
 export function transcriptUnsettled(viewport, content) {
   if (document.fonts?.status === 'loading') return 'the fonts are loading';
-  const position = transcriptScrollPosition(viewport);
+  const position = scrollMetrics(viewport);
   const inset = content.offsetTop || (content.parentElement ? transcriptThreadInset(content.parentElement) : 0);
   const top = position.top - inset;
   const bottom = top + position.viewportHeight;

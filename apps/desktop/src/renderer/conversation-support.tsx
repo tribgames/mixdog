@@ -46,14 +46,7 @@ import type { WorkingLine } from './working-line';
 import { HeightSeat } from './transcript-height-motion';
 import { BAND_REST, fitBandRest } from './transcript-list-geometry';
 import { declareDrawnFromProps } from './transcript-list-row-equality';
-import {
-  AskUserRecord,
-  askUserCardKey,
-  isSettledQuestionCard,
-  questionCardCallId,
-  splitAskUser,
-  toolCallsOf,
-} from './ask-user-record';
+import { AskUserRecord, isSettledQuestionCard, splitAskUser, toolCallsOf } from './ask-user-record';
 import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-visualize-card';
 import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
 import { turnRecordOf, type TurnChangesRef } from './turn-changes-model';
@@ -679,10 +672,9 @@ function toolActivityRowNode(
     disclosureScope,
     settledItems,
     settledTurnKeys,
-    liveItems,
-    snapshot,
     liveOutput,
     questionCard,
+    cardKey,
     quietTools,
     turnCards,
     line,
@@ -691,10 +683,9 @@ function toolActivityRowNode(
     disclosureScope: string;
     settledItems: readonly TranscriptItem[];
     settledTurnKeys: readonly string[];
-    liveItems: readonly TranscriptItem[];
-    snapshot: ConversationView;
     liveOutput?: LiveShellOutput;
     questionCard?: ReactNode;
+    cardKey?: string;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
     /** `ToolActivityGroup`'s `line` and `goesOn`. */
@@ -704,10 +695,6 @@ function toolActivityRowNode(
 ): ReactNode {
   // Questions leave the tool roll-up: a waiting one is the live card, an
   // answered one stays as its summary.
-  // Exactly one call holds the card (askUserCardKey).
-  const cardKey = questionCard
-    ? askUserCardKey(liveItems, questionCardCallId(questionCard, String(snapshot.toolApproval?.toolCallId ?? '')))
-    : undefined;
   const steps = groupSteps(row);
   const parts = toolActivityParts(steps, cardKey !== undefined, cardKey);
   const record = turnRecordOf(settledItems, settledTurnKeys, row.turnKey);
@@ -776,7 +763,6 @@ function toolActivityRowNode(
 function assistantRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'AssistantPart' }>,
   {
-    disclosureScope,
     renderAssistantRow,
     snapshot,
     quietTools,
@@ -784,7 +770,6 @@ function assistantRowNode(
     dayDividerAt,
     tail,
   }: {
-    disclosureScope: string;
     renderAssistantRow?: (props: TranscriptAssistantRowProps) => ReactNode;
     snapshot: ConversationView;
     quietTools: boolean;
@@ -805,7 +790,6 @@ function assistantRowNode(
     followed: !tail,
     completion: row.completion,
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
-    disclosureScope,
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
     ...(row.toolless ? { toolless: true } : {}),
     ...(dayDividerAt ? { dayDividerAt } : {}),
@@ -882,12 +866,12 @@ export function transcriptRowNode(
     retryDisabled,
     settledItems,
     settledTurnKeys,
-    liveItems = settledItems,
     snapshot,
     liveOutput,
     onRetryTurn,
     onOpenSettings,
     questionCard,
+    cardKey,
     quietTools = false,
     turnCards,
     dayDividerAt,
@@ -916,8 +900,6 @@ export function transcriptRowNode(
     /** The rows shown and their own turn keys: a row's retry and turn record are read from them. */
     settledItems: readonly TranscriptItem[];
     settledTurnKeys: readonly string[];
-    /** The live rows, when the rows shown are a history window: the pending question's call is among them. */
-    liveItems?: readonly TranscriptItem[];
     snapshot: ConversationView;
     /** What the running shell call prints, heard by its own row (desktop-snapshot-store.ts paneShellOutput). */
     liveOutput?: LiveShellOutput;
@@ -925,6 +907,8 @@ export function transcriptRowNode(
     onOpenSettings(section?: SettingsSection | null): void;
     /** The pending ask_user card, shown where its tool call sits. */
     questionCard?: ReactNode;
+    /** The one call that card sits at (askUserCardKey); undefined: it has no place. */
+    cardKey?: string;
   }
 ): ReactNode {
   if (row._tag === 'TurnGap') {
@@ -974,25 +958,16 @@ export function transcriptRowNode(
     );
   }
   if (row._tag === 'UserMessage') {
-    return (
-      <TranscriptRow
-        item={row.item}
-        disclosureScope={disclosureScope}
-        attachedUser={row.attachedUser}
-        dayDividerAt={dayDividerAt}
-        showTime={!quietTools}
-      />
-    );
+    return <TranscriptRow item={row.item} dayDividerAt={dayDividerAt} showTime={!quietTools} />;
   }
   if (row._tag === 'ToolActivity') {
     return toolActivityRowNode(row, {
       disclosureScope,
       settledItems,
       settledTurnKeys,
-      liveItems,
-      snapshot,
       liveOutput,
       questionCard,
+      cardKey,
       quietTools,
       turnCards,
       line,
@@ -1000,7 +975,6 @@ export function transcriptRowNode(
     });
   }
   return assistantRowNode(row, {
-    disclosureScope,
     renderAssistantRow,
     snapshot,
     quietTools,

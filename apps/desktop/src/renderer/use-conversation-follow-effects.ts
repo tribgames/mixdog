@@ -19,7 +19,7 @@ export function useConversationFollowEffects({
   hasNewer?: boolean;
   /** An unmounted list or a reader still being placed cannot tell us the transcript fits. */
   checkOverflow?: boolean;
-  scrollToEndRef: { current: (behavior?: ScrollBehavior) => void };
+  scrollToEndRef: { current: () => void };
   /** The transcript's generation (`transcriptGeneration`), when known. */
   windowGeneration?: number;
   transcriptRows: unknown;

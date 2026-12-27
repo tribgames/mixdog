@@ -5,18 +5,18 @@ import { t } from './i18n';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { BandDividerContext, isCompactionDivider } from './transcript-primitives';
 import { groupSteps, type TurnWorkRow } from './transcript-rows';
-import { chooseWork, slideAfterWords, type WorkingLine } from './working-line';
+import { chooseWork, slideAfterWords, thoughtWords, toolsUsedWords, type WorkingLine } from './working-line';
 
 /** What the line says once its work is over: what woke its turn, how many tools it used. */
-export function turnWorkLabel(row: TurnWorkRow): string {
-  if (row.thoughts) return t('Thought (group)', { defaultValue: 'Thought' });
+function turnWorkLabel(row: TurnWorkRow): string {
+  if (row.thoughts) return thoughtWords();
   const { tools = 0 } = row;
   const { agent = 0, shell = 0, other = 0 } = row.woke ?? {};
   const said = [
     agent > 0 ? t('{{count}} agent replies', { count: agent }) : '',
     shell > 0 ? t('{{count}} commands finished', { count: shell }) : '',
     other > 0 ? t('{{count}} background tasks', { count: other }) : '',
-    tools > 0 ? t('{{count}} tools used', { count: tools }) : '',
+    tools > 0 ? toolsUsedWords(tools) : '',
   ].filter(Boolean);
   return said.join(' · ') || t('Complete');
 }
@@ -46,7 +46,10 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: Tur
   // biome-ignore lint/correctness/useExhaustiveDependencies: each change of `open` is a toggle landing
   useLayoutEffect(land, [row.open, land]);
   useEffect(() => land, [land]);
-  useLayoutEffect(() => slideAfterWords(button.current));
+  // The working line sees to it itself: its words change without this one drawn again.
+  useLayoutEffect(() => {
+    if (!line) slideAfterWords(button.current);
+  });
   const toggle = () => {
     land();
     landing.current = announceDisclosureToggle(button.current, !row.open, true);
@@ -61,7 +64,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: Tur
   const title = line ? (
     <BandDividerContext.Provider value={divider}>{line(said)}</BandDividerContext.Provider>
   ) : (
-    <span className="tool-title tool-activity-title turn-work-words">
+    <span className="tool-title tool-activity-title">
       <b>{turnWorkLabel(row)}</b>
     </span>
   );

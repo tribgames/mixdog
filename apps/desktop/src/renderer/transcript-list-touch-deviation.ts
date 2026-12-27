@@ -1,6 +1,22 @@
 import { type MutableRefObject, type RefObject, useEffect, useMemo } from 'react';
 import { roundToDevicePixel } from './transcript-list-geometry';
-import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
+
+/** One write of the view's offset (TranscriptList.tsx `writeScroll`). */
+export interface ScrollWrite {
+  /** The offset the view stood at. */
+  before: number;
+  /** The offset asked for. */
+  target: number;
+  /** What is written, where that is not `target`; null leaves the view where it stands. */
+  write?: number | null;
+  /** The write keeps the reader's rows where they are on screen. */
+  keepsRows?: boolean;
+  /** Told of even when the view did not move. */
+  always?: boolean;
+  /** The write's name in the diagnostics, and what it says there beside where it moved the view from and to. */
+  event?: string;
+  fields?: (landed: number) => Record<string, number>;
+}
 
 /** Measured-size corrections held while a wheel ramp or a touch scroll owns
  *  the viewport. A scrollTop write cancels Chromium's animated wheel scroll and
@@ -30,7 +46,7 @@ export type TouchScrollDeviation = {
 };
 
 const DISCLOSURE_CLICK_SELECTOR =
-  '.tool-activity-header, .tool-activity-item-header[data-disclosure="true"], .tool-card > .tool-header, .tool-activity-preview-more, [aria-expanded]';
+  '.tool-activity-header, .tool-activity-item-header[data-disclosure="true"], .tool-activity-preview-more, [aria-expanded]';
 
 function isDisclosureClickTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;
@@ -61,14 +77,14 @@ export function createTouchScrollDeviation({
   getSpacer,
   hasTouchScroll,
   clampAtEdge,
-  markProgrammaticScroll,
+  writeScroll,
 }: {
   getViewport(): HTMLDivElement | null;
   getSpacer(): HTMLDivElement | null;
   hasTouchScroll(): boolean;
   /** The hold belongs to a touch scroll: it lands early at the top edge. */
   clampAtEdge(): boolean;
-  markProgrammaticScroll(top: number, intended: number, from: number): void;
+  writeScroll(element: HTMLElement, write: ScrollWrite): number;
 }): TouchScrollDeviation {
   let amount = 0;
   /** The native offset `amount` was last held at. */
@@ -95,13 +111,14 @@ export function createTouchScrollDeviation({
     amount = 0;
     paint();
     if (!element) return true;
-    const target = Math.max(0, before + held);
-    element.scrollTop = target;
-    const landed = element.scrollTop;
-    if (transcriptScrollDiagnosticsEnabled()) {
-      logTranscriptScroll('touch-hold-settle', { from: before, to: landed, held });
-    }
-    markProgrammaticScroll(landed, target, before);
+    writeScroll(element, {
+      before,
+      target: Math.max(0, before + held),
+      keepsRows: true,
+      always: true,
+      event: 'touch-hold-settle',
+      fields: () => ({ held }),
+    });
     return true;
   };
   /** A wheel ramp blocked by a native scroll edge with held offset beyond it:
@@ -183,15 +200,13 @@ export function useTouchScrollDeviation({
   spacer,
   hasTouchScrollRef,
   touchHoldsRef,
-  domTop,
-  markProgrammaticScrollRef,
+  writeScroll,
 }: {
   viewport: RefObject<HTMLDivElement | null>;
   spacer: RefObject<HTMLDivElement | null>;
   hasTouchScrollRef: MutableRefObject<() => boolean>;
   touchHoldsRef: MutableRefObject<() => boolean>;
-  domTop: MutableRefObject<number | null>;
-  markProgrammaticScrollRef: MutableRefObject<((top: number, intended?: number, from?: number) => void) | undefined>;
+  writeScroll(element: HTMLElement, write: ScrollWrite): number;
 }): TouchScrollDeviation {
   const deviation = useMemo(
     () =>
@@ -200,16 +215,13 @@ export function useTouchScrollDeviation({
         getSpacer: () => spacer.current,
         hasTouchScroll: () => hasTouchScrollRef.current(),
         clampAtEdge: () => touchHoldsRef.current(),
-        markProgrammaticScroll: (top, intended, from) => {
-          domTop.current = top;
-          markProgrammaticScrollRef.current?.(top, intended, from);
-        },
+        writeScroll,
       }),
-    [viewport, spacer, hasTouchScrollRef, touchHoldsRef, domTop, markProgrammaticScrollRef]
+    [viewport, spacer, hasTouchScrollRef, touchHoldsRef, writeScroll]
   );
   useEffect(() => () => deviation.cancel(), [deviation]);
-  // On the viewport itself, so the landing precedes the follow hook's
-  // touchstart (delegated from the root), which reads the offset it starts at.
+  // On the viewport itself, so the landing's write precedes the follow hook's
+  // touchstart (delegated from the root), which notes when the last one was made.
   // Explicit disclosure clicks also land any active deviation before the
   // card toggles and starts its height transition.
   useEffect(() => {

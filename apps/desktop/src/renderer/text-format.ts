@@ -114,13 +114,6 @@ export function textOf(value: unknown): string {
   }
 }
 
-export function publicThinkingSummary(value: unknown) {
-  const record = asRecord(value);
-  if (!record) return '';
-  const text = record.publicSummary ?? record.publicReasoningSummary;
-  return typeof text === 'string' ? text.trim() : '';
-}
-
 export function oneLine(value: unknown, max = 180) {
   const text = String(value || '')
     .replace(/\s+/g, ' ')

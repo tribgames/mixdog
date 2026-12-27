@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
 import {
+  END_TOLERANCE_PX,
   GESTURE_WINDOW_MS,
   READER_SCROLL_IDLE_MS,
   classifyScrollKey,
@@ -37,7 +38,7 @@ import { type TouchContacts, useFollowTouch } from './use-follow-touch';
 export {
   registerTranscriptScrollGeometry,
   transcriptScrollExtent,
-  transcriptScrollPosition,
+  scrollMetrics,
 } from './transcript-follow-rules';
 export {
   TRANSCRIPT_OVERFLOW_ANCHOR,
@@ -199,8 +200,8 @@ export function useTranscriptFollow({
    *  inside the core's end band was reversed before the release could land. */
   setAnchorBottomRef?: MutableRefObject<(bottom: boolean, held?: boolean) => void>;
   /** Bottom correction requests cross this boundary; the hook never writes
-   *  scrollTop itself. TranscriptList resolves them through virtual-core. */
-  scrollToEndRef?: MutableRefObject<(behavior?: ScrollBehavior) => void>;
+   *  scrollTop itself. TranscriptList pins the end. */
+  scrollToEndRef?: MutableRefObject<() => void>;
 }): TranscriptFollow {
   const [following, setFollowing] = useState(true);
   const followingRef = useRef(true);
@@ -334,7 +335,7 @@ export function useTranscriptFollow({
       if (force && !followingRef.current) publish(true);
       if (!force && (!followingRef.current || endHeld())) return;
       const metrics = scrollMetrics(element);
-      if (distanceFromBottom(metrics) < 2) return;
+      if (distanceFromBottom(metrics) < END_TOLERANCE_PX) return;
       if (transcriptScrollDiagnosticsEnabled()) {
         logTranscriptScroll('follow-request', {
           force,
@@ -342,7 +343,7 @@ export function useTranscriptFollow({
           distance: distanceFromBottom(metrics),
         });
       }
-      scrollToEndRef?.current?.('auto');
+      scrollToEndRef?.current?.();
     },
     [endHeld, publish, scrollToEndRef, viewport]
   );

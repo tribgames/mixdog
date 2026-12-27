@@ -41,7 +41,6 @@ function turns(count, text = (n) => `Prompt number ${n}`, positionOf = (i) => `p
       _tag: 'UserMessage',
       key: `u${i}`,
       turnKey: `t${i}`,
-      attachedUser: false,
       item: setHistoryPositions({ kind: 'user', typed: true, text: text(i + 1) }, positionOf(i), positionOf(i)),
     },
     { _tag: 'AssistantPart', key: `a${i}`, turnKey: `t${i}`, item: { kind: 'assistant', text: 'ok' } },

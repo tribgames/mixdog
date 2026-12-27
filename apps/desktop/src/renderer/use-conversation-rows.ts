@@ -4,7 +4,7 @@ import { noteTurnRowsReveal, turnCardsRevealed, turnOf } from './conversation-tu
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { useAgentChatSession } from './agent-chat-mode';
 import { agentReplyStands, agentReplyUnfinished, isRoomTypingItem } from './agent-chat-place';
-import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
+import { keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { transcriptTurnKeys, turnKeysTakenOver } from './renderer-logic.mjs';
 import { isCompactionDivider, isTakenOverTurnEnd } from './transcript-primitives';
 import {
@@ -13,6 +13,7 @@ import {
   createSettledProjector,
   endBeforeTrailingReports,
   isTaskReportCard,
+  lastTurnEnd,
   restsUnderReports,
   standingBand,
   type TranscriptRowModel,
@@ -198,9 +199,6 @@ function visibleTailEnd(items: readonly TranscriptItem[], room: boolean, arrivin
   return end;
 }
 
-/** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
-const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
-
 /** How long the band's room outlasts the work of an idle session that is not settled: the end of the turn that ran is not
  *  here, a message waits for the turn the core starts next, or a report came before that end and sets off the next. The core
  *  stores a turn's end before it tells the session idle, and starts the next turn once that end is stored, so either is here
@@ -343,13 +341,7 @@ export function useTranscriptRows({
     [settledRowItems, callsFrom]
   );
   // An item after those calls that is no call (a steered prompt, a notice, the turn's end) takes the turn it settles in.
-  const afterLiveTurnKeys = useMemo(
-    () =>
-      callsAfterLive.some((item) => item.kind !== 'tool' && item.kind !== 'thought')
-        ? (transcriptTurnKeys(settledRowItems) as string[]).slice(callsFrom)
-        : undefined,
-    [callsAfterLive, settledRowItems, callsFrom]
-  );
+  const afterLiveTurnKeys = useMemo(() => settledTurnKeys.slice(callsFrom), [settledTurnKeys, callsFrom]);
   // An end its own turn passed (`passedEnds`) is not shown: the turn runs, so its rows stand under the turn keys they have
   // without it (an end renames its turn, and closes it for the rows after).
   const shown = useMemo(() => {
@@ -588,7 +580,7 @@ export function useTranscriptRows({
   const fold = folder.current;
   const transcriptRows = useMemo(() => {
     const rows = fold(allRows, {
-      style: folds ? style : 'full',
+      folds,
       chosen,
       waits: !following,
       compacting,
@@ -596,18 +588,7 @@ export function useTranscriptRows({
     });
     if (rows !== allRows) noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
     return rows;
-  }, [
-    allRows,
-    bandRest,
-    chosen,
-    compacting,
-    fold,
-    folds,
-    following,
-    style,
-    trailingTurnRunning,
-    trailingCheckpointShown,
-  ]);
+  }, [allRows, bandRest, chosen, compacting, fold, folds, following, trailingTurnRunning, trailingCheckpointShown]);
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.ranPast === nextRanPast &&

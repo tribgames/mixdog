@@ -75,7 +75,10 @@ test('on iOS WebKit a touch scroll holds corrections through its fling and lands
       getSpacer: () => space,
       hasTouchScroll: () => follow.holdsScrollCorrections(),
       clampAtEdge: () => follow.touchHoldsCorrections(),
-      markProgrammaticScroll: (top, intended) => follow.markProgrammaticScroll(top, intended),
+      writeScroll: (element, { target }) => {
+        element.scrollTop = target;
+        follow.markProgrammaticScroll(element.scrollTop, target);
+      },
     });
     await React.act(async () => follow.handleScroll());
     const touch = (clientY) => ({

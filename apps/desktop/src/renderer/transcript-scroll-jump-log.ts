@@ -26,7 +26,7 @@ let filled = 0;
 // The views whose next move the list made on purpose, each its own.
 let excused = new WeakSet<Element>();
 
-export function scrollJumpLogEnabled(): boolean {
+function scrollJumpLogEnabled(): boolean {
   return enabled;
 }
 

@@ -12,6 +12,7 @@ import { bridgeDescribeResult, deriveToolCardModel, resultTerminalStatus } from 
 import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/rows/tool-result-summary.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
+// biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error Shared runtime module is JavaScript.
 import { parseTaskNotification, shownTaskStart } from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
 import { shortTaskIdOf, wholeTaskId } from '../../../../packages/protocol-client/src/shared/task-id.mjs';
@@ -553,34 +554,34 @@ export function toolActivityIsCompleted(status: string): boolean {
   return /^(?:completed|complete|done|success|succeeded|checked)$/i.test(status);
 }
 
-function statusKey(status: string): string {
+export function statusKey(status: string): string {
   return status
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
 }
 
+const STATUS_WORDS = {
+  queued: 'Queued',
+  running: 'Running',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  timeout: 'Timed out',
+  pending: 'Pending',
+};
+
+/** The status the runtime wrote as `status`, by its one name; null for one there is no word for. */
+export function knownStatus(status: string): keyof typeof STATUS_WORDS | null {
+  const key = statusKey(status);
+  if (key === 'canceled') return 'cancelled';
+  if (key === 'timed_out') return 'timeout';
+  return Object.hasOwn(STATUS_WORDS, key) ? (key as keyof typeof STATUS_WORDS) : null;
+}
+
 function plainStatusLabel(status: string): string {
-  switch (statusKey(status)) {
-    case 'queued':
-      return 'Queued';
-    case 'running':
-      return 'Running';
-    case 'completed':
-      return 'Completed';
-    case 'failed':
-      return 'Failed';
-    case 'cancelled':
-    case 'canceled':
-      return 'Cancelled';
-    case 'timeout':
-    case 'timed_out':
-      return 'Timed out';
-    case 'pending':
-      return 'Pending';
-    default:
-      return status;
-  }
+  const known = knownStatus(status);
+  return known ? STATUS_WORDS[known] : status;
 }
 
 /** What the app writes where a run or a read has no output. */

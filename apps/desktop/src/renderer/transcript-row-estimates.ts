@@ -72,7 +72,7 @@ function itemMarkdownFeatures(item: TranscriptItem | undefined): string {
 }
 
 /** Coarse content signature: rows with one shape render to similar heights. */
-export function transcriptRowShape(row: TranscriptRowModel): string {
+function transcriptRowShape(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'TurnGap':
     case 'BandRest':
@@ -85,7 +85,8 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
       const lines = Math.min(8, text.split('\n').length);
       // A steer line (waiting, sending or read) adds one fixed-height line.
       const steerLine = row.item?.steer || row.item?.steered === true || row.item?.fromQueue === true ? 1 : 0;
-      return `user:${lengthBucket(text)}:${lines}:${row.attachedUser ? 1 : 0}:${steerLine}`;
+      // The 0 keeps the shape the one stored heights were learned under.
+      return `user:${lengthBucket(text)}:${lines}:0:${steerLine}`;
     }
     case 'AssistantPart': {
       const text = textOf(row.item);
@@ -116,7 +117,7 @@ function drawnAs(row: TranscriptRowModel): string {
 /** A row's kind: an unmeasured row of a shape not seen yet is estimated from the rows of its kind measured at that
  *  width, not from one height for every row. A message's kind keeps its length: a one-line note is not as tall as the
  *  long replies of its kind. */
-export function transcriptRowKind(row: TranscriptRowModel): string {
+function transcriptRowKind(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'UserMessage':
       return `user:${lengthBucket(textOf(row.item))}`;
@@ -136,7 +137,7 @@ export function transcriptRowKind(row: TranscriptRowModel): string {
 }
 
 /** Deterministic base prior when no row/shape height is learned yet (coding surface). */
-export function deterministicRowBasePrior(
+function deterministicRowBasePrior(
   row: TranscriptRowModel | undefined,
   surface: TranscriptRowSurface = 'coding'
 ): number | null {
@@ -148,6 +149,15 @@ export function deterministicRowBasePrior(
   if (row._tag === 'ToolActivity') return TRANSCRIPT_COLLAPSED_TOOL_ROW_PX;
   return null;
 }
+
+/** Whether the live band, or what stands in its place, leads in under a row of this kind. */
+export const leadsBand = (tag: TranscriptRowModel['_tag'] | undefined): boolean =>
+  tag === 'AssistantPart' || tag === 'ToolActivity' || tag === 'TurnWork';
+/** Whether a row of this kind is a part of its turn: the one under it takes a step. */
+export const isTurnPart = (tag: TranscriptRowModel['_tag'] | undefined): boolean => leadsBand(tag) || tag === 'Error';
+/** Whether `row` is a divider that splits the thread. */
+export const dividesThread = (row: TranscriptRowModel | undefined): boolean =>
+  row?._tag === 'AssistantPart' && isThreadDivider(row.item);
 
 /** Whether `row` takes a turn's gap under `before` for its step: under the card of changed files that closes a turn, under a
  *  turn's line, and between the stretches of the work opened there. */
@@ -168,19 +178,16 @@ export function transcriptRowInitialPrior(
   if (base === null || !row) return null;
   const before = index > 0 ? rows[index - 1] : undefined;
   if (row._tag === 'BandRest') return base + (before?.key === row.under ? 0 : TRANSCRIPT_THINKING_ROW_PX);
-  const previous = before?._tag;
-  const leadsBand = previous === 'AssistantPart' || previous === 'ToolActivity' || previous === 'TurnWork';
-  const partAbove = leadsBand || previous === 'Error';
-  const dividedAbove = before?._tag === 'AssistantPart' && isThreadDivider(before.item);
+  const dividedAbove = dividesThread(before);
   if (row._tag === 'Thinking' && row.hosted) return 0;
   if (
     row._tag === 'Thinking' ||
     row._tag === 'TurnWork' ||
     (row._tag === 'ToolActivity' && (row.line || dividedAbove))
   ) {
-    return base + (leadsBand ? TRANSCRIPT_BAND_LEAD_PX : 0);
+    return base + (leadsBand(before?._tag) ? TRANSCRIPT_BAND_LEAD_PX : 0);
   }
-  const stepBefore = !dividedAbove && partAbove;
+  const stepBefore = !dividedAbove && isTurnPart(before?._tag);
   const afterChanges = stepBefore && stepsWide(before, row);
   let topPadding = 0;
   if (dividedAbove) topPadding = TRANSCRIPT_DIVIDER_STEP_PX;

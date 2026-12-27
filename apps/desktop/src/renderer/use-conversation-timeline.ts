@@ -12,7 +12,7 @@ import { cardsWithCallsAbove, placeOfFirstRecord, useTranscriptRows } from './us
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
 import { TRANSCRIPT_HISTORY_TOP_PX, useTranscriptHistoryFill } from './use-transcript-history';
-import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcript-follow';
+import { transcriptScrollExtent, scrollMetrics } from './use-transcript-follow';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { bodyPendingInView, useTranscriptReveal } from './use-transcript-reveal';
 import { reportPaneEntry } from './session-read-diagnostics';
@@ -484,7 +484,7 @@ export function useConversationTimeline({
       if (at) readerAt?.(at.first, at.last);
       return;
     }
-    const position = root ? transcriptScrollPosition(root) : null;
+    const position = root ? scrollMetrics(root) : null;
     const askOlder =
       position !== null &&
       ((position.viewportHeight > 0 && position.maxScrollTop < 1) ||
