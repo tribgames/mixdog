@@ -115,6 +115,46 @@ test('a message sent meanwhile stands outside, the words that answer it under th
   assert.deepEqual(shape(fold(queued)), ['u', 'at work', 'gap', 'later', 'band'], 'one not read yet ends no stretch');
 });
 
+test('a reply a report came after stands as it would had the report come once the turn was over', () => {
+  const items = [user('u'), read('t1'), said('a1'), read('t2'), said('a2'), report('r1'), report('r2', 'shell')];
+  const running = (count) => shape(fold(rowsOf(items.slice(0, count), { live: true })));
+  assert.deepEqual(running(7), ['u', 'at work', 'a2', 'band'], 'the turn may end before it takes the reports up');
+  items.push(thought('h'), read('t3'));
+  assert.deepEqual(running(8), ['u', 'line 2', 'a2', 'at work woke 1/1/0', 'band']);
+  assert.deepEqual(running(9), ['u', 'line 2', 'a2', 'at work woke 1/1/0', 'band']);
+  items.push(said('a3'), read('t4'), said('a4'), report('r3'), said('a5'), done('d', { toolCount: 4 }));
+  const rows = rowsOf(items);
+  const shown = fold(rows);
+  assert.deepEqual(shape(shown), ['u', 'line 2', 'a2', 'line woke 1/1/0 2', 'a4', 'line woke 1/0/0 0', 'a5']);
+  assert.deepEqual(
+    repliesWith(shown, shown.length - 1).map(({ id }) => id),
+    ['a5']
+  );
+  const second = shown[3].rows[0].key;
+  assert.deepEqual(shape(fold(rows, { chosen: new Map([[second, true]]) })).slice(1, 4), [
+    'line 2',
+    'a2',
+    'line woke 1/1/0 2 open',
+  ]);
+  const quiet = [user('u'), said('a1'), report('r'), said('a2', '.'), done('d')];
+  const left = fold(rowsOf(quiet));
+  assert.deepEqual(shape(left), ['u', 'a1', 'line woke 1/0/0 0', 'a2']);
+  assert.deepEqual([left[3].item.text, left[3].completion.id], ['', 'd'], 'the end alone, over a reply of no words');
+  const divider = { kind: 'statusdone', id: 'c', status: 'compacted', label: 'Conversation compacted', at: at() };
+  const heard = [user('u'), read('t1'), said('a1'), report('r')];
+  for (const [what, act, stands] of [
+    ['a question', ask('q'), 'q'],
+    ['an error', done('d', { status: 'failed' }), 'error'],
+    ['a compaction', divider, 'c'],
+  ]) {
+    const woken = [...heard, act];
+    const shape1 = shape(fold(rowsOf(woken, { failed: stands === 'error' ? [transcriptTurnKeys(woken)[0]] : [] })));
+    assert.deepEqual(shape1, ['u', 'line 1', 'a1', 'line woke 1/0/0 0', stands], `${what} is what the report led to`);
+  }
+  const written = [...heard, user('m', { steered: true }), said('a2'), done('d')];
+  assert.deepEqual(shape(fold(rowsOf(written))), ['u', 'line 1', 'a1', 'gap', 'm', 'a2'], 'a message woke nothing');
+});
+
 test('a divider stands outside the work, which goes on under it', () => {
   const divider = { kind: 'statusdone', id: 'c', status: 'compacted', label: 'Conversation compacted' };
   const items = [user('u'), read('t1'), said('a1')];

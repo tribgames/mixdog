@@ -78,7 +78,6 @@ import {
   type ToolActivityRow,
   type TranscriptRowModel,
   transcriptDayDividerAt,
-  type TurnWorkRow,
 } from './transcript-rows';
 import { handoffsShownAt, repliesWith, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
 import type { WorkingLine } from './working-line';
@@ -145,14 +144,14 @@ function LiveThinkingRow({
   row: TranscriptRowModel;
   options: TranscriptRowNodeOptions;
   feed: SnapshotFeed<Snapshot['spinner']>;
-  /** The band stands in the header of `row`, the group its turn ends in or the line of its folded work. */
+  /** The band stands in the header of `row`, the group its turn ends in. */
   said?: Parameters<WorkingLine>[0];
 }): ReactNode {
   const shellSpinner = useSyncExternalStore(feed.subscribe, feed.get, feed.get);
   const spinner = usePaneSpinner(String(options.snapshot.sessionId || '').trim(), shellSpinner);
   const snapshot = spinner === options.snapshot.spinner ? options.snapshot : { ...options.snapshot, spinner };
   return said
-    ? hostedLineNode(row as ToolActivityRow | TurnWorkRow, { ...options, snapshot }, said)
+    ? hostedLineNode(row as ToolActivityRow, { ...options, snapshot }, said)
     : transcriptRowNode(row, { ...options, snapshot });
 }
 
@@ -648,12 +647,12 @@ export function useConversationRowRenderer({
           questionCard,
           cardKey,
         };
-        if ((targetRow._tag === 'ToolActivity' || targetRow._tag === 'TurnWork') && targetRow.line !== undefined) {
-          options.line = targetRow.line
-            ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
-            : null;
-        } else if (targetRow._tag === 'ToolActivity') {
-          options.goesOn = goesOnAfter(whole, own);
+        if (targetRow._tag === 'ToolActivity') {
+          if (targetRow.line === undefined) options.goesOn = goesOnAfter(whole, own);
+          else
+            options.line = targetRow.line
+              ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
+              : null;
         }
         return targetRow._tag === 'Thinking' && !targetRow.hosted
           ? createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed })

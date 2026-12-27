@@ -891,9 +891,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
     calc(var(--tool-line-lead, 0px) + 2 * var(--tool-line-room, 0px) - var(--tool-line-more))
   );
 }
-.tool-activity[data-surface="desktop"][data-line="now"] > .tool-activity-header {
-  gap: 8px;
-}
 @media (prefers-reduced-motion: no-preference) {
   .tool-activity-header > .live-activity[data-moved] {
     animation: tool-line-from-band 200ms cubic-bezier(0.2, 0, 0, 1);
@@ -991,9 +988,9 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-activity[data-surface="desktop"] .tool-activity-title {
   gap: 6px;
 }
-/* Words that change and what stands beside them (transcript-word-change.tsx). At rest a place holds its parts on the line
-   itself, so they shrink and stand as the line's own; while it changes it is a box of the width it has come to. What goes
-   and what comes share one cell, which is as tall as either where the other is nothing. */
+/* What comes and goes beside the words (transcript-changing-slot.tsx). At rest a place holds its parts on the line itself, so
+   they shrink and stand as the line's own; while it changes it is a box of the width it has come to. What goes and what
+   comes share one cell, which is as tall as either where the other is nothing. */
 .changing-slot,
 .changing-slot > .changing-now {
   display: contents;
@@ -1008,52 +1005,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-/* The words themselves stand unseen under the ones drawn while they change, for whoever reads the page. */
-[data-changing] > .changing-words ~ :not(.changing-light) {
-  position: absolute;
-  opacity: 0;
-}
-[data-changing] {
-  position: relative;
-}
-.changing-words {
-  min-width: 0;
-  display: block;
-  overflow: hidden;
-  white-space: pre;
-}
-.changing-words i {
-  width: 6px;
-  display: inline-block;
-}
-.changing-words small {
-  color: var(--mx-text-soft);
-  font-size: inherit;
-}
-.changing-part {
-  display: inline-grid;
-  overflow: hidden;
-  vertical-align: top;
-}
-.changing-part > span {
-  grid-area: 1 / 1;
-  width: max-content;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-[data-component="text-shimmer"].changing-light {
-  --text-shimmer-base: transparent;
-  position: absolute;
-  color: transparent;
-  pointer-events: none;
-}
-.turn-work .changing-words small {
-  color: inherit;
-}
-/* The words over a turn's work stand as they do once it is over: the lines changed right after them, whole. */
-.turn-work .live-activity-status {
   gap: 6px;
 }
 .turn-work > .tool-activity-header .tool-activity-title b {
@@ -1119,7 +1070,7 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-header.tool-activity-header[data-disclosure="false"] {
   cursor: default;
 }
-.tool-activity-item-header > :not(.tool-activity-item-toggle),
+.tool-activity-item-header > :not(.tool-activity-item-toggle, .sr-only),
 .tool-activity-item-header > .changing-slot > .changing-now > * {
   position: relative;
 }
@@ -1328,11 +1279,14 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   user-select: none;
 }
 /* The disclosure arrow sits right after the text, so it stays visible: a
-   small 14px caret in the line's own quiet ink. */
+   small 14px caret in the line's own quiet ink. Its stroke stands 8px from the
+   words, as a section heading's does (10-rail-pages.css): the header's 6px gap
+   and the 5.75px its box leaves before the stroke, less this margin. */
 .tool-activity-item-header .tool-chevron,
 .tool-activity[data-surface="desktop"] > .tool-activity-header .tool-chevron {
   width: 16px;
   flex-basis: 16px;
+  margin-left: -3.75px;
   opacity: 1;
 }
 .tool-activity-item-header .tool-chevron svg,

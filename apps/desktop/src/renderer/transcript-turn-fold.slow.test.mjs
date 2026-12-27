@@ -163,8 +163,7 @@ async function lineThrough(page, changes) {
     const { fixture } = window;
     const line = () => [...document.querySelectorAll('.turn-work > button')].at(-1);
     const clear = (node) => {
-      // The light over words that go is a copy of them with no ink of its own.
-      let ink = getComputedStyle(node.parentElement).color === 'rgba(0, 0, 0, 0)' ? 0 : 1;
+      let ink = 1;
       for (let box = node.parentElement; box && box !== line(); box = box.parentElement)
         ink *= Number(getComputedStyle(box).opacity);
       return ink;
@@ -200,57 +199,54 @@ async function lineThrough(page, changes) {
         still = JSON.stringify(frames.at(-1)) === JSON.stringify(frames.at(-2)) ? still + 1 : 0;
       }
     }
-    return { frames, name: line().getAttribute('aria-labelledby') };
+    return { frames };
   }, changes);
 }
 const says = ({ drawn }) => drawn.map(({ text }) => text).join('');
 
-test('the line over the work goes from what runs to what was done, and keeps what stays in place', async (t) => {
+test('the line over the work says what its calls do while they run, and what stands of it keeps its place as more joins', async (t) => {
   const { page, turn } = await working(t, 'concise');
   const held = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000, false), command('c2', 3100, false)];
   await page.evaluate((next) => window.fixture.set({ items: next, busy: true }), turn(...held));
-  await new Promise((resolve) => setTimeout(resolve, 900));
   await page.evaluate(() => window.fixture.settle());
+  // The turn glides in after the page has its place.
+  await lineThrough(page, [{}]);
   assert.equal(await page.evaluate(() => document.querySelectorAll('.turn-work .tool-diff-counts').length), 0);
 
   const third = await lineThrough(page, [{ items: turn(...held, command('c3', 3200, false)) }]);
-  assert.equal(says(third.frames[0]), 'Running 2 commands');
-  assert.equal(says(third.frames.at(-1)), 'Running 3 commands');
+  const running = [2, 3].map((count) => `Read 1 file, edited 1 file, ran ${count} commands`);
+  assert.equal(says(third.frames[0]), running[0]);
+  assert.deepEqual(new Set(third.frames.slice(1).map(says)), new Set([running[1]]), 'the number is another at once');
   const [first] = third.frames[0].drawn;
-  const crossing = third.frames.filter(({ drawn }) => drawn.some(({ ink }) => ink < 1));
-  assert.ok(crossing.length > 2, 'the number crosses over');
-  for (const { drawn } of crossing) {
-    assert.deepEqual(
-      drawn
-        .filter(({ ink }) => ink < 1)
-        .map(({ text }) => text)
-        .sort(),
-      ['2', '3'],
-      'and nothing beside it dims'
-    );
-    assert.ok(
-      drawn.every(({ top }) => Math.abs(top - first.top) < 0.5),
-      'nor moves up or down'
-    );
-  }
+  assert.ok(
+    third.frames.every(
+      ({ drawn: [words, ...more], arrow }) =>
+        more.length === 0 &&
+        words.ink === 1 &&
+        Math.abs(words.left - first.left) < 0.01 &&
+        Math.abs(words.top - first.top) < 0.01 &&
+        Math.abs(arrow - third.frames[0].arrow) < 0.01
+    ),
+    'in words that are drawn whole, where they stood'
+  );
 
   const over = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000), command('c2', 3100), command('c3', 3200)];
   const answer = say('a1', 'It is done.', 5000);
   const done1 = await lineThrough(page, [{ items: turn(...over), liveItem: { ...answer, streaming: true } }]);
-  const summary = 'Edited 1 file, ran 3 commands, read 1 file';
+  const summary = 'Read 1 file, edited 1 file, ran 3 commands';
   assert.equal(
     says(done1.frames.at(-1)),
     `${summary}+2`,
     'the lines changed right after the words, an empty side left out'
   );
   assert.ok(
-    done1.frames.every((frame) => says(frame).includes('+2') === says(frame).includes('Edited')),
-    'with them'
+    done1.frames.every((frame) => says(frame).startsWith(summary)),
+    'beside words that stay'
   );
   const arrows = done1.frames.map(({ arrow }) => arrow);
   assert.ok(new Set(arrows.map(Math.round)).size > 4, 'the arrow goes along');
   assert.equal(
-    await page.evaluate((id) => document.getElementById(id).textContent, done1.name),
+    await page.evaluate(() => [...document.querySelectorAll('.turn-work > [role="status"]')].at(-1).textContent),
     `${summary} Lines changed: +2 −0`
   );
 
@@ -281,36 +277,13 @@ test('the line over the work goes from what runs to what was done, and keeps wha
   assert.deepEqual(narrow, { cut: true, whole: true, height: 24, title: summary, name: 'Lines changed: +2 −0' });
 });
 
-test('what leaves the line with nothing in its place fades out where it stood', async (t) => {
+test('the lines changed fade out where they stood as the turn goes on from its words', async (t) => {
   const { page, turn } = await working(t, 'concise');
-  const list = (id, by, args, over) => ({ ...read(id, by, over), name: 'list', args });
-  await page.evaluate(
-    (next) => window.fixture.set({ items: next, busy: true }),
-    turn(list('l1', 1000, { path: 'src' }, false))
-  );
-  await new Promise((resolve) => setTimeout(resolve, 900));
-  await page.evaluate(() => window.fixture.settle());
-  const bare = await lineThrough(page, [
-    { items: turn(list('l1', 1000, { path: 'src' }, true), list('l2', 2000, {}, false)) },
-  ]);
-  assert.equal(says(bare.frames[0]), 'List directorysrc');
-  assert.equal(says(bare.frames.at(-1)), 'List directory');
-  const going = bare.frames.filter(({ drawn }) => drawn.some(({ ink }) => ink < 1));
-  assert.ok(going.length > 2, 'what it was about is seen as it goes');
-  for (const frame of going) {
-    assert.equal(says({ drawn: frame.drawn.filter(({ ink }) => ink < 1) }), 'src', 'and it alone');
-    assert.ok(
-      frame.drawn.every(({ top }) => Math.abs(top - bare.frames[0].drawn[0].top) < 0.5),
-      'neither up nor down'
-    );
-  }
-
   const made = edit('e1', 3000, 2);
   await page.evaluate((next) => window.fixture.set(next), {
     items: turn(made),
     liveItem: { ...say('a1', 'It is done.', 5000), streaming: true },
   });
-  await new Promise((resolve) => setTimeout(resolve, 900));
   await page.evaluate(() => window.fixture.settle());
   const on = await lineThrough(page, [
     { items: turn(made, say('a1', 'It is done.', 5000), command('c1', 6000, false)), liveItem: null },
@@ -320,5 +293,5 @@ test('what leaves the line with nothing in its place fades out where it stood', 
   const leaving = on.frames.filter((frame) => total(frame).some(({ ink }) => ink < 1));
   assert.ok(leaving.length > 2, 'the lines changed are seen as they go');
   assert.ok(leaving.every((frame) => total(frame).length === 2 && Math.abs(total(frame)[0].top - stood.top) < 0.5));
-  assert.equal(says(on.frames.at(-1)), 'Running a command');
+  assert.equal(says(on.frames.at(-1)), 'Edited 1 file, ran 1 command');
 });

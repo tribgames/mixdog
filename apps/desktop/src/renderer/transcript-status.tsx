@@ -45,8 +45,6 @@ import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-stor
 import type { SessionWork } from './session-work';
 import type { ToolActivityRow, TurnWorkRow } from './transcript-rows';
 import { useReplyStyle } from './reply-style-store';
-import { lineCountsWords, ToolDiffCounts } from './tool-line-counts';
-import { ChangingSlot, ChangingWords } from './transcript-word-change';
 import { type LineWords, useLineWords } from './working-line';
 import {
   effectiveSessionCompactEpoch,
@@ -935,44 +933,12 @@ function resolveActivityClock(
   return { startedAt: state.startedAt, reset: false };
 }
 
-/** The working line's words: the thing named, and what a call works on beside it. */
-function LineLabel({ text, detail, after, tool, unseen, kind, still }: LineWords) {
+function LineLabel({ text, tool, unseen, kind, still }: LineWords) {
   if (unseen) return <span className="sr-only">{text}</span>;
   return (
     <span className="live-activity-words" data-tool={tool ? '' : undefined}>
-      <LineParts text={text} detail={detail} after={after} kind={kind} still={still} />
+      <TextShimmer text={text} active={!still} kind={kind} />
     </span>
-  );
-}
-
-function LineParts({ text, detail, after, kind, still }: LineWords) {
-  return (
-    <>
-      {text ? <TextShimmer text={text} active={!still} kind={kind} /> : null}
-      {detail ? <small>{detail}</small> : null}
-      {after ? <TextShimmer text={after} active={!still} /> : null}
-    </>
-  );
-}
-
-/** The words of the line over a turn's work, which go over from one call to the next and to what was done. */
-function WorkLabel(words: LineWords) {
-  const { text, detail = '', after = '', tool, still, counts = null } = words;
-  return (
-    <>
-      <ChangingWords
-        className="live-activity-words"
-        said={[{ text }, { text: detail, detail: true }, { text: after }]}
-        carries="out"
-        tool={tool}
-        title={still ? text : undefined}
-      >
-        <LineParts {...words} />
-      </ChangingWords>
-      <ChangingSlot of={counts ? 'end' : ''} carries="out">
-        <ToolDiffCounts counts={counts} total />
-      </ChangingSlot>
-    </>
   );
 }
 
@@ -1000,7 +966,7 @@ export function LiveActivity({
   turnKey?: string;
   work?: ToolActivityRow;
   writing?: boolean;
-  /** The turn's folded work, the line of which this is. */
+  /** The turn's folded work, under the line of which this stands. */
   fold?: TurnWorkRow;
   said?: RefObject<HTMLElement | null>;
 }) {
@@ -1200,10 +1166,8 @@ export function LiveActivity({
   if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
   else if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
   else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
-  // The line over folded work tells what is at work there, the band under it all else.
-  const over = folds && said !== undefined;
-  const asked = folds && !over && phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
-  let words: LineWords | null = verb === null || over ? lineWords : { text: verb, tool: true };
+  const asked = folds && phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
+  let words: LineWords | null = verb === null ? lineWords : { text: verb, tool: true };
   if (asked) {
     const text = asked.kind === 'question' ? t('Waiting for your answer') : t('Waiting for approval');
     words = { text, tool: true, still: true };
@@ -1216,7 +1180,7 @@ export function LiveActivity({
   }
   // The row names the turn's time and output once it has worked LIVE_META_AFTER_MS; the clock hides while the turn waits on
   // the person, whose wait its time leaves out.
-  const metaShown = elapsedMs >= LIVE_META_AFTER_MS && !over;
+  const metaShown = elapsedMs >= LIVE_META_AFTER_MS;
   const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
   const activityMeta = liveActivityMeta(metaShown && !waitingOnPerson ? elapsedMs : 0, metaShown ? tokens : 0);
   // `quiet` uses the fixed verb without duplicating the wait text; `waiting` leaves the quiet cue visible since meta holds the turn total.
@@ -1225,9 +1189,7 @@ export function LiveActivity({
   // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
   const persistent = persistentTurn ? '' : undefined;
-  const parts = over ? (
-    words && <WorkLabel {...words} />
-  ) : (
+  const parts = (
     <>
       {persistentTurn ? (
         <span className="live-activity-icon live-activity-persistent" aria-hidden="true">
@@ -1239,7 +1201,7 @@ export function LiveActivity({
       {words ? (
         <LineLabel {...words} />
       ) : (
-        // The line over folded work says itself what goes on there.
+        // The line over folded work says itself what is done there.
         <span className="sr-only" aria-hidden={fold && !writing ? true : undefined}>
           {writing ? t('Writing') : t('Working')}
         </span>
@@ -1261,9 +1223,7 @@ export function LiveActivity({
     </>
   );
   if (said) {
-    label.current = words
-      ? [words.text, words.detail, words.after, words.counts && lineCountsWords(words.counts)].filter(Boolean).join(' ')
-      : t('Working');
+    label.current = words?.text ?? t('Working');
     return (
       <span className="live-activity" data-persistent={persistent} data-moved={moved ? '' : undefined}>
         <span className="live-activity-status" ref={statusRef} data-animate={animateEnter ? 'true' : undefined}>

@@ -63,7 +63,6 @@ import {
   shortMachineId,
   toolActivityRepresentedKeys,
   toolActivitySubject,
-  toolActivitySubjectCounts,
   toolActivityTargets,
   mcpToolSubject,
   visualizeRowSubject,
@@ -172,8 +171,6 @@ interface DesktopToolActivityItemPresentation {
   /** The subject names the target itself, so it may open it. A search
    *  pattern beside a search folder is not a link to that folder. */
   subjectIsTarget: boolean;
-  /** Whether the subject is code as it was typed, a pattern or a command, which the line over the work leaves to the row. */
-  subjectKind: 'code' | 'text';
   /** A read, grep or code-graph result as per-file sections of numbered rows. */
   sections: ToolOutputSection[];
   /** A glob, find or list result as file rows, with the lines that are not. */
@@ -1214,10 +1211,9 @@ export function desktopToolActivityItemPresentation(
   const described = Boolean(named ? started?.described : command && toolActivityFirstText(args, 'description'));
   const code = named
     ? named.kind === 'command'
-    : (CODE_SUBJECT_TOOLS.test(normalizedName) && !toolActivitySubjectCounts(normalizedName, args)) ||
+    : CODE_SUBJECT_TOOLS.test(normalizedName) ||
       (normalizedName === 'terminal' && toolActivityFirstText(args, 'command') !== '');
-  const subjectKind = code && !described ? 'code' : 'text';
-  const subjectIsTarget = subjectKind === 'text' && Boolean(targetPath) && subject.startsWith(targetPath);
+  const subjectIsTarget = (described || !code) && Boolean(targetPath) && subject.startsWith(targetPath);
   const promptText = normalizedName === 'agent' && !model.isAgentResponse ? toolActivityFirstText(args, 'prompt') : '';
   // A finished background task with nothing to read keeps no disclosure where its
   // command is the subject: its status and id ride on the closed row.
@@ -1301,7 +1297,6 @@ export function desktopToolActivityItemPresentation(
     ...(normalizedName === 'read' && Number(args.offset) > 0 ? { targetLine: Math.floor(Number(args.offset)) } : {}),
     headerSubject,
     subjectIsTarget,
-    subjectKind,
     sections,
     entries: listing.entries,
     entryNotes: listing.notes,

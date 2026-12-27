@@ -412,8 +412,8 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-step-before="true"] {
   padding-top: 8px;
 }
-/* After a turn's changed-files card (the last of its turn-end stack), under a turn's line and between the stretches of the
-   work opened there, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
+/* After a turn's changed-files card (the last of its turn-end stack), and between the stretches of the work opened under a
+   turn's line, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
 .transcript-virtual-row-content[data-after-changes="true"] {
   padding-top: 20px;
 }

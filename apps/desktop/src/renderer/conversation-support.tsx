@@ -32,7 +32,6 @@ import {
   groupSteps,
   submissionIdentity,
   type ToolActivityRow,
-  type TurnWorkRow,
   transcriptRowArchived,
   turnPromptText,
   type TranscriptRowModel,
@@ -837,9 +836,9 @@ function assistantRowNode(
   );
 }
 
-/** The working line in the header of the group it stands in, or over its turn's folded work (transcript-rows.ts `line`). */
+/** The working line in the header of the group it stands in (transcript-rows.ts `line`). */
 export function hostedLineNode(
-  row: ToolActivityRow | TurnWorkRow,
+  row: ToolActivityRow,
   { snapshot, optimisticActivityStartedAt }: { snapshot: ConversationView; optimisticActivityStartedAt: number },
   said: Parameters<WorkingLine>[0]
 ): ReactNode {
@@ -848,7 +847,7 @@ export function hostedLineNode(
       snapshot={snapshot}
       optimisticStartedAt={optimisticActivityStartedAt}
       turnKey={submissionIdentity(row.turnKey)}
-      {...(row._tag === 'TurnWork' ? { fold: row, work: row.work, writing: row.writing } : { work: row })}
+      work={row}
       said={said}
     />
   );
@@ -938,7 +937,7 @@ export function transcriptRowNode(
       sessionId: String(snapshot.sessionId || ''),
     });
   }
-  if (row._tag === 'TurnWork') return <TurnWorkLine row={row} line={line ?? undefined} />;
+  if (row._tag === 'TurnWork') return <TurnWorkLine row={row} />;
   if (row._tag === 'Thinking') {
     if (row.hosted) return null;
     const line = (

@@ -56,7 +56,7 @@ import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
 import { requestSessionDiffTurn } from './session-diff-focus';
 import { CopyControl, TextShimmer } from './transcript-primitives';
-import { ChangingSlot, ChangingWords } from './transcript-word-change';
+import { ChangingSlot } from './transcript-changing-slot';
 import { StreamingMarkdownFallbackContext } from './StreamingMarkdownBody';
 import {
   capPresentation,
@@ -508,9 +508,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   ) : (
     <React.Fragment key={calls[0] && activityItemKey(calls[0], 0)}>
       <span className="tool-title tool-activity-title" title={summary}>
-        <ChangingWords as="b" said={[{ text: summary }]}>
-          <span>{summary}</span>
-        </ChangingWords>
+        <b>{summary}</b>
       </span>
       {pending && (
         <span className="sr-only" role="status">

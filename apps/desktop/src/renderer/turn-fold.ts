@@ -23,9 +23,10 @@ type BandRow = Extract<Row, { _tag: 'Thinking' }>;
 
 // The rows of a turn with its work behind one line. A run (a prompt, or what the runtime woke the model with, to the next)
 // is cut into stretches by what always stands outside: the person's messages, questions, errors, the dividers of the
-// conversation. The line of a stretch takes the place of its rows and tells what was used there; what they made for the
-// person, the words that answer a message sent meanwhile and the newest words stand under it. How the turn goes, and how long it took, is told under
-// all of it: by the band, and by the end that takes its place.
+// conversation; and where a reply had ended when a report set the model to work again, as if that had begun a turn of its
+// own. The line of a stretch takes the place of its rows and tells what was used there; what they made for the person, the
+// words that answer a message sent meanwhile and the newest words stand under it. How the turn goes, and how long it took,
+// is told under all of it: by the band, and by the end that takes its place.
 
 const inRun = (row: Row | undefined): boolean =>
   row?._tag === 'UserMessage' && Boolean(row.item.steered || row.item.steer);
@@ -182,9 +183,9 @@ const itemsOf = (row: Row): readonly TranscriptItem[] => {
 const stepsOf = (row: Row): readonly TranscriptItem[] => itemsOf(row).flatMap(toolCallsOf);
 
 /** `kept`: a row that stands outside the line without ending its stretch. `answers`: words that answer a message sent while
- *  the turn ran. */
-type Entry = { row: Row; does: 'work' | 'text' | 'kept' | 'aside'; answers?: true };
-type Part = { entries: Entry[]; row?: undefined } | { entries?: undefined; row: Row; divides: boolean };
+ *  the turn ran. `woken`: words of a stretch a report began. */
+type Entry = { row: Row; does: 'work' | 'text' | 'kept' | 'aside'; answers?: true; woken?: true };
+type Part = { entries: Entry[]; woken?: true; row?: undefined } | { entries?: undefined; row: Row; divides: boolean };
 
 export interface TurnFoldInput {
   /** false: the rows stay as they are. */
@@ -207,19 +208,37 @@ function readRun(run: Rows) {
   let entries: Entry[] | null = null;
   // A message of the person was read, and the words that come next answer it.
   let answers = false;
+  // Where the reports begin that came right after words, which had ended the reply: no call of theirs stands between.
+  let heard = -1;
+  let woken = false;
   let end: TranscriptItem | undefined;
   let stopped = false;
   let prompted = false;
+  /** The model took up the reports that came after its words: they begin a stretch of their own. */
+  const wake = () => {
+    if (!entries || heard < 0) return;
+    entries = entries.splice(heard);
+    parts.push({ entries, woken: true });
+    heard = -1;
+    woken = true;
+  };
   const outside = (row: Row, divides = false) => {
     entries = null;
+    heard = -1;
+    woken = false;
     parts.push({ row, divides });
   };
   const behind = (row: Row, does: Entry['does'], own?: Pick<Entry, 'answers'>) => {
+    if (entries && does !== 'aside' && (heard >= 0 || entries.at(-1)?.does === 'text')) {
+      const [first, ...others] = stepsOf(row);
+      if (heard < 0 && first && isReport(first)) heard = entries.length;
+      if (first && !(isReport(first) && others.every(isReport))) wake();
+    }
     if (!entries) {
       entries = [];
       parts.push({ entries });
     }
-    entries.push({ row, does, ...own });
+    entries.push({ row, does, ...own, ...(woken && does === 'text' ? { woken } : {}) });
   };
   for (const row of run) {
     if (row._tag === 'UserMessage') {
@@ -230,14 +249,17 @@ function readRun(run: Rows) {
     } else if (row._tag === 'Error') {
       end ??= row.item;
       stopped = true;
+      wake();
       outside(row);
     } else if (row._tag === 'ToolActivity') {
       if (end || (row.apart && !entries)) outside(row);
       else if (row.apart) behind(row, 'kept');
       else
         for (const part of questionsApart(row)) {
-          if (part.items.some(holdsAskUser)) outside(part, true);
-          else behind(part, 'work');
+          if (part.items.some(holdsAskUser)) {
+            wake();
+            outside(part, true);
+          } else behind(part, 'work');
         }
     } else if (row._tag !== 'AssistantPart') outside(row);
     else if (row.item.kind === 'assistant') {
@@ -249,8 +271,10 @@ function readRun(run: Rows) {
       end = row.item;
       stopped = completionTone(row.item) !== 'complete';
       outside(row);
-    } else if (isDivider(row)) outside(row, !end);
-    else if (!end && isReportNotice(row.item)) behind(row, 'work');
+    } else if (isDivider(row)) {
+      wake();
+      outside(row, !end);
+    } else if (!end && isReportNotice(row.item)) behind(row, 'work');
     else if (entries && !end)
       behind(row, row.item.kind === 'notice' && !taskReportIsQuiet(row.item.routine) ? 'kept' : 'aside');
     else outside(row);
@@ -262,9 +286,11 @@ function readRun(run: Rows) {
 const opensCard = (row: Row): boolean => row._tag === 'ToolActivity' && visualizeCardCalls(row.items).length > 0;
 
 const cardRows = new WeakMap<Row, Row>();
-/** The row of a reply with no word for the person, its text left out, where the cards of its turn stand under it. */
-function cardRow(row: Row, run: Rows): Row | undefined {
-  if (row._tag !== 'AssistantPart' || !(row.turnChanges || (row.completion && run.some(opensCard)))) return undefined;
+/** The row of a reply with no word for the person, its text left out, where the cards of its turn stand under it, or the
+ *  end of a turn the person began (`ends`). */
+function cardRow(row: Row, run: Rows, ends: boolean): Row | undefined {
+  if (row._tag !== 'AssistantPart' || !(row.turnChanges || (row.completion && (ends || run.some(opensCard)))))
+    return undefined;
   let own = cardRows.get(row);
   if (!own) {
     own = { ...row, item: { ...row.item, text: '' } };
@@ -392,7 +418,7 @@ function foldRun(
   // What the turn does from here on stands under the divider.
   const divided = compacting === true || after.some(isDivider);
   const woke = prompted ? undefined : wokenBy(parts.find((part) => part.entries)?.entries);
-  const isWord = ({ row, does }: Entry) => does === 'text' && (prompted || !wordless(row));
+  const isWord = ({ row, does, woken }: Entry) => does === 'text' && !(wordless(row) && (woken || !prompted));
   const lastWords = parts.flatMap((part) => part.entries ?? []).findLast(({ does }) => does === 'text');
   const seen = stretches.some((part) => part.entries && stays.has(`${part.entries[0]?.row.key}:work`));
   if (woke && !live && !stopped && !seen && !(lastWords && isWord(lastWords)) && !keepsForPerson(parts)) {
@@ -418,7 +444,7 @@ function foldRun(
     if (!entries.some((entry) => entry.does === 'work' && !unseen.has(entry))) {
       for (const entry of entries) {
         const { row, does } = entry;
-        const shows = does === 'text' && !isWord(entry) ? cardRow(row, run) : row;
+        const shows = does === 'text' && !isWord(entry) ? cardRow(row, run, prompted) : row;
         if (shows && !unseen.has(entry)) out.push(shows);
       }
       continue;
@@ -435,6 +461,7 @@ function foldRun(
     const tail = entries.findLast(({ does }) => does !== 'kept');
     const trailing = isLast && tail?.does === 'text' ? tail.row : undefined;
     const work = entries.findLast(({ row }) => row._tag === 'ToolActivity')?.row as ToolActivityRow | undefined;
+    const wokeHere = part.woken ? wokenBy(entries) : part === stretches[0] ? woke : undefined;
     const own: TurnWorkRow = {
       _tag: 'TurnWork',
       key,
@@ -443,7 +470,7 @@ function foldRun(
       open,
       ...(shown.length > 0 ? { shown: shown.map(({ row }) => row.key) } : {}),
       ...(thoughts ? { thoughts } : {}),
-      ...(woke && part === stretches[0] ? { woke } : {}),
+      ...(wokeHere ? { woke: wokeHere } : {}),
     };
     if (working) {
       own.line = true;
@@ -466,7 +493,7 @@ function foldRun(
     for (const entry of entries) {
       const { row, does } = entry;
       if (does === 'text' && !isWord(entry)) {
-        const cards = cardRow(row, run);
+        const cards = cardRow(row, run, prompted);
         if (cards) out.push(cards);
         continue;
       }

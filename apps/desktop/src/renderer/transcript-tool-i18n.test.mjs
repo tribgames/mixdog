@@ -114,7 +114,7 @@ test('what a group did is said in the order and with the comma of the language',
     toolItem('todo', { op: 'view' }, 'ok'),
   ];
   await inKorean(() => {
-    assert.equal(toolWorkSummary(calls), '파일 1개 편집, 커맨드 2개 실행, 코드 검색 1번 외 1개');
+    assert.equal(toolWorkSummary(calls), '코드 검색 1번, 파일 1개 편집, 커맨드 2개 실행 외 1개');
   });
   try {
     i18n.addResourceBundle(
@@ -127,7 +127,7 @@ test('what a group did is said in the order and with the comma of the language',
     await i18n.changeLanguage('ru');
     assert.equal(
       toolWorkSummary(calls),
-      'Изменён 1 файл, выполнены 2 команды, 1 поиск в коде и ещё 1 вызов инструментов'
+      '1 поиск в коде, изменён 1 файл, выполнены 2 команды и ещё 1 вызов инструментов'
     );
   } finally {
     await i18n.changeLanguage('en');

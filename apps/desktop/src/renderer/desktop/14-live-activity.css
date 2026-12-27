@@ -171,44 +171,22 @@
 .tool-activity-header > .live-activity {
   min-width: 0;
 }
-/* What the turn does now: a thought's title one step brighter than a call's verb, which has its subject beside it. */
+/* What the turn does now: a thought's title one step brighter than what its calls do. */
 .live-activity-words {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
   color: var(--mx-text-soft);
 }
 .live-activity-words[data-tool] {
   color: var(--mx-text-muted);
 }
-.live-activity-words > small {
-  flex: 0 999 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--mx-text-soft);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 /* The one line of a turn's work: its words and the arrow. */
 .live-activity-slot > .turn-work[data-surface="desktop"] {
-  --tool-line-over: 0px;
   height: 100%;
   display: flex;
   align-items: center;
   padding: 0;
-}
-.turn-work[data-surface="desktop"] > .tool-activity-header {
-  gap: 8px;
-}
-html[data-mixdog-mobile-tabs] .live-activity-slot[data-busy="true"] .turn-work .live-activity-status {
-  margin-top: 0;
-}
-.turn-work :is(.live-activity-words, .live-activity-words > small) {
-  color: inherit;
 }
 .turn-work .tool-chevron {
   color: var(--mx-text-faint);

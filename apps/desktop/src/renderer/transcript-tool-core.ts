@@ -726,7 +726,7 @@ const WORK_WORDS: Readonly<Record<string, (count: number) => string>> = {
   [COMMAND_REPORT_UNIT]: (count) => t('{{count}} commands finished', { count }),
 };
 
-/** The kinds a summary begins with, in this order: edits, commands, reads, searches. The others follow as they came. */
+/** The kinds that come before others for the last place of a summary: edits, commands, reads, searches. */
 const FIRST_KINDS = [
   'Patch|Edited|file',
   'Shell|Ran|command',
@@ -841,9 +841,9 @@ function workOf(
   return [...kinds.values()];
 }
 
-/** What a group of calls did, the kinds of work in a fixed order and three of them at most, then how many more calls there
- *  were: what the calls set out to do, whatever became of them, which their own rows show. `total`: how many calls it
- *  stands for, where not all of them are here. */
+/** What a group of calls did: the first two kinds of work that came, the best ranked of the others, then how many more calls
+ *  there were, so that only the end of the line changes as more join. It says what the calls set out to do, whatever became
+ *  of them, which their own rows show. `total`: how many calls it stands for, where not all of them are here. */
 export function toolWorkSummary(
   items: readonly TranscriptItem[],
   {
@@ -856,94 +856,14 @@ export function toolWorkSummary(
     total,
     works.reduce((sum, { calls }) => sum + calls, 0)
   );
-  const told = works
-    .map((work) => ({ work, words: workWords(work) }))
-    .filter(({ words }) => words)
-    .sort((a, b) => kindRank(a.work.kind) - kindRank(b.work.kind))
-    .slice(0, 3);
+  const named = works.map((work) => ({ work, words: workWords(work) })).filter(({ words }) => words);
+  const others = named.slice(2).toSorted((a, b) => kindRank(a.work.kind) - kindRank(b.work.kind));
+  const told = [...named.slice(0, 2), ...others.slice(0, 1)];
   if (told.length === 0) return t('{{count}} tools used', { count });
   const phrases = told.map(({ words }) => words).join(summaryListSeparator());
   const more = count - told.reduce((sum, { work }) => sum + work.calls, 0);
   const said = more > 0 ? t('{{phrases}} and made {{count}} more tool calls', { phrases, count: more }) : phrases;
   return said.charAt(0).toLocaleUpperCase(uiFormatLocale()) + said.slice(1);
-}
-
-type RunningKind = 'read' | 'edit' | 'command' | 'search' | 'fetch';
-/** What runs of each unit, for one call and for several at the same time. */
-const RUNNING_UNITS: Readonly<Partial<Record<string, RunningKind>>> = {
-  'Read|Read|file': 'read',
-  'Patch|Edited|file': 'edit',
-  'Shell|Ran|command': 'command',
-  'Git|Ran|Git command': 'command',
-  'Search|Searched|pattern': 'search',
-  'Search|Found|glob': 'search',
-  'Search|Found|query': 'search',
-  'Search|Listed|directory': 'search',
-  'Explore|Explored|query': 'search',
-  'Web Research|Researched|query': 'search',
-  'Web Research|Fetched|URL': 'fetch',
-};
-/** Lookups whose own name says more of what goes on than "searching for" what they name. */
-const NAMED_LOOKUPS = new Set(['Explore|Explored|query', 'Search|Listed|directory']);
-const TARGET = '\u0000';
-
-function runningOne(kind: RunningKind): string {
-  const options = { target: TARGET };
-  if (kind === 'read') return t('Reading {{target}}', options);
-  if (kind === 'edit') return t('Editing {{target}}', options);
-  if (kind === 'command') return t('Running {{target}}', options);
-  if (kind === 'search') return t('Searching for {{target}}', options);
-  return t('Fetching {{target}}', options);
-}
-
-/** What a call does whose subject is code, a pattern or a command as it was typed: that is read in its own row. */
-function runningCode(unit: string, verb: string): string {
-  if (RUNNING_UNITS[unit] === 'command') return t('Running a command');
-  if (unit === 'Search|Searched|pattern') return t('Searching code');
-  if (unit === 'Search|Found|glob' || unit === 'Search|Found|query') return t('Finding files');
-  return verb;
-}
-
-/** The order the kinds of work of calls made together are told in; undefined: all others. */
-const RUNNING_ORDER: readonly (RunningKind | undefined)[] = ['edit', 'command', 'read', 'search', 'fetch', undefined];
-
-function runningMany(kind: RunningKind | undefined, count: number): string {
-  if (kind === 'read') return t('Reading {{count}} files', { count });
-  if (kind === 'edit') return t('Editing {{count}} files', { count });
-  if (kind === 'command') return t('Running {{count}} commands', { count });
-  if (kind === 'search') return t('Running {{count}} searches', { count });
-  if (kind === 'fetch') return t('Fetching {{count}} pages', { count });
-  return t('Running {{count}} tools', { count });
-}
-
-/** What the calls made at the same time say on one line: one by its name and what it works on (`detail`, between the words
- *  around it; code has none), several by the number of each kind. `kind`: the sentence, whatever its numbers. */
-export function runningCallWords(
-  calls: readonly TranscriptItem[],
-  present: (call: TranscriptItem) => { verb: string; headerSubject: string; subjectKind: string }
-): { text: string; detail?: string; after?: string; kind?: string } {
-  const units = calls.map((call) => workKind(desktopToolActivityUnit(call.name, call.args)));
-  const kinds = units.map((unit) => RUNNING_UNITS[unit]);
-  if (calls.length > 1) {
-    const told = RUNNING_ORDER.filter((one) => kinds.includes(one));
-    const phrases = told.map((one) => runningMany(one, kinds.filter((other) => other === one).length));
-    const [first = '', ...rest] = phrases;
-    const text = [
-      first,
-      ...rest.map((phrase) => phrase.charAt(0).toLocaleLowerCase(uiFormatLocale()) + phrase.slice(1)),
-    ].join(summaryListSeparator());
-    return { text, kind: 'many' };
-  }
-  const [kind] = kinds;
-  const { verb, headerSubject, subjectKind } = present(calls[0] as TranscriptItem);
-  if (!headerSubject) return { text: verb };
-  // A command's description says what goes on by itself.
-  if (kind === 'command' && subjectKind === 'text') return { text: headerSubject };
-  const [unit = ''] = units;
-  if (subjectKind === 'code') return { text: runningCode(unit, verb) };
-  if (!kind || NAMED_LOOKUPS.has(unit)) return { text: verb, detail: headerSubject };
-  const [text = '', after = ''] = runningOne(kind).split(TARGET);
-  return { text: text.trim(), detail: headerSubject, after: after.trim() };
 }
 
 /** The work-unit name a call is counted under. */

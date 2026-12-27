@@ -159,11 +159,10 @@ export const isTurnPart = (tag: TranscriptRowModel['_tag'] | undefined): boolean
 export const dividesThread = (row: TranscriptRowModel | undefined): boolean =>
   row?._tag === 'AssistantPart' && isThreadDivider(row.item);
 
-/** Whether `row` takes a turn's gap under `before` for its step: under the card of changed files that closes a turn, under a
- *  turn's line, and between the stretches of the work opened there. */
+/** Whether `row` takes a turn's gap under `before` for its step: under the card of changed files that closes a turn, and
+ *  between the stretches of the work opened under a turn's line. The answer stands as near to its line, open or not. */
 export function stepsWide(before: TranscriptRowModel | undefined, row: TranscriptRowModel): boolean {
-  if (before?._tag === 'TurnWork') return !isInside(row);
-  if (isInside(row) || isInside(before)) return !followsWithin(row, before);
+  if (isInside(row)) return before?._tag !== 'TurnWork' && !followsWithin(row, before);
   return (before?._tag === 'AssistantPart' || before?._tag === 'Error') && Boolean(before.turnChanges);
 }
 
