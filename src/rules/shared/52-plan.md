@@ -4,9 +4,10 @@ tools: todo
 
 # Plan
 
-- Work of several steps keeps a step list with `todo`: `set` the whole list
-  (at most 12 steps of 7 words: action, concrete target) in the same
-  response as the first non-`explore` tool call.
+- Keep a step list with `todo` when the request takes three or more steps or
+  holds several tasks; simple work has none. `set` the whole list (at most 12
+  steps of 7 words: action, concrete target) in the same response as the
+  first non-`explore` tool call.
 - It holds the current request only: no later work, ideas, or others'
   decisions. A new request or plan gets a whole new `set`; earlier steps stay
   only while that work continues.
