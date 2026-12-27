@@ -58,7 +58,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
   const [door, setDoor] = useState<HTMLElement | null>(null);
   const all = valuesOf(figures);
   if (!all.length) return collecting();
-  const across = small ? 2 : tight ? 3 : 6;
+  const across = small ? 2 : tight ? 3 : 5;
   const stacked = tight || all.length > across;
   const most = all[0]?.plans[0]?.factor || 1;
   // As wide as a full line has them, however few there are.

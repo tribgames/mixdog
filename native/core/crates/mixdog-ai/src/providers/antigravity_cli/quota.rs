@@ -126,7 +126,7 @@ pub async fn fetch_agy_usage(
         return Err(format_usage_failure(output.status.code(), &stderr));
     }
     let snapshot = parse_usage_snapshot(&String::from_utf8_lossy(&output.stdout))?;
-    credentials::record_plan(credential_file, &grant, snapshot.get("plan").and_then(Value::as_str)).await;
+    credentials::record_plan(credential_file, &grant, snapshot.get("plan").and_then(Value::as_str), None).await;
     Ok((snapshot, grant))
 }
 
@@ -197,11 +197,18 @@ mod tests {
         };
         let (first, a, grant_a) = prepare("a@example.test").await;
         let (_, b, grant_b) = prepare("b@example.test").await;
-        credentials::record_plan(&first, &grant_a, Some("Pro")).await;
-        credentials::record_plan(&first, &grant_a, Some("Ultra")).await;
-        credentials::record_plan(&first, &grant_b, Some("Free")).await;
-        let crate::oauth::Probe::Present(doc) = first.load_document().await else { panic!("missing account") };
-        assert_eq!(doc["plan"], "Ultra");
+        let kept = async || {
+            let crate::oauth::Probe::Present(doc) = first.load_document().await else { panic!("missing account") };
+            assert_eq!(doc["refresh_token"], grant_a.refresh_token.as_str());
+            (doc["plan"].clone(), doc["tier_id"].clone())
+        };
+        credentials::record_plan(&first, &grant_a, Some("Pro"), Some("pro-tier")).await;
+        credentials::record_plan(&first, &grant_a, Some("Ultra"), None).await;
+        assert_eq!(kept().await, (json!("Ultra"), Value::Null), "the id was the other plan's");
+        credentials::record_plan(&first, &grant_a, Some("Ultra"), Some("ultra-tier")).await;
+        credentials::record_plan(&first, &grant_a, Some("Ultra"), None).await;
+        credentials::record_plan(&first, &grant_b, Some("Free"), Some("free-tier")).await;
+        assert_eq!(kept().await, (json!("Ultra"), json!("ultra-tier")));
         assert_eq!(credentials::export_agy_credentials(&a).unwrap().email.as_deref(), Some("a@example.test"));
         assert!(credentials::forget_account_and_staged(root.path(), &first).await.unwrap());
         assert!(!mixdog_fsio::exists(&mixdog_fsio::Unlaned, a.join(credentials::TOKEN_REL_PATH)).unwrap());

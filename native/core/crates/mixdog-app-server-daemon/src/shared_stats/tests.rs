@@ -724,11 +724,49 @@ async fn an_account_that_is_signed_in_is_one_whichever_ids_it_has() {
         Arc::new(SignIns("antigravity-oauth", vec![("default".to_owned(), named("g", "g1-ultra-tier"))])),
         // None of the subscriptions the statistics are of.
         Arc::new(SignIns("cursor-oauth", vec![("default".to_owned(), named("c", "Ultra"))])),
+        Arc::new(SignIns("opencode-go-oauth", vec![("default".to_owned(), named("o", "go"))])),
+        Arc::new(SignIns("command-code-oauth", vec![("default".to_owned(), named("m", "pro"))])),
     ];
     let accounts = super::host::each_once(super::host::signed_in(&store, &providers).await);
     let rows: Vec<_> = accounts.iter().map(|account| (account.subscription.as_str(), account.tier.as_str())).collect();
-    assert_eq!(rows, [("anthropic", "max"), ("anthropic", "max"), ("antigravity", "ai-ultra"), ("antigravity", "ai-pro"), ("xai", "")]);
+    assert_eq!(rows, [("anthropic", "max"), ("anthropic", "max"), ("antigravity", "ai-ultra-20x"), ("antigravity", "ai-pro"), ("xai", "")]);
     assert_eq!(accounts.iter().map(super::host::Connected::key).collect::<BTreeSet<_>>().len(), rows.len());
+}
+
+#[test]
+fn a_plan_is_the_one_told_with_the_limits_before_the_one_a_sign_in_holds() {
+    let plan =
+        |provider: &str, reading: Option<Value>, described: Value| super::host::plan_of(catalogue::provider(provider), reading.as_ref(), &described).as_str();
+    let limits = json!({ "quotaWindows": [] });
+    assert_eq!(plan("anthropic-oauth", Some(json!({ "plan": "Ultra" })), json!({ "plan": "max" })), "ultra");
+    assert_eq!(plan("openai-oauth", Some(json!({ "planType": "free" })), json!({ "plan": "plus" })), "", "it has ended");
+    assert_eq!(plan("grok-oauth", Some(limits), json!({ "plan": "supergrok_heavy" })), "supergrok-heavy");
+    assert_eq!(plan("muse-code-oauth", Some(json!({ "tier": "Muse Code Power Usage" })), json!({})), "power");
+    assert_eq!(plan("anthropic-oauth", None, json!({ "plan": null })), "");
+}
+
+#[test]
+fn the_id_of_a_plan_decides_over_a_name_two_plans_share() {
+    let named = |name: &str| json!({ "plan": name });
+    let plan = |reading: Option<Value>, id: Value| {
+        let described = json!({ "plan": "Google AI Ultra", "planId": id });
+        super::host::plan_of(catalogue::provider("acp-antigravity"), reading.as_ref(), &described).as_str()
+    };
+    assert_eq!(plan(None, json!("g1-ultra-lite-tier")), "ai-ultra-5x");
+    assert_eq!(plan(Some(named("Google AI Ultra")), json!("g1-ultra-tier")), "ai-ultra-20x", "the same name tells no more");
+    assert_eq!(plan(Some(named("Google AI Pro")), json!("g1-ultra-tier")), "ai-pro", "another plan since");
+    assert_eq!([plan(None, Value::Null), plan(None, json!("g1-new-tier"))], ["ai-ultra"; 2]);
+}
+
+#[test]
+fn a_sign_in_left_out_counts_as_an_api_and_its_accounts_kept_from_before_are_passed_over() {
+    for left_out in ["opencode-go-oauth", "command-code-oauth"] {
+        assert_eq!(catalogue::provider(left_out), catalogue::API);
+    }
+    let row = |provider: &str, tier: &str| json!({ "account": "a", "provider": provider, "tier": tier, "weekPct": 5 });
+    let kept = json!({ "plans": [row("opencode", ""), row("meta", "power"), row("command-code", "pro"), row("opencode", "go")] });
+    let plans = super::report::account_plans_in(&kept.to_string());
+    assert_eq!(plans.iter().map(|plan| (plan.row.provider.as_str(), plan.row.tier.as_str())).collect::<Vec<_>>(), [("meta", "power")]);
 }
 
 #[tokio::test]

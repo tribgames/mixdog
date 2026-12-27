@@ -106,6 +106,9 @@ fn stamped(reading: &Value, stamp: &str) -> bool {
     reading.get(CREDENTIAL_STAMP).and_then(Value::as_str) == Some(stamp)
 }
 
+/// When the plan beside a reading was learned, where a request of its own told it ([`UsageCache::note_plan`]).
+const PLAN_AT: &str = "planAt";
+
 /// The provider of a slot key (`provider`, or `provider\u{2}account`).
 fn provider_of(slot: &str) -> &str {
     slot.split('\u{2}').next().unwrap_or(slot)
@@ -167,6 +170,12 @@ impl State {
         self.entries.retain(|route, entry| {
             !(route == key || of_slot(route, slot)) || fresh_reading(Some(&entry.reading), STALE_DISK_CACHE_TTL_MS, now, true).is_some()
         });
+    }
+
+    /// The newest reading with a learned plan that the sign-in `stamp` has in `slot`.
+    fn with_plan(&self, slot: &str, stamp: &str) -> Option<&Value> {
+        let own = self.entries.iter().filter(|(key, entry)| of_slot(key, slot) && stamped(&entry.reading, stamp)).map(|(_, entry)| &entry.reading);
+        own.filter(|reading| reading.get(PLAN_AT).is_some()).max_by_key(|reading| reading[PLAN_AT].as_i64())
     }
 
     fn live(&self, key: &str) -> Option<&Value> {
@@ -346,7 +355,12 @@ impl UsageCache {
             if !state.current(ticket) {
                 return false;
             }
-            for (key, reading) in updates {
+            for (key, mut reading) in updates {
+                let stamp = reading.get(CREDENTIAL_STAMP).and_then(Value::as_str);
+                if let Some(known) = stamp.and_then(|stamp| state.with_plan(&ticket.slot, stamp)) {
+                    let (plan, at) = (known["plan"].clone(), known[PLAN_AT].clone());
+                    (reading["plan"], reading[PLAN_AT]) = (plan, at);
+                }
                 state.negatives.remove(&key);
                 state.entries.insert(key.clone(), Entry { reading: reading.clone(), live: true });
                 state.owe(FileEdit::Put { key, reading });
@@ -358,6 +372,35 @@ impl UsageCache {
             self.save();
         }
         true
+    }
+
+    /// Whether the plan of the sign-in `stamp` was learned after `since`.
+    pub(super) fn plan_known_since(&self, slot: &str, stamp: &str, since: i64) -> bool {
+        self.state().with_plan(slot, stamp).is_some_and(|reading| reading[PLAN_AT].as_i64().is_some_and(|at| at > since))
+    }
+
+    /// Keeps the plan the provider named for the sign-in `stamp` with the readings of the ticket's slot that sign-in measured,
+    /// from which [`Self::put`] hands it on to its next ones. Not when the ticket is no longer current.
+    pub(super) fn note_plan(self: &Arc<Self>, ticket: &Ticket, stamp: &str, plan: Option<&str>, at: i64) {
+        let mut state = self.state();
+        if !state.current(ticket) {
+            return;
+        }
+        let own = state.entries.iter_mut().filter(|(key, entry)| of_slot(key, &ticket.slot) && stamped(&entry.reading, stamp));
+        let edits: Vec<_> = own
+            .map(|(key, entry)| {
+                (entry.reading["plan"], entry.reading[PLAN_AT]) = (Value::from(plan), Value::from(at));
+                FileEdit::Put { key: key.clone(), reading: entry.reading.clone() }
+            })
+            .collect();
+        for edit in edits {
+            state.owe(edit);
+        }
+        let start = self.saving.send_if_modified(|saving| !std::mem::replace(saving, true));
+        drop(state);
+        if start {
+            self.save();
+        }
     }
 
     /// The save of put readings, as a task of its own and one at a time for the owner: it writes until nothing was

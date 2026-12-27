@@ -44,6 +44,10 @@ const STALE_DISK_CACHE_TTL_MS: i64 = 7 * 24 * 60 * 60_000;
 const NEGATIVE_CACHE_TTL_MS: i64 = 5 * 60_000;
 const FETCH_TIMEOUT: Duration = Duration::from_millis(4500);
 const WARN_TTL_MS: i64 = 5 * 60_000;
+const ANTHROPIC_PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
+/// A learned plan is asked for again after a day, and after an hour when the provider did not answer.
+const PLAN_TTL_MS: i64 = 24 * 60 * 60_000;
+const PLAN_RETRY_MS: i64 = 60 * 60_000;
 const CODEX_RESET_CREDITS_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 const CODEX_RESET_CONSUME_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 /// Redeeming a reset credit is an explicit user action: it gets the generous
@@ -243,6 +247,8 @@ struct Caches {
     negative_stamps: HashMap<String, Option<String>>,
     cursor_key: Option<[u8; 32]>,
     cursor_generation: u64,
+    /// When the plan of a slot's sign-in was last asked for.
+    plans_asked: HashMap<(String, String), i64>,
 }
 
 pub struct OAuthUsage {
@@ -788,18 +794,45 @@ impl OAuthUsage {
         let Some(token) = auth.as_ref().and_then(|a| clean_token(or_truthy(a, &["accessToken", "access_token"]))) else {
             return Ok(None);
         };
-        let headers = vec![
-            header("Authorization", format!("Bearer {token}")),
-            header("anthropic-beta", "oauth-2025-04-20"),
-            header("User-Agent", "claude-code/2.0.0"),
-            header("Content-Type", "application/json"),
-            header("Accept", "application/json"),
-        ];
-        let res = self.deps.http.get("https://api.anthropic.com/api/oauth/usage", &headers, FETCH_TIMEOUT).await?;
+        let res = self.deps.http.get("https://api.anthropic.com/api/oauth/usage", &anthropic_headers(&token), FETCH_TIMEOUT).await?;
         if !res.ok() {
             return Err(status_error("anthropic oauth usage", res.status));
         }
         Ok(normalize_anthropic_usage(&res.json()?, "anthropic-oauth", now_ms()))
+    }
+
+    /// The name of the account's plan; none where the answer has no name for it. Its `organization_type` is no substitute:
+    /// it calls the $100 and the $200 plan alike.
+    async fn fetch_anthropic_plan(&self, token: &str) -> Result<Option<String>, UsageError> {
+        let res = self.deps.http.get(ANTHROPIC_PROFILE_URL, &anthropic_headers(token), FETCH_TIMEOUT).await?;
+        if !res.ok() {
+            return Err(status_error("anthropic oauth profile", res.status));
+        }
+        Ok(clean(res.json()?.pointer("/organization/plan_display_name")))
+    }
+
+    /// Asks for the plan of the sign-in a reading was just taken with, when it is due, and keeps it with the slot's readings.
+    /// A task of its own: a turn may be waiting for the reading. A failure changes nothing.
+    fn learn_anthropic_plan(self: &Arc<Self>, ticket: &cache::Ticket, slot: &str, auth: &UsageAuth, stamp: String) {
+        let Some(token) = clean_token(or_truthy(&auth.doc, &["accessToken", "access_token"])) else { return };
+        let now = now_ms();
+        if self.cache.plan_known_since(slot, &stamp, now - PLAN_TTL_MS) {
+            return;
+        }
+        {
+            let mut caches = self.caches();
+            caches.plans_asked.retain(|_, at| now - *at < PLAN_RETRY_MS);
+            match caches.plans_asked.entry((slot.to_owned(), stamp.clone())) {
+                std::collections::hash_map::Entry::Occupied(_) => return,
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(now),
+            };
+        }
+        let (this, ticket) = (Arc::clone(self), ticket.clone());
+        tokio::spawn(async move {
+            if let Ok(plan) = this.fetch_anthropic_plan(&token).await {
+                this.cache.note_plan(&ticket, &stamp, plan.as_deref(), now_ms());
+            }
+        });
     }
 
     // Grok
@@ -1058,7 +1091,7 @@ impl OAuthUsage {
         self.belongs(route, answer).await
     }
 
-    async fn measure_and_cache(&self, route: &RouteInfo, provider: &str, provider_only: &str, ticket: &cache::Ticket) -> Option<Value> {
+    async fn measure_and_cache(self: &Arc<Self>, route: &RouteInfo, provider: &str, provider_only: &str, ticket: &cache::Ticket) -> Option<Value> {
         let key = route_key(route);
         let mut sent = None;
         let measured = self.measure_with_auth_retry(route, &mut sent).await;
@@ -1117,8 +1150,24 @@ impl OAuthUsage {
             return None;
         }
         self.record_quota_history(provider, &route.account_id, &snapshot).await;
-        Some(self.cache_snapshot(ticket, &snapshot, route, provider, provider_only))
+        let shown = self.cache_snapshot(ticket, &snapshot, route, provider, provider_only);
+        if provider == "anthropic-oauth"
+            && let (Some(auth), Some(stamp)) = (&sent, stamp)
+        {
+            self.learn_anthropic_plan(ticket, provider_only, auth, stamp);
+        }
+        Some(shown)
     }
+}
+
+fn anthropic_headers(token: &str) -> Vec<(String, String)> {
+    vec![
+        header("Authorization", format!("Bearer {token}")),
+        header("anthropic-beta", "oauth-2025-04-20"),
+        header("User-Agent", "claude-code/2.0.0"),
+        header("Content-Type", "application/json"),
+        header("Accept", "application/json"),
+    ]
 }
 
 fn cursor_route_view(mut reading: Value, route: &RouteInfo) -> Value {

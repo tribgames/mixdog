@@ -67,7 +67,7 @@ test('what does not fit is left out, and what is not known has no figure', () =>
 });
 
 test('an amount beyond what it can be is not known', () => {
-  const facts = ['kept', 'taskTokens', 'taskLimit', 'taskMs', 'tokS', 'ttftMs'];
+  const facts = ['kept', 'taskTokens', 'taskLimit', 'taskMs', 'tokS'];
   const all = (value) => Object.fromEntries(facts.map((fact) => [fact, value]));
   for (const wrong of [1e300, Number.MAX_VALUE, Number.POSITIVE_INFINITY, Number.NaN, 1e11, -1, 1e-300]) {
     const { speed, sweet, value, share, extensions } = read({

@@ -35,7 +35,6 @@ export interface SpeedRow extends ModelRow {
   taskLimit?: number;
   taskMs?: number;
   tokS?: number;
-  ttftMs?: number;
 }
 /** A language, and how much of the code written in it is kept, best model first. */
 interface LanguageRows {
@@ -122,7 +121,6 @@ const amounts = {
   taskTokens: upTo(50_000_000),
   taskMs: upTo(86_400_000),
   tokS: upTo(20_000),
-  ttftMs: upTo(600_000),
   // $2,000, where one per cent of the week is worth a tenth of a cent.
   limit: upTo(2_000_000),
   // What a day's tasks at once can take.
@@ -193,7 +191,6 @@ const speedsIn = (list: unknown) =>
     taskLimit: amounts.limit(row.taskLimit),
     taskMs: amounts.taskMs(row.taskMs),
     tokS: amounts.tokS(row.tokS),
-    ttftMs: amounts.ttftMs(row.ttftMs),
   }));
 
 function languageIn(row: RecordValue): LanguageRows | null {
@@ -334,7 +331,7 @@ export function sharesOf(figures: StatsFigures, filter?: ModelFilter): ShareRow[
   }));
 }
 
-export type SpeedFact = 'kept' | 'taskTokens' | 'taskLimit' | 'taskMs' | 'tokS' | 'ttftMs';
+export type SpeedFact = 'kept' | 'taskTokens' | 'taskLimit' | 'taskMs' | 'tokS';
 
 /** In the order of the columns. `low`: the less, the better. */
 export const SPEED_FACTS: ReadonlyArray<{ key: SpeedFact; low?: boolean }> = [
@@ -343,7 +340,6 @@ export const SPEED_FACTS: ReadonlyArray<{ key: SpeedFact; low?: boolean }> = [
   { key: 'taskMs', low: true },
   { key: 'taskTokens', low: true },
   { key: 'tokS' },
-  { key: 'ttftMs', low: true },
 ];
 
 export interface SpeedSort {
@@ -630,24 +626,25 @@ const INKS = new Map([
   ['google', 'mauve'],
   ['antigravity', 'mauve'],
   ['xai', 'gold'],
-  ['opencode', 'green'],
   ['meta', 'blue'],
-  ['command-code', 'orange'],
 ]);
 export const statsInk = (id: string) => `var(--stats-${INKS.get(id) ?? 'grey'})`;
 
+const WORDS = new Map([
+  ['ai', 'AI'],
+  ['supergrok', 'SuperGrok'],
+]);
 /** "ai-ultra-5x" as "AI Ultra 5x". */
 const titled = (id: string) =>
   id
     .split('-')
-    .map((word) => (word === 'ai' ? 'AI' : word.charAt(0).toUpperCase() + word.slice(1)))
+    .map((word) => WORDS.get(word) ?? word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
 
 /** The providers whose id in the figures is not the one they have here. */
 const SIGNED_IN_AS = new Map([
   ['xai', 'grok'],
   ['meta', 'muse-code'],
-  ['opencode', 'opencode-go'],
 ]);
 /** The provider of this app a subscription belongs to. */
 function providerOf(id: string): string | null {
@@ -655,10 +652,7 @@ function providerOf(id: string): string | null {
   return subscriptionLabel(provider) ? provider : null;
 }
 /** Shorter than this app has them elsewhere: they stand over a column. */
-const SHORT_NAMES = new Map([
-  ['meta', 'Muse'],
-  ['opencode', 'OpenCode'],
-]);
+const SHORT_NAMES = new Map([['meta', 'Muse']]);
 
 /** A subscription: one name for a provider wherever it stands, and the id its mark is drawn from. */
 export function subscriptionOf(id: string): { name: string; icon: string; ink: string } {
@@ -672,15 +666,13 @@ const PLAN_BRANDS = new Map([
   ['openai', 'ChatGPT'],
   ['meta', 'Muse'],
   ['antigravity', ''],
-  ['opencode', ''],
 ]);
-/** A plan's full name on two lines, "Claude / Pro", "ChatGPT / Pro 200"; on one where it is sold under no brand. */
+/** A plan's full name on two lines, "Claude / Pro", "ChatGPT / Pro 200"; on one where it is sold under no brand, or its
+ *  name says it ("SuperGrok Heavy"). */
 export function planLines(provider: string, tier: string): string[] {
-  const brand =
-    provider === 'opencode' && tier === 'go'
-      ? 'OpenCode'
-      : (PLAN_BRANDS.get(provider) ?? subscriptionLabel(providerOf(provider) ?? ''));
-  return [brand, titled(tier)].filter((line): line is string => Boolean(line));
+  const brand = PLAN_BRANDS.get(provider) ?? subscriptionLabel(providerOf(provider) ?? '');
+  const name = titled(tier);
+  return brand && !name.includes(brand) ? [brand, name] : [name];
 }
 
 /** The makers of models: the name in the list of choices, and the id its mark is drawn from. */

@@ -81,8 +81,17 @@ fn told_plan(value: &Value) -> Option<&str> {
     plans.find_map(|plan| plan.as_str().or_else(|| plan.get("name")?.as_str()))
 }
 
+/// The plan's id decides over its name, as a provider may name two plans alike.
 fn tier_of(subscription: Id, told: &Value) -> Id {
-    told_plan(told).and_then(|told| catalogue::tier(subscription, told)).unwrap_or(catalogue::NO_TIER)
+    let words = [Some(text(told, "planId")), told_plan(told)];
+    words.into_iter().flatten().find_map(|word| catalogue::tier(subscription, word)).unwrap_or(catalogue::NO_TIER)
+}
+
+/// The plan the last reading of its limits names, as a sign-in may hold an older one, else the one its sign-in does, which may
+/// hold the id of the plan as well.
+pub(super) fn plan_of(subscription: Id, reading: Option<&Value>, described: &Value) -> Id {
+    let other = |reading: &&Value| told_plan(reading).is_some_and(|plan| told_plan(described) != Some(plan));
+    tier_of(subscription, reading.filter(other).unwrap_or(described))
 }
 
 /// An account that is signed in.
@@ -237,11 +246,10 @@ impl HostFacts {
 
     async fn connected(&self) -> Vec<Connected> {
         let mut accounts = signed_in(&self.accounts, &self.providers).await;
-        for account in accounts.iter_mut().filter(|account| account.tier == catalogue::NO_TIER) {
+        for account in &mut accounts {
             let route = RouteInfo { provider: account.provider.to_owned(), model: String::new(), account_id: account.id.clone() };
-            if let Some(reading) = self.usage.read_cached(&route, true).await {
-                account.tier = tier_of(account.subscription, &reading);
-            }
+            let reading = self.usage.read_cached(&route, true).await;
+            account.tier = plan_of(account.subscription, reading.as_ref(), &account.described);
         }
         each_once(accounts)
     }

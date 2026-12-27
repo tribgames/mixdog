@@ -261,6 +261,7 @@ fn load_antigravity_cli(raw: &Value) -> Option<Value> {
         "account_id": string_of(&[raw.get("account_id"), raw.get("user_id")]),
         "reauth_required": raw.get("reauth_required") == Some(&Value::Bool(true)),
         "plan": raw.get("plan").and_then(Value::as_str),
+        "tier_id": raw.get("tier_id").and_then(Value::as_str),
         "source": "own",
     }))
 }

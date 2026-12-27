@@ -56,7 +56,6 @@ export function sharedFigures(period = 7, over = {}) {
         taskMs: 400_000,
         taskTokens: 210_000,
         tokS: 78,
-        ttftMs: 2400,
       })),
       lead: MODELS.map((row, index) => ({ ...row, kept: 84 - index, taskLimit: 2 + index, taskMs: 400_000 })),
     },

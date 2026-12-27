@@ -21,8 +21,13 @@ impl FakeHttp {
         self.replies.lock().unwrap().entry(url.to_owned()).or_default().push_back(reply);
     }
 
+    /// The requests, but for those of a plan, which go out beside the readings.
     fn urls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().iter().map(|c| c.0.clone()).collect()
+        self.calls.lock().unwrap().iter().map(|c| c.0.clone()).filter(|url| url != ANTHROPIC_PROFILE_URL).collect()
+    }
+
+    fn plans_asked(&self) -> usize {
+        self.calls.lock().unwrap().iter().filter(|c| c.0 == ANTHROPIC_PROFILE_URL).count()
     }
 }
 
@@ -257,6 +262,52 @@ async fn a_reading_is_recorded_cached_and_served_without_a_second_request() {
     assert_eq!(cached["quotaWindows"][0]["usedPct"], 40);
     r.usage.cache.saved().await;
     assert!(r.dir.path().join("data/gateway-oauth-usage-cache.json").exists());
+}
+
+/// The plan of an Anthropic sign-in is learned beside its readings and stays with them: asked for once a day, each account's own,
+/// the old one until another is told, and nothing of it is written to the sign-in.
+#[tokio::test]
+async fn an_anthropic_plan_is_learned_beside_the_reading_and_kept_until_another_is_told() {
+    let r = rig().await;
+    let slots = [ID, "default"].map(|id| RouteInfo { model: String::new(), account_id: id.into(), ..route() });
+    let plan = async |slot: &RouteInfo| r.usage.read_cached(slot, true).await.unwrap()["plan"].clone();
+    let read = async |slot: &RouteInfo, asked: usize| {
+        r.http.queue(ANTHROPIC_URL, Ok((200, five_hour(40))));
+        r.usage.fetch_snapshot(slot, true).await.unwrap();
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(r.http.plans_asked(), asked);
+    };
+    let named = |name: &str| {
+        let organization = serde_json::json!({ "organization_type": "claude_max", "plan_display_name": name });
+        Ok((200, serde_json::json!({ "organization": organization }).to_string()))
+    };
+    let mut stored = Vec::new();
+    for (slot, (user, name)) in slots.iter().zip([("user-a", "Ultra"), ("user-b", "Max")]) {
+        let file = r.store.credential_file("anthropic-oauth", &slot.account_id).unwrap();
+        file.save(&anthropic_login(user, Some(user))).await.unwrap();
+        r.http.queue(ANTHROPIC_PROFILE_URL, named(name));
+        read(slot, stored.len() + 1).await;
+        stored.push((file.path().to_owned(), std::fs::read(file.path()).unwrap()));
+    }
+    assert_eq!([plan(&slots[0]).await, plan(&slots[1]).await], ["Ultra", "Max"]);
+    read(&slots[0], 2).await;
+    assert_eq!(plan(&slots[0]).await, "Ultra", "the next reading has it without a request");
+
+    let slot = cache_provider_key(&slots[0]);
+    let stamp = stamp_of(&anthropic_login("user-a", Some("user-a")));
+    let (ticket, _) = r.usage.cache.measuring("none", &slot, |_| futures::future::ready(None).boxed()).await;
+    r.usage.cache.note_plan(&ticket, &stamp, Some("Ultra"), now_ms() - PLAN_TTL_MS);
+    for (answer, asked, is) in [(Ok((403, String::new())), 3, "Ultra"), (named("Pro"), 4, "Pro")] {
+        r.usage.caches().plans_asked.clear();
+        r.http.queue(ANTHROPIC_PROFILE_URL, answer);
+        read(&slots[0], asked).await;
+        read(&slots[0], asked).await;
+        assert_eq!([plan(&slots[0]).await, plan(&slots[1]).await], [is, "Max"]);
+    }
+    assert!(stored.iter().all(|(path, bytes)| std::fs::read(path).unwrap() == *bytes));
+    r.usage.cache.saved().await;
 }
 
 /// The reading is served only for the sign-in it was measured under, decided where it is read: another user signing in on

@@ -27,7 +27,6 @@ export const perLines = (value: number) =>
 
 export const tokens = (value: number) => usageCompact(value);
 export const perSecond = (value: number) => uiNumber(Math.round(value));
-export const seconds = (ms: number) => t('{{seconds}}s', { seconds: uiNumber(ms / 1000, 1) });
 export const duration = (ms: number) => formatTurnDuration(ms) || uiTimeUnit(rounded(ms / 1000, 1), 'second');
 export const times = (factor: number) => t('{{factor}}×', { factor: uiNumber(rounded(factor, 1)) });
 export const dollars = (usd: number) => uiCurrency(usd, Number.isInteger(usd) ? 0 : 2);

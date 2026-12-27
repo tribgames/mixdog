@@ -48,12 +48,23 @@ fn revoked_antigravity_cli_keeps_identity_and_plan_but_requires_reconnect() {
         "acp-antigravity",
         json!({
             "access_token": "a", "refresh_token": "r", "expires_at": NOW + MINUTE, "email":"sample@example.com",
-            "reauth_required": true, "plan":"Plus"
+            "reauth_required": true, "plan":"Plus", "tier_id":"plus-tier"
         }),
     );
     assert_eq!(summary(&row), ("Reauth Required".to_owned(), false, false, false, true));
-    assert_eq!(row["plan"], "Plus");
+    assert_eq!((&row["plan"], &row["planId"]), (&json!("Plus"), &json!("plus-tier")));
     assert_eq!(row["email"], "sample@example.com");
+}
+
+#[test]
+fn a_grok_sign_in_names_the_plan_its_access_token_is_for() {
+    use base64::Engine;
+    let plan = |claims: Value| {
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        described("grok-oauth", json!({ "access_token": format!("h.{payload}.s"), "refresh_token": "r" })).get("plan").cloned()
+    };
+    assert_eq!(plan(json!({ "tier": 5 })), Some(json!("supergrok_heavy")));
+    assert_eq!([plan(json!({ "tier": 8 })), plan(json!({}))], [None, None], "a number the client has no name for");
 }
 
 #[test]

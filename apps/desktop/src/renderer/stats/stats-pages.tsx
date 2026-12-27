@@ -33,7 +33,7 @@ import {
   type TrendFact,
   valueOn,
 } from './stats-figures';
-import { duration, onOneLine, percent, perSecond, perTask, seconds, tokens, whole } from './stats-format';
+import { duration, onOneLine, percent, perSecond, perTask, tokens, whole } from './stats-format';
 import {
   Act,
   Cell,
@@ -208,12 +208,6 @@ export const speedFacts = (): Record<
     say: perSecond,
     none: t('Speed not provided'),
   },
-  ttftMs: {
-    ...headed('TTFT'),
-    tip: t('Time to the first token'),
-    say: seconds,
-    none: t('Speed not provided'),
-  },
 });
 
 function speedFigure(
@@ -232,10 +226,10 @@ function speedFigure(
 }
 
 const SPEED_WIDE: Record<'full' | 'slim' | 'tight' | 'phone', Record<SpeedFact, number>> = {
-  full: { kept: 96, taskLimit: 88, taskMs: 92, taskTokens: 92, tokS: 64, ttftMs: 64 },
-  slim: { kept: 88, taskLimit: 78, taskMs: 82, taskTokens: 80, tokS: 54, ttftMs: 56 },
-  tight: { kept: 48, taskLimit: 48, taskMs: 66, taskTokens: 48, tokS: 33, ttftMs: 36 },
-  phone: { kept: 48, taskLimit: 48, taskMs: 66, taskTokens: 50, tokS: 44, ttftMs: 44 },
+  full: { kept: 96, taskLimit: 88, taskMs: 92, taskTokens: 92, tokS: 64 },
+  slim: { kept: 88, taskLimit: 78, taskMs: 82, taskTokens: 80, tokS: 54 },
+  tight: { kept: 48, taskLimit: 48, taskMs: 66, taskTokens: 48, tokS: 33 },
+  phone: { kept: 48, taskLimit: 48, taskMs: 66, taskTokens: 50, tokS: 44 },
 };
 
 export function SpeedPage({

@@ -245,6 +245,7 @@ pub(super) struct ParsedSessionConfig {
     pub(super) config: AgySessionConfig,
     pub(super) explicit_windows: HashSet<String>,
     pub(super) disabled_models: HashSet<String>,
+    pub(super) tier_id: Option<String>,
 }
 
 impl AgySessionConfig {
@@ -398,8 +399,11 @@ pub(super) fn parse_session_config_detailed(response: &Value) -> Result<ParsedSe
     }
     let mut active_model = raw_active.filter(|id| !is_excluded_model_id(id)).map(str::to_owned);
 
-    let plan_name =
-        response.pointer("/_meta/antigravity/tier/name").or_else(|| response.pointer("/antigravity/tier/name")).and_then(Value::as_str).map(str::to_owned);
+    let of_tier = |key: &str| {
+        let tier = |at: &str| response.pointer(at)?.get(key);
+        tier("/_meta/antigravity/tier").or_else(|| tier("/antigravity/tier")).and_then(Value::as_str).map(str::to_owned)
+    };
+    let (plan_name, tier_id) = (of_tier("name"), of_tier("id"));
 
     let mut models: Vec<AgyModelInfo> = Vec::new();
     let mut seen_indices: HashMap<String, usize> = HashMap::new();
@@ -472,7 +476,7 @@ pub(super) fn parse_session_config_detailed(response: &Value) -> Result<ParsedSe
         }
     }
 
-    Ok(ParsedSessionConfig { config: AgySessionConfig { models, active_model, plan_name, ..config }, explicit_windows, disabled_models: disabled_ids })
+    Ok(ParsedSessionConfig { config: AgySessionConfig { models, active_model, plan_name, ..config }, explicit_windows, disabled_models: disabled_ids, tier_id })
 }
 
 fn initialize_supports_session_capability(init_result: &Value, capability: &str) -> bool {
@@ -2434,7 +2438,7 @@ mod tests {
     fn session_config_parses_models_filters_orchestrator_caps_windows_and_resolves_effort() {
         let response = json!({
             "sessionId": "sess-42",
-            "_meta": { "antigravity": { "tier": { "name": "Google AI Ultra" } } },
+            "_meta": { "antigravity": { "tier": { "name": "Google AI Ultra", "id": "g1-ultra-lite-tier" } } },
             "models": {
                 "currentModelId": "claude-opus-4-6",
                 "availableModels": [
@@ -2472,6 +2476,7 @@ mod tests {
         let cfg = parse_session_config(&response).expect("parse session config");
         assert_eq!(cfg.session_id, "sess-42");
         assert_eq!(cfg.plan_name.as_deref(), Some("Google AI Ultra"));
+        assert_eq!(parse_session_config_detailed(&response).unwrap().tier_id.as_deref(), Some("g1-ultra-lite-tier"));
         assert_eq!(cfg.active_model.as_deref(), Some("claude-opus-4-6"));
         assert_eq!(cfg.thought_level_option_id.as_deref(), Some("thought_level"));
         assert_eq!(cfg.thought_levels, vec!["low", "medium", "high", "xhigh"]);

@@ -26,18 +26,16 @@ impl Id {
 const AGENTS: [&str; 11] =
     ["lead", "web-search", "explore", "maintainer", "worker", "heavy-worker", "reviewer", "advisor", "security", "front-worker", "writer"];
 const EXTENSIONS: [&str; 11] = ["git", "memory", "browser", "computer", "office", "media", "tidy", "localProvider", "autoEffort", "visualize", "voice"];
-/// The subscriptions, by the provider ids they are signed in under. MiMo, Cursor and Devin are not among them: only a developer
-/// option shows them.
-const SUBSCRIPTIONS: [(&str, &str); 9] = [
+/// The subscriptions, by the provider ids they are signed in under. The statistics are of these five alone: OpenCode Go,
+/// Command Code, MiMo, Cursor and Devin are left out.
+const SUBSCRIPTIONS: [(&str, &str); 7] = [
     ("anthropic-oauth", "anthropic"),
     ("openai-oauth", "openai"),
     ("acp-antigravity", "antigravity"),
     ("acp-antigravity-cli", "antigravity"),
     ("antigravity-oauth", "antigravity"),
     ("grok-oauth", "xai"),
-    ("opencode-go-oauth", "opencode"),
     ("muse-code-oauth", "meta"),
-    ("command-code-oauth", "command-code"),
 ];
 pub const API: Id = Id("api");
 pub const LOCAL: Id = Id("local");

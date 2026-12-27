@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { type PlanGroup, planName, subscriptionOf } from './stats-figures';
 import { percent } from './stats-format';
@@ -172,14 +173,14 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
           })}
         </ul>
         <ol>
-          {parts.flatMap(({ provider, name, ways }) =>
+          {parts.flatMap(({ provider, ways }) =>
             ways.map(({ tier, share, row, slot }) => (
               <li
                 key={`${provider} ${tier}`}
                 style={{ top: cut(row), height: cut(slot), left: end + (phone ? 10 : 12) }}
               >
                 <span>
-                  <Word>{planName(tier) || name}</Word>
+                  <Word>{planName(tier) || t('Unknown plan')}</Word>
                 </span>
                 <b>
                   <Word>{percent(share)}</Word>

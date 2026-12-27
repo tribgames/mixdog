@@ -870,7 +870,7 @@ trait CatalogBackend: Send + Sync {
         let explicit_windows = explicit_window_ids(&config);
         let disabled_models =
             config.models.iter().map(|info| &info.id).chain(config.active_model.iter()).filter(|id| is_disabled_model_id(id)).cloned().collect();
-        Ok(ParsedSessionConfig { config, explicit_windows, disabled_models })
+        Ok(ParsedSessionConfig { config, explicit_windows, disabled_models, tier_id: None })
     }
 }
 
@@ -1009,7 +1009,7 @@ impl AntigravityCliAdapter {
         #[cfg(test)]
         if let Some(backend) = self.catalog_backend.as_ref() {
             let parsed = backend.probe_parsed(binary, gemini_dir).await?;
-            super::credentials::record_plan(&self.credential_file, grant, parsed.config.plan_name.as_deref()).await;
+            super::credentials::record_plan(&self.credential_file, grant, parsed.config.plan_name.as_deref(), parsed.tier_id.as_deref()).await;
             let defaults = active_default_thought(&parsed.config).into_iter().collect();
             return Ok((parsed, defaults));
         }
@@ -1360,7 +1360,7 @@ async fn read_catalog(
         client.initialize().await?;
         let mut parsed = client.open(cwd).await?;
         files = Some(TempDirGuard::for_session(gemini_dir, &parsed.config.session_id, Some(credential_file.io())));
-        super::credentials::record_plan(credential_file, grant, parsed.config.plan_name.as_deref()).await;
+        super::credentials::record_plan(credential_file, grant, parsed.config.plan_name.as_deref(), parsed.tier_id.as_deref()).await;
         let mut defaults: HashMap<String, String> = active_default_thought(&parsed.config).into_iter().collect();
         for model in &mut parsed.config.models {
             if parsed.config.active_model.as_ref() == Some(&model.id) || strip_effort_suffix(&model.id).is_some() {

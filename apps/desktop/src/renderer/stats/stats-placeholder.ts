@@ -15,7 +15,6 @@ const PLANS = [
   ['openai', 32, ['plus', 'pro-100', 'pro-200', 'pro-500']],
   ['antigravity', 12, ['ai-pro', 'ai-ultra-5x', 'ai-ultra-20x']],
   ['xai', 7, ['premium', 'plus', 'super', 'ultra']],
-  ['opencode', 5, ['go', 'go-plus', 'go-teams']],
   ['meta', 4, ['everyday', 'high', 'power', 'maximum']],
 ] as const;
 const AGENTS = ['lead', 'web-search', 'explore', 'maintainer', 'worker', 'heavy-worker', 'reviewer', 'advisor'];
@@ -42,7 +41,6 @@ function placeholder(): StatsFigures | null {
     taskLimit: 2.2,
     taskMs: 380_000,
     tokS: 88,
-    ttftMs: 2200,
   }));
   const addons = (ids: readonly string[]) =>
     ids.map((id, index) => ({ id, on: 88 - index * 8, used: 66 - index * 6, rank: index + 1, move: 0 }));

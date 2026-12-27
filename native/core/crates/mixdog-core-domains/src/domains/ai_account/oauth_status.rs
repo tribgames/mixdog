@@ -169,6 +169,15 @@ fn describe_openai(tokens: &Value, now: f64) -> Value {
     with_fields(credential_status(has_refresh, expires_at, source, now), fields)
 }
 
+/// The names xAI's own client has for the `tier` numbers of its access tokens. A token lasts six hours, so a refresh
+/// brings a changed plan.
+const GROK_TIERS: [&str; 8] = ["free", "supergrok", "x_basic", "x_premium", "x_premium_plus", "supergrok_heavy", "supergrok_lite", "supergrok_plus"];
+
+fn grok_plan(token: Option<&Value>) -> Option<&'static str> {
+    let tier = decode_jwt_payload(token?.as_str()?)?.get("tier")?.as_u64()?;
+    GROK_TIERS.get(usize::try_from(tier).ok()?).copied()
+}
+
 fn describe_grok(tokens: &Value, now: f64) -> Value {
     if !truthy(tokens.get("access_token")) {
         return not_set("Mixdog token store");
@@ -179,7 +188,9 @@ fn describe_grok(tokens: &Value, now: f64) -> Value {
         Some("own") => "Mixdog token store",
         _ => text(tokens.get("source")).unwrap_or("oauth"),
     };
-    with_fields(credential_status(has_refresh, expires_at, detail, now), identity_fields(tokens.get("user_id"), tokens.get("email")))
+    let mut fields = identity_fields(tokens.get("user_id"), tokens.get("email"));
+    fields.extend(grok_plan(tokens.get("access_token")).map(|plan| ("plan", json!(plan))));
+    with_fields(credential_status(has_refresh, expires_at, detail, now), fields)
 }
 
 fn describe_muse_code(tokens: &Value) -> Value {
@@ -235,6 +246,9 @@ fn describe_antigravity(provider: &str, tokens: &Value, now: f64) -> Value {
     if cli {
         if let Some(plan) = text(tokens.get("plan")) {
             out.insert("plan".into(), json!(plan));
+        }
+        if let Some(id) = text(tokens.get("tier_id")) {
+            out.insert("planId".into(), json!(id));
         }
     } else {
         let project = text(tokens.get("project_id"));

@@ -79,9 +79,7 @@
   --stats-teal: oklch(0.76 0.085 180);
   --stats-mauve: oklch(0.74 0.095 350);
   --stats-gold: oklch(0.78 0.095 85);
-  --stats-green: oklch(0.76 0.095 142);
   --stats-blue: oklch(0.74 0.095 250);
-  --stats-orange: oklch(0.75 0.095 55);
   --stats-grey: oklch(0.6 0 0);
 }
 :root[data-mixdog-theme="light"] .pubstats-window {
@@ -89,9 +87,7 @@
   --stats-teal: oklch(0.62 0.11 180);
   --stats-mauve: oklch(0.62 0.13 350);
   --stats-gold: oklch(0.66 0.13 80);
-  --stats-green: oklch(0.62 0.13 142);
   --stats-blue: oklch(0.58 0.13 250);
-  --stats-orange: oklch(0.64 0.13 55);
   --stats-grey: oklch(0.65 0 0);
 }
 

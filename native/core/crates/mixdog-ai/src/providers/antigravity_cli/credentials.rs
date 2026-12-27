@@ -337,17 +337,21 @@ pub(super) fn account_namespace_key_from_doc(doc: &Map<String, Value>) -> Result
     account_namespace_key_from_identity(non_empty_str(doc.get("email")).as_deref(), non_empty_str(doc.get("account_id")).as_deref())
 }
 
-pub(super) async fn record_plan(file: &CredentialFile, grant: &AntigravityCliGrant, plan: Option<&str>) {
+/// Keeps the plan's name with the sign-in, and its tier id, as Google names plans of different prices alike. An id kept before stays
+/// where only the same name is told, and goes with the name it came with.
+pub(super) async fn record_plan(file: &CredentialFile, grant: &AntigravityCliGrant, plan: Option<&str>, tier_id: Option<&str>) {
     let Some(plan) = plan.map(str::trim).filter(|p| !p.is_empty()) else { return };
     let Ok(key) = account_namespace_key(grant) else { return };
     let account_id = grant.account_id.clone();
     let value = Value::String(plan.to_owned());
+    let tier_id = tier_id.map(str::trim).filter(|id| !id.is_empty()).map(Value::from);
     let mut update = Map::new();
     update.insert("plan".into(), value.clone());
+    update.insert("tier_id".into(), tier_id.clone().unwrap_or_default());
     let _ = file
         .replace_if(
             move |doc| {
-                doc.get("plan") != Some(&value)
+                (doc.get("plan") != Some(&value) || tier_id.as_ref().is_some_and(|id| doc.get("tier_id") != Some(id)))
                     && doc.get("reauth_required") != Some(&Value::Bool(true))
                     && account_namespace_key_from_doc(doc).as_ref() == Ok(&key)
                     && non_empty_str(doc.get("account_id")) == account_id
@@ -694,6 +698,7 @@ fn grant_to_document(grant: &AntigravityCliGrant) -> Map<String, Value> {
 pub async fn save_grant(file: &CredentialFile, grant: &AntigravityCliGrant) -> Result<(), String> {
     let mut doc = grant_to_document(grant);
     doc.insert("plan".into(), Value::Null);
+    doc.insert("tier_id".into(), Value::Null);
     file.keep(&[&grant.access_token, &grant.refresh_token]);
     file.save(&Value::Object(doc)).await.map_err(|e| sanitize_diagnostic(&format!("failed to save Antigravity CLI credential file: {e}")))
 }
