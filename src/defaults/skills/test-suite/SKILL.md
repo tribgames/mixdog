@@ -1,7 +1,7 @@
 ---
 name: test-suite
 description: Write only the tests a change needs, run them, and find out why tests fail.
-when_to_use: 'Add or change any test, even in a fix; run tests; failing, flaky; too many, useless if no code-tidy.'
+when_to_use: 'Add, change, review tests, even in a fix; run; failing, flaky; too many, useless if no code-tidy.'
 dependencies:
   tools:
     - type: tool
@@ -14,12 +14,11 @@ dependencies:
 
 Owns which tests a change gets, how they are written, checked before handover,
 run during a change, and diagnosed when they fail. The project's own rules for
-tests, commands, lanes and conventions win over every default here, the bar
-included; this skill supplies the judgement and procedure around them. Driving
-a running app or device by hand is outside.
+tests win over every default here, the bar included. Driving a running app or
+device by hand is outside.
 
-Clearing useless or too many tests belongs to the skill `code-tidy`. Only when
-it is not offered, follow
+Clearing or reviewing the tests of a project or a large area belongs to the
+skill `code-tidy`. Only when it is not offered, follow
 `${MIXDOG_SKILL_DIR}/../code-tidy/references/clear-tests.md`; its inventory
 command is
 `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/../code-tidy/scripts/inventory.mjs" <project-root>`.
@@ -28,8 +27,8 @@ command is
 
 Read the mode's procedure before acting.
 
-- **Write** — Add or change a test, also inside a fix or feature: `references/write.md`, with the bar in `references/junk.md`; most changes are verified without a permanent test
-- **Check** — Before handing over or reviewing a change with tests: "Before handing over" in `references/write.md`, with `references/junk.md`
+- **Write** — Add or change a test, also inside a fix or feature: `references/write.md`
+- **Check** — Before handing over or reviewing a change with tests: "Before handing over" in `references/write.md`; a review only reports
 - **Run** — Check a change while editing: below
 - **Diagnose** — A test fails, sometimes or always, only in a full run, only in CI, only on this machine: `references/diagnose.md`
 

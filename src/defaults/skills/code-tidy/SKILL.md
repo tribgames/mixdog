@@ -1,7 +1,7 @@
 ---
 name: code-tidy
 description: Format, lint and clean up user-selected code, and clear out useless tests.
-when_to_use: 'Tidy, format, lint, deslop, clean up code; remove useless or too many tests; not features or fixes.'
+when_to_use: 'Format, lint, deslop, clean up code; dead code, unused packages; useless, too many tests; not fixes.'
 metadata:
   requires: tidy
 dependencies:
@@ -12,15 +12,13 @@ dependencies:
 
 # Code tidy (tidy tool)
 
-**Follow every applicable step in §§1–7 in order.** A clean tool result does
-not replace agent review, verification, or the final report. Report **complete**
-only when every required step is done and every required check has passed.
-Otherwise report **partial**, naming the affected paths and what remains.
+**Follow in order every step of §§1–7 that the job in §1 needs.** Report
+**complete** only when every required step is done and every required check has
+passed. Otherwise report **partial**, naming the affected paths and what
+remains.
 
-Layers, cheapest and safest first: project formatters and linters through
-`tidy`, structural rule packs, then agent-level cleanup. Every layer preserves
-behavior and public API; this is not a bug hunt. The `tidy` schema owns action
-fields; this file owns scope, order, and boundaries.
+Every layer preserves behavior and public API; this is not a bug hunt. The
+`tidy` schema owns action fields; this file owns scope, order, and boundaries.
 
 ## 1. Job and mode
 
@@ -31,16 +29,23 @@ fields; this file owns scope, order, and boundaries.
 - Never add or change formatter or linter configuration (rules, ignores,
   overrides, schema versions) unless the user asks; propose it in the
   decision list. A configuration the engine cannot read is a blocker.
-- Mode is `apply` unless the user asks to check, review, or "just report";
-  report-only stays read-only on every layer and lists what would change.
+- A request only to find, check, review or report is read-only on every layer
+  and ends with a list of what would change; anything else applies.
+- **Format and lint only:** skip §4.
+- **Dead code or unused packages only:** `references/dead-code.md` replaces §§3
+  and 4.
+- For edits that need judgement, record the state of the checks first and check
+  each unit right after its edit. After two failures on one unit, take it back
+  and report it. No change is a complete result; add no wrapper, option or
+  dependency.
 - An explicit focus restricts every layer. If the tool cannot isolate it, use
   targeted edits, or report the limitation and ask before widening.
 - **Tests.** An ordinary cleanup judges only the tests of the code it touches
   (`references/test-suite-slop.md`) and never starts clearing the suite. Only
   when the user asks to clear or review tests, follow
   `references/clear-tests.md`. It replaces §§3, 4 and 7 and the first rule of
-  this section for tests: clearing repairs them and reports its own way. The
-  rest holds. Its inventory command is
+  this section for tests: clearing repairs them and reports its own way. Its
+  inventory command is
   `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/inventory.mjs" <project-root>`.
 
 ## 2. Scope
@@ -58,9 +63,8 @@ fields; this file owns scope, order, and boundaries.
    tests may be read; editing them outside the scope needs approval.
 4. Pass the approved paths on every `scan`/`check`/`fix`; `paths:["."]` only
    for an explicitly requested whole project.
-5. A pre-release pass over the whole project is a normal use once the user
-   requests it; run it as partitions per "Whole-project runs" in
-   `references/agent-cleanup.md`.
+5. For an explicitly requested whole project, also follow
+   `references/whole-project.md`.
 6. Review large scopes in bounded partitions once, keeping completion state;
    report blocked partitions without restarting finished work. Read per-rule
    and per-directory counts first, then page only relevant rows
@@ -80,12 +84,11 @@ fields; this file owns scope, order, and boundaries.
 
 ## 4. Agent-level cleanup
 
-Read `references/principles.md` and `references/agent-cleanup.md` first (plus `references/test-suite-slop.md` for tests, `references/cleanup-report.md` for the report).
+Read `references/principles.md` and `references/agent-cleanup.md` first (plus `references/test-suite-slop.md` for tests).
 
-1. **Pin behavior.** Find affected source-text guards and tests. Pin uncovered units before structural changes (`references/principles.md`); without a pin, SAFE changes only.
-2. **Ladder → lenses → structure → principles** per unit; structural findings need evidence + reader benefit and rank first. Findings need path+symbol evidence. Check history only when intent is unclear; unresolved intent blocks deletion.
-3. **Apply by tier.** SAFE in one batch; CAREFUL one unit at a time wired into callers; RISKY reported with evidence and applied only after approval. Dead code: `references/dead-code.md`.
-4. Report defects and out-of-scope changes without fixing. If principles tie between two rewrites, apply neither and record both.
+1. **Pin behavior.** Find affected source-text guards and tests. Pin uncovered units before structural changes with a temporary check (`references/principles.md`); without one, SAFE changes only.
+2. **Ladder → lenses → structure → principles** per unit; structural findings rank first. Check history only when intent is unclear; unresolved intent blocks deletion.
+3. **Apply by tier.** SAFE in one batch; CAREFUL one unit at a time, wired into callers; RISKY only reported until approved. Dead code: `references/dead-code.md`.
 
 ## 5. Verify
 
@@ -95,7 +98,7 @@ If unfixable failures remain, undo this run's edits with targeted patches preser
 
 ## 6. Keep: never remove or rename
 
-Trust-boundary validation, contracts (exports, routes, flags, columns, keys, event/wire names — renaming is RISKY), never-dead list, intentional complexity, directives/public/security docs, project idioms (`references/agent-cleanup.md`).
+The list under "Keep" in `references/agent-cleanup.md` and "Never dead" in `references/dead-code.md`.
 
 ## 7. Reporting
 

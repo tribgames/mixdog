@@ -1,7 +1,7 @@
 # Suite design
 
-How a suite stays small, fast and honest. Apply when writing, placing or
-reviewing tests. What makes a test worthless is in `references/junk.md`.
+How a suite stays small, fast and honest. What makes a test worthless is in
+`junk.md`.
 
 ## A good test
 

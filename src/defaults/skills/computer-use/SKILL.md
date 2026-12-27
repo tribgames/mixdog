@@ -208,7 +208,7 @@ wins.
 ## Sign-in and secrets
 
 Order: the session or SSO the user's browser already has, then Browser Use's
-saved sign-in, then `saved_login`; only then one handoff for the whole
+saved sign-in, then `saved_login` (Windows only); only then one handoff for the whole
 sign-in, never a takeover followed by a secret card for the same login. To use
 `saved_login`, focus the login field (`act` click), then
 `saved_login` with `savedAccount` and `field`. The host writes it only into that
@@ -219,7 +219,7 @@ are withheld until the turn ends (`ax` reads still work), but a page that
 redisplays it can expose it, and other programs of the same Windows user are
 outside this protection; a username is not hidden. Continue with `act` key
 Enter. On refusal hand the secret to the user (`handoff_user` kind `secret`,
-surface `computer`). Codes from SMS or an authenticator app, passkeys, security
+surface `computer`, the field's `window_id` and `ref`). Codes from SMS or an authenticator app, passkeys, security
 keys and app approvals are the user's step (`handoff_user` kind `takeover`,
 aimed at that step alone). Never type a password or such a code with
 `type`/`set_value`, even one shown on screen.
@@ -234,7 +234,7 @@ segmented code input as focus advances; `set_value` and a background `type`
 write one box). Verify the boxes, then continue. Never echo, quote or send the code. Zero or several matching mails, or
 a mailbox you cannot read, go to the user (`handoff_user` kind `secret` for the
 code, or `takeover`). If you do hand a code to the user with `kind: secret`, aim
-it at the first box; the host fills every box of a segmented input.
+it at the first box's `ref`; the host fills every box of a segmented input.
 
 ## Read when
 

@@ -12,7 +12,9 @@ tools: agent
   exact command; an investigation, the question; a fix with a known cause, the
   target (path:line) and the result to reach; a fix with an
   unknown cause, the symptom and what must hold afterwards, never a guessed
-  cause or fix. Do not paste shared rules, project instructions, or skill text
+  cause or fix. State known failure modes and their harm. Leave new tests to
+  the implementer under the project's rules unless the user requires them.
+  Do not paste shared rules, project instructions, or skill text
   into a brief (reference a skill by name; cite a rule only when the agent
   broke it), and do not assign commits, full builds or whole test suites:
   commit and run wider checks yourself after agents finish. Never drop task

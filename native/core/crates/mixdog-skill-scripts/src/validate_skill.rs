@@ -21,7 +21,8 @@ use serde_json::Value;
 use crate::Outcome;
 use crate::node_fs_message;
 
-const ALLOWED_FIELDS: &[&str] = &["name", "description", "when_to_use", "license", "compatibility", "metadata", "allowed-tools", "dependencies"];
+const ALLOWED_FIELDS: &[&str] =
+    &["name", "description", "when_to_use", "license", "compatibility", "metadata", "allowed-tools", "dependencies", "disable-model-invocation"];
 
 /// The UI description and the model's trigger have separate budgets: the model's listing carries `when_to_use`,
 /// or the description when there is none, and instructions live in the body.
