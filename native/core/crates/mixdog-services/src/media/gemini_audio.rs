@@ -101,6 +101,14 @@ pub async fn generate_audio(
         error.usage = reported_usage(usage).map(Box::new);
         return Err(error);
     };
+    let usage = if is_music(model) {
+        // A song is billed by the piece; the tokens it reports cost nothing.
+        let mut song = usage.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        song.insert("images".into(), json!(1));
+        Some(Value::Object(song))
+    } else {
+        usage
+    };
     let bytes = decode_base64_media(&audio["data"], label)?;
     let mime = audio.get("mime_type").and_then(Value::as_str).filter(|mime| mime.starts_with("audio/")).unwrap_or(fallback_mime).to_owned();
     Ok(GeminiAudio { bytes, mime, lyrics: (!lyrics.is_empty()).then(|| lyrics.join("\n\n")), usage })

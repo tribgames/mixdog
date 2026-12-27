@@ -1,0 +1,74 @@
+name: Price Check
+
+# Weekly comparison of the prices the app charges with the vendors' official price pages (scripts/price-check.mjs). It changes no
+# price and gates nothing. A page that could not be read fails the run without an issue: its vendor was not checked.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: price-check
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+
+      - name: Read the repository Rust toolchain
+        id: rust-pin
+        run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: ${{ steps.rust-pin.outputs.version }}
+
+      - name: Compare the prices
+        id: compare
+        continue-on-error: true
+        run: node scripts/price-check.mjs --report price-check-report.md
+
+      - name: Open or update the price issue
+        if: ${{ always() && hashFiles('price-check-report.md') != '' }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const fs = require('node:fs');
+            const title = 'Prices differ from the vendors\' official prices';
+            const { owner, repo } = context.repo;
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            // GitHub refuses a body over 65,536 characters; the run's summary holds the whole report.
+            const body = `Workflow run: ${run}\n\n${fs.readFileSync('price-check-report.md', 'utf8').slice(0, 60000)}`;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+              core.info(`Updated issue #${existing.number}`);
+            } else {
+              const created = await github.rest.issues.create({ owner, repo, title, body });
+              core.info(`Created issue #${created.data.number}`);
+            }
+
+      - name: Fail when a price differs or a page was not read
+        if: ${{ always() && steps.compare.outcome == 'failure' }}
+        run: exit 1
