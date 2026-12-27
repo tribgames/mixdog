@@ -67,3 +67,44 @@ test('publishing an asset release fails when Latest moved', () => {
     /Latest moved from v1\.0\.0 to graph-v1\.0\.0/
   );
 });
+
+test('workflow contracts: strict gate, Latest guard triggers, post-release job, asset releases stay off Latest', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { parse } = (await import('node:module')).createRequire(import.meta.url)('yaml');
+  const read = (name) => readFile(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+  // Source-text on purpose: workflow YAML runs only on GitHub runners.
+  const { jobs } = parse(await read('deploy.yml'));
+  // A release has one full gate, the app commit's (release.yml): the deploy runs none of its own.
+  assert.deepEqual(
+    Object.entries(jobs).filter(([, job]) => job.uses === './.github/workflows/release-gate.yml'),
+    []
+  );
+  const releaseJobs = parse(await read('release.yml')).jobs;
+  assert.equal(releaseJobs['coverage-gate'].uses, './.github/workflows/release-gate.yml');
+  assert.equal(releaseJobs['coverage-gate'].with.ref, '${{ inputs.ref }}');
+  assert.ok(releaseJobs.publish.needs.includes('coverage-gate'));
+  assert.deepEqual(jobs['post-release-check'].needs, ['plan', 'prepare-app', 'release']);
+  // Runs even when mobile/relay turn `release` red after the desktop publish, or an iOS job no hosted Mac was free for
+  // turns it `cancelled`, but not when the run was cancelled or the release call never ran.
+  const condition = jobs['post-release-check'].if;
+  assert.match(condition, /!cancelled\(\)/);
+  assert.doesNotMatch(condition, /needs\.release\.result != 'cancelled'/);
+  assert.match(condition, /needs\.release\.result != 'skipped'/);
+  assert.doesNotMatch(condition, /needs\.release\.result == 'success'/);
+  const steps = jobs['post-release-check'].steps;
+  // The probe lives in scripts/post-release-check.mjs (404 skips; other API
+  // errors retry, then fail the job) and needs the checkout + node before it.
+  const probe = steps.findIndex((step) => step.id === 'published');
+  assert.ok(probe > 0);
+  assert.equal(steps[probe].run, 'node scripts/post-release-check.mjs detect-published');
+  for (const step of steps.slice(0, probe)) assert.equal(step.if, undefined);
+  for (const step of steps.slice(probe + 1)) assert.match(step.if, /steps\.published\.outputs\.published == 'true'/);
+  assert.equal(steps.at(-1).env.MOBILE_VERSION, '${{ needs.plan.outputs.mobile_version }}');
+  const guard = parse(await read('latest-guard.yml'));
+  assert.deepEqual(guard.on.release.types, ['published', 'edited', 'released']);
+  assert.ok('workflow_dispatch' in guard.on && guard.on.schedule.length === 1);
+  assert.deepEqual(guard.permissions, { contents: 'read', issues: 'write' });
+  assert.equal(guard.jobs.guard.permissions, undefined, 'the guard must inherit read-only release access');
+  // The one native tool still released on its own publishes without taking Latest.
+  assert.match(await read('graph-release.yml'), /-F draft=false -f make_latest=false/);
+});

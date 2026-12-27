@@ -179,6 +179,49 @@ test("the phone's Ctrl+Alt+Del combo becomes the helper's sas; other combos stay
   assert.equal(fake.state.sas, 1);
 });
 
+test('a Ctrl+Alt the helper has since released never turns a later Delete into sas', async () => {
+  const fake = fakeService();
+  const adapter = createSecureDesktopAdapter(fake.service);
+  await adapter.setActive(true);
+  fake.answer();
+  await flush();
+  adapter.setVideoRun(1);
+  const key = (vk, scan, extended, down) => adapter.sendInput({ op: 'key', vk, scan, extended, down });
+  const releases = {
+    deactivation: async () => {
+      await adapter.setActive(false);
+      await adapter.setActive(true);
+    },
+    'a new video run': async () => adapter.setVideoRun(fake.state.runs.at(-1) + 1),
+    'a desktop change': async () => fake.emit('desktop-changed', 'Winlogon', 2, false),
+    grant_expired: async () => fake.emit('error', 'grant_expired', 'lapsed'),
+    desktop_unavailable: async () => fake.emit('error', 'desktop_unavailable', 'gone'),
+    'a sas': async () => {
+      await key(0x2e, 0x53, true, true); // Ctrl+Alt+Del itself
+      assert.equal(fake.state.sas, 1);
+    },
+  };
+  for (const [name, release] of Object.entries(releases)) {
+    await key(0xa2, 0x1d, false, true);
+    await key(0xa4, 0x38, false, true);
+    await release();
+    const sas = fake.state.sas;
+    fake.state.inputs.length = 0;
+    await key(0x2e, 0x53, true, true);
+    assert.equal(fake.state.sas, sas, `no sas after ${name}`);
+    assert.deepEqual(fake.state.inputs, [{ kind: 'key', down: true, vk: 0x2e, scan: 0x53, extended: true }], name);
+    await key(0x2e, 0x53, true, false);
+  }
+  // An unchanged run and advisory codes that release nothing keep the modifiers.
+  await key(0xa2, 0x1d, false, true);
+  await key(0xa4, 0x38, false, true);
+  adapter.setVideoRun(fake.state.runs.at(-1));
+  fake.emit('error', 'grant_required', 'x');
+  fake.emit('error', 'input_failed', 'x');
+  await key(0x2e, 0x53, true, true);
+  assert.equal(fake.state.sas, 2);
+});
+
 test('grant challenges reach the caller, grants and the video run reach the helper (also after a reconnect)', async () => {
   const fake = fakeService();
   const clock = fakeTimers();

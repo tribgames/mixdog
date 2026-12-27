@@ -14,6 +14,21 @@ import { verifyStagedResources } from './verify-staged-package.mjs';
 const execFileAsync = promisify(execFile);
 const text = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 
+/** The source of one top-level statement, which the tests below read or run. */
+function statement(source, pattern, label) {
+  const found = pattern.exec(source)?.[0];
+  assert.ok(found, `${label} is no longer a top-level statement of its file`);
+  return found;
+}
+
+test('electron-builder copies native-tools into the package and signs its executables', async () => {
+  const builder = await text('../electron-builder.yml');
+  assert.match(builder, /- from: \.runtime\/native-tools\r?\n\s+to: native-tools\r?\n/);
+  // electron-builder signs every extra resource ending in .exe unless win.signExts negates it ("!.exe").
+  const signExts = statement(builder, /^ {2}signExts:\r?\n(?: {4}- .*\r?\n)+/m, 'win.signExts');
+  assert.doesNotMatch(signExts, /!/);
+});
+
 async function preparedRuntimeTarget() {
   try {
     return JSON.parse(await text('../.runtime/manifest.json')).target;

@@ -13,6 +13,7 @@ import {
   verifyCoreInstall,
 } from './core-layout.mjs';
 import { install, modulesTree, put } from './core-layout-fixture.mjs';
+import { OFFICE_TEMPLATE_FILES, OFFICE_TEMPLATES_DIR } from './core-layout.mjs';
 
 const verify = (kind, { dir }, platform, arch, extra = {}) =>
   verifyCoreInstall({ manifestDir: dir, kind, platform, arch, ...extra });
@@ -30,6 +31,19 @@ test('a complete install of each layout and platform passes', () => {
       () => verify(kind, install(kind, platform, arch), platform, arch),
       `${kind} ${platform}-${arch}`
     );
+  }
+});
+
+test('a core install without the Office templates beside the binary is refused, in each layout', () => {
+  for (const kind of ['desktop', 'remote']) {
+    for (const file of OFFICE_TEMPLATE_FILES) {
+      const tree = install(kind, 'linux', 'x64');
+      rmSync(join(tree.dir, OFFICE_TEMPLATES_DIR, file));
+      assert.throws(
+        () => verify(kind, tree, 'linux', 'x64'),
+        new RegExp(`missing Office template ${OFFICE_TEMPLATES_DIR}/${file.replaceAll('.', '\\.')}`)
+      );
+    }
   }
 });
 

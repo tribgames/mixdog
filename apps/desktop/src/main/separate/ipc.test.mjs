@@ -142,3 +142,13 @@ test('a separate window has a handler only for the channels of its part', () => 
     limited.handle(channel, () => {});
   assert.deepEqual(handled, [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile]);
 });
+
+test('no window may open a file or folder dialog, or read quotas, that nothing in it asks for', () => {
+  const { chooseProject, chooseFile, chooseFiles, pcQuotaInvoke, pcQuotaRead } = DESKTOP_IPC;
+  for (const [kind, { channels }] of Object.entries(SEPARATE_RIGHTS))
+    assert.deepEqual(
+      [chooseProject, chooseFile, chooseFiles, pcQuotaInvoke, pcQuotaRead].filter((channel) => channels.has(channel)),
+      kind === 'settings' ? [chooseFile] : [],
+      kind
+    );
+});

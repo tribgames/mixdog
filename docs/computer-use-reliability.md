@@ -53,15 +53,8 @@ restart alone is not evidence that the target application's input was released.
 From `apps/desktop`:
 
 ```powershell
-node ../../scripts/test.mjs --import ./scripts/test-env.mjs --import tsx --lane slow src/main/computer/host/reliability.slow.test.mjs
 node scripts/run-computer-reliability.mjs
 ```
-
-The first check injects desktop-loss and geometry events without locking the
-actual screen or changing monitor settings. It exercises queued cancellation
-and simulated held-key cleanup, plus 1,000 acknowledged mutations and 25 real
-child-process exits through the production worker transport. This is bounded
-repetition, not an hours-long native input soak.
 
 `--only=Native observation soak` runs five minutes of actual native observation
 against the harness's own Electron window, checking exact target identity and

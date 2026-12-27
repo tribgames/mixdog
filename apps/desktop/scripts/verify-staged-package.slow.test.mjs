@@ -123,6 +123,43 @@ test('the core the package starts runs here and reports the version of the serve
   assert.deepEqual(verify(tree, { hostOnly: true, hostRunnable: true, reportedVersion: () => '9.9.9' }), []);
 });
 
+test('a manifest that is not one of a release is refused', () => {
+  const short = resources();
+  delete short.manifest.binaries['darwin-arm64'];
+  short.manifest.build = manifestBuild(short.manifest.binaries);
+  short.writeManifest();
+  assert.throws(
+    () => verify(short),
+    /servers\.json: it lists darwin-x64, linux-arm64, linux-x64, not darwin-arm64, darwin-x64, linux-arm64, linux-x64/
+  );
+
+  const extra = resources();
+  extra.manifest.binaries['win32-x64'] = extra.manifest.binaries['linux-x64'];
+  extra.manifest.build = manifestBuild(extra.manifest.binaries);
+  extra.writeManifest();
+  assert.throws(() => verify(extra), /servers\.json: it lists .*win32-x64, not/);
+
+  const unnamed = resources();
+  delete unnamed.manifest.binaries['linux-x64'].bundle.asset;
+  unnamed.writeManifest();
+  assert.throws(() => verify(unnamed), /linux-x64: the bundle asset is undefined, not mixdog-server-linux-x64\.tgz/);
+
+  const unmeasured = resources();
+  unmeasured.manifest.binaries['linux-arm64'].bundle.size = 0;
+  unmeasured.writeManifest();
+  assert.throws(() => verify(unmeasured), /linux-arm64: the bundle's sha256, size or content digest is missing/);
+
+  const swapped = resources();
+  swapped.manifest.binaries['darwin-x64'].target = 'aarch64-apple-darwin';
+  swapped.writeManifest();
+  assert.throws(() => verify(swapped), /darwin-x64: the target is aarch64-apple-darwin, not x86_64-apple-darwin/);
+
+  const rebuilt = resources();
+  rebuilt.manifest.binaries['linux-x64'].sha256 = sha256('rebuilt');
+  rebuilt.writeManifest();
+  assert.throws(() => verify(rebuilt), /the recorded build is not the build of the listed binaries/);
+});
+
 test('resources missing what the core needs are refused', () => {
   const noCore = resources();
   rmSync(join(noCore.root, 'core', 'mixdogd'));

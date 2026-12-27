@@ -148,3 +148,18 @@ test('a helper that exits without saying it released is cleaned up; one that rel
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fake.cleanups.length, 1, 'a helper that released needs no cleanup');
 });
+
+test('a restart waits for the cleanup of the helper before it', async () => {
+  const fake = cleanupSpawn();
+  const host = createScreenInputHost({ binary: () => 'C:/m/mixdog-computer.exe', spawn: fake.spawn, marker: 8 });
+  await host.start();
+  void host.kill();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fake.cleanups.length, 1);
+  const restarted = host.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fake.children.length, 1, 'no new helper while the cleanup runs');
+  fake.cleanups[0].emit('exit', 0);
+  await restarted;
+  assert.equal(fake.children.length, 2);
+});

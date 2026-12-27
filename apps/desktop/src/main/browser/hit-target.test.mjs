@@ -44,6 +44,18 @@ test("the event-time guard accepts the control's own label as the landing spot",
   assert.equal(otherLabel.listeners.size, 0, 'reading the outcome removes the listeners');
 });
 
+test('a consumed press may retire its target, but never activates the element underneath', () => {
+  for (const detached of [false, true]) {
+    const f = armedGuard();
+    assert.equal(f.fire([f.element]), 0);
+    if (detached) f.element.isConnected = false;
+    else f.element.getClientRects = () => [];
+    assert.equal(f.fire([{}], 'pointerup'), 1);
+    assert.equal(f.fire([{}], 'click'), 1);
+    assert.deepEqual(f.guard.call(f.element, 'token', true), { blocked: false });
+  }
+});
+
 test('an overlay covering a still-present target after a press is still blocked', () => {
   const f = armedGuard();
   f.fire([f.element]);
