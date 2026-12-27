@@ -1,23 +1,38 @@
 # Which tests earn their place
 
-Read before handing over added or changed tests, and when clearing old ones.
-Judge a test by what it asserts, not by its title.
+Read before writing or handing over a test, and when clearing old ones. Judge a
+test by what it asserts, not by its title.
 
-## Three questions
+## The bar
 
-1. Break the behaviour in your mind (a wrong value, a skipped effect, one done
-   twice). Does the test fail? If not, it proves nothing.
-2. Rework the inside and keep every observable result. Does it still pass? If
-   not, it guards the shape of the code.
-3. Would another test already fail on the first edit? Then this one is
-   dominated.
+Is what the test prevents worth preventing? At least one yes:
 
-Fails, passes, no: keep it. Anything else is one of the kinds below.
+1. **Would we drop our work to fix it?** Ordinary users meet it and cannot go
+   on: no start, a crash, a hang, a main function that does not work.
+2. **Is the harm large or hard to undo?** Lost or wrong data, money,
+   permissions, secrets, runaway work, stored formats, protocols between
+   versions, results that are silently wrong.
+3. **Did the same fault come back?** The history shows an earlier fix of the
+   same behaviour.
+
+Three times no: no permanent test, even if it is correct, fast and the only one
+of its kind. When you hesitate, take question 1 literally. Usually below the
+bar: looks, wording, order, focus and hover; remembered view settings; labels
+and side counts; empty and loading states; rare input or races with a harmless
+end; passed-on props and callbacks; what types or a schema guarantee; plain
+getters, defaults and conversions; refusals of input nobody can send; comfort
+of development scripts; tests of test helpers.
+
+## Does it prove anything
+
+Break the behaviour in your mind: the test must fail, and no other test already
+does. Rework the inside and keep every observable result: it must still pass.
 
 ## Kinds of junk
 
 | Kind               | How it shows                                                                                                                            | Do                                                                                     |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Below the bar      | Three times no above, whatever else speaks for it                                                                                       | Remove; a one-off check is the proof                                                   |
 | Cannot fail        | No assertion, a value compared with itself, "does not throw" where nothing throws, a check of what the test itself set up               | Remove                                                                                 |
 | Copied expectation | The tested code supplies its own expected value; a constant, default, export list or manifest written out a second time                 | Remove, or take the value from the requirement                                         |
 | Source or style    | Matches source text, a class name or a style value                                                                                      | Run the code instead; see the exception below                                          |

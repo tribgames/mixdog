@@ -24,7 +24,7 @@ app or device by hand is outside.
 
 Read the mode's procedure before acting.
 
-- **Write** — Add or change a test, also inside a fix or feature: `references/write.md`, which first decides whether one is needed
+- **Write** — Add or change a test, also inside a fix or feature: `references/write.md`, with the bar in `references/junk.md`; most changes are verified without a permanent test
 - **Check** — Before handing over or reviewing a change with tests: "Before handing over" in `references/write.md`, with `references/junk.md`
 - **Run** — Check a change while editing: below
 - **Diagnose** — A test fails, sometimes or always, only in a full run, only in CI, only on this machine: `references/diagnose.md`

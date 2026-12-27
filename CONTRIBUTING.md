@@ -30,9 +30,11 @@ request. Maintainers and automated dependency updates are always exempt.
 - **One problem per pull request.** Unrelated fixes, refactors, and formatting
   go in separate pull requests. Several small test fixes for the same cause go
   in one pull request, not one each.
-- **A test that fails before your change and passes after it.** Changes
-  without such a test are not merged unless a test is genuinely impossible;
-  then explain how you verified it.
+- **Proof that it works.** Say what you ran and what you saw, before and after
+  the change. A new test is welcome only when no test covers the failure yet
+  and we would drop our work to fix it, it loses data, money, permissions or
+  work, or it has come back before. Looks, wording and rare cases with a
+  harmless end get no test.
 - **The smallest change that fixes the problem.** Extra abstraction, defensive
   branches for cases nobody hits, and broad rewrites are not merged.
 - **Land one pull request before opening the next.** Don't open many at once;
@@ -49,13 +51,11 @@ may be ignored, and submissions that obviously skip your own review are closed.
 
 ## Before you open a pull request
 
-While you work, `npm test -- --changed` (and the same after
-`npm test --prefix apps/desktop`) runs only the tests your edits reach. Run the
-full commands below once, at the end:
+Run the tests your edits reach, and the type check. The full suite runs in CI:
 
 ```sh
-npm test
-npm test --prefix apps/desktop
+npm test -- --changed-since origin/main
+npm test --prefix apps/desktop -- --changed-since origin/main
 npm run typecheck --prefix apps/desktop
 ```
 

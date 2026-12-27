@@ -4,35 +4,31 @@ Read before adding or changing a test, also when it is only part of a fix.
 
 ## Does the change need one
 
-Search the existing tests for the behaviour first: by the function, command,
-message or screen it shows in, not only by file name. Then take the first line
-that applies:
+Verify every change, but proof is not a permanent test. A one-off check, a run
+or a picture proves most changes, and "no new test" is the normal result: say
+in one line what you checked and what you saw. One-off checks and reproductions
+live in a temp directory outside the repository, are never committed, and are
+deleted when the task ends.
+
+A test stays only above the bar in `references/junk.md`. Then search the
+existing tests for the behaviour, by the function, command, message or screen
+it shows in, and take the first line that applies:
 
 1. An existing test fails when the behaviour breaks → add nothing.
 2. An existing test owns the behaviour but misses this case → extend it.
 3. Nothing would catch the failure → write one test, at the strongest boundary
-   that reaches it, if you can name the behaviour it protects, the likely
-   mistake that breaks it and why today's tests miss that.
+   that reaches it.
 
 A test that needs an export, flag or hook only tests would use is at the wrong
 boundary: move it to one that exists.
 
-| Change                                               | Tests                                                                                      |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Fix of a real bug                                    | One regression test for the reported behaviour, always; extending the owner counts         |
-| New behaviour                                        | One per observable behaviour the requirement names (its success and its stated rejections) |
-| Refactor, rename, move                               | None; the existing tests must still pass unchanged                                         |
-| Removal                                              | None; delete the removed behaviour's tests, never assert the absence                       |
-| Docs, copy, style, config values, one line of wiring | None                                                                                       |
-
-No new test is a complete result: say in one line which test covers the change,
-or why none is needed.
-
-Only a test owning a lasting contract joins the suite and its CI lane.
-Reproductions, probes and one-off checks are scratch: they live in a temp
-directory outside the repository, are never committed, and are deleted when
-the task ends. A scratch reproduction that proves a bug becomes the
-regression test above or is deleted, never both kept.
+| Change                                   | Permanent tests                                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Fix of a bug                             | One regression test above the bar; below it none, the reproduction run before and after is the proof |
+| New behaviour                            | Above the bar: the way through it and its worst failure                                              |
+| Refactor, rename, move                   | None; the existing tests must still pass unchanged                                                   |
+| Removal                                  | None; delete the removed behaviour's tests, never assert the absence                                 |
+| Docs, copy, style, config values, wiring | None                                                                                                 |
 
 ## Steps
 
@@ -53,10 +49,10 @@ regression test above or is deleted, never both kept.
 
 ## Before handing over
 
-1. Put each added or changed test through the three questions and the kinds in
+1. Put each added or changed test through the bar and the kinds in
    `references/junk.md`; repair, merge or remove what fails. Remove an older
-   test only when the change removed its behaviour or the test now has a
-   stronger owner you name. Leave tests the change did not touch alone.
+   test only when the change removed its behaviour or a stronger test you name
+   owns it. Leave tests the change did not touch alone.
 2. Count the net new test lines (`git diff --numstat` against the change's
    base, plus untracked files; tests inside product files by hand) and hold
    them against the change. Tests that outweigh it are a reason to look again,
@@ -68,6 +64,6 @@ regression test above or is deleted, never both kept.
 
 ## Done when
 
-The focused file passes. A new regression test also failed before, and the
-report quotes both runs. The report gives the net test lines when tests were
-added.
+The change is verified. With a test: the focused file passes, a new regression
+test also failed before, and the report quotes both runs, the net test lines
+and which question of the bar the test answers.

@@ -41,7 +41,7 @@ fields; this file owns scope, order, and boundaries.
   `references/clear-tests.md` in place of §§3–4; §§1, 2 and 5–7 still hold.
   Its inventory is
   `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/inventory.mjs" <project-root>`
-  (read-only; `--json` for data). Both judge tests by the kinds in
+  (read-only; `--json` for data). Both judge tests by the bar and the kinds in
   `${MIXDOG_SKILL_DIR}/../test-suite/references/junk.md`.
 
 ## 2. Scope

@@ -22,10 +22,9 @@ At one named commit, in a record outside the repository, write down:
 - line and branch coverage for each product file, with the coverage command
   the project has. If it has none, do not install one unasked: the spot checks
   of step 5 then carry the proof, and the report says so;
-- the target: the user's number, else the least useful 20 percent of the tests
-  in scope with total coverage within 2 points of the baseline. Tell the user
-  and go on. The first easy finds are not the end; the target is. It never
-  outweighs what always stays.
+- the target: every test judged and none left below the bar; the user's number
+  if there is one. Tell the user and go on; the first easy finds are not the
+  end.
 
 Result: the numbers, the commands that gave them and the target are written.
 
@@ -43,54 +42,57 @@ Result: a list in which no test file is missing or named twice.
 
 ## 3. Judge, then look for layers
 
-Read each test in full with the code it exercises, and mark it keep, repair,
-merge or remove. Then look at the scope as a whole, because most of the volume
-is in layers, not single tests: several suites replaying one helper through
-mocks while a stronger one uses the real helper, whole files without one kept
-test, fixtures that outgrew their tests, exports only tests use. Name the owner
-of each contract, the one nearest to what the user or caller sees.
+Read each test in full with the code it exercises. Ask the bar first, then mark
+what is above it keep, repair, merge or remove. Then look at the scope as a
+whole, because much of the volume is in layers: several suites replaying one
+helper through mocks while a stronger one uses the real helper, fixtures that
+outgrew their tests, exports only tests use. Name the owner of each contract
+above the bar, the one nearest to what the user or caller sees.
 
 Merge tests that each pay for the same expensive start (process, page,
 database) when a failure still names its case.
 
-Result: every test has a mark, every contract an owner.
+Result: every test has a mark, every contract above the bar an owner.
 
 ## 4. Remove in batches, with a record
 
-Work scope by scope, the least valuable first. One line for each test removed,
-merged or repaired:
+Work scope by scope. One line for each test removed, merged or repaired:
 
 `file · test · action · kind of junk · test that owns the contract now`
 
-or, instead of the owner, "contract gone" with the evidence. No line, no
-removal. Update lists that name the files (CI routes, inventories).
+Below the bar, name what it was instead of an owner ("below the bar: wording"),
+one line with the count for a whole file; where the contract is gone, the
+evidence. No line, no removal. Update lists that name the files (CI routes,
+inventories).
 
 After each batch run the owners. Result: they pass, and the running total
 stands beside the target.
 
-## 5. Prove that nothing was lost
+## 5. Prove that what matters is still protected
 
-- **Coverage.** Same command as the baseline, compared file by file; a good
-  total can hide one file left without any test. Every loss is restored or has
-  its reason in the record.
+- **Main functions.** Each still has a test of the way through it and one of its
+  worst failure. One that has none is reported; write it only when asked.
+- **Coverage.** Same command as the baseline, compared file by file. A loss from
+  tests below the bar is expected; any other is restored or has its reason in
+  the record.
 - **Spot check.** For each assertion that moved to another test, and for a
-  sample of the removals in every scope: break the product code where the
+  sample of the removals that name an owner: break the product code where the
   removed test would have noticed (invert a check, leave out an effect), and
-  see a remaining test fail for that reason. None fails → restore the test.
-  Break only lines the removed tests reached, never the whole product; a
-  mutation tool the project has gets the same bounds. Break one thing at a
-  time, in a separate copy when others work in the tree, and undo exactly your
-  own edit.
-- **Second reader.** Someone who removed nothing in the scope compares the
-  record with the named owners.
+  see the owner fail for that reason. It does not → restore the test. Break
+  only lines the removed tests reached, one thing at a time, in a separate copy
+  when others work in the tree, and undo exactly your own edit; a mutation tool
+  the project has gets the same bounds.
+- **Second reader.** Someone who removed nothing in the scope checks the record
+  against the bar and the named owners.
 
 ## 6. Stop and report
 
-Stop at the target, or short of it when the record shows what each remaining
-candidate protects; report that gap as a number. Report tests, lines and
-coverage before and after with product lines apart, the kinds removed, the spot
-checks with their results, the defects found, and the contract tests you would
-drop but may not without the user's word.
+Stop when the target is met, or report the gap as a number with its reason.
+Report tests, lines and coverage before and after with product lines apart, the
+kinds removed, how many stay by each question of the bar, main functions
+without a test, the spot checks with their results, the defects found, and the
+contract tests above the bar you would drop but may not without the user's
+word.
 
 ## Staying clean
 
@@ -104,7 +106,7 @@ drop but may not without the user's word.
 - **Propose rules** for the project's own instructions (`AGENTS.md`,
   `CLAUDE.md`, `CONTRIBUTING*`) and add them once the user agrees. Few, and
   only what the clearing found:
-  - which changes get a test and which get none;
+  - the bar, and which changes get no test;
   - the owning test file or directory of each area;
   - the kinds found here, each with one real example;
   - a budget for net new test lines, reported as a warning; a hard limit makes
