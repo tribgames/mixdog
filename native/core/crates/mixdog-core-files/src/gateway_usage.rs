@@ -176,14 +176,18 @@ fn service_tier(provider_out: &Value, usage: &Value) -> Option<String> {
     clean_string(get(provider_out, "serviceTier")).or_else(|| clean_string(get(usage, "raw").and_then(|raw| raw.get("service_tier"))))
 }
 
-/// The service tier a request was sent with: the one its result names, else the route's, whose `ultrafast` counts only
-/// while the route is fast.
+/// The service tier a request was sent with: the one its result names, else the one the provider's request carries for the
+/// route. Vertex AI sends the tier parameter; every other provider sends a tier only while the route is fast, whatever tier
+/// an earlier choice left in the parameters.
 fn sent_tier(route: &Value, provider_out: &Value) -> Option<String> {
+    let asked = get(route, "modelParameters").and_then(|parameters| parameters.get("serviceTier")).and_then(Value::as_str).unwrap_or("");
     let fast = get(route, "fast") == Some(&Value::Bool(true));
-    let of_route = || clean_string(get(route, "modelParameters").and_then(|parameters| parameters.get("serviceTier")));
-    clean_string(get(provider_out, "requestServiceTier"))
-        .or_else(|| of_route().map(|tier| mixdog_js::js_to_lowercase(&tier)).filter(|tier| fast || tier != "ultrafast"))
-        .or_else(|| fast.then(|| "fast".to_owned()))
+    let of_route = || match get(route, "provider").and_then(Value::as_str) {
+        Some("vertex-ai") => Some(asked.to_lowercase()).filter(|tier| matches!(tier.as_str(), "flex" | "priority")),
+        Some("openai" | "openai-oauth") => fast.then(|| if asked == "ultrafast" { "ultrafast" } else { "priority" }.to_owned()),
+        _ => fast.then(|| "fast".to_owned()),
+    };
+    clean_string(get(provider_out, "requestServiceTier")).or_else(of_route)
 }
 
 /// `usageCostUsd(routeInfo, providerOut)`.
@@ -440,9 +444,11 @@ mod tests {
         let ultrafast = json!({ "serviceTier": "ultrafast" });
         for (route, answer, inclusive, tier) in [
             (json!({ "provider": "openai-oauth", "model": "m" }), usage.clone(), true, None),
-            (json!({ "provider": "openai-oauth", "model": "m", "fast": true }), usage.clone(), true, Some("fast")),
+            (json!({ "provider": "openai-oauth", "model": "m", "fast": true }), usage.clone(), true, Some("priority")),
             (json!({ "provider": "openai-oauth", "model": "m", "fast": true, "modelParameters": ultrafast }), usage.clone(), true, Some("ultrafast")),
             (json!({ "provider": "openai-oauth", "model": "m", "fast": false, "modelParameters": ultrafast }), usage.clone(), true, None),
+            (json!({ "provider": "openai", "model": "m", "fast": false, "modelParameters": { "serviceTier": "priority" } }), usage.clone(), true, None),
+            (json!({ "provider": "anthropic-oauth", "model": "m", "fast": true }), usage.clone(), false, Some("fast")),
             (json!({ "provider": "vertex-ai", "model": "m", "modelParameters": { "serviceTier": "Flex" } }), usage.clone(), true, Some("flex")),
             (json!({ "provider": "anthropic-oauth", "model": "m" }), json!({ "usage": {}, "requestServiceTier": "priority" }), false, Some("priority")),
         ] {

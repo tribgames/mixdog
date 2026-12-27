@@ -173,6 +173,30 @@ fn imported_records_and_days_with_a_legacy_total_are_left_as_they_are() {
 }
 
 #[tokio::test]
+async fn a_route_that_cannot_be_read_is_left_out_and_nothing_is_corrected_before_the_history_is_imported() {
+    let tokens = mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    let long = |id: &str, model: &str, rates: &str| record(id, 0, ["grok-oauth", model, "lead"], [250_000, 0, 0, 0], Some(2.0), "subscription", rates);
+    let mut rows =
+        vec![long("wrong", "grok-4.7-build-fast", GROK_LONG_WRONG), search("twin", 1, "a", "", 1_000), search("own", 2, "a", "native-web-search", 1_000)];
+    rows.extend(["", "null", "{"].map(|rates| long(&format!("damaged-{rates}"), "grok-4.7-build-fast", rates)));
+    drop(ledger(dir.path(), &rows));
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("INSERT INTO usage_routes (signature) VALUES ('{}')", []).unwrap();
+    let cost = || conn.query_row("SELECT ROUND(SUM(cost_usd),6) FROM usage_events", [], |r| r.get::<_, f64>(0)).unwrap();
+    let before = cost();
+
+    let writer = UsageWriter::open(tokens.sqlite_writer_thread, tokens.maintenance_io, &path).unwrap();
+    let reader = UsageReader::new(&path, tokens.interactive_io, tokens.maintenance_io);
+    for (through, corrected) in [(NOON - 1, 0.0), (NOON, -0.5 - 0.0052)] {
+        conn.execute("INSERT OR REPLACE INTO metadata VALUES ('importedThrough',?1)", [through.to_string()]).unwrap();
+        correct_once(Arc::downgrade(&writer), reader.clone(), NOON).await.unwrap();
+        assert!((cost() - before - corrected).abs() < 1e-6, "imported through {through}: {} -> {}", before, cost());
+    }
+}
+
+#[tokio::test]
 async fn a_ledger_is_corrected_once_in_steps_and_goes_on_after_an_interruption() {
     let tokens = mixdog_rt::testing::tokens();
     let dir = tempfile::tempdir().unwrap();
@@ -188,7 +212,7 @@ async fn a_ledger_is_corrected_once_in_steps_and_goes_on_after_an_interruption()
     let last = count - 1;
     let (twin, own) = (format!("twin-{last}"), format!("own-{last}"));
     let counted = |id: &str| (format!("share:row:{:015}:{id}", NOON + last), json!({ "turn": "t", "request": true, "used": ["x"] }).to_string());
-    for (key, value) in [counted(&twin), counted(&own)] {
+    for (key, value) in [counted(&twin), counted(&own), ("importedThrough".to_owned(), NOON.to_string())] {
         conn.execute("INSERT INTO metadata VALUES (?1,?2)", [key, value]).unwrap();
     }
     let first = plan(&conn).unwrap();

@@ -315,6 +315,8 @@ impl Build {
         match (result, flight) {
             (Ok(snapshot), Some(flight)) if !flight.stale => match apply(conn, &snapshot, &flight.late) {
                 Ok(Applied::Done(true)) => self.finish(),
+                // Another process on this ledger may have built the rest.
+                Ok(Applied::Stale) if sums_complete(conn).unwrap_or(false) => self.finish(),
                 Ok(_) => {}
                 Err(_) => self.blocked = true,
             },
@@ -700,5 +702,24 @@ impl UsageWriter {
     pub(crate) fn correct(&self, step: Vec<Correction>, last: bool) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let queued = self.enqueue(|reply| Command::Correct { step, last, reply });
         async move { queued?.await? }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sums_another_process_finished_end_the_waiting() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        prepare(&mut conn).unwrap();
+        conn.execute("UPDATE usage_session_days_state SET complete=0,next=0", []).unwrap();
+        let snapshot = aggregate_batch(&conn, 0, 1).unwrap();
+        while !crate::sums::build_sums_step(&mut conn, 1).unwrap() {}
+        let (waiter, waiting) = reply();
+        let mut build = Build { complete: false, flight: Some(Flight { late: Vec::new(), stale: false }), blocked: false, waiters: vec![waiter] };
+        build.built(&mut conn, Ok(snapshot));
+        assert!(build.complete);
+        waiting.await.unwrap();
     }
 }

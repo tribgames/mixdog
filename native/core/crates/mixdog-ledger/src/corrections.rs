@@ -203,12 +203,14 @@ struct Source<'a> {
 impl<'a> Source<'a> {
     fn read(conn: &'a Connection) -> Result<Self> {
         let mut routes = Vec::new();
-        let mut stmt = conn.prepare("SELECT id,signature FROM usage_routes WHERE json_extract(signature,'$[6]')='live' ORDER BY id")?;
+        let mut stmt = conn.prepare("SELECT id,signature FROM usage_routes ORDER BY id")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let signature: String = row.get(1)?;
-            let parts: Vec<Value> = serde_json::from_str(&signature)?;
-            let rates = parts.get(5).and_then(Value::as_str).map(serde_json::from_str).transpose()?.unwrap_or_default();
+            // A route that cannot be read has its records left alone.
+            let Ok(parts) = serde_json::from_str::<Vec<Value>>(&signature) else { continue };
+            let rates = parts.get(5).and_then(Value::as_str).map_or_else(|| Ok(Map::new()), serde_json::from_str);
+            let (Ok(rates), Some("live")) = (rates, parts.get(6).and_then(Value::as_str)) else { continue };
             routes.push(Route { id: row.get(0)?, signature: signature.into(), parts, rates });
         }
         let imported = conn
@@ -379,7 +381,7 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<()> {
             }
             counted.usd = Some(priced.unwrap_or(0.0));
         })?;
-        if priced.is_none() && counts_a_session(signature)? {
+        if priced.is_none() && counts_a_session(signature) {
             *uncounted.entry((record.day.clone(), record.session)).or_default() += record.input + record.output + record.cache_read + record.cache_write;
         }
         touched.insert((record.session, record.day));
@@ -408,11 +410,11 @@ fn rewrite<'a>(tx: &Transaction, id: &[u8], record: &Kept, signature: &'a str, c
     Ok(())
 }
 
-/// Whether a live record of the route has a part in its session's row of `day_sessions`.
-fn counts_a_session(signature: &str) -> Result<bool> {
-    let parts: Vec<Value> = serde_json::from_str(signature)?;
+/// Whether a live record of the route has a part in its session's row of `day_sessions`; one that cannot be read may have.
+fn counts_a_session(signature: &str) -> bool {
+    let parts: Vec<Value> = serde_json::from_str(signature).unwrap_or_default();
     let text = |index: usize| parts.get(index).and_then(Value::as_str);
-    Ok(text(4) != Some(NO_USAGE_COST_SOURCE) && is_conversation_source(text(3)))
+    text(4) != Some(NO_USAGE_COST_SOURCE) && is_conversation_source(text(3))
 }
 
 /// Takes the tokens given out of the sessions of their days, and a session out of a day that counts nothing of it any more.
@@ -428,7 +430,7 @@ fn uncount_sessions(tx: &Transaction, uncounted: &BTreeMap<(String, i64), f64>) 
             let mut rows = stmt.query(params![session, day])?;
             while let Some(row) = rows.next()? {
                 let signature: String = row.get(0)?;
-                if counts_a_session(&signature)? {
+                if counts_a_session(&signature) {
                     counted = true;
                     break;
                 }
@@ -444,11 +446,12 @@ fn uncount_sessions(tx: &Transaction, uncounted: &BTreeMap<(String, i64), f64>) 
     Ok(())
 }
 
-/// Corrects the ledger unless that is done; a ledger that is closed meanwhile is gone on with when it is opened again.
+/// Corrects the ledger unless that is done; a ledger that is closed meanwhile is gone on with when it is opened again. One
+/// whose earlier history is not imported whole waits for a later start: which days that has a part in is not known yet.
 pub(crate) async fn correct_once(writer: Weak<UsageWriter>, reader: Arc<UsageReader>, now_ms: i64) -> Result<()> {
-    let Some(asked) = writer.upgrade().map(|writer| (writer.note(DONE), writer.sums_built())) else { return Ok(()) };
-    let (done, sums) = asked;
-    if done.await?.is_some() {
+    let Some(asked) = writer.upgrade().map(|writer| (writer.note(DONE), writer.history_state(), writer.sums_built())) else { return Ok(()) };
+    let (done, history, sums) = asked;
+    if done.await?.is_some() || !history.await?.complete() {
         return Ok(());
     }
     sums.await?;
