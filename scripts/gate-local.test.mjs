@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { waitForExit } from './lib/wait-for-exit.mjs';
 import { waitForFile } from './lib/wait-for-file.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -253,5 +254,5 @@ setInterval(() => {}, 1000);
   starter.kill('SIGKILL');
   // The pipe closes with the last process that holds it, the gate included.
   await closed;
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  await waitForExit(pid);
 });

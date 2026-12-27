@@ -4,9 +4,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { IN_PLACE_ENV, PLACES_DIR_ENV } from './test-places.mjs';
 import { starters } from './test-run-owner.mjs';
+import { waitForExit } from './wait-for-exit.mjs';
 import { waitForFile } from './wait-for-file.mjs';
 
 const RUNNER_URL = new URL('./run-node-tests.mjs', import.meta.url).href;
@@ -44,17 +44,6 @@ await runNodeTests(['--test'], [${JSON.stringify(file)}]);`;
   return { dir, env, started, go, args: ['--input-type=module', '-e', script] };
 }
 
-async function ended(pid) {
-  for (;;) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return;
-    }
-    await delay(50);
-  }
-}
-
 const startedPid = async (path) => {
   await waitForFile(path, 60_000);
   return Number(await readFile(path, 'utf8'));
@@ -78,5 +67,5 @@ test('the test files of a run end with it when the runner itself is killed', asy
   const run = spawn(process.execPath, args, { cwd: dir, env, stdio: 'ignore' });
   const pid = await startedPid(started);
   run.kill('SIGKILL');
-  await ended(pid);
+  await waitForExit(pid);
 });
