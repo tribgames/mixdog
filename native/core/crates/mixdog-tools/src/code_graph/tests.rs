@@ -2228,8 +2228,18 @@ fn every_public_call_emits_one_row_refusals_included() {
         }
         if refused {
             let staged: u64 = [
-                "queue_ms", "query_ms", "root_wait_ms", "inventory_ms", "cache_load_ms", "parse_ms", "link_ms", "assemble_ms", "admission_ms", "prune_ms",
-                "wrap_ms", "other_ms",
+                "queue_ms",
+                "query_ms",
+                "root_wait_ms",
+                "inventory_ms",
+                "cache_load_ms",
+                "parse_ms",
+                "link_ms",
+                "assemble_ms",
+                "admission_ms",
+                "prune_ms",
+                "wrap_ms",
+                "other_ms",
             ]
             .into_iter()
             .map(ms)

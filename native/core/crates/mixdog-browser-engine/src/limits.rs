@@ -31,7 +31,6 @@ pub const READ_MAX_CHARS: usize = 30_000;
 pub const EVALUATE_DEFAULT_CHARS: usize = 12_000;
 pub const MAX_EVALUATE_SCRIPT_CHARS: usize = 100_000;
 pub const DOWNLOAD_ATTACH_MAX_BYTES: u64 = 8 * 1024 * 1024;
-pub const MAX_CHILD_CDP_SESSIONS: usize = 64;
 pub const MAX_PRINTED_PDF_BYTES: u64 = 100 * 1024 * 1024;
 pub const EXTRACT_DEFAULT_LIMIT: usize = 50;
 pub const EXTRACT_MAX_LIMIT: usize = 200;

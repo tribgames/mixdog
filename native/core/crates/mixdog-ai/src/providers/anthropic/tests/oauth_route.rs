@@ -3,7 +3,6 @@
 //! and the catalog that survives a failed listing. Expectations are written out in the tests.
 
 use mixdog_core_api::domain::provider::MessageSource;
-use mixdog_core_api::domain::provider::ModelListing;
 
 use super::*;
 use crate::claude_floors;

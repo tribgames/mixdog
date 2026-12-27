@@ -20,7 +20,6 @@ use compact_support::NoVars;
 use compact_support::PreviewArchive;
 use compact_support::Rows;
 use compact_support::replay_owner;
-use mixdog_agent::boundary::ContextReading;
 use mixdog_agent::compact::compactor::CompactorConfig;
 use mixdog_agent::compact::compactor::FreshCompactor;
 use mixdog_agent::compact::compactor::FreshParts;

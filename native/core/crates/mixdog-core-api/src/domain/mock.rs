@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -78,6 +79,7 @@ use super::process::ProcessEvent;
 use super::process::ProcessExit;
 use super::process::ProcessInfo;
 use super::process::ProcessManager;
+use super::process::ProcessQueue;
 use super::process::PtySize;
 use super::process::SpawnRequest;
 use super::process::SpawnedProcess;
@@ -871,11 +873,27 @@ impl MockProc {
 pub struct MockProcessManager {
     procs: Mutex<HashMap<ProcessHandle, MockProc>>,
     next_pid: AtomicU32,
+    spawn_full: AtomicBool,
+    input_full: AtomicBool,
+}
+
+impl MockProcessManager {
+    /// Fills `queue` for good: later admissions to it answer `Overloaded`.
+    pub fn saturate(&self, queue: ProcessQueue) {
+        match queue {
+            ProcessQueue::Spawn => &self.spawn_full,
+            ProcessQueue::Input => &self.input_full,
+        }
+        .store(true, Ordering::Relaxed);
+    }
 }
 
 #[async_trait]
 impl ProcessManager for MockProcessManager {
     async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+        if self.spawn_full.load(Ordering::Relaxed) {
+            return Err(ProcessError::Overloaded { queue: ProcessQueue::Spawn });
+        }
         let mut procs = lock(&self.procs);
         if procs.get(&request.handle).is_some_and(|p| p.info.exit.is_none()) {
             return Err(ProcessError::HandleInUse);
@@ -917,6 +935,9 @@ impl ProcessManager for MockProcessManager {
         let proc = procs.get_mut(handle).ok_or(ProcessError::UnknownHandle)?;
         if !proc.stdin_open {
             return Err(ProcessError::StdinClosed);
+        }
+        if self.input_full.load(Ordering::Relaxed) {
+            return Err(ProcessError::Overloaded { queue: ProcessQueue::Input });
         }
         let stream = if proc.info.pty.is_some() { OutputStream::Pty } else { OutputStream::Stdout };
         proc.push_output(stream, bytes);
