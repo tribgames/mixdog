@@ -6,6 +6,7 @@ import React, { act } from 'react';
 import { publishAutoEffort } from '../auto-effort-store.ts';
 import i18n from '../i18n.ts';
 import { __resetMobileBackForTest } from '../mobile-back.ts';
+import { _forgetStatsForTest, setStatsSharing } from '../shared-stats.ts';
 import {
   FOLLOWS_MAIN,
   LEAD,
@@ -59,7 +60,9 @@ async function open(t, { page, later = 0, loading = false, phone = false, ...opt
   await settled();
   if (page) await goTo(page, later);
   const texts = (selector) => all(selector).map(({ textContent }) => textContent.replaceAll('\n', ' ').trim());
-  return { host, opened, toasts, document, window, all, texts, click, goTo, text: () => document.body.textContent };
+  const close = () => act(async () => root.render(null));
+  const text = () => document.body.textContent;
+  return { host, opened, toasts, document, window, all, texts, click, goTo, close, text };
 }
 const week = (over) => ({
   answers: { 7: { figures: sharedFigures(7, over) }, 30: { figures: sharedFigures(30, over) } },
@@ -172,6 +175,126 @@ test('one period is read once, and another only when it is chosen', async (t) =>
   assert.equal(host.asked.length, 2);
 });
 
+test('what is held stands at once, and the newest takes its place without a new page', async (t) => {
+  let answer;
+  const answers = { 7: new Promise((resolve) => (answer = resolve)) };
+  const { share } = sharedFigures();
+  const rows = share.all.rows.slice(0, 1);
+  const options = { answers, kept: { 7: sharedFigures(7, { share: { all: { rows } } }) }, page: 'Share' };
+  const { all, texts } = await open(t, options);
+  assert.equal(texts('.pubstats-name > b').length, 1);
+  const [scroller] = all('.pubstats-scroll');
+  scroller.scrollTop = 40;
+  await act(async () => answer({ figures: sharedFigures() }));
+  assert.equal(texts('.pubstats-name > b').length, share.all.rows.length);
+  assert.equal(all('.pubstats-scroll')[0], scroller);
+  assert.equal(scroller.scrollTop, 40);
+});
+
+test('the newest that is what is held, or a server out of reach, changes nothing', async (t) => {
+  for (const [what, answer] of [
+    ['the same', { figures: sharedFigures() }],
+    ['out of reach', { unreachable: true }],
+  ]) {
+    await t.test(what, async (each) => {
+      let tell;
+      const answers = { 7: new Promise((resolve) => (tell = resolve)) };
+      const { document, window } = await open(each, { answers, kept: { 7: sharedFigures() }, page: 'Share' });
+      const changes = [];
+      const seen = new window.MutationObserver((found) => changes.push(...found));
+      seen.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      await act(async () => tell(answer));
+      seen.disconnect();
+      assert.equal(changes.length, 0);
+      assert.equal(document.querySelectorAll('.pubstats-empty').length, 0);
+    });
+  }
+});
+
+test('nothing is asked again while the window stays open', async (t) => {
+  const timers = [];
+  const { host, window, document, goTo } = await open(t);
+  window.setInterval = (...args) => timers.push(args);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  for (const [target, name] of [
+    [document, 'visibilitychange'],
+    [window, 'focus'],
+    [window, 'online'],
+  ]) {
+    await act(async () => target.dispatchEvent(new window.Event(name)));
+  }
+  await goTo('Combinations');
+  assert.deepEqual([host.asked.length, timers.length], [1, 0]);
+});
+
+const seconds = (t, count) => act(async () => t.mock.timers.tick(count * 1000));
+/** Lets `count` times three seconds pass, each with its answer. */
+async function rounds(t, count) {
+  for (let round = 0; round < count; round++) await seconds(t, 3);
+}
+
+test('after joining it fills by itself once the first report is in the file, and asks no more', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answers = { 7: {} };
+  const { host, texts } = await open(t, { loading: true, answers, awaits: 'report' });
+  const filled = () => texts('.pubstats-menu button').length > 1;
+  await rounds(t, 3);
+  assert.deepEqual([host.asked.length, filled()], [1, false], 'nothing is asked before the report is taken');
+  host.awaits = 'file';
+  await rounds(t, 2);
+  assert.deepEqual([host.asked.length, filled()], [2, false]);
+  answers[7] = { figures: sharedFigures() };
+  await seconds(t, 2);
+  assert.equal(filled(), false);
+  await seconds(t, 1);
+  assert.deepEqual([host.asked.length, filled()], [3, true]);
+  // The file came in the middle of the days before; the next one has them all.
+  const { share } = sharedFigures();
+  answers[7] = { figures: sharedFigures(7, { share: { ...share, all: { rows: share.all.rows.slice(0, 1) } } }) };
+  await rounds(t, 6);
+  assert.equal(host.asked.length, 5, 'it ends with one that stays the same');
+});
+
+test('after joining it stops asking once the core awaits nothing more, and when it is closed', async (t) => {
+  await t.test('awaits nothing more', async (each) => {
+    each.mock.timers.enable({ apis: ['setTimeout'] });
+    const { host } = await open(each, { loading: true, awaits: 'file' });
+    await rounds(each, 3);
+    assert.equal(host.asked.length, 4, 'the same figures are no end');
+    host.awaits = undefined;
+    await rounds(each, 5);
+    assert.equal(host.asked.length, 5);
+  });
+  await t.test('closed', async (each) => {
+    each.mock.timers.enable({ apis: ['setTimeout'] });
+    const { host, close } = await open(each, { loading: true, awaits: 'file' });
+    await close();
+    await rounds(each, 3);
+    assert.equal(host.asked.length, 1);
+  });
+});
+
+test('who joins while the window stands open sees it fill as well', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(_forgetStatsForTest);
+  const answers = { 7: {} };
+  let joined = false;
+  const { host, texts } = await open(t, { loading: true, answers });
+  host.invokeCapability = async () => ({ value: { offered: true, joined } });
+  await act(() => setStatsSharing(false));
+  await rounds(t, 3);
+  assert.equal(host.asked.length, 1, 'an ordinary opening asks once');
+  joined = true;
+  host.awaits = 'file';
+  answers[7] = { figures: sharedFigures() };
+  await act(() => setStatsSharing(true));
+  await rounds(t, 2);
+  assert.ok(texts('.pubstats-menu button').length > 1);
+  assert.equal(host.asked.length, 2);
+  await rounds(t, 4);
+  assert.equal(host.asked.length, 3);
+});
+
 test('while it loads every page has its places, and no word or colour of the placeholders', async (t) => {
   const never = new Promise(() => {});
   const { all, click, document } = await open(t, { loading: true, answers: { 7: never, 30: never } });
@@ -209,6 +332,7 @@ test('a page without any figure is not in the menu until it has one', async (t) 
   const { texts } = await open(t, week(nothing));
   assert.deepEqual(texts('.pubstats-menu button'), ['Dashboard']);
   assert.deepEqual(texts('.pubstats-menu h3'), []);
+  assert.deepEqual(texts('.pubstats-room'), ['Collecting data']);
 });
 
 test('before the first figures there is the dashboard alone', async (t) => {
@@ -610,6 +734,25 @@ test('Value over time, some missing: a line begins with its first day and no mis
   const starts = ways.map((way) => Number(/^M([\d.]+)/.exec(way)[1])).sort((a, b) => a - b);
   assert.equal(starts[0], 38);
   assert.ok(starts[1] > 200);
+});
+
+test('Value over time: the changes of a day are told in one label, equal ones once', async (t) => {
+  const levels = { plus: [26, 31, 40], pro: [26, 31, 31], max: [25, 30, 30] };
+  const value = Object.entries(levels).map(([tier, [was, then, now]]) => ({
+    ...{ provider: 'openai', tier, usd: 20, factor: then, move: 0 },
+    course: Array.from({ length: 30 }, (_, day) => (day < 10 ? was : day < 20 ? then : now)),
+  }));
+  const { all } = await open(t, { page: 'Value over time', ...week({ value }) });
+  const told = all('.pubstats-chart > p').map((label) => ({
+    dates: wordsOf(label, 'span').length,
+    lines: wordsOf(label, 'b'),
+    front: wordsOf(label, 'b[data-front]'),
+  }));
+  assert.deepEqual(told, [
+    { dates: 1, lines: ['26× → 31×', '25× → 30×'], front: ['26× → 31×'] },
+    { dates: 1, lines: ['31× → 40×'], front: ['31× → 40×'] },
+  ]);
+  assert.equal(all('.pubstats-chart circle[r="3.5"]').length, 4);
 });
 
 for (const [page, kind, name] of [

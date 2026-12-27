@@ -619,11 +619,12 @@ fn pid_file_in_code_page(data: &Path, pid: u32, started: u64, port: u16) {
 }
 
 /// A runtime whose `pg_ctl` is a stand-in that takes none of its arguments and exits at once with an error.
+/// `choice` refuses the arguments at once; `ping` would first ask the network for a host named `start`.
 fn runtime_with_failing_pg_ctl(dir: &Path) -> PgRuntime {
     let runtime = PgRuntime::new(dir.join("runtime"));
     let image = runtime.bin("pg_ctl");
     std::fs::create_dir_all(image.parent().unwrap()).unwrap();
-    std::fs::copy(if cfg!(windows) { r"C:\Windows\System32\PING.EXE" } else { "/bin/sleep" }, &image).unwrap();
+    std::fs::copy(if cfg!(windows) { r"C:\Windows\System32\choice.exe" } else { "/bin/sleep" }, &image).unwrap();
     runtime
 }
 
@@ -1305,18 +1306,19 @@ async fn a_conf_the_rust_core_made_or_started_keeps_its_settings() {
     let edited_after_150 = format!("{made_by_150}work_mem = 16MB\n");
     // A Node conf without v3 and v4, a user's line after its v2, and the V5 block 1.5.0 appended at its first start.
     let older_started_by_150 = format!("{INITDB_CONF}{BASE_145}{V2_145}work_mem = 16MB\n{V5_150}");
-    for linux in [false, true] {
-        for kept in [&made_by_150, &edited_after_150, &older_started_by_150] {
-            let dir = tempfile::tempdir().unwrap();
-            let data = pgdata(dir.path());
-            std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
-            std::fs::write(data.join("postgresql.conf"), kept).unwrap();
-            let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, linux, false).await.err().expect("no pg_ctl to start");
-            assert!(failed.message().contains("pg_ctl start failed"), "the start got past the reconcile: {}", failed.message());
-            assert_eq!(&std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), kept, "linux={linux}");
-            assert!(!data.join("postgresql.conf.bak").exists(), "linux={linux}: not rewritten");
-        }
-    }
+    // Side by side: Windows takes two seconds to tell each start that its port is free.
+    let start = async |linux: bool, kept: &String| {
+        let dir = tempfile::tempdir().unwrap();
+        let data = pgdata(dir.path());
+        std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
+        std::fs::write(data.join("postgresql.conf"), kept).unwrap();
+        let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, linux, false).await.err().expect("no pg_ctl to start");
+        assert!(failed.message().contains("pg_ctl start failed"), "the start got past the reconcile: {}", failed.message());
+        assert_eq!(&std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), kept, "linux={linux}");
+        assert!(!data.join("postgresql.conf.bak").exists(), "linux={linux}: not rewritten");
+    };
+    let kept = [&made_by_150, &edited_after_150, &older_started_by_150];
+    futures::future::join_all([false, true].into_iter().flat_map(|linux| kept.map(|kept| start(linux, kept)))).await;
 
     let made_by_145 = format!("{INITDB_CONF}{BASE_145}{V2_145_LINUX}{V3_145}{V4_145}");
     assert_eq!(reconcile_conf_text(&made_by_145, true), Some(format!("{made_by_145}{V5_150}")));

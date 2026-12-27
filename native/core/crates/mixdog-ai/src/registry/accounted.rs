@@ -262,7 +262,7 @@ fn admitted(mut stages: mixdog_core_api::domain::provider::SendStages) -> mixdog
 pub struct Scope {
     /// `opts.usageSessionId || opts.sessionId`: the session whose spend this is.
     pub session_id: Option<String>,
-    /// `session.sourceType || opts.sourceType || opts.requestKind`.
+    /// `opts.sourceType || opts.requestKind || session.sourceType`.
     pub source_type: String,
     pub owner_session_id: Option<String>,
     /// `session.routeFallbackPrimary` while the session stands on `provider`.

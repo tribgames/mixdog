@@ -6353,7 +6353,11 @@ export type SharedStatsQuery = {
 /**
  * Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.
  */
-period?: number, };
+period?: number,
+/**
+ * Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.
+ */
+held: boolean, };
 
 /**
  * One question a command waits on.
@@ -6949,6 +6953,11 @@ keychain?: SshKeychainIssue, };
 export type SshUpdateSettingsParams = { id: string, settings: SshHostSettings, };
 
 /**
+ * `report`: the server has not taken the first report yet. `file`: it just has, and the published figures are about to follow.
+ */
+export type StatsAwaits = "report" | "file";
+
+/**
  * Params of `stats/getSharedStats`.
  */
 export type StatsGetSharedStatsParams = { threadId?: ThreadId, input: SharedStatsQuery, };
@@ -7010,7 +7019,11 @@ asked: boolean,
 /**
  * Since when it takes part; absent when it does not.
  */
-since?: number, };
+since?: number,
+/**
+ * What is still on its way in the first two minutes after joining.
+ */
+awaits?: StatsAwaits, };
 
 /**
  * Params of `statusline/read`.

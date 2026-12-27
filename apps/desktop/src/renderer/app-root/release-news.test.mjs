@@ -472,6 +472,7 @@ test('closing the popup brings the question about the statistics in its place, a
     [...document.querySelectorAll('.stats-promises li')].map((promise) => promise.textContent),
     [
       'Personal details, conversations, code and files are not collected.',
+      'Your usage of the last 7 days is included right away.',
       'Everything collected can be seen in the statistics.',
       'You can turn it off in Settings at any time.',
     ]

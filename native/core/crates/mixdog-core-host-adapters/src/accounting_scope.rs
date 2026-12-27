@@ -4,7 +4,8 @@
 //! Node's `accountProviderSend` (`usage-accounting.mjs:55-79`) reads the send's `opts.session`:
 //!
 //! - `sessionId = opts.usageSessionId || opts.sessionId || opts.session.id`;
-//! - `sourceType = session.sourceType || opts.sourceType || opts.requestKind || ''`;
+//! - `sourceType = opts.sourceType || opts.requestKind || session.sourceType || ''`: a title or a summary that names its session
+//!   is told apart from the session's own requests (Node had the session's first);
 //! - the owner = `session.ownerSessionId || session.parentSessionId`, else that of the session the request states ([`spend_owner`]);
 //! - the route-fallback primary = `session.routeFallbackPrimary` while `session.provider` is the
 //!   provider the send goes to.
@@ -42,6 +43,21 @@ pub fn spend_owner(sessions: &dyn SessionHeaders, session: &str) -> String {
     sessions.header(session).as_deref().and_then(owner_of).unwrap_or_else(|| session.to_owned())
 }
 
+/// The agent whose work a session with `header` is, for the shared statistics; none for a bot's.
+pub fn role_of(header: &Header) -> Option<String> {
+    let is = |key: &str, value: &str| header.get(key).and_then(Value::as_str) == Some(value);
+    let agent = text(header, "agent")?;
+    let id = text(header, "id").unwrap_or_default();
+    // Mixy's chats, rooms and runs carry the Lead's id, and are not the Lead's work.
+    let bot = || {
+        agent_id_of_home_session(&id).is_some()
+            || room_member_of_session(&id).is_some()
+            || text(header, "sourceName").is_some_and(|name| name.starts_with("agent:"))
+    };
+    let counts = if agent == "lead" { is("sourceType", "lead") && !is("owner", "agent") && !bot() } else { is("owner", "agent") };
+    counts.then_some(agent)
+}
+
 /// What the shared statistics count a send by: the agent it runs for, its effort and its task. None for a send that is
 /// nobody's work (a title, a summary) and for a bot's; whose agent is not a built-in one, or whose model nobody knows, is
 /// told where the day is summed.
@@ -61,19 +77,7 @@ fn share_tag(header: Option<&Header>, options: &RequestOptions) -> Option<ShareT
         helper.to_owned()
     } else {
         let header = header?;
-        let is = |key: &str, value: &str| header.get(key).and_then(Value::as_str) == Some(value);
-        let agent = text(header, "agent")?;
-        let id = text(header, "id").unwrap_or_default();
-        // Mixy's chats, rooms and runs carry the Lead's id, and are not the Lead's work.
-        let bot = || {
-            agent_id_of_home_session(&id).is_some()
-                || room_member_of_session(&id).is_some()
-                || text(header, "sourceName").is_some_and(|name| name.starts_with("agent:"))
-        };
-        let counts = if agent == "lead" { is("sourceType", "lead") && !is("owner", "agent") && !bot() } else { is("owner", "agent") };
-        if !counts {
-            return None;
-        }
+        let agent = role_of(header)?;
         // A header from before each route had its own choice says only that the adjustment was wanted.
         auto = EffortAuto::resolve(header, true).is_auto();
         agent
@@ -116,9 +120,10 @@ impl SendScope for HeaderScope {
         Scope {
             share: share.map(|share| ShareTag { thread: session_id.clone().unwrap_or_default(), ..share }),
             session_id,
-            source_type: from_header("sourceType")
-                .or_else(|| options.source_type.clone().filter(|s| !s.is_empty()))
-                .or_else(|| options.request_kind.clone().filter(|s| !s.is_empty()))
+            source_type: [&options.source_type, &options.request_kind]
+                .into_iter()
+                .find_map(|stated| stated.clone().filter(|s| !s.is_empty()))
+                .or_else(|| from_header("sourceType"))
                 .unwrap_or_default(),
             owner_session_id: header.and_then(owner_of).or_else(|| {
                 let stated = options.usage_owner_session_id.as_deref().filter(|s| !s.is_empty())?;

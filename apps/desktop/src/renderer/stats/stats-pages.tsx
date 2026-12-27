@@ -11,6 +11,7 @@ import { PlanFlow, Rod, Spark } from './stats-charts';
 import { CurveChart, spanOf, stepOf } from './stats-curves';
 import {
   byLead,
+  endsToday,
   evenedOf,
   hasDays,
   type ModelFilter,
@@ -416,7 +417,7 @@ export function SpeedTrendPage({
   ];
   const last = fact === 'kept' ? KEPT_LATER : 0;
   const curves = all.map((row) => {
-    const line = evenedOf(row[fact] ?? []).map(({ ago, value }) => ({ ago: ago + last, value }));
+    const line = evenedOf(row[fact] ?? [], endsToday(figures)).map(({ ago, value }) => ({ ago: ago + last, value }));
     const end = line.at(-1)?.value ?? 0;
     return {
       id: row.model,

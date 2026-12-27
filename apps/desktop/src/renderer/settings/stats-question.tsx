@@ -51,6 +51,7 @@ export default function StatsQuestion({
       <ul className="stats-promises">
         {[
           t('Personal details, conversations, code and files are not collected.'),
+          t('Your usage of the last 7 days is included right away.'),
           t('Everything collected can be seen in the statistics.'),
           t('You can turn it off in Settings at any time.'),
         ].map((promise) => (

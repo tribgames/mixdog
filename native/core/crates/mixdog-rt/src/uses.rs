@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 static OFFERED: AtomicBool = AtomicBool::new(false);
@@ -12,6 +13,8 @@ static LISTENING: AtomicBool = AtomicBool::new(false);
 static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
 static ENDED: Mutex<Vec<Ended>> = Mutex::new(Vec::new());
+static STARTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static ENDS: AtomicU64 = AtomicU64::new(0);
 
 /// A task under way, in ms of [`awake_ms`].
 struct Task {
@@ -123,7 +126,18 @@ pub fn task_started(turn: &str, checkpoint: &str) {
     if offered() {
         let task = Task { turn: turn.to_owned(), checkpoint: checkpoint.to_owned(), started: awake_ms(), waited: 0, waiting: None };
         TASKS.lock().unwrap_or_else(PoisonError::into_inner).push(task);
+        STARTED.notify_waiters();
     }
+}
+
+/// Resolves when a task starts after this call.
+pub fn next_start() -> impl Future<Output = ()> {
+    STARTED.notified()
+}
+
+/// How many tasks ended in this process, however they did.
+pub fn ends() -> u64 {
+    ENDS.load(Ordering::Relaxed)
 }
 
 /// Whether the task of `turn` waits on the person from here on.
@@ -148,6 +162,7 @@ pub fn task_ended(turn: &str, at: i64, by_itself: bool) {
             ENDED.lock().unwrap_or_else(PoisonError::into_inner).push(Ended { turn: turn.to_owned(), at, ms });
         }
         TASKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|task| task.turn != turn);
+        ENDS.fetch_add(1, Ordering::Relaxed);
     }
 }
 

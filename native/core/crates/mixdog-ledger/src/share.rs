@@ -10,13 +10,16 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::append::UsageRecord;
+use crate::append::decode_usage_id;
 use crate::db::Connection;
 use crate::db::OptionalExtension;
 use crate::db::Transaction;
 use crate::db::TransactionBehavior;
 use crate::db::params;
 use crate::error::Result;
+use crate::measure::NO_USAGE_COST_SOURCE;
 use crate::measure::is_unmeasuring_provider;
+use crate::requests::NOT_ABANDONED;
 
 pub const DAY_MS: i64 = 86_400_000;
 /// The server takes a report up to this many days after its day.
@@ -27,6 +30,8 @@ const LEASE_MS: i64 = 120_000;
 const STATE: &str = "share:ctl:state";
 const RETRY: &str = "share:ctl:retry";
 const LEASE: &str = "share:ctl:lease";
+/// The number of the last report of this consent. It only grows, so of two reports of a day the later one is known.
+const REVISION: &str = "share:ctl:revision";
 const DROP: &str = "share:ctl:drop:";
 const REPORT: &str = "share:out:";
 const PUBLISHED: &str = "share:pub:";
@@ -37,6 +42,8 @@ const ROW: &str = "share:row:";
 const CODE: &str = "share:code:";
 /// The tasks of a closed day that wrote code: turn -> [`Spent`].
 const SPENT: &str = "share:spent:";
+/// [`Measured`]
+const MEASURED: &str = "share:ctl:measured";
 /// What an agent wrote is looked at again this many days later.
 pub const KEPT_DAYS: i64 = 7;
 
@@ -103,11 +110,8 @@ impl Counted {
     fn of(row: &UsageRecord, tag: &ShareTag, used: Vec<&'static str>) -> Self {
         let rates = row.rates.as_deref().and_then(|rates| serde_json::from_str::<Value>(rates).ok());
         let output_known = rates.as_ref().and_then(|rates| rates.get("outputTokensKnown")) != Some(&Value::Bool(false));
-        let tokens = row.input + row.cache_write + row.output;
         Self {
             role: tag.role.clone(),
-            provider: row.provider.clone(),
-            model: row.model.clone(),
             effort: tag.effort.clone(),
             auto: tag.auto,
             thread: tag.thread.clone(),
@@ -115,13 +119,23 @@ impl Counted {
             checkpoint: tag.checkpoint.clone(),
             request: tag.request,
             failed: row.status == "failed",
-            tokens: (output_known && tokens > 0.0 && !is_unmeasuring_provider(&row.provider)).then_some(tokens),
             usd: row.cost_usd,
-            speed: (output_known && row.output > 0.0 && row.duration_ms > 0.0).then_some((row.output, row.duration_ms)),
             ttft_ms: row.ttft_ms.filter(|ms| *ms > 0.0),
             task_ms: tag.task_ms,
-            ended: false,
             used: used.into_iter().map(str::to_owned).collect(),
+            ..Self::measured(row.provider.clone(), row.model.clone(), output_known, row.input + row.cache_write, row.output, row.duration_ms)
+        }
+    }
+
+    /// The figures of a request; `input` is what the model had not read before.
+    fn measured(provider: String, model: String, output_known: bool, input: f64, output: f64, duration_ms: f64) -> Self {
+        let tokens = input + output;
+        Self {
+            tokens: (output_known && tokens > 0.0 && !is_unmeasuring_provider(&provider)).then_some(tokens),
+            speed: (output_known && output > 0.0 && duration_ms > 0.0).then_some((output, duration_ms)),
+            provider,
+            model,
+            ..Self::default()
         }
     }
 }
@@ -199,6 +213,15 @@ pub struct State {
     pub noted: i64,
     /// The last day (UTC, by the server's clock) that is closed: nothing of it is counted or reported again.
     pub sealed: i64,
+    /// The last report the server took of a day that was not over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Told>,
+    /// The last day whose report has its [`Measured`].
+    #[serde(default)]
+    pub measured: i64,
+    /// What was used before the consent is still to be told ([`earlier`]). No day is closed until then.
+    #[serde(default)]
+    pub earlier: bool,
 }
 
 impl State {
@@ -212,11 +235,36 @@ impl State {
     }
 }
 
+/// What the server knows of a day that was not over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    pub day: i64,
+    pub at: i64,
+    pub revision: u64,
+    /// The counted rows of the day ([`rows_of`]) that are in it.
+    pub rows: i64,
+    /// It, or one before it, had a task that was over.
+    pub ended: bool,
+    /// It has the code of the week before.
+    #[serde(default)]
+    pub code: bool,
+    /// The plans whose limits were read, used on the day or not, in the shape of a `body`.
+    #[serde(default)]
+    pub plans: String,
+    /// When they were read.
+    #[serde(default)]
+    pub planned: i64,
+    pub body: String,
+}
+
 /// A report as it is sent, byte for byte at every attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sealed {
     pub body: String,
     pub due: i64,
+    /// Given by [`seal`]; 0 in one an earlier build closed.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +306,23 @@ pub struct Spent {
 
 /// The tasks of a day, by turn.
 pub type Tasks = std::collections::BTreeMap<String, Spent>;
+
+/// How many of the lines written into a file still stand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub turn: String,
+    pub path: String,
+    pub written: u32,
+    pub kept: u32,
+}
+
+/// What stood of the code of the week before when it was looked at for the report of `day`: every report of the day has this.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub day: i64,
+    pub standing: Vec<Standing>,
+    pub tasks: Tasks,
+}
 
 /// What a day leaves behind when it closes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -353,6 +418,17 @@ pub fn counted(conn: &Connection, state: &State, last: i64, mut each: impl FnMut
     counted_between(conn, state.end_of(state.sealed), state.end_of(last), |ts, row| each(state.day_of(ts), row))
 }
 
+/// How many rows are counted of `day`. While it is open they only become more.
+pub fn rows_of(conn: &Connection, state: &State, day: i64) -> Result<i64> {
+    let mut count = conn.prepare_cached("SELECT COUNT(*) FROM metadata WHERE key>=?1 AND key<?2")?;
+    Ok(count.query_row([row_key(state.end_of(day - 1)), row_key(state.end_of(day))], |r| r.get(0))?)
+}
+
+/// Whether anything was counted since `from`.
+pub fn any_since(conn: &Connection, from: i64) -> Result<bool> {
+    Ok(conn.prepare_cached("SELECT 1 FROM metadata WHERE key>=?1 AND key<?2 LIMIT 1")?.exists([row_key(from), after(ROW)])?)
+}
+
 /// A request of a turn whose changes are recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
@@ -383,6 +459,175 @@ pub fn code(conn: &Connection, day: Option<i64>) -> Result<Vec<(i64, Written)>> 
 /// What the tasks that wrote code on `day` took.
 pub fn spent(conn: &Connection, day: i64) -> Result<Tasks> {
     Ok(get(conn, &format!("{SPENT}{day:07}"))?.unwrap_or_default())
+}
+
+/// A request of the ledger, whoever took part when it was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub at: i64,
+    pub session: String,
+    pub provider: String,
+    pub model: String,
+}
+
+/// Those from `from` up to `to`, in their order.
+pub fn ran(conn: &Connection, from: i64, to: i64) -> Result<Vec<Ran>> {
+    let mut rows = conn.prepare_cached(
+        "SELECT e.ts,s.value,json_extract(r.signature,'$[0]'),json_extract(r.signature,'$[1]') FROM usage_events e
+         JOIN usage_routes r ON r.id=e.route JOIN usage_sessions s ON s.id=e.session WHERE e.ts>=?1 AND e.ts<?2 ORDER BY e.ts",
+    )?;
+    let rows = rows.query_map([from, to], |r| Ok(Ran { at: r.get(0)?, session: r.get(1)?, provider: r.get(2)?, model: r.get(3)? }))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// So many records are read at once at the most.
+const PORTION: usize = 1000;
+
+/// Takes out of what was `found` of a portion of `read` rows the moment it ended in, more of which may follow, and gives where
+/// the next portion begins; none after the last.
+fn next_portion<T>(found: &mut Vec<T>, read: usize, (from, last): (i64, i64), at: impl Fn(&T) -> i64) -> Option<i64> {
+    if read < PORTION {
+        return None;
+    }
+    if last == from {
+        return Some(last + 1);
+    }
+    found.truncate(found.iter().take_while(|row| at(row) < last).count());
+    Some(last)
+}
+
+/// When a request was recorded, for which session and by which route, both by their numbers in the ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub at: i64,
+    pub session: i64,
+    pub route: i64,
+}
+
+/// A portion of those from `from` through `to`, the oldest first, without the attempts a request gave up, and where the next
+/// one begins.
+pub fn made(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Made>, Option<i64>)> {
+    let sql = format!("SELECT e.ts,e.session,e.route FROM usage_events e WHERE e.ts>=?1 AND e.ts<=?2 AND {NOT_ABANDONED} ORDER BY e.ts LIMIT ?3");
+    let mut rows = conn.prepare_cached(&sql)?;
+    let rows = rows.query_map(params![from, to, PORTION as i64], |r| Ok(Made { at: r.get(0)?, session: r.get(1)?, route: r.get(2)? }))?;
+    let mut found = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    let (read, last) = (found.len(), found.last().map_or(from, |made| made.at));
+    let next = next_portion(&mut found, read, (from, last), |made| made.at);
+    Ok((found, next))
+}
+
+/// What the requests of a route have in common.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub provider: String,
+    pub model: String,
+    /// The kind of session, or of request, they were sent for.
+    pub source: String,
+}
+
+/// Every route of requests this app sent, by its number.
+pub fn routes(conn: &Connection) -> Result<std::collections::HashMap<i64, Route>> {
+    let mut rows = conn.prepare_cached(
+        "SELECT id,json_extract(signature,'$[0]'),json_extract(signature,'$[1]'),COALESCE(json_extract(signature,'$[3]'),'') FROM usage_routes
+         WHERE json_extract(signature,'$[6]')='live'",
+    )?;
+    let rows = rows.query_map([], |r| Ok((r.get(0)?, Route { provider: r.get(1)?, model: r.get(2)?, source: r.get(3)? })))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// A request of the ledger as it is counted, but for what the ledger does not hold: its agent, effort and task. `row.thread` is
+/// its session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Earlier {
+    pub at: i64,
+    pub id: String,
+    /// Its session and its route, by their numbers.
+    pub session: i64,
+    pub route: i64,
+    /// An attempt a request gave up, which has a record of its own.
+    pub abandoned: bool,
+    /// The kind of session it was sent for.
+    pub source: String,
+    pub row: Counted,
+}
+
+/// A [`PORTION`] of those from `from` through `to`, the oldest first, and where the next one begins; none after the last.
+pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, Option<i64>)> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT e.ts,e.id,e.route,s.value,e.input,e.output,e.cache_write,e.cost_usd,e.duration_ms,COALESCE(r.status,'completed'),f.ttft_ms,
+         e.session,{NOT_ABANDONED}
+         FROM usage_events e CROSS JOIN usage_sessions s ON s.id=e.session LEFT JOIN usage_requests r ON r.id=e.id
+         LEFT JOIN usage_request_first_output f ON f.id=e.id WHERE e.ts>=?1 AND e.ts<=?2 ORDER BY e.ts LIMIT ?3",
+    ))?;
+    let mut routes = std::collections::HashMap::new();
+    let (mut read, mut last, mut found) = (0, from, Vec::new());
+    let mut rows = statement.query(params![from, to, PORTION as i64])?;
+    while let Some(row) = rows.next()? {
+        (read, last) = (read + 1, row.get(0)?);
+        let (number, abandoned) = (row.get::<_, i64>(2)?, !row.get::<_, bool>(12)?);
+        let route = match routes.entry(number) {
+            std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
+            std::collections::hash_map::Entry::Vacant(new) => {
+                let route = conn.prepare_cached("SELECT signature FROM usage_routes WHERE id=?1")?.query_row([*new.key()], |r| r.get::<_, String>(0))?;
+                new.insert(serde_json::from_str::<Vec<Value>>(&route).unwrap_or_default())
+            }
+        };
+        let part = |at: usize| route.get(at).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let status: String = row.get(9)?;
+        // A step that only waits has no usage and is none; its request is recorded when it is answered.
+        if part(6) != "live" || (part(4) == NO_USAGE_COST_SOURCE && status == "completed") {
+            continue;
+        }
+        let known = !part(5).contains("\"outputTokensKnown\":false");
+        let (provider, tokens, output, duration): (_, f64, f64, f64) = (part(0), row.get::<_, f64>(4)? + row.get::<_, f64>(6)?, row.get(5)?, row.get(8)?);
+        let counted = Counted {
+            thread: row.get(3)?,
+            request: status != "cancelled" && !abandoned,
+            failed: status == "failed",
+            usd: row.get(7)?,
+            ttft_ms: row.get::<_, Option<f64>>(10)?.filter(|ms| *ms > 0.0),
+            ..Counted::measured(provider, part(1), known, tokens, output, duration)
+        };
+        let id = decode_usage_id(row.get_ref(1)?.as_blob().unwrap_or_default());
+        found.push(Earlier { at: last, id, session: row.get(11)?, route: number, abandoned, source: part(3), row: counted });
+    }
+    let next = next_portion(&mut found, read, (from, last), |request| request.at);
+    Ok((found, next))
+}
+
+/// Counts requests made before the consent on the day it was given: time, id and row. One that is counted already is not again.
+pub fn count_earlier(conn: &mut Connection, epoch: &str, rows: &[(i64, String, Counted)]) -> Result<()> {
+    within(conn, epoch, |tx, state| if state.earlier { rows.iter().try_for_each(|(at, id, row)| insert(tx, *at, id, row)) } else { Ok(()) })
+}
+
+/// Keeps the reports of the days up to `last`, those before the consent, for sending at once. That happens once.
+pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, now: i64, reports: &[(i64, String)]) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        if !std::mem::take(&mut state.earlier) {
+            return Ok(());
+        }
+        for (day, body) in reports {
+            put(tx, &format!("{REPORT}{day:07}"), &Sealed { body: body.clone(), due: now, revision: next_revision(tx)? })?;
+        }
+        state.sealed = state.sealed.max(last);
+        delete_range(tx, ROW, &row_key(state.end_of(last)))
+    })
+}
+
+/// The last [`note_measured`] of this consent.
+pub fn measured(conn: &Connection) -> Result<Option<Measured>> {
+    get(conn, MEASURED)
+}
+
+/// Keeps what was measured for the reports of an open day, unless another core has or the day was closed.
+pub fn note_measured(conn: &mut Connection, epoch: &str, measured: &Measured) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        if measured.day <= state.measured.max(state.sealed) {
+            return Ok(());
+        }
+        state.measured = measured.day;
+        put(tx, MEASURED, measured)
+    })
 }
 
 /// Notes the code written between `from` and `to`, unless another core has, and the tasks of this one that ended.
@@ -434,7 +679,9 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
     if get::<State>(&tx, STATE)?.is_none() {
         forget(&tx)?;
         delete(&tx, RETRY)?;
-        put(&tx, STATE, &State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed: now.div_euclid(DAY_MS) - 2 })?;
+        let sealed = now.div_euclid(DAY_MS) - 2;
+        let state = State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0, earlier: true };
+        put(&tx, STATE, &state)?;
     }
     Ok(tx.commit()?)
 }
@@ -453,6 +700,8 @@ pub fn leave(conn: &mut Connection) -> Result<()> {
 }
 
 fn forget(conn: &Connection) -> Result<()> {
+    delete(conn, REVISION)?;
+    delete(conn, MEASURED)?;
     [ROW, CODE, SPENT].iter().try_for_each(|prefix| delete_all(conn, prefix))
 }
 
@@ -471,10 +720,12 @@ pub fn issued(conn: &mut Connection, epoch: &str, ticket: &Ticket) -> Result<()>
     Ok(tx.commit()?)
 }
 
-/// The server does not know the ticket any more; the next report asks for another.
+/// The server does not know the ticket any more, nor what was told under it; the next report asks for another.
 pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
     within(conn, epoch, |_, state| {
-        state.ticket.take_if(|ticket| ticket.id == id);
+        if state.ticket.take_if(|ticket| ticket.id == id).is_some() {
+            state.told = None;
+        }
         Ok(())
     })
 }
@@ -492,7 +743,7 @@ pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i
         }
         for (day, Closed { report, tasks }) in days {
             if let Some(report) = report {
-                put(tx, &format!("{REPORT}{day:07}"), report)?;
+                put(tx, &format!("{REPORT}{day:07}"), &Sealed { revision: next_revision(tx)?, ..report.clone() })?;
             }
             if !tasks.is_empty() {
                 put(tx, &format!("{SPENT}{day:07}"), tasks)?;
@@ -506,9 +757,42 @@ pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i
     })
 }
 
-/// The report of `day` is done with.
-pub fn settled(conn: &mut Connection, epoch: &str, day: i64) -> Result<()> {
-    within(conn, epoch, |tx, _| delete(tx, &format!("{REPORT}{day:07}")))
+fn next_revision(conn: &Connection) -> Result<u64> {
+    let next = get::<u64>(conn, REVISION)?.unwrap_or_default() + 1;
+    put(conn, REVISION, &next)?;
+    Ok(next)
+}
+
+/// A revision for a report of `day`, made after the one with the revision `last`. None when the day was closed or another core
+/// told of it meanwhile.
+pub fn revise(conn: &mut Connection, epoch: &str, day: i64, last: Option<u64>) -> Result<Option<u64>> {
+    let mut revision = None;
+    within(conn, epoch, |tx, state| {
+        if state.sealed < day && state.told.as_ref().map(|told| told.revision) == last {
+            revision = Some(next_revision(tx)?);
+        }
+        Ok(())
+    })?;
+    Ok(revision)
+}
+
+/// The server has the report `told`, unless it is known to have a later one.
+pub fn told(conn: &mut Connection, epoch: &str, told: Told) -> Result<()> {
+    within(conn, epoch, |_, state| {
+        if state.told.as_ref().is_none_or(|last| last.revision <= told.revision) {
+            state.told = Some(told);
+        }
+        Ok(())
+    })
+}
+
+/// The report of the closed `day` is done with, where it is still the one with `revision`.
+pub fn settled(conn: &mut Connection, epoch: &str, day: i64, revision: u64) -> Result<()> {
+    let key = format!("{REPORT}{day:07}");
+    within(conn, epoch, |tx, _| match get::<Sealed>(tx, &key)? {
+        Some(report) if report.revision == revision => delete(tx, &key),
+        _ => Ok(()),
+    })
 }
 
 /// Follows the server's clock. While this PC's ran ahead, days were closed too early. The report of the server's own day waits
@@ -568,6 +852,44 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn earlier_requests_are_read_in_portions_each_once_and_whole_moments() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        let route = json!(["openai", "m", "api", "cli", "catalog", r#"{"outputTokensKnown":false}"#, "live", 0]).to_string();
+        conn.execute("INSERT INTO usage_routes VALUES (1,?1)", [route]).unwrap();
+        conn.execute("INSERT INTO usage_sessions VALUES (1,'s')", []).unwrap();
+        for n in 0..PORTION as i64 + 3 {
+            // The end of the first portion is in the middle of a moment.
+            let (id, ts) = (crate::append::encode_usage_id(&format!("{n:064x}")), n.min(PORTION as i64 - 2));
+            conn.execute("INSERT INTO usage_events VALUES (?1,?2,20260101,1,1,1,1,1,0,0.5,9)", params![id, ts]).unwrap();
+        }
+        let (first, next) = earlier(&conn, 0, i64::MAX).unwrap();
+        let (second, end) = earlier(&conn, next.unwrap(), i64::MAX).unwrap();
+        assert_eq!((first.len(), second.len(), end), (PORTION - 2, 5, None));
+        let ids: std::collections::BTreeSet<_> = first.iter().chain(&second).map(|request| request.id.clone()).collect();
+        assert_eq!((ids.len(), ids.first().unwrap().len()), (PORTION + 3, 64));
+        let row = &first[0].row;
+        assert_eq!((row.thread.as_str(), row.request, row.tokens, row.speed, row.usd), ("s", true, None, None, Some(0.5)));
+    }
+
+    #[test]
+    fn an_attempt_that_was_given_up_is_no_request_of_the_days_before() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        let route = json!(["anthropic-oauth", "m", "oauth", "lead", "catalog", "{}", "live", 0]).to_string();
+        conn.execute("INSERT INTO usage_routes VALUES (1,?1)", [route]).unwrap();
+        conn.execute("INSERT INTO usage_sessions VALUES (1,'s')", []).unwrap();
+        for (ts, id) in [(1, "a:abandoned:0"), (2, "a")] {
+            let id = crate::append::encode_usage_id(id);
+            conn.execute("INSERT INTO usage_events VALUES (?1,?2,20260101,1,1,10,1,1,0,0.5,9)", params![id, ts]).unwrap();
+        }
+        let (found, _) = earlier(&conn, 0, i64::MAX).unwrap();
+        let told = |request: &Earlier| (request.abandoned, request.row.request, request.row.tokens);
+        assert_eq!(found.iter().map(told).collect::<Vec<_>>(), [(true, false, Some(11.0)), (false, true, Some(11.0))]);
+        assert_eq!(made(&conn, 0, i64::MAX).unwrap(), (vec![Made { at: 2, session: 1, route: 1 }], None));
+    }
 
     #[test]
     fn output_is_unmeasured_only_by_the_flag_of_the_rates_however_they_are_written() {
