@@ -13,7 +13,7 @@ import { useSurfaceActive } from './surface-activity';
 
 /** The Studio's runs that are still going, and those that failed and that the Studio shows as failed: seen to fail here, or
  *  brought back by the core, and not dismissed. */
-export function studioRuns(entries: readonly DesktopSectionEntry[], dismissed: ReadonlySet<string>) {
+function studioRuns(entries: readonly DesktopSectionEntry[], dismissed: ReadonlySet<string>) {
   const jobs = entries.flatMap(({ value, fromSnapshot }) => {
     const job = value as StudioMediaJob | null;
     return job && typeof job.id === 'string' ? [{ job, seen: fromSnapshot !== true || job.recovered === true }] : [];

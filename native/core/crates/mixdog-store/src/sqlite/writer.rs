@@ -235,10 +235,6 @@ pub(super) enum Command {
         retirement: Retirement,
         ack: Ack,
     },
-    Labels {
-        labels: PlaceholderLabels,
-        ack: Ack,
-    },
     OffloadScan {
         session: String,
         ordinal: i64,
@@ -324,7 +320,6 @@ impl Command {
             | Command::MarkDirty { ack, .. }
             | Command::Status { ack, .. }
             | Command::Delete { ack, .. }
-            | Command::Labels { ack, .. }
             | Command::OffloadScan { ack, .. }
             | Command::BackfillAcpSessions { ack, .. }
             | Command::Arrived { ack, .. }
@@ -633,11 +628,10 @@ pub(super) struct SmallEnv<'a> {
     pub(super) watch: bool,
 }
 
-/// What every session of one [`Writer::replay_whole`] transaction is written with: the labels, whether a sink watches, and
-/// the archive snapshot.
+/// What every session of one [`Writer::replay_whole`] transaction is written with: whether a sink watches, and the archive
+/// snapshot.
 #[derive(Clone, Copy)]
 pub(super) struct WholeEnv<'a> {
-    pub(super) labels: &'a PlaceholderLabels,
     pub(super) watch: bool,
     pub(super) archive: Option<&'a ArchiveSnapshot>,
 }
@@ -654,20 +648,20 @@ pub(super) fn whole_on(
     edges: &mut Vec<RowEdge>,
     budget: &mut Budget,
 ) -> rusqlite::Result<bool> {
-    let WholeEnv { labels, watch, archive } = env;
+    let WholeEnv { watch, archive } = env;
     if !budget.reserve(ROW_ROOM + usize::from(replay.start.is_some())) {
         return Ok(false);
     }
     let watch = watch && !withheld::is_withheld_in(tx, &replay.session)?;
     let started = match &replay.start {
-        Some(start) => upsert_edge(tx, start, DirtyMark::Set, labels, watch, archive)?.1,
+        Some(start) => upsert_edge(tx, start, DirtyMark::Set, watch, archive)?.1,
         None => None,
     };
     let (mut next, mut part) = (0, 0);
     if !apply_frames(tx, &replay.frames_session, &replay.frames, &mut next, &mut part, budget)? {
         return Ok(false);
     }
-    let (written, finished) = upsert_edge(tx, &finish.head, DirtyMark::Clear, labels, watch, archive)?;
+    let (written, finished) = upsert_edge(tx, &finish.head, DirtyMark::Clear, watch, archive)?;
     if written > budget.bytes {
         return Ok(false);
     }
@@ -710,14 +704,7 @@ pub(super) fn purge_slice(tx: &Transaction<'_>, session: &str, keep_edge: bool, 
 
 /// Applies one small command inside the append transaction: a row it changed joins `edges`. The command stays queued until the
 /// transaction is answered; `Some`: the refusal it is answered with then.
-pub(super) fn apply_small(
-    tx: &Transaction<'_>,
-    cmd: &Command,
-    env: &SmallEnv<'_>,
-    current_labels: &mut PlaceholderLabels,
-    refold: &mut bool,
-    edges: &mut Vec<RowEdge>,
-) -> rusqlite::Result<Option<String>> {
+pub(super) fn apply_small(tx: &Transaction<'_>, cmd: &Command, env: &SmallEnv<'_>, edges: &mut Vec<RowEdge>) -> rusqlite::Result<Option<String>> {
     let SmallEnv { archive, read_seq, watch } = *env;
     match cmd {
         Command::CreateFork { head, .. } => {
@@ -731,7 +718,7 @@ pub(super) fn apply_small(
             if held == 0 {
                 return Ok(Some(format!("{}: the session it continues is deleted", head.session)));
             }
-            edges.extend(upsert_edge(tx, head, DirtyMark::Set, current_labels, watch, archive)?.1);
+            edges.extend(upsert_edge(tx, head, DirtyMark::Set, watch, archive)?.1);
         }
         Command::MarkDirty { session, log_id, activation, .. } => {
             let marked = tx.prepare_cached("UPDATE sessions SET dirty = 1 WHERE id = ?1 AND log_id = ?2")?.execute([session, log_id])?;
@@ -745,14 +732,6 @@ pub(super) fn apply_small(
         Command::Status { session, status, damage, .. } => set_status_on(tx, session, *status, damage.as_deref())?,
         Command::Delete { session, .. } => {
             tx.prepare_cached("UPDATE sessions SET deleted = 1, dirty = 0 WHERE id = ?1")?.execute([session])?;
-        }
-        Command::Labels { labels, .. } => {
-            let json = serde_json::to_string(&[&labels.image, &labels.video, &labels.file]).expect("labels encode");
-            let mut meta = tx.prepare_cached("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value")?;
-            meta.execute([LABELS_KEY, json.as_str()])?;
-            meta.execute([REFOLD_JOB, "0"])?;
-            *current_labels = labels.clone();
-            *refold = true;
         }
         Command::OffloadScan { session, ordinal, sources, .. } => record_offload_scan(tx, session, *ordinal, sources)?,
         Command::BackfillAcpSessions { entries, .. } => acp_sessions::backfill_acp_sessions_on(tx, entries)?,
@@ -778,7 +757,7 @@ pub(super) fn apply_small(
                 if !tx.prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?.exists([&head.session])? {
                     let mut row = crate::summary::catalog_row(head, stats, now_ms());
                     resolve_archive(&mut row, archive);
-                    write_row(tx, &row, DirtyMark::Clear, current_labels)?;
+                    write_row(tx, &row, DirtyMark::Clear)?;
                 }
             }
         }
@@ -824,9 +803,6 @@ pub(super) fn apply_small(
 /// order of the head.
 pub(super) type Upsert = (Arc<CatalogHead>, DirtyMark, Vec<Ack>, u64);
 
-/// The wait before a refold step that failed is tried again.
-const RETRY_EVERY: Duration = Duration::from_secs(5);
-
 /// Whether it made room on the full disk the writer met.
 pub(super) type RoomCell = Arc<std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>>;
 
@@ -846,11 +822,9 @@ fn step_failed(error: &rusqlite::Error, why: String) -> DbError {
 
 pub(super) struct Writer {
     pub(super) conn: Connection,
-    pub(super) labels: PlaceholderLabels,
     pub(super) upserts: HashMap<String, Upsert>,
     pub(super) small: VecDeque<Command>,
     pub(super) projections: VecDeque<Pending>,
-    pub(super) refold: bool,
     /// Sessions whose row waits for an inherited state still being computed, with the head
     /// the row is to be built from and its arrival order.
     pub(super) waiting: HashMap<String, (Arc<CatalogHead>, u64)>,
@@ -886,14 +860,9 @@ pub(super) struct Writer {
     pub(super) archive_reads: Arc<std::sync::atomic::AtomicU64>,
     /// The answers of the last append transaction, sent once [`Self::run`] took what arrived before them.
     pub(super) answers: Vec<(Ack, Result<(), DbError>)>,
-    /// When a refold step that failed is tried again.
-    pub(super) retry_at: Option<Instant>,
     /// What makes room on a full disk ([`SqliteStore::make_room_with`]).
     pub(super) room: RoomCell,
 }
-
-pub(super) const LABELS_KEY: &str = "ui:placeholder_labels";
-pub(super) const REFOLD_JOB: &str = "job:refold_titles";
 
 /// The row of `session` a listing reads, as the connection's transaction holds it.
 pub(super) fn stored_row(c: &Connection, session: &str) -> rusqlite::Result<Option<StoredRow>> {
@@ -920,23 +889,12 @@ pub(super) fn commit_told(sink: &RowSinkCell, tx: Transaction<'_>, edge: Option<
 impl Writer {
     pub(super) fn start(path: &Path) -> Result<Writer, DbError> {
         let conn = open_writer(path, None)?;
-        let stored: Option<String> = conn.query_row("SELECT value FROM meta WHERE key = ?1", [LABELS_KEY], |r| r.get(0)).optional()?;
-        let labels = match stored {
-            Some(json) => {
-                let [image, video, file]: [String; 3] = serde_json::from_str(&json).map_err(|e| DbError::Rebuild(e.to_string()))?;
-                PlaceholderLabels { image, video, file }
-            }
-            None => PlaceholderLabels::default(),
-        };
-        let refold: bool = conn.query_row("SELECT 1 FROM meta WHERE key = ?1", [REFOLD_JOB], |_| Ok(())).optional()?.is_some();
         let views: bool = conn.query_row("SELECT 1 FROM message_views WHERE state = 'pending' LIMIT 1", [], |_| Ok(())).optional()?.is_some();
         Ok(Writer {
             conn,
-            labels,
             upserts: HashMap::new(),
             small: VecDeque::new(),
             projections: VecDeque::new(),
-            refold,
             waiting: HashMap::new(),
             views,
             purges: VecDeque::new(),
@@ -955,7 +913,6 @@ impl Writer {
             sink: RowSinkCell::default(),
             archive: ArchiveCell::default(),
             answers: Vec::new(),
-            retry_at: None,
             room: RoomCell::default(),
         })
     }
@@ -1008,7 +965,7 @@ impl Writer {
     }
 
     pub(super) fn idle(&self) -> bool {
-        self.repairs.is_empty() && !self.serving_queued() && !self.refold && !self.views && self.purges.is_empty()
+        self.repairs.is_empty() && !self.serving_queued() && !self.views && self.purges.is_empty()
     }
 
     /// One transaction of the repairs' work: the best-ranked piece (a requested session's and what it needs first, then a
@@ -1095,7 +1052,7 @@ impl Writer {
         let mut edges: Vec<RowEdge> = Vec::new();
         let mut told = 0usize;
         let mut budget = Budget::new(self.append_rows);
-        let (conn, queue, labels, sink) = (&mut self.conn, &mut self.repairs, &self.labels, &self.sink);
+        let (conn, queue, sink) = (&mut self.conn, &mut self.repairs, &self.sink);
         let result = (|| -> rusqlite::Result<()> {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut next = Some((first, ack));
@@ -1104,7 +1061,7 @@ impl Writer {
                 tx.execute_batch("SAVEPOINT whole")?;
                 let mut changed = Vec::new();
                 let mut left = budget;
-                let env = WholeEnv { labels, watch, archive: archive.as_deref() };
+                let env = WholeEnv { watch, archive: archive.as_deref() };
                 let fits = whole_on(&tx, &replay, &finish, env, &mut changed, &mut left);
                 replay.finish = Some(finish);
                 match fits {
@@ -1182,7 +1139,7 @@ impl Writer {
         let archive = bound_archive(&self.archive);
         let mut budget = Budget::new(self.append_rows);
         let (mut next, mut part) = (replay.next, replay.part);
-        let (conn, labels) = (&mut self.conn, &self.labels);
+        let conn = &mut self.conn;
         #[cfg(test)]
         let seam = &self.seam;
         let step = (|| -> rusqlite::Result<(bool, Option<Option<StoredRow>>)> {
@@ -1200,7 +1157,7 @@ impl Writer {
             if let Some(start) = &replay.start {
                 budget.reserve(1);
                 before = Some(stored_row(&tx, &replay.session)?);
-                upsert(&tx, start, DirtyMark::Set, labels, archive.as_deref())?;
+                upsert(&tx, start, DirtyMark::Set, archive.as_deref())?;
             }
             let done = apply_frames(&tx, &replay.frames_session, &replay.frames, &mut next, &mut part, &mut budget)?;
             #[cfg(test)]
@@ -1253,14 +1210,14 @@ impl Writer {
         let archive = bound_archive(&self.archive);
         let session = finish.session.as_str();
         let before = self.replaced.get(session).cloned();
-        let (conn, labels, sink) = (&mut self.conn, &self.labels, &self.sink);
+        let (conn, sink) = (&mut self.conn, &self.sink);
         // `Ok(None)`: the row waits for its view.
         let step = (|| -> rusqlite::Result<Option<bool>> {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             // A listing may have answered the row from before the repair: the sink is told of the change, as of any other
             // row write. A session of the withheld set is told by its release, from the blank row.
             let watch = finish.recovery && sink.get().is_some() && !withheld::is_withheld_in(&tx, session)?;
-            let (written, edge) = upsert_edge(&tx, &finish.head, finish.dirty, labels, watch, archive.as_deref())?;
+            let (written, edge) = upsert_edge(&tx, &finish.head, finish.dirty, watch, archive.as_deref())?;
             if written == 0 && finish.recovery {
                 return Ok(None);
             }
@@ -1345,7 +1302,6 @@ impl Writer {
     pub(super) fn reproject_before_serving(&mut self, rewrite: &Rewritten) -> Result<(), String> {
         let Rewritten { data, session, dirty } = rewrite;
         let (data, session, dirty) = (data.as_path(), session.as_str(), *dirty);
-        let labels = self.labels.clone();
         let rows = (|| -> Result<(), String> {
             self.conn.execute("INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT(key) DO NOTHING", [hole_key(session)]).map_err(|e| e.to_string())?;
             // The fork edge stays: a fork under rebuild still reads its base, which no purge may take meanwhile.
@@ -1358,7 +1314,7 @@ impl Writer {
             let head = fold.as_ref().map_or_else(|| unreadable_head(session), CatalogHead::of);
             let archive = bound_archive(&self.archive);
             let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-            upsert(&tx, &head, dirty, &labels, archive.as_deref()).map_err(|e| e.to_string())?;
+            upsert(&tx, &head, dirty, archive.as_deref()).map_err(|e| e.to_string())?;
             if let Some(damage) = damage {
                 set_status_on(&tx, session, SessionStatus::Damaged, Some(&damage)).map_err(|e| e.to_string())?;
             }
@@ -1591,8 +1547,8 @@ impl Writer {
 
     /// The answers of an append transaction go out after the drain that follows it: a request sent in reply to one is
     /// taken only after the next transaction is chosen, whichever thread runs first once the answer wakes its sender.
-    /// With nothing else queued or due, that next transaction is the first step of what the answered one made due (the
-    /// title refold, a fork view); a request another caller had already sent, another due step, or a later step of the
+    /// With nothing else queued or due, that next transaction is the first step of what the answered one made due (a fork
+    /// view); a request another caller had already sent, another due step, or a later step of the
     /// same work can still run on either side of the reply.
     pub(super) fn run(mut self, rx: mpsc::Receiver<Command>) {
         let mut draining = false;
@@ -1624,8 +1580,7 @@ impl Writer {
                 }
             }
             self.answer();
-            let now = Instant::now();
-            let wait = self.held(appended, now).or_else(|| self.stalled(now));
+            let wait = self.held(appended, Instant::now());
             if !draining && let Some(wait) = wait {
                 match rx.recv_timeout(wait) {
                     Ok(Command::Close) => break 'serve,
@@ -1669,26 +1624,18 @@ impl Writer {
         due.checked_duration_since(now).filter(|wait| !wait.is_zero())
     }
 
-    /// How long the title refold a failed step left waits, with nothing else to do, before it is tried again.
-    fn stalled(&self, now: Instant) -> Option<Duration> {
-        if self.serving_queued() || self.views || !self.purges.is_empty() || !self.repairs.is_empty() {
-            return None;
-        }
-        self.retry_at?.checked_duration_since(now).filter(|wait| !wait.is_zero())
-    }
-
     /// One transaction, after which [`Self::run`] takes what arrived meanwhile and decides again. What the serving core
     /// queued goes first: a write queued when a step of the work behind it is chosen is committed before another such
     /// step, and one that arrives just after waits behind that one transaction and no more. With nothing of the serving
-    /// core queued, one step of the work behind it: the fork views, the purges, the title refold and the repairs, each
+    /// core queued, one step of the work behind it: the fork views, the purges and the repairs, each
     /// kind in its turn.
     pub(super) fn dispatch(&mut self, draining: bool) {
         if self.serving_queued() {
             self.append_transaction(draining);
             return;
         }
-        for _ in 0..4 {
-            self.turn = (self.turn + 1) % 4;
+        for _ in 0..3 {
+            self.turn = (self.turn + 1) % 3;
             let ran = match self.turn {
                 0 if self.views => {
                     self.view_step();
@@ -1698,11 +1645,7 @@ impl Writer {
                     self.purge_step();
                     true
                 }
-                2 if self.refold && (draining || self.stalled(Instant::now()).is_none()) => {
-                    self.maintenance_step(draining);
-                    true
-                }
-                3 if !self.repairs.is_empty() => {
+                2 if !self.repairs.is_empty() => {
                     self.repair_step();
                     true
                 }
@@ -1761,7 +1704,7 @@ impl Writer {
             {
                 rows += 1;
                 ran += 1;
-                if let Some(why) = apply_small(&tx, cmd, &env, &mut self.labels, &mut self.refold, &mut edges)? {
+                if let Some(why) = apply_small(&tx, cmd, &env, &mut edges)? {
                     declined.push((ran - 1, why));
                 }
             }
@@ -1876,7 +1819,7 @@ impl Writer {
                 if dirty != DirtyMark::Keep {
                     tx.prepare_cached("DELETE FROM meta WHERE key = ?1")?.execute([mark_key(&id)])?;
                 }
-                let (written, edge) = upsert_edge(&tx, &row.upsert.0, dirty, &self.labels, watch, archive.as_deref())?;
+                let (written, edge) = upsert_edge(&tx, &row.upsert.0, dirty, watch, archive.as_deref())?;
                 edges.extend(edge);
                 row.written = written;
                 // The row waits for its fork view, which the next steps compute: the retirement waits with it, its mark
@@ -2050,37 +1993,5 @@ impl Writer {
         }
         self.answers
             .extend(acks.into_iter().map(|ack| (ack, result.clone().map_err(|why| if unwritable { DbError::Unwritable(why) } else { DbError::Write(why) }))));
-    }
-
-    /// One refold step: placeholder titles take the current labels' folds.
-    pub(super) fn maintenance_step(&mut self, draining: bool) {
-        let labels = self.labels.clone();
-        let result = (|| -> rusqlite::Result<bool> {
-            let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let mut budget = self.step_rows;
-            for kind in [TitleKind::Image, TitleKind::Video, TitleKind::File] {
-                let folded = fold(labels.label(kind));
-                let changed = tx
-                    .prepare_cached(
-                        "UPDATE sessions SET title_fold = ?1 WHERE sid IN (SELECT sid FROM sessions
-                         WHERE title_kind = ?2 AND title_fold <> ?1 LIMIT ?3)",
-                    )?
-                    .execute(params![folded, kind.as_str(), budget as i64])?;
-                budget -= changed;
-                if budget == 0 {
-                    tx.commit()?;
-                    return Ok(false);
-                }
-            }
-            tx.execute("DELETE FROM meta WHERE key = ?1", [REFOLD_JOB])?;
-            tx.commit()?;
-            Ok(true)
-        })();
-        // A failed step is retried ([`Self::stalled`]) unless draining (when `REFOLD_JOB` stays for the next start).
-        if matches!(result, Ok(true)) || (draining && result.is_err()) {
-            self.refold = false;
-        } else if result.is_err() {
-            self.retry_at = Some(Instant::now() + RETRY_EVERY);
-        }
     }
 }

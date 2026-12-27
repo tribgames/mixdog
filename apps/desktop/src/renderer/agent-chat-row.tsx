@@ -99,15 +99,6 @@ export function pruneLiveRunAt(activeRunIds?: ReadonlySet<string>, now = Date.no
 
 registerIdleReclaim(() => pruneLiveRunAt());
 
-export function _liveRunAtSizeForTest(): number {
-  return liveRunAt.size;
-}
-
-export function _clearLiveRunAtForTest(): void {
-  liveRunAt.clear();
-  mountedLiveRuns.clear();
-}
-
 function routineRunId(item: TranscriptItem): string {
   return String((item.routine as { runId?: unknown } | undefined)?.runId ?? '');
 }

@@ -31,10 +31,6 @@ export function afterStartupReads(run: () => void): () => void {
   };
 }
 
-export function _waitingStartupReadsForTest(): number {
-  return waiting.size;
-}
-
 export function _resetStartupReadsForTest(): void {
   held = false;
   waiting.clear();

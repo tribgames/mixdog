@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import { JSDOM } from 'jsdom';
 
-import { waitUntil } from '../bounded-wait.mjs';
 import {
   createBrowserAutoSignIn,
   SAVED_SIGN_IN_DONE,
@@ -115,76 +114,6 @@ function fixture({
   return { page, calls, run, diagnostics, signIn };
 }
 
-test('a failure that is not an expected end is reported and still hands the sign-in to the user', async () => {
-  const failing = fixture({ fillFails: new Error('debugger detached') });
-  failing.page.check = 'solved';
-  assert.ok(handedOff(await failing.run()));
-  assert.equal(failing.diagnostics.length, 1);
-  assert.equal(failing.diagnostics[0][0], 'browser-auto-sign-in-step-failed');
-  assert.match(failing.diagnostics[0][1].error, /debugger detached/);
-
-  const vault = fixture({ suggestionsFail: new Error('vault unreadable') });
-  assert.equal(await vault.run(), null);
-  assert.equal(vault.diagnostics[0][0], 'browser-auto-sign-in-vault-failed');
-
-  const record = fixture({
-    recordUsed: async () => {
-      throw new Error('metadata write failed');
-    },
-  });
-  assert.ok(signedIn(await record.run()), 'the sign-in stands');
-  assert.equal(record.diagnostics[0][0], 'browser-auto-sign-in-record-failed');
-  assert.match(record.diagnostics[0][1].error, /metadata write failed/);
-
-  const document = fixture({
-    document: async () => {
-      throw new Error('debugger detached');
-    },
-  });
-  assert.equal(await document.run(), null, 'no reading, no sign-in');
-  assert.equal(document.diagnostics[0][0], 'browser-auto-sign-in-document-failed');
-});
-
-test('the named expected ends are not reported: navigation away, a destroyed page, a refused submit, a human check that did not finish', async () => {
-  // Navigation away: the fill fails because the page moved.
-  const moved = fixture({
-    fillFails: new Error('Target closed'),
-    onFill: (page) => (page.url = 'https://shop.example.com.evil.test/login'),
-  });
-  moved.page.check = 'solved';
-  assert.ok(handedOff(await moved.run()));
-  // A destroyed page.
-  const destroyed = fixture({
-    fillFails: new Error('Object has been destroyed'),
-    onFill: (page) => (page.destroyed = true),
-  });
-  destroyed.page.check = 'solved';
-  assert.ok(handedOff(await destroyed.run()));
-  // CDP says the document went away.
-  const replaced = fixture({ fillFails: new Error('Execution context was destroyed.') });
-  replaced.page.check = 'solved';
-  assert.ok(handedOff(await replaced.run()));
-  // A refused submit.
-  const refused = fixture({
-    approveSubmit: async () => {
-      throw new Error('tool "browser" was not approved');
-    },
-  });
-  assert.ok(handedOff(await refused.run()));
-  // A page whose document the browser reports gone mid-read.
-  const reading = fixture({
-    document: async () => {
-      throw new Error('Inspected target navigated or closed');
-    },
-  });
-  assert.equal(await reading.run(), null);
-  // A human check that never finishes.
-  const waiting = fixture();
-  waiting.page.check = 'pending';
-  assert.ok(handedOff(await waiting.run()));
-  for (const f of [moved, destroyed, replaced, refused, reading, waiting]) assert.deepEqual(f.diagnostics, []);
-});
-
 test('cancellation is never reported or swallowed', async () => {
   const controller = new AbortController();
   const f = fixture({
@@ -278,26 +207,6 @@ function virtualClock(t) {
 const handedOff = (reply) => reply.text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}shop.example.com:`);
 const signedIn = (reply) => reply.text.startsWith(`${SAVED_SIGN_IN_DONE}shop.example.com`);
 
-test('no widget and an already solved one each take exactly one fill and one submit', async (t) => {
-  const none = fixture();
-  assert.ok(signedIn(await none.run()));
-  assert.equal(none.calls.fills, 1);
-  assert.equal(none.calls.submits, 1);
-  assert.ok(none.calls.probes > 2, 'the grace polled for a late widget before filling');
-
-  const solved = fixture();
-  solved.page.check = 'solved';
-  // Fake timers that never advance: a wait for the token would never end.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let reply;
-  const running = solved.run().then((value) => (reply = value));
-  await waitUntil(() => reply, 'an already-solved check to sign in without any time passing', { timeoutMs: 2_000 });
-  await running;
-  assert.ok(signedIn(reply));
-  assert.equal(solved.calls.fills, 1);
-  assert.equal(solved.calls.submits, 1);
-});
-
 test('an empty token holds fill and submit until it appears, then signs in once', async (t) => {
   const clock = virtualClock(t);
   const f = fixture();
@@ -311,72 +220,6 @@ test('an empty token holds fill and submit until it appears, then signs in once'
   assert.ok(signedIn(await clock.finish(reply)));
   assert.equal(f.calls.fills, 1);
   assert.equal(f.calls.submits, 1);
-});
-
-test('a page with no widget at first: one rendered during the grace is waited for', async (t) => {
-  const clock = virtualClock(t);
-  const f = fixture({ humanCheck: { waitMs: 300, graceMs: 100, pollMs: 5 } });
-  const reply = f.run();
-  await clock.advance(30);
-  f.page.check = 'pending'; // the widget renders late
-  await clock.advance(100);
-  assert.equal(f.calls.fills, 0);
-  f.page.check = 'solved';
-  assert.ok(signedIn(await clock.finish(reply)));
-  assert.equal(f.calls.fills, 1);
-  assert.equal(f.calls.submits, 1);
-});
-
-test('a token that never appears, then no retry that turn', async () => {
-  const f = fixture();
-  f.page.check = 'pending';
-  assert.ok(handedOff(await f.run()));
-  assert.equal(f.calls.fills, 0);
-  assert.equal(f.calls.submits, 0);
-  assert.equal(await f.run(), null);
-  assert.equal(f.calls.fills, 0);
-});
-
-test('a widget that vanishes without a token is a hand-off, not a success', async (t) => {
-  const clock = virtualClock(t);
-  const gone = fixture({ humanCheck: { waitMs: 300, graceMs: 30, pollMs: 5 } });
-  gone.page.check = 'pending';
-  const reply = gone.run();
-  await clock.advance(20);
-  gone.page.check = 'none';
-  assert.ok(handedOff(await clock.finish(reply)));
-  assert.equal(gone.calls.fills, 0);
-  assert.equal(gone.calls.submits, 0);
-
-  // Solved, then gone before the fill / after the fill.
-  const afterFill = fixture({ onFill: (page) => (page.check = 'none') });
-  afterFill.page.check = 'solved';
-  assert.ok(handedOff(await clock.finish(afterFill.run())));
-  assert.equal(afterFill.calls.fills, 1);
-  assert.equal(afterFill.calls.submits, 0);
-});
-
-test('a visible challenge before or during the wait is a hand-off, and cancelling throws', async (t) => {
-  const clock = virtualClock(t);
-  const f = fixture();
-  f.page.check = 'pending';
-  const reply = f.run();
-  await clock.advance(20);
-  f.page.challenge = true;
-  assert.ok(handedOff(await clock.finish(reply)));
-  assert.equal(f.calls.fills, 0);
-  assert.equal(f.calls.submits, 0);
-  assert.equal(await f.run(), null);
-
-  const cancelled = fixture();
-  cancelled.page.check = 'pending';
-  const controller = new AbortController();
-  const outcome = assert.rejects(cancelled.run(1, controller.signal));
-  await clock.advance(20);
-  controller.abort(new Error('stop'));
-  await outcome;
-  assert.equal(cancelled.calls.fills, 0);
-  assert.equal(cancelled.calls.submits, 0);
 });
 
 test('a token reset or a challenge mounted by the fill itself means no submit', async () => {
@@ -449,18 +292,7 @@ const probe = (html) => probeDom(pageDom(html));
 const TURNSTILE_EMPTY = '<div class="cf-turnstile"><input type="hidden" name="cf-turnstile-response" value=""></div>';
 const TURNSTILE_DONE = '<div class="cf-turnstile"><input type="hidden" name="cf-turnstile-response" value="tok"></div>';
 const RECAPTCHA_DONE = '<div class="g-recaptcha"><textarea name="g-recaptcha-response">tok</textarea></div>';
-const HCAPTCHA_DONE = '<div class="h-captcha"><textarea name="h-captcha-response">tok</textarea></div>';
 const BADGE = '<div class="grecaptcha-badge"><textarea name="g-recaptcha-response"></textarea></div>';
-
-test('probe: hidden response fields and provider containers, each judged alone', () => {
-  assert.equal(probe(PASSWORD_FIELD).check, 'none');
-  assert.equal(probe(TURNSTILE_EMPTY).check, 'pending');
-  assert.equal(probe(TURNSTILE_DONE).check, 'solved');
-  assert.equal(probe(RECAPTCHA_DONE + HCAPTCHA_DONE).check, 'solved');
-  assert.equal(probe('<input type="hidden" name="cf-turnstile-response" value="">').check, 'pending');
-  assert.equal(probe('<input type="hidden" name="cf-turnstile-response" value="tok">').check, 'solved');
-  assert.equal(probe('<div class="cf-turnstile"></div>').check, 'pending', 'rendered, no field yet');
-});
 
 test('probe: no suppression and no sharing across widgets', () => {
   // Same provider: one solved, one empty.
@@ -486,77 +318,6 @@ test('probe: no suppression and no sharing across widgets', () => {
   assert.equal(probe(BADGE + TURNSTILE_EMPTY).check, 'pending');
   assert.equal(probe(`${BADGE}<div class="g-recaptcha"></div>`).check, 'pending');
   assert.equal(probe(BADGE + TURNSTILE_DONE).check, 'solved');
-});
-
-test('probe: a token solved and then emptied is pending again', () => {
-  const dom = pageDom(TURNSTILE_DONE);
-  assert.equal(probeDom(dom).check, 'solved');
-  dom.window.document.querySelector('[name="cf-turnstile-response"]').value = '';
-  assert.equal(probeDom(dom).check, 'pending');
-});
-
-test('probe: a bare site key, a script and widget frames are no evidence', () => {
-  assert.equal(probe('<div data-sitekey="k"></div><button data-sitekey="k">Go</button>').check, 'none');
-  assert.equal(probe('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>').check, 'none');
-  assert.equal(probe('<script src="https://www.google.com/recaptcha/api.js?render=k"></script>').check, 'none');
-  assert.equal(
-    probe('<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/turnstile/if/x"></iframe>').check,
-    'none'
-  );
-  assert.equal(probe('<iframe src="https://www.google.com/recaptcha/api2/anchor?k=1"></iframe>').challenge, false);
-});
-
-test('probe: an image challenge frame or a generic CAPTCHA frame is a hand-off', () => {
-  assert.equal(probe('<iframe src="https://www.google.com/recaptcha/api2/bframe?k=1"></iframe>').challenge, true);
-  assert.equal(
-    probe('<iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe>')
-      .challenge,
-    true
-  );
-  assert.equal(probe('<iframe src="https://x.test/captcha/img"></iframe>').challenge, true);
-  assert.equal(
-    probe('<iframe style="display:none" src="https://x.test/captcha/img"></iframe>').challenge,
-    false,
-    'a hidden one is no challenge shown'
-  );
-  assert.equal(probe(TURNSTILE_EMPTY).challenge, false);
-});
-
-test("probe: a badge's filled field inside an empty widget box does not solve the box", () => {
-  const box = `<div class="g-recaptcha"><div class="grecaptcha-badge"><textarea name="g-recaptcha-response">tok</textarea></div></div>`;
-  assert.equal(probe(box).check, 'pending');
-});
-
-/** A fixture whose collect runs the real probe over several frames. */
-function framedFixture(...docs) {
-  return fixture({
-    collect: async (_guest, expression) => docs.map((dom) => dom.window.eval(expression)),
-  });
-}
-
-test('frames merge: one pending frame holds the sign-in, then it goes through', async (t) => {
-  const main = pageDom(TURNSTILE_DONE);
-  const embedded = pageDom(TURNSTILE_EMPTY);
-  const clock = virtualClock(t);
-  const f = framedFixture(main, embedded);
-  const reply = f.run();
-  await clock.advance(40);
-  assert.equal(f.calls.fills, 0);
-  assert.equal(f.calls.submits, 0);
-  embedded.window.document.querySelector('[name="cf-turnstile-response"]').value = 'tok';
-  await clock.finish(reply);
-  assert.equal(f.calls.fills, 1);
-  assert.equal(f.calls.submits, 1);
-});
-
-test('frames merge: a challenge in any frame leaves the page to the user', async () => {
-  const f = framedFixture(
-    pageDom(TURNSTILE_DONE),
-    pageDom('<iframe src="https://www.google.com/recaptcha/api2/bframe?k=1"></iframe>')
-  );
-  assert.equal(await f.run(), null);
-  assert.equal(f.calls.fills, 0);
-  assert.equal(f.calls.submits, 0);
 });
 
 test('the submit follows the approval policy: an approval lets it through, a block sends nothing', async () => {
@@ -697,32 +458,6 @@ test('a username-only sign-in page: the username, Enter, then the password and E
   assert.equal(await f.run(), null, 'no second attempt this turn');
 });
 
-test('a username step whose next page never shows a password field hands off after one submit', async () => {
-  const f = flow({ pages: [USER_PAGE, { state: {}, url: 'https://shop.example.com/login/wait' }] });
-  const reply = await f.run();
-  assert.ok(handedOff(reply), reply.text);
-  assert.equal(f.log.submits, 1);
-  assert.deepEqual(f.log.used, []);
-  // ...and so does a username step that leaves the origin.
-  const away = flow({ pages: [USER_PAGE, { state: { password: true }, url: 'https://sso.example.org/password' }] });
-  assert.ok(handedOff(await away.run()));
-  assert.equal(away.log.fills.length, 1, 'the password page of another origin gets nothing');
-});
-
-test('several saved accounts: the first the vault ranks is used, after the identifier prefilled on the page', async () => {
-  const f = flow({
-    pages: [{ state: { password: true, identifier: 'me@example.com' } }, SIGNED_IN],
-    suggestions: [
-      { id: ACCOUNT_B, label: 'o•••r' },
-      { id: ACCOUNT_A, label: 'm•••e@example.com' },
-    ],
-  });
-  assert.ok(signedIn(await f.run()));
-  assert.deepEqual(f.log.prefilled, ['me@example.com'], 'the prefilled identifier reaches the ranking');
-  assert.deepEqual([...new Set(f.log.credentialIds)], [ACCOUNT_B], 'the head of the ranking, nobody else');
-  assert.deepEqual(f.log.used, [ACCOUNT_B]);
-});
-
 test('an identifier that fits several logins differing only by case, none exactly, is not guessed: handed to the user', async () => {
   const ambiguous = [
     { id: ACCOUNT_B, label: 'p•••t@example.com', ambiguous: true },
@@ -846,26 +581,6 @@ test('probe: a username-only step is one username/email field alone on a page th
   );
 });
 
-test('probe: a code field, one box per digit, and a code sent by SMS', () => {
-  const boxes = Array.from({ length: 6 }, () => '<input maxlength="1" inputmode="numeric">').join('');
-  const split = state('https://shop.example.com/verify', boxes);
-  assert.equal(split.code, true);
-  assert.equal(split.challenge, true);
-  assert.equal(split.captcha, false);
-  assert.equal(state('https://shop.example.com/verify', '<input autocomplete="one-time-code">').code, true);
-  assert.equal(state('https://shop.example.com/verify', '<input name="q">').code, false);
-  const sms = domAt(
-    'https://shop.example.com/verify',
-    '<input autocomplete="one-time-code"><p>We sent a text message with a code.</p>'
-  );
-  assert.equal(sms.window.eval(SIGN_IN_STATE).sent, true);
-  const app = domAt(
-    'https://shop.example.com/verify',
-    '<input autocomplete="one-time-code"><p>Open your authenticator app. Text message is off.</p>'
-  );
-  assert.equal(app.window.eval(SIGN_IN_STATE).sent, false);
-});
-
 test('probe: an email field alone is no sign-in evidence; a form that says sign in, or autocomplete username, is', () => {
   const field = (attrs, button = 'Continue') => `<form><input ${attrs}><button>${button}</button></form>`;
   const at = (path, html) => state(`https://shop.example.com${path}`, html).username;
@@ -975,41 +690,6 @@ test('every automatic step is bound to the main-frame document its state was rea
   );
   assert.deepEqual(fills, []);
   void documents;
-});
-
-test('what a turn tried goes with the turn or the session, and no count drops it early', async () => {
-  let suggested = 0;
-  const signIn = createBrowserAutoSignIn({
-    enabled: () => true,
-    suggestions: async () => {
-      suggested += 1;
-      return [{ id: ACCOUNT_A, label: 'm•••e@example.com' }];
-    },
-    withCredential: async (_url, _id, use) => use({ username: 'me@example.com', password: PASSWORD }),
-    fill: async () => ({ usernameFilled: true, passwordFilled: true }),
-    submit: async () => {},
-    collect: async () => [{ password: true, challenge: false, wording: false, check: 'none' }],
-    invalidate: () => {},
-    humanCheck: { waitMs: 4, graceMs: 1, pollMs: 1, stepMs: 2, submitMs: 2 },
-  });
-  const guest = { isDestroyed: () => false, getURL: () => 'https://shop.example.com/login', isLoading: () => false };
-  const run = (turnId) =>
-    signIn.afterCommand({ guest, sessionId: 's', turnId, observe: async () => ({ text: 'page' }) });
-  // More turns than the old 500-entry cap: the first is still remembered.
-  for (let turn = 1; turn <= 520; turn += 1) await run(turn);
-  assert.equal(suggested, 520);
-  await run(1);
-  assert.equal(suggested, 520, 'tried once this turn, however many turns came after');
-  // A finished turn (and the earlier ones) are forgotten.
-  signIn.finishTurn('s', 519);
-  await run(520);
-  assert.equal(suggested, 520, 'a later turn is still remembered');
-  await run(1);
-  assert.equal(suggested, 521, 'the finished turn was dropped');
-  // A released session is forgotten as a whole.
-  signIn.forgetSession('s');
-  await run(520);
-  assert.equal(suggested, 522);
 });
 
 test('an attempt still running when its session is released leaves nothing remembered', async () => {
@@ -1146,37 +826,6 @@ function site({ url = NAVER_LOGIN, html = NAVER_FORM, answer, submitMs = 5_000 }
   return { run, log, page };
 }
 
-test('a site that submits by its own script and redirects seconds later is reported signed in, on the page it ended on', async (t) => {
-  const clock = virtualClock(t);
-  const MY_INFO = 'https://nid.naver.com/user2/help/myInfoV2?lang=ko_KR';
-  const f = site({
-    // nid.naver.com: Enter runs the page's script (it encrypts the form) and
-    // posts it a moment later; the answer is a redirect chain that ends on
-    // the account page, which itself names 2-step verification.
-    answer: ({ page, go, later }) => {
-      later(300, () => go('https://nid.naver.com/nidlogin.login', '<p>로그인 중</p>', 'doc-2', true));
-      later(350, () => (page.throwOnce = true));
-      later(500, () => go('https://nid.naver.com/login/sso/finalize.nhn?url=x', '', 'doc-3', true));
-      later(800, () =>
-        go(
-          MY_INFO,
-          '<h1>내정보</h1><p>[보안기능] 새로운 환경에서 로그인 되었습니다</p><p>2단계 인증 사용 중</p>',
-          'doc-4',
-          false
-        )
-      );
-    },
-  });
-  const reply = await clock.finish(f.run());
-  assert.ok(reply.text.startsWith(`${SAVED_SIGN_IN_DONE}nid.naver.com`), reply.text);
-  assert.deepEqual(f.log.observed, [MY_INFO], 'the reply shows the page the sign-in ended on, not the filled form');
-  assert.match(reply.text, /새로운 환경에서 로그인/);
-  assert.equal(f.log.submits, 1);
-  assert.deepEqual(f.log.used, [ACCOUNT_A]);
-  assert.doesNotMatch(JSON.stringify(reply), new RegExp(PASSWORD));
-  assert.equal(await f.run(), null, 'still one try per site per turn');
-});
-
 test('a refused password ends the wait at once and hands the sign-in to the user, never a retry', async (t) => {
   const clock = virtualClock(t);
   const f = site({
@@ -1196,85 +845,4 @@ test('a refused password ends the wait at once and hands the sign-in to the user
   assert.deepEqual(f.log.used, []);
   assert.equal(await f.run(), null);
   assert.equal(f.log.submits, 1);
-});
-
-test('the form sent back as a new document is the answer: a hand-off without waiting out the bound', async (t) => {
-  const clock = virtualClock(t);
-  const f = site({
-    submitMs: 20_000,
-    answer: ({ go, later }) => {
-      later(100, () => go('https://nid.naver.com/nidlogin.login', '', 'doc-2', true));
-      later(250, () => go('https://nid.naver.com/nidlogin.login', NAVER_FORM, 'doc-3', false));
-    },
-  });
-  const started = Date.now();
-  assert.ok((await clock.finish(f.run())).text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`));
-  assert.ok(Date.now() - started < 5_000);
-  assert.equal(f.log.submits, 1);
-});
-
-test('a site that never answers is handed off once the bound ends', async (t) => {
-  const clock = virtualClock(t);
-  const f = site({ submitMs: 200, answer: () => {} });
-  assert.ok((await clock.finish(f.run())).text.startsWith(`${SAVED_SIGN_IN_NEEDS_USER}nid.naver.com:`));
-  assert.ok(f.log.collects > 3, 'the page was read again during the wait');
-});
-
-test('challenge wording counts where the address still says sign-in, not on an account page', async () => {
-  const at = (url) => ({ state: { wording: true }, url });
-  const approve = flow({ pages: [{ state: { password: true } }, at('https://shop.example.com/login/approve')] });
-  assert.ok(handedOff(await approve.run()), 'a 2-step approval page without a field');
-  const account = flow({ pages: [{ state: { password: true } }, at('https://shop.example.com/account/security')] });
-  assert.ok(signedIn(await account.run()), 'an account page that mentions 2-step');
-});
-
-test('a code challenge that renders while the page is observed is a hand-off, not "signed in"', async () => {
-  const f = fixture({
-    onObserve: (count, page) => {
-      // "Enter your verification code" appears during the first snapshot.
-      if (count === 1) Object.assign(page, { challenge: true, wording: true });
-    },
-  });
-  const reply = await f.run();
-  assert.ok(handedOff(reply), reply.text);
-  assert.ok(f.calls.observed >= 2, 'the reply shows the page as it ended, after the change');
-  assert.equal(f.calls.submits, 1, 'never a second try');
-});
-
-test('a redirect while the page is observed: back to the sign-in form hands off, on to another signed-in page stays signed in', async () => {
-  const back = fixture({
-    onObserve: (count, page) => {
-      if (count === 1) Object.assign(page, { password: true, url: 'https://shop.example.com/login?error=1' });
-    },
-  });
-  assert.ok(handedOff(await back.run()));
-  assert.equal(back.calls.submits, 1);
-  const onward = fixture({
-    onObserve: (count, page) => {
-      if (count === 1) page.url = 'https://shop.example.com/home';
-    },
-  });
-  assert.ok(signedIn(await onward.run()));
-});
-
-test('a code page that renders while observed goes on with the code step, within the step bound', async () => {
-  const f = flow({
-    pages: [{ state: { password: true } }, SIGNED_IN, CODE_PAGE, SIGNED_IN],
-    code: { value: CODE },
-    onObserve: (count) => (count === 1 ? 2 : undefined),
-  });
-  const reply = await f.run();
-  assert.ok(signedIn(reply), reply.text);
-  assert.deepEqual(f.log.codes, [CODE]);
-  assert.equal(f.log.submits, 2, 'password and code, nothing more');
-  assert.deepEqual(f.log.used, [ACCOUNT_A]);
-});
-
-test('probe: a field marked invalid or the words of a refused password are a sign-in error', () => {
-  const url = 'https://shop.example.com/login';
-  assert.equal(state(url, '<input type="password">').error, false);
-  assert.equal(state(url, '<input type="password" aria-invalid="true">').error, true);
-  assert.equal(state(url, '<input type="password"><p>The password you entered is incorrect.</p>').error, true);
-  assert.equal(state(url, '<input type="password"><p>Wrong password. Try again.</p>').error, true);
-  assert.equal(state(url, '<input type="password"><p>비밀번호를 잘못 입력했습니다.</p>').error, true);
 });

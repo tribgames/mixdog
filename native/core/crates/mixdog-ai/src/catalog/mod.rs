@@ -57,6 +57,7 @@ pub use pricing::ColdCatalog;
 pub use pricing::Media;
 pub use pricing::PricedUsage;
 pub use pricing::PricingCatalog;
+pub use pricing::Reported;
 pub use pricing::UsageArgs;
 pub use readiness::CATALOG_REFRESH_INTERVAL;
 pub use readiness::CacheDrop;

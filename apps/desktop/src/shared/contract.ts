@@ -76,6 +76,7 @@ import type { ActivityRailPinsState } from './activity-rail-pins';
 import type { ProviderModelsChange } from './provider-models';
 import type { ReplyStyle } from './reply-style';
 import type { SettingsChange } from './settings-changed';
+import type { SetupOpenRequest } from './setup-open-request';
 import type { OrchestrationModeChange } from './orchestration-mode';
 import type { HostDisplayPreferences } from './host-display-preferences';
 import type { TerminalSizeOwnerEvent } from './terminal-size-owner';
@@ -654,6 +655,8 @@ export interface DesktopApi {
    *  socket, never a phone): the request id to claim, once per offer (a read is offered again when the window that claimed
    *  it closed). Reads told before the first subscription are handed to it. Desktop windows only. */
   subscribeSetupHostRequests?(listener: (requestId: string) => void): () => void;
+  /** The pages the setup tool asks this app to open for a conversation (`setup/hostRequest` with `open`). */
+  subscribeSetupOpenRequests?(listener: (request: SetupOpenRequest) => void): () => void;
   /** Reads the Connection state when the app feed sends a stub instead of an inline roster. Never activates. */
   getRemoteConnectionState?(): Promise<DesktopRemoteConnectionState>;
   /** Settings → Connection: revoke every paired phone by minting a new

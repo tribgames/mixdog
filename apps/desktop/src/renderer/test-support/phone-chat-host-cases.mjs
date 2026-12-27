@@ -47,18 +47,6 @@ export const starts = [
   },
 ];
 
-export const remoteStates = [
-  { name: 'the host has not published the channel', state: undefined, expected: blank(task, null) },
-  { name: 'the host has disabled the channel', state: { sessionId: null }, expected: blank(task, null) },
-  {
-    name: 'the channel names an active session',
-    state: { sessionId: phoneSession },
-    expected: blank(task, null, phoneSession),
-  },
-  { name: 'the channel names a numeric session id', state: { sessionId: 731 }, expected: blank(task, null, '731') },
-  { name: 'the channel names an invalid id', state: { sessionId: 'invalid id' }, expected: blank(task, null) },
-];
-
 export const historyPages = [
   {
     name: 'older page',

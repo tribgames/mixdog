@@ -1174,6 +1174,8 @@ pub(crate) enum Inbox {
     SetupUiSettled {
         id: String,
     },
+    /// What the installs of the session's new worktree say as they run (`SetupEvent::to_value`).
+    WorktreeSetup(Value),
     /// `TaskNotifier`: a detached job of this thread finished.
     TaskNotification {
         surface: String,
@@ -1619,6 +1621,8 @@ pub(in crate::session) enum JobDone {
     },
     /// The Goal the runtime shows, read for the pending reminder the starting turn carries.
     ReminderGoal(Box<InputStart>, Option<Goal>),
+    /// The rows a starting turn waits for were posted, or the wait ended ([`SessionActor::end_owed_post`]).
+    OwedPosted(Box<InputStart>),
     /// The quota-failed turn has nothing a resume could replay.
     QuotaUnresumable(TurnId),
     /// `agentStatusState()` read on load or after a job of this thread changed; `listener`: the
@@ -2246,6 +2250,8 @@ pub(crate) struct SessionActor {
     completed_reasons: Option<(String, Option<String>, Option<String>)>,
     /// A turn's input row facts are being read: it starts next, no other turn does.
     starting: bool,
+    /// Ends the wait of the starting turn for the rows owed before it ([`Self::post_owed`]).
+    owed_post: Option<CancellationToken>,
     /// The starting turn is a completion wake (see [`Self::ask_lock_held`]).
     starting_wake: bool,
     /// How many wakes this worker handed to the agent tool ([`super::WorkerWakes`]): each hand-off's number
@@ -2702,6 +2708,7 @@ impl SessionActor {
             agent_done: Vec::new(),
             completed_reasons: None,
             starting: false,
+            owed_post: None,
             starting_wake: false,
             wake_handoffs: 0,
             submitter: None,
@@ -2903,6 +2910,9 @@ impl SessionActor {
             }
             if let Some(follow) = &settings {
                 follow.shown();
+            }
+            if self.owed_post.is_some() && self.start_ended() {
+                self.end_owed_post();
             }
             self.hold_core_while_busy();
             self.publish_flags();
@@ -3712,15 +3722,8 @@ impl SessionActor {
                 let _ = ack.send(Err(RunError::NotApplied));
             }
             JobDone::InputUnread { reply, error } => self.input_unread(reply, error),
-            JobDone::InputFacts(start) => {
-                // `snapshotPendingGoalReminder` reads the Goal at request preparation, after the
-                // earlier Goal calls of this thread.
-                let (goals, thread) = (self.deps.goals.clone(), self.id.clone());
-                self.goal_call(Box::pin(async move {
-                    let goal = goals.stored_goal(&thread).await.ok().flatten();
-                    JobDone::ReminderGoal(start, goal)
-                }));
-            }
+            JobDone::InputFacts(start) => self.post_owed(start),
+            JobDone::OwedPosted(start) => self.owed_posted(start),
             JobDone::ReminderGoal(start, goal) => {
                 // The read is over: the start's work rides it from here.
                 self.pending_work = None;
@@ -5069,6 +5072,7 @@ impl SessionActor {
             Inbox::OwnerOpen { key, row, stored } => self.owner_open(key, row, stored),
             Inbox::SetupUiRequest { id, window } => self.setup_ui_request(id, window),
             Inbox::SetupUiSettled { id } => self.setup_ui_settled(&id),
+            Inbox::WorktreeSetup(event) => self.worktree_setup(&event),
             Inbox::TaskNotification { surface, task_id, status, text, card, origin, hop, live, durable, hold } => {
                 self.task_notification(&surface, task_id, status, text, card, origin, hop, live, durable, hold)
             }

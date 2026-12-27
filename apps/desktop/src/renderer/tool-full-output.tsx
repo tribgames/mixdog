@@ -442,11 +442,6 @@ export function heldToolOutputReads(): number {
   return reads.size;
 }
 
-/** Reads in flight for prefetches (diagnostics and tests). */
-export function toolOutputPrefetchesInFlight(): number {
-  return prefetching;
-}
-
 export interface FullToolOutput {
   /** The row with the host's uncut output and diff in place of the phone's copy. */
   item: TranscriptItem;

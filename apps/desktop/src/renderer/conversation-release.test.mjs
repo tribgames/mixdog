@@ -94,14 +94,10 @@ const asking = {
   toolApproval: { id: 'ask-1', kind: 'question', name: 'ask_user', toolCallId: 'call-ask', args: askArgs },
 };
 
-test('at rest, the conversation may be released', async (t) => {
-  const c = await conversation(t);
-  assert.ok(c.textarea(), 'the composer is mounted');
-  assert.equal(c.gate.mayRelease(), true);
-});
-
 test('a running turn keeps the conversation until it ends', async (t) => {
   const c = await conversation(t);
+  assert.ok(c.textarea(), 'the composer is mounted');
+  assert.equal(c.gate.mayRelease(), true, 'at rest it may be released');
   await c.deliver({ busy: true });
   assert.equal(c.gate.mayRelease(), false);
   await c.deliver({ busy: false });

@@ -45,7 +45,7 @@ export function transcriptRowVariant(
 /** The first of the first `kept` rows, which `rows` shares with `prior`, whose variant (transcriptRowVariant) may differ
  *  between the two lists; `kept` when none. A row's variant is read from rows after it: a later wait hides a report, a
  *  turn's lines move to its newest reply. */
-export function transcriptVariantsChangedBefore(
+function transcriptVariantsChangedBefore(
   rows: readonly TranscriptRowModel[],
   prior: readonly TranscriptRowModel[],
   kept: number

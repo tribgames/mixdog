@@ -100,8 +100,7 @@ function invalidateSecretCache(account) {
   _cacheInvalidate(account);
 }
 
-// CommonJS module: cannot import the ESM src/runtime/shared/wsl.mjs, so inline an
-// equivalent WSL check (process.platform reports 'linux' inside WSL).
+// WSL check (process.platform reports 'linux' inside WSL).
 function isWSL() {
   if (process.platform !== 'linux') return false;
   if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) return true;

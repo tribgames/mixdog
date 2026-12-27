@@ -75,7 +75,7 @@ export interface ComposerView {
 }
 
 /** The one readout a bot's chat has, its routines, stands where the first of the readouts does. */
-export function routineReadout(layout: ComposerLayout): string | undefined {
+function routineReadout(layout: ComposerLayout): string | undefined {
   const held = PLACES.flatMap((place) => layout.places[place].flat());
   return held.find((id) => READOUTS.includes(id));
 }

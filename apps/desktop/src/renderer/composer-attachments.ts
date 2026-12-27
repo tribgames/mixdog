@@ -132,14 +132,14 @@ const REMOTE_FRAME_RESERVE_BYTES = 8 * 1024;
 
 /** Largest raw attachment (bytes) one relay frame can carry as base64, or null
  *  when there is no learned ceiling to enforce. */
-export function remoteAttachmentLimitBytes(binaryCeiling: number | null): number | null {
+function remoteAttachmentLimitBytes(binaryCeiling: number | null): number | null {
   if (binaryCeiling === null) return null;
   return Math.max(0, Math.floor(((binaryCeiling - REMOTE_FRAME_RESERVE_BYTES) * 3) / 4));
 }
 
 /** Empty when `rawBytes` fits the relay's learned uplink ceiling (or this is
  *  not a remote session), else the message shown at attach time. */
-export function remoteAttachmentSizeError(
+function remoteAttachmentSizeError(
   name: string,
   rawBytes: number,
   binaryCeiling: number | null = isRemoteHostRenderer() ? learnedRelayUplinkBinaryBytes() : null
@@ -691,26 +691,15 @@ function* scanPdfChunks(bytes: Uint8Array): Generator<void, number, void> {
   return state.treeCount > 0 ? state.treeCount : state.pageObjects;
 }
 
-/**
- * A PDF's page count as its page tree states it: the largest `/Count` of a
- * `/Type /Pages` node (the root's is the total), else the number of
- * `/Type /Page` objects. 0 when neither is visible — a PDF that keeps its page
- * tree in compressed object streams; the runtime counts it exactly at intake.
- */
-export function pdfPageCount(bytes: Uint8Array): number {
-  const steps = scanPdfChunks(bytes);
-  let step = steps.next();
-  while (!step.done) step = steps.next();
-  return step.value;
-}
-
 const nextMacrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** Async, chunked `pdfPageCount`: yields before scanning and between chunks so
- *  neither the PDF chip nor the UI thread blocks on large documents. Uses the
- *  exact streaming token state machine across chunk boundaries, so its result
- *  always matches `pdfPageCount` regardless of `/Kids` length. */
-export async function pdfPageCountAsync(
+/** A PDF's page count as its page tree states it: the largest `/Count` of a
+ *  `/Type /Pages` node (the root's is the total), else the number of
+ *  `/Type /Page` objects. 0 when neither is visible: a PDF that keeps its page
+ *  tree in compressed object streams; the runtime counts it exactly at intake.
+ *  It yields before scanning and between chunks so neither the PDF chip nor the
+ *  UI thread blocks on large documents. */
+async function pdfPageCountAsync(
   bytes: Uint8Array,
   options: { cancelled?: () => boolean; yieldSlice?: () => Promise<void> } = {}
 ): Promise<number> {

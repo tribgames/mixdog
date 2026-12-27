@@ -170,7 +170,7 @@ function browserAddressField({
 
 /** Stored-credential affordance: one suggestion fills straight away, several
  *  open a menu, and the button itself reports the outcome of the last fill. */
-export function browserHeaderActions({
+function browserHeaderActions({
   currentUrl,
   viewportPresetId,
   selectViewportPreset,

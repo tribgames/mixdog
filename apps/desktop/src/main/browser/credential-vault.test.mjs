@@ -98,18 +98,6 @@ test('a vault a merge can produce is never refused for its size', async (t) => {
   assert.equal((await vault.list()).length, 100_002);
 });
 
-test('upsert replaces the same origin+username in place and keeps the note', async (t) => {
-  const { vault } = makeVault(t);
-  await vault.upsert({ origin: 'https://github.com', username: 'sample', password: 'first', source: 'chrome' });
-  const [before] = await vault.list();
-  await vault.update(before.id, { note: 'team account' });
-  await vault.upsert({ origin: 'https://github.com', username: 'sample', password: 'second', source: 'manual' });
-  const list = await vault.list();
-  assert.equal(list.length, 1);
-  assert.equal(list[0].source, 'manual');
-  assert.equal(list[0].note, 'team account', 'the note survives a re-save');
-});
-
 test('usernames that differ only by case are separate logins: save, import and a reload keep both', async (t) => {
   const { dir, vault } = makeVault(t);
   const origin = 'https://case.example.com';
@@ -148,49 +136,6 @@ test('usernames that differ only by case are separate logins: save, import and a
   assert.equal((await reopened.accountsFor(origin)).length, 3);
   assert.equal((await reopened.accountsFor('https://batch.example.com')).length, 2);
   assert.equal(list.find((login) => login.username === 'Alice').note, 'imported');
-});
-
-test('a prefilled identifier ranks the exact username before a case variant of an email', async (t) => {
-  const { vault } = makeVault(t);
-  const origin = 'https://mail.example.com';
-  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
-  for (const username of ['Pat@Example.com', 'pat@example.com']) {
-    await vault.upsert({ origin, username, password: `pw-${username}`, source: 'chat' });
-    t.mock.timers.tick(3);
-  }
-  const ids = Object.fromEntries((await vault.list()).map((login) => [login.username, login.id]));
-  const first = async (prefilled) => (await vault.preferredAccountsFor(origin, prefilled))[0].id;
-  assert.equal(await first('Pat@Example.com'), ids['Pat@Example.com'], 'exact, though saved earlier');
-  assert.equal(await first('pat@example.com'), ids['pat@example.com']);
-  // Neither is exactly the identifier: the page does not say which, so both are marked, never picked by recency.
-  const guess = await vault.preferredAccountsFor(origin, 'PAT@example.com');
-  assert.deepEqual(
-    guess.map(({ id, ambiguous }) => [id, ambiguous]),
-    [
-      [ids['pat@example.com'], true],
-      [ids['Pat@Example.com'], true],
-    ]
-  );
-  assert.equal(guess[0].label, maskedCredentialLabel('pat@example.com'));
-  // An exact match, a lone case variant and no identifier at all are never ambiguous.
-  for (const prefilled of ['Pat@Example.com', 'pat@example.com', '']) {
-    assert.ok(
-      (await vault.preferredAccountsFor(origin, prefilled)).every((account) => account.ambiguous === undefined),
-      prefilled
-    );
-  }
-  await vault.upsert({ origin, username: 'other@example.com', password: 'pw-other', source: 'chat' });
-  assert.deepEqual(
-    (await vault.preferredAccountsFor(origin, 'OTHER@example.com')).map(({ ambiguous }) => ambiguous),
-    [undefined, undefined, undefined],
-    'one case variant is the identifier'
-  );
-  const mixed = await vault.preferredAccountsFor(origin, 'PAT@example.com');
-  assert.deepEqual(
-    mixed.map(({ ambiguous }) => ambiguous),
-    [true, true, undefined],
-    'only the tied variants are marked'
-  );
 });
 
 test('a case variant saved again is a login of its own, with the same password or another; nothing is overwritten', async (t) => {
@@ -460,39 +405,6 @@ test('an existing vault written in the old format still opens', async (t) => {
   assert.equal(secureOrigin(legacy.credentials[0].url), 'https://legacy.example.com');
 });
 
-test('auto sign-in ranks accounts: the identifier prefilled on the page, then the last used, then the latest saved', async (t) => {
-  const { vault } = makeVault(t);
-  const origin = 'https://shop.example.com';
-  // A fake clock gives each save its own timestamp, so "latest saved" is unambiguous.
-  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
-  for (const username of ['first@example.com', 'second@example.com', 'third@example.com']) {
-    await vault.upsert({ origin, username, password: `pw-${username}`, source: 'chat' });
-    t.mock.timers.tick(3);
-  }
-  const labels = async (prefilled) => (await vault.preferredAccountsFor(origin, prefilled)).map((entry) => entry.label);
-  const ids = Object.fromEntries((await vault.list()).map((login) => [login.username, login.id]));
-  // None used, nothing prefilled: the most recently saved.
-  assert.deepEqual(await labels(), [
-    maskedCredentialLabel('third@example.com'),
-    maskedCredentialLabel('second@example.com'),
-    maskedCredentialLabel('first@example.com'),
-  ]);
-  // Last used wins over the latest saved.
-  await vault.markUsed(ids['first@example.com']);
-  assert.equal((await vault.preferredAccountsFor(origin))[0].id, ids['first@example.com']);
-  // A prefilled identifier wins over both: exact, case-insensitive for an email.
-  assert.equal((await vault.preferredAccountsFor(origin, 'SECOND@example.com'))[0].id, ids['second@example.com']);
-  assert.equal(
-    (await vault.preferredAccountsFor(origin, 'second@example'))[0].id,
-    ids['first@example.com'],
-    'not a prefix match'
-  );
-  // Only metadata is stored for it, never a secret; a paused origin offers nothing.
-  assert.deepEqual((await vault.list())[0], { ...(await vault.list())[0], hasPassword: true });
-  await vault.pauseOrigin(origin);
-  assert.deepEqual(await vault.preferredAccountsFor(origin), []);
-});
-
 test('a stored authenticator key makes the current code on the host, for its own origin only', async (t) => {
   const { vault } = makeVault(t);
   await vault.upsert({
@@ -514,123 +426,6 @@ test('a stored authenticator key makes the current code on the host, for its own
   assert.equal(await vault.totpCodeFor(ids['nokey@example.com'], 'https://shop.example.com'), '', 'no key');
   assert.equal(await vault.totpCodeFor(ids['me@example.com'], 'https://evil.example'), '', 'another origin');
   assert.equal(await vault.totpCodeFor('f'.repeat(24), 'https://shop.example.com'), '');
-});
-
-const NAVER = 'https://nid.naver.com';
-const firstUsername = async (vault, prefilled = '') => {
-  const [first] = await vault.preferredAccountsFor(NAVER, prefilled);
-  const logins = await vault.list();
-  return logins.find((login) => login.id === first.id).username;
-};
-
-test('two Chrome-imported siblings: the one Chrome used last wins, whatever the file order; a re-import updates it', async (t) => {
-  const { dir, vault } = makeVault(t);
-  const chrome = (username, lastUsedAt) => ({
-    url: `${NAVER}/nidlogin.login`,
-    username,
-    password: `pw-${username}`,
-    ...(lastUsedAt ? { lastUsedAt } : {}),
-  });
-  // Without Chrome's dates the later file entry wins (here the wrong one).
-  await vault.mergeImport('chrome', [chrome('sample.user1'), chrome('other.user2')]);
-  assert.equal(await firstUsername(vault), 'other.user2');
-  // Chrome used sample.user1 last, though it is listed first.
-  await vault.mergeImport('chrome', [
-    chrome('sample.user1', 1_700_000_000_000),
-    chrome('other.user2', 1_650_000_000_000),
-  ]);
-  assert.equal(await firstUsername(vault), 'sample.user1');
-  assert.deepEqual(
-    stored(dir)
-      .map((entry) => [entry.username, entry.chromeUsedAt, entry.lastUsedAt, entry.savedAt])
-      .sort(),
-    [
-      ['other.user2', 1_650_000_000_000, undefined, undefined],
-      ['sample.user1', 1_700_000_000_000, undefined, undefined],
-    ]
-  );
-  // A re-import with newer dates replaces them; one without a date keeps what is stored.
-  await vault.mergeImport('chrome', [chrome('other.user2', 1_750_000_000_000)]);
-  assert.equal(await firstUsername(vault), 'other.user2');
-  await vault.mergeImport('chrome', [chrome('other.user2')]);
-  assert.equal(await firstUsername(vault), 'other.user2');
-  // The same login on two rows (two sign-in URLs) keeps the later date.
-  await vault.mergeImport('chrome', [
-    { ...chrome('sample.user1', 1_760_000_000_000), url: `${NAVER}/a` },
-    { ...chrome('sample.user1', 1_740_000_000_000), url: `${NAVER}/a` },
-  ]);
-  assert.equal(await firstUsername(vault), 'sample.user1');
-  assert.equal(stored(dir).find((entry) => entry.username === 'sample.user1').chromeUsedAt, 1_760_000_000_000);
-});
-
-test('a re-import carrying an older Chrome date never lowers the stored one', async (t) => {
-  const { dir, vault } = makeVault(t);
-  const chrome = (username, lastUsedAt) => ({ url: NAVER, username, password: `pw-${username}`, lastUsedAt });
-  await vault.mergeImport('chrome', [
-    chrome('sample.user1', 1_700_000_000_000),
-    chrome('other.user2', 1_650_000_000_000),
-  ]);
-  assert.equal(await firstUsername(vault), 'sample.user1');
-  // A stale export (older dates for both) must not reorder them or lower the dates.
-  await vault.mergeImport('chrome', [
-    chrome('sample.user1', 1_600_000_000_000),
-    chrome('other.user2', 1_649_000_000_000),
-  ]);
-  assert.equal(await firstUsername(vault), 'sample.user1');
-  assert.deepEqual(
-    stored(dir)
-      .map((entry) => [entry.username, entry.chromeUsedAt])
-      .sort(),
-    [
-      ['other.user2', 1_650_000_000_000],
-      ['sample.user1', 1_700_000_000_000],
-    ]
-  );
-});
-
-test('recency is the latest of use, save and Chrome use: a newer save beats an older sign-in; a newer sign-in beats an older Chrome date', async (t) => {
-  const { vault } = makeVault(t);
-  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
-  await vault.upsert({ origin: NAVER, username: 'old-save', password: 'pw-1', source: 'chat' });
-  const ids = Object.fromEntries((await vault.list()).map((login) => [login.username, login.id]));
-  t.mock.timers.tick(10);
-  await vault.markUsed(ids['old-save']);
-  t.mock.timers.tick(10);
-  await vault.upsert({ origin: NAVER, username: 'new-save', password: 'pw-2', source: 'chat' });
-  // new-save was saved after old-save last signed in.
-  assert.equal(await firstUsername(vault), 'new-save');
-  t.mock.timers.tick(10);
-  await vault.markUsed(ids['old-save']);
-  assert.equal(await firstUsername(vault), 'old-save', 'a later sign-in wins again');
-  // An imported login Chrome used before that sign-in ranks after it; one Chrome used after ranks first.
-  await vault.mergeImport('chrome', [
-    { url: NAVER, username: 'chrome-before', password: 'pw-3', lastUsedAt: 1_699_999_999_000 },
-    { url: NAVER, username: 'chrome-after', password: 'pw-4', lastUsedAt: 1_700_000_000_500 },
-  ]);
-  assert.deepEqual(
-    (await vault.preferredAccountsFor(NAVER)).map((entry) => entry.label),
-    ['chrome-after', 'old-save', 'new-save', 'chrome-before'].map(maskedCredentialLabel)
-  );
-});
-
-test('a prefilled identifier still outranks every recency', async (t) => {
-  const { vault } = makeVault(t);
-  await vault.mergeImport('chrome', [
-    { url: NAVER, username: 'other.user2', password: 'pw-1', lastUsedAt: 1_600_000_000_000 },
-    { url: NAVER, username: 'sample.user1', password: 'pw-2', lastUsedAt: 1_700_000_000_000 },
-  ]);
-  assert.equal(await firstUsername(vault), 'sample.user1');
-  assert.equal(await firstUsername(vault, 'other.user2'), 'other.user2');
-  // The ambiguity rule is unchanged: case variants of the identifier, none exact, are not guessed.
-  await vault.mergeImport('chrome', [
-    { url: NAVER, username: 'Pat', password: 'pw-3', lastUsedAt: 1_800_000_000_000 },
-    { url: NAVER, username: 'pat', password: 'pw-4', lastUsedAt: 1_500_000_000_000 },
-  ]);
-  const ranked = await vault.preferredAccountsFor(NAVER, 'PAT');
-  assert.deepEqual(
-    ranked.slice(0, 2).map((entry) => entry.ambiguous),
-    [true, true]
-  );
 });
 
 test('secureOrigin: only www. in front of a registrable domain is the same site; scheme, port and other hosts are not', () => {

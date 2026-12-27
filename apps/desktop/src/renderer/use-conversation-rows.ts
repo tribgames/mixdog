@@ -46,7 +46,7 @@ import { hostsWorkingLine, useChosenWork } from './working-line';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 import { callRowsOf, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
 
-export { _transcriptLifecycleStatsForTest, releaseTranscriptRowLifecycle } from './transcript-turn-lifecycle';
+export { releaseTranscriptRowLifecycle } from './transcript-turn-lifecycle';
 
 /** Row keys of settled assistant parts belonging to the trailing turn, so a
  *  standalone tool-ending `turndone` waits until its turn's replies finish

@@ -377,9 +377,9 @@ impl SlashHost for Fake {
         self.log.push(json!(["btw", question]));
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         self.log.push(json!(["doctor"]));
-        self.doctor_fails.clone().map_or(Ok(()), Err)
+        self.doctor_fails.clone().map_or(Ok(true), Err)
     }
 
     fn request_exit(&mut self) {

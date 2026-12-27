@@ -232,7 +232,7 @@ impl SlashHost for H {
         self.f.btw_ask(question)
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         self.f.run_doctor()
     }
 
@@ -783,4 +783,37 @@ fn ctrl_c_copies_the_prompt_selection_then_the_grid_selection_and_never_interrup
     windows.windows = true;
     handle_global_key(&mut windows, "c", &ctrl_c);
     assert!(windows.hints().is_empty(), "Windows Terminal's own copy shortcut is the same key");
+}
+
+#[test]
+fn paging_scrolls_by_sixty_percent_of_the_rows_unless_an_overlay_owns_the_keys() {
+    let page_up = key(|k| k.page_up = true);
+    let page_down = key(|k| k.page_down = true);
+    let mut host = H::new();
+    host.rows = Some(50);
+    handle_global_key(&mut host, "", &page_up);
+    handle_global_key(&mut host, "", &page_down);
+    assert_eq!(host.named("scroll"), [json!(["scroll", 30]), json!(["scroll", -30])]);
+    host.rows = Some(2);
+    host.events.clear();
+    handle_global_key(&mut host, "", &page_up);
+    assert_eq!(host.named("scroll"), [json!(["scroll", 3])], "at least three rows");
+    host.rows = None;
+    host.events.clear();
+    handle_global_key(&mut host, "", &page_up);
+    assert_eq!(host.named("scroll"), [json!(["scroll", 14])], "24 rows when the size is unknown");
+    host.scroll_focus = OverlayOwner { btw_panel: true, ..OverlayOwner::default() };
+    host.events.clear();
+    assert_eq!(handle_global_key(&mut host, "", &page_up), GlobalKeyOutcome::Pass, "the overlay pages itself");
+    assert!(host.named("scroll").is_empty());
+
+    let ctrl_end = key(|k| {
+        k.ctrl = true;
+        k.end = true;
+    });
+    handle_global_key(&mut host, "", &ctrl_end);
+    assert_eq!(host.named("resetScroll").len(), 1);
+    handle_global_key(&mut host, "o", &key(|k| k.ctrl = true));
+    assert_eq!(host.named("toggleExpand").len(), 1);
+    assert_eq!(host.named("settleDrag").len(), 3, "every keystroke settles a stuck drag first");
 }

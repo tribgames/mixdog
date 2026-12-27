@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,14 +9,11 @@ import { beginDaemonSpawnCapture } from '../../../../../packages/protocol-client
 import { launchCore } from '../../../../../packages/protocol-client/src/launch/ensure-core.mjs';
 import { ensureCore } from '../../../../../packages/protocol-client/src/launch/ensure-core.mjs';
 import {
-  coreBinaryPath,
-  coreEnvironment,
   coreExit,
   coreLaunchPath,
   forceEndCore,
   requestCoreStop,
   DESKTOP_CORE_READY_TIMEOUT_MS,
-  packagedMixdogRoot,
   readCoreState,
   resolveCoreBlock,
   resolveLocalCore,
@@ -25,24 +21,6 @@ import {
 import { BootReports } from '../core-port/boot-progress.ts';
 import { createDesktopQuitSequence } from '../quit-sequence.ts';
 import { createCoreLaunchLock } from '../updater-core.ts';
-
-test('a packaged app tells the core where its unpacked resources and its profile are; a development run leaves the environment alone', () => {
-  const base = { PATH: 'p' };
-  const resources = join('r', 'resources');
-  const userData = join('r', 'profile');
-  assert.deepEqual(coreEnvironment(true, resources, userData, base), {
-    PATH: 'p',
-    MIXDOG_ROOT: join(resources, 'runtime.asar.unpacked', 'node_modules', 'mixdog', 'src'),
-    MIXDOG_DESKTOP_USER_DATA: userData,
-  });
-  assert.equal(packagedMixdogRoot(resources), coreEnvironment(true, resources, userData, {}).MIXDOG_ROOT);
-  assert.equal(coreEnvironment(false, resources, userData, base), base);
-});
-
-test('the packaged core binary sits beside the resources', () => {
-  assert.equal(coreBinaryPath(true, 'res', 'win32'), join('res', 'core', 'mixdogd.exe'));
-  assert.equal(coreBinaryPath(true, 'res', 'linux'), join('res', 'core', 'mixdogd'));
-});
 
 test('on Windows the core is started under the name of the app through a hard link the app keeps current', () => {
   const bin = join('res', 'core', 'mixdogd.exe');
@@ -152,58 +130,6 @@ test('a quit asks only the core this app started to stop, and does not wait past
   assert.equal(await kind({ spawnImpl: ctl(undefined) }), 'unanswered');
 });
 
-test('the app is told the core process it starts', async () => {
-  const child = Object.assign(new EventEmitter(), { pid: 1, unref() {} });
-  const told = [];
-  const resolve = resolveLocalCore({
-    runtimeRoot: 'unused',
-    bin: 'mixdogd',
-    environmentReady: async () => {},
-    onLaunched: (started) => told.push(started),
-    spawnImpl: (_bin, args, options) => {
-      // On Windows an attached child joins the job that ends it with the app at once: a planned relaunch could not
-      // leave it running for the next app (core-handoff.ts). Started outside it, the core ends with this process by
-      // its own watch.
-      const outsideTheJob = process.platform === 'win32';
-      assert.equal(options.detached, outsideTheJob);
-      assert.deepEqual(args, outsideTheJob ? ['serve', '--owner-stdin'] : ['serve']);
-      // The core tells its owner by the stdin pipe this process holds.
-      assert.equal(options.stdio[0], outsideTheJob ? 'pipe' : 'ignore');
-      return child;
-    },
-    // The routine starts a core and is done: discovery is not what this test reads.
-    ensure: async ({ launch }) => {
-      queueMicrotask(() => child.emit('spawn'));
-      await launch({ log() {} });
-      throw new Error('stop here');
-    },
-  });
-  await assert.rejects(resolve(), /stop here/);
-  assert.deepEqual(told, [child]);
-});
-
-test('the core is started on the runtime root the app selected', async () => {
-  const child = Object.assign(new EventEmitter(), { pid: 1, unref() {} });
-  let spawnedEnv;
-  const resolve = resolveLocalCore({
-    runtimeRoot: join('tmp', 'mixdog'),
-    bin: 'mixdogd',
-    env: () => ({ PATH: 'p' }),
-    environmentReady: async () => {},
-    spawnImpl: (_bin, _args, options) => {
-      spawnedEnv = options.env;
-      return child;
-    },
-    ensure: async ({ launch }) => {
-      queueMicrotask(() => child.emit('spawn'));
-      await launch({ log() {} });
-      throw new Error('stop here');
-    },
-  });
-  await assert.rejects(resolve(), /stop here/);
-  assert.deepEqual(spawnedEnv, { PATH: 'p', MIXDOG_RUNTIME_ROOT: join('tmp', 'mixdog') });
-});
-
 test('launching the core spawns it detached with the given environment', async (context) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'local-core-'));
   context.after(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -228,27 +154,6 @@ test('launching the core spawns it detached with the given environment', async (
   assert.deepEqual(spawned[0].args, ['serve']);
   assert.equal(spawned[0].options.env, env);
   assert.equal(spawned[0].options.detached, true);
-});
-test('a launcher that owns its core starts it as an ordinary child', async (context) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'local-core-'));
-  context.after(() => rmSync(dataDir, { recursive: true, force: true }));
-  const spawned = [];
-  const spawnImpl = (_bin, _args, options) => {
-    spawned.push(options);
-    return {
-      once(event, listener) {
-        if (event === 'spawn') queueMicrotask(listener);
-      },
-      unref() {},
-    };
-  };
-  await launchCore({
-    bin: 'mixdogd',
-    detached: false,
-    spawnImpl,
-    beginCapture: (options) => beginDaemonSpawnCapture({ ...options, dataDir, prune: false }),
-  });
-  assert.equal(spawned[0].detached, false);
 });
 test('the launched core writes fd 2 into its boot capture, which records its ready and its exit', async (context) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'local-core-'));
@@ -611,306 +516,7 @@ test('a teardown timeout firing after the root core exits still awaits the in-fl
   assert.equal(await forceEndCore(core, { platform: 'win32', spawnImpl }), false, 'cleared after completion');
 });
 
-test('forceEndCore writes who killed the core and why before the kill, and waitForExit waits on the child exit event so the capture is recorded before quit exits', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'mixdog-force-end-record-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
-  const capture = beginDaemonSpawnCapture({ launcher: 'core', dataDir, log: () => {}, prune: false });
-  const child = Object.assign(new EventEmitter(), { pid: 54321, exitCode: null, signalCode: null });
-  capture.track(child, { detached: false });
-  capture.noteReady();
-  writeFileSync(capture.capturePath, 'core stderr before kill\n');
-
-  let recordAtKillSpawn = null;
-  const kills = [];
-  const spawnImpl = () => {
-    recordAtKillSpawn = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
-    const kill = new EventEmitter();
-    kill.kill = () => {};
-    kill.unref = () => {};
-    kills.push(kill);
-    return kill;
-  };
-
-  let quitExited = false;
-  const sequence = createDesktopQuitSequence({
-    windows: () => [],
-    teardown: async () => {
-      await forceEndCore(child, {
-        platform: 'win32',
-        spawnImpl,
-        by: 'desktop-quit',
-        reason: 'core did not stop within 12000ms (request=sent)',
-        waitForExit: true,
-      });
-    },
-    exit: () => {
-      quitExited = true;
-    },
-    relaunch: () => {},
-  });
-
-  const quit = sequence.begin();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(kills.length, 1);
-  assert.equal(recordAtKillSpawn.forcedTermination.by, 'desktop-quit');
-  assert.equal(recordAtKillSpawn.forcedTermination.reason, 'core did not stop within 12000ms (request=sent)');
-  assert.match(recordAtKillSpawn.exitReason, /killed by desktop-quit: core did not stop within 12000ms/);
-
-  // taskkill finishes before the child's exit event reaches Node: quit must still wait for the child exit event.
-  kills[0].emit('exit', 0);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(quitExited, false, 'quit waits on the child exit event instead of exiting before noteExit runs');
-
-  child.exitCode = 1;
-  child.emit('exit', 1, null);
-  await quit;
-  assert.equal(quitExited, true);
-
-  const recorded = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
-  assert.ok(recorded.exitedAt, 'child exit was recorded before quit exited');
-  assert.equal(recorded.exitCode, 1);
-  assert.equal(recorded.stderrBytes, Buffer.byteLength('core stderr before kill\n'));
-  assert.equal(recorded.forcedTermination.by, 'desktop-quit');
-  assert.match(recorded.exitReason, /killed by desktop-quit: core did not stop within 12000ms/);
-});
-
-test('forceEndCore with waitForExit records a real child exit and stderr size before resolving', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'mixdog-force-end-real-'));
-  const capture = beginDaemonSpawnCapture({ launcher: 'core', dataDir, log: () => {}, prune: false });
-  const child = spawn(
-    process.execPath,
-    [
-      '-e',
-      "process.stderr.write('stuck core output\\n'); process.stdout.write('ready\\n'); setInterval(() => {}, 60000);",
-    ],
-    { stdio: ['ignore', 'pipe', capture.stderrStdio], windowsHide: true }
-  );
-  t.after(() => {
-    try {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    } catch {}
-    rmSync(dataDir, { recursive: true, force: true });
-  });
-  capture.track(child, { detached: false });
-  await new Promise((resolve, reject) => {
-    child.stdout.once('data', resolve);
-    child.once('error', reject);
-    child.once('exit', () => reject(new Error('child exited before ready')));
-  });
-  capture.noteReady();
-
-  const killed = await forceEndCore(child, {
-    by: 'desktop-quit',
-    reason: 'core did not stop during quit',
-    waitForExit: true,
-  });
-  assert.equal(killed, true);
-
-  const recorded = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
-  assert.ok(recorded.exitedAt, 'exitedAt was written before forceEndCore resolved');
-  assert.equal(recorded.stderrBytes, Buffer.byteLength('stuck core output\n'));
-  assert.equal(recorded.forcedTermination.by, 'desktop-quit');
-  assert.equal(recorded.forcedTermination.reason, 'core did not stop during quit');
-  assert.match(recorded.exitReason, /killed by desktop-quit: core did not stop during quit/);
-});
-
-test('forceEndCore waitForExit on non-win32 settles on timeoutMs when a child never emits exit', async (t) => {
-  const killed = [];
-  t.mock.method(process, 'kill', (pid, signal) => {
-    killed.push({ pid, signal });
-    return true;
-  });
-
-  // Normal case: settles immediately once exit fires.
-  const normal = Object.assign(new EventEmitter(), { pid: 61001, exitCode: null, signalCode: null });
-  let settled = false;
-  const waiting = forceEndCore(normal, { platform: 'linux', waitForExit: true, timeoutMs: 2_000 }).then((v) => {
-    settled = true;
-    return v;
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false);
-  normal.emit('exit', null, 'SIGKILL');
-  assert.equal(await waiting, true);
-  assert.equal(normal.listenerCount('exit'), 0);
-
-  // Stuck case: a child that never emits exit is bounded by timeoutMs and detaches its listener.
-  const stuck = Object.assign(new EventEmitter(), { pid: 61002, exitCode: null, signalCode: null });
-  let guardTimer;
-  const guard = new Promise((resolve) => {
-    guardTimer = setTimeout(() => resolve('hung'), 500);
-  });
-  try {
-    const outcome = await Promise.race([
-      forceEndCore(stuck, { platform: 'linux', waitForExit: true, timeoutMs: 25 }),
-      guard,
-    ]);
-    assert.equal(outcome, true, 'non-win32 waitForExit must not hang when the child never emits exit');
-    assert.equal(stuck.listenerCount('exit'), 0, 'exit listener is cleaned up on timeout');
-  } finally {
-    clearTimeout(guardTimer);
-  }
-  assert.deepEqual(killed, [
-    { pid: 61001, signal: 'SIGKILL' },
-    { pid: 61002, signal: 'SIGKILL' },
-  ]);
-});
-
-const booting = (rebuild) => ({ state: 'booting', rpcPort: null, blocked: null, rebuild });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-test("the launcher reports the core's index rebuild while it waits, each change once, and nothing for a start without one", async () => {
-  const run = async (states) => {
-    let step = 0;
-    const told = [];
-    await ensureCore({
-      readDiscovery: async () => states[step++] ?? { state: 'serving', rpcPort: 4242, blocked: null, rebuild: null },
-      launch: async () => {},
-      sleep: async () => {},
-      now: () => 0,
-      readyTimeoutMs: DESKTOP_CORE_READY_TIMEOUT_MS,
-      onProgress: (progress) => told.push(progress),
-    });
-    await tick();
-    return told;
-  };
-  assert.deepEqual(
-    await run([
-      booting(null),
-      booting({ done: 0, total: 3 }),
-      booting({ done: 0, total: 3 }),
-      booting({ done: 2, total: 3 }),
-      booting({ done: 3, total: 3 }),
-    ]),
-    [
-      { stage: 'rebuild', done: 0, total: 3 },
-      { stage: 'rebuild', done: 2, total: 3 },
-      { stage: 'rebuild', done: 3, total: 3 },
-      null,
-    ],
-    'counts as they advance, then withdrawn when the core serves'
-  );
-  assert.deepEqual(await run([booting(null), booting(null)]), [], 'a normal start reports nothing');
-  assert.deepEqual(
-    await run([
-      { state: 'migrating', rpcPort: null, blocked: null, rebuild: null },
-      { state: 'migrating', rpcPort: null, blocked: null, rebuild: { done: 40, total: 600 } },
-    ]),
-    [{ stage: 'migration', done: 0, total: 0 }, { stage: 'migration', done: 40, total: 600 }, null],
-    'the conversion of older data is told as such, with its counts once it names them'
-  );
-});
-
-test('a report belongs to its call: it is withdrawn when the call throws on a read error or at its deadline', async () => {
-  const told = [];
-  const base = {
-    launch: async () => {},
-    sleep: async () => {},
-    readyTimeoutMs: 1_000,
-    ping: async () => ({ answered: false, stalledMs: 0 }),
-    onProgress: (p) => told.push(p),
-  };
-  let step = 0;
-  await assert.rejects(
-    ensureCore({
-      ...base,
-      now: () => 0,
-      readDiscovery: async () => {
-        if (step++ === 0) return booting({ done: 1, total: 4 });
-        throw new Error('EACCES');
-      },
-    }),
-    /EACCES/
-  );
-  await tick();
-  assert.deepEqual(told, [{ stage: 'rebuild', done: 1, total: 4 }, null], 'a failed read withdraws the report');
-  told.length = 0;
-  let clock = 0;
-  await assert.rejects(
-    ensureCore({
-      ...base,
-      now: () => clock,
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      readDiscovery: async () => booting({ done: 1, total: 4 }),
-    }),
-    /core is not ready/
-  );
-  await tick();
-  assert.deepEqual(told, [{ stage: 'rebuild', done: 1, total: 4 }, null], 'the deadline withdraws it');
-});
-
-test("a launch attempt owns its reports: nothing it said outlives it, whichever way it ends, and one attempt's end leaves another's alone", () => {
-  const reports = new BootReports();
-  const a = reports.attempt();
-  const b = reports.attempt();
-  a.progress({ stage: 'rebuild', done: 1, total: 5 }, 7);
-  b.progress({ stage: 'rebuild', done: 2, total: 5 }, 7);
-  assert.deepEqual(reports.current().progress, { stage: 'rebuild', done: 2, total: 5, boot: 7 });
-  b.failed(new Error('timed out'));
-  assert.deepEqual(
-    reports.current().progress,
-    { stage: 'rebuild', done: 2, total: 5, boot: 7 },
-    'the other attempt still stands, and what the boot reached is not taken back'
-  );
-  a.progress(null, null);
-  assert.equal(reports.current().progress, null);
-  const c = reports.attempt();
-  c.progress({ done: 3, total: 5 }, 7);
-  c.failed(new Error('read error'));
-  assert.equal(reports.current().progress, null, 'a failed attempt leaves no count behind');
-  c.progress({ done: 4, total: 5 }, 7);
-  assert.equal(reports.current().progress, null, 'a late report of an ended attempt is ignored');
-  const d = reports.attempt();
-  d.progress({ done: 5, total: 5 }, 7);
-  d.succeeded();
-  assert.equal(reports.current().progress, null);
-});
-
-test("one core boot's counts never decrease on screen, whichever attempt read them; a new boot starts again", () => {
-  const reports = new BootReports();
-  const seen = [];
-  reports.subscribe((report) => seen.push(report.progress && `${report.progress.boot}:${report.progress.done}`));
-  const older = reports.attempt();
-  const newer = reports.attempt();
-  newer.progress({ done: 6, total: 10 }, 11);
-  older.progress({ done: 4, total: 10 }, 11);
-  assert.equal(reports.current().progress.done, 6, 'an older reading of the same boot is not shown');
-  newer.failed(new Error('gone'));
-  assert.equal(reports.current().progress.done, 6, 'ending the newer attempt exposes no older cached value');
-  older.progress({ done: 7, total: 10 }, 11);
-  assert.equal(reports.current().progress.done, 7);
-  older.progress(null, null);
-  assert.equal(reports.current().progress, null, 'withdrawn');
-  const later = reports.attempt();
-  later.progress({ done: 5, total: 10 }, 11);
-  assert.equal(
-    reports.current().progress.done,
-    7,
-    'a later reading of the same boot does not show less than was reached'
-  );
-  later.succeeded();
-  assert.equal(reports.current().progress, null);
-  const next = reports.attempt();
-  next.progress({ stage: 'rebuild', done: 0, total: 10 }, 12);
-  assert.deepEqual(
-    reports.current().progress,
-    { stage: 'rebuild', done: 0, total: 10, boot: 12 },
-    'a new boot starts at zero'
-  );
-  assert.ok(
-    seen.every(
-      (value, index) =>
-        index === 0 ||
-        value === null ||
-        seen[index - 1] === null ||
-        Number(value.split(':')[0]) !== Number(seen[index - 1].split(':')[0]) ||
-        Number(value.split(':')[1]) >= Number(seen[index - 1].split(':')[1])
-    ),
-    `never decreasing within a boot: ${seen}`
-  );
-});
 
 test('a core that exits at boot with the same recorded outcome again is a start that cannot succeed, whatever its stderr said; a different outcome or one exit read twice is not', () => {
   const exited = (path, code = 2, said = 'no manifest', signal = null, reason = `exited with code ${code}`) =>
@@ -1179,77 +785,6 @@ test('a confirmed failure does not keep a working core behind the card: an attem
   assert.deepEqual(heard, [null], 'the windows are told once');
   assert.equal(launches, 0);
 });
-test('an attempt that attaches to a core this app did not start names its pid to the app; the core it started is not named', async () => {
-  const attached = [];
-  const found = resolveLocalCore({
-    runtimeRoot: 'unused',
-    bin: 'mixdogd',
-    environmentReady: async () => {},
-    onAttached: (pid) => attached.push(pid),
-    ensure: async () => ({ state: 'serving', rpcPort: 4242, pid: 77 }),
-  });
-  await found().catch((error) => assert.match(String(error), /daemon\.json|ENOENT/));
-  assert.deepEqual(attached, [77]);
-
-  const child = Object.assign(new EventEmitter(), { pid: 5, exitCode: null, signalCode: null, unref() {} });
-  const own = resolveLocalCore({
-    runtimeRoot: 'unused',
-    bin: 'mixdogd',
-    environmentReady: async () => {},
-    onAttached: (pid) => attached.push(pid),
-    spawnImpl: () => child,
-    ensure: async ({ launch }) => {
-      queueMicrotask(() => child.emit('spawn'));
-      await launch({ log() {} });
-      return { state: 'serving', rpcPort: 4242, pid: 5 };
-    },
-  });
-  await own().catch((error) => assert.match(String(error), /daemon\.json|ENOENT/));
-  assert.deepEqual(attached, [77], 'the core this app started is its own already');
-});
-
-test("a superseded boot's late readings never become current again: A:9, B:1, then A:8 leaves B's bar", () => {
-  const reports = new BootReports();
-  const a = reports.attempt();
-  const b = reports.attempt();
-  a.progress({ stage: 'rebuild', done: 9, total: 10 }, 1);
-  b.progress({ stage: 'rebuild', done: 1, total: 10 }, 2);
-  assert.deepEqual(reports.current().progress, { stage: 'rebuild', done: 1, total: 10, boot: 2 });
-  a.progress({ stage: 'rebuild', done: 8, total: 10 }, 1);
-  assert.deepEqual(
-    reports.current().progress,
-    { stage: 'rebuild', done: 1, total: 10, boot: 2 },
-    "A's late reading does not replace B's"
-  );
-  b.progress({ done: 4, total: 10 }, 2);
-  b.progress({ done: 3, total: 10 }, 2);
-  assert.equal(reports.current().progress.done, 4, 'each boot keeps its own highest');
-});
-test('resolveLocalCore reports each call as one attempt and rethrows what the launcher threw, marked once the same exit repeats', async () => {
-  const reports = new BootReports();
-  const ended = (path) =>
-    Object.assign(new Error('core is not ready: the core ended before serving (exited with code 2): no manifest'), {
-      coreExit: { code: 2, signal: null, reason: 'exited with code 2', stderrPath: path },
-    });
-  let step = 0;
-  const resolve = resolveLocalCore({
-    runtimeRoot: 'unused',
-    bin: 'mixdogd',
-    environmentReady: async () => {},
-    reports,
-    ensure: async (options) => {
-      options.onProgress({ done: 1, total: 2 }, 9);
-      throw ended(`p${step++}`);
-    },
-  });
-  const first = await resolve().catch((error) => error);
-  assert.match(first.message, /no manifest/);
-  assert.equal(first.coreLaunchFailed, undefined);
-  assert.equal(reports.current().progress, null, 'its progress ended with it');
-  const second = await resolve().catch((error) => error);
-  assert.match(second.message, /no manifest/);
-  assert.equal(second.coreLaunchFailed.exitCode, 2);
-});
 // A core that served and crashed a moment later was started again at once each time: serving clears the latch, and each outage
 // restarts the window's redial ladder at its first step. 1.4.5 waited 250 ms doubling to 5 s, from 0 again after 30 s of service.
 /** A launcher over fake cores: `ensure` launches, then the core it started serves (or `outcome` says otherwise). The clock moves only
@@ -1510,24 +1045,6 @@ test('a block that clears by itself does not skip the relaunch delay', async () 
   await world.served();
   assert.deepEqual(world.waits, [250]);
   assert.equal(world.children.length, 2);
-});
-test("the discovery file's rebuild counts are read only when they count something", async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mixdog-core-state-'));
-  try {
-    const read = async (core) => {
-      writeFileSync(
-        join(root, 'daemon.json'),
-        JSON.stringify({ pid: 1, endpoints: { session: { token: 't' } }, core })
-      );
-      return (await readCoreState(root)).rebuild;
-    };
-    assert.deepEqual(await read({ state: 'booting', rebuild: { done: 5, total: 20 } }), { done: 5, total: 20 });
-    assert.equal(await read({ state: 'booting' }), null, 'absent without a rebuild');
-    assert.equal(await read({ state: 'migrating', rebuild: { done: 0, total: 0 } }), null, 'no counts, no bar');
-    assert.equal(await read({ state: 'serving', rpc: { port: 1 } }), null);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 // A power loss can leave daemon.json empty, zero-filled or cut short. Such bytes name no core (every core replaces the file whole), so

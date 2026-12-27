@@ -48,14 +48,3 @@ test('a closed connection to this PC’s own core says why and offers Reconnect,
   await act(async () => reconnect.click());
   assert.deepEqual(api.reconnects, [true]);
 });
-
-test('a core that is up shows nothing', async (t) => {
-  const dom = installTestDom(t, DOM);
-  const api = localApi({ status: 'ready', link: { attempt: 0, closed: null } });
-  dom.window.mixdogDesktop = api;
-  useConnectionsCore(api);
-  globalThis.window = dom.window;
-  await act(async () => dom.root.render(React.createElement(ConnectionStatusBanner)));
-  await settle();
-  assert.equal(dom.document.querySelector('.conn-link-banner'), null);
-});

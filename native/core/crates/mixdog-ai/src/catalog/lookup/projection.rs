@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::rates::Obj;
 
-const LITELLM_NUMBERS: [&str; 11] = [
+const LITELLM_NUMBERS: [&str; 12] = [
     "max_input_tokens",
     "max_tokens",
     "max_output_tokens",
@@ -14,6 +14,7 @@ const LITELLM_NUMBERS: [&str; 11] = [
     "output_cost_per_token",
     "cache_read_input_token_cost",
     "cache_creation_input_token_cost",
+    "input_cost_per_image_token",
     "output_cost_per_image",
     "output_cost_per_image_token",
     "output_cost_per_video_token",
@@ -37,9 +38,17 @@ fn finite(value: &Value) -> bool {
 }
 
 /// `^(?:input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|
-/// cache_creation_input_token_cost)(?:_above_\d+k_tokens)?(?:_priority|_ultrafast|_flex)?$`
+/// cache_creation_input_token_cost)(?:_above_\d+k_tokens)?(?:_priority|_ultrafast|_flex)?$`, and the same of the audio input
+/// columns.
 fn is_rate_column(field: &str) -> bool {
-    const BASES: [&str; 4] = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost"];
+    const BASES: [&str; 6] = [
+        "input_cost_per_token",
+        "output_cost_per_token",
+        "cache_read_input_token_cost",
+        "cache_creation_input_token_cost",
+        "input_cost_per_audio_token",
+        "cache_read_input_audio_token_cost",
+    ];
     BASES.iter().any(|base| {
         let Some(mut rest) = field.strip_prefix(base) else { return false };
         if let Some(tier) = rest.strip_prefix("_above_") {
@@ -126,7 +135,7 @@ fn pick_arrays(source: Option<&Value>, fields: &[&str]) -> Option<Obj> {
 pub(crate) fn models_dev_row(row: &Value) -> Option<Value> {
     row.as_object()?;
     let mut out = Obj::new();
-    if let Some(cost) = pick_present(row.get("cost"), &["input", "output", "cache_read", "cache_write", "tiers", "context_over_200k"]) {
+    if let Some(cost) = pick_present(row.get("cost"), &["input", "output", "cache_read", "cache_write", "input_audio", "tiers", "context_over_200k"]) {
         out.insert("cost".into(), Value::Object(cost));
     }
     if let Some(limit) = pick_present(row.get("limit"), &["context", "output"]) {

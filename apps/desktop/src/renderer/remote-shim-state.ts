@@ -19,6 +19,7 @@ import type { ActivityRailPinsState } from '../shared/activity-rail-pins';
 import type { ProviderModelsChange } from '../shared/provider-models';
 import type { DesktopNotice } from '../shared/desktop-notice';
 import type { SettingsChange } from '../shared/settings-changed';
+import type { SetupOpenRequest } from '../shared/setup-open-request';
 import type { OrchestrationModeChange } from '../shared/orchestration-mode';
 import type { DesktopVisualizeEvent } from '../shared/visualize';
 import type { DesktopTerminalRunRequest } from '../shared/terminal-command';
@@ -227,6 +228,7 @@ export interface RemoteShimCollaborators {
   providerModelsListeners: Set<(change: ProviderModelsChange) => void>;
   desktopNoticeListeners: Set<(notice: DesktopNotice) => void>;
   settingsChangedListeners: Set<(change: SettingsChange) => void>;
+  setupOpenListeners: Set<(request: SetupOpenRequest) => void>;
   turnReviewChangedListeners: Set<() => void>;
   orchestrationModeListeners: Set<(change: OrchestrationModeChange) => void>;
   updaterListeners: Set<(state: DesktopUpdaterState) => void>;
@@ -517,6 +519,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     providerModelsListeners: new Set(),
     desktopNoticeListeners: new Set(),
     settingsChangedListeners: new Set(),
+    setupOpenListeners: new Set(),
     turnReviewChangedListeners: new Set(),
     orchestrationModeListeners: new Set(),
     updaterListeners: new Set(),

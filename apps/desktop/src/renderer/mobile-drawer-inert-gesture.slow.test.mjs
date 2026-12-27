@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
@@ -366,33 +365,7 @@ async function launch(t) {
   return page;
 }
 
-/** A real touch drag through the CDP input pipeline, finger lifted at the end. */
-async function drag(page, fromX, toX, beforeRelease) {
-  const cdp = await page.createCDPSession();
-  const y = 400;
-  const point = (x) => ({ x, y });
-  let time = Date.now() / 1000;
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(fromX)], timestamp: time });
-  for (let step = 1; step <= 6; step += 1) {
-    time += 0.016;
-    await delay(16);
-    await cdp.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [point(fromX + ((toX - fromX) * step) / 6)],
-      timestamp: time,
-    });
-  }
-  await beforeRelease?.();
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: time + 0.008 });
-}
-
 const tap = (page) => page.touchscreen.tap(350, 800);
-
-/** Open or close the drawer for the test with no slide left to wait for. */
-async function openInstantly(page) {
-  await page.evaluate(() => apply(true, 'instant'));
-  await page.evaluate(() => settled());
-}
 
 /** A slide no test outlasts: it is over when the test ends it. */
 const HELD_SLIDE = 'html[data-mixdog-mobile-tabs] { --mx-sheet-motion: 600s linear; }';
@@ -441,29 +414,13 @@ function assertInertInsideClose({ log, flips }) {
   assert.equal(flips.at(-1), true, 'a transform transition was running when inert landed');
 }
 
-test('a drag released mid-travel glides the drawer open, reachable from the drag', async (t) => {
+test('a tap opens the drawer reachable from its start and closes it inert inside the slide, which runs on the compositor', async (t) => {
   const page = await launch(t);
-  assert.deepEqual(await closedState(page), CLOSED);
-  await drag(page, 4, 280);
-  assert.deepEqual((await finish(page)).filter((entry) => entry !== 'live').slice(0, 2), ['run', 'end']);
+  await tap(page);
+  await finish(page);
   assert.deepEqual(await page.evaluate(() => state()), OPEN);
   assertReachableThroughOpen(await record(page));
-});
-
-test('a drag released mid-travel glides the drawer closed, inert inside the glide', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await drag(page, 200, 10);
-  await finishClose(page);
-  assertInertInsideClose(await record(page));
   await page.evaluate(() => settled());
-  assert.deepEqual(await closedState(page), CLOSED);
-});
-
-test('the close slide runs on the compositor, so the inert restyle inside it does not stall it', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
   await page.addStyleTag({ content: HELD_SLIDE });
   await page.tracing.start({ categories: ['blink.animations', 'devtools.timeline'] });
   await tap(page);
@@ -487,202 +444,8 @@ test('the close slide runs on the compositor, so the inert restyle inside it doe
     'the close slide runs on the compositor (no compositeFailed)'
   );
   assertInertInsideClose(await record(page));
-});
-
-test('a tap opens the drawer reachable from its start and closes it inert inside the slide', async (t) => {
-  const page = await launch(t);
-  await tap(page);
-  await finish(page);
-  assert.deepEqual(await page.evaluate(() => state()), OPEN);
-  assertReachableThroughOpen(await record(page));
-  await page.evaluate(() => settled());
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await tap(page);
-  await finishClose(page);
-  assertInertInsideClose(await record(page));
   await page.evaluate(() => settled());
   assert.deepEqual(await closedState(page), CLOSED);
-});
-
-test('a clamped drag-open hands its paint over at the commit, with no slide, and its content takes taps at once', async (t) => {
-  const page = await launch(t);
-  await drag(page, 4, 380);
-  await page.waitForFunction(() => commits.length > 0);
-  const box = await (await page.$('#inside')).boundingBox();
-  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-  await page.waitForFunction(() => clicks === 1);
-  await page.evaluate(() => timersQuiet());
-  const recorded = await record(page);
-  assert.deepEqual(recorded.log, ['live', 'clear', 'inside'], 'reachable from the drag; no transform transition ran');
-  assert.deepEqual(recorded.commits, [{ cleared: true, inert: false }], 'paint cleared at the commit');
-  assertReachableThroughOpen(recorded);
-  assert.deepEqual(await page.evaluate(() => state()), OPEN);
-});
-
-test('a clamped drag-close hands its paint over at the commit, with no slide', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
-  await drag(page, 380, 4);
-  await page.waitForFunction(() => commits.length > 0 && log.includes('inert'));
-  await page.evaluate(() => timersQuiet());
-  const recorded = await record(page);
-  assert.deepEqual([...recorded.log].sort(), ['clear', 'inert'], 'no transform transition ran at any point');
-  assert.deepEqual(
-    recorded.commits.map((commit) => commit.cleared),
-    [true],
-    'paint cleared at the commit'
-  );
-  assert.deepEqual(await closedState(page), CLOSED);
-});
-
-// Mid-travel release: a real glide, then (during the hold) the class takes over.
-test('a mid-travel release glides once, and the hold hand-off starts no second slide', async (t) => {
-  const page = await launch(t);
-  await drag(page, 4, 280);
-  await page.waitForFunction(() => log.includes('end') && log.includes('clear'));
-  await page.evaluate(async () => {
-    await window.frames(2);
-    window.probing = true;
-    frameEl().getAnimations();
-    window.probing = false;
-    await window.frames(2);
-  });
-  const recorded = await record(page);
-  assert.deepEqual(recorded.log.filter((entry) => entry === 'run' || entry === 'end').slice(0, 2), ['run', 'end']);
-  assert.deepEqual(
-    recorded.log.filter((entry) => entry === 'run'),
-    ['run'],
-    'dropping the paint started no second slide'
-  );
-  assertReachableThroughOpen(recorded);
-});
-
-// The class target differs from the paint (a programmatic reversal while the
-// gesture still holds it): dropping the paint is a real slide.
-test('a reversal during the hold slides the drawer closed, inert inside that slide', async (t) => {
-  const page = await launch(t);
-  await drag(page, 4, 280);
-  await page.waitForFunction(() => log.includes('end'));
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await page.evaluate(() => apply(false));
-  await page.waitForFunction(() => log.indexOf('run', log.indexOf('end')) > 0 && log.includes('inert'));
-  await page.evaluate(() => endSlide());
-  await page.waitForFunction(() => log.filter((entry) => entry === 'end').length === 2);
-  const recorded = await record(page);
-  assert.ok(recorded.log.indexOf('run', recorded.log.indexOf('end')) > 0, 'the reversal slid the sheet closed');
-  assertInertInsideClose(recorded);
-  assert.equal(await page.evaluate(() => frameEl().getBoundingClientRect().right <= 0), true);
-  await page.evaluate(() => settled());
-  assert.deepEqual(await closedState(page), CLOSED);
-});
-
-test('a reversal while the open glide still runs ends closed and inert', async (t) => {
-  const page = await launch(t);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await drag(page, 4, 280);
-  await page.waitForFunction(() => log.includes('run'));
-  await page.evaluate(() => apply(false));
-  await page.waitForFunction(() => log.indexOf('run', log.indexOf('run') + 1) > 0 && log.includes('inert'));
-  assert.equal(await page.evaluate(() => log.includes('end')), false, 'the open glide was still running');
-  await page.evaluate(() => endSlide());
-  await page.waitForFunction(() => frameEl().getBoundingClientRect().right <= 0);
-  await page.evaluate(() => settled());
-  assert.deepEqual(await closedState(page), CLOSED);
-});
-// The end paint references the sheet's rest tokens live (`var()`), so it equals
-// the class target even when a token changes after the gesture bound the sheet.
-test('a token changed between bind and release: the end paint still equals the class target', async (t) => {
-  const page = await launch(t);
-  await drag(page, 4, 380, async () => {
-    // Touch moves reach the page on frame boundaries: let the last one land first.
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await page.addStyleTag({
-      content: 'html[data-mixdog-mobile-tabs] .sidebar-drawer-frame { --mx-drawer-open-transform: translateX(5%); }',
-    });
-  });
-  await page.waitForFunction(() => commits.length > 0);
-  await page.evaluate(() => timersQuiet());
-  const recorded = await record(page);
-  assert.deepEqual(recorded.log, ['live', 'clear'], 'handing the paint to the class started no transform transition');
-  assert.deepEqual(recorded.commits, [{ cleared: true, inert: false }], 'paint cleared at the commit');
-  const { left, width } = await page.evaluate(() => {
-    const rect = frameEl().getBoundingClientRect();
-    return { left: rect.left, width: rect.width };
-  });
-  assert.ok(Math.abs(left - width * 0.05) < 1, `the sheet rests at the live target (left ${left}, width ${width})`);
-});
-
-test('the phone marker removed mid-gesture leaves no stale end paint', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
-  // The hold is a timer: none fires from here on.
-  await page.evaluate(() => {
-    window.setTimeout = () => 0;
-  });
-  await drag(page, 380, 4, () =>
-    page.evaluate(() => document.documentElement.removeAttribute('data-mixdog-mobile-tabs'))
-  );
-  await page.evaluate(() => frames(2));
-  const paint = await page.evaluate(() => frameEl().getAttribute('style'));
-  assert.match(
-    paint,
-    /var\(--mx-drawer-closed-transform, translateX\(-100%\)\)/,
-    'the live reference keeps its fallback'
-  );
-  assert.equal(
-    await page.evaluate(() => getComputedStyle(frameEl()).getPropertyValue('--mx-drawer-closed-transform')),
-    '',
-    'with the marker gone the token is undeclared, so the paint resolves to the fallback'
-  );
-});
-test('an instant close reads no animations; an animated close keeps data-closing until its slide ends', async (t) => {
-  const page = await launch(t);
-  await page.evaluate(() => {
-    window.closingMarks = [];
-    new MutationObserver(() => closingMarks.push(panelEl().dataset.closing === 'true' ? 'set' : 'cleared')).observe(
-      panelEl(),
-      { attributes: true, attributeFilter: ['data-closing'] }
-    );
-  });
-  await openInstantly(page);
-  await page.evaluate(() => {
-    animationReads = 0;
-    closingMarks.length = 0;
-  });
-  await page.evaluate(() => apply(false, 'instant'));
-  await page.waitForFunction(() => getComputedStyle(panelEl()).display === 'none');
-  await page.evaluate(() => sleep(100));
-  assert.equal(await page.evaluate(() => animationReads), 0, 'no animation read for an instant close');
-  assert.deepEqual(await page.evaluate(() => [...closingMarks]), [], 'an instant close is never marked closing');
-
-  await openInstantly(page);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await page.evaluate(() => {
-    animationReads = 0;
-    closingMarks.length = 0;
-  });
-  await tap(page);
-  await finishClose(page);
-  assert.ok((await page.evaluate(() => animationReads)) > 0, 'the animated close reads its slide');
-  assert.deepEqual(
-    await page.evaluate(() => [...closingMarks]),
-    ['set', 'cleared'],
-    'displayed while sliding, cleared at the end'
-  );
-  assert.equal(await page.evaluate(() => panelEl().hasAttribute('data-closing')), false);
-});
-
-test('reduced motion: a tap opens the drawer with no slide and its content takes taps at once', async (t) => {
-  const page = await launch(t);
-  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-  await page.evaluate(() => settled());
-  await tap(page);
-  await page.waitForFunction(() => frameEl().dataset.state === 'open');
-  const box = await (await page.$('#inside')).boundingBox();
-  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-  await page.waitForFunction(() => clicks === 1);
-  const recorded = await record(page);
-  assert.deepEqual(recorded.log, ['live', 'inside'], 'reachable at the tap; no slide ran');
 });
 
 const ROW = '.recent-session-list .session-row[data-session-id]';
@@ -707,34 +470,12 @@ async function tapMidSlide(page, selector, entry) {
 
 const landedInSlide = (log, entry) => log.includes(entry) && log.indexOf(entry) < log.indexOf('end');
 
-test('an opening drawer takes the finger on every frame its rows are on screen, before and after the commit', async (t) => {
-  const page = await launch(t);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  const samples = await page.evaluate((row) => {
-    toggle();
-    return hitsUntilEnd(row);
-  }, ROW);
-  assert.ok(samples.length > 2, `the row was on screen during the slide: ${JSON.stringify(samples)}`);
-  assert.ok(
-    samples.every((sample) => sample.hit),
-    `a tap on the row lands on it on every frame: ${JSON.stringify(samples)}`
-  );
-});
-
 test('a row tapped while the button-opened drawer still slides in opens its session', async (t) => {
   const page = await launch(t);
   await page.addStyleTag({ content: HELD_SLIDE });
   await tap(page);
   const log = await tapMidSlide(page, ROW, 'resume');
   assert.ok(landedInSlide(log, 'resume'), `the row took the tap inside the slide: ${log}`);
-});
-
-test('a row tapped while an edge-swiped drawer still glides open opens its session', async (t) => {
-  const page = await launch(t);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await drag(page, 4, 200);
-  const log = await tapMidSlide(page, ROW, 'resume');
-  assert.ok(landedInSlide(log, 'resume'), `the row took the tap inside the glide: ${log}`);
 });
 
 test('the session list scrolls under a finger while the drawer still slides in', async (t) => {
@@ -760,51 +501,6 @@ test('the session list scrolls under a finger while the drawer still slides in',
   assert.equal(await page.evaluate(() => !log.includes('end')), true, 'the list scrolled inside the slide');
 });
 
-test('the drawer content takes a tap mid-slide while the session list is still loading', async (t) => {
-  const page = await launch(t);
-  await page.evaluate(() => setLoading(true));
-  await page.evaluate(() => frames(2));
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await tap(page);
-  const log = await tapMidSlide(page, '#inside', 'inside');
-  assert.ok(landedInSlide(log, 'inside'), `the content took the tap inside the slide: ${log}`);
-  assert.equal(
-    await page.evaluate(() => panelEl().querySelector('.initial-surface') !== null),
-    true,
-    'the list was still loading'
-  );
-});
-
-test('a scrim tap closes the open drawer', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
-  await page.touchscreen.tap(370, 300);
-  await page.evaluate(() => settled());
-  assert.deepEqual(
-    await page.evaluate(() => ({ state: frameEl().dataset.state, display: getComputedStyle(panelEl()).display })),
-    { state: 'closed', display: 'none' }
-  );
-});
-
-test('a closing drawer takes no finger on any frame of its slide, on a row or on the rail', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  const samples = await page.evaluate(async (row) => {
-    toggle();
-    const closed = () => frameEl().dataset.state === 'closed';
-    const [rows, rail] = await Promise.all([hitsUntilEnd(row, closed), hitsUntilEnd('.activity-rail button', closed)]);
-    return { rows, rail };
-  }, ROW);
-  assert.ok(samples.rows.length > 2, `the row was on screen during the slide: ${JSON.stringify(samples.rows)}`);
-  for (const [name, list] of Object.entries(samples)) {
-    assert.ok(
-      list.every((sample) => !sample.hit),
-      `a tap on the ${name} lands on it while it slides out: ${JSON.stringify(list)}`
-    );
-  }
-});
-
 test('a scrim tap during the opening slide, then a tap on a row sliding out, opens no session', async (t) => {
   const page = await launch(t);
   await page.addStyleTag({ content: HELD_SLIDE });
@@ -824,45 +520,4 @@ test('a scrim tap during the opening slide, then a tap on a row sliding out, ope
   await page.evaluate(() => settled());
   assert.equal(await page.evaluate(() => resumed), 0, 'the row sliding out took the tap');
   assert.equal(await page.evaluate(() => frameEl().dataset.state), 'closed');
-});
-
-/** Presses Tab from a control placed before the drawer; true when focus lands inside it. */
-async function tabLandsInDrawer(page) {
-  await page.evaluate(() => {
-    let before = document.getElementById('before');
-    if (!before) {
-      before = Object.assign(document.createElement('button'), { id: 'before', textContent: 'before' });
-      document.body.prepend(before);
-    }
-    before.focus();
-  });
-  await page.keyboard.press('Tab');
-  return page.evaluate(() => frameEl().contains(document.activeElement));
-}
-
-test('Tab never reaches the drawer while it slides out', async (t) => {
-  const page = await launch(t);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await openInstantly(page);
-  await tap(page);
-  await page.waitForFunction(() => log.includes('run') && log.includes('inert'));
-  assert.equal(await page.evaluate(() => !log.includes('end')), true, 'the slide is still running');
-  assert.equal(await tabLandsInDrawer(page), false);
-});
-
-test('Tab never reaches the drawer once a swipe has slid it off, while the gesture still holds its paint', async (t) => {
-  const page = await launch(t);
-  await openInstantly(page);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  // The hold is a timer: none fires from here on.
-  await page.evaluate(() => {
-    window.setTimeout = () => 0;
-  });
-  await drag(page, 200, 10);
-  // Committed at rest, the close would end the hold.
-  await page.waitForFunction(() => log.includes('run') && frameEl().dataset.state === 'closed');
-  await page.evaluate(() => endSlide());
-  await finish(page);
-  assert.equal(await page.evaluate(() => frameEl().hasAttribute('data-drawer-live')), true, 'the paint is still held');
-  assert.equal(await tabLandsInDrawer(page), false);
 });

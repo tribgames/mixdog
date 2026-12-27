@@ -1,7 +1,11 @@
-# Diagnose an intermittent failure
+# Diagnose a failure
 
-Read when a test fails sometimes, only in a full run, only in CI or only on
-this machine. An intermittent failure is a defect in the test or the product,
+**Fails every time:** hold the assertion against the requirement. The product
+is wrong → fix the product. The contract was changed on purpose → change the
+expectation, and say so. Never bend an expectation only to pass.
+
+**Fails sometimes**, only in a full run, only in CI or only on this machine:
+the steps below. An intermittent failure is a defect in the test or the product,
 never noise (`references/flaky-policy.md`).
 
 1. Collect evidence without reruns: the failing assertion, the full log, what

@@ -150,7 +150,8 @@ fn copy_active_selection(host: &mut dyn GlobalKeyHost) {
 pub enum GlobalKeyOutcome {
     /// The key was consumed.
     Consumed,
-    /// The key goes on to the prompt input (Escape also cleared the selections).
+    /// The key goes on to the surface that has the keys: a panel on screen, else the prompt input (Escape also cleared the
+    /// selections).
     Pass,
 }
 
@@ -197,7 +198,7 @@ pub fn handle_global_key(host: &mut dyn GlobalKeyHost, input: &str, key: &KeyFla
     }
     if key.page_up || key.page_down {
         if overlay_blocks_global_transcript_scroll(host.scroll_focus()) {
-            return GlobalKeyOutcome::Consumed;
+            return GlobalKeyOutcome::Pass;
         }
         let rows = host.rows().unwrap_or(24);
         let page_rows = ((rows as f64 * 0.6).floor() as i64).max(3);

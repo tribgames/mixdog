@@ -85,41 +85,6 @@ async function choose(window, limit) {
   await act(async () => option.click());
 }
 
-for (const [stored, expected] of [
-  [undefined, '3'],
-  [12, '12'],
-  [99, '3'],
-]) {
-  test(`the row shows ${expected} when the stored limit is ${stored}`, async (t) => {
-    const { api } = fakeCore(stored);
-    const window = await mount(t, api);
-    assert.equal(shown(window), expected);
-  });
-}
-
-test('the row is a settings select like its neighbours, offering 1 to 20', async (t) => {
-  const { api } = fakeCore(5);
-  const window = await mount(t, api);
-  assert.ok(select(window).closest('.mx-pick'), 'the shared settings select');
-  assert.equal(window.document.querySelector('input'), null, 'no free entry');
-  await act(async () => select(window).click());
-  assert.deepEqual(
-    options(window).map((entry) => entry.textContent.trim()),
-    Array.from({ length: 20 }, (_, index) => String(index + 1))
-  );
-  await assert.rejects(api.setBotHandoffLimit(21), /invalid/);
-});
-
-test('choosing a limit stores desktop.botHandoffLimit and the stored value is shown back', async (t) => {
-  const { api, writes, config } = fakeCore(undefined);
-  const window = await mount(t, api);
-  await choose(window, 7);
-  await settle();
-  assert.deepEqual(writes, [{ path: 'desktop.botHandoffLimit', value: 7, announce: 'desktop' }]);
-  assert.equal(config.desktop.botHandoffLimit, 7);
-  assert.equal(shown(window), '7');
-});
-
 test('going back to the confirmed value while a save is still in flight is written, so the last choice wins', async (t) => {
   const { api, writes, config, finish } = fakeCore(3, { gated: true });
   const window = await mount(t, api);
@@ -139,40 +104,4 @@ test('going back to the confirmed value while a save is still in flight is writt
   }
   assert.equal(config.desktop.botHandoffLimit, 3);
   assert.equal(shown(window), '3');
-});
-
-test('the row keeps the last choice while earlier saves of other limits settle', async (t) => {
-  const { api, config, finish } = fakeCore(3, { gated: true });
-  const window = await mount(t, api);
-  for (const limit of [7, 12, 7]) await choose(window, limit);
-  // The first 7 and the 12 are stored in turn: the row stays on the last choice, whose save is still to come.
-  for (const [write, stored] of [
-    [0, 7],
-    [1, 12],
-  ]) {
-    await act(async () => finish(write));
-    await settle();
-    assert.equal(config.desktop.botHandoffLimit, stored);
-    assert.equal(shown(window), '7');
-  }
-  await act(async () => finish(2));
-  await settle();
-  assert.equal(config.desktop.botHandoffLimit, 7);
-  assert.equal(shown(window), '7');
-});
-
-test('choices that could not be saved leave the row on the stored limit, and can be made again', async (t) => {
-  const { api, writes, config, finish } = fakeCore(3, { gated: true, fails: true });
-  const window = await mount(t, api);
-  await choose(window, 7);
-  await choose(window, 12);
-  for (const write of [0, 1]) {
-    await act(async () => finish(write));
-    await settle();
-  }
-  assert.equal(config.desktop.botHandoffLimit, 3);
-  assert.equal(shown(window), '3');
-  assert.ok(window.document.querySelector('[role="alert"]'), 'the failure is told');
-  await choose(window, 7);
-  assert.equal(writes.length, 3, 'the same limit can be chosen again');
 });

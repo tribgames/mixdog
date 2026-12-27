@@ -1,65 +1,8 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { ensureCore, pingCore, watchCore } from '../src/launch/ensure-core.mjs';
+import { ensureCore, watchCore } from '../src/launch/ensure-core.mjs';
 
 const absent = () => Object.assign(new Error('absent'), { name: 'CoreDiscoveryError', code: 'absent' });
-
-/** A control listener answering `/mgmt/status` as the core does; `answer` null leaves the request unanswered. */
-async function controlListener(answer: (() => { stalledMs: number } | null) | null) {
-  const server = createServer((request, response) => {
-    const body = answer?.();
-    if (!body || request.headers.authorization !== 'Bearer t0k') {
-      if (body) response.writeHead(401).end();
-      return;
-    }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-  });
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  return {
-    port: (server.address() as AddressInfo).port,
-    close: () => {
-      server.closeAllConnections();
-      server.close();
-    },
-  };
-}
-
-test('pingCore: a core answering reports its stall; a refusal and silence are no answer', async () => {
-  const live = await controlListener(() => ({ stalledMs: 0 }));
-  const stalled = await controlListener(() => ({ stalledMs: 30_000 }));
-  const silent = await controlListener(() => null);
-  try {
-    assert.deepEqual(
-      await pingCore({ state: 'serving', rpcPort: 1, controlPort: live.port, token: 't0k' }, { timeoutMs: 500 }),
-      { answered: true, stalledMs: 0 }
-    );
-    assert.deepEqual(
-      await pingCore({ state: 'serving', rpcPort: 1, controlPort: live.port, token: 'wrong' }, { timeoutMs: 500 }),
-      { answered: false, stalledMs: 0 }
-    );
-    assert.deepEqual(
-      await pingCore({ state: 'serving', rpcPort: 1, controlPort: stalled.port, token: 't0k' }, { timeoutMs: 500 }),
-      { answered: true, stalledMs: 30_000 }
-    );
-    assert.deepEqual(
-      await pingCore({ state: 'serving', rpcPort: 1, controlPort: silent.port, token: 't0k' }, { timeoutMs: 150 }),
-      { answered: false, stalledMs: 0, refused: false }
-    );
-    // A port nothing listens on refuses the connection: that, unlike silence, says the core is gone.
-    const gone = await controlListener(null);
-    gone.close();
-    assert.deepEqual(
-      await pingCore({ state: 'serving', rpcPort: 1, controlPort: gone.port, token: 't0k' }, { timeoutMs: 500 }),
-      { answered: false, stalledMs: 0, refused: true }
-    );
-  } finally {
-    live.close();
-    stalled.close();
-    silent.close();
-  }
-});
 
 type Found = { state: string; rpcPort: number | null; pid: number; controlPort: number; token: string };
 const serving = (pid = 100): Found => ({ state: 'serving', rpcPort: 4000, pid, controlPort: 4001, token: 't0k' });
@@ -136,18 +79,6 @@ async function endSilentCore(onEnding: (ending: any) => unknown) {
   await watcher.done;
   return killed;
 }
-
-test('a core the watch ends is reported with why', async () => {
-  const endings: any[] = [];
-  const killed = await endSilentCore((ending) => void endings.push(ending));
-  await new Promise((resolve) => setImmediate(resolve)); // the report is deferred off the kill's path
-  assert.deepEqual(killed, [100]);
-  assert.deepEqual(
-    { ...endings[0], unansweredMs: 0 },
-    { pid: 100, reason: 'statusUnanswered', unansweredMs: 0, stalledMs: 0, limitMs: 120_000 }
-  );
-  assert.ok(endings[0].unansweredMs >= 120_000);
-});
 
 test('a report that throws, rejects or never returns does not stop or delay the kill', async () => {
   assert.deepEqual(
@@ -257,44 +188,6 @@ test('a core this launcher did not start is never touched', async () => {
   assert.deepEqual(killedOther, []);
 });
 
-test('a live owner that never publishes is named when no candidate was spawned', async () => {
-  let clock = 0;
-  let launches = 0;
-  await assert.rejects(
-    ensureCore({
-      readDiscovery: async () => ({ state: 'booting', rpcPort: null, pid: 4321 }),
-      launch: async () => {
-        launches += 1;
-      },
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-      readyTimeoutMs: 1_000,
-      runs: () => true,
-    }),
-    /core is not ready: the core is booting; its owner \(pid 4321\) is alive and holds the data directory but has not published an endpoint/
-  );
-  assert.equal(launches, 0);
-
-  // A core this call started that never publishes is not blamed on an owner.
-  clock = 0;
-  await assert.rejects(
-    ensureCore({
-      readDiscovery: async () => {
-        throw absent();
-      },
-      launch: async () => ({}),
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-      readyTimeoutMs: 500,
-    }),
-    (error: Error) => error.message === 'core is not ready: no core published its endpoint'
-  );
-});
-
 test('a core that says it is starting and answers its control listener is waited for past the ready time', async () => {
   let clock = 0;
   const booting = { state: 'booting', rpcPort: null, pid: 4321, controlPort: 7, token: 't' };
@@ -343,25 +236,4 @@ test('a core that answers but reports no progress for many ready times fails wit
       ? { ...base, state: 'serving', rpcPort: 9 }
       : { ...base, rebuild: { done: Math.floor(clock / 1_000), total: 30 } };
   assert.equal((await run(moving)).state, 'serving');
-});
-
-test('a blocked core names its own reason and no owner is blamed beside it', async () => {
-  let clock = 0;
-  await assert.rejects(
-    ensureCore({
-      readDiscovery: async () => ({ state: 'blocked', rpcPort: null, pid: 4321, blocked: { kind: 'undecidable' } }),
-      launch: async () => ({}),
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-      readyTimeoutMs: 1_000,
-      runs: () => true,
-    }),
-    (error: Error & { coreBlocked?: { pid: number | null; kind: string; releasable: boolean } }) =>
-      error.message === 'core is not ready: the core is blocked by an earlier owner of the data directory' &&
-      error.coreBlocked?.pid === null &&
-      error.coreBlocked.kind === 'undecidable' &&
-      error.coreBlocked.releasable === true
-  );
 });

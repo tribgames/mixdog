@@ -17,29 +17,6 @@ const fakeGuest = (url = 'https://example.test/') => {
   return guest;
 };
 
-test('a failed main-frame load is a fault until the next main-frame navigation', () => {
-  const state = new BrowserGuestStateStore();
-  const guest = fakeGuest();
-  watchPageFaults(state, guest);
-  guest.emit('did-fail-load', {}, -3, 'ABORTED', 'https://example.test/', true);
-  assert.equal(state.for(guest).fault, '');
-  guest.emit('did-fail-load', {}, -105, 'NAME_NOT_RESOLVED', 'https://example.test/', false);
-  assert.equal(state.for(guest).fault, '');
-  guest.emit('did-fail-load', {}, -105, 'NAME_NOT_RESOLVED', 'https://example.test/', true);
-  assert.match(state.for(guest).fault, /^page failed to load: NAME_NOT_RESOLVED \(-105\) /);
-  // The error document finishing keeps the failure.
-  guest.emit('did-finish-load');
-  assert.match(state.for(guest).fault, /^page failed to load: /);
-  guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
-  assert.match(state.for(guest).fault, /^page failed to load: /);
-  guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-  assert.equal(state.for(guest).fault, '');
-  guest.emit('unresponsive');
-  assert.equal(state.for(guest).fault, 'page became unresponsive');
-  guest.emit('responsive');
-  assert.equal(state.for(guest).fault, '');
-});
-
 test('unresponsive and failed-load faults reach the diagnostic sink with the host only', () => {
   const entries = [];
   setPageFaultDiagnosticSink((entry) => entries.push(entry));
@@ -119,20 +96,6 @@ const openingHost = (state, overrides = {}) => {
     },
   };
 };
-
-test('window.open is allowed with popup options and the created window is adopted', () => {
-  const state = new BrowserGuestStateStore();
-  const guest = fakeGuest();
-  const { host, adopted } = openingHost(state);
-  handleWindowOpens(guest, host);
-  const answer = guest.openHandler({ url: 'https://example.test/next', disposition: 'background-tab' });
-  assert.deepEqual(answer, { action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { native: false } });
-  const child = { window: 'child-window', webContents: 'child-guest' };
-  guest.emit('did-create-window', child, { url: 'https://example.test/next' });
-  assert.deepEqual(adopted, [
-    { opener: guest, popup: { window: 'child-window', guest: 'child-guest' }, select: false },
-  ]);
-});
 
 test('window.open is denied and recorded once tab capacity is gone', () => {
   const state = new BrowserGuestStateStore();

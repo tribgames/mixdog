@@ -557,8 +557,8 @@ impl SlashHost for Fake {
 
     fn btw_ask(&mut self, _question: &str) {}
 
-    fn run_doctor(&mut self) -> Result<(), String> {
-        Ok(())
+    fn run_doctor(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 
     fn request_exit(&mut self) {}

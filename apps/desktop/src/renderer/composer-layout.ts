@@ -295,7 +295,7 @@ export function idleSeparators(capsule: Capsule, isShown: (id: string) => boolea
 }
 
 /** What is drawn of a place: the elements that show, the separators between them, no empty capsule. */
-export function drawnCapsules(capsules: Capsule[], isShown: (id: string) => boolean): Capsule[] {
+function drawnCapsules(capsules: Capsule[], isShown: (id: string) => boolean): Capsule[] {
   return capsules
     .map((capsule) => {
       const idle = idleSeparators(capsule, isShown);

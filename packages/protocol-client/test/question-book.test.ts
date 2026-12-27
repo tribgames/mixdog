@@ -6,13 +6,7 @@ import type { Json, JsonRpcNotification, ServerRequest } from '../src/api.ts';
 import { connect } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
 import type { Obj } from '../src/obj.ts';
-import {
-  askUserResultText,
-  desktopSessionState,
-  type SessionFold,
-  sessionReducer,
-  sessionStateOf,
-} from '../src/session-state.ts';
+import { desktopSessionState, type SessionFold, sessionReducer, sessionStateOf } from '../src/session-state.ts';
 
 const options = JSON.parse(readFileSync(new URL('../conformance/options.json', import.meta.url), 'utf8'));
 
@@ -36,21 +30,8 @@ const questions = [
     ],
   },
 ];
-const DISMISSED =
-  'User closed the questions without answering. Proceed with your best judgment; ask again only if something new depends on it.';
 const PICKED =
   'User has answered your questions: "Pick \\"one\\""="A"; "Many"="X, Y" + "more" (typed). You can now continue with these answers in mind.';
-
-test('a held answer reads as the result ask_user returns for the same decision', () => {
-  const picks = [{ selected: ['A'] }, { selected: ['X', 'X', 'Y'], text: ' more ' }];
-  assert.equal(askUserResultText(questions, { approved: true, answers: picks }), PICKED);
-  assert.equal(askUserResultText(questions, { approved: true, answers: [{ selected: ['nope'] }, null] }), DISMISSED);
-  assert.equal(
-    askUserResultText(questions, { approved: true, answers: [{ selected: ['nope'] }, null], reply: '  go on ' }),
-    'User replied in chat: "go on". You can now continue with these answers in mind.'
-  );
-  assert.equal(askUserResultText(questions, { approved: false }), DISMISSED);
-});
 
 const T = 'turn-1';
 const call = (callId: string): Obj => ({

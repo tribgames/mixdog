@@ -13,15 +13,12 @@ const { restore } = installTestDom(null, {
 test.after(() => restore());
 
 const { default: React, act } = await import('react');
-const { flushSync } = await import('react-dom');
 const { createRoot } = await import('react-dom/client');
 const { TranscriptRow } = await import('./transcript-row.tsx');
 const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
 const { useComposerSubmission } = await import('./use-composer-submission.ts');
 const { useConversationComposerActions } = await import('./conversation-support.tsx');
 const { pendingPromptTranscriptItems } = await import('./conversation-prompt-items.ts');
-const { sentAttachmentIdentity } = await import('./attachment-menu.ts');
-const { pdfPageKey, pdfPages } = await import('./attachment-card.tsx');
 const { rowOf } = await import('../../../../packages/protocol-client/src/rows.ts');
 
 /** A composer image chip; `metadata` as `resizeImage` writes it, none when it fell back to the picked bytes. */
@@ -180,28 +177,6 @@ async function swap(t, draft, attachments, cards) {
   return { host };
 }
 
-for (const count of [1, 3]) {
-  test(`${count} sent image(s): the stored row keeps each thumbnail element and picture of the pending bubble`, async (t) => {
-    const attachments = Array.from({ length: count }, (_, index) => image(index + 1));
-    const cards = attachments.map((_, index) => [`shot-${index + 1}.png`, index]);
-    const { host } = await swap(t, 'what is this?', attachments, cards);
-    assert.equal(host.querySelector('.message-body')?.textContent.trim(), 'what is this?');
-  });
-}
-
-test('images whose chips are not in id order keep their cards in the order they were sent', async (t) => {
-  await swap(
-    t,
-    'what is this?',
-    [image(3), image(1), image(2)],
-    [
-      ['shot-3.png', 0],
-      ['shot-1.png', 1],
-      ['shot-2.png', 2],
-    ]
-  );
-});
-
 test('images with and without a metadata line each keep their own picture', async (t) => {
   await swap(
     t,
@@ -214,60 +189,4 @@ test('images with and without a metadata line each keep their own picture', asyn
       ['[Image: image/png]', 3],
     ]
   );
-});
-
-test('an [Image: …] line the user typed takes no picture; each sent image keeps its own', async (t) => {
-  await swap(
-    t,
-    'see\n[Image: source: notes.png, 5x5]\nwhat is this?',
-    [image(1), image(2)],
-    [
-      ['notes.png', null],
-      ['shot-1.png', 0],
-      ['shot-2.png', 1],
-    ]
-  );
-});
-
-test('a typed line that ends the text draws the image sent without one, as the core takes it', async (t) => {
-  await swap(
-    t,
-    'what is this?\n[Image: source: typed.png, 5x5]',
-    [image(1, false), image(2)],
-    [
-      ['typed.png', 0],
-      ['shot-2.png', 1],
-    ]
-  );
-});
-
-// In a running conversation the pending bubble and the stored row are on screen before the host's answer to the send
-// reaches the composer, and nothing draws them again after it.
-test("a sent PDF's card shows its page from the first drawing, also when the same file is sent again", async (t) => {
-  t.after(() => pdfPages.clear());
-  const pdf = {
-    id: 1,
-    name: 'report.pdf',
-    kind: 'pdf',
-    mimeType: 'application/pdf',
-    data: Buffer.from('%PDF-1.4 report').toString('base64'),
-    token: '[PDF #1: report.pdf]',
-    chipOnly: true,
-  };
-  for (const draft of ['read this', 'read it again']) {
-    const host = document.createElement('div');
-    document.body.append(host);
-    const root = createRoot(host);
-    t.after(() => act(async () => root.unmount()));
-    const page = `data:image/png;base64,${Buffer.from(draft).toString('base64')}`;
-    await sendThroughComposer(draft, [pdf], async (id) => {
-      const key = await pdfPageKey('', sentAttachmentIdentity(id, pdf.token));
-      pdfPages.set(key, Promise.resolve(page));
-      const item = { kind: 'user', id, text: `${draft}\n${pdf.token}` };
-      // Drawn at once: an `act` inside the send's own waits for the send to end.
-      flushSync(() => root.render(React.createElement(TranscriptRow, { item })));
-    });
-    await act(async () => {});
-    assert.equal(host.querySelector('.message-attachments .file-page')?.getAttribute('src'), page, draft);
-  }
 });

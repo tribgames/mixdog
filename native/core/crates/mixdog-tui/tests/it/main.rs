@@ -14,6 +14,8 @@ mod handlers;
 mod live_gaps;
 #[path = "../mouse.rs"]
 mod mouse;
+#[path = "../panels.rs"]
+mod panels;
 #[path = "../pickers_extensions.rs"]
 mod pickers_extensions;
 #[path = "../pickers_model.rs"]

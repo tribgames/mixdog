@@ -354,6 +354,15 @@ impl TitleKind {
         }
     }
 
+    /// The English label of the kind, which the title fold holds; a client shows its own language's.
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleKind::Image => "Image",
+            TitleKind::Video => "Video",
+            TitleKind::File => "File",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<TitleKind> {
         match s {
             "image" => Some(TitleKind::Image),
@@ -364,36 +373,35 @@ impl TitleKind {
     }
 }
 
-/// The UI language's labels of the placeholder kinds (renderer `t('Image')` …).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaceholderLabels {
-    pub image: String,
-    pub video: String,
-    pub file: String,
-}
-
-impl Default for PlaceholderLabels {
-    fn default() -> Self {
-        Self { image: "Image".into(), video: "Video".into(), file: "File".into() }
-    }
-}
-
-impl PlaceholderLabels {
-    pub fn label(&self, kind: TitleKind) -> &str {
-        match kind {
-            TitleKind::Image => &self.image,
-            TitleKind::Video => &self.video,
-            TitleKind::File => &self.file,
-        }
-    }
-}
-
 /// `sessionDisplayTitle(session, '')`: the summary title with a placeholder shown as its
 /// label, and the placeholder kind.
-pub fn session_display_title(title: Option<&str>, preview: Option<&str>, labels: &PlaceholderLabels) -> (String, Option<TitleKind>) {
+pub fn session_display_title(title: Option<&str>, preview: Option<&str>) -> (String, Option<TitleKind>) {
     let summary = session_summary_title(title, preview, "");
     match TitleKind::of(&summary) {
-        Some(kind) => (labels.label(kind).to_owned(), Some(kind)),
+        Some(kind) => (kind.label().to_owned(), Some(kind)),
         None => (summary, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_match_desktop() {
+        let t = |title: Option<&str>, preview: Option<&str>| session_summary_title(title, preview, "");
+        assert_eq!(t(Some("Fix the build"), None), "Fix the build");
+        assert_eq!(t(None, Some("[mixdog-runtime] x")), "");
+        assert_eq!(t(None, Some("[Image #1] ")), "[Image]");
+        assert_eq!(t(None, Some("[File #2: report.pdf]")), "report.pdf");
+        assert_eq!(t(None, Some("shot.mp4 640x480 hello there")), "hello there");
+        assert_eq!(t(None, Some("[Image: artistic direction]")), "[Image: artistic direction]");
+        assert_eq!(t(None, Some("<system-reminder>x</system-reminder> real   words")), "real words");
+        assert_eq!(t(None, Some("one two three four five six seven eight nine")), "one two three four five six…");
+        let korean = "가나다라마바사아자차카타파하";
+        assert_eq!(normalize_session_title(&format!("{korean}🚀끝"), "", 16), format!("{korean}…"));
+        assert_eq!(normalize_session_title(&format!("{korean}거너더"), "", 16), format!("{korean}거…"));
+        let (shown, kind) = session_display_title(None, Some("[Video #1]"));
+        assert_eq!((shown.as_str(), kind), ("Video", Some(TitleKind::Video)));
     }
 }

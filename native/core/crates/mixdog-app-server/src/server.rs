@@ -852,6 +852,7 @@ impl Shared {
             approvals_inbox: capabilities.approvals_inbox.unwrap_or(false),
             host: capabilities.host,
             model_proxy: capabilities.model_proxy.unwrap_or(false),
+            open_pages: capabilities.open_pages.unwrap_or(false),
             client,
             origin,
             view: window.is_some(),

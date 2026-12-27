@@ -1,4 +1,4 @@
-import { remoteScreenCaptureConstraints, type RemoteScreenCapturePlan, type RemoteScreenKey } from './remote-webrtc';
+import type { RemoteScreenKey } from './remote-webrtc';
 
 // ---------------------------------------------------------------------------
 // Keys: KeyboardEvent.code → virtual key + scan code (US physical layout)
@@ -86,21 +86,4 @@ const KEY_TABLE: ReadonlyMap<string, RemoteScreenKey> = new Map<string, RemoteSc
 export function remoteScreenKeyForCode(code: string): RemoteScreenKey | null {
   const found = KEY_TABLE.get(code);
   return found ? { ...found } : null;
-}
-
-// ---------------------------------------------------------------------------
-// Capture (hidden sender renderer)
-// ---------------------------------------------------------------------------
-
-/** Opens the plan's video track in the sender renderer; `contentHint`
- *  `detail` keeps text sharp under bandwidth pressure. */
-export async function openRemoteScreenCaptureTrack(
-  mediaDevices: Pick<MediaDevices, 'getUserMedia'>,
-  plan: RemoteScreenCapturePlan
-): Promise<MediaStreamTrack> {
-  const stream = await mediaDevices.getUserMedia(remoteScreenCaptureConstraints(plan));
-  const [track] = stream.getVideoTracks();
-  if (!track) throw new Error('remote screen capture produced no video track');
-  track.contentHint = 'detail';
-  return track;
 }

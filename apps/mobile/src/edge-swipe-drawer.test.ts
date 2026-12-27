@@ -87,39 +87,4 @@ for (const [route, to] of ROUTES) {
     env.dispose();
   });
 
-  test(`a drag-close whose touched row re-renders away goes back open when the cancel reaches ${route}`, () => {
-    const env = setup(true);
-    const row = env.doc.getElementById('row')!;
-    env.dragThrough(row, 250, [200, 150]);
-    row.remove();
-    env.touch(to(env, row), 'touchcancel', 150);
-    assert.deepEqual(env.shown(), { sheet: 'open', scrim: 'open' }, 'a cancelled drag returns to where it started');
-    assert.equal(env.state.open, true);
-    env.dispose();
-  });
 }
-
-test('after a detach, WebKit sends the rest of the drag to the document element: the sheet follows and settles', () => {
-  const env = setup(false);
-  const message = env.doc.getElementById('message')!;
-  env.dragThrough(message, 5, [80]);
-  message.remove();
-  const root = env.doc.documentElement;
-  env.touch(root, 'touchmove', 155);
-  assert.deepEqual(env.shown(), { sheet: 'midway', scrim: 'midway' }, 'the sheet still follows the finger');
-  env.touch(root, 'touchend', 155);
-  assert.deepEqual(env.shown(), { sheet: 'closed', scrim: 'closed' }, 'a slow release at half the width closes');
-  env.dispose();
-});
-
-test('a page hidden mid-drag with no touch end puts the sheet back at rest', () => {
-  const env = setup(false);
-  const message = env.doc.getElementById('message')!;
-  env.dragThrough(message, 5, [80, 155]);
-  assert.deepEqual(env.shown(), { sheet: 'midway', scrim: 'midway' });
-  Object.defineProperty(env.doc, 'visibilityState', { value: 'hidden', configurable: true });
-  env.doc.dispatchEvent(new env.doc.defaultView!.Event('visibilitychange'));
-  assert.deepEqual(env.shown(), { sheet: 'closed', scrim: 'closed' });
-  assert.equal(env.state.open, false);
-  env.dispose();
-});

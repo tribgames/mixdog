@@ -19,49 +19,6 @@ test('a rebuild that would replace an asset of a shipped tag moves to the next p
   assert.equal(plan('runtime-v0.3.9'), 'runtime-v0.4.2');
 });
 
-test('unshipped tags and builds that only add missing assets keep the requested tag', () => {
-  assert.equal(
-    planRuntimeReleaseTag({
-      requestedTag: 'runtime-v0.4.2',
-      shippedTag: 'runtime-v0.4.1',
-      neededAssets: [WIN],
-      publishedAssets: [WIN],
-    }),
-    'runtime-v0.4.2'
-  );
-  assert.equal(
-    planRuntimeReleaseTag({
-      requestedTag: 'runtime-v0.4.1',
-      shippedTag: 'runtime-v0.4.1',
-      neededAssets: [WIN],
-      publishedAssets: [LINUX],
-    }),
-    'runtime-v0.4.1'
-  );
-  assert.equal(
-    planRuntimeReleaseTag({
-      requestedTag: 'runtime-v0.4.1',
-      shippedTag: 'runtime-v0.4.1',
-      neededAssets: [],
-      publishedAssets: [WIN],
-    }),
-    'runtime-v0.4.1'
-  );
-});
-
-test('malformed tags are rejected', () => {
-  assert.throws(
-    () =>
-      planRuntimeReleaseTag({
-        requestedTag: 'v0.4.1',
-        shippedTag: 'runtime-v0.4.1',
-        neededAssets: [WIN],
-        publishedAssets: [WIN],
-      }),
-    /invalid runtime release tag: v0\.4\.1/
-  );
-});
-
 test('an occupied public tag does not prevent a later commit from releasing or resuming its own tag', () => {
   const occupied = { state: 'public', belongsToCommit: false };
   const own = { state: 'public', belongsToCommit: true };

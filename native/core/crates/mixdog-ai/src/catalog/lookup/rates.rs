@@ -12,6 +12,10 @@ pub const RATE_KEYS: [&str; 4] = ["inputCostPerM", "outputCostPerM", "cacheReadC
 const LITELLM_KEYS: [&str; 4] = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost"];
 const MODELSDEV_KEYS: [&str; 4] = ["input", "output", "cache_read", "cache_write"];
 
+/// The audio input rates, present only where the source has a rate for audio.
+pub const AUDIO_KEYS: [&str; 2] = ["inputAudioCostPerM", "cacheReadAudioCostPerM"];
+const LITELLM_AUDIO_KEYS: [&str; 2] = ["input_cost_per_audio_token", "cache_read_input_audio_token_cost"];
+
 /// `validRate`: a finite, non-negative number.
 fn valid_rate(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
@@ -51,6 +55,11 @@ pub fn litellm_pricing(entry: Option<&Value>, suffix: &str) -> Obj {
     thresholds.sort_unstable();
     thresholds.dedup();
     let mut out = rates(entry, suffixed(&LITELLM_KEYS, suffix), 1_000_000.0);
+    for (key, column) in AUDIO_KEYS.iter().zip(LITELLM_AUDIO_KEYS) {
+        if let Some(rate) = valid_rate(entry.and_then(|e| e.get(format!("{column}{suffix}")))) {
+            out.insert((*key).into(), jnum(rate * 1_000_000.0));
+        }
+    }
     let tiers = thresholds
         .into_iter()
         .map(|above| {
@@ -78,6 +87,9 @@ pub fn litellm_media_pricing(entry: Option<&Value>) -> Obj {
         }
     }
     let mut out = Obj::new();
+    if let Some(rate) = valid_rate(entry.and_then(|e| e.get("input_cost_per_image_token"))) {
+        out.insert("inputImageCostPerM".into(), jnum(rate * 1_000_000.0));
+    }
     out.insert("outputImageCostPerM".into(), per_m("output_cost_per_image_token"));
     out.insert("outputVideoCostPerM".into(), per_m("output_cost_per_video_token"));
     out.insert("outputCostPerImage".into(), plain("output_cost_per_image"));
@@ -115,6 +127,9 @@ pub fn models_dev_pricing(cost: Option<&Value>) -> Obj {
         Some(c) => plain(c),
         None => rates(None, MODELSDEV_KEYS.map(str::to_owned), 1.0),
     };
+    if let Some(rate) = valid_rate(cost.and_then(|c| c.get("input_audio"))) {
+        out.insert(AUDIO_KEYS[0].into(), jnum(rate));
+    }
     out.insert("pricingTiers".into(), Value::Array(tiers.into_iter().map(|(_, t)| Value::Object(t)).collect()));
     out
 }

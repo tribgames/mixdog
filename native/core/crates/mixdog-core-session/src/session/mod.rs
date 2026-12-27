@@ -364,6 +364,11 @@ pub trait TurnStarts: Send + Sync {
     fn turn_ending(&self, _thread: &mixdog_core_api::ids::ThreadId) {}
     fn turn_settled(&self, _thread: &mixdog_core_api::ids::ThreadId) {}
     fn person_typed(&self, _thread: &mixdog_core_api::ids::ThreadId) {}
+    /// What must land in the thread before its next turn takes its prompt (`session-turn-prelude.mjs`), `None` with
+    /// nothing owed: the start waits for it, and drops it when the start is stopped, so it can end at any of its awaits.
+    fn before_turn(&self, _thread: &mixdog_core_api::ids::ThreadId) -> Option<futures::future::BoxFuture<'static, ()>> {
+        None
+    }
 }
 
 /// The core lifecycle's count of the sessions' running work (Node's `busySessions`, `daemon.mjs:452`, `busy.mjs` `sessionTurnBusy`):
@@ -430,6 +435,10 @@ impl TurnStarts for LateTurnStarts {
         if let Some(listener) = self.0.get() {
             listener.person_typed(thread);
         }
+    }
+
+    fn before_turn(&self, thread: &mixdog_core_api::ids::ThreadId) -> Option<futures::future::BoxFuture<'static, ()>> {
+        self.0.get()?.before_turn(thread)
     }
 }
 

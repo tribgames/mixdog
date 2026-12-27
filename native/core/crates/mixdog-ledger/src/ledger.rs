@@ -41,6 +41,16 @@ impl UsageLedger {
         }));
     }
 
+    /// Has what earlier releases stored wrong corrected behind everything else, once per ledger ([`crate::corrections`]).
+    pub fn correct_behind(&self, now: i64) {
+        let (writer, reader) = (Arc::downgrade(&self.writer), self.reader.clone());
+        drop(mixdog_rt::spawn("usage.corrections", mixdog_rt::TaskClass::Work, async move {
+            if let Err(error) = crate::corrections::correct_once(writer, reader, now).await {
+                mixdog_rt::node_stderr!("[usage-ledger] records of earlier releases were not corrected: {error}");
+            }
+        }));
+    }
+
     /// `getUsageRequests`: settle, then read one page.
     pub async fn get_usage_requests(&self, options: UsageRequestsOptions, real_now: i64) -> Result<Value> {
         self.writer.settle_writes().await;

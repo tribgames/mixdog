@@ -41,8 +41,11 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const TAIL_LINES: usize = 20;
 const TAIL_CHARS: usize = 2000;
 
-/// The last lines of a command's output, for a compact report.
+/// The last lines of a command's output, for a compact report, its secrets redacted: the command inherits this process's
+/// environment and may print a credential.
 pub fn output_tail(output: &str) -> String {
+    let output = mixdog_agent::compact::redact::redact_raw_secret_string(output);
+    let output = output.as_str();
     let lines: Vec<&str> = js_trim_end(output).split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
     let joined = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     let length = utf16_len(&joined);

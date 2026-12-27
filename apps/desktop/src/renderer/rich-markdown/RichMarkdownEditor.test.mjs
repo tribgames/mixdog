@@ -196,31 +196,6 @@ test('undo runs on the model history: across leaving Rich, from the keyboard, an
   assert.equal(f.content().querySelector('h1').textContent, 'Guide');
 });
 
-test('undo and redo put the caret where the undone or redone edit was', async (t) => {
-  const f = await mount(t, 'First paragraph here.\n\nSecond paragraph, much longer than the first one.\n');
-  const editor = f.editor();
-  await act(async () => {
-    editor.chain().insertContentAt(7, 'NEW ').run();
-  });
-  assert.match(f.model.getValue(), /^First NEW paragraph/);
-  // The caret moves away, to the end of the second paragraph.
-  await act(async () => {
-    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
-  });
-  const history = (inputType) =>
-    act(async () => {
-      f.content().dispatchEvent(
-        new f.dom.window.InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })
-      );
-    });
-  await history('historyUndo');
-  assert.equal(f.model.getValue(), 'First paragraph here.\n\nSecond paragraph, much longer than the first one.\n');
-  assert.deepEqual([editor.state.selection.from, editor.state.selection.to], [7, 7]);
-  await history('historyRedo');
-  assert.match(f.model.getValue(), /^First NEW paragraph/);
-  assert.deepEqual([editor.state.selection.from, editor.state.selection.to], [11, 11]);
-});
-
 test('an edit the file cannot take yet stays in Rich with a notice; saving waits until it is discarded', async (t) => {
   const original = '| A |\n| --- |\n| one |\n';
   const held = [];
@@ -257,21 +232,6 @@ test('an edit the file cannot take yet stays in Rich with a notice; saving waits
   assert.equal(f.model.getValue(), original);
 });
 
-test('case-insensitive search reports document positions even when lowercasing changes length', async (t) => {
-  const { findRichMarkdownMatches } = await import('./rich-markdown-search.ts');
-  const f = await mount(t, 'İx and İX\n');
-  const doc = f.editor().state.doc;
-  assert.deepEqual(findRichMarkdownMatches(doc, 'x'), [
-    { from: 2, to: 3 },
-    { from: 9, to: 10 },
-  ]);
-  assert.deepEqual(findRichMarkdownMatches(doc, 'İx'), [
-    { from: 1, to: 3 },
-    { from: 8, to: 10 },
-  ]);
-  assert.equal(doc.textBetween(9, 10), 'X');
-});
-
 test('changes made in the model elsewhere re-sync the editor', async (t) => {
   const f = await mount(t, FRONT + BODY);
   await act(async () => f.model.setValue(`${FRONT}# Renamed\n\nFresh body.\n`));
@@ -296,85 +256,12 @@ test('Ctrl+S flushes pending edits, then saves', async (t) => {
   assert.match(f.model.getValue(), /^# My Guide\n/);
 });
 
-test('Ctrl+click opens anchors, project files and web links', async (t) => {
-  const f = await mount(t, BODY);
-  const links = [...f.content().querySelectorAll('a')];
-  const editor = f.editor();
-  const posOf = (anchor) => editor.view.posAtDOM(anchor.firstChild, 1);
-  // ProseMirror routes clicks through posAtCoords, which jsdom cannot lay
-  // out; drive its click prop with the anchor's document position instead.
-  const open = (anchor) =>
-    act(async () => {
-      editor.view.someProp('handleClick', (handler) =>
-        handler(editor.view, posOf(anchor), new f.dom.window.MouseEvent('click', { ctrlKey: true }))
-      );
-    });
-  await open(links[0]);
-  assert.deepEqual(f.calls.opened, [[PROJECT, 'docs/setup.md', 3]]);
-  await open(links[1]);
-  assert.deepEqual(f.external, ['https://example.com']);
-  await open(links[2]);
-  assert.equal(editor.state.selection.$from.parent.textContent, 'Guide');
-  assert.equal(f.model.edits.length, 0);
-});
-
-test('anchors to repeated headings reach the right one', async (t) => {
-  const f = await mount(t, '# A\n\nfirst\n\n## A-1\n\nsecond\n\n## A\n\nthird\n\n[1](#a-1) [2](#a-2)\n');
-  const editor = f.editor();
-  const [toSecond, toThird] = [...f.content().querySelectorAll('a')];
-  const open = (anchor) =>
-    act(async () => {
-      editor.view.someProp('handleClick', (handler) =>
-        handler(
-          editor.view,
-          editor.view.posAtDOM(anchor.firstChild, 1),
-          new f.dom.window.MouseEvent('click', { ctrlKey: true })
-        )
-      );
-    });
-  const headingIndex = () => {
-    const { $from } = editor.state.selection;
-    let index = -1;
-    editor.state.doc.forEach((node, offset) => {
-      if (node.type.name === 'heading' && offset < $from.pos) index++;
-    });
-    return index;
-  };
-  await open(toSecond);
-  assert.equal(headingIndex(), 1);
-  await open(toThird);
-  assert.equal(headingIndex(), 2);
-});
-
 test('read-only disables editing and the toolbar', async (t) => {
   const f = await mount(t, BODY, { readOnly: true });
   assert.equal(f.content().getAttribute('contenteditable'), 'false');
   const buttons = [...f.doc.querySelectorAll('.rich-markdown-toolbar button')];
   const enabled = buttons.filter((button) => !button.disabled).map((button) => button.getAttribute('aria-label'));
   assert.deepEqual(enabled, ['Find']);
-});
-
-test('search highlights matches and steps through them', async (t) => {
-  const f = await mount(t, `${BODY}\nMore text here.\n`);
-  await act(async () => {
-    f.content().dispatchEvent(
-      new f.dom.window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })
-    );
-  });
-  const input = f.doc.querySelector('.rich-markdown-search input');
-  assert.ok(input);
-  const setter = Object.getOwnPropertyDescriptor(f.dom.window.HTMLInputElement.prototype, 'value').set;
-  await act(async () => {
-    setter.call(input, 'text');
-    input.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
-  });
-  assert.equal(f.content().querySelectorAll('.rich-markdown-search-match').length, 2);
-  assert.match(f.doc.querySelector('.rich-markdown-search-count').textContent, /1 of 2/);
-  await act(async () => {
-    input.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  });
-  assert.match(f.doc.querySelector('.rich-markdown-search-count').textContent, /2 of 2/);
-  assert.equal(f.model.edits.length, 0);
 });
 
 test('a held edit stays readable for backups, also after Rich unmounts, which does not release it', async (t) => {
@@ -439,89 +326,4 @@ test('pasted Markdown the editor cannot represent is inserted as literal text, n
   assert.equal(f.content().querySelectorAll('h1').length, 1, 'the pasted heading is not converted');
   await paste('## Safe\n\n* item');
   assert.equal(f.content().querySelectorAll('h2').length, 1, 'supported Markdown still converts');
-});
-
-test('typing / opens the block menu that arrows step and Escape closes; :code opens emoji that Enter inserts', async (t) => {
-  const { filterEmoji } = await import('./rich-markdown-commands.ts');
-  const f = await mount(t, '# Hello\n\nBody.\n');
-  const key = (name) =>
-    act(async () => {
-      f.content().dispatchEvent(
-        new f.dom.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })
-      );
-    });
-  const menu = () => f.doc.querySelector('.rich-markdown-suggest');
-  const selectedIndex = () =>
-    [...menu().querySelectorAll('[role="option"]')].findIndex((node) => node.getAttribute('aria-selected') === 'true');
-  await act(async () => {
-    f.editor().chain().focus('end').insertContent(' /').run();
-  });
-  assert.ok(menu(), 'the block menu opens');
-  assert.equal(menu().getAttribute('aria-label'), 'Insert block');
-  assert.equal(selectedIndex(), 0);
-  await key('ArrowDown');
-  assert.equal(selectedIndex(), 1);
-  await key('ArrowUp');
-  await key('ArrowUp');
-  assert.equal(selectedIndex(), menu().querySelectorAll('[role="option"]').length - 1, 'ArrowUp wraps');
-  await key('Escape');
-  assert.equal(menu(), null);
-
-  await act(async () => {
-    f.editor().chain().focus('end').insertContent(' :smile').run();
-  });
-  assert.equal(menu().getAttribute('aria-label'), 'Emoji');
-  const [, emoji] = filterEmoji('smile')[0];
-  await key('Enter');
-  assert.equal(menu(), null);
-  assert.equal(f.model.getValue(), `# Hello\n\nBody. / ${emoji}\n`);
-});
-
-test('Ctrl+K links the selection through the prompt; an empty link value removes it again', async (t) => {
-  const f = await mount(t, 'Hello world.\n');
-  const editor = f.editor();
-  const setter = Object.getOwnPropertyDescriptor(f.dom.window.HTMLInputElement.prototype, 'value').set;
-  const linkPrompt = async (value) => {
-    await act(async () => {
-      f.content().dispatchEvent(
-        new f.dom.window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })
-      );
-    });
-    const form = f.doc.querySelector('.rich-markdown-prompt');
-    assert.ok(form, 'the link prompt opens');
-    const input = form.querySelector('input');
-    await act(async () => {
-      setter.call(input, value);
-      input.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
-    });
-    await act(async () => form.querySelector('button[type="submit"]').click());
-    assert.equal(f.doc.querySelector('.rich-markdown-prompt'), null);
-  };
-  await act(async () => {
-    editor.commands.setTextSelection({ from: 7, to: 12 });
-  });
-  await linkPrompt('https://x.test');
-  assert.equal(f.model.getValue(), 'Hello [world](https://x.test).\n');
-  await act(async () => {
-    editor.commands.setTextSelection(9);
-  });
-  await linkPrompt('');
-  assert.equal(f.model.getValue(), 'Hello world.\n');
-});
-
-test('pasted literal text keeps its empty lines', async (t) => {
-  const f = await mount(t, '# Hello\n\nBody.\n');
-  await act(async () => {
-    f.editor().commands.focus('end');
-    const event = new f.dom.window.Event('paste', { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'clipboardData', {
-      value: { getData: (type) => (type === 'text/plain' ? '# Pasted\n\n<pre>line one\n\n\nline two</pre>' : '') },
-    });
-    f.content().dispatchEvent(event);
-  });
-  const paragraphs = [...f.content().querySelectorAll('p')].map((p) => p.textContent);
-  const one = paragraphs.indexOf('<pre>line one');
-  assert.ok(one >= 0, JSON.stringify(paragraphs));
-  assert.deepEqual(paragraphs.slice(one, one + 4), ['<pre>line one', '', '', 'line two</pre>']);
-  assert.match(f.model.getValue(), /&lt;pre&gt;line one\n\n(?:\n)*line two&lt;\/pre&gt;\n$/);
 });

@@ -4,7 +4,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 
 installTestDom(null, { expose: ['navigator', 'Node', 'Element', 'HTMLElement'] });
 
-const { agentOfChatSession, persistAgentChatRoute, subscribeAgentRouteChange } = await import('./agent-chat-route.ts');
+const { persistAgentChatRoute, subscribeAgentRouteChange } = await import('./agent-chat-route.ts');
 
 const selection = { provider: 'anthropic-oauth', model: 'claude-haiku-5-5', effort: 'high', contextPercent: 50 };
 
@@ -22,12 +22,6 @@ function fakeApi(definition = {}) {
     },
   };
 }
-
-test('the chat names the agent it acts as', () => {
-  assert.equal(agentOfChatSession('sess_home_lead'), 'lead');
-  assert.equal(agentOfChatSession('sess_home_writer'), 'writer');
-  assert.equal(agentOfChatSession('sess_task_1'), '');
-});
 
 test("Mixy's chip writes Mixy's own route, never the Lead's Main route, as its profile pane does", async () => {
   const api = fakeApi();

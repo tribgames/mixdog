@@ -12,7 +12,8 @@
 //! claim window.
 //!
 //! A request any Desktop window may claim (a read of the host's own state) is not the thread's:
-//! each Desktop window's own socket is told it (`setup/hostRequest`), and no paired phone is.
+//! each Desktop window's own socket is told it (`setup/hostRequest`), and no paired phone is. A page to open is told the
+//! same way, to chosen apps that show the thread, a phone included.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,13 @@ pub trait DesktopWindows: Send + Sync {
     fn tell_one(&self, window: ConnectionId, request_id: &str) -> bool;
     /// The windows that hold `thread`: each socket has a subscription to the thread's feed, live or still attaching.
     fn holders(&self, thread: &ThreadId) -> Vec<ConnectionId>;
+    /// The paired phones that show `thread` in the foreground.
+    fn phones(&self, thread: &ThreadId) -> Vec<ConnectionId>;
+    /// The terminal app that shows `thread`.
+    fn terminal(&self, thread: &ThreadId) -> Option<ConnectionId>;
+    /// Asks the app `to` to open the page `target` for `thread`; whether it was told (an app that declared no `openPages` is
+    /// not).
+    fn tell_open(&self, to: ConnectionId, request_id: &str, thread: &ThreadId, target: &str) -> bool;
 }
 
 /// [`SetupUiSurface`] over the session directory and the Desktop windows.
@@ -67,5 +75,17 @@ impl SetupUiSurface for SessionSetupUi {
 
     fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
         self.windows.tell_one(window, request_id)
+    }
+
+    fn phones(&self, thread: &ThreadId) -> Vec<ConnectionId> {
+        self.windows.phones(thread)
+    }
+
+    fn tell_open(&self, to: ConnectionId, request_id: &str, thread: &ThreadId, target: &str) -> bool {
+        self.windows.tell_open(to, request_id, thread, target)
+    }
+
+    fn terminal(&self, thread: &ThreadId) -> Option<ConnectionId> {
+        self.windows.terminal(thread)
     }
 }

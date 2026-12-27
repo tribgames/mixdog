@@ -28,7 +28,7 @@ use super::image_api::truthy;
 use super::lanes::LaneError;
 use super::references::{ImageReference, References, Target, account_of};
 use super::upstream::{Headers, UsageLimit, decode_base64_media, upstream_error, usage_limit_error, usage_limit_from_response, usage_limit_info};
-use super::usage::{reported_usage, responses_usage};
+use super::usage::{has_reported_usage, reported_usage, responses_usage};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(400);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -151,16 +151,23 @@ fn images_endpoint_unavailable(reply: &PostReply) -> bool {
     reply.status == 403 && !header(reply, "content-type").unwrap_or_default().to_lowercase().contains("json")
 }
 
-fn images_usage(usage: &Value) -> Option<Value> {
-    let tokens = responses_usage(usage);
-    let counted = to_number_of(usage.get("output_tokens_details").and_then(|d| d.get("image_tokens")));
-    let image_tokens = if counted.is_nan() { 0.0 } else { counted.trunc() };
-    if image_tokens > 0.0 {
-        let mut out = tokens.and_then(|v| v.as_object().cloned()).unwrap_or_default();
-        out.insert("outputImageTokens".into(), mixdog_js::json_number(image_tokens));
-        return Some(Value::Object(out));
+/// What an image engine used, priced at its own rates: the pictures of its input and output apart from the words.
+/// OpenAI bills these at the uncached rates, so a cached count is not kept.
+fn engine_usage(usage: &Value) -> Option<Value> {
+    let mut out = responses_usage(usage)?.as_object().cloned()?;
+    out.shift_remove("cachedTokens");
+    let images = |details: &str| {
+        let counted = to_number_of(usage.get(details).and_then(|d| d.get("image_tokens")));
+        (counted.trunc() > 0.0).then(|| mixdog_js::json_number(counted.trunc()))
+    };
+    if let Some(tokens) = images("input_tokens_details") {
+        out.insert("inputImageTokens".into(), tokens);
     }
-    tokens
+    let drawn = images("output_tokens_details").or_else(|| out.get("outputTokens").filter(|tokens| tokens.as_f64() > Some(0.0)).cloned());
+    if let Some(tokens) = drawn {
+        out.insert("outputImageTokens".into(), tokens);
+    }
+    Some(Value::Object(out))
 }
 
 async fn limit_error(limit: &UsageLimit, session: &dyn CodexSession, auth: &CodexAuth, cancel: &CancellationToken) -> AdapterError {
@@ -214,7 +221,7 @@ fn images_body(engine: &str, prompt: &str, options: &Value, (count, output): (u6
 #[allow(clippy::result_large_err, reason = "preserve the canonical media AdapterError payload and existing caller/error contract without API boxing")]
 fn images_answer(body: &str, engine: &str, output: &Output, label: &'static str) -> Result<CodexImage, AdapterError> {
     let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let usage = images_usage(json.get("usage").unwrap_or(&Value::Null));
+    let usage = engine_usage(json.get("usage").unwrap_or(&Value::Null));
     let encoded: Vec<&str> = json
         .get("data")
         .and_then(Value::as_array)
@@ -270,11 +277,19 @@ struct StreamState {
 fn collect_image(event: &Value, state: &mut StreamState) {
     let kind = event.get("type").and_then(Value::as_str);
     let item = event.get("item");
-    // Terminal Responses events carry the orchestrator's token usage. It does not include the
-    // hosted image tool's own tokens.
+    // Terminal Responses events carry the orchestrator's token usage, and the hosted image tool's
+    // own tokens beside it: each is billed at its own model's rates.
     if matches!(kind, Some("response.completed" | "response.failed" | "response.incomplete")) {
-        let usage = event.get("response").and_then(|r| r.get("usage")).and_then(responses_usage);
-        state.usage = usage.or_else(|| state.usage.take());
+        let response = event.get("response");
+        let drawn = response.and_then(|r| r.pointer("/tool_usage/image_gen")).and_then(engine_usage).filter(has_reported_usage);
+        let chat = response.and_then(|r| r.get("usage")).and_then(responses_usage);
+        if drawn.is_some() || chat.is_some() {
+            let mut usage = drawn.and_then(|drawn| drawn.as_object().cloned()).unwrap_or_default();
+            if let Some(chat) = chat {
+                usage.insert("chat".into(), chat);
+            }
+            state.usage = Some(Value::Object(usage));
+        }
         return;
     }
     if kind == Some("response.output_item.done")

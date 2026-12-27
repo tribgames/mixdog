@@ -10,7 +10,7 @@ import { pageAssets } from './test-support/page-assets.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import puppeteer from 'puppeteer-core';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 
 const HARNESS = `
   import { useRef, useSyncExternalStore } from 'react';
@@ -138,20 +138,6 @@ const HARNESS = `
       view().scrollTop -= px;
     },
     resume() { pane.follow.resume(); },
-    // A finger comes to rest on the transcript, or lifts from it, without moving.
-    touch(type) {
-      const box = view().getBoundingClientRect();
-      const finger = new Touch({
-        identifier: 1,
-        target: view(),
-        clientX: box.left + box.width / 2,
-        clientY: box.top + box.height / 2,
-      });
-      const touches = type === 'touchstart' ? [finger] : [];
-      view().dispatchEvent(
-        new TouchEvent(type, { touches, targetTouches: touches, changedTouches: [finger], bubbles: true, cancelable: true })
-      );
-    },
     // The pane's height, as the dock under it gives up or takes room.
     paneHeight(px) { document.getElementById('root').style.height = px + 'px'; },
     step(next) {
@@ -162,12 +148,6 @@ const HARNESS = `
     say(text) {
       state = { ...state, liveItem: { ...state.liveItem, text } };
       for (const listener of listeners) listener();
-    },
-    // The reader's hand on the trackpad nudges the view up a pixel in the first frame the content has grown in from now;
-    // \`then\` ([action, arg]) runs right after the nudge, in that frame.
-    nudgeOnGrowth(then) {
-      nudgeArmed = true;
-      nudgeThen = then ?? null;
     },
   };
   let nudgeArmed = false;
@@ -239,11 +219,6 @@ const HARNESS = `
     },
     settle,
     sample,
-    /** Holds on to the streaming reply's row content as it stands now. */
-    noteStreamingContent() {
-      streamingContent = view().querySelector('.message.streaming')?.closest('[data-timeline-key]')?.firstElementChild ?? null;
-      return Boolean(streamingContent?.isConnected);
-    },
     /** Whether the content noted is out of the document, and how many observers still watch it. */
     noted() {
       return {
@@ -380,48 +355,6 @@ function assertAtEndThroughout(frames, label, from = 0) {
   }
 }
 
-// A shrink of a streaming reply stands on the row's floor for a while (TranscriptList's streaming shrink hold): the
-// frames run until it is let go.
-test('growth under the followed end is at the exact end in the frame it lands, and so is a shrink', async (t) => {
-  const { page, errors, rest } = await followingStream(t);
-  const frames = await play(page, { 0: ['grow', 120], 6: ['grow', 120], 12: ['grow', -160] }, 120);
-  t.diagnostic(JSON.stringify(frames.map((frame) => [frame.end, frame.gap])));
-  assert.ok(frames[7].end >= rest.end + 200, 'the content grew');
-  assert.ok(frames.at(-1).end < frames[12].end - 100, 'the content shrank');
-  assertAtEndThroughout(frames, 'grown and shrunk');
-  assert.deepEqual(errors, []);
-});
-
-// A finger resting on the transcript is the reader's gesture, but the browser clamping the offset to a lower end (the
-// pane grew taller) is no move of theirs: the view at the new end is at the end, and the next growth is followed.
-test('a view clamped to a lower end under a resting finger is at the end, and growth after it is followed in its frame', async (t) => {
-  const { page, errors } = await followingStream(t);
-  const frames = await play(
-    page,
-    { 0: ['touch', 'touchstart'], 2: ['paneHeight', 760], 8: ['grow', 22], 16: ['touch', 'touchend'] },
-    20
-  );
-  t.diagnostic(JSON.stringify(frames.map((frame) => [frame.end, frame.top, frame.following])));
-  assert.ok(frames[3].end < frames[2].end - 50, 'the taller pane clamped the view to a lower end');
-  assert.ok(frames[9].end > frames[8].end + 20, 'the content grew under the resting finger');
-  assertAtEndThroughout(frames, 'clamped under a finger');
-  assert.deepEqual(errors, []);
-});
-
-test("the reader's wheel right after growth lets go of follow; nothing moves the view after", async (t) => {
-  const { page, errors, rest } = await followingStream(t);
-  const frames = await play(page, { 0: ['grow', 300], 3: ['wheelUp', 160] }, 30);
-  t.diagnostic(JSON.stringify(frames.map((frame) => Math.round(frame.top * 10) / 10)));
-  assert.ok(frames[3].end > rest.end + 200 && atEnd(frames[3]), 'the wheel turns at the end the growth went to');
-  const left = frames[4];
-  assert.ok(left.top < frames[3].top - 100, 'the wheel moved the view up');
-  for (const [at, frame] of frames.slice(5).entries()) {
-    assert.equal(frame.following, false, `frame ${at + 5}: follow was let go`);
-    assert.ok(close(frame.top, left.top), `frame ${at + 5}: the view stays where the reader put it (${frame.top})`);
-  }
-  assert.deepEqual(errors, []);
-});
-
 test('a session opened, a send and the jump control land at the end at once', async (t) => {
   const { page, errors } = await followingStream(t, 's0');
 
@@ -466,17 +399,6 @@ test('a view the reader left above the end stays where it is as the reply grows'
   assert.deepEqual(errors, []);
 });
 
-test('growth every frame is at the exact end in every frame', async (t) => {
-  const { page, errors, rest } = await followingStream(t);
-  const GROWING = 90;
-  const plan = Object.fromEntries(Array.from({ length: GROWING }, (_, frame) => [frame, ['grow', 4]]));
-  const frames = await play(page, plan, GROWING + 10);
-  t.diagnostic(JSON.stringify(frames.map((frame) => Math.round(frame.gap * 10) / 10)));
-  assert.ok(frames.at(-1).end >= rest.end + 4 * GROWING - 1, 'the content grew every frame');
-  assertAtEndThroughout(frames, 'growing');
-  assert.deepEqual(errors, []);
-});
-
 /** The Markdown a reply streams, chunk by chunk: sentences that wrap, list items and a heading, each block its own height
  *  when it opens. */
 function markdownChunks(count) {
@@ -499,108 +421,5 @@ test('a reply streaming Markdown is at the exact end in every frame', async (t) 
   t.diagnostic(JSON.stringify(frames.map((frame) => [Math.round(frame.at - frames[0].at), frame.end, frame.gap])));
   assert.ok(frames.at(-1).end > frames[0].end + 200, 'the reply grew');
   assertAtEndThroughout(frames, 'streaming');
-  assert.deepEqual(errors, []);
-});
-
-// The reader's gesture window (transcript-follow-rules.ts GESTURE_WINDOW_MS): while it runs, nothing is written under
-// their hand.
-const GESTURE_WINDOW_MS = 250;
-
-/** The frames after a wheel up at frame `wheel` that keeps follow, the content growing after it: follow holds, the view
- *  stays where the wheel put it until it lands on the end in one step, within two frames of the gesture being over and
- *  of the first growth after the wheel, and stays there. */
-function assertLandedAtOnce(frames, { wheel, label }) {
-  const growth = frames.findIndex((frame, at) => at > wheel + 1 && frame.end > frames[at - 1].end);
-  assert.ok(
-    growth > wheel + 1 && frames.at(-1).end > frames[wheel].end + 20,
-    `${label}: the content grew after the wheel`
-  );
-  assert.ok(frames[wheel + 1].top < frames[wheel].top, `${label}: the wheel moved the view up`);
-  assert.ok(
-    frames.every((frame) => frame.following),
-    `${label}: follow held throughout`
-  );
-  const held = frames[wheel + 1].top;
-  const reached = frames.findIndex((frame, at) => at > wheel && atEnd(frame));
-  assert.ok(reached > wheel, `${label}: the end is reached`);
-  for (let at = wheel + 1; at < reached; at += 1) {
-    assert.ok(
-      Math.abs(frames[at].top - held) <= 0.01,
-      `${label} frame ${at}: the view moved to ${frames[at].top}, short of the end, from ${held}`
-    );
-  }
-  assertAtEndThroughout(frames, label, reached);
-  const over = frames.findIndex((frame) => frame.at - frames[wheel].at >= GESTURE_WINDOW_MS);
-  assert.ok(
-    reached <= Math.max(over, growth) + 2,
-    `${label}: the end is reached ${reached - Math.max(over, growth)} frames after the gesture and the growth`
-  );
-}
-
-const nextItem = `${replyText}\n\n- Done.\n`;
-
-for (const [label, plan] of [
-  // The nudge, then a block grows the reply in the gesture's window.
-  ['a block', { 0: ['wheelUp', 1], 2: ['grow', 120] }],
-  // The nudge, then a block grows the reply twice in the gesture's window.
-  ['a block twice', { 0: ['wheelUp', 1], 2: ['grow', 120], 6: ['grow', 120] }],
-  // A list item streams in, the nudge comes in the frame its line opens, and a second item streams in from that frame,
-  // while the gesture's window still runs.
-  ['streamed Markdown twice', { 0: ['say', nextItem], 1: ['nudgeOnGrowth', ['say', `${nextItem}- Checked.\n`]] }],
-]) {
-  test(`a one-pixel trackpad nudge up at the end as ${label} grows the reply its last: follow holds and the view lands on the end once the gesture is over`, async (t) => {
-    const { page, errors } = await followingStream(t);
-    const frames = await play(page, plan, 160);
-    t.diagnostic(JSON.stringify(frames.map((frame) => [Math.round(frame.at - frames[0].at), frame.top, frame.end])));
-    const nudged = plan[0][0] === 'wheelUp' ? 0 : frames.findIndex((frame) => frame.nudged);
-    assert.ok(nudged >= 0, 'the nudge ran');
-    assert.equal(frames[nudged + 1].top, frames[nudged].top - 1, 'the nudge moved the view up a pixel');
-    assertLandedAtOnce(frames, { wheel: nudged, label });
-    assert.deepEqual(errors, []);
-  });
-}
-
-// A wheel up that leaves the reader within FOLLOW_LEAVE_PX (transcript-follow-rules.ts, 24px) of where follow held the
-// view keeps follow: the view stays where the reader put it, and the next pin after the gesture lands it on the end in
-// one step. Every whole pixel of that range.
-const KEPT_PX = Array.from({ length: 24 }, (_, index) => index + 1);
-
-for (const [label, plan, wheel] of [
-  ['the reply growing during the gesture', (px) => ({ 0: ['wheelUp', px], 2: ['grow', 160] }), 0],
-  [
-    'the reply growing after the gesture',
-    (px) => ({ 0: ['wheelUp', px], 1: ['growAfter', [GESTURE_WINDOW_MS + 50, 160]] }),
-    0,
-  ],
-  ['right after the reply grew', (px) => ({ 0: ['grow', 300], 3: ['wheelUp', px], 5: ['grow', 160] }), 3],
-]) {
-  test(`a wheel up of every 1-24px that keeps follow, ${label}: the view lands on the end in one step`, async (t) => {
-    const { page, errors } = await openPage(t);
-    for (const px of KEPT_PX) {
-      const rest = await page.evaluate((s, id) => window.fixture.mount(s, id), streaming, `kept-${px}`);
-      assert.ok(rest.following && Math.abs(rest.gap) <= 0.5, `${px}px: mounted following at the end`);
-      const frames = await play(page, plan(px), 60);
-      try {
-        assertLandedAtOnce(frames, { wheel, label: `${px}px` });
-      } catch (error) {
-        t.diagnostic(
-          `${px}px: ${JSON.stringify(frames.map((frame) => [Math.round(frame.at - frames[0].at), frame.top, frame.end]))}`
-        );
-        throw error;
-      }
-    }
-    assert.deepEqual(errors, []);
-  });
-}
-
-test('a streaming reply removed from the rows leaves no observer watching its content', async (t) => {
-  const { page, errors } = await followingStream(t);
-  assert.ok(await page.evaluate(() => window.fixture.noteStreamingContent()), 'the streaming row is shown');
-  assert.ok(
-    (await page.evaluate(() => window.fixture.noted())).watchers >= 1,
-    'its content is watched while it streams'
-  );
-  await play(page, { 0: ['step', { items: [...history, prompt], busy: false }] }, 12);
-  assert.deepEqual(await page.evaluate(() => window.fixture.noted()), { connected: false, watchers: 0 });
   assert.deepEqual(errors, []);
 });

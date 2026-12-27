@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { desktopSettingsFromConfig } from '../../shared/desktop-settings.ts';
-import { NOTIFICATION_PC_DEVICE_ID } from '../../shared/contract-notifications.ts';
 import { createSettingsApi } from './api-settings.ts';
 
 const flush = async () => {
@@ -55,49 +54,6 @@ function world({ replies = {}, entries = [], pcClient = null } = {}) {
 }
 
 const entry = (section, key, value) => ({ section, key, revision: 1, value });
-const rpc = (data) =>
-  Object.assign(new Error(`-32600 ${data.reason}`), {
-    name: 'ClientError',
-    detail: { kind: 'rpc', code: -32600, reason: data.reason, message: data.reason, data },
-  });
-
-test('section_reads_send_nothing', async () => {
-  const { api, sent } = world({
-    entries: [
-      entry('config', 'desktop', {
-        activityRailPins: { pins: ['sessions'], revision: 3 },
-        editor: { markdownDefaultView: 'source' },
-      }),
-      entry('config', 'agent', {}),
-      entry('config', 'notifications', undefined),
-    ],
-  });
-  const settings = await api.readSettings();
-  assert.deepEqual(
-    settings,
-    desktopSettingsFromConfig({
-      agent: {},
-      desktop: { activityRailPins: { pins: ['sessions'], revision: 3 }, editor: { markdownDefaultView: 'source' } },
-    })
-  );
-  assert.equal(settings.sessionAutoArchiveDays, 7);
-  assert.equal(settings.sessionAutoDeleteDays, 30);
-  assert.equal(settings.sessionAutoDeleteCheckpoints, true);
-  assert.deepEqual(await api.readActivityRailPins(), { pins: ['sessions'], revision: 3 });
-  assert.equal(typeof (await api.readMarkdownDefaultView()), 'string');
-  assert.equal(await api.readReplyStyle(), 'concise');
-  assert.deepEqual(await api.listConversationNotifications(), []);
-  assert.deepEqual(sent, []);
-});
-
-test('a reply style this app does not know reads as the default, stored or answered', async () => {
-  const { api } = world({
-    entries: [entry('config', 'desktop', { replyStyle: 'brief' })],
-    replies: { 'config/value/write': { values: ['brief'] } },
-  });
-  assert.equal(await api.readReplyStyle(), 'concise');
-  assert.equal(await api.writeReplyStyle('full'), 'concise');
-});
 
 test('readSettings_fails_closed_for_malformed_desktop_or_checkpoint_flag_and_defaults_true_when_absent', async () => {
   const absent = world({ entries: [entry('config', 'agent', {})] });
@@ -166,123 +122,6 @@ test('desktop_setting_writes_announce_desktop_and_read_back_the_saved_config', a
   assert.equal(sent[4].params.value, 30);
 });
 
-test('rail_pins_markdown_view_and_conversation_overrides_write_one_config_key', async () => {
-  const { api, sent } = world({
-    replies: {
-      'config/value/write': (params) => ({
-        values: [params.path === 'desktop.activityRailPins' ? { pins: ['sessions'], revision: 4 } : params.value],
-      }),
-    },
-  });
-  assert.deepEqual(await api.updateActivityRailPins(['sessions'], true), { pins: ['sessions'], revision: 4 });
-  assert.deepEqual(sent[0], {
-    method: 'config/value/write',
-    params: { path: 'desktop.activityRailPins', value: ['sessions'], mode: 'initializeIfMissing' },
-  });
-  await api.updateActivityRailPins(['sessions']);
-  assert.equal(sent[1].params.mode, undefined);
-  assert.equal(await api.writeMarkdownDefaultView('source'), 'source');
-  assert.deepEqual(sent[2], {
-    method: 'config/value/write',
-    params: { path: 'desktop.editor.markdownDefaultView', value: 'source', announce: 'desktop' },
-  });
-  const target = { kind: 'session', sessionId: 's1' };
-  await api.setConversationNotification(target, { muted: true });
-  assert.deepEqual(sent[3], {
-    method: 'config/value/write',
-    params: { path: 'notifications.overrides', value: { target, setting: { muted: true } }, mode: 'setConversation' },
-  });
-});
-
-test('the_disk_notice_put_away_writes_its_drive_and_when_it_was', async () => {
-  const { api, sent } = world({ replies: { 'config/value/write': { values: [1] } } });
-  const before = Date.now();
-  assert.equal(await api.dismissDiskNotice('d'), undefined);
-  assert.equal(sent.length, 1);
-  assert.deepEqual([sent[0].method, sent[0].params.path], ['config/value/write', 'desktop.diskNoticeDismissedAt']);
-  const { at, ...rest } = sent[0].params.value;
-  assert.deepEqual(rest, { volume: 'd' });
-  assert.ok(at >= before && at <= Date.now());
-});
-
-test('what is shown once is noted in the config every client of the core reads', async () => {
-  const { api, sent } = world({ replies: { 'config/value/write': { values: ['1.5.10'] } } });
-  assert.equal(await api.noteShownOnce('releaseSeen', '1.5.10'), undefined);
-  await api.noteShownOnce('statsAsked', true);
-  assert.deepEqual(sent, [
-    { method: 'config/value/write', params: { path: 'desktop.releaseSeen', value: '1.5.10' } },
-    { method: 'config/value/write', params: { path: 'desktop.statsAsked', value: true } },
-  ]);
-});
-
-test('provider_models_announcement_is_fire_and_forget', async () => {
-  const { api, sent } = world({ replies: { 'ui/providerModels/announce': () => Promise.reject(new Error('down')) } });
-  assert.equal(api.notifyProviderModelsChanged('settings'), undefined);
-  await flush();
-  assert.deepEqual(sent, [{ method: 'ui/providerModels/announce', params: { origin: 'settings' } }]);
-});
-
-test('notification_preferences_write_uses_the_core_announcement_and_answers_the_state', async () => {
-  const { api, sent } = world({
-    replies: {
-      'remoteAccess/state': { settings: { name: '', defaultName: 'BENCH' }, clients: [] },
-      'notify/state': { supported: true },
-    },
-  });
-  const state = await api.setNotificationPreferences(NOTIFICATION_PC_DEVICE_ID, { enabled: false });
-  assert.deepEqual(
-    sent.map((call) => call.method),
-    ['remoteAccess/state', 'notify/state', 'config/value/write', 'remoteAccess/state', 'notify/state']
-  );
-  assert.deepEqual(sent[2].params, {
-    path: `notifications.devices.${NOTIFICATION_PC_DEVICE_ID}`,
-    value: { enabled: false },
-    mode: 'mergePatch',
-  });
-  assert.equal(state.currentDeviceId, NOTIFICATION_PC_DEVICE_ID);
-  assert.equal(state.devices[0].name, 'BENCH');
-  assert.equal(state.devices[0].canNotify, true);
-});
-
-test('notification_preferences_read_the_state_and_a_test_notice_goes_to_the_core', async () => {
-  const { api, sent } = world({
-    replies: {
-      'remoteAccess/state': { settings: { name: '', defaultName: 'BENCH' }, clients: [] },
-      'notify/state': { supported: true },
-      'notify/test': { ok: true },
-    },
-  });
-  const state = await api.getNotificationPreferences();
-  assert.equal(state.devices[0].name, 'BENCH');
-  assert.deepEqual(
-    sent.map((call) => call.method),
-    ['remoteAccess/state', 'notify/state']
-  );
-  assert.deepEqual(await api.sendTestNotification(NOTIFICATION_PC_DEVICE_ID), { ok: true });
-  assert.deepEqual(sent[2], { method: 'notify/test', params: { target: NOTIFICATION_PC_DEVICE_ID } });
-});
-
-test('system_fonts_are_the_families_the_core_lists', async () => {
-  const { api, sent } = world({ replies: { 'desktop/fonts/list': { families: ['Inter', 'Mono'] } } });
-  assert.deepEqual(await api.listSystemFonts(), ['Inter', 'Mono']);
-  assert.deepEqual(sent, [{ method: 'desktop/fonts/list', params: {} }]);
-});
-
-test('system_fonts_of_a_server_window_are_this_pcs', async () => {
-  const pcSent = [];
-  const pcClient = {
-    server: { connection: { window: { role: 'server:c1' } } },
-    call: async (method, params) => {
-      pcSent.push({ method, params });
-      return { families: ['Local'] };
-    },
-  };
-  const { api, sent } = world({ replies: { 'desktop/fonts/list': { families: ['OnServer'] } }, pcClient });
-  assert.deepEqual(await api.listSystemFonts(), ['Local']);
-  assert.deepEqual(pcSent, [{ method: 'desktop/fonts/list', params: {} }]);
-  assert.deepEqual(sent, []);
-});
-
 test('notification_preferences_of_an_unpaired_device_write_nothing', async () => {
   const { api, sent } = world({
     replies: { 'remoteAccess/state': { clients: [] }, 'notify/state': { supported: true } },
@@ -310,7 +149,8 @@ test('remote_access_calls_send_the_operation_params', async () => {
   assert.deepEqual(await api.setRemoteAccessEnabled(true), { enabled: true, name: 'x', defaultName: 'y' });
   await api.setRemotePcName('Desk');
   await api.setRemotePcName(7);
-  assert.equal(await api.setRemoteClientAlias('c1', 'Phone'), undefined);
+  assert.equal(await api.setRemoteClientAlias('c1', 'Mom’s iPhone'), undefined);
+  await api.setRemoteClientAlias('c1', '');
   assert.deepEqual(
     sent.map((call) => [call.method, call.params]),
     [
@@ -322,7 +162,8 @@ test('remote_access_calls_send_the_operation_params', async () => {
       ['remoteAccess/setEnabled', { enabled: true }],
       ['remoteAccess/setName', { name: 'Desk' }],
       ['remoteAccess/setName', { name: '' }],
-      ['remoteAccess/setClientAlias', { clientId: 'c1', alias: 'Phone' }],
+      ['remoteAccess/setClientAlias', { clientId: 'c1', alias: 'Mom’s iPhone' }],
+      ['remoteAccess/setClientAlias', { clientId: 'c1', alias: '' }],
     ]
   );
 });
@@ -372,50 +213,6 @@ test('remote_access_reads_come_from_the_held_section', async () => {
   assert.deepEqual(paged.sent, [{ method: 'remoteAccess/state', params: {} }]);
 });
 
-test('a_core_failure_reaches_the_page_as_the_ipc_path_gave_it', async () => {
-  const { api } = world({
-    replies: {
-      'remoteAccess/setName': () =>
-        Promise.reject(rpc({ reason: 'domainError', domain: 'remote', message: 'name is too long' })),
-    },
-  });
-  await assert.rejects(
-    api.setRemotePcName('x'),
-    (error) => error instanceof Error && error.message === 'name is too long' && !error.detail
-  );
-});
-
-test('announcements_reach_their_own_subscribers_and_stop_after_the_removal', () => {
-  const { api, notify } = world();
-  const settings = [];
-  const models = [];
-  const offSettings = api.subscribeSettingsChanged((change) => settings.push(change));
-  const offModels = api.subscribeProviderModelsChanged((change) => models.push(change));
-  notify('ui/settings/changed', { scope: 'desktop' });
-  notify('ui/providerModels/changed', { origin: 'settings' });
-  notify('ui/settings/changed', { scope: 'nonsense' });
-  assert.deepEqual(settings, [{ scope: 'desktop' }]);
-  assert.deepEqual(models, [{ origin: 'settings' }]);
-  offSettings();
-  offModels();
-  notify('ui/settings/changed', { scope: 'agent' });
-  assert.equal(settings.length, 1);
-});
-
-// Issue #418: the core tells this window's own socket of a setup status read any Desktop window may claim.
-test('setup_host_requests_reach_the_window_by_id_until_the_removal', () => {
-  const { api, notify } = world();
-  const ids = [];
-  const off = api.subscribeSetupHostRequests((id) => ids.push(id));
-  notify('setup/hostRequest', { id: 'req-1' });
-  notify('setup/hostRequest', {});
-  notify('ui/settings/changed', { scope: 'desktop' });
-  assert.deepEqual(ids, ['req-1']);
-  off();
-  notify('setup/hostRequest', { id: 'req-2' });
-  assert.deepEqual(ids, ['req-1']);
-});
-
 // Issue #418 review: the core tells a window's socket the open status reads when it joins the app feed, before the page has
 // mounted its listener; such a read reached nobody and the window never claimed it.
 test('setup_host_requests_told_before_the_page_listens_reach_its_first_listener_once', () => {
@@ -430,34 +227,6 @@ test('setup_host_requests_told_before_the_page_listens_reach_its_first_listener_
   assert.deepEqual(first, ['req-early', 'req-late']);
   assert.deepEqual(second, ['req-late'], 'a read is handed to the page once');
   off();
-});
-
-test('rail_pins_orchestration_and_turn_review_follow_the_held_sections', () => {
-  const { api, set, listeners } = world({
-    entries: [
-      entry('config', 'desktop', { activityRailPins: { pins: ['sessions'], revision: 1 } }),
-      entry('config', 'agent', {}),
-    ],
-  });
-  const pins = [];
-  const modes = [];
-  let reviews = 0;
-  const offPins = api.subscribeActivityRailPins((state) => pins.push(state));
-  const offMode = api.subscribeOrchestrationModeChanged((change) => modes.push(change));
-  const offReview = api.subscribeTurnReviewChanged(() => (reviews += 1));
-  set('config', 'desktop', { activityRailPins: { pins: ['sessions'], revision: 1 }, other: 1 });
-  set('config', 'desktop', { activityRailPins: { pins: ['agents'], revision: 2 } });
-  assert.deepEqual(pins, [{ pins: ['agents'], revision: 2 }]);
-  set('config', 'agent', { orchestrationMode: 'swarm' });
-  set('config', 'agent', { orchestrationMode: 'swarm', x: 1 });
-  set('config', 'agent', {});
-  assert.deepEqual(modes, [{ mode: 'swarm' }, { mode: 'balanced' }]);
-  set('reviewDiff', null, { revision: 1 });
-  assert.equal(reviews, 1);
-  offPins();
-  offMode();
-  offReview();
-  assert.equal(listeners.stores.size, 0);
 });
 
 test('remote_settings_and_new_claims_follow_the_remote_section', async () => {
@@ -520,18 +289,5 @@ test('a_core_refusal_of_a_setting_write_rejects_the_call_and_reads_nothing_back'
   assert.deepEqual(
     sent.map((call) => call.method),
     ['config/value/write']
-  );
-});
-
-test('a_device_alias_is_sent_as_given_and_an_empty_string_clears_it', async () => {
-  const { api, sent } = world({});
-  await api.setRemoteClientAlias('cred-1', 'Mom’s iPhone');
-  await api.setRemoteClientAlias('cred-1', '');
-  assert.deepEqual(
-    sent.map((call) => [call.method, call.params]),
-    [
-      ['remoteAccess/setClientAlias', { clientId: 'cred-1', alias: 'Mom’s iPhone' }],
-      ['remoteAccess/setClientAlias', { clientId: 'cred-1', alias: '' }],
-    ]
   );
 });

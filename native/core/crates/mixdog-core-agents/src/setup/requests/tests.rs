@@ -24,11 +24,11 @@ struct Surface {
 }
 
 fn on(thread: &ThreadId) -> Claimant<'_> {
-    Claimant { thread: Some(thread), window: None }
+    Claimant { thread: Some(thread), connection: None }
 }
 
 fn window(connection: u64) -> Claimant<'static> {
-    Claimant { thread: None, window: Some(ConnectionId(connection)) }
+    Claimant { thread: None, connection: Some(ConnectionId(connection)) }
 }
 
 #[async_trait]
@@ -54,6 +54,18 @@ impl SetupUiSurface for Surface {
     fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
         self.window_seen.lock().unwrap().push((window, request_id.to_owned()));
         self.windows.lock().unwrap().contains(&window)
+    }
+
+    fn phones(&self, _: &ThreadId) -> Vec<ConnectionId> {
+        Vec::new()
+    }
+
+    fn tell_open(&self, _: ConnectionId, _: &str, _: &ThreadId, _: &str) -> bool {
+        false
+    }
+
+    fn terminal(&self, _: &ThreadId) -> Option<ConnectionId> {
+        None
     }
 }
 
@@ -118,7 +130,7 @@ async fn a_claim_from_another_thread_or_without_an_owner_is_refused() {
     });
     let id = first_id(&surface).await;
     assert!(broker.claim(on(&ThreadId::from("other")), &id, "owner").is_none());
-    let window = Claimant { thread: None, window: Some(ConnectionId(7)) };
+    let window = Claimant { thread: None, connection: Some(ConnectionId(7)) };
     assert!(broker.claim(window, &id, "owner").is_none(), "a change is claimed only from its conversation");
     assert!(broker.claim(on(&thread), &id, "  ").is_none());
     assert!(broker.claim(on(&thread), &id, "owner").is_some());

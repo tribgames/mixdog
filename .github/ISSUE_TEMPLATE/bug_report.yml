@@ -1,59 +1,92 @@
-name: Bug report
-description: Something that used to work, or should work, does not.
+name: Bug report / 버그 신고
+description: Something that used to work, or should work, does not. / 되던 것이나 되어야 할 것이 안 될 때
 labels: ['bug']
 body:
   - type: markdown
     attributes:
-      value: Search existing issues first. One bug per issue.
+      value: |
+        **One bug per issue**, short enough for one screen. [Search existing issues](https://github.com/tribgames/mixdog/issues?q=is%3Aissue) first. English or Korean is fine.
+
+        **이슈 하나에 버그 하나만**, 한 화면 안에 들어오게 적어 주세요. [기존 이슈](https://github.com/tribgames/mixdog/issues?q=is%3Aissue)를 먼저 검색해 주세요. 한국어로 쓰셔도 됩니다.
   - type: dropdown
     id: surface
     attributes:
-      label: Where
+      label: Where / 어디서
+      description: Pick all that apply. / 해당하는 것을 모두 고르세요.
+      multiple: true
       options:
-        - Desktop app
-        - Terminal (CLI)
-        - Mobile app
+        - Desktop app / 데스크톱 앱
+        - Terminal (CLI) / 터미널
+        - Mobile app / 모바일 앱
+        - Mobile web / 모바일 웹
+        - Connected to another PC or server / 다른 PC나 서버에 연결해서 사용
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Mixdog version
-      placeholder: 'e.g. 1.3.2'
+      label: Mixdog version / 버전
+      description: Add the phone app's version if you used it, and say so if you run your own build. / 모바일 앱을 썼다면 앱 버전도, 직접 빌드했다면 그 사실도 적어 주세요.
+      placeholder: 'e.g. 1.5.9, phone app 0.1.30'
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: Operating system
-      placeholder: 'e.g. Windows 11, macOS 15, Ubuntu 24.04, Android 15'
+      label: Operating system / 운영체제
+      description: For a phone or tablet, the device too. / 휴대폰이나 태블릿은 기종도 적어 주세요.
+      placeholder: 'e.g. Windows 11, macOS 15, Galaxy Z Fold4 (Android 15)'
     validations:
       required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and account (optional) / 모델과 계정 (선택)
+      description: For problems with a model, sign-in or usage. / 모델, 로그인, 사용량 문제일 때만 적어 주세요.
+      placeholder: 'e.g. Claude Opus 5.6 with Fast, subscription sign-in (or API key)'
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      value: |
+      label: Steps to reproduce / 재현 방법
+      description: If you cannot repeat it, what you were doing. If an older version worked, name it. / 다시 일으킬 수 없다면 그때 하던 일을, 이전 버전에서 됐다면 그 버전을 적어 주세요.
+      placeholder: |
         1.
         2.
         3.
     validations:
       required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often / 얼마나 자주
+      options:
+        - Every time / 매번
+        - Sometimes / 가끔
+        - Once so far / 지금까지 한 번
+        - Not seen, found by reading code / 겪지는 않았고 코드에서 발견
+    validations:
+      required: true
   - type: textarea
     id: actual
     attributes:
-      label: What happened
-      description: Include error messages, logs, or screenshots. Remove keys and personal data.
+      label: What happened / 실제 동작
+      description: The exact error text, and a screenshot if it is visible. Remove keys and personal data. / 오류 문구는 그대로, 화면 문제는 스크린샷과 함께 적어 주세요. 키와 개인정보는 지워 주세요.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: What you expected
-    validations:
-      required: true
+      label: What you expected (optional) / 기대한 동작 (선택)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log (optional) / 로그 (선택)
+      description: |
+        For a crash, freeze or lost connection: the lines from around that time, without keys and personal data. / 종료, 멈춤, 연결 끊김일 때 그 시각 전후의 줄을 키와 개인정보를 지우고 붙여 주세요.
+        - `.mixdog/data/daemon.log` in your home folder / 홈 폴더 안
+        - Windows desktop app / Windows 데스크톱 앱: `%APPDATA%\mixdog-desktop\logs\desktop-diagnostics.jsonl`
   - type: textarea
     id: cause
     attributes:
-      label: Cause or fix idea (optional)
-      description: Root-cause analysis or the code involved, if you looked.
+      label: Cause or fix idea (optional) / 원인이나 해결 방법 (선택)
+      description: Only if you looked into it. / 직접 살펴보셨다면 적어 주세요.

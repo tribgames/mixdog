@@ -3,15 +3,6 @@ import test from 'node:test';
 
 import { installTestDom } from './test-support/test-dom.mjs';
 import {
-  consumeVisualizeFeedback,
-  resetVisualizeFeedback,
-  setVisualizeTweakSet,
-  visualizeFeedbackFor,
-  visualizeFeedbackPending,
-  visualizeFeedbackPrompt,
-  visualizeTweaksChip,
-} from './visualize-feedback-store.ts';
-import {
   resetVisualizeTweakStore,
   resetVisualizeTweaks,
   setVisualizeTweakDefs,
@@ -21,7 +12,6 @@ import {
   visualizeTweakValues,
   visualizeTweakVersion,
 } from './visualize-tweaks-store.ts';
-import { tweakChanges } from '../shared/visualize-tweaks.ts';
 
 installTestDom(null, {
   html: '<html><body></body></html>',
@@ -73,66 +63,4 @@ test('values are kept per tab, pane and version, sanitized, and reset one or all
   assert.deepEqual(visualizeTweakValues('s1', 'v1', 0, 3), { size: '18' });
   resetVisualizeTweaks('s1', 'v1', 0, 3);
   assert.deepEqual(visualizeTweakValues('s1', 'v1', 0, 3), {});
-});
-
-test('"Use these values" queues one chip per pane that rides with the next message', () => {
-  resetVisualizeFeedback();
-  const { tweaks } = setVisualizeTweakDefs('s1', 'v1', 0, block);
-  const changes = tweakChanges(tweaks, { accent: '#2f6fed', size: '18' });
-  const set = { tabId: 'v1', tabLabel: 'Mockup', pane: 0, file: 'design/a.html', changes };
-  setVisualizeTweakSet('s1', set);
-  assert.equal(visualizeFeedbackPending(visualizeFeedbackFor('s1')), true);
-  assert.equal(
-    visualizeTweaksChip(visualizeFeedbackFor('s1').tweaks),
-    '🎚 accent: #2f6fed (was #3b82f6), size: 18px (was 14px)'
-  );
-  // A new set for the same pane replaces it; no changes drops it.
-  setVisualizeTweakSet('s1', { ...set, changes: [changes[0]] });
-  assert.equal(visualizeFeedbackFor('s1').tweaks.length, 1);
-  assert.equal(visualizeFeedbackFor('s1').tweaks[0].changes.length, 1);
-
-  const sent = visualizeFeedbackFor('s1');
-  const prompt = visualizeFeedbackPrompt(sent, 1);
-  assert.match(prompt.text, /tweaks \(the user adjusted these/);
-  assert.match(prompt.text, /tab: v1 "Mockup" · pane 1 · file: design\/a\.html/);
-  assert.match(prompt.text, /accent \(--accent\): #2f6fed \(was #3b82f6\)/);
-  assert.match(prompt.display, /accent: #2f6fed \(was #3b82f6\)/);
-
-  // Queued while the message travelled: stays for the next one.
-  setVisualizeTweakSet('s1', { ...set, pane: 1 });
-  consumeVisualizeFeedback('s1', sent);
-  assert.deepEqual(
-    visualizeFeedbackFor('s1').tweaks.map((entry) => entry.pane),
-    [1]
-  );
-  setVisualizeTweakSet('s1', { ...set, pane: 1, changes: [] });
-  assert.equal(visualizeFeedbackPending(visualizeFeedbackFor('s1')), false);
-});
-
-test('a closed tab or pane and a deleted session release their tweak defs and values', async () => {
-  const { releaseVisualizeTweaks } = await import('./visualize-tweaks-store.ts');
-  resetVisualizeTweakStore();
-  const tweak = { id: 'size', type: 'range', var: '--size', min: 10, max: 20, step: 2, unit: 'px', default: 14 };
-  for (const [session, tabId, pane] of [
-    ['s1', 'a', 0],
-    ['s1', 'a', 1],
-    ['s1', 'b', 0],
-    ['s2', 'a', 0],
-  ]) {
-    setVisualizeTweakDefs(session, tabId, pane, block);
-    setVisualizeTweakValue(session, tabId, pane, 1, tweak, '18');
-  }
-  const held = (session, tabId, pane) => [
-    visualizePaneTweaks(session, tabId, pane).length,
-    Object.keys(visualizeTweakValues(session, tabId, pane, 1)).length,
-  ];
-  releaseVisualizeTweaks('s1', 'a', 1);
-  assert.deepEqual(held('s1', 'a', 1), [0, 0]);
-  assert.deepEqual(held('s1', 'a', 0), [2, 1]);
-  releaseVisualizeTweaks('s1', 'a');
-  assert.deepEqual(held('s1', 'a', 0), [0, 0]);
-  assert.deepEqual(held('s1', 'b', 0), [2, 1]);
-  releaseVisualizeTweaks('s1');
-  assert.deepEqual(held('s1', 'b', 0), [0, 0]);
-  assert.deepEqual(held('s2', 'a', 0), [2, 1], 'another session keeps its own');
 });

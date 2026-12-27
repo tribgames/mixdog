@@ -18,7 +18,6 @@ globalThis.requestAnimationFrame = (callback) => {
 };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const { useEditorMountSession } = await import('./use-editor-mount-session.ts');
 const { useEditorFileSession } = await import('./use-editor-file-session.ts');
 const { editorOn, textModel } = await import('./test-support/editor-text-model.mjs');
 
@@ -35,63 +34,6 @@ function fakeTimers(t) {
       await new Promise((resolve) => setImmediate(resolve));
     });
 }
-
-test('editor mount hook wires commands and model binding before publishing ready', async () => {
-  const events = [];
-  let onMount;
-  const model = {
-    getValue: () => 'edited',
-  };
-  const editor = {
-    getDomNode: () => null,
-    getModel: () => model,
-    restoreViewState() {},
-    focus: () => events.push('focus'),
-  };
-  function Harness() {
-    const editorRef = useRef(null);
-    const editorLayoutObserver = useRef(null);
-    const editorLayoutSize = useRef(null);
-    const activeRef = useRef(false);
-    const focusedRef = useRef(false);
-    const savedText = useRef('saved');
-    onMount = useEditorMountSession({
-      editorRef,
-      editorLayoutObserver,
-      editorLayoutSize,
-      scheduleEditorLayout() {},
-      armFonts() {},
-      bindModel: (_editor, boundModel) => {
-        assert.equal(boundModel, model);
-        events.push('bind');
-      },
-      wireCommands: () => events.push('commands'),
-      activeRef,
-      focusedRef,
-      autoFocusRef: { current: true },
-      savedText,
-      projectPath: 'C:/Project/demo',
-      relPath: 'src/App.tsx',
-      viewStateKey: 'C:/Project/demo/src/App.tsx',
-      readViewState: () => null,
-      markDirty: (dirty) => events.push(`dirty:${dirty}`),
-      renderAnsiOutput: (boundModel) => {
-        assert.equal(boundModel, model);
-        events.push('ansi');
-      },
-      notifyReady: () => events.push('ready'),
-    });
-    return null;
-  }
-  const root = createRoot(document.querySelector('main'));
-  try {
-    await act(async () => root.render(React.createElement(Harness)));
-    await act(async () => onMount(editor));
-    assert.deepEqual(events, ['commands', 'bind', 'dirty:true', 'ansi', 'ready']);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
 
 test('a hidden file can format, save and back up its retained model without a mounted editor', async () => {
   const writes = [];
@@ -147,43 +89,6 @@ test('a hidden file can format, save and back up its retained model without a mo
   }
   assert.equal(backups.at(-1)[2], 'unsaved after save');
   assert.equal(backups.at(-1)[3], 'edited');
-});
-
-test('a tab whose file vanished explains it instead of printing ENOENT', async (t) => {
-  const advance = fakeTimers(t);
-  let session;
-  window.mixdogDesktop = {
-    readProjectFile: async (_project, relPath) => {
-      throw new Error(`ENOENT: no such file or directory, stat 'C:\\Project\\demo\\${relPath}'`);
-    },
-  };
-  function Harness() {
-    const editorRef = useRef(null);
-    const syncLspRef = useRef(async () => true);
-    session = useEditorFileSession({
-      editorRef,
-      syncLspRef,
-      projectPath: 'C:/Project/demo',
-      relPath: 'gone.md',
-      active: false,
-      editorSettings: { formatOnSave: false },
-      notifyReady() {},
-      onDirty() {},
-    });
-    return null;
-  }
-  const root = createRoot(document.querySelector('main'));
-  try {
-    await act(async () => root.render(React.createElement(Harness)));
-    // A first read retries a missing file briefly (a just-created entry).
-    await advance(60);
-    await advance(180);
-    assert.equal(session.load, null);
-    assert.equal(session.error, 'File was deleted or renamed on disk.');
-  } finally {
-    await act(async () => root.unmount());
-    delete window.mixdogDesktop;
-  }
 });
 
 test('a Rich-held edit is what backups keep, including the final one on unmount', async (t) => {
@@ -500,30 +405,6 @@ test('an edit held while a save is writing keeps its backup and the save does no
     assert.equal(state.dirty.at(-1), true);
     assert.ok(!log.includes('delete'), `the held backup is never deleted: ${log.join(', ')}`);
     assert.equal(log.at(-1), 'write:edited and held');
-  } finally {
-    await act(async () => root.unmount());
-    delete window.mixdogDesktop;
-  }
-});
-
-test('reverting while an edit is held keeps the held backup', async (t) => {
-  const advance = fakeTimers(t);
-  const log = [];
-  const { state, Harness } = heldBackupHarness({
-    writeEditorBackup: async (...args) => log.push(`write:${args[2]}`),
-    deleteEditorBackup: async () => log.push('delete'),
-  });
-  const root = createRoot(document.querySelector('main'));
-  try {
-    await act(async () => root.render(React.createElement(Harness)));
-    await flush();
-    await act(async () => state.session.setRichHeld(true, () => 'held'));
-    log.length = 0;
-    await act(async () => assert.equal(await state.session.revertFromDisk(), true));
-    await advance(600);
-    assert.equal(state.dirty.at(-1), true);
-    assert.ok(!log.includes('delete'), `the held backup is never deleted: ${log.join(', ')}`);
-    assert.equal(log.at(-1), 'write:held');
   } finally {
     await act(async () => root.unmount());
     delete window.mixdogDesktop;

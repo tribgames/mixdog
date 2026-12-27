@@ -82,6 +82,7 @@ struct Harness {
     app: AppState,
     clock: Clock,
     calls: Calls,
+    notices: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 impl Harness {
@@ -109,7 +110,7 @@ fn harness_calling(items: usize, completed: bool, force: bool, answers: Vec<(&st
     };
     let options = AppOptions { cwd: "C:/work".to_owned(), version: "1.2.3".to_owned(), force_onboarding: force, onboarding_completed: Some(completed) };
     let app = AppState::new(Box::new(store), clock.clone(), options);
-    Harness { app, clock, calls }
+    Harness { app, clock, calls, notices }
 }
 
 #[test]
@@ -144,6 +145,25 @@ fn the_wizard_launches_once_and_only_when_onboarding_is_not_completed() {
     // mount did not launch another wizard.
     assert_eq!(h.calls_named("getProviderSetup").len(), 2);
     assert!(h.app.surface.picker().is_some());
+}
+
+#[test]
+fn a_setup_open_request_runs_its_command_once_per_sequence_number() {
+    let mut h = harness(1, true, false, vec![("claimSetupRequest", Ok(json!({ "id": "r" })))]);
+    let opened = |h: &Harness| h.calls_named("completeSetupRequest").last().expect("answered")[2]["result"]["opened"].clone();
+    h.app.on_ui_open_request("r1", "theme", 1);
+    assert_eq!(opened(&h), true);
+    let epoch = h.app.surface.epoch().current();
+    assert!(h.app.surface.picker().is_some());
+    // The same request again is history.
+    h.app.on_ui_open_request("r1", "theme", 1);
+    assert_eq!(h.app.surface.epoch().current(), epoch);
+    // A section without a slash command: connection pairing says where it lives, once per sequence number.
+    h.app.on_ui_open_request("r2", "connection", 2);
+    assert_eq!(opened(&h), false);
+    h.app.on_ui_open_request("r2", "connection", 2);
+    let pairing = ("Web-app pairing lives in the Desktop app: Settings \u{2192} Connection.".to_owned(), "info".to_owned());
+    assert_eq!(h.notices.borrow().iter().filter(|notice| **notice == pairing).count(), 1, "{:?}", h.notices.borrow());
 }
 
 #[test]

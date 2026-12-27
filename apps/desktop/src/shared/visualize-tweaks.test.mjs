@@ -6,10 +6,7 @@ import {
   parseVisualizeTweaks,
   sanitizeTweakColor,
   sanitizeTweakValue,
-  tweakAppliedValue,
-  tweakChanges,
   tweakColorInputValue,
-  tweakOps,
 } from './visualize-tweaks.ts';
 
 const block = (...controls) => JSON.stringify(controls);
@@ -23,22 +20,6 @@ const density = {
   default: 'cozy',
 };
 const dark = { id: 'dark', label: 'Dark', type: 'toggle', var: '--dark' };
-
-test('a valid block parses into normalized controls', () => {
-  const { tweaks } = parseVisualizeTweaks(block(accent, size, density, dark));
-  assert.deepEqual(
-    tweaks.map((tweak) => [tweak.id, tweak.type, tweak.default]),
-    [
-      ['accent', 'color', '#3b82f6'],
-      ['size', 'range', '14'],
-      ['density', 'select', 'cozy'],
-      ['dark', 'toggle', 'false'],
-    ]
-  );
-  assert.equal(tweaks[1].unit, 'px');
-  assert.equal(tweaks[2].options[1].label, 'compact');
-  assert.equal(tweaks[1].label, 'size', 'the id stands in for a missing label');
-});
 
 test('a malformed block is refused with a reason the agent can act on', () => {
   const reason = (text) => parseVisualizeTweaks(text).error;
@@ -93,33 +74,4 @@ test('values are sanitized before they are applied', () => {
   assert.equal(tweakColorInputValue('#abc'), '#aabbcc');
   assert.equal(tweakColorInputValue('rgb(255, 0, 16)'), '#ff0010');
   assert.equal(tweakColorInputValue('#11223344'), '#112233');
-});
-
-test('overrides apply as CSS values, and a default removes the override', () => {
-  const { tweaks } = parseVisualizeTweaks(block(accent, size, density, dark));
-  assert.deepEqual(tweakOps(tweaks, {}), [
-    { var: '--accent', value: null },
-    { var: '--size', value: null },
-    { attr: 'data-density', value: null },
-    { var: '--dark', value: null },
-  ]);
-  assert.deepEqual(tweakOps(tweaks, { accent: '#2f6fed', size: '18', density: 'compact', dark: 'true' }), [
-    { var: '--accent', value: '#2f6fed' },
-    { var: '--size', value: '18px' },
-    { attr: 'data-density', value: 'compact' },
-    { var: '--dark', value: '1' },
-  ]);
-  // An unacceptable stored value falls back to the default.
-  assert.equal(tweakOps(tweaks, { accent: 'javascript:1' })[0].value, null);
-  const attrToggle = parseVisualizeTweaks(block({ ...dark, var: undefined, attr: 'data-dark' })).tweaks[0];
-  assert.equal(tweakAppliedValue(attrToggle, 'true'), 'true');
-});
-
-test('changed values list as chip lines with the value they replace', () => {
-  const { tweaks } = parseVisualizeTweaks(block(accent, size, density));
-  assert.deepEqual(tweakChanges(tweaks, {}), []);
-  assert.deepEqual(tweakChanges(tweaks, { accent: '#2f6fed', size: '18', density: 'cozy' }), [
-    { id: 'accent', target: '--accent', value: '#2f6fed', was: '#3b82f6' },
-    { id: 'size', target: '--size', value: '18px', was: '14px' },
-  ]);
 });

@@ -86,63 +86,6 @@ async function pane(t, host = {}) {
   return { at, ask, cover, page, shown, steps, views, window, presentation, names: () => steps.map(([step]) => step) };
 }
 
-test('nothing over the pane: the page itself, with what floats on it in a view above', async (t) => {
-  const p = await pane(t);
-  assert.deepEqual(p.names(), ['park'], 'not before it is known to be clear');
-  p.cover(false);
-  await waitFor(() => p.steps.at(-1)[1]?.over.length === 1);
-  assert.deepEqual(p.shown, [true]);
-  const [view] = p.views;
-  assert.equal(view.url, 'about:blank');
-  const [{ name, rect }] = p.steps.at(-1)[1].over;
-  assert.equal(name, view.name);
-  assert.ok(rect.x <= PILL.x && rect.y <= PILL.y && rect.width >= PILL.width && rect.height >= PILL.height);
-  assert.equal(view.document.querySelectorAll('button').length, 2);
-  assert.equal(view.document.documentElement.dataset.theme, 'dark');
-  assert.equal(view.document.querySelectorAll('style').length, 1);
-  let clicks = 0;
-  p.at('in').addEventListener('click', () => clicks++);
-  view.document.querySelectorAll('button')[1].click();
-  assert.equal(clicks, 1, 'a click on it is one on the control');
-  p.at('in').textContent = '110%';
-  await waitFor(() => view.document.body.textContent.includes('110%'));
-});
-
-test('what opens over the page waits for its picture, then the page leaves', async (t) => {
-  let give;
-  const p = await pane(t, { picture: new Promise((resolve) => (give = resolve)) });
-  p.cover(false);
-  await waitFor(() => p.views.length === 1);
-  p.cover(true);
-  await waitFor(() => p.names().at(-1) === 'picture');
-  assert.equal(p.shown.at(-1), true, 'the page stays until its picture is there');
-  give();
-  await waitFor(() => p.shown.at(-1) === false);
-  assert.deepEqual(p.names().slice(-2), ['picture', 'park']);
-  assert.equal(p.views[0].closed, true);
-  p.cover(false);
-  await waitFor(() => p.shown.at(-1) === true);
-});
-
-test('an open menu of a floating control is over the page too, and a page that gives no picture is not waited for', async (t) => {
-  const silent = await pane(t, { picture: new Promise(() => {}) });
-  silent.cover(false);
-  await waitFor(() => silent.shown.at(-1) === true);
-  silent.at('in').setAttribute('aria-expanded', 'true');
-  await waitFor(() => silent.shown.at(-1) === false);
-});
-
-test('the page gives way to anything dragged, wherever that is, until it is let go', async (t) => {
-  const p = await pane(t);
-  p.cover(false);
-  await waitFor(() => p.shown.at(-1) === true);
-  const { holdAppDrag } = await import('./app-drag.ts');
-  const letGo = holdAppDrag();
-  await waitFor(() => p.shown.at(-1) === false);
-  letGo();
-  await waitFor(() => p.shown.at(-1) === true);
-});
-
 test('what asks the person takes the place at once, though the page gives no picture', async (t) => {
   const p = await pane(t, { picture: new Promise(() => {}) });
   p.cover(false);

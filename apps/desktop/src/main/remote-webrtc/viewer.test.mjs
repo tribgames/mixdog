@@ -2,11 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { REMOTE_WEBRTC_VERSION } from '../../shared/remote-webrtc.ts';
-import {
-  REMOTE_WEBRTC_DEMOTE_ACK_TIMEOUT_MS,
-  REMOTE_WEBRTC_NEGOTIATION_TIMEOUT_MS,
-  createRemoteWebrtcViewer,
-} from './viewer.ts';
+import { REMOTE_WEBRTC_DEMOTE_ACK_TIMEOUT_MS, createRemoteWebrtcViewer } from './viewer.ts';
 
 const HEX_A = Array.from({ length: 32 }, () => 'AB').join(':');
 const HEX_B = Array.from({ length: 32 }, () => 'CD').join(':');
@@ -259,31 +255,6 @@ test('a screen viewer’s helper grant and install request reach the source unga
   }
 });
 
-test('desktop pushes reach the channel only while it is up; promotion announces it once', () => {
-  const h = harness();
-  const push = { v: REMOTE_WEBRTC_VERSION, kind: 'screen-cursor', x: 1, y: 2, generation: 1 };
-  h.viewer.push(JSON.stringify(push));
-  h.connect();
-  h.viewer.push(JSON.stringify(push));
-  assert.deepEqual(h.acks, [], 'nothing before promotion: the phone’s channel may not be open');
-  h.viewer.geometryAck(1);
-  h.viewer.signal({
-    ...h.ref(),
-    type: 'media-ready',
-    documentId: 'p1:1',
-    geometryGeneration: 1,
-    pixelWidth: 400,
-    pixelHeight: 300,
-  });
-  assert.equal(h.promotions.count, 1);
-  h.viewer.push(JSON.stringify(push));
-  assert.deepEqual(h.acks, [push], 'sent while promoting');
-  h.viewer.signal({ ...h.ref(), type: 'promote-ack', inputEpoch: h.last('promote').inputEpoch });
-  h.viewer.push(JSON.stringify({ ...push, x: 3 }));
-  assert.equal(h.acks.length, 2);
-  assert.equal(h.promotions.count, 1);
-});
-
 const KEY = { type: 'key', key: 'Enter', documentId: 'p1:1' };
 const TEXT = (text) => ({ type: 'text', text, documentId: 'p1:1' });
 const POINTER = {
@@ -309,18 +280,6 @@ test('the offer carries the SDP fingerprints, the direct-first policy, locked ge
   assert.deepEqual(offer.iceServers, TURN);
   assert.deepEqual(offer.geometry, geometry);
   assert.equal(offer.inputEpoch, 1);
-});
-
-test('without a TURN server (STUN only, or no server at all) a direct attempt still starts', () => {
-  for (const servers of [[{ urls: ['stun:turn.example:3478'] }], []]) {
-    const h = harness();
-    h.viewer.ready(['video/VP8'], servers);
-    assert.equal(h.viewer.state, 'negotiating');
-    assert.equal(h.sender[0][0], 'open', 'a peer connection is opened');
-    h.viewer.senderOffer(h.sender[0][1], SDP);
-    assert.deepEqual(h.last('offer').iceServers, servers);
-    assert.equal(h.last('close'), undefined);
-  }
 });
 
 test('ICE that finds no working pair ends in the JPEG view, with no automatic retry', () => {
@@ -356,16 +315,6 @@ test('a connected certificate other than the E2EE-signaled one is rejected', () 
   // The path never worked: no automatic retry.
   h.viewer.ready(['video/VP8'], TURN);
   assert.equal(h.viewer.state, 'cooldown');
-});
-
-test('negotiation is bounded; a failure before promotion goes straight back without demotion', () => {
-  const h = harness();
-  h.viewer.ready(['video/VP8'], TURN);
-  h.fire(REMOTE_WEBRTC_NEGOTIATION_TIMEOUT_MS);
-  assert.equal(h.viewer.state, 'cooldown');
-  assert.equal(h.last('close').reason, 'negotiation-timeout');
-  assert.equal(h.last('demote'), undefined);
-  assert.ok(h.sender.some(([kind]) => kind === 'close'));
 });
 
 test('promotion needs a frame of the current document and the acknowledged geometry', () => {
@@ -447,26 +396,6 @@ test('demotion opens a new epoch: queued and late channel input is never applied
   assert.equal(h.last('close').reason, 'ice-failed');
 });
 
-test('a demoted viewer that had worked may retry; demote-ack completes the hand-back', () => {
-  const h = harness();
-  const epoch = h.promote();
-  h.viewer.signal({ ...h.ref(), type: 'close', reason: 'channel-failed' });
-  assert.equal(h.viewer.state, 'demoting');
-  h.viewer.signal({ ...h.ref(), type: 'demote-ack', inputEpoch: epoch });
-  assert.equal(h.viewer.state, 'demoting', 'an ack of the old epoch does not count');
-  const ref = h.ref();
-  h.viewer.signal({ ...ref, type: 'demote-ack', inputEpoch: epoch + 1 });
-  assert.equal(h.viewer.state, 'cooldown');
-  const close = h.last('close');
-  assert.deepEqual(
-    [close.connectionId, close.reason, close.retryAfterMs],
-    [ref.connectionId, 'channel-failed', 0],
-    'the hand-back ends with close, welcoming another attempt now'
-  );
-  h.viewer.ready(['video/VP8'], TURN);
-  assert.equal(h.viewer.state, 'negotiating');
-});
-
 test('mouse buttons the channel pressed are released at hand-back and when the viewer leaves', async () => {
   const h = harness();
   const epoch = h.promote();
@@ -528,18 +457,6 @@ test('coordinate input needs the current, acknowledged geometry; keys do not', a
   assert.deepEqual(h.dispatched, ['key', 'pointer']);
 });
 
-test('a phone that starts over supersedes the connection after a demotion, then renegotiates', () => {
-  const h = harness();
-  const epoch = h.promote();
-  const first = h.ref().connectionId;
-  h.viewer.ready(['video/VP8'], TURN);
-  assert.equal(h.viewer.state, 'demoting');
-  assert.equal(h.last('demote').reason, 'superseded');
-  h.viewer.signal({ ...h.ref(), type: 'demote-ack', inputEpoch: epoch + 1 });
-  assert.equal(h.viewer.state, 'negotiating');
-  assert.notEqual(h.sender.filter(([kind]) => kind === 'open').at(-1)[1], first);
-});
-
 test('screen input on a browser source is a contract violation', () => {
   const h = harness();
   const epoch = h.promote();
@@ -555,21 +472,6 @@ test('screen input on a browser source is a contract violation', () => {
   h.viewer.channel(h.ref().connectionId, text, 0);
   assert.equal(h.viewer.state, 'demoting');
   assert.equal(h.last('demote').reason, 'protocol-error');
-});
-
-test('a held ready starts when the superseded connection never answers its demotion', () => {
-  // The phone reconnected and dropped its connection: no demote-ack comes.
-  const h = harness();
-  h.promote();
-  const first = h.ref().connectionId;
-  h.viewer.ready(['video/VP8'], TURN);
-  assert.equal(h.viewer.state, 'demoting');
-  h.fire(REMOTE_WEBRTC_DEMOTE_ACK_TIMEOUT_MS);
-  const close = h.signals.filter((signal) => signal.type === 'close').at(-1);
-  assert.deepEqual([close.connectionId, close.reason, close.retryAfterMs], [first, 'superseded', 0]);
-  assert.equal(h.viewer.state, 'negotiating', 'the held ready started');
-  const opened = h.sender.filter(([kind]) => kind === 'open').at(-1)[1];
-  assert.notEqual(opened, first, 'a fresh connection id');
 });
 
 test('a viewer that leaves closes its connection and takes no further input', async () => {

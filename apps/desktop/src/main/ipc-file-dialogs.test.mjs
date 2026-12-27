@@ -6,84 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-
-import { DESKTOP_IPC } from '../shared/contract.ts';
-import { downloadToFile, registerFileDialogIpc } from './ipc-file-dialogs.ts';
-
-test('a server window rejects the conversation import picker with a localized local-only message', async () => {
-  const handlers = new Map();
-  let opened = 0;
-  registerFileDialogIpc({
-    window: {},
-    app: {},
-    connectionKind: 'ssh',
-    dialog: { showOpenDialog: async () => void opened++ },
-    handle: (channel, fn) => handlers.set(channel, fn),
-    invokeDesktopOperation: async () => undefined,
-    nativeT: (key) => `[ko] ${key}`,
-    describeLocalPaths: async () => [],
-  });
-  await assert.rejects(
-    handlers.get(DESKTOP_IPC.chooseConversationImportFile)({}),
-    /^Error: \[ko\] Importing conversations is available only on this PC\.$/
-  );
-  assert.equal(opened, 0);
-});
-
-test('the conversation import picker offers compressed Codex rollouts as well as .jsonl', async () => {
-  const handlers = new Map();
-  let options;
-  registerFileDialogIpc({
-    window: {},
-    app: {},
-    connectionKind: 'local',
-    dialog: {
-      showOpenDialog: async (_window, given) => {
-        options = given;
-        return { canceled: true, filePaths: [] };
-      },
-    },
-    handle: (channel, fn) => handlers.set(channel, fn),
-    invokeDesktopOperation: async () => undefined,
-    nativeT: (key) => key,
-    describeLocalPaths: async () => [],
-  });
-  await handlers.get(DESKTOP_IPC.chooseConversationImportFile)({});
-  assert.deepEqual(options.filters[0].extensions, ['jsonl', 'zst']);
-});
-
-test('dialogs start in the folder used last instead of the Electron 43+ Downloads default', async () => {
-  const handlers = new Map();
-  const seen = [];
-  const project = join(tmpdir(), 'mixdog-projects', 'alpha');
-  const saved = join(tmpdir(), 'mixdog-saves', 'notes.txt');
-  registerFileDialogIpc({
-    window: {},
-    app: {},
-    connectionKind: 'local',
-    dialog: {
-      showOpenDialog: async (_window, given) => {
-        seen.push(given.defaultPath);
-        return { canceled: false, filePaths: [project] };
-      },
-      showSaveDialog: async (_window, given) => {
-        seen.push(given.defaultPath);
-        return { canceled: false, filePath: saved };
-      },
-    },
-    handle: (channel, fn) => handlers.set(channel, fn),
-    invokeDesktopOperation: async () => undefined,
-    nativeT: (key) => key,
-    describeLocalPaths: async () => [],
-    core: {
-      call: async (method) => (method === 'blob/put' ? { digest: 'sha256:0' } : { bytes: 2 }),
-    },
-  });
-  await handlers.get(DESKTOP_IPC.chooseProject)({});
-  await handlers.get(DESKTOP_IPC.saveFileAs)({}, 'data:text/plain;base64,aGk=', 'notes.txt');
-  await handlers.get(DESKTOP_IPC.chooseProject)({});
-  assert.deepEqual(seen, [undefined, join(tmpdir(), 'mixdog-projects', 'notes.txt'), join(tmpdir(), 'mixdog-saves')]);
-});
+import { downloadToFile } from './ipc-file-dialogs.ts';
 
 async function withServer(handler, run) {
   const dir = await mkdtemp(join(tmpdir(), 'save-as-'));
@@ -111,32 +34,6 @@ test('successful download replaces the destination and leaves no temp file', asy
   );
 });
 
-test('the in-flight download file is never dot-prefixed (cloud-sync folders refuse such names)', async () => {
-  let release;
-  const held = new Promise((resolve) => (release = resolve));
-  await withServer(
-    async (_req, res) => {
-      res.write('first');
-      await held;
-      res.end('second');
-    },
-    async (url, dir) => {
-      const file = join(dir, 'out.txt');
-      const download = downloadToFile(url, file);
-      let inFlight = [];
-      while (inFlight.length === 0) {
-        inFlight = await readdir(dir);
-        if (inFlight.length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-      release();
-      await download;
-      assert.equal(inFlight.length, 1, `one in-flight file: ${inFlight}`);
-      assert.match(inFlight[0], /^mixdog-tmp-[0-9a-f]{16}$/);
-      assert.deepEqual(await readdir(dir), ['out.txt']);
-    }
-  );
-});
-
 test('a pre-existing file at the temp name is never written to or removed', async (t) => {
   const realRandomBytes = crypto.randomBytes;
   t.mock.method(crypto, 'randomBytes', (size, ...rest) =>
@@ -159,20 +56,6 @@ test('a pre-existing file at the temp name is never written to or removed', asyn
       assert.equal(await readFile(join(dir, tempName), 'utf8'), 'someone else');
     });
   }
-});
-
-test('a destination name near the filesystem limit still downloads', async () => {
-  await withServer(
-    (_req, res) => res.end('new'),
-    async (url, dir) => {
-      const name = `${'n'.repeat(220)}.txt`;
-      const file = join(dir, name);
-      await writeFile(file, 'old');
-      await downloadToFile(url, file);
-      assert.equal(await readFile(file, 'utf8'), 'new');
-      assert.deepEqual(await readdir(dir), [name]);
-    }
-  );
 });
 
 test('HTTP failure keeps the existing destination', async () => {

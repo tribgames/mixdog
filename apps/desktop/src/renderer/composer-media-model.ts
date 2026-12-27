@@ -41,7 +41,7 @@ const namesOf = (files: readonly AttachedFile[]) => files.map(({ name }) => name
 
 /** Why the route's model is known not to take the attached audio or video, naming both, or '' while it takes them or its
  *  listing does not say (the core decides then). */
-export function mediaModelRefusal(attachments: readonly AttachedFile[], provider: string, model: string): string {
+function mediaModelRefusal(attachments: readonly AttachedFile[], provider: string, model: string): string {
   const refused = filesNotTaken(attachments, provider, model);
   if (!refused.length) return '';
   const values = {
@@ -59,7 +59,7 @@ export function mediaModelRefusal(attachments: readonly AttachedFile[], provider
 
 /** Why no member of a room who gets the message can take its audio or video, or '' while one may: a member is sent every
  *  file of the message or none, and the core tells which members were not. */
-export function roomMediaRefusal(attachments: readonly AttachedFile[], routes: readonly RecordValue[]): string {
+function roomMediaRefusal(attachments: readonly AttachedFile[], routes: readonly RecordValue[]): string {
   const refused = routes.map((route) =>
     filesNotTaken(attachments, String(route.provider || ''), String(route.model || ''))
   );

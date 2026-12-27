@@ -1,6 +1,6 @@
 ## Issue
 
-<!-- Required. Every pull request links a confirmed issue in this repository. -->
+<!-- A bug fix or feature links its issue. For documentation or another small change, delete this section. -->
 
 Fixes #
 
@@ -14,11 +14,10 @@ Fixes #
 
 ## Testing
 
-<!-- The test that fails before this change and passes after it, and the commands you ran. Attach screenshots for visible changes. -->
+<!-- What you did and what you saw, before and after the change; "tests pass" alone does not show that. Attach screenshots for visible changes. Add a new test only where CONTRIBUTING.md asks for one. -->
 
 ## Checklist
 
-- [ ] This pull request fixes one problem and links its issue.
-- [ ] It includes a test that fails before the change and passes after it.
+- [ ] This pull request changes one thing.
 - [ ] I understand every line and ran it myself.
-- [ ] `npm test`, `npm test --prefix apps/desktop` and `npm run typecheck --prefix apps/desktop` pass.
+- [ ] The tests my edits reach and the type check pass (commands in CONTRIBUTING.md).

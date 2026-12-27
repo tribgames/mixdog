@@ -8,7 +8,7 @@ import { DESKTOP_IPC } from '../shared/contract';
 import { ipcErrorFromEnvelope } from '../shared/coded-error';
 import { launchFile, pressedLinkAsks } from './file-launch';
 import { registerDesktopIpc } from './ipc';
-import * as projectFiles from './project-files';
+import { projectEntryPathIn } from './project-entry-path';
 import { LocalAccessDeniedError } from './local-access-denied';
 import { SELECTED_FILE_GRANT_UNAVAILABLE } from '../shared/file-error-codes';
 
@@ -103,10 +103,14 @@ async function fixture(t) {
       invokeDesktopOperation: async (method, args) => {
         // A folder outside every Project is a root of its own; the core claims a trashed path, then the OS trash takes it.
         if (method === 'standaloneRoot') return (await stat(args[0]).catch(() => null))?.isDirectory() ? args[0] : null;
-        if (method === 'trashProjectEntryIn') return void trashed.push(projectFiles.projectEntryPathIn(...args));
+        if (method === 'trashProjectEntryIn') return void trashed.push(projectEntryPathIn(...args));
         if (method === 'grantDescribe') return grants.describe(args[0], args[1] !== false);
         if (method === 'grantRedeem') return grants.requireGrant(...args);
-        return projectFiles[method](...args);
+        if (method === 'statProjectFileIn') {
+          const info = await stat(projectEntryPathIn(...args));
+          return { mtimeMs: info.mtimeMs, size: info.size, directory: info.isDirectory() };
+        }
+        throw new Error(`unexpected operation ${method}`);
       },
     },
     {

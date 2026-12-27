@@ -198,6 +198,7 @@ pub(super) fn import_row(row: &Value, pricer: &dyn Pricer) -> Result<Option<Usag
         kind: kind.to_owned(),
         ts,
         historical: true,
+        stored_rates: None,
     })?;
     let supplied = if raw { None } else { supplied_cost(row.get("costUsd")) };
     let (cost_usd, cost_source, reported) = classify_cost(kind, supplied, priced.cost_usd);
@@ -346,6 +347,7 @@ fn price_bucket(
                 kind: kind.to_owned(),
                 ts: 0,
                 historical: true,
+                stored_rates: None,
             })?
             .cost_usd
     };

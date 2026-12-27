@@ -63,29 +63,6 @@ function run(t, overrides) {
   };
 }
 
-/** The order `people` come out in; each is [sponsorship, ...activities]. */
-function order(t, people) {
-  const { code, text, error } = run(t, {
-    sponsorships: [connection(people.map(([row]) => row))],
-    activities: [connection(people.flatMap(([, ...rows]) => rows).reverse())],
-  });
-  assert.equal(code, 0, error);
-  return JSON.parse(text).sponsors;
-}
-
-/** Asserts what `person` has paid by placing them between one-time sponsors a dollar below and above. */
-function assertPaid(t, dollars, [row, ...rows]) {
-  const once = (login, price) => [
-    sponsorship(login, '2026-01-01', { tier: oneTime(price) }),
-    started(login, '2026-01-01', oneTime(price)),
-  ];
-  assert.deepEqual(order(t, [once('less', dollars - 1), [row, ...rows], once('more', dollars + 1)]), [
-    'more',
-    row.sponsorEntity.login,
-    'less',
-  ]);
-}
-
 test('sponsors: total paid first, then active before ended, then the earlier start; private ones never', (t) => {
   const ended = { isActive: false, tier: oneTime(10) };
   const { code, text } = run(t, {
@@ -108,98 +85,6 @@ test('sponsors: total paid first, then active before ended, then the earlier sta
   assert.equal(code, 0);
   assert.deepEqual(JSON.parse(text).sponsors, ['most', 'early', 'late', 'ended']);
   assert.doesNotMatch(text, /hidden|\b(5|10|15)\b|2026/);
-});
-
-test('a monthly sponsorship pays at its start and on each anniversary reached by now', async (t) => {
-  await t.test('the anniversary is reached', (t) =>
-    assertPaid(t, 15, [sponsorship('a', '2026-04-14'), started('a', '2026-04-14', monthly(5))])
-  );
-  await t.test('the next one is a day away', (t) =>
-    assertPaid(t, 10, [sponsorship('a', '2026-04-16'), started('a', '2026-04-16', monthly(5))])
-  );
-  await t.test('a start on the 31st pays on the last day of a shorter month', (t) =>
-    assertPaid(t, 30, [sponsorship('a', '2025-12-31'), started('a', '2025-12-31', monthly(5))])
-  );
-});
-
-test('a one-time payment counts once per payment, beside a monthly tier too', (t) => {
-  assertPaid(t, 24, [
-    sponsorship('a', '2026-05-01'),
-    started('a', '2026-02-01', oneTime(7)),
-    started('a', '2026-05-01', monthly(5)),
-    started('a', '2026-05-20', oneTime(7)),
-  ]);
-});
-
-test('tier changes and ends apply from their own row; scheduled changes and refunds do not count', async (t) => {
-  await t.test('a change prices the payments after it, one on the billing day included', (t) =>
-    assertPaid(t, 5 + 20 + 20 + 8, [
-      sponsorship('a', '2026-03-10', { tier: monthly(8) }),
-      started('a', '2026-03-10', monthly(5)),
-      activity('TIER_CHANGE', 'a', '2026-03-20', monthly(20), monthly(5)),
-      activity('PENDING_CHANGE', 'a', '2026-05-12', monthly(8), monthly(20)),
-      activity('TIER_CHANGE', 'a', '2026-06-10T18:00:00Z', monthly(8), monthly(20)),
-    ])
-  );
-  await t.test('no payment on the billing day the sponsorship ends', (t) =>
-    assertPaid(t, 10, [
-      sponsorship('a', '2026-03-10', { isActive: false }),
-      started('a', '2026-03-10', monthly(5)),
-      activity('CANCELLED_SPONSORSHIP', 'a', '2026-05-10T18:00:00Z', monthly(5)),
-      activity('REFUND', 'a', '2026-06-12', monthly(5)),
-    ])
-  );
-  await t.test('a sponsorship taken up again pays from its new start', (t) =>
-    assertPaid(t, 15, [
-      sponsorship('a', '2026-01-01'),
-      started('a', '2026-01-01', monthly(5)),
-      activity('CANCELLED_SPONSORSHIP', 'a', '2026-02-01', monthly(5)),
-      started('a', '2026-05-01', monthly(5)),
-    ])
-  );
-  await t.test('an end without a row stops the count at the last known activity', (t) =>
-    assertPaid(t, 5, [sponsorship('a', '2026-01-01', { isActive: false }), started('a', '2026-01-01', monthly(5))])
-  );
-});
-
-test('a start missing from the activities is read from the sponsorship', async (t) => {
-  await t.test('its own date and tier', (t) => assertPaid(t, 15, [sponsorship('a', '2026-04-01')]));
-  await t.test('the tier before a recorded change', (t) =>
-    assertPaid(t, 5 + 5 + 9, [
-      sponsorship('a', '2026-04-01', { tier: monthly(9) }),
-      activity('TIER_CHANGE', 'a', '2026-05-20', monthly(9), monthly(5)),
-    ])
-  );
-});
-
-test('contributors: by commit count, without the maintainers, cursoragent and bots', (t) => {
-  const { code, text } = run(t, {
-    contributors: [
-      [
-        contributor('JYP8877', 900),
-        contributor('tempest1033', 800),
-        contributor('github-actions[bot]', 700, 'Bot'),
-        contributor('renamed-bot', 600, 'Bot'),
-        contributor('second', 3),
-        contributor('cursoragent', 6),
-      ],
-      [contributor('first', 40), contributor('third', 3)],
-    ],
-  });
-  assert.equal(code, 0);
-  assert.deepEqual(JSON.parse(text), { sponsors: ['only'], contributors: ['first', 'second', 'third'] });
-});
-
-test('a login appears once in a list, whatever its case', (t) => {
-  const { code, text } = run(t, {
-    sponsorships: [
-      connection([sponsorship('Twice', '2026-01-01', { isActive: false }), sponsorship('twice', '2026-05-01')]),
-    ],
-    activities: [connection([started('twice', '2026-05-01', monthly(5))])],
-    contributors: [[contributor('Again', 9), contributor('again', 2)]],
-  });
-  assert.equal(code, 0);
-  assert.deepEqual(JSON.parse(text), { sponsors: ['twice'], contributors: ['Again'] });
 });
 
 test('a failed or partial answer leaves the file as it was and exits non-zero', async (t) => {

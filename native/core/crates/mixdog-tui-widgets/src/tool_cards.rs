@@ -181,8 +181,12 @@ impl<'a> Card<'a> {
 
     /// The trailing `ctrl+o` hint, worded for the next toggle.
     pub fn expand_hint(&self) -> String {
-        format!(" {BULLET_OPERATOR} ctrl+o {}", if self.expanded { "collapse" } else { "expand" })
+        expand_hint(self.expanded)
     }
+}
+
+pub(crate) fn expand_hint(expanded: bool) -> String {
+    format!(" {BULLET_OPERATOR} ctrl+o {}", if expanded { "collapse" } else { "expand" })
 }
 
 /// The call line: the status dot in its 2-wide gutter, then the runs of the header, one row that never wraps (what does not

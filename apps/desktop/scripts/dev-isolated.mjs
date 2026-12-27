@@ -1662,12 +1662,6 @@ function inspectCoreBinaryFreshness(binPath, { repo = repoDir, gatePath = null, 
   return null;
 }
 
-/** Throws if `binPath` is older than its Rust core sources (used when `--require-fresh-core` is set). */
-export function assertFreshCoreBinary(binPath, options = {}) {
-  const warning = inspectCoreBinaryFreshness(binPath, options);
-  if (warning) throw new Error(warning.message);
-}
-
 const canRunOn = (platform) => (path) => {
   try {
     if (!statSync(path).isFile()) return false;
@@ -1715,10 +1709,6 @@ export function resolveDevCore(
     if (canRun(candidate)) return checkFreshness ? checked(candidate) : { binary: candidate, staleWarning: null };
   }
   return { binary: null, staleWarning: null };
-}
-
-export function resolveDevCoreBinary(env, options = {}) {
-  return resolveDevCore(env, options).binary;
 }
 
 function findOrtLibrary(repo = repoDir, desktop = desktopDir, platform = process.platform, arch = process.arch) {

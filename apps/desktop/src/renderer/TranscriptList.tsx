@@ -106,7 +106,6 @@ import {
 import { registerTranscriptScrollGeometry } from './use-transcript-follow';
 
 export { rowSteps } from './transcript-list-flow-row';
-export { shouldDeferTranscriptScrollAdjustment } from './transcript-list-geometry';
 
 /** On a row, that it eases to its height or has text still to parse. */
 const EASES_OR_PARSES = '[data-disclosure-animating], :has([data-disclosure-animating], [data-transcript-pending])';

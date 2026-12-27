@@ -1,5 +1,5 @@
 //! Store behaviour (SM §11.8): writer transitions with fault injection, projection,
-//! rewind and lineage paging, catalog upsert, folds and refold.
+//! rewind and lineage paging, catalog upsert and folds.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests inspect log files and the index directly")]
 
 use std::io;

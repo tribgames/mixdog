@@ -138,6 +138,28 @@ fn the_api_key_prompt_takes_typing_masks_it_and_escape_cancels_the_login() {
 }
 
 #[test]
+fn the_context_usage_and_btw_panels_are_drawn_when_their_command_runs_and_escape_closes_each() {
+    let context = json!({ "contextWindow": 1000, "inspection": {
+        "revision": "a",
+        "categories": [{ "key": "system", "label": "System prompt", "tokens": 20 }],
+        "entries": [],
+    } });
+    let usage = json!({ "title": "Provider Quotas", "rows": [{ "id": "a", "label": "Anthropic", "status": "checking" }] });
+    let answers = vec![("contextStatus", Ok(context)), ("getUsageDashboard", Ok(usage)), ("askSide", Ok(json!({ "text": "because" })))];
+    let mut h = harness(session_state(json!({})), answers);
+    for (command, shown) in [("/context", "System prompt"), ("/usage", "Anthropic"), ("/btw why?", "because")] {
+        h.app.prompt_paste(command);
+        h.app.on_key("", &KeyFlags { return_key: true, ..KeyFlags::default() });
+        while h.app.run_background() {}
+        let rows = h.screen().join("\n");
+        assert!(rows.contains(shown), "{command} draws its panel\n{rows}");
+        h.app.on_key("", &escape());
+        let rows = h.screen().join("\n");
+        assert!(!rows.contains(shown), "Escape closes {command}\n{rows}");
+    }
+}
+
+#[test]
 fn escaping_an_oauth_code_prompt_cancels_the_flow_in_the_core() {
     let mut h = harness(session_state(json!({})), vec![]);
     let mut prompt = TextPrompt::new("oauth-code");

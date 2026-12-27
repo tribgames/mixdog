@@ -32,7 +32,7 @@ export function editorSurfaceOptions(
 /** The narrow side-dock editor: no minimap or sticky-scroll overlay (they eat
  *  a narrow panel's width and pin lines over the revealed one) and wrapped
  *  lines, so only the vertical scrollbar remains. Alt+Z still overrides wrap. */
-export function sideEditorOptions(
+function sideEditorOptions(
   base: editor.IStandaloneEditorConstructionOptions,
   wordWrapOverride: editor.IStandaloneEditorConstructionOptions['wordWrap'] | null
 ): editor.IStandaloneEditorConstructionOptions {

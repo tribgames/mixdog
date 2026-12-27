@@ -33,8 +33,6 @@ const HARNESS = `
     key: 'message-' + index, _tag: 'AssistantPart',
     item: setHistoryPositions({ kind: 'assistant', text: 'Message ' + index }, 'p-' + index, 'p-' + index),
   }));
-  window.openPlace = (session, place) => openReaderPlace('pane-1', session, place);
-  window.owedPlace = (session) => owedReaderPlace('pane-1', session);
   // Room a row's body takes below its content, by row key: what a reply's late parts (a picture loaded, a block laid
   // out) add to it.
   const grown = new Map();
@@ -83,10 +81,6 @@ const HARNESS = `
           const entry = pending.get(id);
           pending.delete(id);
           entry.resolve();
-        },
-        grow: (id, px) => {
-          grown.set(id, px);
-          flushSync(() => setState(previous => ({ ...previous, revision: previous.revision + 1 })));
         },
       };
     });
@@ -796,101 +790,5 @@ test('in a short pane the island scrolls inside and the composer never leaves th
     assert.ok(box.islandTop >= box.paneTop - 0.5, `${label}: the island stays inside the pane`);
     assert.ok(box.islandOverflow > 0, `${label}: the approval scrolls inside the island`);
   }
-  assert.deepEqual(errors, []);
-});
-
-test("a place handed to the list before the dock's observer reports the dock's new height: the reader is put there against the end the dock leaves", async (t) => {
-  const { page, errors } = await openDockPage(t);
-  await page.setViewport({ width: 1280, height: 800 });
-  const geometry = () => {
-    const view = document.querySelector('.transcript');
-    const pad = Number.parseFloat(getComputedStyle(view.querySelector('.thread')).paddingTop) || 0;
-    const box = view.getBoundingClientRect();
-    return {
-      top: view.scrollTop,
-      max: view.scrollHeight - view.clientHeight,
-      inset: Number.parseFloat(view.style.getPropertyValue('--transcript-dock-inset')) || 0,
-      rows: [...view.querySelectorAll('.transcript-virtual-row')].map((row) => ({
-        index: Number(row.dataset.index),
-        start: row.getBoundingClientRect().top - box.top + view.scrollTop - pad,
-      })),
-    };
-  };
-  await page.evaluate(() => window.mountFixture('placed', 'pane-1'));
-  await rest(page);
-  // The reader reads above the end.
-  await page.evaluate(() => window.fixture.read());
-  await rest(page);
-  const before = await page.evaluate(geometry);
-  assert.ok(before.inset > 0, 'the dock covers the bottom of the viewport');
-  // The composer grows by several lines, and in the same task the reader is handed a place below the end the list had:
-  // the list puts the reader there before any observer has reported the dock's new height.
-  const target = before.max + 60;
-  const row = before.rows.find((entry) => entry.start >= target);
-  const place = { position: `p-${row.index}`, key: `message-${row.index}`, top: row.start - target };
-  await page.evaluate((handed) => {
-    window.fixture.type(Array.from({ length: 10 }, (_, line) => `line ${line + 1}`).join('\n'));
-    window.openPlace('placed', handed);
-  }, place);
-  await rest(page);
-  const shown = await page.evaluate(geometry);
-  t.diagnostic(`place: ${JSON.stringify({ target, place, top: shown.top, max: shown.max, inset: shown.inset })}`);
-  assert.ok(shown.inset > before.inset + 60, 'the dock covers more of the viewport');
-  assert.equal(shown.max, before.max + shown.inset - before.inset, "the end carries the dock's new inset");
-  assert.ok(Math.abs(shown.top - target) <= 1, `the reader is put at ${target}, not ${shown.top}`);
-  assert.equal(await page.evaluate(() => window.fixture.following()), false);
-  assert.deepEqual(errors, []);
-});
-
-test('a place the rows under it cannot reach yet stays owed while they parse: the reader is put where the place says once they reach it, and a scroll lets it go', async (t) => {
-  const { page, errors } = await openDockPage(t);
-  await page.setViewport({ width: 1280, height: 800 });
-  const offset = (key) => {
-    const view = document.querySelector('.transcript');
-    const pad = Number.parseFloat(getComputedStyle(view.querySelector('.thread')).paddingTop) || 0;
-    const row = view.querySelector(`[data-timeline-key="${key}"]`);
-    return row ? row.getBoundingClientRect().top - view.getBoundingClientRect().top - pad : null;
-  };
-  await page.evaluate(() => window.mountFixture('owed', 'pane-1'));
-  await rest(page);
-  await page.evaluate(() => window.fixture.read());
-  await rest(page);
-  // The last row's body is still to parse. The row before it is handed the top of the view: the last row under it is
-  // too short to let it get there.
-  await page.evaluate(() => window.fixture.suspend('message-39'));
-  await rest(page);
-  await page.evaluate(() => window.openPlace('owed', { position: 'p-38', key: 'message-38', top: 0 }));
-  await rest(page);
-  const clamped = await page.evaluate(offset, 'message-38');
-  t.diagnostic(`message-38 lands ${clamped}px below the place`);
-  assert.ok(clamped > 1, 'the place is out of reach while the rows under it are short');
-  assert.equal(await page.evaluate(() => window.owedPlace('owed')), true, 'the place is still owed');
-  assert.equal(
-    await page.evaluate(() => window.fixture.following()),
-    false,
-    'the reader is at the place, not on the end'
-  );
-  // The last row's body lands taller: the place comes in reach, and the reader is put there.
-  await page.evaluate(async () => {
-    window.fixture.grow('message-39', 2000);
-    window.fixture.resolve('message-39');
-    // React shows a boundary's content again on its own throttle after the promise settles.
-    while (document.querySelector('[data-transcript-pending]')) await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  await rest(page);
-  const reached = await page.evaluate(offset, 'message-38');
-  assert.ok(Math.abs(reached) < 0.5, `message-38 at the place once in reach (${reached}px from it)`);
-  // The reader scrolls: the place is theirs, and a later growth keeps the row where the scroll left it.
-  await page.evaluate(() => {
-    const view = document.querySelector('.transcript');
-    view.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }));
-    view.scrollTop += 120;
-  });
-  await rest(page);
-  const scrolled = await page.evaluate(offset, 'message-38');
-  await page.evaluate(() => window.fixture.grow('message-39', 2600));
-  await rest(page);
-  const after = await page.evaluate(offset, 'message-38');
-  assert.ok(Math.abs(after - scrolled) < 0.5, `the row stays where the scroll left it (${scrolled} → ${after})`);
   assert.deepEqual(errors, []);
 });

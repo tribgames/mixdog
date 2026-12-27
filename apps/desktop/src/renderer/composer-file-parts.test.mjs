@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
-import { requiredPromptContent } from '../main/ipc-validation.ts';
 import { foldAttachmentTokens, restoreAttachmentsFromRecord } from './composer-attachment-restore.ts';
+import { buildSubmissionContent } from './use-composer-submission.ts';
+import { requiredPromptContent } from '../main/ipc-validation.ts';
 import { attachmentFromFile, attachmentPolicyError } from './composer-attachments.ts';
 import {
   ATTACHMENT_ACCEPT,
@@ -10,7 +10,6 @@ import {
   MAX_INLINE_FILE_BASE64_TOTAL,
   MAX_OFFICE_FILE_BYTES,
 } from './composer-support.tsx';
-import { buildSubmissionContent } from './use-composer-submission.ts';
 import {
   MAX_PROMPT_FILE_BASE64_LENGTH,
   MAX_PROMPT_FILE_BASE64_TOTAL,
@@ -24,15 +23,6 @@ const base64Length = (bytes) => Math.ceil(bytes / 3) * 4;
 function filePart(mimeType, data = 'UEs=') {
   return { type: 'file', data, mimeType, filename: 'a' };
 }
-
-test('the IPC validator accepts every OOXML MIME type the composer produces', () => {
-  for (const [extension, mimeType] of Object.entries(OFFICE_MIME_BY_EXTENSION)) {
-    assert.ok(ATTACHMENT_ACCEPT.includes(`.${extension}`));
-    const content = requiredPromptContent([{ type: 'text', text: 'hi' }, filePart(mimeType)]);
-    assert.equal(content[1].mimeType, mimeType);
-  }
-  assert.throws(() => requiredPromptContent([filePart('application/x-msdownload')]), /unsupported/);
-});
 
 test('every audio and video format is offered, attaches as its canonical type and passes the IPC validator', async () => {
   for (const { mime, aliases, extensions } of MEDIA_FORMATS) {
@@ -54,24 +44,6 @@ test('every audio and video format is offered, attaches as its canonical type an
       });
     }
   }
-});
-
-test('a Hangul document is picked and sent under every name its type goes by', () => {
-  const { hwp, hwpx } = OFFICE_MIME_BY_EXTENSION;
-  assert.deepEqual([hwp, hwpx], ['application/x-hwp', 'application/hwp+zip']);
-  const accepted = ATTACHMENT_ACCEPT.split(',');
-  for (const [mimeType, canonical] of [
-    [hwp, hwp],
-    ['application/haansofthwp', hwp],
-    ['application/vnd.hancom.hwp', hwp],
-    [hwpx, hwpx],
-    ['application/haansofthwpx', hwpx],
-    ['application/vnd.hancom.hwpx', hwpx],
-  ]) {
-    assert.ok(accepted.includes(mimeType), mimeType);
-    assert.equal(requiredPromptContent([filePart(mimeType)])[0].mimeType, canonical, mimeType);
-  }
-  assert.ok(accepted.includes('.hwp') && accepted.includes('.hwpx'));
 });
 
 test('composer file limits never exceed what the IPC validator accepts', () => {

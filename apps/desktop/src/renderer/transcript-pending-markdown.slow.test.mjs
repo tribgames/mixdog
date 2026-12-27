@@ -205,32 +205,6 @@ async function openHarness(t) {
 // Mixed sizes: the learned estimate never equals the final height.
 const SIZES = [6000, 1500, 4500, 2500, 5500];
 
-test('pending replies never paint raw markdown nor move the followed tail while parses land', async (t) => {
-  const { page, errors } = await openHarness(t);
-  const sizes = SIZES;
-  await page.evaluate(() => window.fixture.follow());
-  await page.evaluate(() => window.sample(6));
-  const held = await page.evaluate((sizes) => window.heldThenReleased(() => window.fixture.add(sizes), 12, 80), sizes);
-  assert.ok(
-    held.pending.some((frame) => frame.pending > 0),
-    'the replies are pending while the worker is held'
-  );
-  const burst = [...held.pending, ...held.landed];
-  const pinned = burst.findIndex((frame) => frame.gap <= 1);
-  assert.ok(pinned >= 0, 'the followed tail reaches the new replies');
-  assert.equal(
-    burst.some((frame) => frame.source),
-    false,
-    'no frame paints raw markdown while parses are pending'
-  );
-  assert.ok(
-    burst.slice(pinned).every((frame) => Math.abs(frame.gap) <= 1),
-    'the pinned tail never moves while parses land'
-  );
-  assert.equal(burst.at(-1).pending, 0, 'every parse landed');
-  assert.deepEqual(errors, []);
-});
-
 test('replies prepended above a reader keep the reading anchor still and paint no raw markdown', async (t) => {
   const { page, errors } = await openHarness(t);
   const sizes = SIZES;

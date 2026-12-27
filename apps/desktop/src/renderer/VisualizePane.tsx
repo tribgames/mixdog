@@ -123,7 +123,7 @@ export const VISUALIZE_REST_MS = 1000;
 
 /** A split-view cell's tooltip: its file name, behind "vN" for a kept version
  *  (and "Live" beside one when comparing), then the full target. */
-export function visualizePaneTitle(tab: Pick<VisualizeTab, 'compare' | 'panes'>, pane: VisualizePaneView): string {
+function visualizePaneTitle(tab: Pick<VisualizeTab, 'compare' | 'panes'>, pane: VisualizePaneView): string {
   let marker = '';
   if (pane.version !== undefined) marker = `v${pane.version}`;
   else if (tab.compare) marker = t('Live');
@@ -131,7 +131,7 @@ export function visualizePaneTitle(tab: Pick<VisualizeTab, 'compare' | 'panes'>,
 }
 
 /** A split pane's hover chip: its file name, behind "vN" for a kept version. */
-export function visualizePaneChipLabel(pane: Pick<VisualizePaneView, 'label' | 'version'>): string {
+function visualizePaneChipLabel(pane: Pick<VisualizePaneView, 'label' | 'version'>): string {
   return pane.version === undefined ? pane.label : `v${pane.version} · ${pane.label}`;
 }
 

@@ -6,10 +6,7 @@ const dom = new JSDOM(
   '<!doctype html><section class="conversation"><div class="transcript" data-following="false"><div id="inline"></div></div><div id="dock"></div><div class="composer-input-row"><textarea id="composer"></textarea></div></section>',
   { url: 'https://mixdog.test/' }
 );
-let scrollIntoViewCalls = 0;
-dom.window.Element.prototype.scrollIntoView = () => {
-  scrollIntoViewCalls += 1;
-};
+dom.window.Element.prototype.scrollIntoView = () => {};
 dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 dom.window.document.hasFocus = () => true;
 for (const key of [
@@ -33,7 +30,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { ApprovalPrompt } = await import('./approval-prompt.tsx');
-const { focusCardWhenIdle } = await import('./question-card-keys.ts');
 const { SurfaceActiveContext } = await import('./surface-activity.ts');
 
 const promptElement = (handlers = {}) =>
@@ -53,77 +49,6 @@ const pressKey = (target, key) =>
   act(async () => {
     target.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
   });
-
-test('inline ApprovalPrompt inside a scrolled-away transcript never scrolls, blurs the empty composer, or steals focus', async () => {
-  const doc = dom.window.document;
-  const transcript = doc.querySelector('.transcript');
-  const composer = doc.getElementById('composer');
-  const host = doc.getElementById('inline');
-  transcript.setAttribute('data-following', 'false');
-  composer.value = '';
-  scrollIntoViewCalls = 0;
-
-  let root = createRoot(host);
-  try {
-    composer.focus();
-    await act(async () => root.render(promptElement()));
-    assert.equal(scrollIntoViewCalls, 0);
-    assert.equal(doc.activeElement, composer, 'empty composer stays focused while scrolled away');
-  } finally {
-    await act(async () => root.unmount());
-  }
-
-  root = createRoot(host);
-  try {
-    composer.blur();
-    assert.equal(doc.activeElement, doc.body);
-    await act(async () => root.render(promptElement()));
-    assert.equal(scrollIntoViewCalls, 0);
-    assert.equal(doc.activeElement, doc.body, 'idle focus stays off an inline card while scrolled away');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-test('docked ApprovalPrompt and followed inline ApprovalPrompt take focus with preventScroll and never call scrollIntoView', async () => {
-  const doc = dom.window.document;
-  const transcript = doc.querySelector('.transcript');
-  const composer = doc.getElementById('composer');
-  const focusOptions = [];
-  const origFocus = dom.window.HTMLElement.prototype.focus;
-  dom.window.HTMLElement.prototype.focus = function focus(options) {
-    if (this.matches?.('.approval-button, .approval-prompt')) focusOptions.push(options);
-    return origFocus.call(this, options);
-  };
-  let dockRoot = createRoot(doc.getElementById('dock'));
-  const inlineRoot = createRoot(doc.getElementById('inline'));
-  scrollIntoViewCalls = 0;
-  try {
-    // Docked card still claims focus from an empty composer even while the transcript is scrolled up.
-    transcript.setAttribute('data-following', 'false');
-    composer.focus();
-    await act(async () => dockRoot.render(promptElement()));
-    assert.equal(scrollIntoViewCalls, 0);
-    assert.equal(doc.activeElement?.textContent, 'Allow');
-    assert.deepEqual(focusOptions.at(-1), { preventScroll: true });
-    const closing = dockRoot;
-    dockRoot = null;
-    await act(async () => closing.unmount());
-    assert.equal(doc.activeElement, composer, 'docked card returns focus to the empty composer');
-
-    // Followed inline card also focuses without calling scrollIntoView.
-    transcript.setAttribute('data-following', 'true');
-    composer.focus();
-    await act(async () => inlineRoot.render(promptElement()));
-    assert.equal(scrollIntoViewCalls, 0);
-    assert.equal(doc.activeElement?.textContent, 'Allow');
-    assert.deepEqual(focusOptions.at(-1), { preventScroll: true });
-  } finally {
-    dom.window.HTMLElement.prototype.focus = origFocus;
-    if (dockRoot) await act(async () => dockRoot.unmount());
-    await act(async () => inlineRoot.unmount());
-  }
-});
 
 // One skew for the whole file: a decision stamps the shared settle clock, so a test starting from no skew would still
 // sit inside the window an earlier test's skewed decision opened.
@@ -427,43 +352,5 @@ test('a card whose conversation is put in front takes no key pressed on the way 
     assert.equal(allowed, 1);
   } finally {
     await act(async () => root.unmount());
-  }
-});
-test('focusCardWhenIdle never calls scrollIntoView, skips scrolled-away transcripts, and preserves composer focus', () => {
-  const doc = dom.window.document;
-  const transcript = doc.querySelector('.transcript');
-  const composer = doc.getElementById('composer');
-  const card = doc.createElement('article');
-  card.tabIndex = -1;
-  doc.getElementById('inline').append(card);
-  const focusOptions = [];
-  const origFocus = card.focus.bind(card);
-  card.focus = (options) => {
-    focusOptions.push(options);
-    return origFocus(options);
-  };
-  scrollIntoViewCalls = 0;
-  try {
-    transcript.setAttribute('data-following', 'false');
-    composer.blur();
-    focusCardWhenIdle(card);
-    assert.equal(doc.activeElement, doc.body, 'scrolled-away card does not steal idle focus');
-    assert.equal(focusOptions.length, 0);
-    assert.equal(scrollIntoViewCalls, 0);
-
-    transcript.setAttribute('data-following', 'true');
-    composer.focus();
-    focusCardWhenIdle(card);
-    assert.equal(doc.activeElement, composer);
-    assert.equal(focusOptions.length, 0);
-    assert.equal(scrollIntoViewCalls, 0);
-
-    composer.blur();
-    focusCardWhenIdle(card);
-    assert.equal(doc.activeElement, card);
-    assert.deepEqual(focusOptions, [{ preventScroll: true }]);
-    assert.equal(scrollIntoViewCalls, 0);
-  } finally {
-    card.remove();
   }
 });

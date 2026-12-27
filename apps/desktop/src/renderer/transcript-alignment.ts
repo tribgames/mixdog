@@ -282,7 +282,7 @@ function better(candidate: AlignmentCandidate, best: AlignmentCandidate | null, 
 
 /** Identical scoring to exhaustive adoption. Fast paths stop only when upper
  * bounds prove that no unevaluated offset can outrank the current candidate. */
-export function findTranscriptAlignment(
+function findTranscriptAlignment(
   previous: readonly TranscriptItem[],
   incoming: readonly TranscriptItem[]
 ): AlignmentCandidate | null {

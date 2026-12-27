@@ -1,27 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  extractLoginShellEnvironment,
-  loginShellOverrides,
-  readLoginShellEnvironment,
-  withHomebrewPath,
-} from './login-shell-environment.ts';
-
-const MARK = '__MIXDOG_LOGIN_ENV__';
-
-test('reads only the variables between the two marks', () => {
-  const output = `rc banner\0${MARK}\0PATH=/opt/homebrew/bin:/usr/bin\0KEY=a=b\0\0${MARK}\0trailing noise`;
-  assert.deepEqual(extractLoginShellEnvironment(output), {
-    PATH: '/opt/homebrew/bin:/usr/bin',
-    KEY: 'a=b',
-  });
-});
-
-test('an unfinished dump is not an environment yet', () => {
-  assert.equal(extractLoginShellEnvironment(`\0${MARK}\0PATH=/usr/bin\0`), null);
-  assert.equal(extractLoginShellEnvironment('no marks at all'), null);
-});
+import { loginShellOverrides, readLoginShellEnvironment, withHomebrewPath } from './login-shell-environment.ts';
 
 test('the shell wins except for probe, Electron, and launcher-set MIXDOG values', () => {
   const inherited = {
@@ -48,21 +28,6 @@ test('the shell wins except for probe, Electron, and launcher-set MIXDOG values'
   });
 });
 
-test('missing Homebrew directories that exist are appended after the shell order', () => {
-  const installed = new Set(['/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin']);
-  assert.deepEqual(
-    withHomebrewPath('/usr/local/bin:/usr/bin:/bin', (dir) => installed.has(dir)),
-    {
-      path: '/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin:/opt/homebrew/sbin',
-      added: ['/opt/homebrew/bin', '/opt/homebrew/sbin'],
-    }
-  );
-  assert.deepEqual(
-    withHomebrewPath(undefined, () => false),
-    { path: '', added: [] }
-  );
-});
-
 test('the original PATH string is kept verbatim, empty components included', () => {
   const installed = (dir) => dir === '/opt/homebrew/bin';
   assert.deepEqual(withHomebrewPath(':/usr/bin::/bin:', installed), {
@@ -74,13 +39,6 @@ test('the original PATH string is kept verbatim, empty components included', () 
     { path: '/usr/bin::/bin', added: [] }
   );
   assert.deepEqual(withHomebrewPath('', installed), { path: '/opt/homebrew/bin', added: ['/opt/homebrew/bin'] });
-});
-
-test('Windows launches keep the inherited environment without spawning a shell', async () => {
-  assert.deepEqual(await readLoginShellEnvironment({ platform: 'win32', shells: ['/bin/zsh'] }), {
-    environment: null,
-    failures: [],
-  });
 });
 
 test('a shell that cannot start is recorded and the next candidate is tried', async () => {

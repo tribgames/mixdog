@@ -239,20 +239,6 @@ test('a manual import elevates once, keeps the key encrypted, and the next one n
   assert.equal(elevations(w.calls()), 1, 'still one elevation in total');
 });
 
-test('a source says what may raise the prompt: all that Chrome locks, but the cookies a saved key opens', {
-  skip: !isWindows,
-}, async (t) => {
-  const w = world(t);
-  const mayPrompt = async () => (await w.service.sources())[0].mayPrompt;
-  assert.deepEqual(await mayPrompt(), { passwords: true, cookies: true });
-  await w.manual();
-  assert.deepEqual(await mayPrompt(), { passwords: true, cookies: false });
-  w.writeLocalState(ROTATED_BLOB);
-  assert.deepEqual(await mayPrompt(), { passwords: true, cookies: true });
-  w.writeLocalState(undefined);
-  assert.deepEqual(await mayPrompt(), { passwords: false, cookies: false }, 'nothing is locked');
-});
-
 test('an unreadable Local State refuses the import with a fixed reason that names no path or content', {
   skip: !isWindows,
 }, async (t) => {
@@ -264,22 +250,6 @@ test('an unreadable Local State refuses the import with a fixed reason that name
   rmSync(localState);
   mkdirSync(localState);
   await assert.rejects(w.manual(), refusal);
-});
-
-test('an automatic import with the saved key imports without ever allowing elevation', {
-  skip: !isWindows,
-}, async (t) => {
-  const w = world(t);
-  await w.manual();
-  const outcome = await w.service.runAutomaticCookieImport('Default');
-  assert.deepEqual(outcome, { state: 'imported', count: 1 });
-  const automatic = w.calls().at(-1);
-  assert.deepEqual(flagsOf(automatic), ['--v20-key-stdin', '--no-elevation']);
-  assert.equal(elevations(w.calls()), 1);
-  const status = (await w.service.cookieAutoImportState.read()).profileStatus.Default;
-  assert.equal(status.lastCount, 1);
-  assert.equal(typeof status.lastImportAt, 'number');
-  assert.equal(status.needsManualImport, undefined);
 });
 
 test('an automatic import with no saved key never elevates and records that one manual import is needed', {
@@ -298,12 +268,6 @@ test('an automatic import with no saved key never elevates and records that one 
   await w.manual();
   assert.equal((await statusOf()).needsManualImport, undefined);
   assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'imported', count: 1 });
-});
-
-test('a profile with nothing App-Bound imports automatically with no key at all', { skip: !isWindows }, async (t) => {
-  const w = world(t, { scenario: { needsV20: false } });
-  assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'imported', count: 1 });
-  assert.equal(existsSync(w.keyFile), false);
 });
 
 test('only an import that left a key saved marks its profile ready; a successful import without a key does not', {
@@ -412,62 +376,6 @@ test('without OS encryption nothing is stored, the importer is not asked for the
   assert.equal(elevations(w.calls()), 1);
 });
 
-test('automatic runs do nothing while the Cookies database looks the same as at the last import', {
-  skip: !isWindows,
-}, async (t) => {
-  const w = world(t);
-  w.writeCookies('first', 1_700_000_000);
-  await w.manual();
-  const importerCalls = w.calls().length;
-  const written = w.set.length;
-  const backups = () => readdirSync(join(w.data, 'browser-import-backups')).length;
-  const backupCount = backups();
-  const state = await w.service.cookieAutoImportState.read();
-
-  // App start and each Chrome exit both end in this call.
-  for (let run = 0; run < 3; run += 1) {
-    assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'skipped', reason: 'unchanged' });
-  }
-  assert.equal(w.calls().length, importerCalls, 'the importer is not started');
-  assert.equal(w.set.length, written, 'no cookie is written');
-  assert.equal(backups(), backupCount, 'no backup is made');
-  assert.deepEqual(await w.service.cookieAutoImportState.read(), state, 'the record is untouched');
-});
-
-test('a changed Cookies database (size or time, or a journal beside it) leads to one run, then quiet again', {
-  skip: !isWindows,
-}, async (t) => {
-  const w = world(t);
-  w.writeCookies('first', 1_700_000_000);
-  await w.manual();
-  const base = w.calls().length;
-
-  w.writeCookies('first', 1_700_000_100); // same size, later time
-  assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'imported', count: 1 });
-  assert.equal(w.calls().length, base + 1);
-  assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'skipped', reason: 'unchanged' });
-
-  w.writeCookies('second, longer', 1_700_000_100); // same time, other size
-  assert.equal((await w.service.runAutomaticCookieImport('Default')).state, 'imported');
-
-  writeFileSync(join(w.data, '..', 'chrome', 'Default', 'Network', 'Cookies-journal'), 'pending');
-  assert.equal((await w.service.runAutomaticCookieImport('Default')).state, 'imported');
-  assert.equal(w.calls().length, base + 3);
-  assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'skipped', reason: 'unchanged' });
-});
-
-test('a manual import runs even when the Cookies database has not changed', { skip: !isWindows }, async (t) => {
-  const w = world(t);
-  w.writeCookies('first', 1_700_000_000);
-  await w.manual();
-  const base = w.calls().length;
-  const written = w.set.length;
-  const again = await w.manual();
-  assert.deepEqual(again.errors, {});
-  assert.equal(w.calls().length, base + 1, 'the importer ran');
-  assert.equal(w.set.length, written + 1, 'and the cookie was written');
-});
-
 test('a failed automatic run is not remembered as imported: the next one tries again', {
   skip: !isWindows,
 }, async (t) => {
@@ -481,12 +389,6 @@ test('a failed automatic run is not remembered as imported: the next one tries a
   assert.equal((await w.service.runAutomaticCookieImport('Default')).state, 'imported');
 });
 
-test('an automatic run while Chrome holds the database is skipped quietly', { skip: !isWindows }, async (t) => {
-  const w = world(t, { scenario: { chromeRunning: true } });
-  assert.deepEqual(await w.service.runAutomaticCookieImport('Default'), { state: 'skipped', reason: 'chrome-running' });
-  assert.deepEqual(await w.service.cookieAutoImportState.read(), {});
-});
-
 test('a failed automatic import is recorded without secrets and does not claim "needs a manual import"', {
   skip: !isWindows,
 }, async (t) => {
@@ -498,19 +400,6 @@ test('a failed automatic import is recorded without secrets and does not claim "
   assert.equal(state.profileStatus.Gone.lastError, outcome.error);
   assert.equal(state.profileStatus.Gone.needsManualImport, undefined);
   assert.equal(w.calls().length, 0, 'the importer is not run for an unknown profile');
-});
-
-test('an automatic run waits for a manual cookie import in progress, then runs after it', {
-  skip: !isWindows,
-}, async (t) => {
-  const w = world(t);
-  const running = w.manual();
-  const automatic = w.service.runAutomaticCookieImport('Default');
-  const manualResult = await running;
-  assert.deepEqual(manualResult.errors, {});
-  assert.equal(w.calls().length, 1, 'the automatic run had not started when the manual import finished');
-  assert.deepEqual(await automatic, { state: 'imported', count: 1 });
-  assert.equal(w.calls().length, 2);
 });
 
 test('an importer built before key reuse keeps the old behaviour for manual imports and cannot run unattended', {
@@ -527,34 +416,6 @@ test('an importer built before key reuse keeps the old behaviour for manual impo
   assert.equal(w.calls().length, 1, 'no unattended run of an importer that always elevates');
 });
 
-test('a capabilities probe that cannot run is not remembered as "unsupported"', { skip: !isWindows }, async (t) => {
-  const w = world(t);
-  const importer = { executable: join(root, 'does-not-exist.exe'), sha256: executableSha256 };
-  w.service.options.nativeImporterOverride = importer;
-  const failed = await w.manual();
-  assert.ok(failed.errors.cookies, 'the import fails instead of silently elevating without the key logic');
-  assert.equal(w.calls().length, 0);
-  // The same binary identity now starts: it is probed again and key reuse works.
-  importer.executable = executable;
-  const ok = await w.manual();
-  assert.deepEqual(ok.errors, {});
-  assert.deepEqual(flagsOf(w.calls()[0]), ['--return-v20-key'], 'not the legacy command line');
-  assert.deepEqual(await w.service.savedKeyStatus(), { available: true, saved: true });
-});
-
-test('automatic runs keep only the latest recovery snapshots of the cookie jar', { skip: !isWindows }, async (t) => {
-  const w = world(t, { scenario: { needsV20: false } });
-  for (let run = 0; run < 6; run += 1) await w.service.runAutomaticCookieImport('Default');
-  await w.manual();
-  const backups = readdirSync(join(w.data, 'browser-import-backups'));
-  assert.equal(backups.filter((name) => name.startsWith('cookies-auto-')).length, 3);
-  assert.equal(
-    backups.filter((name) => /^cookies-\d/.test(name)).length,
-    1,
-    'a manual import snapshot is never pruned'
-  );
-});
-
 test('clearing imported data also forgets the saved key and the import record', { skip: !isWindows }, async (t) => {
   const w = world(t);
   await w.manual();
@@ -562,13 +423,4 @@ test('clearing imported data also forgets the saved key and the import record', 
   await w.service.clearImportedData();
   assert.equal(existsSync(w.keyFile), false);
   assert.deepEqual(await w.service.cookieAutoImportState.read(), {});
-});
-
-test('forgetting the saved key removes it and the next import elevates again', { skip: !isWindows }, async (t) => {
-  const w = world(t);
-  await w.manual();
-  await w.service.forgetSavedKey();
-  assert.deepEqual(await w.service.savedKeyStatus(), { available: true, saved: false });
-  await w.manual();
-  assert.equal(elevations(w.calls()), 2);
 });

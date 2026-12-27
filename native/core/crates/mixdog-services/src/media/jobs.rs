@@ -1349,8 +1349,8 @@ impl MediaJobs {
         // Billed once the provider returned a result, whatever happens to the bytes next; a failure is
         // recorded only when the provider reported usage for it.
         match &result {
-            Ok(media) => self.bill(&resolved, media.usage.as_ref(), &who).await,
-            Err(failure) if failure.usage.is_some() => self.bill(&resolved, failure.usage.as_deref(), &who).await,
+            Ok(media) => self.bill(&resolved, media.usage.as_ref(), true, &who).await,
+            Err(failure) if failure.usage.is_some() => self.bill(&resolved, failure.usage.as_deref(), false, &who).await,
             Err(_) => {}
         }
         let mut save_stage_failed = false;
@@ -1825,22 +1825,20 @@ impl MediaJobs {
         }
     }
 
-    /// One ledger row for the generation (`record` in `jobs.mjs`): the ChatGPT lane bills the
-    /// orchestrator model that ran the hosted tool, not the "auto" image route.
-    async fn bill(&self, resolved: &ResolvedMedia, usage: Option<&Value>, who: &Who) {
+    /// The generation's ledger row and, where a chat model ran the hosted image tool, that model's own: each is
+    /// priced at its own rates. A failure (`made` is false) has no picture row unless the engine reported usage.
+    async fn bill(&self, resolved: &ResolvedMedia, usage: Option<&Value>, made: bool, who: &Who) {
         let Some(ledger) = &self.ledger else { return };
-        let pricing_model = if resolved.lane == "openai-oauth" { resolved.request_model.as_deref() } else { None };
-        ledger
-            .record(MediaUsageCall {
-                lane: &resolved.lane,
-                model: &resolved.model,
-                pricing_model,
-                usage,
-                session_id: &who.session_id,
-                source_type: &who.source_type,
-                account: &who.payer,
-            })
-            .await;
+        let mut own = usage.cloned();
+        let chat = own.as_mut().and_then(Value::as_object_mut).and_then(|fields| fields.shift_remove("chat"));
+        let own = own.filter(|usage| chat.is_none() || usage.as_object().is_some_and(|fields| !fields.is_empty()));
+        let picture = (made || own.is_some()).then_some((resolved.model.as_str(), own.as_ref()));
+        let words = chat.as_ref().map(|chat| (resolved.request_model.as_deref().unwrap_or(&resolved.model), Some(chat)));
+        for (model, usage) in picture.into_iter().chain(words) {
+            ledger
+                .record(MediaUsageCall { lane: &resolved.lane, model, usage, session_id: &who.session_id, source_type: &who.source_type, account: &who.payer })
+                .await;
+        }
     }
 
     pub async fn lanes(&self) -> Value {

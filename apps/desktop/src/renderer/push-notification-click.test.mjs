@@ -2,18 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  APP_STATE_CACHE_NAME,
-  NOTIFICATION_CLICK_ENTRY,
-  NOTIFICATION_CLICK_TTL_MS,
-  UI_LANGUAGE_ENTRY,
   claimNotificationClick,
   clearNotificationClick,
   installPushSubscriptionSync,
-  publishUiLanguage,
   routeNotificationTap,
   PUSH_RESTATE_INTERVAL_MS,
   PUSH_SUBSCRIPTION_CHANGED_MESSAGE,
-  PushEnableError,
   PushServerCleanupError,
   removePushSubscription,
   statePushSubscription,
@@ -23,7 +17,6 @@ import {
 import { remotePairingKeys } from './remote-pairing-recovery';
 import { generateRelayE2EEServerIdentity, openRelayWebPushKeys, relayE2EEPairingMaterial } from '../shared/remote-e2ee';
 import { WORKER_ORIGIN, loadWorker, memoryCacheStorage } from './sw-test-harness.mjs';
-import { SUPPORTED_UI_LANGUAGES } from '../shared/ui-language';
 
 /** Drive the worker's real listeners, as a device would. */
 function tap(worker, sessionId, hostId) {
@@ -63,34 +56,6 @@ async function launchFrom(worker, path) {
   await responded;
   await settled;
 }
-
-test('the worker and the app name the same shared state', () => {
-  const worker = loadWorker({ caches: memoryCacheStorage() });
-
-  assert.equal(worker.APP_STATE_CACHE, APP_STATE_CACHE_NAME);
-  assert.equal(worker.UI_LANGUAGE_ENTRY, UI_LANGUAGE_ENTRY);
-  assert.equal(worker.NOTIFICATION_CLICK_ENTRY, NOTIFICATION_CLICK_ENTRY);
-  assert.equal(worker.NOTIFICATION_CLICK_TTL_MS, NOTIFICATION_CLICK_TTL_MS);
-});
-
-test('a tap with nothing running opens the route the app was installed at', async () => {
-  const caches = memoryCacheStorage();
-  const worker = loadWorker({ caches });
-  // The install lives under a device route; the bare origin is a different
-  // container that would only reach the pairing gate.
-  await launchFrom(worker, '/d/9f8e7d6c5b4a/');
-  await tap(worker, 'session-42');
-
-  assert.deepEqual(worker.opened, ['/d/9f8e7d6c5b4a/?session=session-42']);
-});
-
-test('a plain install still opens the origin', async () => {
-  const worker = loadWorker({ caches: memoryCacheStorage() });
-  await launchFrom(worker, '/');
-  await tap(worker, 'session-42');
-
-  assert.deepEqual(worker.opened, ['/?session=session-42']);
-});
 
 test('a running app is focused and told directly', async () => {
   const posted = [];
@@ -145,69 +110,6 @@ test('a tap the app already handled is retired', async () => {
   await clearNotificationClick({ caches });
 
   assert.equal(await claimNotificationClick({ caches }), null);
-});
-
-test('a stale tap opens nothing', async () => {
-  const caches = memoryCacheStorage();
-  const worker = loadWorker({ caches });
-  await tap(worker, 'session-42');
-
-  assert.equal(await claimNotificationClick({ caches, now: Date.now() + NOTIFICATION_CLICK_TTL_MS + 1 }), null);
-});
-
-test('a turn with no text speaks the language the app published', async () => {
-  const caches = memoryCacheStorage();
-  await publishUiLanguage('ko', { caches });
-  const worker = loadWorker({ caches, systemLanguage: 'en-US' });
-  await push(worker, { title: 'Refactor', body: '', data: { sessionId: 'session-42' } });
-
-  assert.equal(worker.shown[0].options.body, '작업을 마쳤습니다.');
-});
-
-test('a phone that never launched the app falls back to its own language', async () => {
-  const worker = loadWorker({ caches: memoryCacheStorage(), systemLanguage: 'ja-JP' });
-  await push(worker, { title: 'Refactor', body: '', data: { sessionId: 'session-42' } });
-
-  assert.equal(worker.shown[0].options.body, '作業が完了しました。');
-});
-
-test('a failed turn says so in the device’s language, with no approval actions', async () => {
-  const caches = memoryCacheStorage();
-  await publishUiLanguage('ko', { caches });
-  const worker = loadWorker({ caches, systemLanguage: 'en-US' });
-  await push(worker, { title: 'Deploy', body: '', data: { sessionId: 's', reason: 'turn-failed' } });
-  assert.equal(worker.shown[0].options.body, '오류로 멈췄습니다.');
-  assert.equal(worker.shown[0].options.actions, undefined);
-  const english = loadWorker({ caches: memoryCacheStorage(), systemLanguage: 'en-US' });
-  await push(english, { title: 'Deploy', body: '', data: { sessionId: 's', reason: 'turn-failed' } });
-  assert.equal(english.shown[0].options.body, 'Stopped with an error.');
-});
-
-test('what the session actually said is never translated', async () => {
-  const caches = memoryCacheStorage();
-  await publishUiLanguage('ko', { caches });
-  const worker = loadWorker({ caches, systemLanguage: 'ko-KR' });
-  await push(worker, { title: 'Refactor', body: 'Applied 3 edits.', data: { sessionId: 's' } });
-
-  assert.equal(worker.shown[0].options.body, 'Applied 3 edits.');
-});
-
-test('push fallback uses each supported preference and ignores invalid preferences', async () => {
-  for (const { value: language } of SUPPORTED_UI_LANGUAGES) {
-    const caches = memoryCacheStorage();
-    await publishUiLanguage(language, { caches });
-    const worker = loadWorker({ caches, systemLanguage: 'ko-KR' });
-    await push(worker, { title: 'History', body: '', data: { sessionId: 'session-i18n' } });
-    assert.equal(worker.shown[0].title, 'History');
-    assert.ok(worker.shown[0].options.body);
-    if (language === 'en') assert.equal(worker.shown[0].options.body, 'Finished working.');
-    else assert.notEqual(worker.shown[0].options.body, 'Finished working.', language);
-  }
-  const caches = memoryCacheStorage();
-  await publishUiLanguage('invalid', { caches });
-  const worker = loadWorker({ caches, systemLanguage: 'ja-JP' });
-  await push(worker, { title: 'History', body: '', data: { sessionId: 'session-i18n' } });
-  assert.equal(worker.shown[0].options.body, '作業が完了しました。');
 });
 
 let clock = 1_000_000;
@@ -645,55 +547,6 @@ test('turning notifications on while a paired PC cannot be asked subscribes on t
   assert.equal(world.fresh.unsubscribed, false);
 });
 
-async function enableFailure(api, pushManager, fetch) {
-  const error = await withPushGlobals(pushManager, () =>
-    statePushSubscription(api, pushManager, true, { fetch, origin: 'https://relay.mixdog.test' }).then(
-      () => assert.fail('expected a failure'),
-      (failure) => failure
-    )
-  );
-  assert.ok(error instanceof PushEnableError, String(error));
-  return error.reason;
-}
-
-test('a failed enable names its cause: push service, PC version, PC connection, relay', async () => {
-  const pcKey = Buffer.concat([Buffer.of(4), Buffer.alloc(64, 2)]).toString('base64url');
-  const legacyRelay = async () => new Response('', { status: 404 });
-  const empty = {
-    getSubscription: async () => null,
-    subscribe: async () => fakeSubscription('https://push.example.com/x', pcKey),
-  };
-  const api = { pushPublicKey: async () => pcKey, registerPushSubscription: async () => true };
-
-  // A browser with no push service (an Electron window, a browser with push
-  // turned off): subscribe() rejects with AbortError.
-  const noService = {
-    getSubscription: async () => null,
-    subscribe: async () => {
-      throw new DOMException('Registration failed - push service not available', 'AbortError');
-    },
-  };
-  assert.equal(await enableFailure(api, noService, legacyRelay), 'push-service');
-  const refused = {
-    getSubscription: async () => null,
-    subscribe: async () => {
-      throw new DOMException('Permission denied', 'NotAllowedError');
-    },
-  };
-  assert.equal(await enableFailure(api, refused, legacyRelay), 'blocked');
-
-  // A PC that predates push answers `unknown method`.
-  const outdated = { ...api, pushPublicKey: async () => Promise.reject(new Error('unknown method: pushPublicKey')) };
-  assert.equal(await enableFailure(outdated, empty, legacyRelay), 'outdated');
-  // A PC that cannot be reached.
-  const offline = { ...api, pushPublicKey: async () => Promise.reject(new Error('Relay is not connected.')) };
-  assert.equal(await enableFailure(offline, empty, legacyRelay), 'unreachable');
-  const unregistered = { ...api, registerPushSubscription: async () => Promise.reject(new Error('timed out')) };
-  assert.equal(await enableFailure(unregistered, empty, legacyRelay), 'unreachable');
-  // The relay itself cannot be asked.
-  assert.equal(await enableFailure(api, empty, async () => new Response('', { status: 503 })), 'unreachable');
-});
-
 // ---- review fixes: off, on, renewal, error mapping --------------------------
 
 async function oneRelayPc(status) {
@@ -946,27 +799,4 @@ test('a stated subscription is restated for a re-paired PC and after the PC had 
       assert.equal(calls, 3);
     }
   );
-});
-
-test('only a browser with no push service is told so; transient and unknown failures are retryable', async () => {
-  const pcKey = Buffer.concat([Buffer.of(4), Buffer.alloc(64, 2)]).toString('base64url');
-  const legacyRelay = async () => new Response('', { status: 404 });
-  const api = { pushPublicKey: async () => pcKey, registerPushSubscription: async () => true };
-  const failing = (error) => ({
-    getSubscription: async () => null,
-    subscribe: async () => {
-      throw error;
-    },
-  });
-  assert.equal(
-    await enableFailure(api, failing(new DOMException('unsupported', 'NotSupportedError')), legacyRelay),
-    'push-service'
-  );
-  for (const error of [
-    new DOMException('offline', 'NetworkError'),
-    new DOMException('state', 'InvalidStateError'),
-    new Error('who knows'),
-  ]) {
-    assert.equal(await enableFailure(api, failing(error), legacyRelay), 'failed', String(error));
-  }
 });

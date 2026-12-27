@@ -34,11 +34,6 @@ function publish(next: MascotAvatarValue): void {
   for (const listener of listeners) listener();
 }
 
-/** Tests: back to the default, as a fresh window. */
-export function resetLeadAvatar(): void {
-  publish(DEFAULT_LEAD_AVATAR);
-}
-
 type LeadApi = Pick<NonNullable<Window['mixdogDesktop']>, 'invokeCapability'>;
 
 const hostApi = (): LeadApi | undefined => {

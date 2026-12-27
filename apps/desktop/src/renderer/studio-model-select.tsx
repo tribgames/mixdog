@@ -12,7 +12,9 @@ import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immedia
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { MxIcon } from './MxIcon';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
+import { ModelRouteLabel } from './provider-display';
 import { type RoutePanelBox, routePanelStyle, routeSheetBox } from './route-editor-logic';
 import { currentViewport, preferredFlyoutWidth, ROUTE_MODEL_FLYOUT_MAX_HEIGHT } from './route-editor-panes';
 import type { StudioAutoChoice, StudioModelEntry } from './studio-route-menu-model';
@@ -48,6 +50,7 @@ export function StudioModelSelect({
   placeholder?: string;
 }) {
   const composer = place === 'composer';
+  const phone = usePhoneSurfaceMarked();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const brandPanel = useRef<HTMLDivElement>(null);
@@ -188,6 +191,22 @@ export function StudioModelSelect({
     'aria-haspopup': 'menu',
     'aria-expanded': open,
   } as const;
+  // On a phone the session composer's model button, its markup as in route-editor-sheet.tsx.
+  if (composer && phone) {
+    return (
+      <div className="route-controls">
+        <div className="route-editor">
+          <button {...press} {...name} type="button" className="model-trigger">
+            <span className="route-trigger-copy">
+              <ModelRouteLabel model={label} />
+            </span>
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          {catalog}
+        </div>
+      </div>
+    );
+  }
   if (composer) {
     return (
       <div className="studio-model-menu">

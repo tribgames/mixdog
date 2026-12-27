@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { openRemoteScreenCaptureTrack, remoteScreenKeyForCode } from './remote-screen.ts';
+import { remoteScreenKeyForCode } from './remote-screen.ts';
 
 test('key table maps physical codes, marks extended keys and skips text-only ones', () => {
   assert.deepEqual(remoteScreenKeyForCode('KeyA'), { vk: 0x41, scan: 0x1e, extended: false });
@@ -14,33 +14,4 @@ test('key table maps physical codes, marks extended keys and skips text-only one
   const copy = remoteScreenKeyForCode('KeyA');
   copy.vk = 0;
   assert.equal(remoteScreenKeyForCode('KeyA').vk, 0x41);
-});
-
-test('the capture track opens from the plan with sharp-text hinting', async () => {
-  const track = { contentHint: '' };
-  let asked = null;
-  const opened = await openRemoteScreenCaptureTrack(
-    {
-      getUserMedia: async (constraints) => {
-        asked = constraints;
-        return { getVideoTracks: () => [track] };
-      },
-    },
-    { sourceId: 'screen:7:0', width: 1920, height: 1080, maxFrameRate: 30 }
-  );
-  assert.equal(opened, track);
-  assert.equal(track.contentHint, 'detail');
-  assert.equal(asked.video.mandatory.chromeMediaSourceId, 'screen:7:0');
-  assert.equal(asked.video.mandatory.maxWidth, 1920);
-  await assert.rejects(
-    openRemoteScreenCaptureTrack(
-      { getUserMedia: async () => ({ getVideoTracks: () => [] }) },
-      {
-        sourceId: 'screen:7:0',
-        width: 64,
-        height: 64,
-        maxFrameRate: 30,
-      }
-    )
-  );
 });

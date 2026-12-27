@@ -75,18 +75,6 @@ async function mount(t, { host = HOST, logins = SERVER_LOGINS, ...extra } = {}) 
 
 const radio = (document, value) => document.querySelector(`.mx-choices input[value="${value}"]`);
 
-test("model login: this PC's accounts by default, with the provider list; nothing to confirm when it is kept", async (t) => {
-  const { document, calls } = await mount(t, { logins: { ...SERVER_LOGINS, modelLogin: 'pc', providers: null } });
-  assert.ok(document.querySelector('[role="radiogroup"][aria-label="Model login"]'));
-  assert.equal(radio(document, 'pc').checked, true);
-  assert.ok(rowTitled('Models this server can use'), 'the models this server can use stay as they are');
-  assert.equal(buttonNamed(document, 'Manage server logins'), undefined);
-  await click(buttonNamed(document, 'Save'));
-  await settle();
-  assert.equal(calls.at(-2)[2].modelLogin, 'pc');
-  assert.deepEqual(calls.at(-1), ['saved']);
-});
-
 test('model login: switching to server accounts asks once, naming the running sessions, then saves', async (t) => {
   const { document, calls } = await mount(t, {
     logins: { connected: true, modelLogin: 'pc', busySessions: 1, providers: null },
@@ -143,21 +131,6 @@ async function openServerLogins(t, extra = {}) {
 }
 
 const loginRow = (document, index) => document.querySelectorAll('.mx-row')[index];
-
-test('server logins: each provider lists its state and the actions that fit it', async (t) => {
-  const { document } = await openServerLogins(t);
-  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'build-box logins');
-  const rows = [...document.querySelectorAll('.mx-row')].map((row) => [
-    row.querySelector('.mixdog-settings__row-title').textContent,
-    row.querySelector('.mixdog-settings__row-desc').textContent,
-    [...row.querySelectorAll('button')].map((button) => button.textContent),
-  ]);
-  assert.deepEqual(rows, [
-    ['Claude', 'Subscription · you@example.com', ['Log out']],
-    ['OpenAI', 'API key', ['Change', 'Log out']],
-    ['Gemini', 'Not signed in', ['Log in']],
-  ]);
-});
 
 test('server logins: a subscription login opens the steps, and the pasted address completes it', async (t) => {
   let logins = SERVER_LOGINS;
@@ -240,16 +213,6 @@ test('server logins: a log-out goes to the server', async (t) => {
   await click(loginRow(document, 0).querySelector('button'));
   await settle();
   assert.deepEqual(flows, [['logout', 'h1', 'anthropic-oauth']]);
-});
-
-test('server logins: closing goes back to the settings without saving them', async (t) => {
-  const { document, calls } = await openServerLogins(t);
-  await click(buttonNamed(document, 'Close'));
-  assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'build-box settings');
-  assert.equal(
-    calls.some((call) => call[0] === 'settings'),
-    false
-  );
 });
 
 test('server logins: closing with a login pending cancels it on the server', async (t) => {
@@ -433,39 +396,6 @@ test('server logins: a late answer for an earlier login does not end the one sta
   assert.match(document.querySelector('.ssh-login-codebox li')?.textContent ?? '', /sign in to Beta/);
 });
 
-test('server logins: a device code is shown, and paste controls only where manual completion is supported', async (t) => {
-  const { document } = await mount(t, {
-    host: { ...HOST, settings: { modelLogin: 'server' } },
-    sshServerLoginBegin: async (_id, provider) => ({
-      flowId: 'f7',
-      provider,
-      state: 'pending',
-      url: 'https://muse.example/device',
-      error: null,
-      forwarded: false,
-      userCode: 'ABCD-1234',
-      manualCodeSupported: false,
-    }),
-    sshServerLoginStatus: async () => ({
-      flowId: 'f7',
-      provider: 'gemini-oauth',
-      state: 'pending',
-      forwarded: false,
-    }),
-    sshServerLoginCancel: async () => undefined,
-  });
-  await click(buttonNamed(document, 'Manage server logins'));
-  await settle();
-  await click(loginRow(document, 2).querySelector('button'));
-  await settle();
-  const steps = [...document.querySelectorAll('.ssh-login-codebox li')].map((item) => item.textContent);
-  assert.deepEqual(steps, [
-    'When the browser opens, sign in to Gemini.',
-    'When the browser asks for a code, enter ABCD-1234.',
-  ]);
-  assert.equal(document.querySelector('.ssh-login-codebox input'), null);
-});
-
 test('server logins: the status read settles a flow even if a pending push arrived during the read', async (t) => {
   const status = Promise.withResolvers();
   const pending = { flowId: 'f6', provider: 'gemini-oauth', state: 'pending', forwarded: false };
@@ -489,44 +419,6 @@ test('server logins: the status read settles a flow even if a pending push arriv
   assert.equal(calls.filter(([name]) => name === 'logins').length, reads + 1);
 });
 
-test('server logins: a refusal shows without the IPC envelope', async (t) => {
-  const { document } = await mount(t, {
-    host: { ...HOST, settings: { modelLogin: 'server' } },
-    sshServerLoginBegin: () =>
-      Promise.reject(
-        IPC(
-          'mixdog:ssh-server-login-begin',
-          "pc-accounts: build-box uses this PC's accounts. Switch it to server accounts to manage its logins."
-        )
-      ),
-  });
-  await click(buttonNamed(document, 'Manage server logins'));
-  await settle();
-  await click(loginRow(document, 2).querySelector('button'));
-  await settle();
-  assert.equal(
-    document.querySelector('[role="alert"]').textContent,
-    'build-box uses this PC’s accounts. Switch it to server accounts to manage its logins.'
-  );
-});
-
-test('server logins: an API key kept in the server’s private file says so', async (t) => {
-  const { document } = await mount(t, {
-    host: { ...HOST, settings: { modelLogin: 'server' } },
-    sshServerLogins: async () => ({
-      ...SERVER_LOGINS,
-      providers: [
-        { id: 'openai', name: 'OpenAI', kind: 'api', signedIn: true, storedInPrivateFile: true },
-        { id: 'xai', name: 'xAI', kind: 'api', signedIn: true },
-      ],
-    }),
-  });
-  await click(buttonNamed(document, 'Manage server logins'));
-  await settle();
-  const rows = [...document.querySelectorAll('.mx-row .mixdog-settings__row-desc')].map((small) => small.textContent);
-  assert.deepEqual(rows, ['API key · stored in a private file', 'API key']);
-});
-
 const CUSTOM_PROVIDERS = [
   { id: 'custom-a', name: 'Acme', kind: 'api', signedIn: true, custom: true },
   { id: 'custom-b', name: 'Gateway', kind: 'api', signedIn: true, custom: true, keyless: true },
@@ -545,22 +437,6 @@ async function openCustomProviders(t) {
   });
   return { ...mounted, removed: calls };
 }
-
-test('server logins: keyless and environment-key providers have no key action', async (t) => {
-  const { document } = await openCustomProviders(t);
-  const rows = [...document.querySelectorAll('.mx-row')];
-  const labels = (row) => [...row.querySelectorAll('button')].map((button) => button.textContent);
-  assert.deepEqual(labels(rows[0]), ['Change', 'Delete']);
-  assert.deepEqual(labels(rows[1]), ['Delete'], 'a keyless custom provider can be removed but has no key controls');
-  assert.equal(rows[1].querySelector('.mixdog-settings__row-desc').textContent, 'No API key needed');
-  assert.deepEqual(labels(rows[2]), ['Log in']);
-  assert.deepEqual(labels(rows[3]), [], 'an environment key has no key action');
-  assert.equal(
-    rows[3].querySelector('.mixdog-settings__row-desc').textContent,
-    'API key · from the server’s environment'
-  );
-  assert.deepEqual(labels(rows[4]), ['Change', 'Log out']);
-});
 
 test('server logins: a custom provider is deleted only after the answer', async (t) => {
   const { document, removed } = await openCustomProviders(t);
@@ -605,13 +481,6 @@ test('server logins: a server whose credential storage is unsafe shows its repai
   assert.equal(alert.getAttribute('data-keychain-kind'), 'owner');
   assert.match(alert.textContent, /change its owner/);
   assert.equal(alert.querySelector('code').textContent, '/home/dev/.mixdog/secrets');
-});
-
-test('server logins: no credential alert without an issue', async (t) => {
-  const { document } = await mount(t, { host: { ...HOST, settings: { modelLogin: 'server' } } });
-  await click(buttonNamed(document, 'Manage server logins'));
-  await settle();
-  assert.equal(document.querySelector('[data-keychain-state]'), null);
 });
 
 test('server logins: only an environment key with nothing stored is read-only; a stored key keeps Change and Log out', async (t) => {

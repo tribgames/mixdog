@@ -91,7 +91,6 @@ use crate::schema::sql::INDEX_DDL;
 use crate::schema::sql::INDEX_USER_VERSION;
 use crate::schema::sql::session_id_key;
 use crate::summary::CatalogHead;
-use crate::title::PlaceholderLabels;
 use crate::title::TitleKind;
 use crate::title::session_display_title;
 use crate::worker::TagSession;
@@ -338,11 +337,11 @@ impl Drop for Shared {
 }
 
 /// Cloneable handle on `index/store.sqlite`. Dropping the last handle finishes the work already accepted by the writer
-/// (queued serving writes, pending fork views, purges, title refolds and already-queued repair pieces) and joins the
+/// (queued serving writes, pending fork views, purges and already-queued repair pieces) and joins the
 /// writer and repair threads before returning. Unstarted repairs and remaining chunks of an in-flight repair not yet
 /// queued ahead of the drop are cut off (their debts stay in the index for the next start); under a foreign SQLite write
-/// lock held past [`LOCK_WAIT`], blocked serving writes fail and a blocked title refold defers to the next start rather
-/// than retrying forever; during a panic unwind the drop signals stop without joining.
+/// lock held past [`LOCK_WAIT`], blocked serving writes fail rather than retrying forever; during a panic unwind the drop
+/// signals stop without joining.
 #[derive(Clone)]
 pub struct SqliteStore {
     shared: Arc<Shared>,
@@ -731,11 +730,6 @@ impl SqliteStore {
     #[cfg(feature = "test-support")]
     pub fn refuse_next_reproject(&self) {
         self.shared.refuse_reproject.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// The UI language changed: placeholder titles refold in maintenance steps.
-    pub async fn set_placeholder_labels(&self, labels: PlaceholderLabels) -> Result<(), DbError> {
-        self.ask(|ack| Command::Labels { labels, ack }).await
     }
 
     /// The gated read of this store ([`gate::Gate::read_exact`]): each method names what its answer rests on, and no

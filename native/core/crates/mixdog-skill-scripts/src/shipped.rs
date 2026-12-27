@@ -48,7 +48,7 @@ pub const SHIPPED: &[Shipped] = &[
         native: Some(Native::ValidateSkill),
     },
     Shipped {
-        path: "test-suite/scripts/inventory.mjs",
+        path: "code-tidy/scripts/inventory.mjs",
         sha256: "25eb95e83134506369882c8454fa33e8f2bcefa25304688932d18cb2fe44b737",
         native: Some(Native::Inventory),
     },

@@ -2096,16 +2096,30 @@ pub struct SetupUiRequest {
 
 /// `setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the
 /// Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends.
+/// With `open`, to the apps that show its conversation, a paired phone included: the page the first that claims it opens, and
+/// completes with `{ result: { opened } }`; one that does not show the conversation answers `setup/declined`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
 pub struct SetupHostRequestParams {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<SetupOpenPage>,
+}
+
+/// The page `target` (a setup `open` target) for the person who has the conversation `thread_id` on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SetupOpenPage {
+    pub thread_id: ThreadId,
+    pub target: String,
 }
 
 /// `setup/declined`, from a Desktop window: it was told the setup change `id` (its conversation's `setupUiRequest`) but does
 /// not show that conversation, so it will not claim it. The core answers the change once every window it told has declined
-/// or closed.
+/// or closed. A page to open is declined the same way, from a paired phone too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

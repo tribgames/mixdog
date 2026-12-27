@@ -31,7 +31,7 @@ export type RoutineFocus =
   | { kind: 'none' };
 
 /** What `agentId` owns in channel-admin's setup, reduced to the one focus. */
-export function routineFocus(setup: RecordValue, agentId: string): RoutineFocus {
+function routineFocus(setup: RecordValue, agentId: string): RoutineFocus {
   const schedules = routineRows(rows(setup.schedules), agentId);
   const webhooks = webhookRoutineRows(rows(setup.webhooks), agentId);
   const failed = [...schedules, ...webhooks].find((row) => row.pausedAfter !== null || (row.last && !row.last.ok));
@@ -53,7 +53,7 @@ const FOCUS_RANK: Record<RoutineFocus['kind'], number> = { failed: 0, next: 1, w
 /** A group room's focus: its members' foci by the same priority (earliest next
  *  run wins), each routine named with its bot. `agentId` is the owning member,
  *  for opening its 루틴 tab. */
-export function roomRoutineFocus(
+function roomRoutineFocus(
   setup: RecordValue,
   members: readonly { id: string; name: string }[]
 ): RoutineFocus & { agentId?: string } {
@@ -96,7 +96,7 @@ const worded = (text: string, icon: ReadoutItem['icon'] = null, label = text): R
 
 /** The variants, fullest first: worded, without the name, then the icon form
  *  (a failure ends at its red dot alone). */
-export function routineReadoutVariants(focus: RoutineFocus, now = Date.now()): ReadoutItem[][] {
+function routineReadoutVariants(focus: RoutineFocus, now = Date.now()): ReadoutItem[][] {
   let full: ReadoutItem;
   let short: ReadoutItem | null = null;
   let icon: ReadoutItem;

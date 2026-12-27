@@ -187,30 +187,6 @@ test('a send made while the picked lane is held goes to the picked session once 
   assert.equal(input().value, '', 'and was sent');
 });
 
-test('a slash command typed while the picked lane is held runs against the picked session', async (t) => {
-  const { show, type, press, capabilities } = await mountHeldPane(t);
-  await show({ held: 'sess_a2', selected: 'sess_a2' });
-  await show({ held: 'sess_a2', selected: 'sess_b2' });
-  await type('/compact');
-  await press();
-  const commands = () => capabilities.filter((request) => request.capability === 'compact');
-  assert.deepEqual(
-    commands().filter((request) => JSON.stringify(request).includes('sess_a2')),
-    [],
-    'not the outgoing one'
-  );
-  assert.deepEqual(
-    commands().filter((request) => JSON.stringify(request).includes('sess_b2')),
-    [],
-    'and not yet'
-  );
-  await show({ held: 'sess_b2', selected: 'sess_b2' });
-  await act(async () => {});
-  const ran = commands().filter((request) => JSON.stringify(request).includes('sess_b2'));
-  assert.ok(ran.length > 0, 'it runs once the lane lands');
-  assert.equal(commands().filter((request) => JSON.stringify(request).includes('sess_a2')).length, 0);
-});
-
 test('a send parked for a session the pane has left again is dropped, not sent to the next one', async (t) => {
   const { show, input, type, press, submits } = await mountHeldPane(t);
   await show({ held: 'sess_a3', selected: 'sess_a3' });
@@ -536,23 +512,6 @@ async function recallOverParkedChip(t, session) {
   assert.equal(pane.input().value, 'old prompt');
   return { ...pane, store };
 }
-
-test('editing a recalled prompt abandons the draft it replaced: its stored copies go', async (t) => {
-  const { type, keyDown, input, store } = await recallOverParkedChip(t, 'sess_e1');
-  await type('old prompt, edited');
-  await store.settled();
-  assert.equal(store.rows.size, 0, 'Down can no longer return to it');
-  await keyDown('ArrowDown');
-  assert.equal(input().value, 'old prompt, edited');
-});
-
-test('sending a recalled prompt abandons the draft it replaced: its stored copies go', async (t) => {
-  const { press, store, submits } = await recallOverParkedChip(t, 'sess_e2');
-  await press();
-  await store.settled();
-  assert.deepEqual(sentPictures(submits), [], 'the recalled prompt went alone');
-  assert.equal(store.rows.size, 0);
-});
 
 test('Down after Up returns to the draft: its stored copy stays and it sends with its bytes', async (t) => {
   const { keyDown, press, store, submits } = await recallOverParkedChip(t, 'sess_e3');

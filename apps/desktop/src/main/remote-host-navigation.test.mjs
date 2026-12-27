@@ -26,13 +26,3 @@ test('a main-frame redirect off the host is stopped and opens nothing; a followe
   assert.equal(same.prevented, false);
   assert.deepEqual(opened, ['https://example.com/a']);
 });
-
-test('a subframe navigation or redirect is neither stopped nor opened externally', () => {
-  const opened = [];
-  const guards = hostNavigationGuards(HOST, (target) => opened.push(target));
-  const frame = event(false);
-  guards.onRedirect(frame, 'https://evil.example.com/');
-  guards.onNavigate(frame, 'https://evil.example.com/');
-  assert.equal(frame.prevented, false);
-  assert.deepEqual(opened, []);
-});

@@ -6,7 +6,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   caughtNotice,
   ErrorNotice,
-  errorSummary,
   errorWording,
   safeErrorDetails,
   type ScreenNotice,
@@ -291,11 +290,6 @@ function pasteErrorWording(reason: unknown): string {
   const failure = localizeOAuthFailure(message);
   if (failure) return `${failure.summary} ${failure.recovery}`;
   return errorWording(reason);
-}
-
-/** The text shown under the paste field for a failed completion. */
-export function pasteErrorText(reason: unknown): string {
-  return pasteErrorWording(reason) || errorSummary(reason);
 }
 
 /** Paste completion failure preserving the raw diagnostic behind details. */

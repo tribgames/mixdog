@@ -52,6 +52,18 @@ impl SetupUiSurface for LateSetupUi {
     fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
         self.0.get().is_some_and(|surface| surface.notify_window(window, request_id))
     }
+
+    fn phones(&self, thread: &ThreadId) -> Vec<ConnectionId> {
+        self.0.get().map_or_else(Vec::new, |surface| surface.phones(thread))
+    }
+
+    fn tell_open(&self, to: ConnectionId, request_id: &str, thread: &ThreadId, target: &str) -> bool {
+        self.0.get().is_some_and(|surface| surface.tell_open(to, request_id, thread, target))
+    }
+
+    fn terminal(&self, thread: &ThreadId) -> Option<ConnectionId> {
+        self.0.get()?.terminal(thread)
+    }
 }
 
 impl Bound for LateSetupUi {

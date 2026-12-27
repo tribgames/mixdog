@@ -16,7 +16,9 @@ use super::layout::{Block, TextBox, rect};
 use super::message::{AssistantMessage, Notice, UserMessage};
 use super::tool_failures::{format_hook_denial_detail, is_hook_approval_denial_tool_item, should_suppress_fully_failed_tool_item, tool_item_result_text};
 use super::turn_done::{RightHint, status_done, turn_done};
-use crate::tool_cards::{CardCtx, render_tool_card};
+use crate::tool_cards::output_format::max_render_lines_from_env;
+use crate::tool_cards::result_body::{ResultBody, render_result_body};
+use crate::tool_cards::{CardCtx, expand_hint, render_tool_card};
 use crate::transcript::{ItemCtx, render_notice, render_user_message};
 use crate::{Line, Run, runs_to_ansi, themed};
 
@@ -177,7 +179,27 @@ pub(crate) fn draw_item(item: &Value, ctx: &ItemCtx) -> Drawn {
         }
         "notice" => {
             let text = text_of(item.get("text")).unwrap_or_default();
-            Drawn::Block(Box::new(Notice::new(&text, item.get("tone").and_then(Value::as_str), columns)))
+            let tone = item.get("tone").and_then(Value::as_str);
+            let Some(detail) = text_of(item.get("detail")).filter(|detail| !detail.is_empty()) else {
+                return Drawn::Block(Box::new(Notice::new(&text, tone, columns)));
+            };
+            // As a tool card: the whole detail under the gutter while the transcript is expanded.
+            let expanded = ctx.tool_output_expanded || truthy(item.get("expanded"));
+            let hint = runs_to_ansi(&[(expand_hint(expanded), themed(Key::Subtle))]);
+            let mut lines = render_notice(&format!("{text}{hint}"), tone, columns);
+            if expanded {
+                lines.extend(render_result_body(&ResultBody {
+                    lines: &[],
+                    raw_text: &detail,
+                    path_arg: "",
+                    is_shell: true,
+                    columns,
+                    color: Key::Text,
+                    raw: true,
+                    max_render_lines: max_render_lines_from_env(),
+                }));
+            }
+            Drawn::Lines(lines)
         }
         "turndone" => Drawn::Block(Box::new(turn_done(
             number_or(item.get("elapsedMs"), 0.0),

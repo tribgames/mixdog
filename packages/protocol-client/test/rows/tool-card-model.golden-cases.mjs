@@ -1,26 +1,5 @@
 const NOW_MS = 20000;
 
-// Git expectations are authored from the text contract rather than captured
-// from the model, so a rendering regression cannot bless its own output.
-export const GIT_GOLDEN_CASES = [
-  { result: '## main\n M a.txt\n', summary: '## main', status: 'completed' },
-  { result: '', summary: '(No Output)', status: 'completed' },
-  { result: '## git add a.txt\n\n## git status\n## main\nA  a.txt\n', summary: '## main', status: 'completed' },
-  {
-    result: 'diff --git a/a.txt b/a.txt\n... [4 more lines omitted; raise output_limit or narrow the command]',
-    summary: 'diff --git a/a.txt b/a.txt',
-    status: 'completed',
-  },
-  { result: 'exit 128\nfatal: missing ref\n', summary: 'Exit 128', status: 'exit' },
-  { result: 'exit 1\n[outcome: no-match]\ndiff --git a/a.txt b/a.txt\n', summary: 'Exit 1', status: 'completed' },
-  {
-    result: '## git show missing\nexit 128\nfatal: missing\nerror: command failed: git show missing',
-    summary: 'Exit 128',
-    status: 'failed',
-  },
-  { result: '{"ok":true,"clean":true}', summary: 'Ok', status: 'completed' },
-];
-
 const BACKGROUND_RUNNING =
   'background task\ntask_id: t1\nsurface: shell\nstatus: running\nstarted: 2024-01-01T00:00:00Z\n\nbuilding…';
 const BACKGROUND_DONE =

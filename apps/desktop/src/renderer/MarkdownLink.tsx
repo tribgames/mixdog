@@ -253,7 +253,7 @@ const MENTION_CLASS = 'markdown-path-mention';
  *  usually starts a scroll, and evaluating the editor's 4 MB chunk under it
  *  is a ~280 ms long task mid-swipe on a phone, so those count only as a tap:
  *  released where they began (a scroll ends in pointercancel or elsewhere). */
-export function createLinkPressIntent() {
+function createLinkPressIntent() {
   let touch: LinkPress | null = null;
   return {
     /** True when the press itself is the intent. */

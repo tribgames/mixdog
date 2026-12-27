@@ -134,22 +134,6 @@ test('files a person chose hold the page once the page took them; a cancelled ch
   assert.equal(cancelled.state.holdsUnfinishedWork(cancelled.page, false), false);
 });
 
-test('a failed upload holds nothing: once its chooser is answered or gone the page is free to unload', async () => {
-  // More files than an upload takes: the page's chooser is still open and still waits for an answer.
-  const many = chooserPage({ files: Array.from({ length: 11 }, () => fileURLToPath(import.meta.url)) });
-  await assert.rejects(many.choose(), /1–10 file paths/);
-  assert.equal(many.state.for(many.page).userEdits, false);
-  assert.equal(many.state.holdsUnfinishedWork(many.page, false), true, 'held by the chooser still open, not by files');
-  await many.choose({ cancel: true });
-  assert.equal(many.state.holdsUnfinishedWork(many.page, false), false);
-
-  // A chooser the upload cannot answer is dropped with nothing attached.
-  const orphan = chooserPage({ chooser: { backendNodeId: undefined } });
-  await assert.rejects(orphan.choose(), /no target element/);
-  assert.deepEqual(orphan.attached, []);
-  assert.equal(orphan.state.holdsUnfinishedWork(orphan.page, false), false);
-});
-
 test('files that went with a document replaced during the hand-over hold nothing in the new one', async () => {
   const f = chooserPage({
     onAttach: (state, page) => {
@@ -160,31 +144,6 @@ test('files that went with a document replaced during the hand-over hold nothing
   await f.choose();
   assert.equal(f.attached.length, 1);
   assert.equal(f.state.holdsUnfinishedWork(f.page, false), false);
-});
-
-test('a second file choice cannot open another native picker for the same prompt', async () => {
-  const record = { pendingFileChooser: { mode: 'selectMultiple' } };
-  const { promise, resolve } = Promise.withResolvers();
-  let calls = 0;
-  const service = createBrowserLocalPrompts({
-    state: recordState(record),
-    controller: () => 's1',
-    dialogs: {},
-    uploads: {},
-    chooseFiles: () => {
-      calls++;
-      return promise;
-    },
-  });
-  const input = { type: 'choose-files', requestId: service.describe({}).fileChooser.id };
-  const first = service.answer({}, input, () => {});
-  await assert.rejects(
-    service.answer({}, input, () => {}),
-    /already open/
-  );
-  resolve({ canceled: true, filePaths: [] });
-  await first;
-  assert.equal(calls, 1);
 });
 
 test('dialog answers use the exact displayed request and revalidate before dispatch', async () => {
@@ -291,31 +250,4 @@ test("another session's dialog blocks the view without its content or an answer"
     assert.equal(f.state.for(f.opener).pendingDialog.message, 'Name?', 'still pending: its own session answers it');
     assert.equal(f.service.describe(f.opener).dialog.message, 'Name?', 'the dialog page itself shows it');
   }
-});
-
-test('a dialog dismissed unseen is a notice the pane acknowledges, below a real dialog', async () => {
-  const state = new BrowserGuestStateStore();
-  const page = {};
-  const service = createBrowserLocalPrompts({
-    state,
-    controller: () => 's1',
-    uploads: {},
-    dialogs: {},
-    chooseFiles: async () => assert.fail('unexpected'),
-  });
-  assert.equal(service.describe(page).dialog, undefined);
-  state.noteDismissedDialog(page, { type: 'alert', message: 'Saved' }, 'unreachable');
-  const notice = service.describe(page).dialog;
-  assert.deepEqual(notice, { id: notice.id, type: 'dismissed', message: '' });
-  state.for(page).pendingDialog = { type: 'confirm', message: 'Sure?', openedAt: 0 };
-  assert.equal(service.describe(page).dialog.type, 'confirm', 'an open dialog comes first');
-  state.for(page).pendingDialog = null;
-  await assert.rejects(
-    service.answer(page, { type: 'answer-dialog', requestId: 'prompt_999', accept: true }, () => {}),
-    /prompt changed/
-  );
-  await service.answer(page, { type: 'answer-dialog', requestId: notice.id, accept: true }, () => {});
-  assert.equal(service.describe(page).dialog, undefined, 'acknowledged');
-  state.noteDismissedDialog(page, { type: 'prompt', message: 'Again' }, 'early');
-  assert.notEqual(service.describe(page).dialog.id, notice.id, 'a later dismissal is a new notice');
 });

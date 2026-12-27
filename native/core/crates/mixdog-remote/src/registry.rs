@@ -486,18 +486,31 @@ impl DeviceRegistry {
         self.shown_by(|_, _| true, thread_id)
     }
 
+    /// The relay connections that show `thread_id`, in the order they were made.
+    pub fn connections_showing(&self, thread_id: &str) -> Vec<u64> {
+        let inner = self.inner();
+        let shown = inner.connections.iter().filter(|(_, link)| self.link_shows(&inner, link, &|_, _| true, thread_id));
+        let mut ids: Vec<u64> = shown.map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
     fn shown_by(&self, which: impl Fn(&Described, &Screen) -> bool, thread_id: &str) -> bool {
         let inner = self.inner();
-        inner.connections.values().any(|link| match link {
+        inner.connections.values().any(|link| self.link_shows(&inner, link, &which, thread_id))
+    }
+
+    fn link_shows(&self, inner: &Inner, link: &Link, which: &impl Fn(&Described, &Screen) -> bool, thread_id: &str) -> bool {
+        match link {
             // Node's `legShowsSession` / `legacyLegShows`: a leg reported hidden shows nothing, whatever set it painted last.
             Link::Relay { peer_id, generation, screen } => {
                 !screen.background
                     && screen.sessions.contains(thread_id)
-                    && self.leg_shows(&inner, peer_id, *generation)
+                    && self.leg_shows(inner, peer_id, *generation)
                     && inner.described(peer_id, *generation).is_some_and(|described| which(described, screen))
             }
             Link::Local { .. } => false,
-        })
+        }
     }
 
     pub fn disconnect(&self, connection: u64) {

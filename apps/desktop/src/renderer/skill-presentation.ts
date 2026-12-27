@@ -18,8 +18,8 @@ const DESCRIPTIONS: Record<string, () => string> = {
   setup: () => t('Configure models, tools, and application settings.'),
   'setup-guide': () => t('Guide first setup and explain Mixdog concepts.'),
   'skill-creator': () => t('Create, review, and improve reusable skills.'),
-  'code-tidy': () => t('Format, lint, and tidy code across languages.'),
-  'test-suite': () => t('Write, run, and maintain tests without overloading your machine.'),
+  'code-tidy': () => t('Format, lint, and tidy code, and clear out useless tests.'),
+  'test-suite': () => t('Write, run, and troubleshoot the tests a change needs.'),
   visualize: () => t('Show mockups, documents, and other results beside the chat.'),
 };
 

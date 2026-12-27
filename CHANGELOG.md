@@ -33,7 +33,7 @@ This release lets you tailor the composer on PC and phone, open conversations an
 - **Reply style** — Added collapsing each turn’s work into a single line above the reply with elapsed time and tool count. Choose “Concise” (default), “Full” or “Answer only” under Settings → General → Reply style.
 - **Reasoning display** — Added keeping a model’s reasoning collapsed above the reply so you can expand it when needed.
 - **Storage** — Added Settings → Storage to see what uses space, preview what will be removed, and clear items one by one or with “Clean up all”. New downloads and image or video generation also pause when free disk space runs low.
-- **Statistics** — Added the Statistics window to compare popular models, subscriptions and performance. It includes only users who opt in to the one-time “Join statistics” prompt (off until you agree), never collects personal details, chats, code or files, and opens each page once enough users join.
+- **Statistics** — Added the Statistics window to compare popular models, subscriptions and performance; a one-time popup asks whether to join, counting your last 7 days right away and showing figures from the first participant on. It collects only usage figures—never personal details or the contents of chats, code or files—and you can turn off joining in Settings → General at any time, while connection counts and app version are counted regardless of joining.
 - **Composer layout** — Added separate composer layouts for PC and phone, and for New task and chats. In Settings → Composer, pick from Usage, Context, Time, Project, Other conversations, PR, Outputs, Schedules and Studio; each opens right above the composer.
 - **Separate window mode** — Added separate windows for conversations, terminal, browser, Visualize, Studio and Settings, even on another monitor. Drag a tab or panel title out to open one and back in to return it; closing a detached terminal's window ends the terminal (#420).
 - **Flexible panels** — Added stacking, reordering and detaching panels like Files and Usage across side panels and split panes by dragging their icons or titles.
@@ -51,7 +51,7 @@ This release lets you tailor the composer on PC and phone, open conversations an
 - Changed terminal commands waiting for input (such as `sudo`, passwords or `y/n`) to prompt in the same card style as approval cards so you can answer right away.
 - Changed updates that include new features to open a small popup once showing the highlights.
 - Changed popups, inputs, checkboxes and buttons to share one consistent look across PC and phone.
-- Changed approval cards to ask in plain words and show the command or contents first. PC and phone both keep Deny, Always allow and Allow just once side by side and never highlight an action that cannot be undone.
+- Changed approval cards to ask in plain words and show the command or contents first. Next to Deny and Allow just once there is at most one button that keeps allowing, such as Allow for this conversation, depending on the request; an action that cannot be undone is never highlighted.
 - Changed PC sessions to open in Single tab by default to save memory; switch back to Multiple tabs under Settings → Display → Session tabs.
 - Changed reopened conversations to load visible messages first, and the phone app to show your encrypted local last conversation and chat list right away while connecting to your PC.
 - Changed long-running commands so the agent checks in on them now and then and stays silent when there is nothing to report. The background list shows commands only after 5 seconds.
@@ -59,17 +59,21 @@ This release lets you tailor the composer on PC and phone, open conversations an
 - Changed Context so per-section token figures stay closer to actual usage where supported and no longer show an approximation mark before numbers.
 - Changed the Usage list and Settings → Providers to share one custom provider order; drag provider names to reorder.
 - Changed automatic skill selection to read up to 250 characters of each skill’s description instead of 100 (#570).
+- Changed Studio on the phone to be laid out like a conversation, with its size, select and clean-up tools at the top, and to show large pictures sharp instead of blurred.
 
 ### Bug fixes
 
 - Fixed the agent completion indicator disappearing and reappearing.
 - Fixed Visualize failing to open after the app had been running for a long time.
 - Fixed memories from deleted conversations remaining, sensitive values appearing in output, and inconsistent behavior when repeatedly editing documents or using shared terminal tabs (#702).
+- Fixed quitting or updating the app dropping messages waiting in the queue and pausing an active Goal; both now carry on after the restart (#705).
+- Fixed messages returned to the composer losing attachments that share a name or mixing image details into the text.
 - Fixed a 0.0% entry briefly appearing and vanishing in the Context list, leaving a blank space behind.
 - Fixed items created, edited or deleted in Bots, Projects, Schedules, Webhooks or Skills on the phone not showing on the PC (and vice versa) until the view was reopened; changes now appear right away.
-- Fixed drop-down lists in the in-app browser failing to open or select items, and the phone screen lagging on a slow connection or keeping the previous page on screen after switching tabs.
+- Fixed drop-down lists in the in-app browser failing to open or select items, `localhost` and IP addresses typed in its address bar failing to load because they opened over `https`, and the phone screen lagging on a slow connection or keeping the previous page on screen after switching tabs.
 - Fixed conversations stopping with an error after switching provider, account or model mid-chat.
-- Fixed OpenAI API keys from unverified organizations failing on reasoning models.
+- Fixed OpenAI API keys from unverified organizations failing on reasoning models, and custom providers on Google’s OpenAI-compatible endpoint failing once a Gemini model used a tool.
+- Fixed some usage costs being computed wrongly, including web searches, audio input, fast mode, long Grok Fast requests and pictures made with a ChatGPT subscription. Past amounts the records show to be wrong, such as web searches counted twice or a wrong rate, are corrected once as well.
 - Fixed terminal keys being unreadable in the phone light theme and the dark theme not applying to the phone composer.
 - Fixed the reading position jumping when resizing the window, while a long reply is being written, or when a tool or reply finishes, and text continuing to move after scrolling up slightly during a reply.
 - Fixed the right side of the session list being cut off in a narrow window.
@@ -79,12 +83,13 @@ This release lets you tailor the composer on PC and phone, open conversations an
 - Fixed blank gaps where the branch or files belong above the phone composer on return; reads interrupted by a lost connection now retry instead of showing failures.
 - Fixed Visualize on phones failing to open while the PC calculates changes, covering another open side panel when a reply finishes, or showing no image or version on the Visualize card in phone conversations.
 - Fixed being unable to change “Markdown default view” in Settings → General on the phone.
-- Fixed typed text overlapping the folder path at the start of the line on Windows after moving a terminal to a narrower spot or resizing its width.
+- Fixed a terminal showing its end sliding up when its size or the zoom changes, and typed text overlapping the folder path at the start of the line on Windows after moving a terminal to a narrower spot or resizing its width.
 - Fixed Windows crashes after prolonged image processing (#699) and the background process exiting when Windows refuses memory for a new thread.
 - Fixed a macOS 15 startup crash in the background process and replies ignoring the preferred macOS language, including when launched from the Dock (#695).
-- Fixed Schedules not showing the next run time for a schedule that was just saved, and commit times in Source Control’s history always appearing in English.
+- Fixed Schedules not showing the next run time for a schedule that was just saved, commit times in Source Control’s history always appearing in English, and Korean particles not matching the sound of the English name before them.
 - Fixed read-only `gh api` commands piped to another program asking for delete approval (#697).
-- Fixed Word documents created from HTML leaving a verification PDF in the same folder (#338).
+- Fixed Word documents created from HTML leaving a verification PDF in the folder, and edited documents saved under another name leaving a working copy there (#338).
+- Fixed agents that work in a separate copy of the project failing to start when its dependencies could not be installed.
 
 ## v1.5.9 - 2026-12-24
 

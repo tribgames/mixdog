@@ -32,7 +32,7 @@ Cette version vous permet de personnaliser la zone de saisie sur PC et télépho
 - **Affichage des réponses** — Ajout du repli du travail de chaque tour sur une seule ligne au-dessus de la réponse, avec la durée écoulée et le nombre d’outils. Choisissez « Concis » (par défaut), « Complet » ou « Réponse seule » dans Réglages → Général → Affichage des réponses.
 - **Affichage du raisonnement** — Ajout du maintien du raisonnement du modèle replié au-dessus de la réponse afin de le déplier au besoin.
 - **Stockage** — Ajout de Réglages → Stockage pour voir ce qui occupe de l’espace, prévisualiser ce qui sera supprimé et effacer les éléments un par un ou via « Tout nettoyer ». Les nouveaux téléchargements et la génération d’images ou de vidéos se mettent également en pause lorsque l’espace disque disponible devient faible.
-- **Statistiques** — Ajout de la fenêtre Statistiques pour comparer les modèles populaires, les abonnements et les performances. Elle inclut uniquement les utilisateurs qui acceptent l’invite unique « Participer aux statistiques » (désactivée tant que vous n’acceptez pas), ne collecte jamais de données personnelles, discussions, code ou fichiers, et ouvre chaque page dès qu’assez d’utilisateurs participent.
+- **Statistiques** — Ajout de la fenêtre Statistiques pour comparer les modèles populaires, les abonnements et les performances ; une fenêtre contextuelle propose une seule fois de participer, en comptabilisant aussitôt vos 7 derniers jours et en affichant les chiffres dès le premier participant. Elle collecte uniquement des chiffres d’utilisation — jamais de données personnelles ni le contenu des discussions, du code ou des fichiers — et vous pouvez désactiver votre participation dans Réglages → Général à tout moment, tandis que le nombre de connexions et la version de l’application sont comptabilisés que vous participiez ou non.
 - **Disposition de la zone de saisie** — Ajout de dispositions distinctes pour la zone de saisie sur PC et téléphone, ainsi que pour « Nouvelle tâche » et les discussions. Dans Réglages → Zone de saisie, choisissez parmi Utilisation, Contexte, Heure, Projet, Autres conversations, PR, Résultats, Planifications et Studio ; chaque élément s’ouvre juste au-dessus de la zone de saisie.
 - **Mode fenêtre séparée** — Ajout de fenêtres séparées pour les discussions, le terminal, le navigateur, Visualiser, Studio et Réglages, même sur un autre écran. Faites glisser un onglet ou le titre d’un panneau vers l’extérieur pour l’ouvrir et vers l’intérieur pour le ramener ; fermer la fenêtre d’un terminal détaché met fin à ce terminal (#420).
 - **Panneaux modulables** — Ajout de l’empilement, de la réorganisation et du détachement de panneaux comme Fichiers et Utilisation entre panneaux latéraux et volets scindés en faisant glisser leurs icônes ou leurs titres.
@@ -50,7 +50,7 @@ Cette version vous permet de personnaliser la zone de saisie sur PC et télépho
 - Les commandes de terminal en attente de saisie (telles que `sudo`, les mots de passe ou `y/n`) s’affichent désormais dans une carte du même style que les cartes d’approbation pour vous permettre de répondre aussitôt.
 - Les mises à jour contenant de nouvelles fonctionnalités ouvrent désormais une fois une petite fenêtre contextuelle présentant les nouveautés clés.
 - Les fenêtres contextuelles, champs de saisie, cases à cocher et boutons partagent désormais une apparence uniforme sur PC et téléphone.
-- Les cartes d’approbation formulent désormais leur demande en termes simples et affichent d’abord la commande ou le contenu. Sur PC comme sur téléphone, « Refuser », « Toujours autoriser » et « Autoriser une fois » restent côte à côte, et aucune action irréversible n’est mise en avant.
+- Les cartes d’approbation formulent désormais leur demande en termes simples et affichent d’abord la commande ou le contenu. À côté de « Refuser » et « Autoriser une fois », un seul bouton au maximum propose une autorisation durable selon la demande, comme « Autoriser pour cette conversation », et aucune action irréversible n’est mise en avant.
 - Les sessions sur PC s’ouvrent désormais par défaut en « Onglet unique » pour économiser de la mémoire ; revenez à « Plusieurs onglets » dans Réglages → Affichage → Onglets de session.
 - Les discussions rouvertes chargent d’abord les messages visibles, et l’application téléphone affiche immédiatement votre dernière discussion locale chiffrée ainsi que la liste des discussions pendant la connexion à votre PC.
 - Pour les commandes longues, l’agent vérifie périodiquement leur avancement et reste silencieux lorsqu’il n’y a rien à signaler. La liste d’arrière-plan n’affiche les commandes qu’après 5 secondes.
@@ -58,17 +58,21 @@ Cette version vous permet de personnaliser la zone de saisie sur PC et télépho
 - Dans Contexte, les chiffres de jetons par section restent plus proches de l’utilisation réelle lorsque c’est pris en charge et n’affichent plus de symbole d’approximation devant les nombres.
 - La liste Utilisation et Réglages → Fournisseurs partagent désormais un même ordre personnalisé des fournisseurs ; faites glisser le nom des fournisseurs pour les réorganiser.
 - La sélection automatique des compétences lit désormais jusqu’à 250 caractères de la description de chaque compétence au lieu de 100 (#570).
+- Studio sur téléphone adopte désormais la disposition d’une discussion, avec les outils de taille, de sélection et de nettoyage en haut, et affiche les grandes images nettes plutôt que floues.
 
 ### Corrections de bugs
 
 - Correction de l’indicateur de fin d’agent qui disparaissait puis réapparaissait.
 - Correction de l’impossibilité d’ouvrir Visualiser après que l’application a fonctionné longtemps.
 - Correction de souvenirs de discussions supprimées qui persistaient, de valeurs sensibles apparaissant dans la sortie et de comportements incohérents lors d’éditions répétées de documents ou avec des onglets de terminal partagés (#702).
+- Correction de la fermeture ou de la mise à jour de l’application qui supprimait les messages en attente dans la file et mettait en pause un objectif actif ; les deux reprennent désormais après le redémarrage (#705).
+- Correction des messages renvoyés dans la zone de saisie qui perdaient les pièces jointes portant le même nom ou mêlaient des détails d’image au texte.
 - Correction d’une entrée 0.0% qui apparaissait brièvement puis disparaissait dans la liste Contexte en laissant un espace vide.
 - Correction des éléments créés, modifiés ou supprimés dans Bots, Projets, Planifications, Webhooks ou Compétences sur téléphone qui n’apparaissaient pas sur PC (et inversement) avant de rouvrir la vue ; les changements apparaissent désormais aussitôt.
-- Correction des listes déroulantes du navigateur intégré impossibles à ouvrir ou à sélectionner, ainsi que de l’écran du téléphone qui saccadait sur une connexion lente ou gardait la page précédente après un changement d’onglet.
+- Correction des listes déroulantes du navigateur intégré impossibles à ouvrir ou à sélectionner, des adresses `localhost` et IP saisies dans la barre d’adresse qui échouaient car elles s’ouvraient en `https`, ainsi que de l’écran du téléphone qui saccadait sur une connexion lente ou gardait la page précédente après un changement d’onglet.
 - Correction des discussions qui s’arrêtaient sur une erreur après un changement de fournisseur, de compte ou de modèle en cours de conversation.
-- Correction des clés OpenAI API d’organisations non vérifiées qui échouaient sur les modèles de raisonnement.
+- Correction des clés OpenAI API d’organisations non vérifiées qui échouaient sur les modèles de raisonnement, et des fournisseurs personnalisés utilisant le point de terminaison compatible OpenAI de Google qui échouaient dès qu’un modèle Gemini utilisait un outil.
+- Correction du calcul erroné de certains coûts d’utilisation, notamment les recherches web, l’entrée audio, le mode rapide, les longues requêtes Grok Fast et les images créées avec un abonnement ChatGPT. Les montants passés dont l’historique révèle une erreur, comme des recherches web comptées deux fois ou un tarif incorrect, sont également corrigés en une fois.
 - Correction des touches du terminal illisibles dans le thème clair sur téléphone et du thème sombre qui ne s’appliquait pas à la zone de saisie mobile.
 - Correction de la position de lecture qui sautait au redimensionnement de la fenêtre, pendant la rédaction d’une longue réponse ou à la fin d’un outil ou d’une réponse, et du texte qui continuait de défiler après un léger défilement vers le haut pendant une réponse.
 - Correction du côté droit de la liste des sessions coupé dans une fenêtre étroite.
@@ -78,12 +82,13 @@ Cette version vous permet de personnaliser la zone de saisie sur PC et télépho
 - Correction des espaces vides à la place de la branche ou des fichiers au-dessus de la zone de saisie mobile au retour dans l’application ; les lectures interrompues par une coupure de connexion réessaient désormais au lieu d’afficher une erreur.
 - Correction de Visualiser sur téléphone qui ne s’ouvrait pas pendant que le PC calculait les modifications, recouvrait un autre panneau latéral ouvert à la fin d’une réponse, ou n’affichait ni image ni version sur la carte Visualiser dans les discussions mobiles.
 - Correction de l’impossibilité de modifier « Vue Markdown par défaut » dans Réglages → Général sur téléphone.
-- Correction du texte saisi qui chevauchait le chemin du dossier en début de ligne sous Windows après avoir déplacé un terminal vers un emplacement plus étroit ou redimensionné sa largeur.
+- Correction du terminal affiché tout en bas qui remontait lors d’un redimensionnement ou d’un changement de zoom, et du texte saisi qui chevauchait le chemin du dossier en début de ligne sous Windows après avoir déplacé un terminal vers un emplacement plus étroit ou redimensionné sa largeur.
 - Correction de plantages sous Windows après un traitement prolongé d’images (#699) et de l’arrêt du processus en arrière-plan lorsque Windows refuse de la mémoire pour un nouveau thread.
 - Correction d’un plantage au démarrage sur macOS 15 dans le processus en arrière-plan et des réponses ignorant la langue préférée de macOS, y compris au lancement depuis le Dock (#695).
-- Correction de Planifications qui n’affichait pas la prochaine heure d’exécution d’une planification tout juste enregistrée, et des horaires de commit dans l’historique de Contrôle de code source qui apparaissaient toujours en anglais.
+- Correction de Planifications qui n’affichait pas la prochaine heure d’exécution d’une planification tout juste enregistrée, des horaires de commit dans l’historique de Contrôle de code source qui apparaissaient toujours en anglais, et des particules coréennes ne correspondant pas à la prononciation du nom anglais qui les précède.
 - Correction des commandes `gh api` en lecture seule redirigées vers un autre programme qui demandaient une approbation de suppression (#697).
-- Correction des documents Word créés à partir de HTML qui laissaient un PDF de vérification dans le même dossier (#338).
+- Correction des documents Word créés à partir de HTML qui laissaient un PDF de vérification dans le même dossier, et des documents modifiés enregistrés sous un autre nom qui y laissaient une copie de travail (#338).
+- Correction des agents travaillant dans une copie séparée du projet qui ne démarraient pas lorsque ses dépendances ne pouvaient pas être installées.
 
 ## v1.5.9 - 2026-12-24
 

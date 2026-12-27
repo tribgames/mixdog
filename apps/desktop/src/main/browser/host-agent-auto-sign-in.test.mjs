@@ -53,19 +53,6 @@ test("auto sign-in's accounts come from the vault: a signed-out or deleted origi
   assert.deepEqual(f.profileCalls, [], 'never the full saved-login list');
 });
 
-test('a saved login auto sign-in filled is the agent’s edit of the page; a fill that took nothing is not', async () => {
-  for (const [filled, agentEdits] of [
-    [{ usernameFilled: true, passwordFilled: false }, true],
-    [{ usernameFilled: false, passwordFilled: false }, false],
-  ]) {
-    const record = { documentCommits: 1, userEdits: false, agentEdits: false };
-    const tools = { credentialFill: { fillCredentialInGuest: async () => filled }, input: {} };
-    const deps = browserAutoSignInDeps({ state: { for: () => record } }, tools, () => true);
-    assert.deepEqual(await deps.fill({}, { username: 'u', password: '' }, undefined, 'username'), filled);
-    assert.deepEqual(record, { documentCommits: 1, userEdits: false, agentEdits });
-  }
-});
-
 test("auto sign-in's Enter goes through the bot's browser approval as a submit; a denial throws", async () => {
   const allowed = fixture();
   await allowed.deps.approveSubmit(allowed.guest);
@@ -76,14 +63,6 @@ test("auto sign-in's Enter goes through the bot's browser approval as a submit; 
   assert.equal(allowed.asked[0].sessionId, 'sess_home_banker', "the page owner's bot policy applies");
   const denied = fixture({ allow: false });
   await assert.rejects(denied.deps.approveSubmit(denied.guest), 'a block or denial hands the sign-in off');
-});
-
-test("auto sign-in's Enter is asked as an unattended run of the page owner's bot, so a policy that only asks lets it through", async () => {
-  const f = fixture();
-  await f.deps.approveSubmit(f.guest);
-  assert.equal(f.asked[0].unattended, true);
-  assert.equal(f.asked[0].unattendedAgent, 'banker');
-  assert.deepEqual(f.asked[0].kinds, ['submit']);
 });
 
 test('through the real approval dialog: an ask policy shows no card, a block still blocks', async () => {

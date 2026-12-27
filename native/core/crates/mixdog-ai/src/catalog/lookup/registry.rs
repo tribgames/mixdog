@@ -94,11 +94,17 @@ fn parse(text: &str) -> Value {
     serde_json::from_str(text).expect("a static table")
 }
 
-/// `PRICING_OVERRIDES`: hand-verified rows in the LiteLLM row shape.
+/// `PRICING_OVERRIDES`: hand-verified rows in the LiteLLM row shape. The GPT Image rows are the engines' Standard rates of
+/// <https://developers.openai.com/api/docs/pricing#image-generation>, which has none for text they write.
 pub static PRICING_OVERRIDES: LazyLock<Value> = LazyLock::new(|| {
     parse(
         r#"{
-  "gemini-3-flash": {"litellm_provider": "gemini", "input_cost_per_token": 5e-7, "output_cost_per_token": 3e-6, "cache_read_input_token_cost": 5e-8, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
+  "gpt-image-2": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.5-sunburst": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.5-flare": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.6-sunburst": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.6-flare": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gemini-3-flash": {"litellm_provider": "gemini", "input_cost_per_token": 5e-7, "input_cost_per_audio_token": 1e-6, "output_cost_per_token": 3e-6, "cache_read_input_token_cost": 5e-8, "cache_read_input_audio_token_cost": 1e-7, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-3.1-pro": {"litellm_provider": "gemini", "input_cost_per_token": 2e-6, "input_cost_per_token_above_200k_tokens": 4e-6, "output_cost_per_token": 1.2e-5, "output_cost_per_token_above_200k_tokens": 1.8e-5, "cache_read_input_token_cost": 2e-7, "cache_read_input_token_cost_above_200k_tokens": 4e-7, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-4-neon": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-4-argon": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
@@ -123,27 +129,53 @@ pub static CURSOR_PRICING: LazyLock<Value> = LazyLock::new(|| {
     )
 });
 
+/// Dollars per web search `vendor` (its models.dev id) runs for the model; none for a vendor whose fee is not charged here.
+pub fn web_search_price(vendor: &str) -> Option<f64> {
+    match vendor {
+        // https://platform.claude.com/docs/en/about-claude/pricing#web-search-tool
+        "anthropic" => Some(0.01),
+        // https://developers.openai.com/api/docs/pricing#built-in-tools
+        "openai" => Some(0.01),
+        // https://docs.x.ai/developers/pricing#tools-pricing
+        "xai" => Some(0.005),
+        _ => None,
+    }
+}
+
+/// The vendor and its own model whose price, peak hours included, a relay's `id` costs: the relay's catalog row holds
+/// the off-peak rate alone.
+pub fn vendor_priced(provider: &str, id: &str) -> Option<(&'static str, &'static str)> {
+    match (provider, id) {
+        ("opencode-go" | "opencode-go-oauth", "deepseek-v4.1-flash") => Some(("deepseek", "deepseek-flash")),
+        ("opencode-go" | "opencode-go-oauth", "deepseek-v4-pro") => Some(("deepseek", "deepseek-v4-pro")),
+        _ => None,
+    }
+}
+
 /// A price multiple of a base SKU (`pricedVariant`).
 pub struct Variant {
     pub base: String,
     pub rate_multiplier: f64,
+    /// The multiple of the base's long-prompt rates, where it is another.
+    pub long_rate_multiplier: Option<f64>,
     pub row_multiplier: Option<&'static str>,
 }
 
 /// `pricedVariant(provider, id)`.
 pub fn priced_variant(provider: &str, id: &str) -> Option<Variant> {
     if provider == "grok-oauth" && id == "grok-4.7-build-fast" {
-        return Some(Variant { base: "grok-4.7".into(), rate_multiplier: 2.0, row_multiplier: None });
+        // https://docs.x.ai/developers/pricing#grok-47-fast-pricing-grok-build-only
+        return Some(Variant { base: "grok-4.7".into(), rate_multiplier: 2.0, long_rate_multiplier: Some(1.5), row_multiplier: None });
     }
     if provider != "vertex-ai" {
         return None;
     }
     if let Some(base) = id.strip_suffix("@regional") {
-        return Some(Variant { base: base.into(), rate_multiplier: 1.1, row_multiplier: Some("regionalUplift") });
+        return Some(Variant { base: base.into(), rate_multiplier: 1.1, long_rate_multiplier: None, row_multiplier: Some("regionalUplift") });
     }
     // A pinned version bills as its model when no row prices the version itself.
     let version = id.find('@').filter(|i| *i > 0)?;
-    Some(Variant { base: id[..id.len().min(version)].into(), rate_multiplier: 1.0, row_multiplier: None })
+    Some(Variant { base: id[..id.len().min(version)].into(), rate_multiplier: 1.0, long_rate_multiplier: None, row_multiplier: None })
 }
 
 pub(super) fn is_acp_antigravity(provider: &str) -> bool {
