@@ -1009,8 +1009,14 @@ async fn new_models_are_believed_from_a_rightly_signed_file_alone() {
     assert_eq!(models().await, ["claude-99-sample"]);
 
     catalogue::learn(["C:\\kimcorp\\plans", "kim corp", "kim@corp", "", &"a".repeat(101)].into_iter());
-    assert_eq!(catalogue::model("C:\\kimcorp\\plans").or(catalogue::model("kim corp")).or(catalogue::model("kim@corp")), None);
-    assert_eq!(catalogue::model("claude-99-sample"), None, "gone from the list");
+    let known = |name: &str| ["vertex-ai", "grok-oauth"].into_iter().find_map(|provider| catalogue::model(provider, name));
+    assert_eq!(known("C:\\kimcorp\\plans").or(known("kim corp")).or(known("kim@corp")), None);
+    assert_eq!(known("claude-99-sample"), None, "gone from the list");
+    let served = |provider: &str, asked: &str| catalogue::is_model(provider, "grok-4.7-build-fast", asked);
+    assert_eq!(
+        [served("grok-oauth", "grok-4-7"), served("grok-oauth", "grok-4-7-build-fast"), served("grok-oauth", "grok-4-6"), served("xai", "grok-4-7")],
+        [true, true, false, false]
+    );
 }
 
 #[tokio::test]
@@ -1046,7 +1052,16 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
         (row.role, row.provider, row.model, row.effort, row.turn) =
             ("reviewer".to_owned(), "openai-oauth".to_owned(), "gpt-5.5".to_owned(), String::new(), own("-other"))
     }));
-    for turn in ["turn-1".to_owned(), own("-turn"), own("-other")] {
+    // One search, served by the model and by its dearer variant.
+    for (model, tokens) in [("grok-4.7-build-fast", 600.0), ("grok-4.7", 400.0)] {
+        tally.add(counted(|row| {
+            (row.role, row.provider, row.model, row.turn) = ("web-search".to_owned(), "grok-oauth".to_owned(), model.to_owned(), own("-search"));
+            (row.tokens, row.usd) = (Some(tokens), Some(0.01));
+        }));
+    }
+    tally.add(counted(|row| (row.provider, row.model) = (own("-relay"), "grok-4.7-build-fast".to_owned())));
+    tally.add(counted(|row| (row.role, row.turn) = ("cycle1-agent".to_owned(), own("-cycle"))));
+    for turn in ["turn-1".to_owned(), own("-turn"), own("-other"), own("-search"), own("-cycle")] {
         tally.add(end(&turn, 9000.0));
     }
     let subscription = |name: &str| catalogue::provider(name);
@@ -1070,10 +1085,18 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     let code = code_rows(&[file(&own("-turn"), "a.rs", 30, 20), file(&own("-turn"), "a.kimcorp", 10, 0), file(&own("-other"), "b.py", 5, 5)], &tasks);
     let body: Value = serde_json::from_str(&tally.report(Some(&setup), plans, code).body()).unwrap();
     let run = |role: &str, provider: &str, model: &str, effort: &str| json!({ "role": role, "provider": provider, "model": model, "effort": effort, "requests": 1, "tokS": 50, "ttftMs": 700, "taskTokens": 1000, "taskUsd": 0.02, "taskMs": 9000 });
+    let mut search = run("web-search", "xai", "grok-4.7", "high");
+    search["requests"] = json!(2);
     let expected = json!({
         "v": 1,
         "measure": 3,
-        "models": [run("lead", "anthropic", "claude-opus-4-5", "high"), run("lead", "api", "gpt-5.5", "high"), run("reviewer", "openai", "gpt-5.5", "none")],
+        "models": [
+            run("lead", "anthropic", "claude-opus-4-5", "high"),
+            run("lead", "api", "gpt-5.5", "high"),
+            run("reviewer", "openai", "gpt-5.5", "none"),
+            search,
+            run("maintainer", "anthropic", "claude-opus-4-5", "high"),
+        ],
         "code": [
             { "role": "worker", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "auto": true, "lang": "rust", "written": 30, "kept": 20, "usd": 0.75, "ms": 6000 },
             { "role": "worker", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "auto": true, "lang": "other", "written": 10, "kept": 0, "usd": 0.25, "ms": 2000 },
@@ -1083,7 +1106,7 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
             { "provider": "anthropic", "tier": "max", "weekPct": 7, "usdPerPct": 3.1 },
             { "provider": "anthropic", "tier": "max", "weekPct": 58, "usdPerPct": 3.1 },
         ],
-        "providers": ["anthropic", "api", "local", "openai"],
+        "providers": ["anthropic", "api", "local", "openai", "xai"],
         "extensions": [{ "id": "git", "used": true }, { "id": "localProvider", "used": true }, { "id": "office", "used": false }, { "id": "voice", "used": true }],
         "connectors": [{ "id": "gmail", "used": false }, { "id": "notion", "used": true }],
     });

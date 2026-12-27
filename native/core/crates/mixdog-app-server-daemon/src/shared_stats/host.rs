@@ -211,7 +211,10 @@ pub(super) fn others(
         let first = if messages.len() == 1 { messages.start } else { middle - 1 };
         let Some((at, provider, model)) = (first..count).find_map(&mut read) else { continue };
         if messages.len() == 1 {
-            let of = |(_, route): &(i64, i64)| routes.get(route).is_some_and(|route| route.provider == provider && route.model == model);
+            let asked = model_key(&model);
+            let of = |(_, route): &(i64, i64)| {
+                routes.get(route).is_some_and(|route| route.provider == provider && catalogue::is_model(&provider, &route.model, &asked))
+            };
             let span = &made[requests];
             // Where the route was changed during the turn, the message may name another.
             let own = span.iter().rposition(of).or(span.len().checked_sub(1));

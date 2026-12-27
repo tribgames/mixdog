@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::FutureExt;
-use mixdog_agent::effort::model_key;
 use mixdog_app_protocol::v2::stats::StatsAwaits;
 use mixdog_core_base::maintenance::MaintenanceSchedule;
 use mixdog_core_base::maintenance::TaskOptions;
@@ -135,7 +134,7 @@ pub struct Made {
 pub struct Began {
     pub at: i64,
     pub turn: String,
-    /// Provider, [`model_key`] and effort of its requests; none where that was not kept.
+    /// Provider, [`mixdog_agent::effort::model_key`] and effort of its requests; none where that was not kept.
     pub sent: Option<(String, String, String)>,
 }
 
@@ -306,7 +305,7 @@ fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, rout
         let answered = !abandoned && row.request && !row.failed;
         return (!answered && !unused).then_some(Counted { role, turn, request: false, ..row });
     }
-    let sent = began.sent.as_ref().filter(|(provider, model, _)| *provider == row.provider && *model == model_key(&row.model));
+    let sent = began.sent.as_ref().filter(|(provider, model, _)| *provider == row.provider && catalogue::is_model(provider, &row.model, model));
     let effort = sent.map_or(row.effort, |(.., effort)| effort.clone());
     Some(Counted { role, turn, effort, ..row })
 }
@@ -816,7 +815,9 @@ impl House {
             if known
                 && state.day_of(last.at) == day
                 && let Some(Turn { at, role, provider, model, effort }) = self.app.turn(&session, checkpoint).await
-                && until[until.partition_point(|ran| ran.at < at)..].iter().all(|ran| ran.provider == provider && model_key(&ran.model) == model)
+                && until[until.partition_point(|ran| ran.at < at)..]
+                    .iter()
+                    .all(|ran| ran.provider == provider && catalogue::is_model(&provider, &ran.model, &model))
             {
                 since = at;
                 let (provider, model) = (last.provider.clone(), last.model.clone());

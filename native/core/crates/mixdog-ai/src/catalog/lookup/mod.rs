@@ -21,6 +21,7 @@ pub use registry::cursor_context_price;
 pub use registry::guess_context_window;
 pub use registry::models_dev_provider_id;
 pub use registry::priced_fast_elsewhere;
+pub use registry::priced_variant;
 pub use registry::seed_display_name;
 pub use registry::seed_roster;
 pub use registry::web_search_price;

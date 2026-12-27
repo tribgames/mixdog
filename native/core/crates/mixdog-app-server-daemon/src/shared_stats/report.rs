@@ -180,7 +180,7 @@ fn dollars(value: f64) -> f64 {
 }
 
 fn key_of(role: &str, provider: &str, model: &str, effort: &str, auto: bool) -> Option<Key> {
-    Some((catalogue::agent(role)?, catalogue::provider(provider), catalogue::model(model)?, catalogue::effort(effort)?, auto))
+    Some((catalogue::agent(role)?, catalogue::provider(provider), catalogue::model(provider, model)?, catalogue::effort(effort)?, auto))
 }
 
 fn sum(one: Option<f64>, other: Option<f64>) -> Option<f64> {

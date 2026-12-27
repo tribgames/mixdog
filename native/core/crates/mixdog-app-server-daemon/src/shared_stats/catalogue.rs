@@ -8,6 +8,10 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use mixdog_agent::effort::model_key;
+use mixdog_ai::catalog::priced_variant;
+use mixdog_core_config::config::hidden_agents::hidden_agent;
+use mixdog_core_config::config::hidden_agents::hidden_agents;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -81,8 +85,15 @@ fn find(list: &[&'static str], name: &str) -> Option<Id> {
     list.iter().find(|id| **id == name).map(|id| Id(id))
 }
 
+const MAINTAINER: Id = Id("maintainer");
+/// The app's hidden agents that do the Maintainer's work: they run under ids of their own.
+static MAINTAINS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let maintains = |name: &String| hidden_agent(name).is_some_and(|agent| agent["maintKey"] == "memory");
+    hidden_agents().into_iter().filter(maintains).collect()
+});
+
 pub fn agent(name: &str) -> Option<Id> {
-    find(&AGENTS, name)
+    find(&AGENTS, name).or_else(|| MAINTAINS.contains(name).then_some(MAINTAINER))
 }
 
 /// A request that carried no effort ran without one.
@@ -117,14 +128,20 @@ pub fn signed_in_as(subscription: Id) -> impl Iterator<Item = &'static str> {
     SUBSCRIPTIONS.iter().filter(move |(_, id)| *id == subscription.0).map(|(own, _)| *own)
 }
 
-/// The public model a served one is: by its own name, else without the route, window and date a provider adds to it.
-pub fn model(name: &str) -> Option<Id> {
+/// The public model a served one is: by its own name, else without the route, window and date a provider adds to it, else the
+/// one it is a [`priced_variant`] of.
+pub fn model(provider: &str, name: &str) -> Option<Id> {
     let new = NEW_MODELS.read().unwrap_or_else(PoisonError::into_inner);
     let known = |name: &str| {
         let name = name.to_lowercase();
         MODELS.get(name.as_str()).or_else(|| new.get(name.as_str())).map(|id| Id(id))
     };
-    known(name).or_else(|| known(&mixdog_ai::registry::accounting::normalize_served_model_id(name)))
+    known(name).or_else(|| known(&mixdog_ai::registry::accounting::normalize_served_model_id(name))).or_else(|| known(&priced_variant(provider, name)?.base))
+}
+
+/// Whether what served a request of the model with the [`model_key`] `asked` is that model, or a [`priced_variant`] of it.
+pub fn is_model(provider: &str, served: &str, asked: &str) -> bool {
+    model_key(served) == asked || priced_variant(provider, served).is_some_and(|variant| model_key(&variant.base) == asked)
 }
 
 /// Takes the public models a published file names as new, and no others, from here on. The file's signature was checked.
