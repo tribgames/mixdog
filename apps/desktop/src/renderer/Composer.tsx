@@ -1002,8 +1002,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const onTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
     sampleKeystrokePaint(composerPaintSamplePending);
-    const { inputType, isComposing } = event.nativeEvent as InputEvent;
-    if (typedInput(inputType)) followTyping(!isComposing && !inputType.includes('Composition'));
+    if (typedInput((event.nativeEvent as InputEvent).inputType)) followTyping(true);
     const value = event.currentTarget.value;
     draftRef.current = value;
     setDraft(value);

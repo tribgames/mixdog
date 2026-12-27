@@ -59,14 +59,6 @@
   initial-value: 0px;
 }
 
-/* Where the prompt rail and its list are centred (desktop/prompt-nav.css), resolved against the conversation before the
-   list reads it inside a container of its own. */
-@property --prompt-nav-centre {
-  syntax: "<length>";
-  inherits: true;
-  initial-value: 0px;
-}
-
 /* A transcript row's last measured height (transcript-list-geometry.ts), read
    by the row itself only (desktop/12-transcript.css). The live row rewrites it
    on every growth; inherited, each write restyled the whole reply subtree

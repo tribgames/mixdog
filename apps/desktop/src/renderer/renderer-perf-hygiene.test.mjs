@@ -192,6 +192,60 @@ function restylesAtEachKey(selector) {
     });
 }
 
+/** Every selector of the renderer's stylesheets that tests a :has(), with where it stands. */
+function hasSelectors() {
+  const found = [];
+  for (const name of fs.readdirSync(rendererDir, { recursive: true }).filter((file) => file.endsWith('.css'))) {
+    postcss.parse(fs.readFileSync(path.join(rendererDir, name), 'utf8')).walkRules((rule) => {
+      if (!rule.selector.includes(':has(')) return;
+      for (const selector of splitTopLevel(rule.selector))
+        found.push({ selector, at: `${name}:${rule.source.start.line} ${selector}` });
+    });
+  }
+  return found;
+}
+
+// A :has() on a box around a conversation that looks past its children marks every node of the conversation: Chromium
+// then climbs to the box at each node set in it, and restyles all it holds (850 elements at a key in a split pane).
+const AROUND_THE_CONVERSATION =
+  /^(?:html|body|:root|#root)(?![\w-])|\.(?:app-shell|desktop-body|main-panel|pane-split(?:-cell)?|pane-leaf|pane-cell|pane-surface-stack|pane-conversation-slot|persistent-pane-surface|workspace|conversation)(?![\w-])/;
+function looksThroughTheConversation(selector) {
+  return compounds(selector).some(({ compound }) => {
+    const [box, ...tests] = compound.split(':has(');
+    return (
+      AROUND_THE_CONVERSATION.test(box) &&
+      tests.some((rest) => {
+        let end = 0;
+        for (let depth = 1; depth > 0; end += 1) depth += { '(': 1, ')': -1 }[rest[end]] ?? 0;
+        return splitTopLevel(rest.slice(0, end - 1)).some(
+          (looked) => !looked.startsWith('>') || compounds(looked.slice(1).trim()).length > 1
+        );
+      })
+    );
+  });
+}
+
+test('no stylesheet looks through a whole pane with a :has() on a box around the conversation', () => {
+  for (const costly of [
+    '.pane-leaf:has(.pane-side-dock[data-expanded="true"])',
+    '.pane-leaf:has(> .pane-cell > .pane-side-dock[data-expanded="true"])',
+    'html:not([data-mixdog-mobile-tabs]) .pane-cell.is-focused:has(> .session-rail, .btw-card) > .pane-side-dock',
+  ])
+    assert.ok(looksThroughTheConversation(costly), costly);
+  for (const cheap of [
+    '.pane-leaf:has(> .pane-cell.is-focused)',
+    '.pane-cell:has(> .session-rail:not([hidden])) > .pane-side-dock:not([data-expanded="true"])',
+    '.conversation-find-anchor:has(.conversation-find-scope) > .terminal-find',
+  ])
+    assert.equal(looksThroughTheConversation(cheap), false, cheap);
+  assert.deepEqual(
+    hasSelectors()
+      .filter(({ selector }) => looksThroughTheConversation(selector))
+      .map(({ at }) => at),
+    []
+  );
+});
+
 test('no stylesheet restyles the composer at each key through a :has() on an element around its text field', () => {
   for (const costly of [
     '.composer-region:has(.btw-card) .composer',
@@ -208,17 +262,10 @@ test('no stylesheet restyles the composer at each key through a :has() on an ele
   ])
     assert.equal(restylesAtEachKey(cheap), false, cheap);
 
-  const found = [];
-  let tested = 0;
-  for (const name of fs.readdirSync(rendererDir, { recursive: true }).filter((file) => file.endsWith('.css'))) {
-    postcss.parse(fs.readFileSync(path.join(rendererDir, name), 'utf8')).walkRules((rule) => {
-      if (!rule.selector.includes(':has(')) return;
-      for (const selector of splitTopLevel(rule.selector)) {
-        tested += 1;
-        if (restylesAtEachKey(selector)) found.push(`${name}:${rule.source.start.line} ${selector}`);
-      }
-    });
-  }
-  assert.ok(tested > 200, `the renderer's stylesheets were read (${tested} selectors)`);
-  assert.deepEqual(found, []);
+  const tested = hasSelectors();
+  assert.ok(tested.length > 200, `the renderer's stylesheets were read (${tested.length} selectors)`);
+  assert.deepEqual(
+    tested.filter(({ selector }) => restylesAtEachKey(selector)).map(({ at }) => at),
+    []
+  );
 });

@@ -54,18 +54,15 @@ html[data-resizing="true"] webview {
 /* Monaco's fixed context view remains inside its leaf stacking context.
    Lift the focused leaf above sibling panes so their tab close buttons and
    chrome cannot paint through a menu that crosses a split boundary. */
-.pane-leaf:has(> .pane-cell.is-focused) {
+.pane-leaf:not([data-dock-expanded]):has(> .pane-cell.is-focused) {
   z-index: 4;
 }
 /* An expanded dock, browser or terminal is a fixed sheet over the whole main
    panel, but it stacks inside its leaf (isolation above): lift that leaf over
-   the split handles (5), or their hairline paints across the sheet. */
-.pane-leaf:has(
-  .pane-side-dock[data-expanded="true"],
-  .pane-side-dock-header[data-surface-expanded="true"],
-  .session-browser-surface-container[data-expanded="true"][data-parked="false"],
-  .session-terminal-surface-container[data-expanded="true"][data-parked="false"]
-) {
+   the split handles (5), or their hairline paints across the sheet. A flag the
+   dock sets (useExpandedDock), not a :has() below the cell: with one, Chromium
+   restyled the whole pane at every key typed and every word streamed in it. */
+.pane-leaf[data-dock-expanded] {
   z-index: 6;
 }
 .pane-resize-handle {

@@ -1,4 +1,4 @@
-import { useInsertionEffect, useLayoutEffect, useSyncExternalStore } from 'react';
+import { type RefObject, useInsertionEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 
 /** `name` on the root while `on`, for a stylesheet that would otherwise test
  *  the whole document with :has(). Set before any layout effect of the commit
@@ -32,17 +32,20 @@ function tellExpanded(): void {
   for (const listener of [...expandedListeners]) listener();
 }
 
-/** Counts a pane dock while it is expanded over the main panel. */
-export function useExpandedDock(expanded: boolean): void {
+/** Counts a pane dock while it is expanded over the main panel, and marks the split leaf that holds it. */
+export function useExpandedDock(expanded: boolean, host: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     if (!expanded) return undefined;
+    const leaf = host.current?.closest('.pane-leaf');
+    leaf?.setAttribute('data-dock-expanded', '');
     expandedDocks += 1;
     tellExpanded();
     return () => {
+      leaf?.removeAttribute('data-dock-expanded');
       expandedDocks -= 1;
       tellExpanded();
     };
-  }, [expanded]);
+  }, [expanded, host]);
 }
 
 /** Whether a dock, terminal or browser is expanded over the main panel: every other pane's dock lies under it. */

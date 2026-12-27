@@ -826,7 +826,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     openNow
   );
   const dockExpanded = expanded && openNow && !mobileSheet;
-  useExpandedDock(dockExpanded);
+  useExpandedDock(dockExpanded, hostRef);
   const hostStyle =
     expandedHostStyle(dockExpanded, expandedRect) ?? (bottom && openNow ? { height: dockHeight } : undefined);
   const heightDrag = useDockHeightDrag({
