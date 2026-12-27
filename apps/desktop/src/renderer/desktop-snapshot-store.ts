@@ -19,7 +19,6 @@ const URGENT_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = [
   'toolApproval',
   'queued',
   'toasts',
-  'uiOpenRequest',
   'setupUiRequest',
   'setupChanged',
 ];
@@ -55,7 +54,6 @@ const CHROME_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = [
   'busy',
   'commandBusy',
   'toasts',
-  'uiOpenRequest',
   'setupUiRequest',
   'setupChanged',
 ];

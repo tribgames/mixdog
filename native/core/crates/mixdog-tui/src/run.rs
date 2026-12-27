@@ -593,7 +593,7 @@ mod tests {
         let (store, conn) = runtime.block_on(async {
             let net = Arc::new(MockNetwork::default());
             let feed = SessionStore::new_feed();
-            let connect_with = connect_options(net.clone(), &feed);
+            let connect_with = connect_options(net.clone());
             let opening = tokio::spawn(async move {
                 let client = connect(connect_with).await.expect("connected");
                 SessionStore::open(Arc::new(client), feed, StoreOptions::default()).await.expect("opened")

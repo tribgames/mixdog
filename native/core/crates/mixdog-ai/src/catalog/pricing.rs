@@ -15,9 +15,11 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use super::lookup::AUDIO_KEYS;
+use super::lookup::DATED_PRICING;
 use super::lookup::Obj;
 use super::lookup::RATE_KEYS;
 use super::lookup::models_dev_provider_id;
+use super::lookup::priced_fast_elsewhere;
 use super::lookup::web_search_price;
 use super::service::CatalogService;
 use crate::service::admin_route::jnum;
@@ -131,6 +133,7 @@ pub struct Media {
     pub input_image_tokens: f64,
     pub output_image_tokens: f64,
     pub output_video_tokens: f64,
+    /// The pieces made, pictures or songs: the catalogues state both prices per image.
     pub images: f64,
     pub seconds: f64,
     pub resolution: Option<String>,
@@ -292,6 +295,35 @@ fn section<'a>(meta: &'a Obj, key: &str, empty: &'a Obj) -> &'a Obj {
     meta.get(key).filter(|v| truthy(Some(v))).and_then(Value::as_object).unwrap_or(empty)
 }
 
+/// `meta` with the rates in force at `ts` where the model has dated ones ([`DATED_PRICING`]); a price asked without a time is that of now.
+fn of_its_day(mut meta: Obj, ts: Option<f64>) -> Obj {
+    let Some(dated) = meta.shift_remove(DATED_PRICING) else { return meta };
+    let at = ts.unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64);
+    let from = |entry: &Value| entry["from"].as_f64().unwrap_or(f64::INFINITY);
+    let begun = dated.as_array().into_iter().flatten().filter(|entry| from(entry) <= at);
+    let Some(dated) = begun.max_by(|a, b| from(a).total_cmp(&from(b))) else { return meta };
+    if let Some(rates) = dated["rates"].as_object() {
+        // What the day's rates do not state (audio apart, long prompts) the model does not have on that day.
+        for key in AUDIO_KEYS.into_iter().chain(["fastPricing", "ultrafastPricing", "flexPricing"]) {
+            meta.shift_remove(key);
+        }
+        meta.extend(rates.clone());
+        meta.insert("pricingSource".into(), Value::from("override"));
+    }
+    if let Some(times) = dated["cacheWriteTimes"].as_f64() {
+        let with_write = |set: &mut Obj| {
+            if let Some(input) = num(set, "inputCostPerM") {
+                set.insert("cacheWriteCostPerM".into(), jnum(input * times));
+            }
+        };
+        with_write(&mut meta);
+        for tier in ["fastPricing", "ultrafastPricing", "flexPricing"] {
+            meta.get_mut(tier).and_then(Value::as_object_mut).into_iter().for_each(with_write);
+        }
+    }
+    meta
+}
+
 /// `ratesForPrompt`: the base rates, replaced by each crossed tier's.
 fn rates_for_prompt(meta: &Obj, prompt_tokens: f64) -> [Option<f64>; 4] {
     let mut out = RATE_KEYS.map(|key| num(meta, key));
@@ -363,6 +395,9 @@ fn round6(value: f64) -> f64 {
     mixdog_js::math::to_fixed(value, 6).parse().unwrap_or(value)
 }
 
+/// 2026-08-16T16:00:00Z: <https://api-docs.deepseek.com/news/news260813>.
+const PEAK_HOURS_SINCE: f64 = 1_786_896_000_000.0;
+
 /// UTC weekday 1..=5 at 01:00-04:00 or 06:00-10:00 (DeepSeek's published
 /// peak window); an unrepresentable time is not peak, as an invalid Date.
 fn is_peak(ts: f64) -> bool {
@@ -374,7 +409,7 @@ fn is_peak(ts: f64) -> bool {
 }
 
 impl PricingCatalog {
-    /// `pricingCatalogRevisionSync()`: changes whenever any price may.
+    /// `pricingCatalogRevisionSync()`: changes whenever any price may; its first number counts the changes of the prices and rules written here.
     pub fn revision(&self) -> String {
         let (litellm_at, models_dev_at) = self.service.warm_stamps().unwrap_or_default();
         self.revision_of(litellm_at, models_dev_at)
@@ -411,9 +446,9 @@ impl PricingCatalog {
             .collect();
         let shared = self.service.shared_quotas.load();
         let text = if shared.is_empty() {
-            stringify(&json!([2, litellm_at, models_dev_at, aliases]))
+            stringify(&json!([3, litellm_at, models_dev_at, aliases]))
         } else {
-            stringify(&json!([2, litellm_at, models_dev_at, aliases, &**shared]))
+            stringify(&json!([3, litellm_at, models_dev_at, aliases, &**shared]))
         };
         Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -445,7 +480,7 @@ impl PricingCatalog {
         let foreign = provider == "grok-oauth" && selected != args.model && !known(selected) && known(&args.model);
         let selected = if foreign { &args.model } else { selected };
         let pricing_model = self.service.with_lookup(|lookup| lookup.pricing_model(provider, selected));
-        let meta = self.service.sync_meta(&pricing_model, provider);
+        let meta = self.service.sync_meta(&pricing_model, provider).map(|meta| of_its_day(meta, args.ts));
 
         let mut provenance = Obj::new();
         provenance.insert("requestedModel".into(), requested.map_or(Value::Null, Value::from));
@@ -507,7 +542,8 @@ impl PricingCatalog {
         let premium_tier = if reported_premium { reported_tier.unwrap_or("") } else { sent_tier };
         // Anthropic fast mode is a flat 2x on fast-capable Opus; every other
         // premium request needs the model's published Fast/Priority rates.
-        let anthropic_fast = premium && premium_tier == "fast" && self.service.supports_anthropic_fast_mode(&pricing_model);
+        let anthropic_fast =
+            premium && premium_tier == "fast" && (self.service.supports_anthropic_fast_mode(&pricing_model) || priced_fast_elsewhere(&pricing_model));
         let empty = Obj::new();
         let rate_meta: &Obj = if reported_tier == Some("flex") || (reported_tier.is_none() && sent_tier == "flex") {
             section(&meta, "flexPricing", &empty)
@@ -525,10 +561,10 @@ impl PricingCatalog {
             return unpriced(provenance, "request-boundaries-unavailable");
         }
         let mut multiplier = 1.0;
-        // DeepSeek's schedule is UTC. Without an exact time (legacy sessions) the list rate stays.
+        // DeepSeek's schedule is UTC. A legacy record gets it from the day it began; a day's sum has no hour and keeps the list rate.
         if let Some(off_peak) = num(&meta, "offPeakMultiplier").filter(|m| *m != 0.0)
             && let Some(ts) = args.ts.filter(|t| t.is_finite())
-            && !args.historical
+            && (!args.historical || (!args.historical_aggregate && ts >= PEAK_HOURS_SINCE))
             && !is_peak(ts)
         {
             multiplier *= off_peak;

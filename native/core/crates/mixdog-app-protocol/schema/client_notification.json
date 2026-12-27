@@ -1974,7 +1974,7 @@
       "type": "object"
     },
     "SetupDeclinedParams": {
-      "description": "`setup/declined`, from a Desktop window: it was told the setup change `id` (its conversation's `setupUiRequest`) but does not show that conversation, so it will not claim it. The core answers the change once every window it told has declined or closed.",
+      "description": "`setup/declined`, from a Desktop window: it was told the setup change `id` (its conversation's `setupUiRequest`) but does not show that conversation, so it will not claim it. The core answers the change once every window it told has declined or closed. A page to open is declined the same way, from a paired phone too.",
       "properties": {
         "id": {
           "type": "string"

@@ -12,9 +12,9 @@ use mixdog_app_server_client::Target;
 use mixdog_app_server_client::connect;
 use mixdog_app_server_client::ws::WsConnector;
 
+use crate::reducer::SessionReducer;
 use crate::store::SessionStore;
 use crate::store::StoreError;
-use crate::store::StoreFeed;
 use crate::store::StoreOptions;
 
 /// The connection's target: the one local (or tunnelled) core.
@@ -32,17 +32,17 @@ pub fn client_info() -> ClientInfo {
 }
 
 /// An interactive client: every pending approval reaches it, whether or not it views the session that asked (an approval of an agent
-/// session is answered from the terminal too).
+/// session is answered from the terminal too), and it opens the pages the setup tool asks for.
 pub fn capabilities() -> InitializeCapabilities {
-    InitializeCapabilities { approvals_inbox: Some(true), ..InitializeCapabilities::default() }
+    InitializeCapabilities { approvals_inbox: Some(true), open_pages: Some(true), ..InitializeCapabilities::default() }
 }
 
-/// The options a store's client is connected with: `connector`, the session fold observing `feed` as the thread reducer, the default
-/// ladder and the wall clock.
-pub fn connect_options(connector: Arc<dyn Connector>, feed: &Arc<StoreFeed>) -> ConnectOptions {
+/// The options a store's client is connected with: `connector`, the session fold as the thread reducer, the default ladder and the
+/// wall clock.
+pub fn connect_options(connector: Arc<dyn Connector>) -> ConnectOptions {
     ConnectOptions {
         capabilities: capabilities(),
-        thread_reducer: Some(feed.reducer()),
+        thread_reducer: Some(Arc::new(SessionReducer)),
         ..ConnectOptions::new(Target { id: TARGET.to_owned() }, connector, client_info())
     }
 }
@@ -50,7 +50,7 @@ pub fn connect_options(connector: Arc<dyn Connector>, feed: &Arc<StoreFeed>) -> 
 /// Connects over `connector` and opens the session `options` describe.
 pub async fn connect_with(connector: Arc<dyn Connector>, options: StoreOptions) -> Result<SessionStore, StoreError> {
     let feed = SessionStore::new_feed();
-    let client = connect(connect_options(connector, &feed)).await?;
+    let client = connect(connect_options(connector)).await?;
     SessionStore::open(Arc::new(client), feed, options).await
 }
 

@@ -967,6 +967,10 @@ mod tests {
         async fn request(&self, _: &ThreadId, _: &Value) -> Result<mixdog_core_agents::setup::DesktopAnswer, mixdog_tools::orch::util::PortError> {
             Ok(mixdog_core_agents::setup::DesktopAnswer::Done(Value::Null))
         }
+
+        async fn open(&self, _: &ThreadId, _: &str) -> bool {
+            false
+        }
     }
     #[async_trait]
     impl AutomationAdmin for Quiet {

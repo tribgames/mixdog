@@ -1421,11 +1421,12 @@ async fn lyria_composes_from_words_and_pictures_and_keeps_the_lyrics_it_wrote() 
     let song = json!({"steps": [{"type": "model_output", "content": [
         {"type": "text", "text": " [Verse]\nSleep now "},
         {"type": "audio", "data": b64(b"ID3"), "mime_type": "audio/mpeg"}
-    ]}]});
+    ]}], "usage": {"total_input_tokens": 9, "total_output_tokens": 7}});
     let http = Http::with(vec![answer(200, song), answer(200, json!({"steps": [{"type": "model_output", "content": [{"type": "text", "text": "no"}]}]}))]);
     let audio =
         gemini_audio::generate_audio(&http, "gk", "lyria-3.5-clip", "a lullaby", &json!({}), &list(vec![reference("/9j/AA==")]), &cancel()).await.unwrap();
     assert_eq!((audio.bytes.as_slice(), audio.mime.as_str(), audio.lyrics.as_deref()), (&b"ID3"[..], "audio/mpeg", Some("[Verse]\nSleep now")));
+    assert_eq!(audio.usage, Some(json!({"inputTokens": 9, "outputTokens": 7, "images": 1})), "billed by the song");
     let sent = http.sent();
     assert_eq!(sent[0].headers.last(), Some(&("Api-Revision".to_owned(), "2026-05-20".to_owned())));
     assert_eq!(

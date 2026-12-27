@@ -99,6 +99,8 @@ pub enum DesktopAnswer {
 #[async_trait]
 pub trait SetupDesktop: Send + Sync {
     async fn request(&self, thread: &ThreadId, args: &Value) -> Result<DesktopAnswer, PortError>;
+    /// Opens the page `target` in the app that shows `thread`; whether one opened it.
+    async fn open(&self, thread: &ThreadId, target: &str) -> bool;
 }
 
 /// `rt.setVoiceEnabled`: the runtime toggle the Built-in card also uses (enabling installs any
@@ -165,24 +167,24 @@ const SAVED_LOGIN_SWITCHES: [(&str, &str); 2] = [("browserAutoSignIn", "Auto log
 const OPEN_TARGETS: [(&str, &str); 21] = [
     ("settings", "Desktop: Settings (Ctrl+,) · TUI: /setting"),
     ("providers", "Desktop: Settings → Providers · TUI: /providers"),
-    ("model", "Desktop: session header model picker · TUI: /model"),
-    ("websearch", "Desktop: Workflows → Web Search · TUI: /websearch"),
-    ("workflow", "Desktop: Workflows · TUI: /workflow"),
-    ("agents", "Desktop: Workflows → Agents · TUI: /agents"),
+    ("model", "Desktop: model picker beside the message field · TUI: /model"),
+    ("websearch", "Desktop: Workflow → Built-in agents → Web Search · TUI: /websearch"),
+    ("workflow", "Desktop: Workflow · TUI: /workflow"),
+    ("agents", "Desktop: Workflow → Agents · TUI: /agents"),
     ("outputstyle", "Desktop: Settings → Harness configuration → Output style · TUI: /OutputStyle"),
     ("theme", "Desktop: Settings → Theme · TUI: /theme"),
     ("profile", "Desktop: Settings → General → Profile · TUI: /profile"),
-    ("autoclear", "Desktop: Settings → Context · TUI: /autoclear"),
-    ("memory", "Desktop: Extensions tab → Built-in (Memory); core memories under Projects → project → Memories · TUI: /memory"),
+    ("autoclear", "Desktop: Settings → Context → Auto-clear · TUI: /autoclear"),
+    ("memory", "Desktop: Extensions → Extensions tab → Memory; core memories under Projects → project → Instructions · TUI: /memory"),
     ("mcp", "Desktop: Extensions → Connectors tab · TUI: /mcp"),
     ("skills", "Desktop: Skills (activity rail) · TUI: /skills"),
     ("plugins", "Desktop: Extensions → Extensions tab (plugins that bring MCP servers: Connectors tab → Custom connectors) · TUI: /plugins"),
     ("update", "Desktop: Settings → System → Update · TUI: /update"),
     ("usage", "Desktop: /usage in the composer · TUI: /usage"),
-    ("doctor", "Desktop: Settings → System → Doctor, or /doctor in the composer · TUI: /doctor"),
+    ("doctor", "Desktop: Settings → System → Diagnostics, or /doctor in the composer · TUI: /doctor"),
     ("context", "Desktop: /context in the composer · TUI: /context"),
     ("developer", "Desktop: Settings → Developer options · TUI: /setting → Developer"),
-    ("voice", "Desktop: Extensions tab → Built-in (Voice) · TUI: /setting → Voice"),
+    ("voice", "Desktop: Extensions → Extensions tab → Voice · TUI: /setting → Voice"),
     ("connection", "Desktop only: Settings → Connection"),
 ];
 
@@ -408,7 +410,6 @@ pub struct SetupService {
     owners: HashMap<&'static str, Arc<dyn SetupActions>>,
     settings: Option<Settings>,
     output_styles: Option<OutputStyles>,
-    ui: Option<Arc<dyn SetupUiSurface>>,
     readers: HashMap<&'static str, Arc<dyn StatusReader>>,
 }
 
@@ -486,12 +487,6 @@ impl SetupService {
         self
     }
 
-    /// The session's UI, for `open` (without it nothing is ever attached).
-    pub fn with_ui(mut self, ui: Arc<dyn SetupUiSurface>) -> Self {
-        self.ui = Some(ui);
-        self
-    }
-
     /// Serves `set_output_style`.
     pub fn with_output_styles(mut self, styles: OutputStyles) -> Self {
         self.output_styles = Some(styles);
@@ -511,7 +506,7 @@ impl SetupService {
         desktop: Arc<dyn SetupDesktop>,
         voice: Arc<dyn SetupVoice>,
     ) -> Self {
-        Self { tool_modules, config, callers, desktop, voice, owners: HashMap::new(), settings: None, output_styles: None, ui: None, readers: HashMap::new() }
+        Self { tool_modules, config, callers, desktop, voice, owners: HashMap::new(), settings: None, output_styles: None, readers: HashMap::new() }
     }
 
     /// Registers the actions an owner serves; a name this service serves itself is refused.
@@ -704,11 +699,7 @@ impl SetupService {
             let names: Vec<&str> = OPEN_TARGETS.iter().map(|(name, _)| *name).collect();
             return Err(invalid("target", format!("target must be one of {}", names.join(", "))));
         };
-        let session = !call.thread.as_str().is_empty();
-        let handled = match &self.ui {
-            Some(ui) if session => ui.open(call.thread, command).await,
-            _ => false,
-        };
+        let handled = !call.thread.as_str().is_empty() && self.desktop.open(call.thread, command).await;
         let note = if handled {
             "The attached app navigated to this surface; the user completes the step there.".to_owned()
         } else {

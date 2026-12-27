@@ -380,13 +380,7 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
   const inherit = useSuccessors({ leaf, title, refreshSessions, onGoOn: goOn, setError });
   const commandSurface = useCommandSurface(sessionId, inherit);
   useSetupChangeAnnouncer(null, sessionId, subscribeShownLanes);
-  useAppUiOpenRequest({
-    uiOpenRequest: null,
-    sessionId,
-    openConversationCommandSurface: commandSurface.open,
-    openSettings: askSettings,
-    subscribeSessionLanes: subscribeShownLanes,
-  });
+  useAppUiOpenRequest({ openConversationCommandSurface: commandSurface.open, openSettings: askSettings });
   const askedSurface = surfaceAsked(given);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each asking comes with a handover of its own
   useEffect(() => {

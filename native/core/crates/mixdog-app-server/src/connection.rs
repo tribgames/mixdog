@@ -38,6 +38,8 @@ pub(crate) struct Session {
     pub(crate) host: Option<HostCapabilities>,
     /// `capabilities.modelProxy`: serves `model/proxy/execute` with its own accounts.
     pub(crate) model_proxy: bool,
+    /// `capabilities.openPages`: answers a `setup/hostRequest` that asks for a page.
+    pub(crate) open_pages: bool,
     /// The connection is the socket of a desktop window (the transport's window record), not the desktop's own
     /// connection: a view of the desktop, which neither registers with the boot coordinator nor counts as the
     /// desktop being on.

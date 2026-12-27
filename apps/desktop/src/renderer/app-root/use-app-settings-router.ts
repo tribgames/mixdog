@@ -30,7 +30,7 @@ export interface UseAppSettingsRouterOptions {
   trackSidebarPanelModule: (name: string, promise: Promise<unknown>) => void;
   setSettingsSection: ReturnType<typeof useAppShellPanels>['setSettingsSection'];
 
-  uiOpenRequest: Snapshot['uiOpenRequest'];
+  focusSession?: (sessionId: string) => void;
   sessionId: Snapshot['sessionId'];
   openConversationCommandSurface: ReturnType<typeof useAppShellPanels>['openConversationCommandSurface'];
   setupUiRequest: Snapshot['setupUiRequest'];
@@ -45,7 +45,7 @@ export function useAppSettingsRouter({
   mountSidebarPanel,
   trackSidebarPanelModule,
   setSettingsSection,
-  uiOpenRequest,
+  focusSession,
   sessionId,
   openConversationCommandSurface,
   setupUiRequest,
@@ -110,13 +110,7 @@ export function useAppSettingsRouter({
     ]
   );
 
-  useAppUiOpenRequest({
-    uiOpenRequest,
-    sessionId,
-    openConversationCommandSurface,
-    openSettings,
-    subscribeSessionLanes: subscribeSetupLanes,
-  });
+  useAppUiOpenRequest({ focusSession, openConversationCommandSurface, openSettings });
 
   useSetupDesktopRequest(setupUiRequest, sessionId, window.mixdogDesktop, subscribeSetupLanes);
   useSetupChangeAnnouncer(setupChanged, sessionId, subscribeSetupLanes);
