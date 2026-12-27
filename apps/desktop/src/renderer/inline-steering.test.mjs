@@ -170,6 +170,8 @@ async function mountSendPane(t, { queuedAtSubmit = false } = {}) {
   const bubble = (id) => view.rows.find((row) => row._tag === 'UserMessage' && String(row.item.id) === id);
   return { view, host, show, shape, banded, bubble };
 }
+
+const finished = [prompt, { kind: 'assistant', id: 'a0', text: 'Done.' }];
 const sentRow = { kind: 'user', id: 'sub-1', text: 'next step' };
 
 test("a New task draft's follow-up the new session queues shows once, as its steering bubble below the running reply", async (t) => {
@@ -198,6 +200,22 @@ test("a New task draft's follow-up the new session queues shows once, as its ste
   assert.equal(pane.view.rows[1].item.id, 'a1', 'the running reply stays under its own prompt');
   assert.equal(pane.bubble('sub-2').item.steer, 'pending', 'the follow-up is the queued message, with its actions');
   assert.equal(pane.view.clock, 0, 'the follow-up does not run a submit clock of its own');
+});
+
+test('a refused start takes the bubble and its band back out; the transcript is as before the send', async (t) => {
+  const pane = await mountSendPane(t);
+  await pane.show({ settledItems: finished });
+  const before = pane.shape();
+  let sending;
+  await act(async () => {
+    sending = pane.view.actions.composerSubmit('next step', { id: 'sub-1' });
+  });
+  assert.ok(pane.banded());
+  await act(async () => {
+    pane.host.reply(false);
+    await sending;
+  });
+  assert.deepEqual(pane.shape(), before, 'no bubble, no band: the core shows no row for a refused start');
 });
 
 test("a queued message keeps its bubble when another device's row lands, until its own row", async (t) => {

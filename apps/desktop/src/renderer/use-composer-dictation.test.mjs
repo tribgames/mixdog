@@ -674,6 +674,24 @@ test('a conversation leaving the screen releases its mic and takes no key', asyn
   });
 });
 
+test('a take still opening the mic when its conversation hides is discarded with the stream', async () => {
+  await withDictation({}, async (ctx) => {
+    let starting;
+    await act(async () => {
+      starting = ctx.hook.toggleDictation();
+    });
+    assert.equal(ctx.hook.dictationState, 'preparing');
+    await ctx.place({ surfaceActive: false });
+    assert.equal(ctx.hook.dictationState, 'idle');
+    await act(async () => {
+      ctx.resolveMic(ctx.stream);
+      await starting;
+    });
+    assert.equal(ctx.track.stopped, 1, 'the late stream is released at once');
+    assert.equal(ctx.recorders.length, 0, 'no recorder starts off screen');
+  });
+});
+
 test('turning voice off discards a live take and prevents a new mic request', async () => {
   await withDictation({}, async (ctx) => {
     await ctx.openMic();

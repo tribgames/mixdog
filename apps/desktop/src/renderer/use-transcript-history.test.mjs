@@ -78,6 +78,36 @@ test('tail windows page older history from transcriptHasOlder, one page per publ
   }
 });
 
+test('a window the host restarted from a shorter tail pages again, with no item ceiling', async () => {
+  const env = installHistoryDom();
+  const { requests } = env;
+  const root = createRoot(document.getElementById('root'));
+  const Reader = ({ count, hasOlder }) =>
+    React.createElement('button', { type: 'button', onClick: useTranscriptHistory('a', count, hasOlder) }, 'Earlier');
+  const render = (count, hasOlder) =>
+    act(async () => {
+      root.render(React.createElement(Reader, { count, hasOlder }));
+    });
+  const earlier = () => act(async () => document.querySelector('button').click());
+  try {
+    await render(20_000, true);
+    await earlier();
+    assert.equal(requests[0].limit, 20_064, 'deep history keeps paging');
+    await act(async () => requests[0].resolve(true));
+    // The page never landed: the host answered a whole window as a fresh tail.
+    await render(512, true);
+    await earlier();
+    assert.equal(requests[1].limit, 576, 'the shorter tail pages again at once');
+    // Restarted while a page was in flight: its ACK does not block the next.
+    await render(300, true);
+    await act(async () => requests[1].resolve(true));
+    await earlier();
+    assert.equal(requests[2].limit, 364);
+  } finally {
+    await restoreHistoryDom(env, root);
+  }
+});
+
 test('a first window that does not fill the pane loads older history without a scroll', async () => {
   const env = installHistoryDom();
   const { requests } = env;

@@ -134,3 +134,14 @@ test('the rows in view rest at their final boxes: a body in view still to parse,
   entry.tick(32);
   assert.equal(entry.revealed(), true, 'shown in the frame they settle');
 });
+
+test("a reader's scroll in this visit owns the position: a visit off its end is revealed", async (t) => {
+  let gesture = false;
+  const entry = mount(t, { pinned: true, scrollHeight: 300, hasScrollGesture: () => gesture });
+  await entry.settleCommit();
+  entry.tick(16);
+  assert.equal(entry.revealed(), false, 'the end pin has not placed the tail');
+  gesture = true;
+  entry.tick(32);
+  assert.equal(entry.revealed(), true);
+});

@@ -584,6 +584,53 @@ test('on a paired device the remote shim delivers pending browser approvals as r
   }
 });
 
+test('an approval answered on another device flashes "<action> · Allowed from <device>" above the composer, both ways', async () => {
+  const { conversationIslandFlash } = await import('./use-conversation-approvals.tsx');
+  const email = { id: 'm1', kind: 'outbound', outbound: { category: 'email' } };
+  const fromDesktop = conversationIslandFlash(
+    { approval: email, outcome: { approved: true, device: 'DESKTOP-7' } },
+    null,
+    'Pixel 9'
+  );
+  assert.match(fromDesktop.key, /^retired:/);
+  assert.equal(fromDesktop.text, 'Send an email · Allowed from DESKTOP-7');
+  const fromPhone = conversationIslandFlash(
+    { approval: email, outcome: { approved: false, device: 'Pixel 9' } },
+    null,
+    'DESKTOP-7'
+  );
+  assert.equal(fromPhone.text, 'Send an email · Denied from Pixel 9');
+  // Answered on this PC (device ''): the same one line, briefly, without a device.
+  const shell = { id: 's1', kind: 'approval', name: 'shell', args: { command: 'ls' } };
+  assert.equal(
+    conversationIslandFlash({ approval: shell, outcome: { approved: true, device: '' } }, null, 'DESKTOP-7').text,
+    'Run a command · Allowed'
+  );
+  assert.equal(
+    conversationIslandFlash({ approval: shell, outcome: { approved: false, device: '' } }, null, null).text,
+    'Run a command · Denied'
+  );
+  // A request that timed out unanswered says so, on any device.
+  assert.equal(
+    conversationIslandFlash(
+      { approval: shell, outcome: { approved: false, device: '', expired: true } },
+      null,
+      'DESKTOP-7'
+    ).text,
+    'Run a command · Expired'
+  );
+});
+
+test('the flash glyph matches the outcome: a deny is never drawn with the allow check', async () => {
+  const { conversationIslandFlash } = await import('./use-conversation-approvals.tsx');
+  const shell = { id: 's1', kind: 'approval', name: 'shell', args: { command: 'ls' } };
+  const glyph = (outcome) => conversationIslandFlash({ approval: shell, outcome }, null, 'DESKTOP-7').icon;
+  assert.equal(glyph({ approved: true, device: '' }), 'check');
+  assert.equal(glyph({ approved: false, device: '' }), 'close-small');
+  assert.equal(glyph({ approved: false, device: 'Pixel 9' }), 'close-small');
+  assert.equal(glyph({ approved: false, device: '', expired: true }), 'clock');
+});
+
 test('a browser card offers 거부 · 항상 허용 · 이번만 허용; one asked every time has no 항상 허용 and says so, a payment reads as a payment', async () => {
   const api = desktop();
   const host = createRoot(doc.getElementById('host'));

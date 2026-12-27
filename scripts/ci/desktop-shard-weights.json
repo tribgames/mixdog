@@ -98,6 +98,7 @@
         "src/main/browser/auto-sign-in.slow.test.mjs": 4674,
         "src/main/ssh/remote-trimmed-bundle.slow.test.mjs": 4102,
         "src/renderer/approval-takeover.slow.test.mjs": 3921,
+        "src/renderer/composer-ime-send.slow.test.mjs": 3766,
         "src/renderer/studio-reference-pictures.slow.test.mjs": 3535,
         "src/renderer/agent-chat-mode.slow.test.mjs": 3380,
         "src/renderer/editor-surface.slow.test.mjs": 2794,

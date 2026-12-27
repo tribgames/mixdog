@@ -57,6 +57,29 @@ function assertFinishedTurnStands(view, finishedTurn, when) {
   assert.equal(view.reads, 1, `${when}: and is not read again`);
 }
 
+test('an end that names a reply still arriving closes no earlier reply of its turn', async (t) => {
+  const view = await mountPane(t);
+  const first = { kind: 'assistant', id: 'first', text: 'I will check.', at: 1_500 };
+  const tool = {
+    kind: 'tool',
+    id: 'tool',
+    name: 'read',
+    args: { file_path: 'a.ts' },
+    result: 'ok',
+    completedAt: 2_000,
+  };
+  const arriving = { ...reply, streaming: true };
+  await view.render({ items: [prompt, first, tool], busy: true, liveItem: arriving, activityAt: 1_000 });
+  const footers = () => view.rows.filter((row) => row.completion).map((row) => row.item.id);
+  assert.deepEqual(footers(), []);
+  // The end names the final reply, which has not settled: the first reply does not take its footer.
+  await view.render({ items: [prompt, first, tool, done], busy: true, liveItem: arriving, activityAt: 1_000 });
+  assert.deepEqual(footers(), [], 'no footer above the tool');
+  assert.equal(view.rows.at(-1)._tag, 'Thinking');
+  await view.render({ items: [prompt, first, tool, done, reply], busy: false });
+  assert.deepEqual(footers(), ['reply']);
+});
+
 test('a reply that settles after the end that names it stays in its turn, under its footer', async (t) => {
   const view = await mountPane(t);
   const shape = () => view.rows.map((row) => [row._tag, row.turnKey, Boolean(row.completion)]);

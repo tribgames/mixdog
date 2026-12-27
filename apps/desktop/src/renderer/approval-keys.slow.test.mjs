@@ -503,3 +503,33 @@ test('desktop: a composer holding a draft keeps focus and the card answers no ke
     row.remove();
   }
 });
+
+test('desktop: a card in another pane leaves the focused empty composer of the typing pane alone', async () => {
+  const doc = dom.window.document;
+  const paneA = doc.createElement('section');
+  paneA.className = 'pane-leaf conversation';
+  const row = doc.createElement('div');
+  row.className = 'composer-input-row';
+  const input = doc.createElement('textarea');
+  row.append(input);
+  paneA.append(row);
+  doc.body.append(paneA);
+  try {
+    input.focus();
+    // The card mounts in the harness root, inside pane B's .conversation.
+    const c = card({ ...comment, id: 'tp1' });
+    const ui = await mount(c.element);
+    try {
+      assert.equal(doc.activeElement, input, 'pane A keeps the caret');
+      await settle();
+      await ui.key('Escape', {}, input);
+      await ui.key('Enter', {}, input);
+      assert.deepEqual(c.decisions, [], 'the card answers no key from there');
+    } finally {
+      await ui.done();
+    }
+    assert.equal(doc.activeElement, input);
+  } finally {
+    paneA.remove();
+  }
+});

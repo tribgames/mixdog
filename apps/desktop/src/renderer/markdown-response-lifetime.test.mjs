@@ -223,6 +223,30 @@ test('a non-fenced streaming tail crossing the 64 KiB cap stays visible instead 
   assert.equal(worker.sent.length, sentBeforeCap, 'no new live parse work dispatched past 64 KiB');
 });
 
+test('a nonempty prior tail AST growing past the 64 KiB cap shows current tail text instead of freezing on the stale partial AST', async (t) => {
+  const { document, render } = await mount(t);
+  await render('Start', true);
+  assert.equal(document.querySelector('p')?.textContent, 'Start', 'initial tail AST renders Start');
+
+  const extended = `Start ${'x'.repeat(70_003)}`;
+  assert.equal(extended.length, 70_009);
+  await render(extended, true);
+  const plain = document.querySelector('p.markdown-plain');
+  assert.ok(plain, 'capped tail replaces stale partial AST with current tail text');
+  assert.equal(plain.textContent.length, extended.length, 'full 70,009-char tail is visible');
+  assert.equal(
+    document.querySelector('[data-transcript-pending]'),
+    null,
+    'no pending marker once live parse is capped'
+  );
+
+  const outerAtCap = document.querySelector('.markdown-unit');
+  const extendedMore = `${extended} tail`;
+  await render(extendedMore, true);
+  assert.equal(document.querySelector('.markdown-unit'), outerAtCap, 'subsequent capped chunks update in place');
+  assert.equal(document.querySelector('p.markdown-plain')?.textContent.length, extendedMore.length);
+});
+
 test('a reply whose page parser throws in the commit that shows it renders its text instead of failing the render', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   installFakeMarkdownWorker(t);

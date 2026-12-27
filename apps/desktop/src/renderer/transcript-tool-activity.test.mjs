@@ -73,6 +73,53 @@ test('desktop activity keeps failures visible and suppresses image marker bodies
   assert.equal(image.hasDetails, false);
 });
 
+test("a restored turn whose core row carries its completions is cut by them even when a result quotes the next task's envelope", async () => {
+  const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
+  const { toolActivitySummaryParts } = await import('./transcript-tool-core.ts');
+  const envelope = (id, status, summary, result = '') =>
+    [
+      '<task-notification>',
+      `<task-id>${id}</task-id>`,
+      `<status>${status}</status>`,
+      `<summary>${summary}</summary>`,
+      ...(result ? ['<result>', result, '</result>'] : []),
+      '</task-notification>',
+    ].join('\n');
+  const bad = envelope('t1', 'failed', 'Agent "fix" failed: boom');
+  // The first result quotes the envelope of the very next completion: the text alone cannot tell it from the real one.
+  const ok = envelope('t0', 'completed', 'Agent "rev" completed', `see\n${bad}`);
+  const shell = envelope('t2', 'completed', 'Shell task completed (exit 0): npm test');
+  const envelopes = [ok, bad, shell];
+  const content = envelopes.join('\n');
+  const surfaces = ['agent', 'agent', 'shell'];
+  const statuses = ['completed', 'failed', 'completed'];
+  let at = 0;
+  const completions = envelopes.map((text, index) => {
+    const entry = {
+      executionId: `t${index}`,
+      surface: surfaces[index],
+      status: statuses[index],
+      start: at,
+      end: at + text.length,
+    };
+    at = entry.end + 1;
+    return entry;
+  });
+  const item = (details) => ({
+    type: 'userMessage',
+    id: 'u1',
+    content: [{ type: 'text', text: content }],
+    details: { source: 'task-notification', ...details },
+    meta: { at: 5, ext: { execution: { id: 't0', surface: 'agent', status: 'completed' } } },
+  });
+  const rows = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'], completions }));
+  assert.equal(rows.length, 3, 'one card per completion');
+  assert.equal(toolActivitySummaryParts(mergeToolRows(rows)).label, '2 agent replies, 1 command finished');
+  // The same row without the data is cut at the quoted envelope: the first card ends early and the quoted one stands as t1's.
+  const old = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'] }));
+  assert.notDeepEqual(old, rows);
+});
+
 test('a live tool call that fails with empty output stays visible instead of vanishing once stored', async () => {
   const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
   const prompt = { kind: 'user', id: 'u-fail', text: 'run check' };

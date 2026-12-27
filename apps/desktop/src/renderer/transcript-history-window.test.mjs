@@ -112,6 +112,54 @@ test('a page still on its way when the reader jumps to the latest reply is dropp
   assert.equal(await pager.earlier(), 'paged', 'paging resumes afterwards');
 });
 
+test('a host without positional reads, or a vanished boundary row, never strands the reader', async () => {
+  const live = { items: [{ id: 'a' }, { id: 'b' }], hasOlder: true };
+  const without = new TranscriptHistoryPager(
+    's',
+    () => undefined,
+    () => live,
+    () => {}
+  );
+  assert.equal(await without.earlier(), 'unsupported');
+  const rejecting = new TranscriptHistoryPager(
+    's',
+    () => async () => {
+      throw new Error('unknown method');
+    },
+    () => live,
+    () => {}
+  );
+  assert.equal(await rejecting.earlier(), 'unsupported');
+  const old = new TranscriptHistoryPager(
+    's',
+    () => async () => ({ items: [], hasOlder: false, hasNewer: false, unsupported: true }),
+    () => live,
+    () => {}
+  );
+  assert.equal(await old.earlier(), 'unsupported');
+  const { read } = historyHost([{ id: 'x' }, { id: 'a' }, { id: 'b' }]);
+  const pager = new TranscriptHistoryPager(
+    's',
+    () => read,
+    () => live,
+    () => {}
+  );
+  assert.equal(await pager.earlier(), 'paged');
+  assert.deepEqual(
+    pager.window.items.map((item) => item.id),
+    ['x', 'a', 'b']
+  );
+  // Compaction removed the row: back to the live tail.
+  const gone = new TranscriptHistoryPager(
+    's',
+    () => historyHost([]).read,
+    () => live,
+    () => {}
+  );
+  assert.equal(await gone.earlier(), 'idle');
+  assert.equal(gone.window, null);
+});
+
 // The client holds the newest 32 of 96 rows and reads the 64 older ones; the movement is made while the read is in flight.
 const row = (i) => ({ id: `row_${i}`, kind: 'assistant', text: `r${i}` });
 const allRows = Array.from({ length: 96 }, (_, i) => row(i));
