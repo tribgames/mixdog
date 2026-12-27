@@ -833,14 +833,6 @@ html:not([data-mixdog-mobile-tabs])
 .turn-status.interrupted {
   color: var(--mx-text-muted);
 }
-/* Context compaction is a timeline event, not an action. */
-.compaction-divider {
-  color: var(--mx-text-muted);
-}
-.compaction-divider svg {
-  color: var(--mx-text-muted);
-  filter: none;
-}
 
 /* ── Route menu drill-down (narrow surfaces) ────────────────────────────────
    A phone has no room for a second column beside the sheet, and the stacked

@@ -26,7 +26,6 @@ import {
   toolActivityFirstText,
   toolActivityInline,
 } from './transcript-tool-format';
-import { uiTimeUnit } from './ui-format';
 
 export { toolActivityCleanOutput, toolActivityIsCompleted, toolActivityStripInstructions };
 
@@ -308,13 +307,11 @@ export function toolActivityShellFailureLabel(facts: { exit: string; reason: str
   return toolActivityOutcome(t('Failed'), code, '', reason);
 }
 
-/** "시간 초과 · 1.5초": how the app, or a signal, ended a command the app waited for. */
+/** "시간 초과 · 5초": how the app, or a signal, ended a command the app waited for. */
 export function toolActivityRunEndLabel(end: ShellRunEnd): string {
   if (end.cancelled) return toolStatusLabel('cancelled');
   if (!end.timeoutMs) return toolActivityCompact([t('Failed'), end.signal]);
-  const limit =
-    end.timeoutMs < 60_000 ? toolActivityNoteTime(`${end.timeoutMs / 1000}s`) : formatElapsed(end.timeoutMs);
-  return toolActivityCompact([toolStatusLabel('timeout'), limit]);
+  return toolActivityCompact([toolStatusLabel('timeout'), formatElapsed(end.timeoutMs)]);
 }
 
 /** A non-zero exit, a timeout or a signal makes a finished task a failure even
@@ -399,12 +396,11 @@ export function toolActivityLocalizeTaskList(text: string): string {
 
 const NOTE_UNIT_MS: Record<string, number> = { h: 3_600_000, m: 60_000, s: 1_000 };
 
-/** A time as the app writes it into a note (`4.6s`, `2m 5s`, `5m`), in the active language. */
+/** A time as the app writes it into a note (`4.6s`, `2m 5s`, `5m`), in the active language and whole seconds; '' under one. */
 export function toolActivityNoteTime(text: string): string {
-  const seconds = /^(\d+(?:\.\d+)?)s$/.exec(text);
-  if (seconds) return uiTimeUnit(Number(seconds[1]), 'second');
-  const parts = [...text.matchAll(/(\d+)([hms])/g)];
-  return formatElapsed(parts.reduce((ms, [, count, unit]) => ms + Number(count) * NOTE_UNIT_MS[unit], 0)) || text;
+  const parts = [...text.matchAll(/(\d+(?:\.\d+)?)([hms])/g)];
+  if (parts.length === 0) return text;
+  return formatElapsed(parts.reduce((ms, [, count, unit]) => ms + Number(count) * NOTE_UNIT_MS[unit], 0));
 }
 
 /** What is left to say of a `task` cancel once its row names the task: nothing when it is done, else what still runs.
@@ -423,8 +419,7 @@ type ToolActivityBackgroundTask = {
   command: string;
   /** A finished shell task. */
   completion: boolean;
-  meta: string;
-  /** `meta` without the task's id. */
+  id: string;
   state: string;
   body: string;
   /** The task left nothing to read: `body` is the failure in words, or empty. */
@@ -451,7 +446,7 @@ export function toolActivityBackgroundTask(text: string): ToolActivityBackground
   return {
     command: parsed.command,
     completion: parsed.shellSummary,
-    meta: toolActivityCompact([state, shortTaskId(parsed.taskId)]),
+    id: shortTaskId(parsed.taskId),
     state,
     body: toolActivityFailureBody(parsed.bodyText, parsed.error, failureHint),
     silent: !toolActivityFailureBody(parsed.bodyText, parsed.error, ''),

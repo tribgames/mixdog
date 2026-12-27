@@ -552,23 +552,31 @@ function githubSubject(args: Record<string, unknown>, fallback: string): string 
 
 const WEB_SCHEME = /\bhttps?:\/\/(?:www\.)?/g;
 
-/** "Navigate · example.com/a (tab capcheck)": the action, its devtools
- *  operation, the page or element it acted on, and the tab. */
+/** A path by its last name, an address without its scheme: the details and the tooltip hold the whole. */
+export function toolActivityPathName(path: string): string {
+  if (/^https?:\/\//.test(path)) return path.replace(WEB_SCHEME, '');
+  return (
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || path
+  );
+}
+
+/** "Navigate · example.com/a": the action, its devtools operation and the page it acted on; the element and the tab,
+ *  ids of the browser's own, stand in the details. */
 function browserSubject(args: Record<string, unknown>, fallback: string): string {
   const action = toolActivityFirstText(args, 'action');
   if (!action) return localizeActionSubject(args, fallback.replace(WEB_SCHEME, ''));
   const operation = toolActivityFirstText(args, 'operation');
-  const target = toolActivityInline(toolActivityFirstText(args, 'url', 'ref', 'selector'), 300).replace(WEB_SCHEME, '');
-  const tab = toolActivityFirstText(args, 'tab');
-  const subject = toolActivityCompact([
+  return toolActivityCompact([
     toolActivityActionLabel(action),
     operation ? toolActivityActionLabel(operation) : '',
-    target,
+    toolActivityInline(toolActivityFirstText(args, 'url'), 300).replace(WEB_SCHEME, ''),
   ]);
-  return tab ? `${subject} (${t('Tab {{value0}}', { value0: tab })})` : subject;
 }
 
-/** "Window · Close · hwnd:0x1020076": the action, then its one target. */
+/** "Window · Close · Notepad": the action, then the app it names; a window's or an element's id stands in the details. */
 function computerSubject(args: Record<string, unknown>, fallback: string): string {
   const action = toolActivityFirstText(args, 'action');
   if (!action) return localizeActionSubject(args, fallback);
@@ -577,7 +585,7 @@ function computerSubject(args: Record<string, unknown>, fallback: string): strin
   return toolActivityCompact([
     toolActivityActionLabel(action),
     detail ? toolActivityActionLabel(detail) : '',
-    toolActivityInline(toolActivityFirstText(args, 'ref', 'window_id', 'app'), 300),
+    toolActivityInline(toolActivityFirstText(args, 'app'), 300),
   ]);
 }
 
@@ -587,28 +595,20 @@ function clippedText(value: string): string {
   return value.length > SUBJECT_TEXT_MAX ? `${value.slice(0, SUBJECT_TEXT_MAX - 1)}…` : value;
 }
 
-/** "Add · tabs": the memory op, and what was saved, looked up or deleted. */
+/** "Add · tabs": the memory op, and what was saved or looked up. */
 function memorySubject(args: Record<string, unknown>): string {
-  const id = toolActivityFirstText(args, 'id');
   return toolActivityCompact([
     toolActivityActionLabel(toolActivityFirstText(args, 'op', 'action')),
-    id ? `#${id}` : '',
     clippedText(toolActivityInline(toolActivityFirstText(args, 'summary', 'text', 'query', 'value', 'key', 'name'))),
   ]);
 }
 
-/** A recall names its ids and queries; its result limit is a knob, not the work. */
+/** A recall names its queries; its result limit is a knob, not the work. */
 function recallSubject(args: Record<string, unknown>): string {
-  const ids = (Array.isArray(args.id) ? args.id : [args.id])
-    .filter((id) => id != null && String(id).trim())
-    .map((id) => String(id).trim());
-  return toolActivityCompact([
-    ids.map((id) => `#${id}`).join(', '),
-    toolActivityOneOrCount(toolActivityValues(args.query ?? args.text ?? args.input), 'query', toolActivityQuoted),
-  ]);
+  return toolActivityOneOrCount(toolActivityValues(args.query ?? args.text ?? args.input), 'query');
 }
 
-/** "Generate image · a.png", "Cancel · j1": the media action, the kind it names and what it acted on. */
+/** "Generate image · a.png", "Cancel · Video": the media action, the kind it names and the file it acted on. */
 function mediaSubject(args: Record<string, unknown>): string {
   const action = toolActivityFirstText(args, 'action').toLowerCase();
   const kind = toolActivityFirstText(args, 'kind').toLowerCase();
@@ -620,18 +620,17 @@ function mediaSubject(args: Record<string, unknown>): string {
   return toolActivityCompact([
     generated ? generated() : toolActivityActionLabel(action),
     kindLabel,
-    toolActivityFirstText(args, 'path', 'job', 'job_id', 'id'),
+    toolActivityPathName(toolActivityFirstText(args, 'path')),
   ]);
 }
 
-/** "Scan · biome · src": the tidy action, its engines and paths. */
+/** "Scan · src": the tidy action and its paths. */
 function tidySubject(args: Record<string, unknown>): string {
   const action = toolActivityFirstText(args, 'action').toLowerCase();
   return toolActivityCompact([
     // A fix writes only when it is applied; otherwise it reports the change plan.
     toolActivityActionLabel(action === 'fix' && args.apply !== true ? 'preview' : action),
-    toolActivityStringList(args.engines).join(', '),
-    toolActivityOneOrCount(toolActivityStringList(args.paths), 'path'),
+    toolActivityOneOrCount(toolActivityStringList(args.paths), 'path', toolActivityPathName),
   ]);
 }
 
@@ -846,36 +845,24 @@ function readSubject(args: Record<string, unknown>, path: string): string {
   return readTarget(path, args.offset, args.limit);
 }
 
-function grepSubject(args: Record<string, unknown>): string {
-  return toolActivityCompact([
-    toolActivityOneOrCount(toolActivityValues(args.pattern ?? args.query), 'pattern', toolActivityQuoted),
-    toolActivityOneOrCount(toolActivityValues(args.path), 'path'),
-    args.glob ? toolActivityInline(args.glob) : '',
-  ]);
-}
+// A search says what it looks for; where it looks stands in the details.
+const grepSubject = (args: Record<string, unknown>): string =>
+  toolActivityOneOrCount(toolActivityValues(args.pattern ?? args.query), 'pattern');
 
-function globSubject(args: Record<string, unknown>): string {
-  return toolActivityCompact([
-    toolActivityOneOrCount(toolActivityValues(args.pattern ?? args.glob), 'pattern'),
-    toolActivityOneOrCount(toolActivityValues(args.path), 'path'),
-  ]);
-}
+const globSubject = (args: Record<string, unknown>): string =>
+  toolActivityOneOrCount(toolActivityValues(args.pattern ?? args.glob), 'pattern');
 
-function findSubject(args: Record<string, unknown>): string {
-  return toolActivityCompact([
-    toolActivityOneOrCount(toolActivityValues(args.query ?? args.fuzzy), 'query', toolActivityQuoted),
-    toolActivityOneOrCount(toolActivityValues(args.path), 'path'),
-  ]);
-}
+const findSubject = (args: Record<string, unknown>): string =>
+  toolActivityOneOrCount(toolActivityValues(args.query ?? args.fuzzy), 'query');
 
-/** "Definition · run", "Overview · src/a.ts": the mode, which the row's title leaves out, and its targets. */
+/** "Definition · run", "Overview · a.ts": the mode, which the row's title leaves out, and what it asks about. */
 function codeGraphSubject(args: Record<string, unknown>): string {
-  const mode = toolActivityActionLabel(toolActivityInline(args.mode ?? args.action ?? ''));
-  const targets = toolActivityCompact([
-    toolActivityOneOrCount(toolActivityValues(args.symbols ?? args.symbol), 'symbol'),
-    toolActivityOneOrCount(toolActivityValues(args.files ?? args.file ?? args.path), 'file'),
+  return toolActivityCompact([
+    toolActivityActionLabel(toolActivityInline(args.mode ?? args.action ?? '')),
+    toolActivityOneOrCount(toolActivityValues(args.symbols ?? args.symbol), 'symbol') ||
+      toolActivityOneOrCount(toolActivityValues(args.files ?? args.file ?? args.path), 'file', toolActivityPathName) ||
+      toolActivityInline(args.query, 300),
   ]);
-  return toolActivityCompact([mode, targets || toolActivityQuoted(args.query)]);
 }
 
 /** "n.ts · Create": a patch that only adds, only deletes or only checks says so after its target. */
@@ -888,10 +875,14 @@ function patchSubject(args: Record<string, unknown>, target: string): string {
   return toolActivityCompact([target, operation]);
 }
 
+/** What the call says its command does, else the command; the text of a script is no name for it. */
 function commandSubject(args: Record<string, unknown>): string {
   const commands = toolActivityValues(args.commands ?? args.command);
   if (commands.length > 1) return toolActivityTargetCount('command', commands.length);
-  return toolActivityInline(toolActivityCommand(args), 1_000);
+  const described = toolActivityInline(toolActivityFirstText(args, 'description'), 300);
+  if (described) return described;
+  const command = toolActivityCommand(args);
+  return command.includes('\n') ? '' : toolActivityInline(command, 1_000);
 }
 
 /** The row verb already says "Questions": the subject is what was asked. */
@@ -941,26 +932,16 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
   ],
   [
     ['web_search', 'web_search_call', 'search_query', 'image_query'],
-    (args) =>
-      toolActivityOneOrCount(
-        toolActivityValues(args.query ?? args.queries ?? args.keywords),
-        'query',
-        toolActivityQuoted
-      ),
+    (args) => toolActivityOneOrCount(toolActivityValues(args.query ?? args.queries ?? args.keywords), 'query'),
   ],
+  // Its questions are paragraphs, which the details hold.
+  [['explore'], () => ''],
   [
     ['web_fetch', 'fetch'],
     (args, _path, fallback) =>
       toolActivityOneOrCount(toolActivityValues(args.url ?? args.urls ?? args.uri), 'URL', (value) =>
-        toolActivityInline(value, 1_000)
+        toolActivityInline(value, 1_000).replace(WEB_SCHEME, '')
       ) || fallback,
-  ],
-  [
-    ['load_tool'],
-    (args, _path, fallback) => {
-      const names = [...toolActivityValues(args.names), ...toolActivityValues(args.select)];
-      return names.join(', ') || fallback;
-    },
   ],
   [['skill', 'skill_execute', 'skill_view', 'skills_list', 'use_skill', 'update_plan'], () => ''],
   // An id or a tag, which the arguments do not tell apart (`namedTask`).
@@ -982,7 +963,7 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
   [['todo'], todoSubject],
   [['react'], (args) => toolActivityFirstText(args, 'emoji')],
   [['handoff_user'], handoffSubject],
-  // "주문 처리 흐름", "mockup.html", "shots/home.png": the tab's title, else
+  // "주문 처리 흐름", "mockup.html", "home.png": the tab's title, else
   // what the call acted on. The arguments arrive as the unwrapped `input`
   // (the action rides beside it), so an action shows only when flat.
   [
@@ -992,7 +973,7 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
   [['setup', 'office'], (args, _path, fallback) => localizeActionSubject(args, fallback)],
 ]);
 
-/** "Rename session: Fix login", "Fork into new session", "Set project · C:\repo":
+/** "Rename session: Fix login", "Fork into new session", "Set project · repo":
  *  the session tool's action as a short label, with what it acted on. */
 function sessionSubject(args: Record<string, unknown>, fallback: string): string {
   const action = toolActivityFirstText(args, 'action').toLowerCase();
@@ -1010,7 +991,7 @@ function sessionSubject(args: Record<string, unknown>, fallback: string): string
     case 'fork':
       return t('Fork into new session');
     case 'set-project':
-      return toolActivityCompact([t('Set project'), path]);
+      return toolActivityCompact([t('Set project'), toolActivityPathName(path)]);
     case 'favorite':
       return args.value === false ? t('Remove from favorites') : t('Add to favorites');
     case 'archive':
@@ -1079,9 +1060,9 @@ export function visualizeRowSubject(action: string, args: Record<string, unknown
   const subject =
     toolActivityFirstText(args, 'label') ||
     (content ? toolActivityFirstText(content, 'title') : '') ||
-    toolActivityOneOrCount(toolActivityValues(args.targets), 'path') ||
+    toolActivityOneOrCount(toolActivityValues(args.targets), 'path', toolActivityPathName) ||
     tabTitle ||
-    toolActivityFirstText(args, 'output') ||
+    toolActivityPathName(toolActivityFirstText(args, 'output')) ||
     (kind ? visualizeInlineKindLabel(kind) : '');
   return toolActivityCompact([visualizeActionLabel(action), subject]);
 }
@@ -1138,8 +1119,15 @@ export function toolActivityFieldLabel(key: string, normalizedName = ''): string
   if (normalizedName === 'shell' && key === 'interactive') return t('Asks you');
   const labels: Record<string, string> = {
     api_key: t('API key'),
+    glob: t('Files'),
     include_noise: t('Include ignored'),
+    note: t('Details'),
+    paths: t('Path'),
+    ref: t('Element path'),
+    selector: t('Element path'),
+    targets: t('Path'),
     timeout_ms: t('Timeout'),
+    window_id: t('Window'),
   };
   if (labels[key]) return labels[key];
   const text = key
@@ -1244,16 +1232,18 @@ const TOOL_REPRESENTED_KEYS = byToolName<readonly string[]>([
   ],
   [['git_stage'], ['files', 'paths']],
   [['worktree'], ['action', 'worktree_action']],
-  [['github', 'setup', 'tidy', 'office', 'computer', 'media'], ['action']],
-  [['visualize'], ['action', 'targets', 'tab', 'output', 'label', 'content']],
-  // The row's subject already names the page / element the call acted on.
+  [['github', 'setup', 'tidy', 'office', 'media'], ['action']],
+  [['computer'], ['action', 'operation', 'kind', 'app']],
+  [['todo'], ['op']],
+  [['visualize'], ['action', 'tab', 'output', 'label', 'content']],
+  // The row's subject already names the page the call acted on.
   [
     ['browser', 'browser_devtools'],
-    ['action', 'url', 'uri', 'ref', 'selector'],
+    ['action', 'url', 'uri'],
   ],
-  [['grep'], ['pattern', 'query', 'path', 'glob']],
-  [['glob'], ['pattern', 'glob', 'path']],
-  [['find'], ['query', 'fuzzy', 'path']],
+  [['grep'], ['pattern', 'query']],
+  [['glob'], ['pattern', 'glob']],
+  [['find'], ['query', 'fuzzy']],
   [
     ['list', 'ls'],
     ['path', 'dir', 'cwd'],
@@ -1298,10 +1288,7 @@ const TOOL_REPRESENTED_KEYS = byToolName<readonly string[]>([
       'topK',
     ],
   ],
-  [
-    ['code_graph'],
-    ['mode', 'action', 'symbols', 'symbol', 'query', 'files', 'file', 'path', 'body', 'limit', 'depth', 'cwd'],
-  ],
+  [['code_graph'], ['mode', 'action', 'symbols', 'symbol', 'query', 'body', 'limit', 'depth', 'cwd']],
   [['cwd'], ['action', 'type', 'path', 'cwd', 'dir']],
   [['session'], ['action', 'title', 'path']],
   [['list_mcp_resources', 'list_mcp_resource_templates'], ['server']],

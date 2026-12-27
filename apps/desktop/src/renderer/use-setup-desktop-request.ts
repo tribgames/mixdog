@@ -142,7 +142,7 @@ function assertAppearanceInput(
   )
     throw new Error('toolActivityExpansion must be collapsed, commands or all');
   if (input.replyStyle !== undefined) {
-    if (!isReplyStyle(input.replyStyle)) throw new Error('replyStyle must be concise, full or answer');
+    if (!isReplyStyle(input.replyStyle)) throw new Error('replyStyle must be concise or full');
     hostMethod(api, 'writeReplyStyle');
   }
   if (input.composerStyle !== undefined && !PRESET_IDS.includes(String(input.composerStyle) as PresetId))

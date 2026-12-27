@@ -1,6 +1,7 @@
 // Stretches of a long working session, recorded, played again as they went: the same events at the same distances, with
 // made-up words of the recorded lengths. What stands on screen while the end is followed only ever goes up, on every
-// frame: each row, and each paragraph, list item and line inside one, which can move while its row stands.
+// frame, but for room under it that closes: each row, and each paragraph, list item and line inside one, which can move
+// while its row stands.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchSwitchBrowser, openSwitchPage } from './test-support/session-switch-rig.mjs';
@@ -111,6 +112,9 @@ const STRETCHES = {
   ],
 };
 
+/** When, in ms, the room kept for a turn that does not come closes under the rows, which come down with it. */
+const CLOSES = { 'a message waits, and the next turn starts long after the end': [4000, 4400] };
+
 /** Plays `stretch` and reads every frame after its layout: whatever came down, with the frame's time and how far. */
 function play(stretch, given) {
   const { core } = window.rig;
@@ -203,7 +207,9 @@ for (const [where, dpr, options, expansion] of SURFACES) {
         { calls: CALLS, printed: PRINTED }
       );
       assert.ok(frames > 200, `${label}: every frame is read (${frames})`);
-      if (came.length > 0) found[label] = came.slice(0, 6);
+      const [from, to] = CLOSES[label] ?? [0, 0];
+      const other = came.filter((said) => Number.parseInt(said, 10) < from || Number.parseInt(said, 10) > to);
+      if (other.length > 0) found[label] = other.slice(0, 6);
     }
     assert.deepEqual(found, {});
     assert.deepEqual(p.errors, []);

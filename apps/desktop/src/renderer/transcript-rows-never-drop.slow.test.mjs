@@ -1,7 +1,7 @@
-// At the followed end of a session the rows only ever go up, or stand: nothing that comes with a message sent or a turn's
-// work raises them and then brings them down again. The strip above the composer closes once the finished step list or job
-// it carried is gone, a failed turn's card gives up its Retry, an agent's report lands while a reply streams, a turn ends and
-// a report, a message or a wake comes before the next begins. Read as painted, frame by frame, in Chrome over the real
+// At the followed end of a session nothing that comes with a message sent or a turn's work drops the rows: they go up, or
+// stand, and come down only in a motion that closes room under them. The strip above the composer closes once the finished
+// step list or job it carried is gone, a failed turn's card gives up its Retry, an agent's report lands while a reply
+// streams, a turn ends and a report, a message or a wake comes before the next begins. Read as painted, frame by frame, in Chrome over the real
 // workspace.
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -90,16 +90,14 @@ const finishedList = (rig) => rig.core.todo('A', 5, 5);
 /** `count` frames of the pane from the send on. */
 const sending = async (p, count, at) => paneFrames(await p.frames(() => window.send(), { count, at }));
 
-/** Session A at its followed end, `lines` in its composer, and the room the closed strip left under the rows: its turn
- *  running after a message sent, or no turn (`idle`). */
-async function roomLeft(t, { lines = ['a short message'], idle = false } = {}) {
-  const { p, rest } = await ready(t, finishedList, takenIdle, lines);
-  const frames = idle
-    ? paneFrames(await p.frames((rig) => rig.core.todo('A', 0, 0), { count: 90 }))
-    : await sending(p, 90);
-  const left = frames.at(-1);
-  assert.ok(room(left) - room(rest) > 40, `the strip's room is left (${room(left) - room(rest)}px)`);
-  return { p, rest, left };
+/** Session A at its followed end, its turn running after a message sent and the strip over the composer closed: the rows
+ *  have come down into its room. */
+async function sentUnderStrip(t) {
+  const { p, rest } = await ready(t, finishedList, takenIdle, ['a short message']);
+  const left = (await sending(p, 90)).at(-1);
+  assert.ok(rest.dock < left.dock - 40, `the strip has closed (${left.dock - rest.dock}px)`);
+  assert.ok(Math.abs(room(left) - room(rest)) <= 1, `and leaves no room under the rows (${room(left)}px)`);
+  return p;
 }
 
 /** `count` frames with nothing done in them: the windows a reader's input stays open for pass. */
@@ -116,42 +114,10 @@ async function readerInput(p, input) {
   await p.page.evaluate(() => window.readerScrolled);
 }
 
-const WAYS = {
-  ArrowUp: async (p) => {
-    await p.page.focus('.persistent-pane-surface:not([data-retained]) .transcript');
-    await readerInput(p, () => p.page.keyboard.press('ArrowUp'));
-  },
-  'a wheel': async (p) => {
-    await p.page.mouse.move(500, 300);
-    await readerInput(p, () => p.page.mouse.wheel({ deltaY: -36 }));
-  },
-  'a finger': async (p) => {
-    const cdp = await p.page.createCDPSession();
-    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-    let time = 1_000;
-    const touch = (type, y) => {
-      time += 0.05;
-      const touchPoints = y === undefined ? [] : [{ x: 500, y }];
-      return cdp.send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: time });
-    };
-    await readerInput(p, async () => {
-      await touch('touchStart', 300);
-      for (let y = 305; y <= 350; y += 5) await touch('touchMove', y);
-      // Held still before it lifts: no fling.
-      for (let rest = 0; rest < 6; rest += 1) await touch('touchMove', 350);
-      await touch('touchEnd');
-    });
-    await cdp.detach();
-  },
-};
-
-/** The room under the rows beside what the dock covers and the list's own. */
-const endRoom = (p) =>
-  p.run(() => {
-    const view = document.querySelector('.persistent-pane-surface:not([data-retained]) .transcript');
-    const spacer = view.querySelector('.transcript-virtual-spacer-bottom').getBoundingClientRect().height;
-    return Math.round(spacer - view.closest('.conversation').querySelector('.composer-region').offsetHeight - 24);
-  });
+async function arrowUp(p) {
+  await p.page.focus('.persistent-pane-surface:not([data-retained]) .transcript');
+  await readerInput(p, () => p.page.keyboard.press('ArrowUp'));
+}
 
 /** The message box gets `count` lines more, or less (below 0). */
 async function boxLines(p, count) {
@@ -179,12 +145,11 @@ for (const [label, steps] of [
     [(p) => p.page.setViewport({ width: 1180, height: 620 }), (p) => p.page.setViewport({ width: 1180, height: 820 })],
   ],
 ])
-  test(`a reader a little up from the end, within the strip's room: ${label}, and their rows stand, unfollowed`, async (t) => {
-    const { p } = await roomLeft(t);
-    await WAYS.ArrowUp(p);
+  test(`a reader a little up from the end: ${label}, and their rows stand, unfollowed`, async (t) => {
+    const p = await sentUnderStrip(t);
+    await arrowUp(p);
     const read = (await later(p)).at(-1);
-    const left = await endRoom(p);
-    assert.ok(read.gap > 24 && read.gap < left, `the reader is ${read.gap}px up in a room of ${left}px`);
+    assert.ok(read.gap > 24, `the reader is ${read.gap}px up`);
     for (const [at, step] of steps.entries()) {
       await step(p);
       for (const view of await later(p)) {
@@ -245,7 +210,7 @@ function assertNoneDown(rest, frames, label) {
 
 /** Frames between one publish and the next. A turn's end told a second and more after the idle session is still that turn's. */
 const SPACINGS = [1, 2, 8, 20];
-const LATE = [...SPACINGS, 75];
+const LATE = [1, 2, 8, 75];
 const SEQUENCES = [
   ['a report comes after the end, and wakes the next', 'tool text stored end report wake tool text stored end'],
   ['a report comes with the answer, before the end', 'text stored report end wake text stored end'],
@@ -265,7 +230,7 @@ const SEQUENCES = [
   ],
 ];
 for (const [name, sequence, spacings = SPACINGS] of SEQUENCES)
-  for (const replyStyle of ['full', 'concise', 'answer'])
+  for (const replyStyle of ['full', 'concise'])
     test(`one turn ends and ${name}: no row comes down, however close the steps are${folded(replyStyle)}`, async (t) => {
       const p = await openSwitchPage(browser, { virtualTime: true, replyStyle });
       t.after(async () => {

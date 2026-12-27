@@ -1437,23 +1437,13 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   align-items: baseline;
   white-space: nowrap;
 }
-/* Failed tools stay visually quiet (TUI parity): no red band or card
-   tint — only a failure that arrives on a retained live card blinks. Restored
-   history mounts already failed and must not replay the signal. */
+/* Failed tools stay visually quiet (TUI parity): no red band or card tint. */
 .tool-card.failed .tool-icon,
 .tool-state.failed {
   color: var(--mx-danger);
 }
 .tool-state.warning {
   color: var(--mx-warning);
-}
-.tool-card.failed.failure-arrived .tool-icon svg {
-  animation: tool-failed-blink 700ms ease-in-out 2;
-}
-@keyframes tool-failed-blink {
-  50% {
-    opacity: var(--mx-op-ghost);
-  }
 }
 /* Successful tool work is the transcript baseline, not an alert. Keep settled
    child rows neutral under the ListTree activity group; rare failures and
@@ -1477,11 +1467,6 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   color: var(--mx-warning);
 }
 @media (prefers-reduced-motion: reduce) {
-  .tool-card.failed.failure-arrived .tool-icon svg {
-    animation: none;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
   /* The active rule carries [data-active="true"]; matching its specificity
      lets source order restore the plain ink under reduced motion. */
   [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char"] {
@@ -1493,9 +1478,7 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   .live-activity-status,
   .turn-status,
   .turn-status::before,
-  .turn-status-icon,
-  .compaction-divider,
-  .compaction-icon {
+  .turn-status-icon {
     animation: none;
   }
 }

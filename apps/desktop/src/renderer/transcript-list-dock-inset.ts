@@ -8,9 +8,6 @@ export const TRANSCRIPT_DOCK_INSET = '--transcript-dock-inset';
 /** The viewports 12-transcript.css runs on under a dock; any other has nothing covering it. */
 const DOCKED_VIEWPORT = '.conversation > .transcript-shell > .transcript';
 const DOCK_SIBLING = ':scope > .composer-region, :scope > .composer-tray, :scope > .conversation-deleted-notice';
-/** The dock's slot for the strip above the composer, and the one whose strip eases shut (composer-island-layout.ts). */
-const STRIP_SLOT = '.composer-island-slot';
-const STRIP_CLOSING = '[data-strip]:is([data-presence="closing"], [data-presence="closed"])';
 
 function quantizeDockPx(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
@@ -86,16 +83,14 @@ export function useDockInset({
   bottomInset: MutableRefObject<number>;
   /** The inset changed in an observer pass: re-pin or restore anchor in the same frame. */
   onChange: () => void;
-  /** Optional hook called whenever `bottomInset` updates (before `onChange`): by how much (below 0: it shrank), and how
-   *  much of a shrink is the strip above the composer closing. */
-  onInset?: (change: number, stripClosed: number) => void;
+  /** Optional hook called whenever `bottomInset` updates (before `onChange`): by how much (below 0: it shrank). */
+  onInset?: (change: number) => void;
 }): () => boolean {
   const watched = useRef<{ element: HTMLDivElement; dock: HTMLElement | null; stop(): void } | null>(null);
   const latest = useRef(onChange);
   latest.current = onChange;
   const latestOnInset = useRef(onInset);
   latestOnInset.current = onInset;
-  const stripHeight = useRef(0);
   const docked = useCallback((): HTMLDivElement | null => {
     const element = viewport.current ?? spacer.current?.closest<HTMLDivElement>(DOCKED_VIEWPORT) ?? null;
     return element?.parentElement && element.matches(DOCKED_VIEWPORT) ? element : null;
@@ -107,10 +102,6 @@ export function useDockInset({
     const inset = measureDockInset(element, shell);
     // A pane laid out at no size (hidden) keeps the inset it had.
     if (inset < 0) return false;
-    const slot = shell.parentElement?.querySelector<HTMLElement>(STRIP_SLOT);
-    const strip = slot?.getBoundingClientRect().height ?? 0;
-    const stripClosed = slot?.matches(STRIP_CLOSING) ? Math.max(0, stripHeight.current - strip) : 0;
-    stripHeight.current = strip;
     const value = `${inset}px`;
     if (transcriptDockInset(element) !== inset) {
       element.style.setProperty(TRANSCRIPT_DOCK_INSET, value);
@@ -121,7 +112,7 @@ export function useDockInset({
     if (inset === bottomInset.current) return false;
     const change = inset - bottomInset.current;
     bottomInset.current = inset;
-    latestOnInset.current?.(change, stripClosed);
+    latestOnInset.current?.(change);
     return true;
   }, [bottomInset, docked]);
   const watch = () => {

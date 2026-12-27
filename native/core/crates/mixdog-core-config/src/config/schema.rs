@@ -97,7 +97,7 @@ pub(crate) fn registry() -> Vec<Key> {
         key("desktop.browserPermissions", Kind::BrowserPermissions, None),
         key("desktop.browserCookieAutoImport", Kind::CookieAutoImport, None),
         key("desktop.editor.markdownDefaultView", Kind::MarkdownView, None),
-        key("desktop.replyStyle", Kind::Choice(&["concise", "full", "answer"]), Some("concise".into())),
+        key("desktop.replyStyle", Kind::Choice(&["concise", "full"]), Some("concise".into())),
         key("desktop.retentionState", Kind::Any, None),
         // `{ volume, at }`, or of an earlier version the time alone.
         key("desktop.diskNoticeDismissedAt", Kind::Any, None),

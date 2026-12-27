@@ -248,9 +248,6 @@
   --mx-text-muted: #a8a8a8;
   /* Bold in model replies (theme role reply-bold): unset, the reply's own ink. */
   --mx-reply-bold: currentColor;
-  /* Message times: the muted ink tinted toward the accent, so a time never
-     reads as the caption or preview text beside it (follows themes/skins). */
-  --mx-text-time: color-mix(in srgb, var(--mx-text-muted) 70%, var(--mx-accent));
   /* Faint IS muted: AA leaves no room for a lighter third grey, and a one-shade
      step is unreadable. The ladder has two greys, soft (85% of the ink) and
      muted; the name stays so call sites keep saying "this is the quietest

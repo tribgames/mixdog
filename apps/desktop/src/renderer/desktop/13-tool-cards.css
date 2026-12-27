@@ -901,14 +901,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   );
 }
 .tool-activity[data-surface="desktop"][data-line="now"] > .tool-activity-header {
-  gap: 7px;
+  gap: 8px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .tool-activity-header > .live-activity[data-moved] {
     animation: tool-line-from-band 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-  .tool-activity[data-surface="desktop"][data-line="over"] > .tool-activity-header > .tool-activity-title {
-    animation: transcript-milestone-enter 200ms ease-out;
   }
 }
 @keyframes tool-line-from-band {
@@ -924,16 +921,19 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-activity-work-steps {
   padding-bottom: 6px;
 }
-.tool-activity-work .tool-activity-details > .tool-activity-item {
+:is(.tool-activity-work, .transcript-virtual-row-content[data-inside]) .tool-activity-details > .tool-activity-item {
   border-top: 0;
   background: none;
 }
-.tool-activity-work .tool-activity-details > .tool-activity-item > .tool-header.tool-activity-item-header {
+:is(.tool-activity-work, .transcript-virtual-row-content[data-inside])
+  .tool-activity-details
+  > .tool-activity-item
+  > .tool-header.tool-activity-item-header {
   min-height: 28px;
   padding-inline: 0;
   background: none;
 }
-.tool-activity-work .thought-item > .height-seat {
+:is(.tool-activity-work, .transcript-virtual-row-content[data-inside]) .thought-item > .height-seat {
   padding: 0;
 }
 .tool-activity-work .thought-words {
@@ -949,6 +949,53 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 }
 .tool-activity-work .thought-more {
   padding-inline: 14px 0;
+}
+/* Under a turn's line the rail is the only frame (12-transcript.css), and what was worked on reads in one ink and weight. */
+.transcript-virtual-row-content[data-inside] {
+  --tool-content-fill: transparent;
+}
+.transcript-virtual-row-content[data-inside] .tool-activity .tool-activity-reveal-clip {
+  padding: 0;
+}
+/* A call's payload insets 10px of its own: the list is that much wider on both sides, so that every text in it begins at
+   the row's edge and a payload's scrollbar and line numbers stay whole. */
+.transcript-virtual-row-content[data-inside] .tool-activity > .tool-activity-reveal {
+  margin-inline: -10px;
+}
+.transcript-virtual-row-content[data-inside] .tool-activity-details > .thought-item,
+.transcript-virtual-row-content[data-inside]
+  .tool-activity-details
+  > .tool-activity-item:not(.thought-item)
+  > .tool-header.tool-activity-item-header {
+  padding-inline: 10px;
+}
+.transcript-virtual-row-content[data-inside] .tool-activity .tool-activity-item-body-inner {
+  padding-top: 4px;
+  border-top: 0;
+}
+.transcript-virtual-row-content[data-inside] .tool-activity .tool-activity-content {
+  border: 0;
+  border-radius: 0;
+}
+.transcript-virtual-row-content[data-inside] .tool-title.tool-activity-item-title small {
+  color: var(--mx-text-soft);
+  font-weight: var(--mx-weight-regular);
+}
+.transcript-virtual-row-content[data-inside] .tool-title.tool-activity-item-title small[data-kind="code"] {
+  font-size: var(--mx-font-code);
+}
+.transcript-virtual-row-content[data-inside] .thought-item {
+  background: none;
+}
+.transcript-virtual-row-content[data-inside] .thought-item > .tool-header.tool-activity-item-header {
+  min-height: var(--mx-line-ui);
+}
+.transcript-virtual-row-content[data-inside] .thought-item .thought-words {
+  margin: 0;
+}
+.transcript-virtual-row-content[data-inside] .thought-more {
+  margin: 0;
+  padding-inline: 0;
 }
 /* Level 1 is one quiet line of words, no glyph in front: "파일 2개 수정,
    커맨드 2회 실행", the lines it changed as a pill, then the chevron. */
@@ -995,13 +1042,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   font-size: var(--mx-font-ui);
   line-height: var(--mx-line-ui);
 }
-/* Level 1 of three (summary → call rows → call detail): the roll-up line
-   carries the medium label weight so the call rows beneath it never read as
-   more summaries. Its ink is muted:
-   in full ink it read as transcript body text. */
+/* Level 1 of three (summary → call rows → call detail), in the weight and ink the working line has in its place. Its ink
+   is muted: in full ink it read as transcript body text. */
 .tool-activity[data-surface="desktop"] .tool-activity-title b {
   color: var(--mx-text-muted);
-  font-weight: var(--mx-weight-medium);
+  font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
 }
 .tool-activity[data-surface="desktop"] .tool-activity-title small {
@@ -1128,7 +1173,7 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   letter-spacing: var(--mx-tracking-tight);
 }
 /* The subject is set by what it IS. A command or a pattern is code: mono, one
-   step quieter, and capped so a long regex never runs the row to the edge. */
+   step quieter. */
 .tool-title.tool-activity-item-title b [data-component="text-shimmer"],
 .tool-title.tool-activity-item-title b [data-slot="text-shimmer-char"] {
   min-width: 0;
@@ -1142,7 +1187,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-title.tool-activity-item-title small {
   flex: 0 999999 auto;
   min-width: 4ch;
-  max-width: 44ch;
   color: var(--mx-text-soft);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
@@ -1154,7 +1198,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 }
 /* A file (or a count of them) is a name: UI face, full ink, medium weight. */
 .tool-title.tool-activity-item-title small[data-kind="target"] {
-  max-width: none;
   color: var(--mx-text);
   font-family: var(--mx-font-sans);
   font-size: var(--mx-font-ui);

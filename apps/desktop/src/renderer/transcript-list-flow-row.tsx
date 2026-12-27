@@ -1,9 +1,9 @@
 import {
   Bot,
-  Brain,
   CodeXml,
   FileText,
   Globe,
+  Lightbulb,
   type LucideIcon,
   MessageCircle,
   Search,
@@ -23,7 +23,7 @@ import { followsWithin, isInside, type WorkSign, workSign } from './turn-fold';
 
 const SIGN_ICONS: Readonly<Record<WorkSign, LucideIcon>> = {
   say: MessageCircle,
-  think: Brain,
+  think: Lightbulb,
   reply: Bot,
   read: FileText,
   search: Search,
@@ -244,6 +244,7 @@ const FlowRow = memo(function FlowRow({
       data-step-before={stepBefore ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
       data-inside={inside || undefined}
+      data-sign={sign}
       data-rail={rail || undefined}
       data-divider-step={dividerStep ? 'true' : undefined}
       data-divider-gap={dividerGap ? 'true' : undefined}
@@ -252,7 +253,7 @@ const FlowRow = memo(function FlowRow({
       data-variant={variant || undefined}
     >
       {Sign && (
-        <span className="turn-work-sign" data-sign={sign} aria-hidden="true">
+        <span className="turn-work-sign" aria-hidden="true">
           <Sign size={16} />
         </span>
       )}
@@ -320,10 +321,10 @@ export function renderFlowRow(
   const works = line && !sentUnder ? 'line' : sentUnder && !line ? 'sent' : '';
   const leads =
     works ||
-    (row._tag === 'TurnWork' && row.line === true && index === rows.length - 1) ||
     row._tag === 'UserMessage' ||
     (row._tag === 'TurnGap' && rows[index + 1]?._tag === 'UserMessage') ||
-    (row._tag === 'Thinking' && rows[index - 1]?._tag === 'UserMessage');
+    ((row._tag === 'Thinking' || (row._tag === 'TurnWork' && row.line === true && index === rows.length - 1)) &&
+      rows[index - 1]?._tag === 'UserMessage');
   const room = row._tag === 'AssistantPart' ? row.item.room?.kind : '';
   // A turn's gap that comes over a row stands in the place of the row's own step, whole at once: the row does not ease.
   const stepped = stepBefore || (rows[index - 1]?._tag === 'TurnGap' && row._tag !== 'Thinking');

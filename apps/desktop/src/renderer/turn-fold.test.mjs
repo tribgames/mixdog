@@ -58,7 +58,7 @@ const flags = (row) => `${row.inside ? '|' : ''}${row.made ? '!' : ''}`;
 const read1 = (row) => {
   if (row._tag === 'TurnGap') return 'gap';
   if (row._tag === 'BandRest') return 'rest';
-  if (row._tag === 'Thinking') return row.above ? 'room' : 'band';
+  if (row._tag === 'Thinking') return 'band';
   if (row._tag === 'Error') return 'error';
   if (row._tag === 'TurnWork') {
     const parts = [row.line ? 'at work' : 'line'];
@@ -79,13 +79,11 @@ test('a finished turn is one line over its last words, and opens in order', () =
   const items = [user('u'), said('a1'), read('t1'), read('t2'), said('a2'), thought('r1'), read('t3'), said('a3')];
   items.push(done('d', { finalAssistantId: 'a3', toolCount: 14 }));
   const rows = rowsOf(items);
-  for (const style of ['concise', 'answer']) {
-    const shown = fold(rows, { style });
-    assert.deepEqual(shape(shown), ['u', 'line 14', 'a3']);
-    assert.equal(shown[1].end.id, 'd', 'the line says how long the turn worked');
-    assert.equal(shown[2].toolless, true, 'and the reply does not say it again');
-  }
-  const key = fold(rows)[1].rows[0].key;
+  const shown = fold(rows);
+  assert.deepEqual(shape(shown), ['u', 'line 14', 'a3']);
+  assert.equal(shown[2].completion.id, 'd');
+  assert.equal(shown[2].toolless, undefined, 'the reply says how long the turn worked');
+  const key = shown[1].rows[0].key;
   assert.deepEqual(shape(fold(rows, { chosen: new Map([[key, true]]) })), [
     'u',
     'line 14 open',
@@ -96,36 +94,71 @@ test('a finished turn is one line over its last words, and opens in order', () =
     '|t3',
     'a3',
   ]);
-  assert.equal(fold(rows, { style: 'full' }), rows, 'and nothing folds in the third style');
+  assert.equal(fold(rows, { style: 'full' }), rows, 'and nothing folds in the other style');
 });
 
 test('a message sent meanwhile and the words that answer it stand outside, as does a question', () => {
   const items = [user('u'), read('t1'), said('a1'), read('t2'), user('m', { steered: true }), said('a2'), read('t3')];
   items.push(said('a3'), done('d', { toolCount: 3 }));
   const shown = fold(rowsOf(items));
-  assert.deepEqual(shape(shown), ['u', 'line 2', 'gap', 'm', 'a2', 'line 1', 'a3']);
-  const [asks, sent] = [0, 4].map((index) => items[index].at);
-  assert.equal(shown[1].ms, sent - asks, 'a line stands as the clock of the turn stood when its stretch was over');
-  assert.equal(shown[5].end.id, 'd', 'and the last one tells the whole turn');
+  assert.deepEqual(shape(shown), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'line 1', 'a3']);
   const asked = [user('u'), read('t1'), ask('q'), read('t2'), said('a'), done('d')];
-  assert.deepEqual(shape(fold(rowsOf(asked), { style: 'answer' })), ['u', 'line 1', 'q', 'line 1', 'a']);
+  assert.deepEqual(shape(fold(rowsOf(asked))), ['u', 'line 1', 'q', 'line 1', 'a']);
   const waiting = [user('u'), read('t1')];
   const queued = rowsOf(waiting, { live: true, steerItems: [user('later', { steer: 'pending' })] });
-  assert.deepEqual(shape(fold(queued)), ['u', 'at work', 'gap', 'later'], 'one not read yet ends no stretch');
+  assert.deepEqual(shape(fold(queued)), ['u', 'at work', 'gap', 'later', 'band'], 'one not read yet ends no stretch');
 });
 
-test('a stopped or failed turn stands open', () => {
+test('a divider stands outside the work, which goes on under it', () => {
+  const divider = { kind: 'statusdone', id: 'c', status: 'compacted', label: 'Conversation compacted' };
+  const items = [user('u'), read('t1'), said('a1')];
+  const running = rowsOf(items, { live: true });
+  assert.deepEqual(shape(fold(running)), ['u', 'at work over', 'a1', 'band']);
+  const compacting = fold(running, { compacting: true });
+  assert.deepEqual(shape(compacting), ['u', 'line 1', 'a1', 'band'], 'its band stands under what was done');
+  items.push({ ...divider, at: at() });
+  assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'line 1', 'a1', 'c', 'band']);
+  items.push(read('t2'));
+  assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'line 1', 'a1', 'c', 'at work', 'band']);
+  items.push(said('a2'), done('d'));
+  const rows = rowsOf(items);
+  assert.deepEqual(shape(fold(rows)), ['u', 'line 1', 'a1', 'c', 'line 1', 'a2']);
+  const first = fold(rows)[1].rows[0].key;
+  assert.deepEqual(shape(fold(rows, { chosen: new Map([[first, true]]) })).slice(0, 5), [
+    'u',
+    'line 1 open',
+    '|t1',
+    '|a1',
+    'c',
+  ]);
+  const last = rowsOf([user('u'), read('t1'), said('a'), done('d'), { ...divider, at: at() }]);
+  assert.deepEqual(shape(fold(last)), ['u', 'line 1', 'a', 'gap', 'c'], 'one after the end leaves the turn as it is');
+});
+
+test('thoughts alone have no line until words come after them', () => {
+  const items = [user('u'), thought('r1')];
+  assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'band']);
+  items.push(said('a1'));
+  assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'at work over thoughts', 'a1', 'band']);
+  items.push(done('d'));
+  assert.deepEqual(shape(fold(rowsOf(items))), ['u', 'line thoughts 0', 'a1']);
+  const kept = [user('u'), thought('r1', { redacted: true, text: '' }), said('a1')];
+  assert.deepEqual(shape(fold(rowsOf(kept, { live: true }))), ['u', 'a1', 'band'], 'one kept from the person has none');
+  assert.deepEqual(shape(fold(rowsOf([...kept, done('d')]))), ['u', 'a1']);
+});
+
+test('a stopped or failed turn stays folded, its last words over its end', () => {
   const stopped = [user('u'), read('t1'), said('a1'), done('d', { status: 'cancelled' })];
-  assert.deepEqual(shape(fold(rowsOf(stopped))), ['u', 'line 1 open', '|t1', 'a1', 'd']);
+  assert.deepEqual(shape(fold(rowsOf(stopped))), ['u', 'line 1', 'a1', 'd']);
   const items = [user('u'), read('t1'), said('a1'), read('t2'), done('d', { status: 'failed' })];
   const failed = rowsOf(items, { failed: [transcriptTurnKeys(items)[0]] });
-  assert.deepEqual(shape(fold(failed)), ['u', 'line 2 open', '|t1', '|a1', '|t2', 'error']);
+  assert.deepEqual(shape(fold(failed)), ['u', 'line 2', 'a1', 'error']);
 });
 
 test('what was made for the person stands under the line', () => {
   const page = read('p', { name: 'browser', args: { action: 'open', url: 'https://x.dev' }, result: { tabId: 'b1' } });
   const rows = rowsOf([user('u'), page, read('t1'), said('a'), done('d')]);
-  const shown = fold(rows, { style: 'answer' });
+  const shown = fold(rows);
   assert.deepEqual(shape(shown), ['u', 'line 2', '!p+t1', 'a']);
   assert.equal(shown[2].key, rows[1].key);
 });

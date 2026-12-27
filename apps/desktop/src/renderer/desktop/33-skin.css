@@ -94,7 +94,6 @@ html[data-mixdog-skin] {
      again from the plate's ink; otherwise row titles, icons and the rail
      keep the theme's ink (pale text on a light plate). */
   --mx-text-faint: var(--mx-text-muted);
-  --mx-text-time: color-mix(in srgb, var(--mx-text-muted) 70%, var(--mx-accent));
   --mx-text-soft: color-mix(in srgb, var(--mx-text) 85%, transparent);
   --mx-row-title-ink: var(--mx-text-soft);
   --mx-row-title-ink-active: var(--mx-text);
@@ -484,14 +483,22 @@ html[data-mixdog-skin]
 :root[data-mixdog-skin][data-mixdog-mobile-tabs] .tool-activity :is(.tool-activity-reveal, .tool-activity-content) {
   background: transparent;
 }
-/* The date divider stands on the picture too: its pill on the same plate. */
+/* A dividing line's words stand on a plate of their own, in the middle: a hairline would be lost on the picture. */
+html[data-mixdog-skin] .transcript-day-divider {
+  justify-content: center;
+}
 html[data-mixdog-skin] .transcript-day-divider > time {
+  padding-inline: 12px;
+  border-radius: var(--mx-radius-pill);
   background: var(--mx-skin-card);
   backdrop-filter: var(--mx-skin-plate-blur);
   box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge);
 }
-/* The plate is the boundary mark; the trailing rule would dangle inside it. */
-html[data-mixdog-skin] .compaction-divider:not(.message.assistant *, .mx-chat-row *)::after {
+html[data-mixdog-skin] .compaction-divider:not(.message.assistant *, .mx-chat-row *) {
+  margin-inline: auto;
+}
+html[data-mixdog-skin] :is(.compaction-divider, .transcript-day-divider)::before,
+html[data-mixdog-skin] :is(.compaction-divider, .transcript-day-divider)::after {
   content: none;
 }
 html[data-mixdog-skin] .transcript-error-notice:not(.message.assistant *, .mx-chat-row *) {

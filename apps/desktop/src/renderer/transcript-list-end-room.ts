@@ -13,15 +13,13 @@ function placeLeft(model: TranscriptFlowModel, rows: readonly TranscriptRowModel
   return -1;
 }
 
-/** The room under a followed transcript's rows that the strip above the composer had and gave up as it closed. A send
- *  raises the rows and the strip often closes right after it (the finished list, job or change it carried is gone): with
- *  the end taken back to the composer at once, the rows would drop by what they had just risen. They stay instead, and
- *  what comes next under them, rows or a taller dock, takes the room before it moves anything. The room the working line's
- *  row kept for a next turn that has not come goes the same way (use-conversation-rows.ts `useNextTurnRoom`), and so does
- *  what the turn's work gives up as it folds, open over its line or in the rows that go behind it (`foldEndRoom`). A layout
- *  that is no such growth (the list shown again, a view of another size, a smaller dock, the rows it stood under gone) ends
- *  it. Once the reader has left the end no layout touches it: rows, a dock or a view that change and change back would leave
- *  them at the end without it. It ends as they scroll above it, or come back to the end from above it. */
+/** The room under a followed transcript's rows that the working line's row kept for a next turn that has not come
+ *  (use-conversation-rows.ts `useNextTurnRoom`), or that the turn's work gave up as it folded, open over its line or in the
+ *  rows that go behind it (`foldEndRoom`). The rows stay where they are as that goes, and then come down to the end in one
+ *  motion; a reply being written takes the room up instead, and what is left once it is written goes. A layout that is no
+ *  such growth (the list shown again, a view of another size, the rows it stood under gone) ends it at once. Once the reader
+ *  has left the end no layout touches it: rows, a dock or a view that change and change back would leave them at the end
+ *  without it. It ends as they scroll above it, or come back to the end from above it. */
 export function useEndRoom({
   model,
   rowsRef,
@@ -34,6 +32,7 @@ export function useEndRoom({
   topRef,
   readScrollInset,
   shown,
+  layOut,
 }: {
   model: TranscriptFlowModel;
   rowsRef: MutableRefObject<readonly TranscriptRowModel[]>;
@@ -49,6 +48,8 @@ export function useEndRoom({
   /** From the top of the scrolled content to the rows. */
   readScrollInset: () => number;
   shown: boolean;
+  /** Puts the room of an easing frame on the page. */
+  layOut: MutableRefObject<() => void>;
 }) {
   const roomRef = useRef(0);
   // A line the reader pressed stands on some of the room.
@@ -109,6 +110,52 @@ export function useEndRoom({
     return true;
   }, [aboveEnd, followingRef]);
 
+  /** Cancels the frame the room eases by; null while it does not. */
+  const cancelEaseRef = useRef<(() => void) | null>(null);
+  /** The room as it was last eased to. */
+  const easedRef = useRef(0);
+  const stopEase = useCallback(() => {
+    cancelEaseRef.current?.();
+    cancelEaseRef.current = null;
+  }, []);
+  useLayoutEffect(() => {
+    if (!shown) stopEase();
+    return stopEase;
+  }, [shown, stopEase]);
+
+  /** The rows come down to the end, once the words still being revealed have taken up what they need of it. `held`: also for
+   *  a reader who has left the end. */
+  const easeRoom = useCallback(
+    (held = false) => {
+      stopEase();
+      const view = viewport.current?.ownerDocument.defaultView;
+      if (roomRef.current === 0 || !view) return;
+      let from = roomRef.current;
+      let start = view.performance.now();
+      easedRef.current = from;
+      const nextFrame = () => {
+        const frame = view.requestAnimationFrame(step);
+        cancelEaseRef.current = () => view.cancelAnimationFrame(frame);
+      };
+      const step = (now: number) => {
+        cancelEaseRef.current = null;
+        if (!held && !followingRef.current) return;
+        if (viewport.current?.querySelector('.message.streaming')) {
+          from = roomRef.current;
+          start = now;
+          easedRef.current = from;
+          if (from > 0) nextFrame();
+          return;
+        }
+        roomRef.current = Math.min(roomRef.current, from * heightMotionLeft(view, start, now));
+        easedRef.current = roomRef.current;
+        if (roomRef.current > 0) nextFrame();
+        layOut.current();
+      };
+      nextFrame();
+    },
+    [followingRef, layOut, stopEase, viewport]
+  );
   /** Takes what the rows grew by since the last layout out of the room; what folded meanwhile, and was not filled by that,
    *  adds to it. */
   const fillEndRoom = useCallback(() => {
@@ -142,15 +189,25 @@ export function useEndRoom({
       ? model.findRowEndingAfter(over + roomRef.current)
       : Math.max(0, windowRef.current.visibleStart);
     markRef.current = rows[start] ? { rows, at: start, below: total - model.rowStart(start), width, height } : null;
-  }, [aboveEnd, bottomInset, dropEndRoom, followingRef, giveEndRoom, heightRef, model, rowsRef, widthRef, windowRef]);
-
-  /** Cancels the frame the room eases by; null while it does not. */
-  const cancelEaseRef = useRef<(() => void) | null>(null);
-  const stopEase = useCallback(() => {
-    cancelEaseRef.current?.();
-    cancelEaseRef.current = null;
-  }, []);
-  useLayoutEffect(() => stopEase, [stopEase]);
+    if (!followingRef.current || heldRef.current || roomRef.current === 0) return;
+    // A reply being written goes on into the room; nothing else takes it up in time.
+    const last = rows.findLast((row) => row._tag !== 'Thinking');
+    if (last?._tag === 'AssistantPart' && last.live) stopEase();
+    else if (!cancelEaseRef.current || roomRef.current > easedRef.current) easeRoom();
+  }, [
+    aboveEnd,
+    bottomInset,
+    dropEndRoom,
+    easeRoom,
+    followingRef,
+    giveEndRoom,
+    heightRef,
+    model,
+    rowsRef,
+    stopEase,
+    widthRef,
+    windowRef,
+  ]);
 
   /** The room grows by `px` for a line that is to stay where the reader pressed it, following or not. */
   const holdEndRoom = useCallback(
@@ -162,30 +219,12 @@ export function useEndRoom({
     [stopEase]
   );
 
-  /** That line is let go: the rows come down to the end, as they would have with the rows that eased shut. `layOut` puts the
-   *  room of each frame on the page. */
-  const easeHeldRoom = useCallback(
-    (layOut: () => void) => {
-      if (cancelEaseRef.current) return;
-      const view = viewport.current?.ownerDocument.defaultView;
-      const from = heldRef.current ? roomRef.current : 0;
-      heldRef.current = false;
-      if (from === 0 || !view) return;
-      const start = view.performance.now();
-      const nextFrame = () => {
-        const frame = view.requestAnimationFrame(step);
-        cancelEaseRef.current = () => view.cancelAnimationFrame(frame);
-      };
-      const step = (now: number) => {
-        roomRef.current = Math.min(roomRef.current, from * heightMotionLeft(view, start, now));
-        cancelEaseRef.current = null;
-        if (roomRef.current > 0) nextFrame();
-        layOut();
-      };
-      nextFrame();
-    },
-    [viewport]
-  );
+  /** That line is let go: the rows come down to the end, as they would have with the rows that eased shut. */
+  const easeHeldRoom = useCallback(() => {
+    if (cancelEaseRef.current || !heldRef.current) return;
+    heldRef.current = false;
+    easeRoom(true);
+  }, [easeRoom]);
 
   return {
     roomRef,
@@ -193,7 +232,6 @@ export function useEndRoom({
     holdEndRoom,
     easeHeldRoom,
     foldEndRoom,
-    dropEndRoom,
     scrollFromEnd,
     leaveEndRoom,
     fillEndRoom,

@@ -198,7 +198,7 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
     for edit in [
         json!({ "path": "desktop.keepAwake", "value": true }),
         json!({ "path": "desktop.editor.markdownDefaultView", "value": "source", "announce": "desktop" }),
-        json!({ "path": "desktop.replyStyle", "value": "answer", "announce": "desktop" }),
+        json!({ "path": "desktop.replyStyle", "value": "full", "announce": "desktop" }),
         json!({ "path": "agent.autoClear.enabled", "value": false }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions", "agents"] }),
         json!({ "path": "desktop.diskNoticeDismissedAt", "value": 1_800_000_000_000_i64 }),

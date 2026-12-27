@@ -116,7 +116,7 @@ test('a failed task keeps its error detail, its signal and a single outcome', as
     const denied = read('exit_code: 2', 'fatal: permission denied');
     assert.equal(denied.outputText, 'fatal: permission denied');
     assert.equal(denied.resultLabel, '실패 · 종료 2');
-    // The outcome span shows 실패 · 종료 2 and the subject shows the id: nothing repeats.
+    // The outcome span shows 실패 · 종료 2: nothing repeats.
     assert.equal(toolActivityMetaLine(denied), '');
     const killed = read('signal: SIGKILL', 'stopped');
     assert.equal(killed.resultLabel, '실패 · SIGKILL');
@@ -133,13 +133,14 @@ test('a failed task keeps its error detail, its signal and a single outcome', as
     const shell = present('shell', { command: 'make' }, notice('', '<result>\nfatal: permission denied\n</result>\n'));
     assert.equal(shell.outputText, 'fatal: permission denied');
     assert.equal(shell.resultLabel, '실패 · 종료 2');
-    assert.equal(toolActivityOutcomeText(shell), '실패 · 종료 2 · 971b88');
+    assert.equal(toolActivityOutcomeText(shell), '실패 · 종료 2');
     assert.equal(toolActivityMetaLine(shell), '');
+    assert.equal(shell.taskId, '971b88', 'the id stands in the opened row alone');
     const summaryOnly = present('shell', { command: 'make' }, notice('', ''));
     assert.deepEqual([summaryOnly.subject, summaryOnly.outputText], ['make', ''], 'the row names the command');
     const explicit = present('shell', { command: 'make' }, notice('<error>disk full</error>\n', ''));
     assert.match(explicit.outputText, /disk full/);
     assert.equal(explicit.resultLabel, '실패 · disk full');
-    assert.equal(toolActivityOutcomeText(explicit), '실패 · disk full · 971b88');
+    assert.equal(toolActivityOutcomeText(explicit), '실패 · disk full');
   });
 });

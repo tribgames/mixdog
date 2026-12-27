@@ -333,7 +333,7 @@ interface ToolActivityGroupProps {
   goesOn?: boolean;
   /** Its turn's work is folded: only what its calls made for the person shows. */
   made?: boolean;
-  /** Its thoughts stand open with no header, right under the line that says how long they took. */
+  /** What it holds stands open with no header, under its turn's line. */
   bare?: boolean;
 }
 
@@ -927,9 +927,12 @@ function ToolActivityBody({ text, className }: { text: string; className: string
   return <ToolActivityRichBody text={text} fallbackClassName={className} />;
 }
 
-/** The closed row already carries this outcome as +/- chips. */
+/** The closed row already carries this outcome: what a search found, or +/- chips. */
 function rowShowsOutcome(presentation: ToolActivityPresentation): boolean {
-  return (splitLineDeltaTokens(presentation.resultLabel) as DetailLinePart[]).some((part) => part.delta);
+  return (
+    presentation.category === 'Search' ||
+    (splitLineDeltaTokens(presentation.resultLabel) as DetailLinePart[]).some((part) => part.delta)
+  );
 }
 
 function verbMetaLine(presentation: ToolActivityPresentation): string {
@@ -944,7 +947,7 @@ export function toolActivityMetaLine(presentation: ToolActivityPresentation): st
     const text = part.toLocaleLowerCase();
     return Boolean(verb) && (text === verb || text.startsWith(`${verb} `));
   };
-  // A non-neutral outcome carries the meta's status and id itself
+  // A non-neutral outcome carries the meta's status itself
   // (toolActivityOutcomeText); the meta line keeps only what is left.
   const outcomeShown = presentation.tone !== 'neutral' && Boolean(presentation.resultLabel);
   const parts = [
@@ -954,13 +957,13 @@ export function toolActivityMetaLine(presentation: ToolActivityPresentation): st
   ]
     .filter(Boolean)
     .map(shortMachineId);
-  // The subject already says what a part repeats ("대기 · 971b88" + "971b88").
+  // The subject already says what a part repeats.
   const subject = shortMachineId(presentation.subject).toLocaleLowerCase();
   const inSubject = new Set([subject, ...subject.split(' · ')]);
   return [...new Set(parts)].filter((part) => !inSubject.has(part.toLocaleLowerCase())).join(' · ');
 }
 
-/** A failed row reads outcome first, then the id: "실패 · 종료 1 · 711cd8". */
+/** A failed row reads outcome first, then the time it took: "실패 · 종료 1 · 4.6초". */
 export function toolActivityOutcomeText(presentation: ToolActivityPresentation): string {
   const outcome = shortMachineId(presentation.resultLabel);
   const verb = presentation.verb.trim().toLocaleLowerCase();
@@ -981,7 +984,7 @@ export function ToolRowOutcome({
   metaBesideVerb?: boolean;
 }) {
   // A row that cannot open, or names no subject, has nowhere else to keep its
-  // status and id: they ride here, beside the verb ("실행 · 완료 · 971b88").
+  // status: it rides here, beside the verb ("실행 · 완료").
   if ((metaBesideVerb || presentation.metaOnRow) && presentation.tone === 'neutral' && presentation.metaText) {
     const meta = verbMetaLine(presentation);
     if (meta) return <span className="tool-activity-item-result">{meta}</span>;
@@ -999,7 +1002,7 @@ export function ToolRowOutcome({
     const text = toolActivityOutcomeText(presentation);
     const reason = presentation.outcomeReason;
     const at = reason ? text.indexOf(reason) : -1;
-    // The status, exit and id stay whole; only the reason gives way.
+    // The status, exit and time stay whole; only the reason gives way.
     if (at < 0) return <span className="tool-activity-item-result">{text}</span>;
     return (
       <span className="tool-activity-item-result" data-reason="true">
@@ -1009,6 +1012,8 @@ export function ToolRowOutcome({
       </span>
     );
   }
+  if (presentation.category === 'Search')
+    return <span className="tool-activity-item-result">{presentation.resultLabel}</span>;
   const deltas = (splitLineDeltaTokens(presentation.resultLabel) as DetailLinePart[]).filter((part) => part.delta);
   if (!deltas.length) return null;
   return (
@@ -1203,6 +1208,9 @@ function renderToolActivityTerminal(
             {shownOutput}
           </pre>
         ))}
+      {!shownOutput && !presentation.pending && presentation.tone === 'neutral' && !presentation.taskId && (
+        <p className="tool-activity-item-note">{t('No output')}</p>
+      )}
     </section>
   );
 }
@@ -1361,13 +1369,16 @@ function renderToolActivityDetails(
   const capped = mode === 'height' ? capPresentation(full) : null;
   const presentation = capped ? capped.view : full;
   const output = mode === 'lines' ? previewOutputLines(full.outputText) : { text: presentation.outputText, hidden: 0 };
-  const rawMetaLine = toolActivityMetaLine(full);
+  // What a command printed stands right under it: the row's outcome only repeats a line of that.
+  const repeated =
+    full.command && full.tone === 'neutral' && full.outputText.replace(/\s+/g, ' ').includes(full.resultLabel);
+  const rawMetaLine = toolActivityMetaLine(repeated ? { ...full, resultLabel: '' } : full);
   const headerAlreadyShowsMeta =
     (full.metaOnRow || !full.headerSubject) &&
     full.tone === 'neutral' &&
     Boolean(full.metaText) &&
     rawMetaLine === verbMetaLine(full);
-  const metaLine = headerAlreadyShowsMeta ? '' : rawMetaLine;
+  const metaLine = [headerAlreadyShowsMeta ? '' : rawMetaLine, full.taskId].filter(Boolean).join(' · ');
   return (
     <HeightSeat
       className="tool-activity-item-body"
@@ -1957,17 +1968,12 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
   });
   const failure = outcomeTone === 'error';
   const warning = outcomeTone === 'warning';
-  const previousFailure = useRef(failure);
-  const failureArrived = failure && !previousFailure.current;
-  useEffect(() => {
-    previousFailure.current = failure;
-  }, [failure]);
   const errorCard = (failure || warning) && hasResult;
   const detailRowVisible = Boolean(model.detailLine) && open;
   const localizedFailure = model.headerFailureText ? localizeToolHeaderFailure(model.headerFailure) || t('Failed') : '';
   return (
     <article
-      className={`tool-card ${failure ? 'failed' : ''} ${warning ? 'warning' : ''} ${failureArrived ? 'failure-arrived' : ''} ${done ? 'settled' : ''}`}
+      className={`tool-card ${failure ? 'failed' : ''} ${warning ? 'warning' : ''} ${done ? 'settled' : ''}`}
       data-category={category}
       data-kind={errorCard ? 'tool-error-card' : undefined}
       data-open={open ? 'true' : 'false'}

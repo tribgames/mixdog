@@ -286,15 +286,15 @@ test('appearance markdownDefaultView, replyStyle, linkPreview and toolActivityEx
     markdownDefaultView: 'source',
     linkPreview: false,
     toolActivityExpansion: 'all',
-    replyStyle: 'answer',
+    replyStyle: 'full',
   });
   assert.equal(result.saved, true);
   const status = await prefs.read();
   assert.equal(status.markdownDefaultView, 'source');
   assert.equal(status.linkPreview, false);
   assert.equal(status.toolActivityExpansion, 'all');
-  assert.equal(status.replyStyle, 'answer');
-  await assert.rejects(prefs.write({ replyStyle: 'brief' }), /concise, full or answer/);
+  assert.equal(status.replyStyle, 'full');
+  await assert.rejects(prefs.write({ replyStyle: 'brief' }), /concise or full/);
   await assert.rejects(prefs.write({ markdownDefaultView: 'html' }), /preview, rich or source/);
   await assert.rejects(prefs.write({ linkPreview: 'yes' }), /true or false/);
   await assert.rejects(prefs.write({ toolActivityExpansion: 'some' }), /collapsed, commands or all/);

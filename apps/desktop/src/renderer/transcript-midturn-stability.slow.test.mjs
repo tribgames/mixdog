@@ -179,6 +179,9 @@ const HARNESS = `
   const sample = () => {
     const view = document.querySelector('.transcript');
     const box = view.getBoundingClientRect();
+    // A prompt sent is laid out where it rests and shown rising there: the rows are read where they are laid out.
+    const space = view.querySelector('.transcript-virtual-space');
+    const rising = space.getAnimations().length > 0 ? new DOMMatrix(getComputedStyle(space).transform).m42 : 0;
     return {
       t: performance.now(),
       // A hidden frame paints nothing the user sees.
@@ -189,19 +192,20 @@ const HARNESS = `
       viewTop: box.top,
       viewBottom: box.bottom,
       // The room between the last row and the bottom of the pane.
-      under: box.bottom - Math.max(...[...document.querySelectorAll('[data-timeline-key]')].map((node) => node.getBoundingClientRect().bottom)),
+      under: box.bottom + rising - Math.max(...[...document.querySelectorAll('[data-timeline-key]')].map((node) => node.getBoundingClientRect().bottom)),
       // The rows on screen: the list parks the far ones, which no user sees leave.
       rows: [...document.querySelectorAll('[data-timeline-key]')].flatMap((node) => {
         const r = node.getBoundingClientRect();
-        if (r.bottom <= box.top || r.top >= box.bottom) return [];
-        return [{ key: node.getAttribute('data-timeline-key'), top: r.top, height: r.height,
+        if (r.bottom - rising <= box.top || r.top - rising >= box.bottom) return [];
+        const header = node.querySelector('.tool-activity-header');
+        return [{ key: node.getAttribute('data-timeline-key'), top: r.top - rising, height: r.height,
           natural: node.firstElementChild.getBoundingClientRect().height,
           easing: node.dataset.disclosureAnimating === 'true',
           tag: node.firstElementChild?.getAttribute('data-tag') || 'TurnGap',
           // The turn's working line stands in the header of this group, the band under it empty.
           line: Boolean(node.querySelector('.tool-activity[data-line="now"]')),
           // The header of a tool group, as it is painted, and what stands open over it.
-          header: node.querySelector('.tool-activity-header')?.getBoundingClientRect().top ?? null,
+          header: header ? header.getBoundingClientRect().top - rising : null,
           work: node.querySelector('.tool-activity-work')?.getBoundingClientRect().height ?? 0,
           thought: node.querySelector('.tool-activity-work .thought-item:last-child .thought-words')?.getBoundingClientRect().height ?? 0,
           words: node.querySelector('.live-activity-words')?.textContent ?? null,

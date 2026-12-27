@@ -1956,7 +1956,7 @@ html[data-mixdog-mobile-tabs]
   position: absolute;
   inset: -8px;
 }
-/* A day's name over its works is the transcript's date pill; the grid's own gap is part of the room under it. */
+/* A day's name over its works is the transcript's date line; the grid's own gap is part of the room under it. */
 html[data-mixdog-mobile-tabs] .studio-grid > .transcript-day-divider {
   margin: 0 0 calc(-1 * var(--mx-space-3));
   font-weight: var(--mx-weight-regular);
@@ -2228,7 +2228,7 @@ html[data-mixdog-mobile-tabs] .dock-file-menu button {
 :root[data-mixdog-mobile-tabs]:not([data-mixdog-theme="light"]) .workspace-tab-compact-current,
 :root[data-mixdog-mobile-tabs]:not([data-mixdog-theme="light"]) .workspace-tab-compact-current:hover:not(:active),
 :root[data-mixdog-mobile-tabs]:not([data-mixdog-theme="light"]) .tool-activity .tool-activity-content {
-  background: var(--mx-d1-step);
+  background: var(--tool-content-fill, var(--mx-d1-step));
 }
 /* The list keeps the PC's hairline dividers and no section labels; Mixy is
    a raised card, unread a bold name and a silver count pill, typing dots. */

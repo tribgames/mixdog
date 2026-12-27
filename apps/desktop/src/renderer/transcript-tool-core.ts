@@ -160,7 +160,7 @@ export function toolCallOutcome(item: TranscriptItem): ToolCallOutcome {
 function localizedToolActivityCategory(category: string): string {
   if (category === 'Read') return t('File reading');
   if (category === 'Search') return t('Search');
-  if (category === 'Load') return t('Tools');
+  if (category === 'Load') return t('Load tools');
   if (category === 'MCP') return t('MCP tools');
   if (category === 'Skill') return t('Skills');
   if (category === 'Web Research') return t('Web research');
@@ -897,6 +897,8 @@ const RUNNING_UNITS: Readonly<Record<string, 'read' | 'edit' | 'command' | 'sear
   'Web Research|Researched|query': 'search',
   'Web Research|Fetched|URL': 'fetch',
 };
+/** Lookups whose own name says more of what goes on than "searching for" what they name. */
+const NAMED_LOOKUPS = new Set(['Explore|Explored|query', 'Search|Listed|directory']);
 const TARGET = '\u0000';
 
 function runningOne(kind: string): string {
@@ -921,16 +923,17 @@ function runningMany(kind: string | undefined, count: number): string {
  *  words around it), several of a kind by their number, several kinds by theirs. `kind`: the sentence, whatever its number. */
 export function runningCallWords(
   calls: readonly TranscriptItem[],
-  present: (call: TranscriptItem) => { verb: string; headerSubject: string }
+  present: (call: TranscriptItem) => { verb: string; headerSubject: string; subjectKind: string }
 ): { text: string; detail?: string; after?: string; kind?: string } {
-  const kinds = new Set(
-    calls.map((call) => RUNNING_UNITS[summaryUnitKey(desktopToolActivityUnit(call.name, call.args).unitKey)])
-  );
+  const units = calls.map((call) => summaryUnitKey(desktopToolActivityUnit(call.name, call.args).unitKey));
+  const kinds = new Set(units.map((unit) => RUNNING_UNITS[unit]));
   const kind = kinds.size === 1 ? [...kinds][0] : undefined;
   if (calls.length > 1) return { text: runningMany(kind, calls.length), kind: `many ${kind ?? ''}` };
-  const { verb, headerSubject } = present(calls[0] as TranscriptItem);
+  const { verb, headerSubject, subjectKind } = present(calls[0] as TranscriptItem);
   if (!headerSubject) return { text: verb };
-  if (!kind) return { text: verb, detail: headerSubject };
+  // A command's description says what goes on by itself.
+  if (kind === 'command' && subjectKind === 'text') return { text: headerSubject };
+  if (!kind || NAMED_LOOKUPS.has(units[0] ?? '')) return { text: verb, detail: headerSubject };
   const [text = '', after = ''] = runningOne(kind).split(TARGET);
   return { text: text.trim(), detail: headerSubject, after: after.trim() };
 }

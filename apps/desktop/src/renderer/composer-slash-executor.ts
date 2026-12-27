@@ -193,7 +193,9 @@ async function runStopShells(run: SlashRun): Promise<undefined> {
     run.deps.showNotice(t('No background shells are running.'));
     return undefined;
   }
-  const commands = jobs.map((job) => `• ${confirmText(String(job?.command || job?.taskId || ''))}`).join('\n');
+  const commands = jobs
+    .map((job) => `• ${confirmText(String(job?.label || job?.command || job?.taskId || ''))}`)
+    .join('\n');
   const confirmed = await confirmAction(
     `${t('Stop background shells ({{total}})?', { total: jobs.length })}\n${commands}`,
     {
@@ -285,7 +287,7 @@ async function runShells(run: SlashRun, argument: string): Promise<undefined> {
   }
   const lines = jobs.map(
     (job) =>
-      `${job?.taskId}  ${job?.terminationUnconfirmed ? t('termination unconfirmed') : t('running')}  ${job?.command}`
+      `${job?.taskId}  ${job?.terminationUnconfirmed ? t('termination unconfirmed') : t('running')}  ${job?.label || job?.command}`
   );
   if (jobs.some((job) => job?.terminationUnconfirmed))
     lines.push(t('Release a held shell with /shells release <task_id>.'));

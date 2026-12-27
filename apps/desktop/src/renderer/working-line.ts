@@ -36,7 +36,6 @@ import {
   desktopToolActivityBrowserPage,
   desktopToolComputerReadinessNotice,
   runningCallWords,
-  toolActivitySummaryParts,
 } from './transcript-tool-core';
 import {
   desktopToolActivityItemPresentation,
@@ -251,6 +250,8 @@ interface Pace {
   since: number;
   /** Nothing has been told since then; 0: something is. */
   silentSince: number;
+  /** A text was written while the line stood without words. */
+  wrote?: true;
 }
 
 const newPace = (): Pace => ({ shown: undefined, since: 0, silentSince: 0 });
@@ -258,17 +259,29 @@ const newPace = (): Pace => ({ shown: undefined, since: 0, silentSince: 0 });
 /** Takes the words of the line that stands in a group's header, for the group. */
 type Said = RefObject<HTMLElement | null>;
 
-/** The lines on screen, by session: one that leaves a row for another in the same commit goes on with the words it had. */
-const lines = new Map<string, { pace: Pace; rows: number; said?: Said }>();
+/** The lines on screen, by session: one that leaves a row for another in the same commit goes on with the words it had.
+ *  `stretch`: the work it tells of. */
+const lines = new Map<string, { pace: Pace; rows: number; said?: Said; stretch?: string }>();
 
 export const lineStands = (sessionId: string): boolean => lines.has(sessionId);
 
-/** `moved`: the line stood in another row until the commit that mounted this one. */
-function usePace(sessionId: string, said: Said | undefined): { pace: Pace; moved: boolean } {
-  const own = useRef<{ pace: Pace; moved: boolean } | null>(null);
-  if (!own.current) {
+/** `moved`: the line stood in another row until the commit that mounted this one. A line that goes on without the work it
+ *  told of leaves its words there: the model reads what came in between. */
+function usePace(
+  sessionId: string,
+  said: Said | undefined,
+  stretch: string | undefined
+): { pace: Pace; moved: boolean } {
+  const own = useRef<{ pace: Pace; moved: boolean; stretch?: string } | null>(null);
+  if (!own.current || own.current.stretch !== stretch) {
     const line = lines.get(sessionId);
-    own.current = { pace: line?.pace ?? newPace(), moved: line !== undefined && (!said || line.said !== said) };
+    const told = own.current ?? line;
+    const leaves = told?.stretch !== undefined && told.stretch !== stretch;
+    own.current = {
+      pace: leaves ? { ...newPace(), shown: null } : (told?.pace ?? newPace()),
+      moved: own.current?.moved ?? (line !== undefined && (!said || line.said !== said)),
+      stretch,
+    };
   }
   const { pace } = own.current;
   useLayoutEffect(() => {
@@ -280,14 +293,16 @@ function usePace(sessionId: string, said: Said | undefined): { pace: Pace; moved
     }
     const held = line;
     held.rows += 1;
+    held.pace = pace;
     held.said = said;
+    held.stretch = stretch;
     return () => {
       held.rows -= 1;
       queueMicrotask(() => {
         if (held.rows === 0 && lines.get(sessionId) === held) lines.delete(sessionId);
       });
     };
-  }, [pace, sessionId, said]);
+  }, [pace, sessionId, said, stretch]);
   return own.current;
 }
 
@@ -321,8 +336,8 @@ export function paceWords(pace: Pace, told: LineWords | null, now: number): numb
 }
 
 /** The same over a turn's folded work. `rest`: what the line says of a stretch that is over. With nothing told the words
- *  before stand, none at the start, until a thought has gone on for `THOUGHT_MS`: from `thoughtAt`, or since nothing else
- *  went on. While a text is written they stand still. */
+ *  before stand, until a thought has gone on for `THOUGHT_MS`: from `thoughtAt`, or since nothing else went on. While a
+ *  text is written they stand still. What goes on takes the place of the thinking at once. */
 export function paceFoldedWords(
   pace: Pace,
   { told, rest, writing, thoughtAt }: { told: LineWords | null; rest?: LineWords; writing: boolean; thoughtAt: number },
@@ -330,11 +345,18 @@ export function paceFoldedWords(
 ): number {
   if (told || writing) pace.silentSince = 0;
   else pace.silentSince = thoughtAt || pace.silentSince || now;
+  // A text ends the thinking: what comes after it is told of as after a call.
+  if (writing && !pace.shown) {
+    pace.shown = undefined;
+    pace.wrote = true;
+  }
   const thinks = pace.silentSince ? pace.silentSince + THOUGHT_MS - now : 0;
-  const next = told ?? (pace.silentSince && thinks <= 0 ? null : rest);
+  // A line that begins with nothing told of says so: the model reads what it was sent.
+  const starts = pace.shown === undefined && rest === undefined && !writing && !pace.wrote;
+  const next = told ?? (starts || (pace.silentSince && thinks <= 0) ? null : rest);
   if (next !== undefined) {
     if (pace.shown === undefined || !sameWords(pace.shown, next)) {
-      const wait = pace.shown === undefined ? 0 : WORDS_STAND_MS - (now - pace.since);
+      const wait = pace.shown ? WORDS_STAND_MS - (now - pace.since) : 0;
       if (wait > 0) return wait;
       pace.since = now;
     }
@@ -348,7 +370,7 @@ const stood = new WeakMap<Element, number>();
 
 /** What stands after the words goes along with them as they change their width, in one short move. */
 export function slideAfterWords(line: Element | null | undefined): void {
-  for (const part of line?.querySelectorAll<HTMLElement>('.live-activity-meta, .tool-chevron') ?? []) {
+  for (const part of line?.querySelectorAll<HTMLElement>('.tool-chevron') ?? []) {
     const left = part.offsetLeft;
     const before = stood.get(part);
     stood.set(part, left);
@@ -361,7 +383,8 @@ export function slideAfterWords(line: Element | null | undefined): void {
 }
 
 /** The words the session's working line shows now (none: the mark alone), and whether it came here from another row
- *  (`moved`). `fold`: the folded work the line stands over; `folds`: work folds. */
+ *  (`moved`). Where work folds (`folds`) two lines tell of it: the one over the folded work (`fold`, with `said`) says what
+ *  is at work there, and the band under it what the model does of itself. */
 export function useLineWords(
   sessionId: string,
   {
@@ -373,18 +396,20 @@ export function useLineWords(
   }: { work?: ToolActivityRow; writing?: boolean; said?: Said; fold?: TurnWorkRow; folds?: boolean }
 ): { words: LineWords | null; moved: boolean } {
   const told = useToldWords(sessionId, work, writing, folds);
-  const { pace, moved } = usePace(sessionId, said);
-  const rest = useMemo((): LineWords | undefined => {
+  const { pace, moved } = usePace(sessionId, said, fold?.key ?? work?.key);
+  const used = useMemo((): LineWords | undefined => {
     const calls = work ? callsMade(work.items) : [];
     if (fold?.woke && calls.length === 0) return { ...wokenWords(fold.woke), tool: true };
-    if (!fold?.over || !work) return undefined;
-    // How long a thought took is told once the turn is over: beside the turn's own time it would be a second one.
-    const text =
-      work.items.length > 0
-        ? toolActivitySummaryParts(work.items).label
-        : t('Thought (group)', { defaultValue: 'Thought' });
-    return { text, tool: true, still: true };
-  }, [work, fold?.over, fold?.woke]);
+    if (!fold || !work) return undefined;
+    // Without how long a thought took: beside the turn's own time it would be a second one.
+    const count = fold.rows.reduce(
+      (sum, row) => sum + (row._tag === 'ToolActivity' ? callsMade(row.items).length : 0),
+      0
+    );
+    if (count === 0) return { text: t('Thought (group)', { defaultValue: 'Thought' }), tool: true, still: true };
+    return { text: t('{{count}} tools used', { count }), kind: 'used', tool: true, still: true };
+  }, [work, fold]);
+  const rest = fold?.over || used?.kind !== 'used' ? used : undefined;
   const last = work && !fold?.over ? groupSteps(work).at(-1) : undefined;
   const thoughtAt = isThought(last) && last?.streaming === true ? Number(last.startedAt) || 0 : 0;
   const wait = folds
@@ -396,6 +421,10 @@ export function useLineWords(
     const timer = setTimeout(wake, wait);
     return () => clearTimeout(timer);
   });
-  const thinks = pace.shown === null;
-  return { words: pace.shown ?? (thinks || !folds ? { text: thinkingLabel(), tool: true } : null), moved };
+  const thinking = { text: thinkingLabel(), tool: true } as const;
+  if (!folds) return { words: pace.shown ?? thinking, moved };
+  if (said) return { words: pace.shown ?? used ?? null, moved: false };
+  if (writing) return { words: null, moved };
+  if (pace.shown === null) return { words: thinking, moved };
+  return { words: fold ? null : (pace.shown ?? null), moved };
 }

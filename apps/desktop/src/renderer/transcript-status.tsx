@@ -1,4 +1,4 @@
-import { ArrowLeftRight, FoldVertical, GitFork, ListTree, Network, Workflow, X } from 'lucide-react';
+import { FoldVertical, ListTree, X } from 'lucide-react';
 import {
   createContext,
   type ReactNode,
@@ -960,19 +960,11 @@ function resolveActivityClock(
   return { startedAt: state.startedAt, reset: false };
 }
 
-/** The working line's words: the thing named, and what a call works on beside it. They fade in when they change on a line
- *  that stands. */
+/** The working line's words: the thing named, and what a call works on beside it. */
 function LineLabel({ text, detail, after, tool, unseen, kind, still }: LineWords) {
-  const said = kind ?? `${text}\0${detail ?? ''}\0${after ?? ''}`;
-  const first = useRef(said);
   if (unseen) return <span className="sr-only">{text}</span>;
   return (
-    <span
-      key={said}
-      className="live-activity-words"
-      data-tool={tool ? '' : undefined}
-      data-changed={said === first.current ? undefined : ''}
-    >
+    <span className="live-activity-words" data-tool={tool ? '' : undefined}>
       {text ? <TextShimmer text={text} active={!still} kind={kind} /> : null}
       {detail ? <small>{detail}</small> : null}
       {after ? <TextShimmer text={after} active={!still} /> : null}
@@ -1214,13 +1206,20 @@ export function LiveActivity({
     now: nowMs,
     language,
   });
-  // The one line over folded work has one clock, the turn's own, whatever its words are.
+  // Where work folds the line has one clock, the turn's own, whatever its words are.
   const compactingSince = mode === 'compacting' && !folds ? compactingClockRef.current.since : 0;
   let elapsedMs = 0;
   if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
   else if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
   else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
-  const words: LineWords | null = verb === null ? lineWords : { text: verb, tool: true };
+  // The line over folded work tells what is at work there, the band under it all else.
+  const over = folds && said !== undefined;
+  const asked = folds && !over && phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
+  let words: LineWords | null = verb === null || over ? lineWords : { text: verb, tool: true };
+  if (asked) {
+    const text = asked.kind === 'question' ? t('Waiting for your answer') : t('Waiting for approval');
+    words = { text, tool: true, still: true };
+  }
   let metaActivity = activity;
   if (activity) {
     heldActivityRef.current = { session: liveSessionId, activity, from: startedAt };
@@ -1229,11 +1228,11 @@ export function LiveActivity({
   }
   // The row names the turn's time and output once it has worked LIVE_META_AFTER_MS; the clock hides while the turn waits on
   // the person, whose wait its time leaves out.
-  const metaShown = elapsedMs >= LIVE_META_AFTER_MS && (!folds || words !== null);
+  const metaShown = elapsedMs >= LIVE_META_AFTER_MS && !over;
   const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
   const { line: activityMeta, quietParts } = liveActivityMeta({
     elapsedMs: metaShown && !waitingOnPerson ? elapsedMs : 0,
-    tokens: metaShown && !folds ? tokens : 0,
+    tokens: metaShown ? tokens : 0,
     quiet,
     nowMs,
   });
@@ -1243,10 +1242,10 @@ export function LiveActivity({
   const reasoning = publicThinkingSummary(snapshot.thinking);
   // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
-  // Where work folds, nothing stands under a text being written, but the band keeps its room.
-  if (writing && folds && !fold && verb === null) return <span className="sr-only">{t('Writing')}</span>;
   const persistent = persistentTurn ? '' : undefined;
-  const parts = (
+  const parts = over ? (
+    words && <LineLabel {...words} />
+  ) : (
     <>
       {persistentTurn ? (
         <span className="live-activity-icon live-activity-persistent" aria-hidden="true">
@@ -1255,9 +1254,17 @@ export function LiveActivity({
       ) : (
         <LiveActivityIcon gradientId={logoGradientId} />
       )}
-      {words ? <LineLabel {...words} /> : null}
+      {words ? (
+        <LineLabel {...words} />
+      ) : (
+        // The line over folded work says itself what goes on there.
+        <span className="sr-only" aria-hidden={fold && !writing ? true : undefined}>
+          {writing ? t('Writing') : t('Working')}
+        </span>
+      )}
       {activityMeta ? (
-        <span className="live-activity-meta" data-alone={folds ? '' : undefined}>
+        // A screen reader would tell each second of the clock.
+        <span className="live-activity-meta" aria-hidden="true">
           {activityMeta}
         </span>
       ) : null}
@@ -1281,7 +1288,7 @@ export function LiveActivity({
       </span>
     );
   }
-  return (
+  const line = (
     <div className="live-activity" data-mode={mode} data-persistent={persistent}>
       <div
         className="live-activity-status"
@@ -1304,6 +1311,7 @@ export function LiveActivity({
       )}
     </div>
   );
+  return line;
 }
 
 function translateStatusLabel(label: string): string {
@@ -1461,7 +1469,6 @@ function backgroundWorkLabel({ shell, agent }: LoopWaiting): string {
 export function ModelSwitchDivider({ label, detail }: { label: string; detail?: string }) {
   const divider = (
     <div className="compaction-divider" role="status">
-      <ArrowLeftRight className="compaction-icon" size={16} aria-hidden="true" />
       <span>{label}</span>
     </div>
   );
@@ -1480,7 +1487,6 @@ function sessionChangeDivider(item: TranscriptItem): ReactNode {
   if (item.status === 'inherited') {
     return (
       <div className="compaction-divider" role="status">
-        <GitFork className="compaction-icon" size={16} aria-hidden="true" />
         <span>{t('Session forked')}</span>
         <small>{t('Continuing with the previous context.')}</small>
       </div>
@@ -1498,7 +1504,6 @@ function sessionChangeDivider(item: TranscriptItem): ReactNode {
   if (item.status === 'workflow-switched') {
     return (
       <div className="compaction-divider" role="status">
-        <Workflow className="compaction-icon" size={16} aria-hidden="true" />
         <span>
           {item.unavailable === true
             ? t('Workflow {{to}} is no longer available; this conversation keeps {{from}}', {
@@ -1517,7 +1522,6 @@ function sessionChangeDivider(item: TranscriptItem): ReactNode {
     const modeLabel = (mode: unknown) => t(ORCHESTRATION_MODE_LABELS[String(mode)] || String(mode || ''));
     return (
       <div className="compaction-divider" role="status">
-        <Network className="compaction-icon" size={16} aria-hidden="true" />
         <span>
           {t('Switched the delegation mode {{from}} → {{to}}', { from: modeLabel(item.from), to: modeLabel(item.to) })}
         </span>
@@ -1552,7 +1556,6 @@ function compactionDivider(item: TranscriptItem, label: string): ReactNode {
   const displayDetail = translateStatusDetail(item.detail);
   return (
     <div className="compaction-divider" role="status">
-      <FoldVertical className="compaction-icon" size={16} aria-hidden="true" />
       <span>{displayLabel}</span>
       {displayDetail && <small>{displayDetail}</small>}
     </div>

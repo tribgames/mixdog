@@ -57,6 +57,7 @@ import {
   toolActivityFieldLabel,
   toolActivityFieldValue,
   toolActivityFirstText,
+  toolActivityPathName,
   toolActivityRedactInlineSecrets,
   shortMachineId,
   toolActivityRepresentedKeys,
@@ -67,7 +68,7 @@ import {
 } from './transcript-tool-format';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { isExternalMcpToolName, parseMcpToolName } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
+import { isExternalMcpToolName, parseMcpToolName, titleCaseMcpServer } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
 import { callArgs } from './visualize-card-model';
 import { remoteOutputNotice } from './remote-output-notes';
 import {
@@ -151,7 +152,9 @@ interface DesktopToolActivityItemPresentation {
   /** The part of the closed-row outcome that may ellipsize (an error's first line). */
   outcomeReason: string;
   metaText: string;
-  /** A finished command's own card: its closed row tells its state, time and id beside its command. */
+  /** The background task the call left running or reports, for the details alone. */
+  taskId: string;
+  /** A finished command's own card: its closed row tells its state and time beside its command. */
   metaOnRow: boolean;
   outputLanguage: string;
   previewText: string;
@@ -263,8 +266,9 @@ const COMMAND_CALL_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait|g
 /** What a call left running in the background, as that call gave it. */
 export interface StartedTask {
   kind: StartedTaskKind;
-  /** The call's own subject: its command, its query, its agent's tag. */
+  /** The call's own subject: its command or what that does (`described`), its query, its agent's tag. */
   label: string;
+  described?: boolean;
   /** The whole command; '' for any other call. A completion names what the app ran, which may be the file it wrote the
    *  call's script to, and only its start. */
   command: string;
@@ -293,7 +297,8 @@ function startedBy(item: TranscriptItem): { ids: string[]; task: StartedTask } |
   }
   const command = COMMAND_CALL_TOOLS.test(normalizedName) ? toolActivityCommand(args) : '';
   const label = presentationSubject(normalizedName, args, item, '', '');
-  return { ids: [id], task: { kind: command ? 'command' : 'tool', label, command } };
+  const described = command !== '' && toolActivityFirstText(args, 'description') !== '';
+  return { ids: [id], task: { kind: command ? 'command' : 'tool', label, command, described } };
 }
 
 /** Remembers every task the calls of `items` started. */
@@ -461,15 +466,34 @@ function rowSubject(normalizedName: string, subject: string): string {
   return normalizedName === 'git' ? subject.replace(/^git\s+/, '') : subject;
 }
 
+/** The files the runtime keeps what a command prints and a tool's whole result in: their names say nothing. */
+const COMMAND_LOG = /[\\/]jobs[\\/]task-[^\\/]+\.(?:stdout|stderr)\.log$/;
+const RESULT_FILE = /[\\/]tool-results[\\/][^\\/]+[\\/][^\\/]+\.(?:txt|json)$/;
+
 /** `src/app/a.ts:3-9` reads as `a.ts:3-9` on the row; the panel names the path. */
 function fileHeaderSubject(subject: string, targetPath: string): string {
   if (!targetPath || !subject.startsWith(targetPath)) return subject;
-  const base =
-    targetPath
-      .replace(/[\\/]+$/, '')
-      .split(/[\\/]/)
-      .pop() || targetPath;
-  return `${base}${subject.slice(targetPath.length)}`;
+  if (COMMAND_LOG.test(targetPath)) return t('Command output');
+  if (RESULT_FILE.test(targetPath)) return t('Tool result');
+  return `${toolActivityPathName(targetPath)}${subject.slice(targetPath.length)}`;
+}
+
+/** A tool as its own rows name it, a whole server by its name. */
+function loadedToolName(name: string): string {
+  const server = /^mcp__(.+?)(?:__|$)/.exec(name)?.[1];
+  return server ? titleCaseMcpServer(server) : desktopToolActivityRowVerb(name, {});
+}
+
+function loadToolSubject(args: Record<string, unknown>): string {
+  const names = [args.names, args.select].flat().filter((name): name is string => typeof name === 'string');
+  return [
+    ...new Set(
+      names
+        .flatMap((name) => name.split(/[\s,]+/))
+        .filter(Boolean)
+        .map(loadedToolName)
+    ),
+  ].join(', ');
 }
 
 /** The file a change's diff names, as the session diff lists it. */
@@ -519,7 +543,8 @@ function presentationSubject(
   const mcp = isExternalMcpToolName(item.name) ? parseMcpToolName(item.name) : null;
   if (normalizedName === 'visualize') {
     text = visualizeRowSubject(action, args, visualizeTabTitle) || summary;
-  } else if (mcp) text = mcpToolSubject(String(mcp.tool || ''), summary);
+  } else if (normalizedName === 'load_tool') text = loadToolSubject(args) || summary;
+  else if (mcp) text = mcpToolSubject(String(mcp.tool || ''), summary);
   else text = toolActivitySubject(normalizedName, action && !args.action ? { ...args, action } : args, summary);
   const subject = toolActivityRedactInlineSecrets(text, args);
   // A command is the user's own text; every other subject may carry machine
@@ -905,9 +930,18 @@ function presentationSectionCopyText(
   return outputText;
 }
 
-/** The arguments the row does not already represent, as labelled fields. */
-function presentationFields(args: Record<string, unknown>, normalizedName: string, category: string) {
+/** The arguments neither the row nor `targets` already represents, as labelled fields. */
+function presentationFields(
+  args: Record<string, unknown>,
+  normalizedName: string,
+  category: string,
+  targets: readonly string[]
+) {
   const represented = toolActivityRepresentedKeys(normalizedName);
+  for (const [key, value] of Object.entries(args)) {
+    if (Array.isArray(value) && value.length > 1 && value.every((entry) => targets.includes(entry)))
+      represented.add(key);
+  }
   if (category === 'MCP') {
     ['query', 'q', 'text', 'prompt', 'path', 'uri', 'name', 'id', 'action'].forEach((key) => {
       represented.add(key);
@@ -1057,13 +1091,14 @@ function presentationSubjectKind(
   normalizedName: string,
   subject: string,
   targetPath: string,
-  targets: readonly string[]
+  targets: readonly string[],
+  described: boolean
 ): 'target' | 'code' | 'text' {
   // A file, or a bare count of targets ("4 files"), names what was touched.
   if ((targetPath && subject.startsWith(targetPath)) || (targets.length > 0 && !subject.includes(' · '))) {
     return 'target';
   }
-  return CODE_SUBJECT_TOOLS.test(normalizedName) ? 'code' : 'text';
+  return CODE_SUBJECT_TOOLS.test(normalizedName) && !described ? 'code' : 'text';
 }
 
 export function desktopToolActivityItemPresentation(
@@ -1089,15 +1124,17 @@ export function desktopToolActivityItemPresentation(
   );
   const completion = Boolean(backgroundTask?.completion) && COMMAND_CALL_TOOLS.test(normalizedName);
   // Its envelope alone names the command, and says its error already.
+  const { startedTask: started } = options;
   const args = completion
     ? {
         ...call.args,
-        command: toolActivityCommand(call.args) || options.startedTask?.command || backgroundTask?.command,
+        ...(started?.described ? { description: started.label } : {}),
+        command: toolActivityCommand(call.args) || started?.command || backgroundTask?.command,
         error: undefined,
       }
     : call.args;
   const taskCall = normalizedName === 'task';
-  const named = taskCall && args.action !== 'list' ? namedTask(options.startedTask, item.result) : null;
+  const named = taskCall && args.action !== 'list' ? namedTask(started, item.result) : null;
   const describe = model.pending ? null : facts.described;
   const structured = toolActivityStructuredRows(normalizedName, args, toolActivityResultValue(item));
   const title = desktopToolActivityUnitLabel(name, item.args, named?.kind, item.result);
@@ -1124,7 +1161,7 @@ export function desktopToolActivityItemPresentation(
   // A report that did not go through keeps its error as the output and its text as an argument.
   const reportText = tone === 'neutral' ? sessionReportText(normalizedName, args) : null;
   const shownArgs = category === 'Agent' ? { ...args, tag: agentCallTag(args, item.result) } : args;
-  const fields = reportText === null ? presentationFields(shownArgs, normalizedName, category) : [];
+  const fields = reportText === null ? presentationFields(shownArgs, normalizedName, category, targets) : [];
   const body = presentationOutputBody({
     normalizedName,
     outputText: rawOutputText,
@@ -1191,12 +1228,16 @@ export function desktopToolActivityItemPresentation(
   const sections = presentationSections(normalizedName, outputText, previewText, targets, targetPath);
   const listing = presentationListing(normalizedName, args, outputText);
   const sectionCopyText = presentationSectionCopyText(normalizedName, outputText, previewText, sections);
+  const described = Boolean(named ? started?.described : command && toolActivityFirstText(args, 'description'));
   const subjectKind =
-    named?.kind === 'command' ? 'code' : presentationSubjectKind(normalizedName, subject, targetPath, targets);
+    named?.kind === 'command' && !described
+      ? 'code'
+      : presentationSubjectKind(normalizedName, subject, targetPath, targets, described);
   const promptText = normalizedName === 'agent' && !model.isAgentResponse ? toolActivityFirstText(args, 'prompt') : '';
-  // A finished background task with nothing to read keeps no disclosure: its
-  // command is already the subject, its status and id ride on the closed row.
-  const commandIsDetail = Boolean(command) && !(backgroundTask && !outputText.trim() && !outputNote);
+  // A finished background task with nothing to read keeps no disclosure where its
+  // command is the subject: its status and id ride on the closed row.
+  const commandIsDetail =
+    Boolean(command) && (described || command.includes('\n') || !(backgroundTask && !outputText.trim() && !outputNote));
   const outputNotice = remoteOutputNotice(item === wired ? wireItem : { ...wireItem, result: undefined });
   // A phone's copy of a long edit holds the diff's digest, not its text; the
   // counts, verb and path read from the digest are what the text would give.
@@ -1261,7 +1302,8 @@ export function desktopToolActivityItemPresentation(
     outputNote,
     outputNotice,
     outcomeReason: outcome.reason,
-    metaText: agentWordsAlone ? '' : ((taskCall ? backgroundTask?.state : backgroundTask?.meta) ?? ''),
+    metaText: agentWordsAlone ? '' : (backgroundTask?.state ?? ''),
+    taskId: agentWordsAlone || taskCall ? '' : (backgroundTask?.id ?? ''),
     metaOnRow,
     outputLanguage,
     previewText,

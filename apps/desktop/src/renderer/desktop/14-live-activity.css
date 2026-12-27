@@ -32,7 +32,7 @@
   /* Same contract as the settled footer: verb and readout run at one size, so
      centring the boxes centres the text too. */
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   /* Muted like the tool rows: in full ink the verb read as transcript body
      text. */
   color: var(--mx-text-muted);
@@ -149,11 +149,12 @@
     rotate: 360deg;
   }
 }
-/* The verb's sweep is the shared comet in 22-markdown.css. */
+/* The verb's sweep is the shared comet in 22-markdown.css. The line is one size and one weight wherever it stands: a row
+   of its own, a group's header, over a turn's folded work. */
 .live-activity [data-component="text-shimmer"] {
   min-width: 0;
   max-width: 100%;
-  font-weight: var(--mx-weight-medium);
+  font-weight: var(--mx-weight-regular);
 }
 .live-activity [data-slot="text-shimmer-char"] {
   font-variant-numeric: tabular-nums;
@@ -165,9 +166,6 @@
 .live-activity-meta {
   min-width: 0;
   color: var(--mx-text-muted);
-  /* Explicit 400: the band around it runs at 600, and inheriting that would
-     make the running clock bolder than the settled one. The gauge is read,
-     not emphasised, and has to match the settled row's timestamp exactly. */
   font-weight: var(--mx-weight-regular);
   /* Same size as the verb beside it (and as the settled row's clock): a
      smaller face centred in the same row cannot share the verb's baseline,
@@ -191,8 +189,7 @@
   color: var(--mx-text-faint);
 }
 /* Under a text being written the mark stands with its time alone. */
-.live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before,
-.live-activity-meta[data-alone]::before {
+.live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before {
   content: none;
 }
 /* In the header of the group the turn is at work in, the line gives the chevron its room. */
@@ -221,13 +218,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Only the words change on a line that stays, in one short fade. */
-.live-activity-words[data-changed],
-.turn-work-words[data-changed] {
-  animation: transcript-milestone-enter 200ms ease-out;
-}
-/* The one line of a turn's work: the mark while it goes on, the words at the size of the answer under it, how long, the
-   arrow. */
+/* The one line of a turn's work: its words and the arrow. */
 .live-activity-slot > .turn-work[data-surface="desktop"] {
   --tool-line-over: 0px;
   height: 100%;
@@ -235,47 +226,17 @@
   align-items: center;
   padding: 0;
 }
-.turn-work[data-surface="desktop"] > .tool-activity-header,
-.turn-work .live-activity-status {
+.turn-work[data-surface="desktop"] > .tool-activity-header {
   gap: 8px;
 }
 html[data-mixdog-mobile-tabs] .live-activity-slot[data-busy="true"] .turn-work .live-activity-status {
   margin-top: 0;
 }
-.turn-work :is(.live-activity-words, .live-activity-words > small, .live-activity-meta),
-.turn-work .live-activity [data-component="text-shimmer"],
-.turn-work[data-surface="desktop"] .tool-activity-title b {
+.turn-work :is(.live-activity-words, .live-activity-words > small) {
   color: inherit;
-  font-size: var(--mx-font-body);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-body);
 }
-.turn-work .live-activity-meta,
 .turn-work .tool-chevron {
   color: var(--mx-text-faint);
-}
-.turn-work-mark {
-  flex: none;
-  width: 0;
-  margin-right: -8px;
-  display: flex;
-  overflow: hidden;
-  opacity: 0;
-}
-.turn-work-mark * {
-  animation-play-state: paused;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .turn-work-mark {
-    animation: turn-work-mark-leave 400ms cubic-bezier(0.22, 1, 0.36, 1) 60ms backwards;
-  }
-}
-@keyframes turn-work-mark-leave {
-  from {
-    width: 16px;
-    margin-right: 0;
-    opacity: 1;
-  }
 }
 /* On the one-row band the words and the quiet cue give way first, ending in
    an ellipsis; the clock (the meta's first part) is the last thing to go: the
@@ -375,7 +336,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   position: relative;
   align-items: center;
   justify-content: flex-start;
-  gap: 7px;
+  gap: 8px;
   padding: 0;
   line-height: var(--mx-line-ui);
   font-size: var(--mx-font-ui);
@@ -385,7 +346,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
 .turn-status.success {
   color: var(--mx-text-muted);
   /* A settled turn is history, not news: regular weight, so "Response
-     complete" stops reading as loud as the answer above it. The running band keeps its medium weight. */
+     complete" stops reading as loud as the answer above it. */
   font-weight: var(--mx-weight-regular);
   /* The phrase keeps the live band's size, so the band settling into it changes no size; only the end time beside it
      (.response-time) is the smaller metadata face. */
@@ -402,8 +363,11 @@ html[data-pet-over-transcript] .live-activity-tokens,
    accent dots hop in turn ahead of the label, so finishing swaps content in
    place without a height change. */
 .turn-status-dots {
+  flex: none;
+  width: 16px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
 }
 .turn-status-dots > span {
@@ -515,63 +479,32 @@ html[data-pet-over-transcript] .live-activity-tokens,
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
 }
-/* Waiting on background work is the live band standing still: its verb takes the band's size, weight and ink, so the row
-   does not shrink when the turn hands over to the wait. */
-.turn-status.complete.waiting {
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-}
-.turn-status.complete.waiting > span:not(.turn-status-dots) {
-  font-weight: var(--mx-weight-medium);
-}
 .turn-status.complete small::before,
 .turn-status.success small::before {
   content: "\00B7";
   margin-right: 7px;
   color: var(--mx-text-faint);
 }
+/* What splits the thread (a compaction, a switched model, a new day: .transcript-day-divider) is one quiet line of words
+   in the middle of a hairline. */
 .compaction-divider {
   min-height: 28px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  /* Breathing room on BOTH sides: this row cuts the
-     thread in two, and at 5px it read as just another line in the stream
-     instead of a boundary between two halves of the conversation. */
+  gap: 12px;
   padding: 12px 0;
-  color: var(--mx-accent);
-  background: transparent;
-  /* Compaction splits the reading flow, so its label stays on the same tier
-     as the prose around it instead of shrinking to operational chrome. */
-  font-size: var(--mx-font-reply);
-  font-weight: var(--mx-weight-medium);
-  line-height: var(--mx-line-body);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  font-weight: var(--mx-weight-regular);
+  line-height: var(--mx-line-meta);
 }
-.compaction-divider::before {
-  content: none;
-}
-.compaction-divider::after {
+:is(.compaction-divider, .transcript-day-divider)::before,
+:is(.compaction-divider, .transcript-day-divider)::after {
   content: "";
   min-width: 24px;
-  /* 2px on a solid hairline ink: a thinner or paler rule would be fainter
-     than the seams around it, yet it is supposed to SPLIT the thread. Neutral, because compaction is a timeline event that
-     needs no action — the colour budget stays with running work, failures
-     and approvals. */
-  height: 2px;
+  height: 1px;
   flex: 1;
-  margin-left: 4px;
-  background: var(--mx-border-strong);
-}
-.compaction-icon {
-  /* 16px, on the shared icon ladder like every other row glyph. */
-  flex: 0 0 var(--mx-icon-md);
-  align-self: center;
-  display: block;
-  color: var(--mx-accent);
-  /* Same milestone weight as .turn-status-icon, in real pixels. */
-  stroke-width: 1.5px;
-  transform: translateY(-1px);
-  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--mx-accent) 45%, transparent));
+  background: var(--mx-border-muted);
 }
 .compaction-divider > span,
 .compaction-divider > small {
@@ -587,11 +520,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   /* Yield secondary detail before truncating the primary label. */
   flex: 0 100000 auto;
   max-width: min(52%, 440px);
-  /* The readout matches every other gauge in the thread: 12px muted. It was
-     still tinted with the accent this row no longer uses. */
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
+  font-size: inherit;
 }
 @keyframes transcript-milestone-enter {
   from {
@@ -604,8 +533,6 @@ html[data-pet-over-transcript] .live-activity-tokens,
 /* Ongoing activity remains readable without its entrance or looping glyphs. */
 @media (prefers-reduced-motion: reduce) {
   .live-activity-status[data-animate="true"],
-  .live-activity-words[data-changed],
-  .turn-work-words[data-changed],
   .live-activity-arc-strip,
   .live-activity-arcs {
     animation: none;
