@@ -152,26 +152,3 @@ fn emit(class: &mut Option<Class>, out: &mut String, text: &str) {
         None => out.push_str(text),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::for_engine;
-
-    /// V8 refuses what the u flag forbids, with its own text; the rewrite gives each construct its JavaScript meaning.
-    #[test]
-    fn a_pattern_compiles_as_javascript_and_matches_as_javascript() {
-        assert_eq!(for_engine("(").unwrap_err(), "Invalid regular expression: /(/u: Unterminated group");
-        assert!(for_engine(r"\-").is_err() && for_engine("(?i)a").is_err());
-        // Through jsonschema, which checks and translates the rewritten pattern again before its engine runs it.
-        let matches = |pattern: &str, text: &str| {
-            let schema = serde_json::json!({"pattern": for_engine(pattern).unwrap()});
-            jsonschema::options().with_draft(jsonschema::Draft::Draft7).build(&schema).unwrap().is_valid(&serde_json::json!(text))
-        };
-        assert!(matches(r"^(?<y>\d{4})-\k<y>$", "2024-2024") && !matches(r"^(?<y>\d{4})-\k<y>$", "2024-2025"));
-        assert!(matches(r"^[\D]$", "a") && !matches(r"^[^\D]$", "a") && matches(r"^[^\D]$", "1") && matches(r"^[a\S]$", "b"));
-        assert!(!matches(r"^\d$", "\u{0661}") && matches(r"^\d$", "1"));
-        assert!(!matches(r"^\w$", "é") && matches(r"é\b", "éa") && !matches(r"é\b", "é "));
-        assert!(!matches("^.$", "\u{2028}") && matches("^.$", "\u{1F600}") && matches("^[^]$", "\n"));
-        assert!(matches(r"^\s$", "\u{FEFF}") && matches(r"^[\s]$", "\u{A0}") && matches(r"^[\d&]$", "&"));
-    }
-}

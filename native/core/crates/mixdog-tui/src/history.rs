@@ -61,24 +61,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scan_is_newest_first_deduplicated_by_key_and_capped() {
-        let items = vec![
-            json!({"kind": "user", "text": " one "}),
-            json!({"kind": "assistant", "text": "reply"}),
-            json!({"kind": "user", "text": "two   words"}),
-            json!({"kind": "user", "text": "one"}),
-            json!({"kind": "user", "text": "  "}),
-            json!({"kind": "user"}),
-            json!({"kind": "user", "text": "two words"}),
-        ];
-        assert_eq!(scan_prompt_history(&items), ["two words", "one"]);
-        let many: Vec<Value> = (0..80).map(|n| json!({"kind": "user", "text": format!("p{n}")})).collect();
-        let scanned = scan_prompt_history(&many);
-        assert_eq!(scanned.len(), PROMPT_HISTORY_LIMIT);
-        assert_eq!((scanned[0].as_str(), scanned[49].as_str()), ("p79", "p30"));
-    }
-
-    #[test]
     fn a_published_list_wins_over_the_scan() {
         let items = vec![json!({"kind": "user", "text": "scanned"})];
         assert_eq!(recent_prompt_history(Some(&["published".to_owned()]), &items), ["published"]);

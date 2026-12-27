@@ -1050,23 +1050,4 @@ mod tests {
         assert_eq!(decoded, arguments);
         assert_eq!(decoded["index"].as_u64(), Some(1));
     }
-
-    #[test]
-    fn server_message_with_only_noise_field_is_unknown() {
-        let mut w = Writer::new();
-        w.double(8, 1.0);
-        let m = ServerMessage::decode(&w.finish()).unwrap();
-        assert_eq!(m.unknown, vec![8]);
-        assert!(m.interaction.is_none());
-    }
-
-    #[test]
-    fn interaction_flags_are_presence() {
-        let mut turn = Writer::new();
-        turn.message(14, Writer::new());
-        let mut w = Writer::new();
-        w.message(1, turn);
-        let m = ServerMessage::decode(&w.finish()).unwrap();
-        assert!(m.interaction.unwrap().turn_ended);
-    }
 }

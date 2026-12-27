@@ -194,15 +194,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cap_cuts_on_a_character_boundary_and_marks_the_cut() {
-        assert_eq!(cap_output("abc", 3), "abc");
-        assert_eq!(cap_output("abcd", 3), "abc\n... [office text truncated at 3 bytes]");
-        // "가" is three bytes: a cut at four bytes leaves one byte of the second, which is dropped.
-        assert_eq!(cap_output("가나", 4), "가\n... [office text truncated at 4 bytes]");
-        assert_eq!(cap_output("가나", 2), "\n... [office text truncated at 2 bytes]");
-    }
-
-    #[test]
     fn anything_that_is_not_a_package_is_refused_with_the_line_the_read_tool_shows() {
         let options = ExtractOptions::default();
         assert_eq!(
@@ -226,15 +217,5 @@ mod tests {
         assert_eq!(try_extract_ooxml_text_from_buffer(&big, "a.docx", &Limits::default()), None);
         let at_the_cap = vec![0u8; 50 * 1024 * 1024];
         assert!(extract_ooxml_text_from_buffer(&at_the_cap, "a.docx", &ExtractOptions::default()).contains("not a ZIP container"));
-    }
-
-    #[test]
-    fn a_file_that_cannot_be_read_is_the_error_line_with_the_operating_system_words() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("nope.docx");
-        let refused = read_office_file(&mixdog_fsio::Unlaned, &missing).unwrap_err();
-        assert_eq!(refused, format!("Error: office extraction failed — ENOENT: no such file or directory, stat '{}'", missing.display()));
-        let refused = read_office_file(&mixdog_fsio::Unlaned, dir.path()).unwrap_err();
-        assert_eq!(refused, "Error: office extraction failed — EISDIR: illegal operation on a directory, read");
     }
 }

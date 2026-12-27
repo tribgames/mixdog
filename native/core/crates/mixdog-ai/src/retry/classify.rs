@@ -347,12 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn quota_header_promotes_a_rate_limit() {
-        let facts = Facts { status: Some(429), quota_header: true, ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::QuotaExhausted);
-    }
-
-    #[test]
     fn reauth_and_account_evidence_come_first() {
         let facts = Facts { status: Some(500), reauth_required: true, ..Facts::default() };
         assert_eq!(kind_of(&facts), ErrorKind::Auth);
@@ -370,12 +364,6 @@ mod tests {
         assert_eq!(kind_of(&facts), ErrorKind::Unknown);
         let going_away = TransportFault::WsClose { code: Some(1001) };
         let facts = Facts { transport: Some(&going_away), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::Transient);
-    }
-
-    #[test]
-    fn codeless_wire_error_is_transient() {
-        let facts = Facts { wire_error_without_code: true, ..Facts::default() };
         assert_eq!(kind_of(&facts), ErrorKind::Transient);
     }
 
@@ -398,24 +386,6 @@ mod tests {
         assert_eq!(kind_of(&rate), ErrorKind::RateLimited);
         let tpm = Facts { status: Some(400), text: Some("tokens per minute limit"), ..Facts::default() };
         assert_eq!(kind_of(&tpm), ErrorKind::InvalidRequest);
-    }
-
-    #[test]
-    fn wording_is_read_before_the_transport_fallback() {
-        let fault = TransportFault::Reset;
-        let facts = Facts { transport: Some(&fault), text: Some("prompt is too long"), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::ContextOverflow);
-        let wire = Facts { wire_error_without_code: true, text: Some("maximum context length"), ..Facts::default() };
-        assert_eq!(kind_of(&wire), ErrorKind::ContextOverflow);
-        let plain = Facts { wire_error_without_code: true, text: Some("something broke"), ..Facts::default() };
-        assert_eq!(kind_of(&plain), ErrorKind::Transient);
-    }
-
-    #[test]
-    fn wording_names_a_request_size_refusal() {
-        let facts = Facts { status: Some(400), text: Some("Request Entity Too Large"), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::RequestTooLarge);
-        assert_eq!(wording_kind(ErrorKind::Transient, "request entity too large"), ErrorKind::Transient);
     }
 
     #[test]

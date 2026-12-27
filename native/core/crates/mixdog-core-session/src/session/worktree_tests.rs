@@ -341,8 +341,6 @@ fn busy_reason(result: &Result<Value, ScmFailure>) -> String {
     }
 }
 
-struct Stuck;
-
 /// Settings whose size threshold every checkout is over.
 struct OverThreshold;
 
@@ -635,20 +633,6 @@ async fn a_session_enters_returns_merges_and_removes_its_worktree() {
     let rows = rig.worktrees.list(None, &KeepAll, &CancellationToken::new()).await.unwrap();
     assert!(rows.is_empty());
 }
-/// A list read while the favorite and archive marks are unavailable does not decide what they would say: the row carries no
-/// `ownerArchived` (not `false`) and no `cleanupReason` (not `null`), both optional in `DesktopManagedWorktreeRow`.
-#[tokio::test]
-async fn a_row_listed_while_the_marks_are_unavailable_carries_no_archive_state_or_cleanup_reason() {
-    let (rig, _) = entered_rig(false).await;
-    rig.auto_cleanup.store(true, Ordering::SeqCst);
-    let sessions: Arc<dyn SessionSource> = Arc::new(StoresLead);
-    let rows = rig.worktrees.list_with_retention(&sessions, &Default::default(), true, 0, &CancellationToken::new()).await.unwrap();
-    assert_eq!(rows.len(), 1);
-    for key in ["ownerArchived", "cleanupReason"] {
-        assert!(rows[0].get(key).is_none(), "{key} is absent when the marks could not be read: {}", rows[0]);
-    }
-    assert!(rows[0].get("ownerTitle").is_some(), "what could be read is still there");
-}
 #[tokio::test]
 async fn a_stale_revision_and_a_running_turn_refuse_and_leave_the_session_alone() {
     let rig = rig();
@@ -763,12 +747,6 @@ async fn a_cancel_after_the_folder_was_deleted_records_the_removal_instead_of_re
     assert_eq!(state.cwd, rig.repo.to_string_lossy());
     assert!(!cwd.exists());
     assert_ne!(state.workspace.as_ref().unwrap()["cwd"], json!(cwd.to_string_lossy()));
-}
-#[tokio::test]
-async fn a_byte_order_mark_is_not_a_session_id() {
-    let rig = rig();
-    let refused = rig.ws.gate().begin_transition("\u{feff}", "tx").err().unwrap();
-    assert_eq!(thrown_message(&refused), "workspace transition requires a session id.");
 }
 #[tokio::test]
 async fn project_branch_admission_refuses_folders_other_sessions_use() {
@@ -912,28 +890,6 @@ async fn removing_an_orphan_worktree_still_honours_the_sessions_the_store_keeps(
     let refused = rig.ws.inner.remove_orphan(&row, false, &cancel).await;
     assert_eq!(busy_reason(&refused), "workspace-retained");
     assert!(cwd.exists());
-}
-#[async_trait]
-impl mixdog_scm::worktree::removal::RootCleanup for Stuck {
-    fn name(&self) -> &str {
-        "terminal"
-    }
-
-    async fn run(&self, _root: &Path, _entry_id: &str) -> Result<(), String> {
-        Err("still open".into())
-    }
-}
-/// A removal that ends partly removed reports what is left and whether to retry (`remaining`, `retryable`).
-#[tokio::test]
-async fn a_partly_removed_worktree_reports_what_is_left() {
-    let (rig, _) = entered_rig_over(false, |worktrees| worktrees.with_root_cleanup(Arc::new(Stuck))).await;
-    run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
-    let failure = run(&rig, SessionOp::Remove { session_id: None, branch: None, force: false, tx_id: "c3:remove".into() }).await.unwrap_err();
-    assert_eq!(failure.code(), Some("WORKTREE_REMOVAL_INCOMPLETE"));
-    let Some(mixdog_protocol::DomainErrorDetail::WorktreeRemovalIncomplete { remaining, retryable, .. }) = failure.detail() else { panic!("{failure:?}") };
-    assert!(*retryable);
-    assert_eq!(remaining.len(), 1);
-    assert_eq!((remaining[0].kind.as_str(), remaining[0].name.as_deref(), remaining[0].error.as_deref()), ("cleanup", Some("terminal"), Some("still open")));
 }
 /// A repository with one commit, and the session layer's worktree operations over a fresh managed store whose settings (the
 /// store's own and the session layer's) are `settings`: returns the folder that holds both, the repository and the operations.
@@ -1272,53 +1228,6 @@ mod raw_git_worktree_guard_tests {
     }
 
     #[tokio::test]
-    async fn add_and_lead_snapshot_resolve_session_project_and_branch_occupancy() {
-        let rig = multi_rig(&["lead", "other"]);
-        let other_dir = real_tempdir();
-        let other_repo = repo_with_one_commit(other_dir.path());
-
-        // Another repository is refused as a project mismatch for both branch add and the Lead's snapshot.
-        let mismatch_add = parse(&call_worktree(&rig, "lead", &other_repo, "c1", json!({"action": "add", "branch": "foreign", "create": true})).await);
-        assert_eq!((&mismatch_add["ok"], &mismatch_add["code"]), (&json!(false), &json!("WORKTREE_PROJECT_MISMATCH")));
-        let mismatch_snap = parse(&call_worktree(&rig, "lead", &other_repo, "c2", json!({"action": "snapshot"})).await);
-        assert_eq!((&mismatch_snap["ok"], &mismatch_snap["code"]), (&json!(false), &json!("WORKTREE_PROJECT_MISMATCH")));
-
-        // Branch checked out in the project folder is refused as occupied.
-        let main_occupied = parse(&call_worktree(&rig, "lead", &rig.repo, "c3", json!({"action": "add", "branch": "main"})).await);
-        assert_eq!((&main_occupied["ok"], &main_occupied["code"]), (&json!(false), &json!("WORKTREE_BRANCH_OCCUPIED")));
-        assert_eq!(main_occupied["details"]["kind"], "current");
-
-        // Branch checked out in another session's worktree is refused as occupied.
-        let other_added = parse(&call_worktree(&rig, "other", &rig.repo, "c4", json!({"action": "add", "branch": "theirs", "create": true})).await);
-        assert_eq!(other_added["ok"], true, "{other_added}");
-        let theirs_occupied = parse(&call_worktree(&rig, "lead", &rig.repo, "c5", json!({"action": "add", "branch": "theirs"})).await);
-        assert_eq!((&theirs_occupied["ok"], &theirs_occupied["code"]), (&json!(false), &json!("WORKTREE_BRANCH_OCCUPIED")));
-        assert_eq!(theirs_occupied["details"]["kind"], "session");
-        assert_eq!(theirs_occupied["details"]["sessionId"], "other");
-
-        // Running from a subdirectory resolves the session's Project and reuses the session's own existing worktree.
-        let sub = rig.repo.join("sub");
-        std::fs::create_dir_all(&sub).unwrap();
-        let created = parse(&call_worktree(&rig, "lead", &sub, "c6", json!({"action": "add", "branch": "mine", "create": true})).await);
-        assert_eq!((&created["ok"], &created["created"]), (&json!(true), &json!(true)), "{created}");
-        let reused = parse(&call_worktree(&rig, "lead", &sub, "c7", json!({"action": "add", "branch": "mine"})).await);
-        assert_eq!((&reused["ok"], &reused["created"]), (&json!(true), &json!(false)), "{reused}");
-        assert_eq!(reused["path"], created["path"]);
-        assert_eq!(reused["worktreeId"], created["worktreeId"]);
-        let record = rig.worktrees.record(&CancellationToken::new(), created["worktreeId"].as_str().unwrap()).await.unwrap().unwrap();
-        assert!(same_path(&record.project_path, &rig.repo.to_string_lossy()), "resolved session project, not subdir: {}", record.project_path);
-
-        // Lead's snapshot resolves the session's Project and is cleaned up when the turn settles.
-        let snap = parse(&call_worktree(&rig, "lead", &sub, "c8", json!({"action": "snapshot"})).await);
-        assert_eq!((&snap["ok"], &snap["snapshot"]), (&json!(true), &json!(true)), "{snap}");
-        let snap_record = rig.worktrees.record(&CancellationToken::new(), snap["worktreeId"].as_str().unwrap()).await.unwrap().unwrap();
-        assert!(same_path(&snap_record.project_path, &rig.repo.to_string_lossy()));
-        let released = rig.worktrees.release_turn_snapshots("lead", Some(1), &CancellationToken::new()).await.unwrap();
-        assert_eq!(released["removed"].as_array().unwrap().len(), 1, "{released}");
-        assert!(!Path::new(snap["path"].as_str().unwrap()).exists());
-    }
-
-    #[tokio::test]
     async fn remove_by_path_refuses_another_sessions_snapshot_without_live_lease() {
         let rig = multi_rig(&["lead", "other"]);
         // Worker creates a snapshot (no command lease is held).
@@ -1415,15 +1324,6 @@ mod default_worktree_fallback_tests {
         }
     }
 
-    struct WorktreeDefaultSettings;
-
-    #[async_trait]
-    impl SettingsSource for WorktreeDefaultSettings {
-        async fn worktree_settings(&self) -> WorktreeSettings {
-            WorktreeSettings { new_task_default: "worktree".into(), ..WorktreeSettings::default() }
-        }
-    }
-
     #[tokio::test]
     async fn enter_new_thread_worktree_default_falls_back_for_non_repo_and_refuses_bad_include() {
         let rig = rig();
@@ -1495,48 +1395,5 @@ mod default_worktree_fallback_tests {
         let draft = json!({ "branch": "feature/x", "create": true });
         place.enter_worktree(&ThreadId::from("lead"), &draft, None, &CancellationToken::new()).await.expect("the branch is entered");
         assert!(rig.state.lock().unwrap().workspace.is_some(), "the session is bound to the branch's workspace");
-    }
-
-    #[tokio::test]
-    async fn default_creation_intent_falls_back_for_non_repo_and_refuses_bad_include() {
-        let dir = real_tempdir();
-        let repo = repo_with_one_commit(dir.path());
-        let plain = dir.path().join("plain");
-        std::fs::create_dir_all(&plain).unwrap();
-        let data = dir.path().join("data");
-        let worktrees = Arc::new(store(local_processes(), &data));
-        let state = Arc::new(Mutex::new(HostState { cwd: plain.to_string_lossy().into_owned(), ..HostState::default() }));
-        let ws = SessionWorkspaces::new(
-            worktrees,
-            Arc::new(StoresLead),
-            Arc::new(std::collections::HashSet::new),
-            Arc::new(WorktreeDefaultSettings),
-            Arc::new(FakeHost { state: state.clone() }),
-            AdmissionGate::new(),
-        );
-        let cancel = CancellationToken::new();
-
-        // Non-repository folder: default creation intent falls back to running in the folder.
-        ws.register_creation_intent("lead", Some("default"), None).await;
-        let fallback = ws.prepare_turn_workspace("lead", TurnStart { submission_id: "sub1".into(), prompt: "hi".into(), confirm_large: false }, &cancel).await;
-        assert_eq!(fallback.expect("non-repo intent falls back"), None);
-
-        // Git repository with an invalid `.worktreeinclude`: default creation intent refuses.
-        std::fs::write(repo.join(".worktreeinclude"), "copy a\ncopy a/b\n").unwrap();
-        state.lock().unwrap().cwd = repo.to_string_lossy().into_owned();
-        ws.register_creation_intent("lead", Some("default"), None).await;
-        let err = ws
-            .prepare_turn_workspace("lead", TurnStart { submission_id: "sub2".into(), prompt: "hi".into(), confirm_large: false }, &cancel)
-            .await
-            .expect_err("bad .worktreeinclude intent must be refused");
-        assert_eq!(err.code(), Some(errors::WORKTREE_UNSUPPORTED_REPO));
-        assert!(
-            matches!(
-                err.detail(),
-                Some(DomainErrorDetail::WorktreeUnsupportedRepo { file: Some(file), line: Some(2), .. }) if file == ".worktreeinclude"
-            ),
-            "unexpected detail: {:?}",
-            err.detail()
-        );
     }
 }

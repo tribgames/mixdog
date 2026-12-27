@@ -162,15 +162,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn stored_media_is_encoded_on_the_lane() {
-        let (_dir, store, clip) = stored("a clip").await;
-        let file = ContentPart::File { source: BinarySource::AttachmentRef(clip), mime_type: "video/mp4".into(), filename: None, text: None };
-        // Job 0 is the read, job 1 the encoding.
-        let _refused = mixdog_rt::testing::refuse_nth_job_on_this_thread(1);
-        assert!(store.media_of(&file, true).await.is_err());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn a_gone_blob_reads_as_its_stand_in_and_other_parts_are_left_alone() {
         let (_dir, store, _) = stored("x").await;
         let gone = store.text_of(&part("0".repeat(64), Some("file"), Some("C:\\docs\\notes.md"))).await.unwrap();

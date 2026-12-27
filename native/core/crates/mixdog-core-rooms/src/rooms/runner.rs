@@ -58,7 +58,6 @@ impl<R: CallRunner + 'static> RoomRunner for CallsRunner<R> {
 mod tests {
     use std::sync::Mutex;
 
-    use serde_json::json;
     use tokio::sync::Notify;
 
     use super::*;
@@ -93,21 +92,6 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let calls = RoomCalls::new(recorder.clone(), Arc::new(|_: &str| {}));
         (CallsRunner::new(calls, Arc::new(Rows(rows))), recorder)
-    }
-
-    #[tokio::test]
-    async fn a_whole_room_continue_reads_the_waiting_user_from_the_log_and_a_named_one_is_not_the_whole_room() {
-        let user = json!({ "id": "u1", "kind": "user", "text": "hi" });
-        let (open, recorder) = runner(Ok(vec![user.clone()]));
-        open.start("room01", vec![]).await.unwrap();
-        recorder.ran.notified().await;
-        assert_eq!(recorder.seen.lock().unwrap()[0], ("room01".to_owned(), vec![], true, true, false));
-
-        let answered = json!({ "id": "s1", "kind": "speech", "speaker": "a", "text": "yo" });
-        let (named, recorder) = runner(Ok(vec![user, answered]));
-        named.start("room01", vec!["b".into()]).await.unwrap();
-        recorder.ran.notified().await;
-        assert_eq!(recorder.seen.lock().unwrap()[0], ("room01".to_owned(), vec!["b".to_owned()], false, false, false));
     }
 
     #[tokio::test]

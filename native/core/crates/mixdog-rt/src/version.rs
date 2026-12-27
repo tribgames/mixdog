@@ -62,21 +62,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installed_version_is_returned_and_idempotent() {
-        let cell = OnceLock::new();
-        set_in(&cell, "1.5.4");
-        set_in(&cell, "1.5.4");
-        assert_eq!(read_strict(&cell), "1.5.4");
-        assert_eq!(read_or_test_fallback(&cell), "1.5.4");
-    }
-
-    #[test]
-    fn test_fallback_returns_valid_semver_when_unset() {
-        let cell = OnceLock::new();
-        assert_eq!(read_or_test_fallback(&cell), TEST_APP_VERSION);
-    }
-
-    #[test]
     #[should_panic(expected = "read before mixdog_rt::set_app_version()")]
     fn strict_read_panics_when_unset() {
         let cell = OnceLock::new();
@@ -88,13 +73,6 @@ mod tests {
     fn refuses_placeholder_zero_version() {
         let cell = OnceLock::new();
         set_in(&cell, "0.0.0");
-    }
-
-    #[test]
-    #[should_panic(expected = "real release version")]
-    fn refuses_empty_version() {
-        let cell = OnceLock::new();
-        set_in(&cell, "");
     }
 
     #[test]

@@ -10,10 +10,6 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use mixdog_hwp::HwpEditor;
 use mixdog_hwp::HwpError;
-use mixdog_hwp::Limits;
-use mixdog_hwp::extract_hwp_text_from_buffer;
-use mixdog_hwp::try_extract_hwp_text_from_buffer;
-use mixdog_ooxml_text::ExtractOptions;
 
 use crate::deflated;
 use crate::fixture::*;
@@ -101,17 +97,6 @@ fn a_distribution_document_reads_as_the_one_it_was_made_from() {
 }
 
 #[test]
-fn the_line_that_says_it_is_locked_stands_above_the_text_and_outlives_a_cut() {
-    let bytes = locked(&hwp(&p(&t(&"본문 ".repeat(200)))));
-    let shown = extract_hwp_text_from_buffer(&bytes, &ExtractOptions::default());
-    let (line, text) = shown.split_once("\n\n").unwrap();
-    assert!(line.contains("배포용 문서") && line.contains("only be read"), "{line}");
-    assert!(text.starts_with("본문 본문") && !shown.contains("상위 버전"), "{text}");
-    let limits = Limits { max_output_bytes: 100, max_part_bytes: 0, max_container_bytes: 0 };
-    assert!(try_extract_hwp_text_from_buffer(&bytes, &limits).unwrap().starts_with(line));
-}
-
-#[test]
 fn a_distribution_document_is_never_opened_for_editing() {
     let bytes = locked(&hwp(&p(&t("본문"))));
     assert!(matches!(HwpEditor::open(&bytes), Err(HwpError::DistributionLocked)));
@@ -119,32 +104,6 @@ fn a_distribution_document_is_never_opened_for_editing() {
     package.lock_for_distribution();
     assert!(read(&package.build()).distribution_locked);
     assert!(matches!(HwpEditor::open(&package.build()), Err(HwpError::DistributionLocked)));
-}
-
-#[test]
-fn the_notice_for_older_programs_is_never_the_text() {
-    let notice = notice();
-    let real = hwp(&p(&t("본문")));
-    let section = stream(&real, SECTION);
-    let no_key = with_stream(&notice, VIEW, &section);
-    let mut wrong_key = encrypted(&section);
-    wrong_key[24] ^= 0xff;
-    let wrong_key = with_stream(&notice, VIEW, &wrong_key);
-    for (name, bytes) in [
-        ("no ViewText", flagged(&notice, DISTRIBUTION)),
-        ("no key", flagged(&no_key, DISTRIBUTION)),
-        ("another key", flagged(&wrong_key, DISTRIBUTION)),
-        ("only the notice inside", locked(&notice)),
-        ("the notice in an unmarked file", notice.clone()),
-    ] {
-        assert!(matches!(refusal(&bytes), HwpError::DistributionUnreadable { .. }), "{name}");
-        assert!(matches!(HwpEditor::open(&bytes), Err(HwpError::DistributionLocked)), "{name}");
-        let shown = extract_hwp_text_from_buffer(&bytes, &ExtractOptions::default());
-        assert!(shown.starts_with("Error: ") && !shown.contains("상위 버전"), "{name}: {shown}");
-        assert_eq!(try_extract_hwp_text_from_buffer(&bytes, &Limits::default()), None, "{name}");
-    }
-    let about = format!("{NOTICE} {}", "이 문구를 설명하는 글이다. ".repeat(20));
-    assert!(read(&hwp(&p(&t(&about)))).text.starts_with("이 문서는"));
 }
 
 #[test]

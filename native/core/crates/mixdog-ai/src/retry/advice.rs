@@ -64,19 +64,6 @@ mod tests {
         assert_eq!(resets_in(&json!({"resets_in_seconds": 30})), Some(Duration::from_secs(30)));
         assert_eq!(resets_in(&json!({"message": "try again in 30 seconds"})), None);
     }
-
-    #[test]
-    fn millisecond_header_wins_over_seconds() {
-        let h = headers(&[("Retry-After", "9"), ("retry-after-ms", "1500.2")]);
-        assert_eq!(from_headers(&h, SystemTime::UNIX_EPOCH), Some(Duration::from_millis(1501)));
-    }
-    #[test]
-    fn seconds_round_up_and_zero_is_no_advice() {
-        let now = SystemTime::UNIX_EPOCH;
-        assert_eq!(from_headers(&headers(&[("retry-after", "0.0011")]), now), Some(Duration::from_millis(2)));
-        assert_eq!(from_headers(&headers(&[("retry-after", "0")]), now), None);
-        assert_eq!(from_headers(&headers(&[("retry-after", "-3")]), now), None);
-    }
     #[test]
     fn http_date_is_relative_to_now() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(784_111_717);

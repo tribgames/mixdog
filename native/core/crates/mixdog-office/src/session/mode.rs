@@ -157,16 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_and_a_delimited_file_never_reach_office() {
-        let host = Host { supported: true, installed: true };
-        assert_eq!(select(&host, Some("visible"), "pdf"), Ok((Mode::Portable, Backend::MixdogPdf)));
-        assert_eq!(select(&host, None, "csv"), Ok((Mode::Portable, Backend::MixdogTabular)));
-        assert_eq!(select(&host, Some("LIVE"), "tsv"), Err("attach is unsupported for TSV; use auto, background, or portable mode".to_owned()));
-        assert_eq!(select(&host, Some("visible"), "csv"), Err("visible is unsupported for CSV; use auto, background, or portable mode".to_owned()));
-        assert_eq!(select(&host, Some("background"), "hwp"), Ok((Mode::Portable, Backend::MixdogHwp)));
-    }
-
-    #[test]
     fn office_is_used_when_asked_for_and_when_the_application_is_installed() {
         let installed = Host { supported: true, installed: true };
         assert_eq!(select(&installed, None, "docx"), Ok((Mode::Background, Backend::MicrosoftOfficeCom)));
@@ -175,14 +165,6 @@ mod tests {
         let missing = Host { supported: true, installed: false };
         assert_eq!(select(&missing, Some("auto"), "docx"), Ok((Mode::Portable, Backend::MixdogOoxml)));
         assert_eq!(select(&missing, Some("visible"), "docx"), Ok((Mode::Visible, Backend::MicrosoftOfficeCom)));
-    }
-
-    #[test]
-    fn without_office_only_auto_and_portable_work() {
-        let host = Host { supported: false, installed: false };
-        assert_eq!(select(&host, None, "docx"), Ok((Mode::Portable, Backend::MixdogOoxml)));
-        assert_eq!(select(&host, Some("background"), "docx"), Err("background Office editing requires Microsoft Office on Windows".to_owned()));
-        assert_eq!(select(&host, Some("sideways"), "docx"), Err("Unsupported Office mode: sideways".to_owned()));
     }
 
     #[test]

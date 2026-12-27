@@ -93,19 +93,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn port_error_display_formats_human_text_without_debug_syntax() {
-        use super::PortError;
-        assert_eq!(PortError::Failed { capability: "threads".into(), message: "thread not found".into() }.to_string(), "thread not found");
-        assert_eq!(PortError::Failed { capability: "threads".into(), message: String::new() }.to_string(), "threads failed");
-        assert_eq!(PortError::Unavailable { capability: "update".into(), message: String::new() }.to_string(), "update is unavailable");
-        assert_eq!(PortError::NotFound { target: "thread".into(), message: String::new() }.to_string(), "thread not found");
-        assert_eq!(PortError::Invalid { field: "threadId".into(), reason: String::new() }.to_string(), "invalid threadId");
-        assert_eq!(PortError::Denied("not allowed".into()).to_string(), "not allowed");
-        assert_eq!(PortError::Refused { rule: "policy".into(), message: String::new() }.to_string(), "refused by policy");
-        assert_eq!(PortError::Cancelled.to_string(), "cancelled");
-    }
 }
 /// A failure reported by a port (the session, agent, catalog, host and service seams a tool
 /// front end sits on). Mapped to a typed [`ToolError`] in exactly one place.

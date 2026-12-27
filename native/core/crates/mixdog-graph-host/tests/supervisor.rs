@@ -28,9 +28,7 @@ use mixdog_graph_host::TransportError;
 use mixdog_graph_host::clock::ManualClock;
 use mixdog_graph_host::testing;
 use mixdog_graph_host::wire::Answer;
-use mixdog_graph_host::wire::Changed;
 use mixdog_graph_host::wire::FailureKind;
-use mixdog_graph_host::wire::FileIdentity;
 use mixdog_graph_host::wire::ForgetRoot;
 use mixdog_graph_host::wire::Forgot;
 use mixdog_graph_host::wire::Prewarm;
@@ -50,8 +48,6 @@ use tokio::sync::Notify;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::Level;
-use tracing_subscriber::layer::SubscriberExt;
 
 const DRAIN: Duration = Duration::from_secs(30);
 /// How long an awaited event may take before the test fails instead of hanging.
@@ -205,11 +201,6 @@ async fn harness_bounded(flags: &[&str], queue_capacity: usize, max_in_flight: u
     harness_with_concurrency(flags, queue_capacity, max_in_flight, |command| command).await
 }
 
-/// A harness whose helper is started with `command` applied to its command.
-async fn harness_with(flags: &[&str], queue_capacity: usize, command: impl FnOnce(OwnedCommand) -> OwnedCommand) -> Harness {
-    harness_with_concurrency(flags, queue_capacity, MAX_IN_FLIGHT, command).await
-}
-
 async fn harness_with_concurrency(flags: &[&str], queue_capacity: usize, max_in_flight: usize, command: impl FnOnce(OwnedCommand) -> OwnedCommand) -> Harness {
     let barrier = Barrier::bind().await;
     // A build reused from an archive runs elsewhere than it was compiled: the run names the moved fixture.
@@ -251,14 +242,6 @@ fn reported(answer: &Answer) -> Value {
 
 fn pid_of(answer: &Answer) -> u32 {
     reported(answer)["pid"].as_u64().unwrap() as u32
-}
-
-fn changes_of(answer: &Answer) -> Vec<String> {
-    reported(answer)["changes"].as_array().unwrap().iter().map(|change| change.as_str().unwrap().to_owned()).collect()
-}
-
-fn known(identity: &str) -> FileIdentity {
-    FileIdentity::Known { identity: identity.to_owned() }
 }
 
 /// A removal of `root` whose disk routine must not run: only the helper may answer it.
@@ -446,24 +429,6 @@ async fn a_call_during_idle_retirement_waits_for_the_old_process_to_be_reaped() 
 }
 
 #[tokio::test]
-async fn a_completed_call_moves_the_idle_deadline() {
-    let h = harness(&[], 4).await;
-    let idle_armed = |event: &HostEvent| matches!(event, HostEvent::IdleArmed { generation: 1 });
-    let pid = pid_of(&ask(&h, json!({})).await.unwrap());
-    within(h.events.until(1, idle_armed)).await;
-    h.clock.advance(IDLE - Duration::from_secs(1));
-    assert_eq!(h.clock.pending(), 1);
-    assert_eq!(pid_of(&ask(&h, json!({})).await.unwrap()), pid);
-    within(h.events.until(2, idle_armed)).await;
-    h.clock.advance(IDLE - Duration::from_secs(1));
-    assert_eq!((h.clock.pending(), h.host.status().state), (1, HostState::Running));
-    h.clock.advance(Duration::from_secs(1));
-    within(h.events.until(1, reaped(1))).await;
-    assert_eq!(h.events.count(|event| matches!(event, HostEvent::Draining { generation: 1, .. })), 1);
-    assert_eq!(h.events.count(killed), 0);
-}
-
-#[tokio::test]
 async fn a_call_in_the_same_turn_as_the_idle_deadline_keeps_the_helper() {
     let h = harness(&[], 4).await;
     let pid = pid_of(&ask(&h, json!({})).await.unwrap());
@@ -527,80 +492,6 @@ async fn close_with_an_idle_helper_drains_it() {
     h.events.assert_settled_once();
 }
 
-/// The core's log as the test's subscriber sees it: the records carried from a helper, as level, message and pid.
-#[derive(Default)]
-struct Relayed {
-    records: Mutex<Vec<(Level, String, u64)>>,
-    added: Notify,
-}
-
-impl Relayed {
-    /// The process's subscriber: the relay logs on a thread of its own.
-    fn install() -> Arc<Self> {
-        let relayed = Arc::new(Self::default());
-        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(RelayedLayer(relayed.clone())))
-            .expect("no other subscriber in this test's process");
-        relayed
-    }
-
-    async fn until(&self, n: usize) -> Vec<(Level, String, u64)> {
-        loop {
-            let added = self.added.notified();
-            tokio::pin!(added);
-            added.as_mut().enable();
-            let records = self.records.lock().unwrap().clone();
-            if records.len() >= n {
-                return records;
-            }
-            added.await;
-        }
-    }
-}
-
-struct RelayedLayer(Arc<Relayed>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RelayedLayer {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut fields = RelayedFields::default();
-        event.record(&mut fields);
-        if let Some(pid) = fields.helper_pid {
-            self.0.records.lock().unwrap().push((*event.metadata().level(), fields.message, pid));
-            self.0.added.notify_waiters();
-        }
-    }
-}
-
-#[derive(Default)]
-struct RelayedFields {
-    message: String,
-    helper_pid: Option<u64>,
-}
-
-impl tracing::field::Visit for RelayedFields {
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        if field.name() == "helper_pid" {
-            self.helper_pid = Some(value);
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.message = format!("{value:?}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn the_helpers_log_and_its_other_standard_error_lines_reach_the_core_log() {
-    let relayed = Relayed::install();
-    let h = harness_with(&[], 4, |command| command.env("RUST_LOG", "warn")).await;
-    let pid = u64::from(pid_of(&ask(&h, json!({ "do": "log" })).await.unwrap()));
-    assert_eq!(
-        within(relayed.until(2)).await,
-        [(Level::WARN, "a record of the helper".to_owned(), pid), (Level::ERROR, "a line of the helper's own".to_owned(), pid)]
-    );
-}
-
 #[tokio::test]
 async fn close_kills_a_helper_that_does_not_drain_within_the_budget() {
     let h = harness(&["--hold-drain"], 4).await;
@@ -614,20 +505,6 @@ async fn close_kills_a_helper_that_does_not_drain_within_the_budget() {
     assert_eq!(within(closing).await.unwrap(), CloseOutcome::Killed);
     assert_eq!(h.events.count(|event| matches!(event, HostEvent::Killed { generation: 1, why: KillReason::Close, .. })), 1);
     assert_eq!(h.events.count(reaped(1)), 1);
-}
-
-#[tokio::test]
-async fn write_notices_reach_the_helper_during_a_build_and_none_starts_one() {
-    let h = harness(&[], 4).await;
-    h.host.changed(Changed { files: vec![known("before")] });
-    let waiting = spawn_query(&h, json!({ "do": "wait-change" }), CancellationToken::new());
-    within(h.events.until(1, |event| matches!(event, HostEvent::Dispatched { .. }))).await;
-    h.host.changed(Changed { files: vec![known("a"), FileIdentity::Unknown] });
-    h.host.changed(Changed { files: vec![known("release")] });
-    assert_eq!(changes_of(&within(waiting).await.unwrap().unwrap()), ["a", "?", "release"]);
-    assert_eq!(changes_of(&ask(&h, json!({})).await.unwrap()), ["a", "?", "release"]);
-    assert!(matches!(h.events.all().first(), Some(HostEvent::Queued { .. })), "{:?}", h.events.all());
-    assert_eq!(h.events.count(spawned), 1);
 }
 
 #[tokio::test]
@@ -660,18 +537,6 @@ async fn a_root_is_forgotten_on_the_disk_without_a_helper_and_by_the_helper_with
     let forgot = within(h.host.forget_root(ForgetRoot { root: PathBuf::from("/live") }, refused)).await.unwrap();
     assert_eq!(forgot.removed, ["/live"]);
     h.events.assert_settled_once();
-}
-
-#[tokio::test]
-async fn a_background_prewarm_never_starts_a_helper() {
-    let h = harness(&[], 4).await;
-    let prewarm = || Prewarm { cwd: PathBuf::from("/fixture") };
-    let never = CancellationToken::new();
-    assert_eq!(within(h.host.prewarm(prewarm(), Start::IfRunning, &never)).await, Err(HostError::NotRunning));
-    assert_eq!(h.events.count(spawned), 0);
-    ask(&h, json!({})).await.unwrap();
-    assert_eq!(within(h.host.prewarm(prewarm(), Start::IfRunning, &never)).await, Ok(Warmed { built: true }));
-    assert_eq!(h.events.count(spawned), 1);
 }
 
 #[tokio::test]

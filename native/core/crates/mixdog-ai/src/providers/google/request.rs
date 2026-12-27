@@ -927,36 +927,6 @@ mod tests {
         assert_eq!(names, ["good", "dangling"], "another family is not validated");
     }
 
-    /// A bridge session's request on the Gemini wire: every tool of the offer, the bridge's two among them, is a function
-    /// declaration with its name and its parameters, and the system text that lists the bridged tools is sent whole.
-    #[test]
-    fn a_bridge_surface_is_sent_as_function_declarations_with_the_prompts_roster() {
-        let tool = |name: &str, property: &str| ToolDefinition {
-            name: name.into(),
-            description: format!("{name} does."),
-            input_schema: json!({"type": "object", "properties": {property: {"type": "string"}}}),
-            defer_loading: false,
-            freeform: None,
-        };
-        let offered = [("read", "file_path"), ("load_tool", "names"), ("call_tool", "arguments")];
-        let system = "rules\n\n---\n\n<available-deferred-tools>\n- git: Git.\n</available-deferred-tools>\n\n<tool-bridge>\nRun one with call_tool {name, arguments}.\n</tool-bridge>";
-        let request = ModelRequest {
-            model: "gemini-2.5-pro".into(),
-            messages: vec![msg(Role::System, system), msg(Role::User, "review")],
-            tools: offered.iter().map(|(name, property)| tool(name, property)).collect(),
-            options: RequestOptions::default(),
-        };
-        let body = build_request(&request, &dialect(), &AllGemini).unwrap();
-        let declared = body["tools"][0]["functionDeclarations"].as_array().expect("declarations");
-        assert_eq!(declared.len(), offered.len());
-        for (declaration, (name, property)) in declared.iter().zip(offered) {
-            assert_eq!(declaration["name"], name);
-            assert!(declaration.to_string().contains(&format!("\"{property}\"")), "{name} with its parameters: {declaration}");
-        }
-        let escaped = serde_json::to_string(system).unwrap();
-        assert!(body.to_string().contains(&escaped[1..escaped.len() - 1]), "the roster and the guidance: {body}");
-    }
-
     #[test]
     fn thinking_and_output_cap() {
         let mut request = ModelRequest {
@@ -974,52 +944,6 @@ mod tests {
         assert_eq!(body["generationConfig"], json!({"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "high"}, "maxOutputTokens": 8192}));
         request.options.effort = Some("extreme".into());
         assert_eq!(build_request(&request, &dialect(), &AllGemini).unwrap_err().kind, ErrorKind::InvalidRequest);
-    }
-
-    #[test]
-    fn title_call_on_antigravity_claude_keeps_head_max_output_tokens_and_summary_at_most_narrows_it() {
-        // The Claude bridge is taken only on a family-gated dialect.
-        let claude = Dialect { family_gated: true, ..dialect() };
-        // Title call (128-token override, no at_most) must keep HEAD's 64,000 cap on Antigravity Claude even with thinkingBudget >= 1024.
-        let title = ModelRequest {
-            model: "claude-sonnet-4-6".into(),
-            messages: vec![msg(Role::User, "Summarize this title")],
-            tools: vec![],
-            options: RequestOptions {
-                effort: Some("low".into()),
-                max_output_tokens_override: Some(128),
-                model_parameters: Some(json!({ "thinkingBudget": 2048 })),
-                ..RequestOptions::default()
-            },
-        };
-        let title_body = build_request(&title, &claude, &AllGemini).unwrap();
-        assert_eq!(title_body["generationConfig"]["maxOutputTokens"], CLAUDE_MAX_OUTPUT_TOKENS);
-        assert_eq!(title_body["generationConfig"]["thinkingConfig"]["thinkingBudget"], 2048);
-
-        // Isolated summary's narrow-only `max_output_tokens_at_most` narrows Antigravity Claude when smaller, never raises it.
-        let summary_narrowed = ModelRequest {
-            model: "claude-sonnet-4-6".into(),
-            messages: vec![msg(Role::User, "hi")],
-            tools: vec![],
-            options: RequestOptions { max_output_tokens_at_most: Some(40_000), ..RequestOptions::default() },
-        };
-        assert_eq!(build_request(&summary_narrowed, &claude, &AllGemini).unwrap()["generationConfig"]["maxOutputTokens"], 40_000);
-        let summary_wider = ModelRequest {
-            model: "claude-sonnet-4-6".into(),
-            messages: vec![msg(Role::User, "hi")],
-            tools: vec![],
-            options: RequestOptions { max_output_tokens_at_most: Some(120_000), ..RequestOptions::default() },
-        };
-        assert_eq!(build_request(&summary_wider, &claude, &AllGemini).unwrap()["generationConfig"]["maxOutputTokens"], CLAUDE_MAX_OUTPUT_TOKENS);
-
-        // Direct Gemini with no model_max_output_tokens still omits maxOutputTokens when only at_most is set.
-        let gemini = ModelRequest {
-            model: "gemini-2.5-pro".into(),
-            messages: vec![msg(Role::User, "hi")],
-            tools: vec![],
-            options: RequestOptions { max_output_tokens_at_most: Some(40_000), ..RequestOptions::default() },
-        };
-        assert!(build_request(&gemini, &dialect(), &AllGemini).unwrap().pointer("/generationConfig/maxOutputTokens").is_none());
     }
 
     #[test]

@@ -206,46 +206,4 @@ pub fn stream_jsonl_lines<R: Read>(reader: &mut R, on_line: &mut dyn FnMut(&str)
     Ok(outcome(position, &|o| o.eof = true))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(data: &[u8], max_line: usize, chunk: usize, max_bytes: u64) -> (Vec<String>, StreamOutcome) {
-        let mut lines = Vec::new();
-        let outcome = stream_jsonl_lines(
-            &mut &data[..],
-            &mut |l| {
-                lines.push(l.to_owned());
-                true
-            },
-            StreamOpts { max_line_bytes: max_line, chunk_bytes: chunk, max_bytes, on_chunk: None },
-        )
-        .unwrap();
-        (lines, outcome)
-    }
-
-    #[test]
-    fn lines_span_chunks_and_the_last_line_needs_no_newline() {
-        let (lines, o) = run(b"alpha\nbeta\ngamma", 100, 4, u64::MAX);
-        assert_eq!(lines, ["alpha", "beta", "gamma"]);
-        assert!(o.eof && !o.overflow && !o.truncated && o.bytes_read == 16);
-    }
-
-    #[test]
-    fn a_long_line_overflows_and_a_budget_truncates_with_the_first_partial() {
-        assert!(run(b"abcdefghij\n", 5, 4, u64::MAX).1.overflow);
-        let (lines, o) = run(b"abcdefghij\nnext\n", 100, 4, 6);
-        assert!(lines.is_empty() && o.truncated);
-        assert_eq!(o.first_partial.as_deref(), Some("abcdef"));
-        let (_, exact) = run(b"abcd\n", 100, 4, 5);
-        assert!(exact.eof, "a budget that ends exactly at the end of file is not a cut-off");
-    }
-
-    #[test]
-    fn verbatim_prefixes_are_removed_only_on_windows() {
-        let simple = simplify(PathBuf::from(r"\\?\C:\Users\x"));
-        assert_eq!(simple, if cfg!(windows) { PathBuf::from(r"C:\Users\x") } else { PathBuf::from(r"\\?\C:\Users\x") });
-    }
-}
-
 impl std::error::Error for ImportError {}

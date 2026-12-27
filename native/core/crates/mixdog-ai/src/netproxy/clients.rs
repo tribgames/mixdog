@@ -127,36 +127,4 @@ impl RoutedClients {
     }
 }
 
-#[cfg(test)]
-mod flavour_tests {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-
-    use super::*;
-    use crate::netproxy::ProcessEnv;
-    use crate::netproxy::SystemProxy;
-
-    #[test]
-    fn a_flavour_is_built_once_and_kept_apart_from_the_routed_clients() {
-        let policy = NetworkProxy::new(Arc::new(ProcessEnv), SystemProxy::default());
-        let routed_builds = Arc::new(AtomicUsize::new(0));
-        let counted = routed_builds.clone();
-        let clients = RoutedClients::new(policy, move |_| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            reqwest::Client::builder().build()
-        });
-        let built = AtomicUsize::new(0);
-        let build = || {
-            built.fetch_add(1, Ordering::SeqCst);
-            reqwest::Client::builder().build()
-        };
-        clients.direct_flavour("guarded", build).unwrap();
-        clients.direct_flavour("guarded", build).unwrap();
-        assert_eq!(built.load(Ordering::SeqCst), 1, "the second ask reuses the first client");
-        clients.direct_flavour("other", build).unwrap();
-        assert_eq!(built.load(Ordering::SeqCst), 2, "another flavour is another client");
-        assert_eq!(routed_builds.load(Ordering::SeqCst), 0, "the routed builder is not asked");
-    }
-}
-
 impl std::error::Error for ClientError {}

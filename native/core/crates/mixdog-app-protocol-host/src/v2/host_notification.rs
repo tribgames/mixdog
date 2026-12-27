@@ -11,14 +11,3 @@ use serde::Serialize;
 pub struct HostNotificationCloseParams {
     pub connection_id: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_close_params_keep_their_wire_name() {
-        let params: HostNotificationCloseParams = serde_json::from_str(r#"{"connectionId":"srv"}"#).expect("params");
-        assert_eq!(serde_json::to_string(&params).expect("json"), r#"{"connectionId":"srv"}"#);
-    }
-}

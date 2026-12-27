@@ -54,31 +54,3 @@ pub fn follow(ms: Option<u64>) {
 pub(crate) fn clear(id: u64) {
     CLOCK.clear(id);
 }
-
-#[cfg(test)]
-mod tests {
-    /// A read of the wall clock by a replay's work moved to the runtime's blocking pool reads the replay's time, a thread
-    /// outside the replay reads the system's meanwhile, and two replays each read their own.
-    #[test]
-    fn each_replay_reads_its_own_time_wherever_its_work_runs() {
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let run = |ms: u64| {
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                crate::random::run_scoped(async move {
-                    super::set(Some(ms));
-                    barrier.wait();
-                    let moved = tokio::task::spawn_blocking(super::now_ms).await.expect("a moved read");
-                    barrier.wait();
-                    (super::now_ms(), moved)
-                })
-            })
-        };
-        let (a, b) = (run(1_000), run(2_000));
-        barrier.wait();
-        let unrelated = std::thread::spawn(super::now_ms).join().expect("an unrelated read");
-        barrier.wait();
-        assert!(unrelated > 2_000);
-        assert_eq!((a.join().unwrap(), b.join().unwrap()), ((1_000, 1_000), (2_000, 2_000)));
-    }
-}

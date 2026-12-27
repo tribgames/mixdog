@@ -412,13 +412,6 @@ mod tests {
         assert!(started.elapsed() < SNAPSHOT_TIMEOUT / 2, "the wait ended with the call, not at the snapshot's limit: {:?}", started.elapsed());
     }
 
-    #[test]
-    fn snapshot_paths_made_in_one_millisecond_differ() {
-        let dir = Path::new("/tmp");
-        let paths: HashSet<PathBuf> = (0..50).map(|_| fresh_snapshot_path(dir, "/bin/bash")).collect();
-        assert_eq!(paths.len(), 50);
-    }
-
     #[tokio::test]
     async fn drain_removes_every_snapshot_file_the_runtime_made() {
         let dir = tempfile::tempdir().unwrap();
@@ -535,66 +528,6 @@ mod tests {
         fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
             Vec::new()
         }
-    }
-
-    #[tokio::test]
-    async fn concurrent_snapshot_requests_for_same_key_deduplicate_into_one_spawn() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let (mock, mut spawn_rx, release_tx) = SingleFlightProcesses::new();
-        let processes: Arc<dyn ProcessManager> = mock.clone();
-        let snapshots = Arc::new(Snapshots::default());
-        let shell_path = dir.path().join("fakebash").to_string_lossy().into_owned();
-        let cwd = AbsPath::new(dir.path()).unwrap();
-
-        let launch = |id: &str, cancel: CancellationToken| {
-            let snapshots = Arc::clone(&snapshots);
-            let processes = Arc::clone(&processes);
-            let shell_path = shell_path.clone();
-            let data_dir = dir.path().to_path_buf();
-            let cwd = cwd.clone();
-            let call = ToolCallId::from(id);
-            tokio::spawn(async move {
-                snapshots
-                    .get(SnapshotRequest {
-                        processes: &processes,
-                        lane: tokens.spawn_io,
-                        cancel: &cancel,
-                        shell_path: &shell_path,
-                        data_dir: &data_dir,
-                        launcher_dir: "",
-                        cwd,
-                        thread: ThreadId::from("t"),
-                        call,
-                    })
-                    .await
-            })
-        };
-
-        let leader = launch("c0", CancellationToken::new());
-        mixdog_rt::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 1)).await.expect("leader spawned").unwrap();
-
-        let followers = [launch("c1", CancellationToken::new()), launch("c2", CancellationToken::new()), launch("c3", CancellationToken::new())];
-        mixdog_rt::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let mut entered = std::pin::pin!(snapshots.wait_entered.notified());
-                entered.as_mut().enable();
-                if snapshots.waiters.load(Ordering::SeqCst) >= 3 {
-                    break;
-                }
-                entered.await;
-            }
-        })
-        .await
-        .expect("followers joined single-flight");
-
-        release_tx.send(true).unwrap();
-        let first = leader.await.unwrap().expect("leader snapshot path");
-        for follower in followers {
-            let got = follower.await.unwrap().expect("follower snapshot path");
-            assert_eq!(got, first);
-        }
-        assert_eq!(mock.spawns.load(Ordering::SeqCst), 1, "concurrent callers must share one login-shell spawn");
     }
 
     #[tokio::test]

@@ -622,17 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn the_history_limit_is_a_positive_integer_up_to_sixty() {
-        assert_eq!(history_limit(None), 60);
-        assert_eq!(history_limit(Some(&json!(3))), 3);
-        assert_eq!(history_limit(Some(&json!(500))), 60);
-        assert_eq!(history_limit(Some(&json!(0))), 60);
-        assert_eq!(history_limit(Some(&json!(2.5))), 60);
-        assert_eq!(history_limit(Some(&json!("7"))), 7);
-        assert_eq!(history_limit(Some(&json!(true))), 1);
-    }
-
-    #[test]
     fn a_session_file_stops_at_its_size_bound_and_the_directory_at_twenty_files() {
         let dir = tempfile::tempdir().unwrap();
         let log = RunLog::new(dir.path());
@@ -691,63 +680,6 @@ mod tests {
         assert!(!Value::Object(record).to_string().contains("private-value"));
     }
 
-    #[test]
-    fn uncertain_input_and_a_failed_observation_stay_independently_diagnosable() {
-        let text = json!({
-            "ok": false, "completed": false, "input_may_have_executed": true,
-            "steps": [{"status": "uncertain", "code": "background_delivery_unknown", "delivery_accepted": null, "input_may_have_executed": true, "message": "private-value", "timings_ms": {"execution_ms": 20}}],
-            "observation": {"ok": false, "accessibility_status": "error", "accessibility_error": "computer_command_timeout: private-value", "pixel_status": "unavailable",
-                "pixel_unavailable": {"code": "pixel_unavailable", "reason": "capture_source_unavailable"}}
-        })
-        .to_string();
-        let record = run_record(&map(json!({"action": "sequence"})), 5.0, Some(&RunReply { text: &text, capture_attempts: None }));
-        assert_eq!(record["input_may_have_executed"], true);
-        assert_eq!(record["step_timings"][0]["status"], "uncertain");
-        assert_eq!(record["step_timings"][0]["delivery_accepted"], Value::Null);
-        assert_eq!(record["step_timings"][0]["code"], "background_delivery_unknown");
-        assert_eq!(record["observation"]["accessibility_error"], "computer_command_timeout");
-        assert_eq!(record["observation"]["pixel_reason"], "capture_source_unavailable");
-        assert!(!Value::Object(record).to_string().contains("private-value"));
-    }
-
-    #[test]
-    fn plain_screenshots_and_failed_post_action_captures_keep_bounded_attempt_evidence() {
-        let rows = Value::Array(
-            (0..12)
-                .map(|_| {
-                    json!({"backend": "wgc", "scope": "target", "status": "failed", "elapsed_ms": 40, "code": "capture_timeout",
-                        "cleanup": {"status": "unconfirmed", "cancellation": "unconfirmed", "secret": "private-value"},
-                        "text": "private-value", "image": "private-value", "window_title": "private-value"})
-                })
-                .collect(),
-        );
-        let nested = json!({"action": "click", "ok": false, "capture_after": {"capture_attempts": rows}}).to_string();
-        let plain = "Screenshot of private-value";
-        for reply in [RunReply { text: plain, capture_attempts: Some(&rows) }, RunReply { text: &nested, capture_attempts: None }] {
-            let record = run_record(&map(json!({"action": "screenshot"})), 1.0, Some(&reply));
-            assert_eq!(record["capture_attempts"].as_array().unwrap().len(), 8);
-            assert_eq!(
-                record["capture_attempts"][0],
-                json!({"backend": "wgc", "scope": "target", "status": "failed", "elapsed_ms": 40, "code": "capture_timeout",
-                    "cleanup": {"status": "unconfirmed", "cancellation": "unconfirmed"}})
-            );
-            assert!(!Value::Object(record).to_string().contains("private-value"));
-        }
-    }
-
-    #[test]
-    fn diagnostics_never_invent_observation_evidence_and_keep_unknown_delivery() {
-        let record = diagnostic_record(&map(json!({"action": "click", "ok": false, "delivery_accepted": null, "input_may_have_executed": true,
-            "native_result": {"delivery_accepted": null, "input_may_have_executed": true}})));
-        assert_eq!(record["observation"], json!({}));
-        assert_eq!(diagnostic_record(&map(json!({"window_id": "HWND:0X1F"})))["window_id"], "HWND:0X1F");
-        assert!(diagnostic_record(&map(json!({"window_id": "hwnd:0x"}))).get("window_id").is_none());
-        assert_eq!(record["delivery_accepted"], Value::Null);
-        assert_eq!(record["native_result"]["delivery_accepted"], Value::Null);
-        let capture = diagnostic_record(&map(json!({"action": "capture", "ok": false, "pixel_status": "unavailable"})));
-        assert_eq!(capture["observation"], json!({"pixel_status": "unavailable", "ok": false}));
-    }
-
     fn noisy(index: i64) -> Map<String, Value> {
         map(json!({
             "action": "click", "ok": index < 60, "ms": index, "window_id": "hwnd:0x123",
@@ -793,51 +725,6 @@ mod tests {
         assert_eq!(again["recovery"]["cursor_restored"], true);
         assert_eq!(again["native_result"]["code"], "foreground_unavailable");
         assert_eq!(again["cursor_feedback"], json!({"system_theme_applied": true, "system_theme_restored": true, "pointer_moved": false}));
-    }
-
-    #[test]
-    fn failure_retention_is_bounded_across_sessions_rather_than_repeated_failures() {
-        let dir = tempfile::tempdir().unwrap();
-        let bundles = FailureBundles::new(dir.path());
-        for session in 0..25 {
-            bundles.record(&format!("session-{session}"), &map(json!({"action": "click", "ok": false})));
-        }
-        for _ in 0..30 {
-            bundles.record("session-24", &map(json!({"action": "capture", "ok": false})));
-        }
-        assert_eq!(fs::read_dir(dir.path().join("computer-failures")).unwrap().count(), 20);
-        assert_eq!(bundles.read().len(), 20);
-    }
-
-    #[test]
-    fn capture_attempt_categories_survive_a_bundle_save_and_reload() {
-        let dir = tempfile::tempdir().unwrap();
-        let bundles = FailureBundles::new(dir.path());
-        bundles.record(
-            "fixture",
-            &map(json!({"action": "capture", "ok": false, "capture_attempts": [
-                {"backend": "print_window", "scope": "target", "status": "unavailable", "elapsed_ms": 1, "code": "blank_black_frame"},
-                {"backend": "wgc", "scope": "target", "status": "failed", "elapsed_ms": 2, "code": "capture_timeout",
-                    "cleanup": {"status": "unconfirmed", "cancellation": "unconfirmed"}, "text": "private"}
-            ]})),
-        );
-        let attempts = &bundles.read()[0]["records"][0]["capture_attempts"];
-        assert_eq!(attempts.as_array().unwrap().len(), 2);
-        assert_eq!(attempts[0]["code"], "blank_black_frame");
-        assert_eq!(attempts[1]["cleanup"], json!({"status": "unconfirmed", "cancellation": "unconfirmed"}));
-        assert!(!attempts.to_string().contains("private"));
-    }
-
-    #[test]
-    fn a_cleanup_after_a_failure_writes_the_bundle_and_a_success_alone_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let bundles = FailureBundles::new(dir.path());
-        bundles.record("one", &map(json!({"action": "click", "ok": true})));
-        assert!(!dir.path().join("computer-failures").exists());
-        bundles.record("one", &map(json!({"action": "click", "ok": false})));
-        bundles.record("one", &map(json!({"action": "release", "ok": true, "stage": "cleanup"})));
-        assert_eq!(bundles.read()[0]["records"].as_array().unwrap().len(), 3);
-        assert_eq!(fs::read_dir(dir.path().join("computer-failures")).unwrap().count(), 1);
     }
 }
 

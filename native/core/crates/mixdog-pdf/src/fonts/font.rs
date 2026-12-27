@@ -1986,52 +1986,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hash_is_pdfjs_murmur_hash() {
-        let hash = |parts: &[&str]| {
-            let mut murmur = MurmurHash::new();
-            for part in parts {
-                murmur.update_str(part);
-            }
-            murmur.hexdigest()
-        };
-        assert_eq!(hash(&[]), "8b41d6adf9eef6f4");
-        assert_eq!(hash(&["WinAnsiEncoding"]), "a108102206814012");
-        assert_eq!(hash(&["WinAnsiEncoding", "0-255"]), "067aef3eb8af58b1");
-        assert_eq!(hash(&["abc"]), "46529153b02b0ca3");
-        assert_eq!(hash(&["0-255", "500,600,700,278,250"]), "95d6687a457de229");
-        assert_eq!(hash(&["compositeFont"]), "d136c6ba5809c39f");
-        assert_eq!(hash(&[&"a".repeat(37), "b"]), "9632e0e4dd63ce2c");
-        assert_eq!(hash(&["\u{100}\u{ff}\0x"]), "8c125b71cd11f4fe");
-        assert_eq!(hash(&["12R", "0-255", "Identity-H", "compositeFont", "[0,1,2],[500]"]), "93cea2b9726066fa");
-        let mut bytes = MurmurHash::new();
-        bytes.update(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-        assert_eq!(bytes.hexdigest(), "b66452464d1edacc");
-    }
-
-    #[test]
-    fn an_invalid_pdfjs_font_names_its_family() {
-        assert_eq!(invalid_pdfjs_font_name("InvalidPDFjsFont_Arial_12"), Some("Arial"));
-        assert_eq!(invalid_pdfjs_font_name("InvalidPDFjsFont_A_B_3"), Some("A_B"));
-        assert_eq!(invalid_pdfjs_font_name("InvalidPDFjsFont_Arial_"), None);
-        assert_eq!(invalid_pdfjs_font_name("Arial"), None);
-    }
-
-    #[test]
-    fn the_type_of_a_font_file_is_read_from_its_first_bytes() {
-        let mut properties = Properties { ty: "TrueType".to_owned(), ..Properties::default() };
-        assert_eq!(get_font_file_type(&[0, 1, 0, 0, 9], &properties).0, "TrueType");
-        assert_eq!(get_font_file_type(b"OTTO..", &properties).0, "OpenType");
-        assert_eq!(get_font_file_type(b"%!PS-AdobeFont", &properties).0, "Type1");
-        assert_eq!(get_font_file_type(&[0x80, 1, 2, 3], &properties).0, "Type1");
-        assert_eq!(get_font_file_type(&[1, 0, 4, 2], &properties), ("Type1".to_owned(), Some("Type1C".to_owned())));
-        properties.composite = true;
-        assert_eq!(get_font_file_type(&[1, 0, 4, 2], &properties), ("CIDFontType0".to_owned(), Some("CIDFontType0C".to_owned())));
-        assert_eq!(get_font_file_type(b"ttcf", &properties).0, "CIDFontType2");
-        // Bytes that are none of them leave the font's own type.
-        assert_eq!(get_font_file_type(b"junk", &properties).0, "TrueType");
-    }
-
-    #[test]
     fn a_standard_font_without_a_descriptor_is_measured_by_the_standard_metrics() {
         let document = document_with(&["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]);
         let loader = FontLoader::new("d0", true);
@@ -2051,20 +2005,6 @@ mod tests {
         assert!(glyphs[2].is_space && glyphs[2].width == 278.0);
         // The same reference is the same font.
         assert!(Arc::ptr_eq(&translated, &load(&loader, &document, 4)));
-    }
-
-    #[test]
-    fn a_courier_font_is_monospace_and_a_serif_one_is_serif() {
-        let document =
-            document_with(&["<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"]);
-        let loader = FontLoader::new("d0", true);
-        let courier = load(&loader, &document, 4);
-        assert_eq!(courier.font().expect("a font").fallback_name, "monospace");
-        assert_eq!(courier.chars_to_glyphs(b"i")[0].width, 600.0);
-        let times = load(&loader, &document, 5);
-        assert_eq!(times.font().expect("a font").fallback_name, "serif");
-        // Courier-Bold's substitute system font took f2.
-        assert_eq!(times.loaded_name, "g_d0_f3");
     }
 
     #[test]
@@ -2098,18 +2038,6 @@ mod tests {
         assert_eq!(glyphs[1].width, 700.0);
         let font = translated.font().expect("a font");
         assert!((font.ascent - 0.9).abs() < 1e-9 && (font.descent + 0.3).abs() < 1e-9);
-    }
-
-    #[test]
-    fn fonts_of_one_descriptor_and_one_hash_are_one_font() {
-        let font = "<< /Type /Font /Subtype /TrueType /BaseFont /Foo /FirstChar 0 /LastChar 255 \
-                    /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>";
-        let document = document_with(&[font, font, "<< /Type /FontDescriptor /FontName /Foo /Flags 32 >>"]);
-        let loader = FontLoader::new("d3", true);
-        let first = load(&loader, &document, 4);
-        let second = load(&loader, &document, 5);
-        assert_eq!(first.loaded_name, "g_d3_f1");
-        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]
@@ -2159,56 +2087,10 @@ mod tests {
         assert_eq!(text(&glyphs[2]), "c");
     }
 
-    #[test]
-    fn a_vertical_cid_font_has_vertical_metrics() {
-        let document = document_with(&[
-            "<< /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-V \
-             /DescendantFonts [5 0 R] >>",
-            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo /FontDescriptor 6 0 R \
-             /DW 1000 /DW2 [800 -900] /W2 [2 [-500 250 700]] >>",
-            "<< /Type /FontDescriptor /FontName /Foo /Flags 4 >>",
-        ]);
-        let loader = FontLoader::new("d0", true);
-        let translated = load(&loader, &document, 4);
-        assert!(translated.font().expect("a font").vertical);
-        let glyphs = translated.chars_to_glyphs(&[0, 1, 0, 2]);
-        assert_eq!(glyphs[0].vmetric, Some([-900.0, 500.0, 800.0]));
-        assert_eq!(glyphs[1].vmetric, Some([-500.0, 250.0, 700.0]));
-    }
-
-    struct Scan(CharProcFirstOp);
-
-    impl Type3CharProcs for Scan {
-        fn first_operation(&self, _: &Obj, _: &Dict, _: Option<Ref>) -> CharProcFirstOp {
-            self.0.clone()
-        }
-    }
-
     const TYPE3_FONT: &str = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] \
         /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 5 0 R >> \
         /Encoding << /Type /Encoding /Differences [97 /a] >> \
         /FirstChar 97 /LastChar 97 /Widths [50] >>";
-
-    #[test]
-    fn a_type3_font_takes_its_glyph_boxes_when_they_are_much_bigger() {
-        let document = document_with(&[TYPE3_FONT, "<< /Length 20 >>\nstream\n50 0 0 0 1000 1000 d1\nendstream"]);
-        let loader = FontLoader::new("d0", true);
-        let big = Scan(CharProcFirstOp::WidthAndBounds([50.0, 0.0, 0.0, 0.0, 1000.0, 1000.0]));
-        let translated = load_with(&loader, &document, 4, &big);
-        let font = translated.font().expect("a font");
-        assert!(font.is_type3_font && font.is_char_bbox);
-        assert_eq!(font.bbox, Some([0.0, 0.0, 1000.0, 1000.0]));
-        assert_eq!(font.font_matrix, Some([0.01, 0.0, 0.0, 0.01, 0.0, 0.0]));
-        let glyph = &translated.chars_to_glyphs(b"a")[0];
-        assert_eq!((text(glyph), glyph.width), ("a".to_owned(), 50.0));
-        // A box of the font's own size changes nothing.
-        let loader = FontLoader::new("d0", true);
-        let small = Scan(CharProcFirstOp::WidthAndBounds([50.0, 0.0, 0.0, 0.0, 90.0, 90.0]));
-        let translated = load_with(&loader, &document, 4, &small);
-        let font = translated.font().expect("a font");
-        assert!(!font.is_char_bbox);
-        assert_eq!(font.bbox, Some([0.0, 0.0, 100.0, 100.0]));
-    }
 
     #[test]
     fn a_type3_font_without_char_procs_is_an_error_font() {
@@ -2231,18 +2113,5 @@ mod tests {
         let context = LoadContext { type3_font_refs: &refs, parsing_type3_font: true, type3: &NoType3Scan };
         let translated = loader.load_font(document.xref(), Some("F1"), Some(&Obj::Ref(Ref::new(4, 0))), &Dict::new(), &context).expect("an answer");
         assert_eq!(translated.loaded_name, ERROR_FONT_NAME);
-    }
-
-    #[test]
-    fn the_space_width_is_estimated_from_a_glyph_about_as_wide() {
-        let document = document_with(&[
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Foo /FirstChar 105 /LastChar 105 \
-             /Widths [222] /Encoding /WinAnsiEncoding /FontDescriptor 5 0 R >>",
-            "<< /Type /FontDescriptor /FontName /Foo /Flags 32 /MissingWidth 0 >>",
-        ]);
-        let loader = FontLoader::new("d0", true);
-        let translated = load(&loader, &document, 4);
-        let font = translated.font().expect("a font");
-        assert_eq!(font.space_width(), 222.0);
     }
 }

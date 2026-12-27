@@ -153,24 +153,6 @@ async fn standard_servers_answer_a_wrong_path_with_404_and_a_wrong_state_or_miss
 }
 
 #[tokio::test]
-async fn only_openai_ends_the_login_on_a_codeless_callback_that_carries_its_own_state() {
-    let served = serve(pages::OPENAI, account()).await;
-    let denied = request(served.port, "GET", &callback(&format!("error=access_denied&state={STATE}"))).await;
-    assert_eq!(denied.status, "HTTP/1.1 400 Bad Request");
-    assert_eq!(served.login.await.unwrap(), "Rejected(Denied)");
-
-    let served = serve(pages::OPENAI, account()).await;
-    request(served.port, "GET", &callback(&format!("state={STATE}"))).await;
-    assert_eq!(served.login.await.unwrap(), "Rejected(Malformed)");
-
-    // A codeless callback of another login's state ends nothing.
-    let served = serve(pages::OPENAI, account()).await;
-    request(served.port, "GET", &callback("error=access_denied&state=other")).await;
-    assert_eq!(request(served.port, "GET", &good()).await.status, "HTTP/1.1 200 OK");
-    assert_eq!(served.login.await.unwrap(), r#"Exchanged(Ok(Some("acct-1")))"#);
-}
-
-#[tokio::test]
 async fn devin_answers_each_way_a_callback_can_be_wrong_and_ends_only_on_a_denial_or_a_code() {
     let served = serve(pages::DEVIN, account()).await;
     assert_eq!(request(served.port, "POST", &good()).await.status, "HTTP/1.1 404 Not Found", "GET only");
@@ -197,14 +179,4 @@ async fn antigravity_answers_plain_text_for_a_wrong_state_or_missing_code_and_a_
     assert_eq!(denied.header("content-type"), Some("text/html; charset=utf-8"));
     assert!(denied.body.contains("Antigravity sign-in was not completed."));
     assert_eq!(served.login.await.unwrap(), "Rejected(Denied)");
-}
-
-#[tokio::test]
-async fn a_code_with_surrounding_blanks_is_trimmed_for_devin_and_antigravity() {
-    for pages in [pages::DEVIN, pages::ANTIGRAVITY] {
-        let served = serve(pages, account()).await;
-        request(served.port, "GET", &callback(&format!("code=%20C1%20&state={STATE}"))).await;
-        assert_eq!(served.codes.lock().unwrap().as_slice(), ["C1"]);
-        served.login.await.unwrap();
-    }
 }

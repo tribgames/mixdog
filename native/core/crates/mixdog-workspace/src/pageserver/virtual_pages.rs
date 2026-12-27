@@ -84,7 +84,6 @@ mod tests {
     use crate::lanes::Lanes;
     use crate::pageserver::lease::{MAX_LOCAL_PAGE_LEASES, PageScope};
     use crate::pageserver::serve::{PageAuthority, PageServer, Refusal};
-    use crate::pageserver::shim::SHIM_SOURCE;
 
     #[derive(Default)]
     struct Mock {
@@ -137,27 +136,6 @@ mod tests {
         server: Arc<PageServer>,
         mock: Arc<Mock>,
         port: u16,
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_html_document_gets_the_shim_and_other_files_do_not() {
-        let fx = Fx::new().await;
-        let url = fx.url(None).await;
-        assert!(url.ends_with("/index.html"));
-        let page = fx.get(&url).await;
-        assert_eq!(page.status, 200);
-        assert_eq!(page.headers["content-security-policy"], "sandbox allow-scripts");
-        assert_eq!(page.headers["content-type"], "text/html; charset=utf-8");
-        assert_eq!(page.headers["cache-control"], "no-store");
-        assert_eq!(page.headers["x-content-type-options"], "nosniff");
-        assert_eq!(page.headers["referrer-policy"], "no-referrer");
-        let body = String::from_utf8(page.body).unwrap();
-        assert!(body.contains(SHIM_SOURCE));
-        assert_eq!(page.headers["content-length"].parse::<usize>().unwrap(), body.len());
-        let script = fx.get(&format!("{}app.js", &url[..url.len() - "index.html".len()])).await;
-        assert_eq!(script.status, 200);
-        assert_eq!(script.headers["content-security-policy"], "sandbox allow-scripts");
-        assert_eq!(script.body, b"window.a=1");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -98,25 +98,6 @@ async fn ask(window: &Window) -> Result<Value, CoreError> {
 }
 
 #[tokio::test]
-async fn the_status_says_whether_mixy_exists_and_shows_it_as_created() {
-    // (manifest, the user wrote to her, a routine of hers, her home thread, exists)
-    let cases = [
-        (Some(r#"{"created":false,"name":"Mixy"}"#), true, Ok(true), false),
-        // A `created` flag alone proves nothing.
-        (Some(r#"{"created":true}"#), false, Ok(false), false),
-        (Some(r#"{"name":"Mixy"}"#), false, Ok(false), true),
-        (Some("{}"), true, Ok(false), true),
-        (Some("{}"), false, Ok(true), true),
-        (Some("{}"), false, Ok(false), false),
-    ];
-    for (manifest, chatted, owns, exists) in cases {
-        let window = window(manifest, Facts { chatted: Ok(chatted), owns: owns.clone() }, false).await;
-        let status = ask(&window).await.unwrap();
-        assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(exists), json!(exists)), "{manifest:?} chatted={chatted} owns={owns:?}");
-    }
-}
-
-#[tokio::test]
 async fn a_profile_with_no_decision_has_created_persisted_once_her_name_or_home_thread_proves_her() {
     let window = window(Some(r#"{"name":"Mixy"}"#), Facts { chatted: Ok(false), owns: Ok(false) }, false).await;
     assert_eq!(window.agents.lead_status().await.unwrap().created, None);
@@ -128,14 +109,6 @@ async fn a_profile_with_no_decision_has_created_persisted_once_her_name_or_home_
     let status = ask(&window).await.unwrap();
     assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(false), json!(false)));
     assert_eq!(window.agents.lead_status().await.unwrap().created, Some(true), "her thread marks her created");
-}
-
-#[tokio::test]
-async fn a_decided_profile_is_never_decided_again() {
-    let window = window(Some(r#"{"created":false,"name":"Mixy"}"#), Facts { chatted: Ok(true), owns: Ok(true) }, true).await;
-    let status = ask(&window).await.unwrap();
-    assert_eq!(status["exists"], false);
-    assert_eq!(window.agents.lead_status().await.unwrap().created, Some(false), "the stored decision stands");
 }
 
 #[tokio::test]

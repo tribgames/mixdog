@@ -348,11 +348,6 @@ impl ItemHeights {
         }
     }
 
-    /// `hasStreamingRowStateToPrune`.
-    pub fn has_streaming_state_to_prune(&self) -> bool {
-        !self.high_water.is_empty() || !self.tail_estimates.is_empty()
-    }
-
     /// `pruneStreamingMeasuredRowsById`: drops the streaming state of every id that is no longer live.
     pub fn prune_streaming(&mut self, live_ids: &HashSet<String>) {
         self.high_water.retain(|id, _| live_ids.contains(id));

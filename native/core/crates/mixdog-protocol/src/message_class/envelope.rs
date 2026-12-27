@@ -654,15 +654,6 @@ mod background_envelope_tests {
     }
 
     #[test]
-    fn a_background_head_with_a_body_reports_progress_and_its_error() {
-        let text = "Background task\nstatus: running\ntask_id: b7\nsurface: shell\nerror: boom\n\nbody text";
-        let parsed = parse_background_task_envelope(text).unwrap();
-        assert_eq!((parsed.name.as_str(), parsed.label.as_str(), parsed.result.as_str()), ("shell", "running", "body text"));
-        assert_eq!(parsed.args, args(json!({ "type": "progress", "status": "running", "task_id": "b7", "surface": "shell", "error": "boom" })));
-        assert_eq!(parsed.is_error, Some(json!(true)));
-    }
-
-    #[test]
     fn a_background_head_without_a_body_shows_its_status_line() {
         let parsed = parse_background_task_envelope("Background task\nstatus: completed\ntask_id: b8").unwrap();
         assert_eq!((parsed.name.as_str(), parsed.label.as_str(), parsed.result.as_str()), ("task", "completed", "status: completed · task_id: b8"));

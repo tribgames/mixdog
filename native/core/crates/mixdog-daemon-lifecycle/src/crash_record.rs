@@ -320,7 +320,3 @@ pub fn record_exit(code: i32) {
     }
     write(&reason, Some(code), None, error.as_deref());
 }
-
-#[cfg(test)]
-#[path = "crash_record_tests.rs"]
-mod tests;

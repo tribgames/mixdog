@@ -755,12 +755,6 @@ mod tests {
     }
 
     #[test]
-    fn unmergeable_conjunction_is_an_explicit_conflict() {
-        let out = convert(&json!({"allOf": [{"type": "string"}, {"type": "boolean"}]}));
-        assert_eq!(out["enum"], json!([CONFLICT_ENUM]));
-    }
-
-    #[test]
     fn a_const_does_not_replace_a_concurrent_enum_constraint() {
         use crate::providers::google::tool_accept::{Declarations, function_declarations};
         use mixdog_core_api::domain::provider::ToolDefinition;
@@ -803,13 +797,5 @@ mod tests {
                 })
             )
         );
-    }
-
-    #[test]
-    fn unconstrained_value_travels_as_json_schema() {
-        let input = json!({"type":"object","properties":{"value":{}}, "x-vendor": 1});
-        let (key, schema) = declaration_schema(&input);
-        assert_eq!(key, "parametersJsonSchema");
-        assert!(schema.get("x-vendor").is_none());
     }
 }

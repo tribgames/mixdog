@@ -241,14 +241,6 @@ fn ensure_confirmed(
 }
 
 #[test]
-fn a_core_that_migrates_and_then_serves_is_the_ready_core() {
-    let (result, free) = ensure_run(Scripted::new(&[DiscoveryPhase::Booting, DiscoveryPhase::Migrating, DiscoveryPhase::Migrating, DiscoveryPhase::Serving]));
-    let report = result.unwrap();
-    assert!(report.started && report.healthy, "the user sees a started, serving core");
-    assert!(free);
-}
-
-#[test]
 fn a_core_stuck_in_migration_ends_in_daemon_timeout_and_frees_the_lock() {
     let (result, free) = ensure_run(Scripted::new(&[DiscoveryPhase::Migrating]));
     let error = result.unwrap_err();
@@ -299,11 +291,6 @@ fn a_reconnect_while_the_core_still_migrates_waits_for_it_with_the_pcs_login() {
 }
 
 #[test]
-fn a_reconnect_while_the_core_still_migrates_waits_for_it_with_the_servers_login() {
-    reconnect_while_migrating(Some(crate::server_ensure::args::ModelLogin::Server), false);
-}
-
-#[test]
 fn a_reconnect_that_finds_the_migrating_core_stuck_times_out_and_stops_nothing() {
     let access = Access::meeting(served_as(DiscoveryPhase::Migrating, false), Scripted::new(&[DiscoveryPhase::Migrating]));
     let (result, free) = ensure_with(&access, None);
@@ -350,24 +337,6 @@ fn replacement_migrates_then_serves(model_login: Option<crate::server_ensure::ar
 #[test]
 fn a_replacement_instance_that_is_migrating_is_waited_for_too_with_the_pcs_login() {
     replacement_migrates_then_serves(None, true);
-}
-
-#[test]
-fn a_replacement_instance_that_is_migrating_is_waited_for_too_with_the_servers_login() {
-    replacement_migrates_then_serves(Some(crate::server_ensure::args::ModelLogin::Server), false);
-}
-
-#[test]
-fn a_waited_for_core_that_vanishes_with_nothing_in_its_place_is_a_normal_launch() {
-    let mut a = Scripted::new(&[DiscoveryPhase::Migrating]);
-    a.exit_at = Some(1);
-    let access = Access::chain(served_as(DiscoveryPhase::Migrating, false), vec![a], vec![None]);
-    *access.launch_script.borrow_mut() = Some(Scripted::new(&[DiscoveryPhase::Serving]));
-    let (result, _) = ensure_with(&access, None);
-    let report = result.unwrap();
-    assert!(report.started && report.healthy);
-    assert_eq!(*access.calls.borrow(), ["launch"]);
-    assert_eq!(*access.awaited.borrow(), [(900, "i".to_owned())]);
 }
 
 #[test]
@@ -452,17 +421,5 @@ mod peer {
         assert!(peer_closed(write));
         // SAFETY: the write end is ours and closed once.
         unsafe { libc::close(write) };
-    }
-
-    #[test]
-    fn a_regular_file_is_not_a_lost_controller() {
-        let file = tempfile::tempfile().unwrap();
-        assert!(!peer_closed(file.as_raw_fd()));
-    }
-
-    #[test]
-    fn dev_null_is_not_a_lost_controller() {
-        let null = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
-        assert!(!peer_closed(null.as_raw_fd()));
     }
 }

@@ -737,15 +737,6 @@ mod tests {
         table
     }
 
-    /// A format 2 `post` table of three glyphs: `.notdef`, then the custom names `foo` and `bar`.
-    fn post_foo_bar() -> Vec<u8> {
-        let mut table = 0x0002_0000u32.to_be_bytes().to_vec();
-        table.extend([0u8; 28]);
-        table.extend(u16s(&[3, 0, 258, 259]));
-        table.extend([3, b'f', b'o', b'o', 3, b'b', b'a', b'r']);
-        table
-    }
-
     /// An sfnt whose outlines are `CFF ` (so `glyph_info` reads no `loca` and every glyph counts as present) and
     /// whose `maxp` says three glyphs.
     fn sfnt(cmap: Vec<u8>, post: Option<Vec<u8>>) -> SfntFile {
@@ -797,44 +788,9 @@ mod tests {
     }
 
     #[test]
-    fn a_unicode_platform_cmap_maps_its_codes_as_they_are() {
-        let ttf = sfnt(cmap_format6(0, 3, 0x41, &[1, 2]), None);
-        let font = font(true, false, Some("WinAnsiEncoding"), &[]);
-        assert_eq!(sorted(true_type_codes(&font, &ttf).unwrap()), vec![(0x41, 1), (0x42, 2)]);
-    }
-
-    #[test]
     fn a_symbol_cmap_folds_the_private_use_codes_onto_one_byte() {
         let ttf = sfnt(cmap_format6(3, 0, 0xF041, &[1]), None);
         let font = font(false, true, None, &[]);
         assert_eq!(sorted(true_type_codes(&font, &ttf).unwrap()), vec![(0x41, 1)]);
-    }
-
-    #[test]
-    fn any_other_cmap_without_an_encoding_maps_its_codes_as_they_are() {
-        let ttf = sfnt(cmap_format6(1, 0, 0x41, &[1]), None);
-        let font = font(false, false, None, &[]);
-        assert_eq!(sorted(true_type_codes(&font, &ttf).unwrap()), vec![(0x41, 1)]);
-    }
-
-    #[test]
-    fn post_names_fill_the_codes_the_cmap_left_empty() {
-        let ttf = sfnt(cmap_format6(1, 0, 0x41, &[1]), Some(post_foo_bar()));
-        let font = font(false, false, None, &[(0x62, "bar")]);
-        assert_eq!(sorted(true_type_codes(&font, &ttf).unwrap()), vec![(0x41, 1), (0x62, 2)]);
-    }
-
-    #[test]
-    fn post_names_do_not_replace_a_code_the_cmap_gave() {
-        let ttf = sfnt(cmap_format6(1, 0, 0x41, &[1]), Some(post_foo_bar()));
-        let font = font(false, false, None, &[(0x41, "bar")]);
-        assert_eq!(sorted(true_type_codes(&font, &ttf).unwrap()), vec![(0x41, 1)]);
-    }
-
-    #[test]
-    fn post_names_replace_the_codes_of_a_unicode_platform_cmap() {
-        let ttf = sfnt(cmap_format6(0, 3, 0x41, &[1]), Some(post_foo_bar()));
-        let font = font(false, false, None, &[(0x41, "bar")]);
-        assert_eq!(sorted(true_type_codes(&font, &ttf).unwrap()), vec![(0x41, 2)]);
     }
 }

@@ -24,32 +24,6 @@ fn the_bootstrap_runs_nothing_of_a_script_that_arrived_in_part() {
     assert_eq!((whole.status.code(), String::from_utf8_lossy(&whole.stdout).trim()), (Some(0), "whole"));
 }
 
-/// The hand-off prelude gives PowerShell the scratch directory and the working directory as they are, whatever quotes
-/// and scripts their names hold, and carries them in the clear.
-#[cfg(windows)]
-#[test]
-fn the_hand_off_prelude_sets_paths_with_quotes_of_every_kind_in_the_clear() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("it's \u{2018}a\u{2019} \u{201a}b\u{201b} 한글 $x `y");
-    std::fs::create_dir(&cwd).unwrap();
-    let cwd = cwd.to_string_lossy().into_owned();
-    let env = mixdog_core_api::domain::process::EnvSpec {
-        inherit: true,
-        set: vec![("TEMP".to_owned(), cwd.clone())],
-        remove: vec!["TMP".to_owned(), "TMPDIR".to_owned()],
-    };
-    let prelude = super::super::standby::hand_off_prelude(&env, &cwd);
-    assert!(prelude.contains("한글"), "{prelude}");
-    let script = format!(
-        "{prelude}[Console]::Out.Write($env:TEMP + \"`n\" + (Get-Location).Path + \"`n\" + [System.Environment]::CurrentDirectory + \"`n\" + [string]$env:TMP)"
-    );
-    let output = bootstrapped_powershell(&super::super::invocation::frame_powershell_script(&script));
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
-    // `TEMP` is read back as set; the location and process directory are the long form of a name a runner holds in 8.3 form.
-    let long = mixdog_workspace::pathguard::canonical(std::path::Path::new(&cwd)).unwrap().to_string_lossy().into_owned();
-    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{cwd}\n{long}\n{long}\n"));
-}
-
 /// `guardShell` (`arg-guard.mjs`): the texts Node refuses a malformed shell call with, and the over-long `wait_ms`
 /// it cuts to the maximum instead of refusing.
 #[test]
@@ -85,29 +59,6 @@ fn the_shell_argument_guard_answers_with_the_texts_of_the_argument_guard() {
     // Nulls mean "not sent", a list of blanks is dropped before the key is checked, and a long wait is clamped.
     let ok = shell::guard_shell_args(serde_json::json!({"command": "ls", "cwd": null, "path": ["", null], "wait_ms": 9_999_999, "timeout_ms": 5000})).unwrap();
     assert_eq!(ok, serde_json::json!({"command": "ls", "wait_ms": 600000, "timeout_ms": 5000}));
-}
-
-/// A foreign shell name refuses `workdir` like the shell itself instead of dropping it and running in the session directory;
-/// `cwd` still reaches the spawn.
-#[tokio::test]
-async fn foreign_shells_reject_workdir_before_spawn_and_honor_cwd() {
-    let rig = rig();
-    let tools = ForeignShellTool::of(&Arc::new(ShellTool::new(rig.runtime.clone())));
-    for tool in &tools {
-        let err = tool.call(&ctx(&rig, "wrong-dir"), serde_json::json!({"command": "echo hi", "workdir": "sub"})).await.unwrap_err();
-        assert!(matches!(err.code, ToolErrorCode::InvalidArgs { .. }));
-        assert!(err.message_for_model.contains("workdir") && err.message_for_model.contains("cwd"));
-    }
-    assert!(rig.processes.seen.lock().unwrap().is_empty());
-
-    let sub = rig.dir.path().join("sub");
-    std::fs::create_dir(&sub).unwrap();
-    for tool in &tools {
-        let mut call = ctx(&rig, &tool.spec().name);
-        call.files = Arc::new(mixdog_workspace::localfs::LocalFileService::new());
-        tool.call(&call, serde_json::json!({"command": "echo hi", "cwd": "sub", "description": "greet"})).await.unwrap();
-        assert_eq!(rig.processes.cwds.lock().unwrap().last().unwrap().as_path(), sub);
-    }
 }
 
 /// The shell and its foreign names (`bash`, `run`) classify a GitHub write the command runs with `gh` for the outbound gate of

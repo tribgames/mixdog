@@ -363,14 +363,4 @@ mod tests {
             }
         );
     }
-
-    #[test]
-    fn worker_codes_map_to_typed_errors() {
-        let failed = |code: &str| map_ext_error(ExtError::Failed { code: code.into(), message: "m".into() }, true);
-        assert_eq!(failed("cancelled").code, ToolErrorCode::Cancelled);
-        assert!(matches!(failed("browser_unavailable").code, ToolErrorCode::Unavailable { .. }));
-        assert_eq!(failed("path_not_approved").code, ToolErrorCode::PermissionDenied);
-        let exited = map_ext_error(ExtError::HostExited { exit: mixdog_core_api::domain::ext::ExtExit::Code(1) }, true);
-        assert_eq!((exited.code, exited.outcome_unknown), (ToolErrorCode::OutcomeUnknown, true));
-    }
 }

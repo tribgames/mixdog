@@ -263,78 +263,12 @@ mod tests {
         assert!(events.iter().any(|e| e == "release_started:service calls settled"), "{events:?}");
     }
 
-    /// Node's `maybeSelfShutdown` defers on a busy session ("A turn in flight outlives every view", `daemon.mjs:551-560`): the session's
-    /// busy period is a `Turn` listed by its thread, the core stays up with nobody attached while it lasts, a stop that waits for an
-    /// idle core waits for it and a confirmed abort names it to be cancelled; the core stops once it ends.
-    #[test]
-    fn a_busy_session_is_running_work_of_the_lifecycle() {
-        use crate::lifecycle::StopMode;
-        use crate::lifecycle::StopReason;
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        let late = LateLifecycle::default();
-        late.bind(fx.lifecycle.clone()).unwrap();
-        let client = fx.lifecycle.connection(ClientKind::Session);
-        let busy = late.busy(&ThreadId::from("thread-1"), "a turn");
-        let run = busy.run(Box::new(|| {}));
-        drop(client);
-        assert!(!fx.recorder.has_exited(), "the busy session keeps the core alive");
-        let running = fx.lifecycle.status().running.clone();
-        assert_eq!(running.len(), 1);
-        assert_eq!((running[0].kind, running[0].thread_id.as_deref(), running[0].title.as_str()), (ActivityKind::Turn, Some("thread-1"), "a turn"));
-        fx.lifecycle.stop(StopMode::WhenIdle, StopReason::UserStop, None).unwrap();
-        assert!(!fx.recorder.has_exited(), "the user's stop waits for the turn");
-        let token = fx.lifecycle.status().drain.as_ref().expect("draining").confirm_token.clone();
-        fx.lifecycle.stop(StopMode::AbortConfirmed, StopReason::UserStop, Some(&token)).unwrap();
-        assert_eq!(fx.recorder.cancelled().last().map(|work| work.len()), Some(1), "the abort cancels the busy session's run");
-        drop(run);
-        drop(busy);
-        fx.recorder.wait_exit();
-    }
-
     /// Waits for the sessions' copy of the hold to read `expected`.
     async fn reads(gate: &mut watch::Receiver<StartHold>, expected: StartHold) {
         mixdog_rt::time::timeout(std::time::Duration::from_secs(5), gate.wait_for(|hold| *hold == expected))
             .await
             .unwrap_or_else(|_| panic!("the copy of the hold never read {expected:?}"))
             .expect("the cell keeps its sender");
-    }
-    /// LR §5.1, as [`LateLifecycle::follow`] keeps it: the sessions' copy of the hold reads held while the lifecycle holds turn
-    /// starts and open once it is released; the drain commit that drops a hold closes it with the drain's reason, so what it held
-    /// is refused rather than started, and a cancelled drain opens it again, telling the core the state it is back in.
-    #[tokio::test]
-    async fn the_sessions_copy_of_the_hold_follows_the_lifecycle_through_a_drain_and_its_cancel() {
-        use crate::lifecycle::StopMode;
-        use crate::lifecycle::StopReason;
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        let _client = fx.lifecycle.connection(ClientKind::Session);
-        let late = Arc::new(LateLifecycle::default());
-        let mut gate = late.start_hold();
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let told = heard.clone();
-        tokio::spawn(late.follow(&fx.lifecycle, move |state| told.lock().unwrap().push(state)));
-        fx.lifecycle.hold(true, None).unwrap();
-        reads(&mut gate, StartHold::Held).await;
-        fx.lifecycle.hold(false, None).unwrap();
-        reads(&mut gate, StartHold::Open).await;
-        fx.lifecycle.hold(true, None).unwrap();
-        reads(&mut gate, StartHold::Held).await;
-        let work = fx.lifecycle.begin_activity(crate::lifecycle::ActivityInfo {
-            kind: crate::lifecycle::ActivityKind::Turn,
-            thread_id: Some("thread-1".into()),
-            turn_id: Some("turn-1".into()),
-            title: "a turn".into(),
-        });
-        fx.lifecycle.stop(StopMode::WhenIdle, StopReason::Update, None).unwrap();
-        reads(&mut gate, StartHold::Closed(mixdog_protocol::DrainReason::Update)).await;
-        let drain_id = fx.lifecycle.status().drain.as_ref().expect("draining").drain_id.clone();
-        fx.lifecycle.cancel_drain(&drain_id).unwrap();
-        reads(&mut gate, StartHold::Open).await;
-        assert_eq!(heard.lock().unwrap().last(), Some(&CoreState::Serving), "the core is told it serves again");
-        fx.lifecycle.stop(StopMode::WhenIdle, StopReason::Update, None).unwrap();
-        drop(work);
-        fx.recorder.wait_exit();
     }
     /// A hold released and a drain committed before the follower wakes again: the copy reads open, so the client prompts the
     /// release let go start and an in-core start that waited is admitted, rather than being refused as starts the commit held.

@@ -213,24 +213,6 @@ pub fn resize_image_buffer(bytes: &[u8], ext: &str, options: ResizeOptions) -> R
     Ok(Some(result))
 }
 
-/// `imageBlocksFromBuffer`'s answer: the image block, with the metadata line that precedes it.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ImageBlocks {
-    /// `imageMetadataText` of the sizes (and the source path), when there is one.
-    pub text: Option<String>,
-    pub data: Vec<u8>,
-    pub mime: String,
-}
-
-/// `imageBlocksFromBuffer`, used by the notebook reader to embed cell-output images: the resized image and its
-/// metadata line, or `None` when there is no image to embed (an empty buffer, or a decoder that rejects the bytes).
-pub fn image_blocks_from_buffer(bytes: &[u8], mime_type: &str, source_path: Option<&str>, max_tokens: Option<u64>) -> Option<ImageBlocks> {
-    let ext = mime_type.split('/').nth(1).filter(|ext| !ext.is_empty()).unwrap_or("png");
-    let options = ResizeOptions { max_tokens: max_tokens.filter(|tokens| *tokens > 0).unwrap_or(DEFAULT_IMAGE_MAX_TOKENS), ..ResizeOptions::default() };
-    let resized = resize_image_buffer(bytes, ext, options).ok().flatten()?;
-    Some(ImageBlocks { text: image_metadata_text(Some(&resized.dimensions), source_path), data: resized.data, mime: resized.mime })
-}
-
 /// The `image.probe` call: the dimensions the picture is seen at, upright, after one full decode (a corrupt stream the
 /// header does not show is rejected).
 pub fn probe(bytes: &[u8]) -> Result<(u32, u32), ImagingError> {
@@ -274,35 +256,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_buffer_is_nothing_and_bad_bytes_are_invalid_image_data() {
-        assert_eq!(resize_image_buffer(b"", "png", ResizeOptions::default()), Ok(None));
-        let error = resize_image_buffer(b"definitely not an image", "png", ResizeOptions::default()).unwrap_err();
-        assert_eq!(error.message(), "invalid or corrupt image data: Input buffer contains unsupported image format");
-        assert_eq!(error.class(), ErrorClass::Invalid);
-    }
-
-    #[test]
-    fn an_image_that_already_fits_answers_its_own_bytes() {
-        let bytes = png(300, 220, false);
-        let resized = resize_image_buffer(&bytes, "png", ResizeOptions::default()).unwrap().unwrap();
-        assert_eq!(resized.data, bytes);
-        assert_eq!(resized.mime, "image/png");
-        assert_eq!(resized.branch, Branch::Original);
-        assert_eq!(resized.dimensions, Dimensions { original_width: 300, original_height: 220, display_width: 300, display_height: 220 });
-    }
-
-    #[test]
-    fn a_sub_patch_image_is_scaled_up_and_a_wide_one_down() {
-        let small = resize_image_buffer(&png(100, 100, false), "png", ResizeOptions::default()).unwrap().unwrap();
-        assert_eq!((small.dimensions.display_width, small.dimensions.display_height, small.branch), (200, 200, Branch::Rendition));
-        let wide = resize_image_buffer(&png(2000, 100, false), "png", ResizeOptions::default()).unwrap().unwrap();
-        assert_eq!((wide.dimensions.original_width, wide.dimensions.display_width, wide.dimensions.display_height), (2000, 1560, 78));
-        assert_eq!(wide.mime, "image/png");
-        let back = decode(&wide.data, DECODE_PIXEL_LIMIT).unwrap();
-        assert_eq!((back.width, back.height), (1560, 78));
-    }
-
-    #[test]
     fn the_profile_decides_the_box() {
         let bytes = png(1800, 600, false);
         let anthropic = resize_image_buffer(&bytes, "png", ResizeOptions { profile: Profile::Anthropic, ..ResizeOptions::default() }).unwrap().unwrap();
@@ -327,49 +280,5 @@ mod tests {
         assert_eq!((fallback.dimensions.display_width, fallback.dimensions.display_height), (300, 300));
         let big = resize_image_buffer(&png(800, 600, true), "png", ResizeOptions { max_tokens: 1, ..ResizeOptions::default() }).unwrap().unwrap();
         assert_eq!((big.dimensions.display_width, big.dimensions.display_height), (400, 300));
-    }
-
-    #[test]
-    fn a_repeat_call_is_answered_from_the_cache_with_the_same_answer() {
-        let bytes = png(210, 205, true);
-        let before = image_resize_cache_stats();
-        let first = resize_image_buffer(&bytes, "png", ResizeOptions { max_tokens: 5_000, ..ResizeOptions::default() }).unwrap().unwrap();
-        let second = resize_image_buffer(&bytes, "png", ResizeOptions { max_tokens: 5_000, ..ResizeOptions::default() }).unwrap().unwrap();
-        assert_eq!(first, second);
-        assert!(image_resize_cache_stats().hits > before.hits);
-    }
-
-    #[test]
-    fn the_notebook_reader_gets_the_image_and_its_metadata_line_or_nothing() {
-        let blocks = image_blocks_from_buffer(&png(100, 100, false), "image/png", Some("cell.png"), None).expect("an image block");
-        assert_eq!(blocks.mime, "image/png");
-        assert_eq!(
-            blocks.text.as_deref(),
-            Some("[Image: source: cell.png, 100x100, displayed at 200x200. Multiply coordinates by 0.50 to map to the original image.]")
-        );
-        assert_eq!(image_blocks_from_buffer(b"", "image/png", None, None), None);
-        assert_eq!(image_blocks_from_buffer(b"not an image", "image/png", None, None), None);
-        // No slash in the type: the extension is png, and a bare type still resizes.
-        assert!(image_blocks_from_buffer(&png(300, 220, false), "", None, Some(0)).is_some());
-    }
-
-    #[test]
-    fn the_drawn_size_is_read_from_the_first_bytes_alone() {
-        let whole = png(1200, 700, false);
-        assert_eq!(drawn_size(&whole[..64]), Some((1200, 700)));
-        assert_eq!(drawn_size(&whole[..20]), None, "the header is cut off");
-        assert_eq!(drawn_size(b"GIF89a\x10\x01\x20\x00"), Some((272, 32)));
-        assert_eq!(drawn_size(b"<svg width=\"3\" height=\"4\"/>"), None);
-        assert_eq!(drawn_size(b"nope"), None);
-    }
-
-    #[test]
-    fn probe_gives_the_dimensions_and_validate_whether_the_decoder_takes_the_image() {
-        assert_eq!(probe(&png(31, 17, false)).unwrap(), (31, 17));
-        assert_eq!(probe(b"").unwrap_err().sentence(), "Input Buffer is empty");
-        assert!(!probe(b"nope").unwrap_err().is_environment());
-        assert_eq!(validate(&png(40, 30, false), "png"), Ok(()));
-        assert!(!validate(b"nope", "png").unwrap_err().is_environment());
-        assert!(validate(b"", "png").unwrap_err().is_environment());
     }
 }

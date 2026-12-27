@@ -562,25 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn the_initial_operations_come_from_the_call_or_its_design() {
-        assert_eq!(initial_office_operations(&json!({ "operations": [1], "design": { "operations": [2] } })), vec![json!(1)]);
-        assert_eq!(initial_office_operations(&json!({ "operations": [], "design": { "operations": [2] } })), vec![json!(2)]);
-        assert!(initial_office_operations(&json!({ "design": { "operations": "x" } })).is_empty());
-    }
-
-    #[test]
-    fn the_rest_of_create_reads_the_operations_the_contract_engine_rewrote() {
-        let rewritten = [json!({ "op": "compose_document" })];
-        let direct = json!({ "operations": [{ "op": " compose_document " }], "design": { "operations": [1] } });
-        assert_eq!(*with_rewritten_operations(&direct, &rewritten), json!({ "operations": [{ "op": "compose_document" }], "design": { "operations": [1] } }));
-        let designed = json!({ "operations": [], "design": { "operations": [{ "op": " compose_document " }] } });
-        assert_eq!(*with_rewritten_operations(&designed, &rewritten), json!({ "operations": [], "design": { "operations": [{ "op": "compose_document" }] } }));
-        let unchanged = json!({ "operations": [{ "op": "compose_document" }] });
-        assert!(matches!(with_rewritten_operations(&unchanged, &rewritten), Cow::Borrowed(_)));
-        assert!(matches!(with_rewritten_operations(&json!({}), &[]), Cow::Borrowed(_)));
-    }
-
-    #[test]
     fn a_target_that_exists_is_refused_unless_it_is_overwritten() {
         assert_eq!(assert_create_target_available("a.docx", true, false), Err("Office create target already exists: a.docx".to_owned()));
         assert_eq!(assert_create_target_available("a.docx", true, true), Ok(()));

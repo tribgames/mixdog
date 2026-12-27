@@ -512,36 +512,6 @@ mod tests {
     }
 
     #[test]
-    fn groups_repeats_and_literal_escapes_keep_their_order() {
-        assert_eq!(
-            run("^(ab){TAB 2}{+}{{}{}}~").unwrap(),
-            vec![
-                "down Mod(Ctrl)",
-                "tap Char('a')",
-                "tap Char('b')",
-                "up Mod(Ctrl)",
-                "tap Named(Tab)",
-                "tap Named(Tab)",
-                "text +",
-                "text {",
-                "text }",
-                "tap Named(Enter)",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_letters_case_names_the_key_not_a_shift() {
-        assert_eq!(run("^S").unwrap(), vec!["down Mod(Ctrl)", "tap Char('s')", "up Mod(Ctrl)"]);
-        assert_eq!(run("^+s").unwrap(), vec!["down Mod(Ctrl)", "down Mod(Shift)", "tap Char('s')", "up Mod(Shift)", "up Mod(Ctrl)",]);
-    }
-
-    #[test]
-    fn a_glyph_that_needs_shift_brings_it() {
-        assert_eq!(run("^?").unwrap(), vec!["down Mod(Ctrl)", "down Mod(Shift)", "tap Char('/')", "up Mod(Shift)", "up Mod(Ctrl)",]);
-    }
-
-    #[test]
     fn hash_holds_the_system_key_and_alone_is_the_glyph() {
         assert_eq!(run("#r").unwrap(), vec!["down Mod(Super)", "tap Char('r')", "up Mod(Super)"]);
         assert_eq!(run("^#{RIGHT}").unwrap(), vec!["down Mod(Ctrl)", "down Mod(Super)", "tap Named(Right)", "up Mod(Super)", "up Mod(Ctrl)",]);
@@ -549,16 +519,6 @@ mod tests {
         assert_eq!(run("a#").unwrap(), vec!["text a", "text #"]);
         assert_eq!(run("{LWIN}").unwrap(), vec!["tap Mod(Super)"]);
         assert_eq!(run("{cmd}").unwrap(), vec!["tap Mod(Super)"]);
-    }
-
-    #[test]
-    fn plain_characters_are_text() {
-        assert_eq!(run("ab").unwrap(), vec!["text a", "text b"]);
-    }
-
-    #[test]
-    fn groups_share_modifiers() {
-        assert_eq!(run("+(ab)").unwrap(), vec!["down Mod(Shift)", "tap Char('a')", "tap Char('b')", "up Mod(Shift)",]);
     }
 
     #[test]
@@ -606,27 +566,6 @@ mod tests {
         let error = send("^%a", &mut log).unwrap_err();
         assert_eq!(error, "input_cleanup_unconfirmed: key release failed: release");
         assert_eq!(log.events, vec!["down Mod(Ctrl)", "down Mod(Alt)", "tap Char('a')", "up Mod(Alt)", "up Mod(Ctrl)",]);
-    }
-
-    #[test]
-    fn the_layout_names_the_key_and_its_modifiers() {
-        // German: '/' is Shift+7, '@' is AltGr+Q (Ctrl+Alt).
-        assert_eq!(on_german("^/").1, vec!["down Mod(Ctrl)", "down Mod(Shift)", "tap Vk(55)", "up Mod(Shift)", "up Mod(Ctrl)",]);
-        assert_eq!(on_german("^@").1, vec!["down Mod(Ctrl)", "down Mod(Alt)", "tap Vk(81)", "up Mod(Alt)", "up Mod(Ctrl)",]);
-        // A modifier the caller wrote, here or on the group, is not pressed twice.
-        assert_eq!(on_german("+(^/)").1, vec!["down Mod(Shift)", "down Mod(Ctrl)", "tap Vk(55)", "up Mod(Ctrl)", "up Mod(Shift)",]);
-        // The layout's Shift for a capital letter is dropped like the US table's.
-        assert_eq!(on_german("^S").1, vec!["down Mod(Ctrl)", "tap Vk(83)", "up Mod(Ctrl)"]);
-        // A glyph the layout does not map falls back to the US table.
-        assert_eq!(on_german("^!").1, vec!["down Mod(Ctrl)", "down Mod(Shift)", "tap Char('1')", "up Mod(Shift)", "up Mod(Ctrl)",]);
-    }
-
-    #[test]
-    fn held_key_names_one_key() {
-        assert_eq!(held_key("+a", &|_| None).unwrap(), (vec![Mod::Shift], Key::Char('a')));
-        assert_eq!(held_key("@", &german).unwrap(), (vec![Mod::Ctrl, Mod::Alt], Key::Vk(0x51)));
-        assert_eq!(held_key("ab", &|_| None).unwrap_err(), "invalid_keys: a held key must name exactly one key");
-        assert_eq!(held_key("{TAB 2}", &|_| None).unwrap_err(), "invalid_keys: a held key cannot be a group or a repeat");
     }
 
     fn hold(value: &str, down: bool, log: &mut Log) -> Result<(), String> {

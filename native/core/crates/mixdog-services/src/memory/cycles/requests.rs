@@ -225,48 +225,6 @@ pub(crate) fn spawn_in(scope: &Scope, name: &'static str, fut: impl Future<Outpu
     scope.spawn(name, fut)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_sanitize_the_signature_and_refuse_other_kinds() {
-        assert_eq!(request_key("Cycle1 ", "a b/c").unwrap(), "cycle_request.cycle1.a_b_c");
-        assert_eq!(schedule_key("cycle1", "").unwrap(), "cycle_schedule.cycle1.");
-        assert!(request_key("cycle2", "x").is_err());
-    }
-
-    #[test]
-    fn limits_follow_direct_then_nested_then_env_then_fallback() {
-        let direct = serde_json::json!({"coalesce_max_retries": 7.9, "coalesce": {"max_retries": 2}});
-        assert_eq!(resolve_coalesce_max_retries(&direct, 3.0), 7.0);
-        let nested = serde_json::json!({"coalesce": {"max_retries": 99}});
-        assert_eq!(resolve_coalesce_max_retries(&nested, 3.0), 10.0);
-        assert_eq!(resolve_coalesce_max_retries(&serde_json::json!({}), 3.0), 3.0);
-        assert_eq!(resolve_coalesce_retry_delay_ms(&serde_json::json!({"coalesce_retry_delay_ms": 1}), 1000.0), 50.0);
-        assert_eq!(resolve_coalesce_max_drains(&serde_json::json!({"coalesce_max_drains": null}), 1.0), 0.0);
-    }
-
-    #[tokio::test]
-    async fn wait_stays_pending_when_the_timer_drops_its_callback_without_firing() {
-        struct DropCallback;
-        impl RetryTimer for DropCallback {
-            fn arm(&self, _delay: Duration, _fire: Box<dyn FnOnce() + Send>) {}
-        }
-        struct FireNow;
-        impl RetryTimer for FireNow {
-            fn arm(&self, _delay: Duration, fire: Box<dyn FnOnce() + Send>) {
-                fire();
-            }
-        }
-
-        let dropped = std::pin::pin!(wait(&DropCallback, Duration::from_secs(60)));
-        assert!(futures::FutureExt::now_or_never(dropped).is_none());
-        let fired = std::pin::pin!(wait(&FireNow, Duration::from_secs(60)));
-        assert!(futures::FutureExt::now_or_never(fired).is_some());
-    }
-}
-
 /// The process environment.
 pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()

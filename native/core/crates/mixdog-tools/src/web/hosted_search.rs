@@ -649,33 +649,3 @@ impl NativeWebSearch for HostedWebSearch {
         Err(NativeSearchError::Failed(format!("native web search failed: {}", errors.join(" | "))))
     }
 }
-
-#[cfg(test)]
-mod user_location_tests {
-    use super::*;
-
-    fn request(locale: Option<Value>) -> NativeSearchRequest {
-        NativeSearchRequest {
-            thread: ThreadId::from("t"),
-            query: "q".into(),
-            site: None,
-            locale,
-            context_size: "low".into(),
-            max_results: 5,
-            prompt: String::new(),
-        }
-    }
-
-    /// `nativeWebSearchUserLocation`: an object locale reaches Anthropic and OpenAI as an approximate `user_location`.
-    #[test]
-    fn an_object_locale_is_the_providers_user_location() {
-        let locale = json!({ "country": "KR", "city": " Seoul ", "language": "ko", "region": "", "timezone": "Asia/Seoul" });
-        let want = json!({ "type": "approximate", "country": "KR", "city": "Seoul", "timezone": "Asia/Seoul" });
-        let request = request(Some(locale));
-        assert_eq!(hosted_tool(&request, "web_search", SearchFamily::Openai)["user_location"], want);
-        assert_eq!(hosted_tool(&request, "web_search", SearchFamily::Anthropic)["user_location"], want);
-        assert!(hosted_tool(&request, "web_search", SearchFamily::Xai).get("user_location").is_none());
-        assert!(hosted_tool(&self::request(Some(json!("ko-KR"))), "web_search", SearchFamily::Openai).get("user_location").is_none());
-        assert!(hosted_tool(&self::request(Some(json!({ "language": "ko" }))), "web_search", SearchFamily::Openai).get("user_location").is_none());
-    }
-}

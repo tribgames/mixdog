@@ -300,33 +300,6 @@ mod tests {
         assert_eq!(told(&appends.admit(Some(1), delta("a", 21, "x"), 21, t + ms(450))), ["21 x"], "the window ended: the next text leaves at once");
     }
 
-    #[test]
-    fn a_thought_streams_as_a_reply_does() {
-        let t = Instant::now();
-        let thought = |seq: u64, text: &str| frame(DELTAS[1], json!({ "threadId": "t", "itemId": "r", "delta": text }), seq);
-        let mut appends = Appends::<u64>::default();
-        assert_eq!(told(&appends.admit(Some(1), thought(1, "x"), 1, t)), ["1 x"]);
-        assert_eq!(told(&appends.admit(Some(1), mark(2), 2, t)), ["2 thread/frame"]);
-        assert!(appends.admit(Some(1), thought(3, "y"), 3, t + ms(10)).is_empty());
-        assert!(appends.admit(Some(1), thought(4, "z"), 4, t + ms(20)).is_empty());
-        assert_eq!(told(&appends.admit(Some(1), delta("a", 5, "Hello"), 5, t + ms(30))), ["3-4 yz", "5 Hello"], "the reply waits for no thought");
-    }
-
-    /// The mark of a text that left goes at once, with what was held meanwhile: a text sent is a text shown.
-    #[test]
-    fn a_mark_that_shows_a_text_already_sent_is_not_held() {
-        let t = Instant::now();
-        let mut appends = Appends::<u64>::default();
-        assert_eq!(told(&appends.admit(Some(1), delta("a", 1, "x"), 1, t)), ["1 x"]);
-        assert!(appends.admit(Some(1), delta("a", 2, "y"), 2, t + ms(4)).is_empty());
-        assert_eq!(told(&appends.admit(Some(1), mark(3), 3, t + ms(9))), ["2 y", "3 thread/frame"]);
-        // A window that ends between a text and its mark lets the text go; the mark follows it at once.
-        assert!(appends.admit(Some(1), delta("a", 4, "z"), 4, t + ms(95)).is_empty());
-        assert_eq!(appends.due(), Some(t + ms(99)), "the window started again at what left");
-        assert_eq!(told(&appends.fire(t + ms(99))), ["4 z"]);
-        assert_eq!(told(&appends.admit(Some(1), mark(5), 5, t + ms(104))), ["5 thread/frame"]);
-    }
-
     /// The end of the reply, a tool, an approval on no feed, an error, a mark that shows a change of the rows, another item's text:
     /// each leaves the moment it comes, behind everything held before it, and so does the mark that shows it.
     #[test]

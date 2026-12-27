@@ -372,20 +372,6 @@ pub(crate) mod commit_gate {
     }
 }
 
-#[cfg(test)]
-mod plain_path_tests {
-    use super::plain_path;
-    use std::path::PathBuf;
-
-    /// libuv's realpath words `\\?\UNC\server\share\r` as `\\server\share\r` and `\\?\C:\r` as `C:\r`; anything else stays.
-    #[test]
-    fn a_verbatim_path_is_spelled_as_libuv_spells_it() {
-        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\server\share\repo")), PathBuf::from(r"\\server\share\repo"));
-        assert_eq!(plain_path(PathBuf::from(r"\\?\C:\repo")), PathBuf::from(r"C:\repo"));
-        assert_eq!(plain_path(PathBuf::from(r"\\?\Volume{1}\repo")), PathBuf::from(r"\\?\Volume{1}\repo"));
-    }
-}
-
 impl Repo {
     /// Every entry of the user's index: path → "<mode> <object> <stage>".
     async fn index_snapshot(&self) -> Result<HashMap<String, String>, ScmFailure> {

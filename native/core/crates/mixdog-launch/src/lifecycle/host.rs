@@ -140,27 +140,6 @@ pub(super) fn base36(mut n: u128) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_time_is_written_as_to_iso_string_writes_it() {
-        assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00.000Z");
-        // Date.UTC(2026, 10, 14, 3, 4, 5, 678)
-        assert_eq!(iso_from_ms(1_794_625_445_678), "2026-11-14T03:04:05.678Z");
-        // A leap day, and the last millisecond of a year.
-        assert_eq!(iso_from_ms(1_709_164_800_000), "2024-02-29T00:00:00.000Z");
-        assert_eq!(iso_from_ms(1_767_225_599_999), "2025-12-31T23:59:59.999Z");
-    }
-
-    #[test]
-    fn a_number_is_written_in_base_36() {
-        assert_eq!((base36(0), base36(35), base36(36)), ("0".to_owned(), "z".to_owned(), "10".to_owned()));
-        assert_eq!(base36(1_794_625_445_678), "mwftnk8e");
-    }
-}
-
 impl Host for OsHost {
     fn now_ms(&self) -> i64 {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))

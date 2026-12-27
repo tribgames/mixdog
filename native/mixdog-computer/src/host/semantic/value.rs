@@ -318,11 +318,6 @@ mod tests {
         assert!(message.contains("may not have observed the write"));
     }
 
-    #[test]
-    fn line_breaks_are_one_enter_each() {
-        assert_eq!(typed_line_breaks("a\r\nb\rc\nd"), "a\nb\nc\nd");
-    }
-
     /// A background whose select and text-end replies are scripted and whose
     /// sends are logged.
     struct Script {

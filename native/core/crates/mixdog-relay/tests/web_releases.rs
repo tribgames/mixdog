@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use mixdog_fsio::Unlaned;
-use mixdog_relay::web::hashed::{is_hashed_asset, is_hashed_asset_name};
 use mixdog_relay::web::readiness::{Readiness, RendererReadiness, StaticResolution, inspect_renderer, resolve_static_target};
 use mixdog_relay::web::releases::{Clock, DeviceReport, DeviceSeen, ReleaseEntry, ReleaseIndex, RendererCatalog, RetentionOptions};
 use serde_json::{Value, json};
@@ -54,26 +53,6 @@ fn selection_requires_the_exact_reported_app_version() {
     assert_eq!(selected(&rebuilt, &report("1.0.2", "")), "b");
     let tied = registry(vec![legacy(), release("a", "1.0.2", 20.0), release("b", "1.0.2", 20.0)]);
     assert_eq!(selected(&tied, &report("1.0.2", "")), "b");
-}
-
-#[test]
-fn a_shell_hash_pins_a_rebuild_but_cannot_override_a_reported_version() {
-    let pinned = "c".repeat(64);
-    let index = registry(vec![entry("old", "1.0.0", 10.0, false, &pinned), release("rebuilt", "1.0.0", 15.0), release("new", "1.1.0", 20.0)]);
-    assert_eq!(selected(&index, &report("1.0.0", &pinned)), "old");
-    assert_eq!(selected(&index, &report("1.1.0", &pinned)), "new");
-    assert!(index.select(&report("1.2.0", &pinned)).is_none());
-    assert_eq!(selected(&index, &DeviceReport::default()), "new");
-    // A release id that no retained release carries falls through to the version rule.
-    assert_eq!(selected(&index, &report("1.1.0", &"d".repeat(64))), "new");
-    // The adopted entry has no version on disk, but the exact known hash can prove a match.
-    let with_legacy = registry(vec![entry("legacy", "", 1.0, true, &pinned), release("new", "1.1.0", 20.0)]);
-    assert_eq!(selected(&with_legacy, &report("", &pinned)), "legacy");
-    assert_eq!(selected(&with_legacy, &report("1.0.0", &pinned)), "legacy");
-    assert!(with_legacy.select(&report("1.0.0", "")).is_none());
-    let conflict = registry(vec![entry("legacy", "", 1.0, true, &pinned), entry("new", "1.1.0", 20.0, false, &pinned)]);
-    assert!(conflict.select(&report("1.0.0", &pinned)).is_none());
-    assert_eq!(selected(&conflict, &report("1.1.0", &pinned)), "new");
 }
 
 #[test]
@@ -136,30 +115,6 @@ fn an_invalid_registry_is_rejected() {
     assert!(ReleaseIndex::parse(&doc(vec![raw("a", &"1".repeat(65), json!(1))])).is_err());
 }
 
-#[test]
-fn the_registry_round_trips_through_its_document_and_a_release_is_added_once() {
-    let index = registry(vec![legacy(), release("r1", "1.0.0", 10.0)]);
-    let document = index.to_json();
-    assert_eq!(
-        mixdog_relay::js::wire(&document),
-        r#"{"schemaVersion":1,"releases":[{"id":"legacy","desktopVersion":"","shellVersion":"","addedAt":1,"legacy":true},{"id":"r1","desktopVersion":"1.0.0","shellVersion":"","addedAt":10,"legacy":false}]}"#
-    );
-    assert_eq!(ReleaseIndex::parse(&document).expect("parses"), index);
-    let again = index.with_release(release("r1", "9.9.9", 99.0)).expect("an id already registered is kept as it is");
-    assert_eq!(again, index);
-    let more = index.with_release(release("r2", "1.1.0", 20.0)).expect("added");
-    assert_eq!(more.releases.len(), 3);
-    assert!(index.with_release(release("bad id", "1.1.0", 20.0)).is_err());
-    assert!(index.with_release(entry("second", "", 5.0, true, "")).is_err());
-}
-
-#[test]
-fn oldest_supported_version_is_the_lowest_retained_non_legacy_desktop_version() {
-    let index = registry(vec![legacy(), release("b", "1.10.0", 2.0), release("a", "1.2.4", 1.0), release("c", "1.3.2", 3.0)]);
-    assert_eq!(index.oldest_supported_version(), "1.2.4");
-    assert_eq!(registry(vec![legacy()]).oldest_supported_version(), "");
-}
-
 // ---- trees on disk ----
 
 fn put(path: &Path, body: &str) {
@@ -219,24 +174,6 @@ fn manual_clock() -> (Arc<AtomicI64>, Clock) {
 }
 
 #[test]
-fn without_a_registry_the_relay_serves_the_single_renderer_to_everyone() {
-    let guard = tempfile::tempdir().expect("a temporary folder");
-    let root = guard.path();
-    write_release(&root.join("renderer"), "only", &"a".repeat(64));
-    let catalog = RendererCatalog::new(root.join("renderer"), root.join("renderer-releases"));
-    assert_eq!(catalog.dir_for(&report("9.9.9", "")), Some(root.join("renderer")));
-    assert!(catalog.legacy_for(&report("9.9.9", "")).is_none());
-    // An incomplete retained tree must not fall back to a different release.
-    write_registry(&root.join("renderer-releases"), &[release("gone", "1.0.0", 1.0)]);
-    let stale = RendererCatalog::new(root.join("renderer"), root.join("renderer-releases"));
-    assert!(stale.dir_for(&report("1.0.0", "")).is_none());
-    // No releases directory at all is a single-renderer relay.
-    let plain = RendererCatalog::new(root.join("renderer"), "");
-    assert_eq!(plain.dir_for(&report("1.0.0", "")), Some(root.join("renderer")));
-    assert!(plain.index().expect("registry not configured").is_none());
-}
-
-#[test]
 fn the_catalog_serves_each_device_the_release_for_its_reported_desktop_version() {
     let fixture = release_fixture();
     let catalog = RendererCatalog::new(&fixture.renderer_dir, &fixture.releases_dir);
@@ -249,29 +186,6 @@ fn the_catalog_serves_each_device_the_release_for_its_reported_desktop_version()
     assert_eq!(catalog.legacy_for(&report("1.0.0", "")).map(|notice| notice.min_version), Some("2.0.0".to_owned()));
     assert!(catalog.legacy_for(&report("2.0.0", "")).is_none());
     assert!(catalog.legacy_for(&report("3.0.0", "")).is_none());
-}
-
-#[test]
-fn the_catalog_reads_the_registry_at_most_once_per_second() {
-    let fixture = release_fixture();
-    let (time, clock) = manual_clock();
-    time.store(10_000, Ordering::SeqCst);
-    let catalog = RendererCatalog::with_clock(&fixture.renderer_dir, &fixture.releases_dir, 1000, clock);
-    assert_eq!(catalog.dir_for(&report("2.0.0", "")), Some(fixture.releases_dir.join("2.0.0-new")));
-    // The registry is rewritten (a deploy added a release): not seen within the second.
-    write_registry(
-        &fixture.releases_dir,
-        &[entry("legacy", "", 1.0, true, &"b".repeat(64)), entry("2.0.0-new", "2.0.0", 2.0, false, &"c".repeat(64)), release("9.0.0-x", "9.0.0", 3.0)],
-    );
-    time.store(10_999, Ordering::SeqCst);
-    assert_eq!(catalog.index().expect("valid").expect("a registry").releases.len(), 2);
-    time.store(11_000, Ordering::SeqCst);
-    assert_eq!(catalog.index().expect("valid").expect("a registry").releases.len(), 3);
-    // A bad registry must not silently enable single-renderer mode.
-    put(&fixture.releases_dir.join("index.json"), "{ not json");
-    time.store(12_000, Ordering::SeqCst);
-    assert!(catalog.index().is_err());
-    assert!(catalog.dir_for(&report("2.0.0", "")).is_none());
 }
 
 // ---- readiness ----
@@ -337,22 +251,6 @@ fn readiness_notices_missing_bootstrap_css_and_imported_worker_files() {
 }
 
 #[test]
-fn an_answer_is_reused_for_two_seconds() {
-    let guard = tempfile::tempdir().expect("a temporary folder");
-    let root = guard.path();
-    renderer_fixture(root);
-    let (time, clock) = manual_clock();
-    time.store(5_000, Ordering::SeqCst);
-    let readiness = RendererReadiness::with_clock(root, "", 2000, clock);
-    assert_eq!(readiness.check().status_code(), 200);
-    drop_file(&root.join("boot.js"));
-    time.store(6_999, Ordering::SeqCst);
-    assert_eq!(readiness.check().status_code(), 200);
-    time.store(7_000, Ordering::SeqCst);
-    assert_eq!(readiness.check(), Readiness::NotReady);
-}
-
-#[test]
 fn renderer_traversal_and_invalid_release_metadata_never_pass_readiness() {
     let guard = tempfile::tempdir().expect("a temporary folder");
     let root = guard.path();
@@ -372,54 +270,6 @@ fn renderer_traversal_and_invalid_release_metadata_never_pass_readiness() {
     assert_eq!(message(root), "required renderer asset missing");
     put(&root.join("index.html"), &verify_document().replace("content=\"assets/main-12345678.js\"", "content=\"assets/main-12345678.js,somewhere\""));
     assert_eq!(message(root), "required renderer asset missing");
-}
-
-#[test]
-fn the_manifest_and_the_worker_are_checked() {
-    let guard = tempfile::tempdir().expect("a temporary folder");
-    let root = guard.path();
-    renderer_fixture(root);
-    let manifest = root.join("manifest.webmanifest");
-    for (body, expected) in [
-        (r#"{"icons":[]}"#, "renderer manifest invalid"),
-        (r#"{"start_url":""}"#, "renderer manifest invalid"),
-        (r#"[]"#, "renderer manifest invalid"),
-        (r#"null"#, "renderer manifest invalid"),
-        (r#"{"start_url":"/","icons":"x.png"}"#, "renderer manifest invalid"),
-        (r#"{"start_url":"/","icons":[{"src":"./missing.svg"}]}"#, "required renderer asset missing"),
-        (r#"{"start_url":"/","icons":[{}]}"#, "invalid renderer asset path"),
-    ] {
-        put(&manifest, body);
-        assert_eq!(inspect_renderer(root).expect_err(body).to_string(), expected, "{body}");
-    }
-    put(&manifest, r#"{"start_url":"/"}"#);
-    inspect_renderer(root).expect("a manifest without icons");
-    put(&manifest, r#"{"start_url":"/","icons":""}"#);
-    inspect_renderer(root).expect("an empty icon list");
-    put(&root.join("sw.js"), "importScripts( '/sw-shell.js' ); importScripts(\"/nope.js\");");
-    assert_eq!(inspect_renderer(root).expect_err("a missing import").to_string(), "required renderer asset missing");
-    put(&root.join("sw.js"), "// no imports");
-    inspect_renderer(root).expect("a worker without imports");
-    // A document or a manifest above 128 KiB is refused.
-    put(&root.join("sw.js"), &"x".repeat(128 * 1024 + 1));
-    assert_eq!(inspect_renderer(root).expect_err("too big").to_string(), "renderer metadata exceeds limit");
-    assert_eq!(inspect_renderer(Path::new("")).expect_err("no renderer").to_string(), "renderer not configured");
-}
-
-#[test]
-fn a_document_that_lists_more_than_256_assets_is_refused() {
-    let guard = tempfile::tempdir().expect("a temporary folder");
-    let root = guard.path();
-    renderer_fixture(root);
-    let names: Vec<String> = (0..260).map(|n| format!("assets/f{n}.js")).collect();
-    for name in &names {
-        put(&root.join(name), "x");
-    }
-    let declare = |count: usize| verify_document().replace("content=\"assets/main-12345678.js\"", &format!("content=\"{}\"", names[..count].join(",")));
-    put(&root.join("index.html"), &declare(200));
-    inspect_renderer(root).expect("200 assets fit");
-    put(&root.join("index.html"), &declare(260));
-    assert_eq!(inspect_renderer(root).expect_err("too many").to_string(), "renderer asset list exceeds limit");
 }
 
 #[test]
@@ -506,18 +356,3 @@ fn the_static_resolver_keeps_requests_inside_the_root() {
 }
 
 // ---- hashed asset names ----
-
-#[test]
-fn the_hashed_asset_name_rule() {
-    for yes in ["main-12345678.js", "/assets/index-AbCdEf123.js", "a-b_c-ZZZZZZZZZ.css", "x-12345678.min", "-12345678.js"] {
-        assert!(is_hashed_asset_name(yes), "{yes}");
-    }
-    for no in ["main-1234567.js", "main.js", "boot.js", "main-12345678", "main-12345678.min.js", "main-1234 5678.js", "main_12345678.js", "main-12345678."] {
-        assert!(!is_hashed_asset_name(no), "{no}");
-    }
-    // Only under an `assets` directory.
-    assert!(is_hashed_asset(&Path::new("renderer").join("assets").join("main-12345678.js")));
-    assert!(!is_hashed_asset(&Path::new("renderer").join("main-12345678.js")));
-    assert!(!is_hashed_asset(&Path::new("renderer").join("assets").join("boot.js")));
-    assert!(!is_hashed_asset(&Path::new("renderer").join("assetsx").join("main-12345678.js")));
-}

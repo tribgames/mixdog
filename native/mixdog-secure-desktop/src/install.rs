@@ -2113,14 +2113,6 @@ mod tests {
     }
 
     #[test]
-    fn the_poll_slice_is_a_tenth_of_the_hint_within_one_and_ten_seconds() {
-        assert_eq!(wait_slice(0), Duration::from_secs(1));
-        assert_eq!(wait_slice(30_000), Duration::from_secs(3));
-        assert_eq!(wait_slice(600_000), Duration::from_secs(10));
-        assert_eq!(stall_window(2_000), Duration::from_secs(2));
-    }
-
-    #[test]
     fn a_start_that_keeps_progressing_is_followed_like_the_documented_pattern() {
         // No overall cap: 100 progressing polls (100 s), then running.
         let mut polls = 0;

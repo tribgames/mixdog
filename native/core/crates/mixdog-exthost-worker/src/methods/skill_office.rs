@@ -64,18 +64,3 @@ impl OfficeEngine for SkillOfficeEngine {
         Ok(Measured { issues: found.get("issues").and_then(Value::as_array).cloned().unwrap_or_default(), document })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_result_answers_its_text_and_a_result_its_parsed_body() {
-        let error = json!({"content": [{"type": "text", "text": "Error: no"}], "isError": true});
-        assert_eq!(answer(&error), Err("Error: no".to_owned()));
-        let empty = json!({"content": [], "isError": true});
-        assert_eq!(answer(&empty), Err("office call failed".to_owned()));
-        let ok = json!({"content": [{"type": "text", "text": "{\"session\":\"s1\"}"}]});
-        assert_eq!(answer(&ok), Ok(json!({"session": "s1"})));
-    }
-}

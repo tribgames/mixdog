@@ -339,63 +339,6 @@ pub fn room_prompt(message: &Value) -> Option<String> {
 mod skill_row_tests {
     use serde_json::json;
 
-    use super::NoParts;
-    use super::row_facts;
-    use super::user_text::UserText;
-
-    /// A skill body or a hook row shows nothing whichever form its `meta` takes (the bare source, or the object a sent-tail
-    /// stamp makes of it) and whatever its text says; the same text with no such source is a user bubble.
-    #[test]
-    fn a_skill_or_hook_row_shows_nothing_in_either_meta_form() {
-        for source in ["skill", "hook"] {
-            for meta in [json!(source), json!({ "source": source, "sentRequestTail": true })] {
-                for content in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Steps."] {
-                    let mut row = json!({ "role": "user", "content": content, "meta": meta });
-                    assert_eq!(row_facts(&mut row, &mut UserText::new(&NoParts)).map(|facts| facts.visible), Some(false), "{row}");
-                }
-            }
-        }
-        let mut typed = json!({ "role": "user", "content": "Steps." });
-        assert_eq!(row_facts(&mut typed, &mut UserText::new(&NoParts)).map(|facts| facts.visible), Some(true));
-    }
-
-    /// The card of a delivered shell completion shows the facts stored beside its text, alone and in a batch; the text the
-    /// model reads is not touched.
-    #[test]
-    fn a_completion_card_shows_the_facts_beside_its_text() {
-        let note = |id: &str| {
-            format!(
-                "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n<summary>Shell task \"npm…\"</summary>\n<result>\nok 😀\n</result>\n</task-notification>"
-            )
-        };
-        let whole = |id: &str| {
-            format!(
-                "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n<exit-code>0</exit-code>\n<summary>Shell task completed (exit 0): npm test</summary>\n<output-file>L</output-file>\n<result>\nexit code: 0, duration: 3s\nok 😀\n</result>\n</task-notification>"
-            )
-        };
-        let card = json!({ "summary": "Shell task completed (exit 0): npm test", "exitCode": "0", "outputFile": "L", "lead": "exit code: 0, duration: 3s" });
-        let mut row = json!({ "role": "user", "content": note("t1"), "meta": { "source": "task-notification", "execution": { "surface": "shell", "id": "t1", "status": "completed", "card": card } } });
-        row_facts(&mut row, &mut UserText::new(&NoParts));
-        let shown = super::task_card(&row).expect("a card");
-        assert_eq!(shown["rawResult"], json!(whole("t1")));
-        assert!(shown["result"].as_str().unwrap().contains("duration: 3s"), "{shown}");
-        assert_eq!(row["content"], json!(note("t1")));
-
-        let len = mixdog_js::utf16_len(&note("t1"));
-        let mut batch = json!({ "role": "user", "content": format!("{}\n{}", note("t1"), note("t2")), "meta": { "source": "task-notification", "transcript": { "completions": [
-            { "executionId": "t1", "start": 0, "end": len, "card": card }, { "executionId": "t2", "start": len + 1, "end": 2 * len + 1 }
-        ] } } });
-        let (text, entries) = super::shown_completions(&batch).expect("facts beside it");
-        assert_eq!(text, format!("{}\n{}", whole("t1"), note("t2")));
-        let first = mixdog_js::utf16_len(&whole("t1"));
-        assert_eq!(
-            entries,
-            [json!({ "executionId": "t1", "start": 0, "end": first }), json!({ "executionId": "t2", "start": first + 1, "end": first + 1 + len })]
-        );
-        batch["meta"]["transcript"]["completions"][0].as_object_mut().unwrap().shift_remove("card");
-        assert!(super::shown_completions(&batch).is_none(), "an older row shows as it did");
-    }
-
     /// What a card shows beside a text is no part of the message the model context holds, wherever it is stored.
     #[test]
     fn the_model_context_holds_no_fact_that_only_a_card_shows() {

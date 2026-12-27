@@ -111,6 +111,3 @@ impl<S: RoomStore + 'static> ListRooms for RoomListRows<S> {
         Ok(unlisted_rows(&rooms, logs, |room| room_summary(room, &names, self.runner.is_running(&room.id))))
     }
 }
-
-#[cfg(test)]
-mod tests {}

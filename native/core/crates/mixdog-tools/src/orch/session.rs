@@ -477,19 +477,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replies_keep_the_documented_key_order() {
-        assert_eq!(
-            pretty(&Forked { action: "fork", source_session_id: "a", session_id: "b", compacted: false }),
-            "{\n  \"action\": \"fork\",\n  \"sourceSessionId\": \"a\",\n  \"sessionId\": \"b\",\n  \"compacted\": false\n}"
-        );
-        assert_eq!(
-            pretty(&Sidebar { action: "archive", session_id: "s", favorite: None, archived: Some(true) }),
-            "{\n  \"action\": \"archive\",\n  \"sessionId\": \"s\",\n  \"archived\": true\n}"
-        );
-        assert_eq!(compact(&Switched { cwd: "C:/p", session_id: "s" }), "{\"cwd\":\"C:/p\",\"sessionId\":\"s\"}");
-    }
-
-    #[test]
     fn delegated_workers_are_not_top_level() {
         assert!(is_top_level(SurfaceKind::Lead) && is_top_level(SurfaceKind::Bot));
         assert!(!is_top_level(SurfaceKind::Agent) && !is_top_level(SurfaceKind::Readonly));

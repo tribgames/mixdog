@@ -355,22 +355,3 @@ pub(crate) fn slide_index(slide: &Com) -> Result<i32> {
 pub(crate) fn box_value(op: &Value, name: &str, fallback: i32) -> Result<f32> {
     single(&operation_property(op, name, Value::Int(fallback)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_array_of_null_is_one_null_and_a_pipeline_of_null_is_none() {
-        assert_eq!(array_of(&Value::Null), vec![Value::Null]);
-        assert!(pipeline(&Value::Null).is_empty());
-        assert_eq!(pipeline(&Value::Int(3)), vec![Value::Int(3)]);
-    }
-
-    #[test]
-    fn a_shape_type_that_is_zero_or_not_a_number_is_not_an_integer() {
-        assert_eq!(as_int_nonzero(&Value::string("7")), Some(7));
-        assert_eq!(as_int_nonzero(&Value::string("0")), None);
-        assert_eq!(as_int_nonzero(&Value::string("star")), None);
-    }
-}

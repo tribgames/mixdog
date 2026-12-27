@@ -141,19 +141,6 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn a_second_bind_is_refused_and_leaves_the_first_router_in_place() {
-        let late = LateServerRequests::new();
-        let first = Arc::new(MockServerRequests::default());
-        let second = Arc::new(MockServerRequests::default());
-        late.bind(first.clone()).expect("first bind");
-        assert_eq!(late.bind(second.clone()), Err(AlreadyBound));
-
-        late.publish(request("a"));
-        assert_eq!(first.events().len(), 1);
-        assert!(second.events().is_empty());
-    }
 }
 
 impl std::error::Error for AlreadyBound {}

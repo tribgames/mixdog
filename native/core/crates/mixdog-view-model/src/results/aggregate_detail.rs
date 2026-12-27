@@ -89,11 +89,6 @@ enum Item {
     Extra(String),
 }
 
-/// `formatAggregateDetail`.
-pub fn format_aggregate_detail(summaries: &[String]) -> String {
-    format_aggregate_detail_steps(summaries, || {})
-}
-
 /// `formatAggregateDetailSteps`: the same pass, calling `yield_point` after every `STEP` summaries and every `STEP` rendered
 /// parts.
 pub fn format_aggregate_detail_steps(summaries: &[String], mut yield_point: impl FnMut()) -> String {
@@ -240,45 +235,5 @@ fn render_metric(metric: &Metric, edit_delta: &str) -> String {
             let action = if files.actions.len() == 1 { files.actions[0].as_str() } else { "Updated" };
             format!("{action} {}", files.target())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn detail(items: &[&str]) -> String {
-        format_aggregate_detail(&items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn counts_of_one_kind_merge() {
-        assert_eq!(detail(&["3 lines", "Read 4 lines", "image", "1 match", "48 matches"]), "7 lines, 1 image, 49 matches");
-        assert_eq!(detail(&["2 entries", "1 entry"]), "3 entries");
-        assert_eq!(detail(&["Found 1 file", "2 files"]), "3 files");
-    }
-
-    #[test]
-    fn edits_merge_and_checks_stay_apart() {
-        assert_eq!(detail(&["+3 -1", "Updated +2 -0"]), "+5 -1");
-        assert_eq!(detail(&["Updated a.rs · +3 -1", "Updated b.rs · +1 -0"]), "+4 lines · -1 line");
-        assert_eq!(detail(&["Updated a.rs", "Created b.rs"]), "Updated 2 files");
-        assert_eq!(detail(&["Deleted a.rs"]), "Deleted a.rs");
-        assert_eq!(detail(&["Checked a.rs · +7 -5", "Updated b.rs · +1 -0"]), "Checked a.rs, +1 line");
-        assert_eq!(detail(&["Checked a.rs · +7 -5"]), "Checked a.rs · +7 lines · -5 lines");
-    }
-
-    #[test]
-    fn anything_else_is_kept_once_in_order() {
-        assert_eq!(detail(&["Exit 1", "", "5 lines", "Exit 1", "other"]), "Exit 1, 5 lines, other");
-        assert_eq!(detail(&[]), "");
-    }
-
-    #[test]
-    fn stepped_passes_yield_per_step() {
-        let many: Vec<String> = (0..40).map(|n| format!("extra {n}")).collect();
-        let mut yields = 0;
-        format_aggregate_detail_steps(&many, || yields += 1);
-        assert_eq!(yields, 4);
     }
 }

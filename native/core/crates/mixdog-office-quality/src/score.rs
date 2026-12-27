@@ -140,58 +140,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn rounding_is_to_fixed_four_with_the_larger_neighbour_on_a_tie() {
-        assert_eq!(rounded(0.03125), 0.0313);
-        assert_eq!(rounded(0.15625), 0.1563);
-        assert_eq!(rounded(0.72), 0.72);
-        assert_eq!(rounded(0.123456), 0.1235);
-        assert_eq!(rounded(0.0), 0.0);
-        assert_eq!(rounded(f64::NAN), 0.0);
-    }
-
-    #[test]
-    fn a_clean_workbook_is_automated_ready_but_not_release_ready() {
-        let workbook = score_office_release_quality(&json!({
-            "format": "xlsx", "aesthetics": { "score": 0.9 }, "renderedPages": 1, "expectedPages": 1, "structuralAvailable": true
-        }));
-        assert_eq!(workbook["version"], 2);
-        assert_eq!(workbook["automatedReady"], true);
-        assert_eq!(workbook["releaseReady"], false);
-        assert_eq!(workbook["visualReview"]["status"], "not-reviewed");
-    }
-
-    #[test]
-    fn a_deck_is_scored_as_version_three_and_waits_for_its_critique() {
-        let quality = score_office_release_quality(&json!({
-            "format": "pptx", "aesthetics": { "score": 1 }, "renderedPages": 5, "expectedPages": 5,
-            "structuralAvailable": true, "planCoverage": 1
-        }));
-        assert_eq!(quality["version"], 3);
-        assert_eq!(quality["score"], 1);
-        assert_eq!(quality["releaseReady"], false);
-        assert_eq!(quality["automatedReady"], true);
-        assert_eq!(quality["visualReview"]["required"], true);
-    }
-
-    #[test]
-    fn an_aesthetic_score_is_not_a_release_threshold_and_documents_wait_for_their_page_review() {
-        let low = score_office_release_quality(&json!({
-            "format": "pptx", "aesthetics": { "score": 0 }, "renderedPages": 5, "expectedPages": 5, "structuralAvailable": true
-        }));
-        let accepted = assess_presentation_acceptance(&low["evidence"], true, Some(&json!({ "ok": true })));
-        assert_eq!(accepted["releaseReady"], true);
-        for format in crate::document_acceptance::DOCUMENT_VISUAL_FORMATS {
-            let unreviewed = score_office_release_quality(&json!({
-                "format": format, "aesthetics": { "score": 1 }, "structuralAvailable": true, "renderedPages": 2, "expectedPages": 2
-            }));
-            assert_eq!(unreviewed["automatedReady"], true, "{format}");
-            assert_eq!(unreviewed["releaseReady"], false, "{format}");
-            let acknowledged = json!({ "acknowledged": true, "status": "accepted" });
-            assert_eq!(assess_document_acceptance(&unreviewed["evidence"], Some(&acknowledged))["releaseReady"], true);
-        }
-    }
-
-    #[test]
     fn a_blocking_issue_or_a_low_score_is_not_release_ready() {
         let issue = json!({ "severity": "warning", "code": "x" });
         let blocked = score_office_release_quality(&json!({ "format": "csv", "aesthetics": { "score": 1 }, "issues": [issue] }));

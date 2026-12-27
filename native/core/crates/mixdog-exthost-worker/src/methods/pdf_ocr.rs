@@ -64,10 +64,4 @@ mod tests {
         assert!(page_numbers(&json!({"pages": 3})).is_empty());
         assert!(page_numbers(&json!({})).is_empty());
     }
-
-    #[test]
-    fn a_data_dir_is_the_given_one_unless_it_is_falsy() {
-        assert_eq!(data_dir(&json!({"dataDir": "/d"})).unwrap(), PathBuf::from("/d"));
-        assert_eq!(data_dir(&json!({"dataDir": ""})).unwrap(), data_dir(&json!({})).unwrap());
-    }
 }

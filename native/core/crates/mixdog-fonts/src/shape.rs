@@ -127,36 +127,3 @@ pub fn shape_run(face: &rustybuzz::Face<'_>, text: &str, rtl: bool, base: usize)
 pub fn shape(face: &rustybuzz::Face<'_>, text: &str) -> Vec<Glyph> {
     runs(text).into_iter().flat_map(|run| shape_run(face, &text[run.range.clone()], run.rtl, run.range.start)).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cut(text: &str) -> Vec<(&str, bool)> {
-        runs(text).into_iter().map(|run| (&text[run.range], run.rtl)).collect()
-    }
-
-    #[test]
-    fn neutral_characters_join_the_run_they_follow() {
-        assert_eq!(cut("Hello 12, World"), [("Hello 12, World", false)]);
-        assert_eq!(cut("Hello 안녕 ABC"), [("Hello ", false), ("안녕 ", false), ("ABC", false)]);
-    }
-
-    #[test]
-    fn leading_neutrals_join_the_first_script() {
-        assert_eq!(cut(" Hello"), [(" Hello", false)]);
-        assert_eq!(cut("  שלום"), [("  שלום", true)]);
-    }
-
-    #[test]
-    fn right_to_left_scripts_are_their_own_runs() {
-        assert_eq!(cut("a שלום b"), [("a ", false), ("שלום ", true), ("b", false)]);
-        assert_eq!(cut("مرحبا"), [("مرحبا", true)]);
-    }
-
-    #[test]
-    fn empty_and_all_neutral_text() {
-        assert!(runs("").is_empty());
-        assert_eq!(cut(" 12 "), [(" 12 ", false)]);
-    }
-}

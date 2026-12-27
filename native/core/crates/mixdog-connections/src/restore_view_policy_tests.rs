@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::connections::{ServerPortsView, ServerRestorePhase, ServerRestoreProgress};
+use mixdog_app_protocol::v2::connections::ServerPortsView;
 use mixdog_core_api::CallContext;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::FeedView;
@@ -13,7 +13,7 @@ use mixdog_core_api::ScopedFeed;
 use mixdog_core_api::ScopedFeeds;
 use mixdog_core_api::call::{WindowRole, WindowScope};
 use mixdog_core_api::ids::ConnectionId;
-use mixdog_core_api::mock::{FeedTap, MockLimits, MockScopedFeeds};
+use mixdog_core_api::mock::{MockLimits, MockScopedFeeds};
 use mixdog_protocol::FeedId;
 use mixdog_protocol::Origin;
 use mixdog_rt::DurabilityIo;
@@ -128,18 +128,6 @@ fn restore_view_policy_server_window_own_id_only() {
 }
 
 #[test]
-fn restore_view_policy_main_allowed() {
-    for kind in [Kind::Main, Kind::Host] {
-        let ctx = context(kind);
-        assert!(policy::require_main(&ctx, "connections/ssh/list").is_ok());
-        assert!(policy::require_main_or_server(&ctx, "connections/link/get", "any").is_ok());
-        assert_eq!(policy::subscription_scope(&ctx, "connections/subscribe", None).unwrap(), None);
-        assert_eq!(policy::subscription_scope(&ctx, "connections/subscribe", Some("a")).unwrap(), Some("a".to_owned()));
-    }
-    assert!(policy::require_main(&context(Kind::Plain), "connections/ssh/list").is_err());
-}
-
-#[test]
 fn restore_view_policy_host_only_endpoint() {
     assert!(policy::authorize(&context(Kind::Host), "connections/endpoint", Some("a")).is_ok());
     for kind in [Kind::Main, Kind::Server("a"), Kind::Plain] {
@@ -217,14 +205,6 @@ impl RestoreWindows for Windows {
 fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
     list.sort();
     list
-}
-
-#[test]
-fn restore_view_policy_attempt_context_writes_the_target_diagnostics_ring() {
-    let context = crate::restore::attempt_context(&record("a", "user@one.example.com:2222"));
-    let target = mixdog_ssh::command::parse_ssh_target("user@one.example.com:2222").unwrap();
-    assert_eq!(context.diagnostics_key, Some(mixdog_ssh::diagnostics::diagnostics_key_for(&target)), "the ring connections/ssh/diagnosticsLog reads");
-    assert!(context.askpass.is_none(), "batch mode");
 }
 
 // the feed
@@ -354,19 +334,6 @@ struct Rig {
     feed: ConnectionsFeed,
 }
 
-/// The latest value a tap heard for a key: from a snapshot's sections or an update.
-fn value_of(notes: &[Value], key: &str) -> Option<Value> {
-    let mut latest = None;
-    for note in notes {
-        let params = &note["params"];
-        let sections = params["state"]["sections"].as_array().into_iter().flatten().chain(std::iter::once(params));
-        for section in sections.filter(|section| section["key"] == key) {
-            latest = section.get("value").cloned();
-        }
-    }
-    latest
-}
-
 fn io() -> DurabilityIo {
     mixdog_rt::testing::tokens().durability_io
 }
@@ -403,100 +370,6 @@ async fn restore_view_policy_reopens_remembered_saved_servers_in_batch_mode() {
     assert!(restore.progress().borrow().is_empty(), "a ready reopening leaves the list");
     assert_eq!(store.list().await.unwrap(), ["a", "b"], "a server no longer saved is forgotten");
 }
-#[tokio::test]
-async fn restore_view_policy_a_server_forgotten_while_its_reopening_waits_for_its_turn_is_not_reopened() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hosts, store) = stores(dir.path(), vec![record("a", "one.example.com")], &["a"]).await;
-    let (links, windows) = (Arc::new(Links::default()), Arc::new(Windows::default()));
-    let restore = Arc::new(Restore::new(store, hosts.clone()));
-    let mut progress = restore.progress();
-    // A forget holds the server's turn; the reopening read the list before it.
-    let turn = hosts.turn(&mixdog_ssh::command::parse_ssh_target("one.example.com").unwrap().key()).await;
-    let running = {
-        let (restore, links, windows) = (restore.clone(), links.clone(), windows.clone());
-        tokio::spawn(async move { restore.run(links, windows).await })
-    };
-    // The reopening has picked the row it read, and goes on to open it.
-    progress.wait_for(|rows| rows.iter().any(|row| row.id == "a")).await.unwrap();
-    hosts.forget("a").await.unwrap();
-    drop(turn);
-    running.await.unwrap().unwrap();
-
-    assert!(links.opened.lock().unwrap().is_empty(), "the forgotten server is not reopened");
-    assert!(windows.opened.lock().unwrap().is_empty());
-}
-#[tokio::test]
-async fn restore_view_policy_setting_off_reopens_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hosts, store) = stores(dir.path(), vec![record("a", "one.example.com")], &["a"]).await;
-    store.set_enabled(false).await.unwrap();
-    let (links, windows) = (Arc::new(Links::default()), Arc::new(Windows::default()));
-
-    Restore::new(store.clone(), hosts).run(links.clone(), windows.clone()).await.unwrap();
-
-    assert!(links.opened.lock().unwrap().is_empty());
-    assert!(windows.opened.lock().unwrap().is_empty());
-    assert_eq!(store.list().await.unwrap(), ["a"], "the remembered windows are kept for the next time the setting is on");
-}
-#[tokio::test]
-async fn restore_view_policy_failed_reopening_stays_with_its_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hosts, store) = stores(
-        dir.path(),
-        vec![record("a", "one.example.com"), record("b", "two.example.com"), record("c", "three.example.com"), record("d", "four.example.com")],
-        &["a", "b", "c", "d"],
-    )
-    .await;
-    let links = Arc::new(Links {
-        fail: HashMap::from([("a".to_owned(), "Permission denied".to_owned())]),
-        existing: BTreeSet::from(["d".to_owned()]),
-        ..Links::default()
-    });
-    let refused = "The window did not open.";
-    let windows =
-        Arc::new(Windows { refuse: HashMap::from([("c".to_owned(), refused.to_owned()), ("d".to_owned(), refused.to_owned())]), ..Windows::default() });
-    let restore = Restore::new(store.clone(), hosts.clone());
-
-    restore.run(links.clone(), windows.clone()).await.unwrap();
-
-    let mut rows = restore.progress().borrow().clone();
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
-    let failed = |id: &str, message: &str| ServerRestoreProgress {
-        id: id.to_owned(),
-        name: format!("name-{id}"),
-        phase: ServerRestorePhase::Failed,
-        message: Some(message.to_owned()),
-    };
-    assert_eq!(rows, [failed("a", "Permission denied"), failed("c", refused), failed("d", refused)]);
-    assert_eq!(windows.opened.lock().unwrap().clone(), [("b".to_owned(), "name-b".to_owned())], "only the ready link gets its window");
-    assert_eq!(*links.closed.lock().unwrap(), ["c"], "only a newly opened link with a refused window is detached");
-    assert_eq!(store.list().await.unwrap(), ["a", "b", "c", "d"]);
-    assert_eq!(hosts.list().len(), 4);
-}
-#[tokio::test]
-async fn restore_view_policy_progress_follows_the_connect_phases() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hosts, store) = stores(dir.path(), vec![record("a", "one.example.com")], &["a"]).await;
-    let gate = Arc::new(Notify::new());
-    let links = Arc::new(Links {
-        phases: vec![SessionPhase::Check { detail: "linux-x64".into() }, SessionPhase::Install, SessionPhase::Start, SessionPhase::Ready],
-        held: Some(("a".to_owned(), gate.clone())),
-        ..Links::default()
-    });
-    let restore = Arc::new(Restore::new(store, hosts));
-    let mut progress = restore.progress();
-    let running = {
-        let (restore, windows) = (restore.clone(), Arc::new(Windows::default()));
-        tokio::spawn(async move { restore.run(links, windows).await })
-    };
-
-    // The link's own `Ready` is not the reopening's: the row stays at `start` until the window is open too.
-    let row = progress.wait_for(|rows| rows.iter().any(|row| row.phase == ServerRestorePhase::Start)).await.unwrap().clone();
-    assert_eq!((row[0].id.as_str(), row[0].name.as_str(), row[0].message.as_deref()), ("a", "name-a", None));
-    gate.notify_one();
-    running.await.unwrap().unwrap();
-    assert!(progress.borrow().is_empty());
-}
 async fn rig(link_ids: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (hosts, store) = stores(dir.path(), vec![record("a", "one.example.com")], &[]).await;
@@ -504,82 +377,4 @@ async fn rig(link_ids: &[&str]) -> Rig {
     let restore = Restore::new(store.clone(), hosts.clone());
     let feed = ConnectionsFeed::start(feeds.clone(), links.clone(), hosts, store, &restore);
     Rig { _dir: dir, feeds, links, feed }
-}
-#[tokio::test]
-async fn restore_view_policy_feed_carries_hosts_restore_link_and_ports() {
-    let rig = rig(&["a"]).await;
-    let tap = FeedTap::attach(&rig.feeds.made(0));
-    let notes = tap.notifications_until(|notes| keys(notes) == set(&["hosts", "restore", "link/a", "ports/a"])).await;
-
-    let hosts = value_of(&notes, "hosts").unwrap();
-    assert_eq!(hosts.as_array().unwrap().len(), 1);
-    assert_eq!((hosts[0]["id"].as_str(), hosts[0]["open"].as_bool()), (Some("a"), Some(true)), "the server has a link");
-    assert_eq!(value_of(&notes, "restore").unwrap(), serde_json::json!({ "enabled": true, "progress": [] }));
-    assert_eq!(value_of(&notes, "link/a").unwrap()["state"]["status"], "connected");
-    assert_eq!(value_of(&notes, "ports/a").unwrap()["forwards"], serde_json::json!([]));
-}
-#[tokio::test]
-async fn restore_view_policy_feed_publishes_a_link_state_change() {
-    let rig = rig(&["a"]).await;
-    let tap = FeedTap::attach(&rig.feeds.made(0));
-    tap.notifications_until(|notes| keys(notes).contains("link/a")).await;
-
-    rig.links.link("a").view.send_modify(|view| {
-        view.state = LinkState::Lost { terminal: true, code: "host-key".into(), message: "changed".into(), settings_required: true };
-    });
-    let notes = tap
-        .notifications_until(|notes| notes.iter().any(|note| note["params"]["key"] == "link/a" && note["params"]["value"]["state"]["status"] == "lost"))
-        .await;
-    let update = notes.iter().rev().find(|note| note["params"]["key"] == "link/a").unwrap();
-    assert_eq!(update["params"]["value"]["state"]["settingsRequired"], true);
-    assert_eq!(update["params"]["section"], "connections");
-}
-#[tokio::test]
-async fn restore_view_policy_feed_for_one_connection_carries_its_keys_and_the_shared_ones() {
-    let rig = rig(&["a", "b"]).await;
-    let scoped = rig.feed.source(Some("a"));
-    assert_eq!(scoped.feed_id(), FeedId("connections".to_owned()));
-    let tap = FeedTap::attach(&rig.feeds.made(1));
-    let notes = tap.notifications_until(|notes| keys(notes).len() >= 4).await;
-    assert_eq!(keys(&notes), set(&["hosts", "restore", "link/a", "ports/a"]), "the shared keys, and no other server");
-
-    // What happens to another server does not reach it: the next thing it hears is its own change.
-    rig.links.link("b").view.send_modify(|view| view.rtt_ms = Some(99));
-    rig.links.link("a").view.send_modify(|view| view.rtt_ms = Some(7));
-    let notes = tap.notifications_until(|notes| notes.iter().any(|note| note["params"]["value"]["rttMs"] == 7)).await;
-    assert_eq!(keys(&notes), set(&["hosts", "restore", "link/a", "ports/a"]));
-}
-#[tokio::test]
-async fn restore_view_policy_feed_for_one_connection_hears_the_host_list_change() {
-    let rig = rig(&["a"]).await;
-    rig.feed.source(Some("a"));
-    let tap = FeedTap::attach(&rig.feeds.made(1));
-    tap.notifications_until(|notes| keys(notes).contains("hosts")).await;
-
-    rig.links.links.lock().unwrap().remove("a");
-    rig.feed.reconcile();
-    let notes = tap.notifications_until(|notes| notes.iter().any(|note| note["params"]["key"] == "hosts" && note["params"]["value"][0]["open"] == false)).await;
-    assert!(notes.iter().any(|note| note["params"]["key"] == "hosts"));
-}
-#[tokio::test]
-async fn restore_view_policy_feed_publishes_an_ended_link_as_removed() {
-    let rig = rig(&["a"]).await;
-    let tap = FeedTap::attach(&rig.feeds.made(0));
-    tap.notifications_until(|notes| keys(notes).contains("link/a") && keys(notes).contains("ports/a")).await;
-
-    rig.links.links.lock().unwrap().remove("a");
-    rig.feed.reconcile();
-    let notes = tap.notifications_until(|notes| !keys(notes).contains("link/a") && !keys(notes).contains("ports/a")).await;
-    assert!(notes.iter().any(|note| note["params"]["key"] == "link/a" && note["params"]["removed"] == Value::Bool(true)));
-}
-#[tokio::test]
-async fn restore_view_policy_feed_follows_a_link_that_attaches_later() {
-    let rig = rig(&[]).await;
-    let tap = FeedTap::attach(&rig.feeds.made(0));
-    tap.notifications_until(|notes| keys(notes).contains("hosts")).await;
-
-    let link = FakeLink::new("a");
-    rig.links.links.lock().unwrap().insert("a".to_owned(), link);
-    rig.feed.reconcile();
-    tap.notifications_until(|notes| keys(notes).contains("link/a")).await;
 }

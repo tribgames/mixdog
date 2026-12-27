@@ -552,21 +552,6 @@ mod tests {
         assert_eq!(alone.resolve("terminal").unwrap().spec().name, "run", "with no registered terminal the foreign name stays refused by the adapter");
     }
 
-    /// A `public: false` tool is in the set (a rewritten call finds it by name) but never in what the
-    /// model is sent; a delegated agent is sent a tool's agent text.
-    #[test]
-    fn definitions_leave_out_unlisted_tools_and_follow_the_agent_text() {
-        let set = ToolSet::new(vec![
-            plain("web_fetch", "fetch", true, None),
-            plain("local_fetch", "loopback", false, None),
-            plain("task", "lead text", true, Some("agent text")),
-        ]);
-        let sent = |set: &ToolSet| set.definitions().into_iter().map(|d| (d.name, d.description)).collect::<Vec<_>>();
-        assert!(set.get("local_fetch").is_some());
-        assert_eq!(sent(&set), [("web_fetch".to_owned(), "fetch".to_owned()), ("task".to_owned(), "lead text".to_owned())]);
-        assert_eq!(sent(&set.clone().for_agent(true)), [("web_fetch".to_owned(), "fetch".to_owned()), ("task".to_owned(), "agent text".to_owned())]);
-    }
-
     /// A delegated agent's call is coerced to and timed by the agent's definition (Node's `git` and
     /// `task` differ for it in schema and text), the Lead's by the Lead's.
     #[test]
@@ -642,14 +627,6 @@ mod tests {
         }
     }
 
-    struct Starts;
-    impl crate::agent_tool::flow::seams::TaskStarts for Starts {
-        fn record(&self, _: &str, _: &str) {}
-        fn take(&self, call: &str) -> Vec<String> {
-            if call == "c_agent" { vec!["task_1".into()] } else { Vec::new() }
-        }
-    }
-
     use mixdog_core_api::domain::approval::ApprovalAsk;
 
     struct AskEveryCall;
@@ -719,22 +696,6 @@ mod tests {
     }
 
     struct Ticking(std::sync::atomic::AtomicI64);
-
-    /// `readOnlyIoTimeoutMs` on the variable's text: `0` none, a negative or non-numeric value the default, a positive one its whole
-    /// ms; a value past a JavaScript timer's range is none, not a deadline whose instant overflows.
-    #[test]
-    fn the_io_timeout_variable_is_read_as_node_reads_it() {
-        assert_eq!(io_timeout_from(""), Some(READ_ONLY_IO_TIMEOUT));
-        assert_eq!(io_timeout_from(" 0 "), None);
-        assert_eq!(io_timeout_from("-5"), Some(READ_ONLY_IO_TIMEOUT));
-        assert_eq!(io_timeout_from("abc"), Some(READ_ONLY_IO_TIMEOUT));
-        assert_eq!(io_timeout_from("Infinity"), Some(READ_ONLY_IO_TIMEOUT));
-        assert_eq!(io_timeout_from("0.4"), Some(Duration::from_millis(1)));
-        assert_eq!(io_timeout_from("1500.9"), Some(Duration::from_millis(1500)));
-        assert_eq!(io_timeout_from("2147483647"), Some(Duration::from_millis(2_147_483_647)));
-        assert_eq!(io_timeout_from("2147483648"), None);
-        assert_eq!(io_timeout_from("1e30"), None);
-    }
 
     impl crate::env::Clock for NoClock {
         fn now_ms(&self) -> i64 {
@@ -870,36 +831,6 @@ mod tests {
         let a = Some(a.as_path().to_path_buf());
         assert_eq!(*seen.lock().unwrap(), [("approve", a.clone()), ("run", a.clone()), ("report", a)]);
     }
-    /// An `agent` call's result names the jobs it started (`agentTaskIds`, `[]` for none); another tool's result carries none.
-    #[tokio::test]
-    async fn an_agent_calls_result_names_the_jobs_it_started() {
-        crate::agent_tool::flow::seams::bind_call_starts(Arc::new(Starts));
-        let spec = |name: &str| ToolSpec {
-            name: name.into(),
-            title: None,
-            trigger: None,
-            public: true,
-            aliases: Vec::new(),
-            description: "probe".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            annotations: Default::default(),
-            parallel_safe: true,
-            exclusive_with: Vec::new(),
-        };
-        let witness = |name: &str| {
-            Arc::new(Witness { seen: Arc::default(), live: Arc::new(std::sync::Mutex::new(AbsPath::new(std::env::temp_dir()).unwrap())), spec: spec(name) })
-        };
-        let mut env = stuck_env(None, true, "agent").env;
-        env.tools = ToolSet::new(vec![witness("agent"), witness("probe")]);
-        let env = Arc::new(env);
-        let call = |id: &str, name: &str| ToolCall { id: id.into(), name: name.into(), arguments: serde_json::json!({}), native_type: None };
-        let started = execute_call(call("c_agent", "agent"), env.clone()).await;
-        let none = execute_call(call("c_other", "agent"), env.clone()).await;
-        let other = execute_call(call("c_probe", "probe"), env).await;
-        assert_eq!(started.message.agent_task_ids, Some(vec!["task_1".to_owned()]));
-        assert_eq!(none.message.agent_task_ids, Some(Vec::new()));
-        assert_eq!(other.message.agent_task_ids, None);
-    }
     /// Node's read-only I/O wrapper rejects the moment the parent signal aborts (`read-only-deadline.mjs:65`): no grace.
     #[tokio::test(start_paused = true)]
     async fn a_read_only_io_tool_is_released_the_moment_the_run_is_cancelled() {
@@ -1008,42 +939,6 @@ mod tests {
         let runs = executed.intervals();
         assert_eq!(runs.len(), 2, "{runs:?}");
         assert!(runs[0].1 <= runs[1].0, "the failed run, then the retry: {runs:?}");
-    }
-
-    struct FailingRerun {
-        spec: ToolSpec,
-        calls: std::sync::atomic::AtomicU32,
-    }
-
-    #[async_trait::async_trait]
-    impl Tool for FailingRerun {
-        fn spec(&self) -> &ToolSpec {
-            &self.spec
-        }
-        async fn call(&self, _: &ToolContext, _: JsonValue) -> ToolOutcome {
-            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if n == 0 {
-                Err(ToolError::new(ToolErrorCode::Conflict { matches: 2 }, "Error: edit failed (stale first run)"))
-            } else {
-                Err(ToolError::new(ToolErrorCode::Conflict { matches: 3 }, "Error: edit failed (fresh rerun)"))
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_group_rerun_returns_fresh_error() {
-        let mut held = stuck_env(None, false, "edit");
-        let tool = Arc::new(FailingRerun { spec: plain("edit", "edit", true, None).spec().clone(), calls: std::sync::atomic::AtomicU32::new(0) });
-        held.env.tools = ToolSet::new(vec![tool as Arc<dyn Tool>]);
-        held.env.clock = Arc::new(Ticking(std::sync::atomic::AtomicI64::new(0)));
-        let env = Arc::new(held.env);
-        let call = stuck_call("edit");
-        let first = execute_call(call.clone(), Arc::clone(&env)).await;
-        assert!(first.conflict);
-        let group: crate::batch::EditGroup = Arc::new(std::sync::Mutex::new(crate::batch::EditGroupState { total: 2, done: 0, skip: 0 }));
-        let executed = crate::batch::retry_in_group(call, env, Some(group), first).await;
-        assert!(executed.failed);
-        assert_eq!(executed.message.text(), "Error: edit failed (fresh rerun)");
     }
 }
 

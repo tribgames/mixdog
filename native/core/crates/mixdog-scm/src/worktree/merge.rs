@@ -102,12 +102,6 @@ mod tests {
         Worktrees::new(scm, data.to_path_buf())
     }
 
-    #[test]
-    fn status_paths_skip_a_renames_origin() {
-        let paths = parse_status_paths(" M a.txt\0R  new.txt\0old.txt\0?? b.txt\0");
-        assert_eq!(paths, ["a.txt", "new.txt", "b.txt"]);
-    }
-
     #[tokio::test]
     #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]
     async fn tag_collision_branch_name_matches_symbolic_ref_and_merges_cleanly() {

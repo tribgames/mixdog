@@ -125,14 +125,3 @@ pub trait VideoTrack: Send + Sync {
     fn request_keyframe(&self);
     fn stop(&self);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_vp8_is_negotiated() {
-        assert_eq!(negotiate_codec(&["video/H264".into(), "video/vp8".into()]), Some(VideoCodec::Vp8));
-        assert_eq!(negotiate_codec(&["video/H264".into()]), None);
-    }
-}

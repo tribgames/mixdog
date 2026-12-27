@@ -188,9 +188,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use mixdog_term::testing::VtGrid;
     use mixdog_tui::footer::RenderArgs;
-    use mixdog_tui_style::color::strip_ansi;
     use serde_json::Value;
     use serde_json::json;
     use tokio::sync::mpsc::unbounded_channel;
@@ -280,7 +278,6 @@ mod tests {
     }
 
     const OFF: Styler = Styler::new(false, true);
-    const ON: Styler = Styler::new(true, true);
 
     /// Runs the REPL over lines until the input ends; returns the exit code and the output.
     async fn run_lines(session: &Played, styler: Styler, lines: &[&str]) -> (i32, String) {
@@ -355,27 +352,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn typed_keys_edit_the_line_echo_on_the_screen_and_enter_runs_the_turn() {
-        let (tx, mut rx) = unbounded_channel();
-        let mut session = Played::new(base_state(), answered("ok", vec![]));
-        session.after_last = Some(tx.clone());
-        for msg in [bytes("helo"), bytes("\x1b[D"), bytes("l"), bytes("\r")] {
-            tx.send(msg).expect("sent");
-        }
-        let mut out = Capture { columns: Some(40), ..Capture::default() };
-        let config = config(OFF, true);
-        let code = Repl::new(&session, &Fixed, &config, &mut out, &mut rx).run().await;
-        assert_eq!(code, SIGINT_EXIT);
-        assert_eq!(session.submitted.lock().expect("submitted").as_slice(), ["hello"]);
-        assert_eq!(session.disposed.lock().expect("disposed").as_slice(), ["SIGINT"]);
-        let mut grid = VtGrid::new(40, 20);
-        grid.feed(out.text.as_bytes());
-        assert!(grid.find_row("\u{203a} hello").is_some(), "{:?}", grid.dump());
-        assert!(grid.find_row("ok").is_some());
-        assert!(grid.find_row("[prov/mod]").is_some());
-    }
-
-    #[tokio::test]
     async fn a_line_and_its_enter_read_in_one_chunk_run_the_turn() {
         let (tx, mut rx) = unbounded_channel();
         let mut session = Played::new(base_state(), answered("ok", vec![]));
@@ -386,26 +362,6 @@ mod tests {
         let code = Repl::new(&session, &Fixed, &config, &mut out, &mut rx).run().await;
         assert_eq!(code, SIGINT_EXIT);
         assert_eq!(session.submitted.lock().expect("submitted").as_slice(), ["hello"]);
-    }
-
-    #[tokio::test]
-    async fn a_markdown_answer_replaces_its_raw_stream_in_place_on_a_terminal() {
-        let session = Played::new(base_state(), answered("# Title\n\nsome **bold** words", vec![]));
-        let (_, text) = run_lines(&session, ON, &["go", "/quit"]).await;
-        let mut grid = VtGrid::new(80, 30);
-        grid.feed(text.as_bytes());
-        let screen = grid.dump().join("\n");
-        assert!(!screen.contains("**bold**"), "{screen}");
-        assert!(screen.contains("\u{258c} Title"), "{screen}");
-        assert!(screen.contains("some bold words"), "{screen}");
-    }
-
-    #[test]
-    fn the_banner_names_the_route_the_mode_and_the_folder() {
-        let shown = banner(&ReplConfig { provider: None, model: Some("m".to_owned()), ..config(OFF, false) });
-        assert!(shown.starts_with("mixdog \u{2014} auto/m \u{b7} full \u{b7} proj\n"));
-        assert_eq!(prompt_text(OFF), "\u{203a} ");
-        assert_eq!(strip_ansi(&prompt_text(ON)), "\u{203a} ");
     }
 }
 

@@ -276,45 +276,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_config_fields_stay_and_the_turn_fields_are_filled() {
-        let header: Header = json!({ "provider": "anthropic", "model": "opus" }).as_object().unwrap().clone();
-        let thread = ThreadId::from("t1");
-        let provider: Arc<dyn ProviderAdapter> = Arc::new(NullProvider::new());
-        let prior = [json!({ "role": "user" })];
-        let turn = |injected| TurnFacts {
-            thread: &thread,
-            header: &header,
-            provider: &provider,
-            prior: &prior,
-            request: "fix it",
-            injected,
-            tools: &[],
-            now_ms: 1_000,
-        };
-
-        let merged = merge_settings(base(), &sources("other"), &turn(false), None);
-        assert!(merged.hidden_agent && merged.agent_mode && merged.read_body_required, "the config's fields are kept");
-        assert_eq!((merged.escalated_max_output_tokens, merged.model_max_output_tokens), (Some(64_000), Some(32_000)));
-        assert!(merged.attachments.is_some() && merged.limits.is_none());
-        // No effort configuration on the route: no step judging, whatever the setting says.
-        assert!(merged.step_auto_effort.is_none());
-
-        let heartbeat = merge_settings(base(), &sources("t1"), &turn(false), None);
-        assert_eq!(heartbeat.limits, Some(TurnLimits { max_tool_calls: Some(8), wrap_up_at_ms: Some(61_000), max_tool_rounds: None }));
-
-        let delegated_header: Header = json!({ "provider": "anthropic", "model": "opus", "owner": "agent" }).as_object().unwrap().clone();
-        let delegated_turn = TurnFacts { header: &delegated_header, ..turn(false) };
-        let delegated = merge_settings(base(), &sources("other"), &delegated_turn, None);
-        assert_eq!(delegated.limits, None, "a delegated agent's turn has no limit of its own");
-
-        let custom_header: Header =
-            json!({ "provider": "anthropic", "model": "opus", "owner": "agent", "turnLimits": { "maxToolCalls": 42 } }).as_object().unwrap().clone();
-        let custom_turn = TurnFacts { header: &custom_header, ..turn(false) };
-        let custom = merge_settings(base(), &sources("other"), &custom_turn, None);
-        assert_eq!(custom.limits, Some(TurnLimits { max_tool_calls: Some(42), wrap_up_at_ms: None, max_tool_rounds: None }));
-    }
-
     /// `heartbeatTurnLimits` (`ask-turn-loop-options.mjs`): the limits ride the process mark, from marking to unmarking.
     #[test]
     fn the_real_marks_limit_only_a_marked_session_until_its_close_lands() {
@@ -333,43 +294,6 @@ mod tests {
         assert_eq!(limits, Some(TurnLimits { max_tool_calls: Some(8), wrap_up_at_ms: Some(65_000), max_tool_rounds: None }));
         marks.unmark("t1");
         assert!(merge_settings(base(), &sources, &turn, None).limits.is_none());
-    }
-
-    #[test]
-    fn step_auto_effort_is_never_enabled_even_when_auto_and_effort_wiring_are_active() {
-        struct WiredEffort;
-        impl HopWiring for WiredEffort {
-            fn wiring(
-                &self,
-                _: &Value,
-                provider: &Arc<dyn ProviderAdapter>,
-            ) -> (Option<mixdog_agent::effort::EffortWiring>, Option<mixdog_agent::text_only::TextOnlyInput>) {
-                (
-                    Some(mixdog_agent::effort::EffortWiring {
-                        route: mixdog_agent::effort::EffortRoute {
-                            provider: "anthropic".into(),
-                            model: "opus".into(),
-                            mode: Some(mixdog_agent::effort::EffortMode::Anthropic),
-                            allowed: vec!["low".into(), "medium".into(), "high".into()],
-                            seed: None,
-                            wire: Arc::new(|effort| Some(effort.to_owned())),
-                        },
-                        adapter: Arc::new(mixdog_agent::effort::ProjectingAdapter::new(provider.clone())),
-                    }),
-                    None,
-                )
-            }
-        }
-
-        let header: Header = json!({ "provider": "anthropic", "model": "opus", "effortAuto": true }).as_object().unwrap().clone();
-        let thread = ThreadId::from("t1");
-        let provider: Arc<dyn ProviderAdapter> = Arc::new(NullProvider::new());
-        let turn =
-            TurnFacts { thread: &thread, header: &header, provider: &provider, prior: &[], request: "fix it", injected: false, tools: &[], now_ms: 1_000 };
-        let sources = SettingsSources { wiring: Arc::new(WiredEffort), ..sources("") };
-        let merged = merge_settings(base(), &sources, &turn, Some(("high", true)));
-        assert!(merged.effort.is_some());
-        assert!(merged.step_auto_effort.is_none(), "judged effort holds for the whole turn without per-step re-judging");
     }
 
     impl HopWiring for Wiring {

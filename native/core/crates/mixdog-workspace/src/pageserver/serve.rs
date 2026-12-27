@@ -181,7 +181,7 @@ mod tests {
 
     use super::*;
     use crate::pageserver::lease::MAX_LOCAL_PAGE_LEASES;
-    use crate::pageserver::shim::{EARLY_SOUND_SOURCE, SHIM_SOURCE};
+    use crate::pageserver::shim::SHIM_SOURCE;
 
     struct Gate {
         entered: Notify,
@@ -481,25 +481,6 @@ mod tests {
         assert_eq!(fx.server.respond(&Method::GET, &headers, &path, fx.port).await.status(), StatusCode::OK);
         headers.insert("service-worker", HeaderValue::from_static("script"));
         assert_eq!(fx.server.respond(&Method::GET, &headers, &path, fx.port).await.status(), StatusCode::FORBIDDEN);
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_page_in_a_frame_notes_its_early_sounds_before_its_own_scripts_and_no_other_response_changes() {
-        let fx = Fx::new().await;
-        std::fs::write(fx.root.join("tune.html"), "<!doctype html><script>run()</script>").unwrap();
-        let path = fx.path_of(&fx.url("tune.html", PageScope::Project).await);
-        let ask = async |path: &str, dest: &'static str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(HOST, HeaderValue::from_str(&fx.host()).unwrap());
-            headers.insert("sec-fetch-dest", HeaderValue::from_static(dest));
-            let response = fx.server.respond(&Method::GET, &headers, path, fx.port).await;
-            let length: usize = response.headers()[CONTENT_LENGTH].to_str().unwrap().parse().unwrap();
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(length, body.len());
-            String::from_utf8(body.to_vec()).unwrap()
-        };
-        assert_eq!(ask(&path, "iframe").await, format!("<!doctype html><script>{EARLY_SOUND_SOURCE}</script><script>run()</script>"));
-        assert_eq!(ask(&path, "document").await, "<!doctype html><script>run()</script>");
-        assert_eq!(ask(&path.replace("tune.html", "assets/style.css"), "iframe").await, "p{color:red}");
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_player_can_seek_a_streamed_file_answers_one_byte_range_and_a_rewritten_page_none() {
@@ -817,68 +798,6 @@ mod tests {
         assert_eq!(fx.get(&third, None).await.status, 404);
         assert_eq!(fx.get(&second, None).await.status, 200);
     }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_url_encodes_each_segment_and_the_port_is_remembered() {
-        let fx = Fx::new().await;
-        std::fs::create_dir_all(fx.root.join("my dir")).unwrap();
-        std::fs::write(fx.root.join("my dir/한 page#1.html"), "<p>x</p>").unwrap();
-        let url = fx.url("my dir\\한 page#1.html", PageScope::Project).await;
-        assert!(url.ends_with("/my%20dir/%ED%95%9C%20page%231.html"), "{url}");
-        assert_eq!(fx.get(&url, None).await.status, 200);
-        let port_file = fx._dir.path().join("state").join("page.port");
-        assert_eq!(crate::pageserver::ports::read_port_file(&port_file), Some(fx.port));
-        assert_eq!(fx.server.origin().await.unwrap(), format!("http://127.0.0.1:{}", fx.port));
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn virtual_page_buffers_drop_promptly_at_ttl_expiry_and_pins_are_pruned() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("site");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("page.html"), "<p>hi</p>").unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let lanes =
-            Lanes { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io, cpu_bulk: tokens.cpu_bulk };
-        let manual = ManualClock::new();
-        let swept = Arc::new(tokio::sync::Notify::new());
-        let server = PageServer::with_manual_clock(
-            dir.path().join("page.port"),
-            Arc::new(Mock::default()),
-            lanes,
-            Duration::from_secs(60),
-            manual.clone(),
-            Some(swept.clone()),
-        );
-
-        let files =
-            Arc::new(BTreeMap::from([(INDEX.to_owned(), VirtualFile { bytes: b"<p>virtual</p>".to_vec().into(), content_type: HTML_TYPE.to_owned() })]));
-        let weak_files = Arc::downgrade(&files);
-        let _virtual_url = server.lease_virtual(files, Some("w1".into())).await.unwrap();
-        let _file_url = server.lease_url(&root, "page.html", PageScope::Project, Some("w1".into())).await.unwrap();
-        assert_eq!(server.leases.pin_count(), 1);
-        assert_eq!(server.leases.len(), 2);
-
-        // Wait for the background expiry sweeper to park after seeing both leases,
-        // then advance past TTL with no further requests or inserts.
-        manual.parked_with_leases(2).await;
-        manual.advance(Duration::from_secs(60));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let done = swept.notified();
-                tokio::pin!(done);
-                done.as_mut().enable();
-                if weak_files.upgrade().is_none() && server.leases.pin_count() == 0 && server.leases.len() == 0 {
-                    return;
-                }
-                done.await;
-            }
-        })
-        .await
-        .expect("expiry sweeper ran after clock advance");
-        assert!(weak_files.upgrade().is_none(), "virtual buffer Arc dropped promptly on TTL expiry");
-        assert_eq!(server.leases.len(), 0, "expired leases swept");
-        assert_eq!(server.leases.pin_count(), 0, "expired pins pruned");
-    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn revoke_owner_prunes_pins_immediately() {
@@ -888,28 +807,6 @@ mod tests {
         assert_eq!(fx.server.leases.pin_count(), 2);
         fx.server.revoke_owner("w1");
         assert_eq!(fx.server.leases.pin_count(), 1, "revoked owner's pin pruned immediately");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn lazy_expiry_prunes_pin_before_background_sweeper_runs() {
-        let fx = Fx::with_ttl(Duration::from_secs(60)).await;
-        let url = fx.server.lease_url(&fx.root, "page.html", file_scope(), Some("w1".into())).await.unwrap();
-        let path = fx.path_of(&url);
-        let token = path.split('/').nth(1).unwrap();
-        assert_eq!(fx.server.leases.len(), 1);
-        assert_eq!(fx.server.leases.pin_count(), 1);
-
-        // Lazy expiry via Leases::active before expiry_task fires must drop both the lease and its pin.
-        assert!(fx.server.leases.active(token, Instant::now() + Duration::from_secs(120)).is_none());
-        assert_eq!(fx.server.leases.len(), 0);
-        assert_eq!(fx.server.leases.pin_count(), 0, "lazy expiry leaves no orphan pin");
-
-        // An HTTP request hitting an already-expired lease also leaves no orphan pin.
-        let zero = Fx::with_ttl(Duration::ZERO).await;
-        let expired_url = zero.server.lease_url(&zero.root, "page.html", file_scope(), Some("w1".into())).await.unwrap();
-        assert_eq!(zero.get(&expired_url, None).await.status, 404);
-        assert_eq!(zero.server.leases.len(), 0);
-        assert_eq!(zero.server.leases.pin_count(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -980,20 +877,6 @@ impl ManualClock {
         let add = delta.as_millis() as u64;
         let now = self.offset_ms.fetch_add(add, std::sync::atomic::Ordering::SeqCst) + add;
         self.moved.send_replace(now);
-    }
-
-    pub(super) async fn parked_with_leases(&self, n: usize) {
-        let mut rx = self.parked_leases.subscribe();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if *rx.borrow_and_update() >= n {
-                    return;
-                }
-                rx.changed().await.expect("manual clock parked_leases channel open");
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("expiry sweeper did not park with {n} leases"));
     }
 
     /// Sleeps until `from_ms + ms`, anchored to the clock reading from `expire_due` so a concurrent

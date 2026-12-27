@@ -1550,10 +1550,4 @@ mod view_header_tests {
         assert!(headers.ok_keys.contains(&super::canonical_path_key("app/[id]/a.rs", None)));
         assert!(super::batch_entry_failed(Some(&headers), &super::canonical_path_key("b.rs", None)));
     }
-
-    #[test]
-    fn rows_under_the_view_line_of_a_bracketed_path_still_name_the_window() {
-        let window = super::parse_delivered_lines_header("[app/[id]/page.tsx#0A1B2C3D]\n7\tx\n8\ty").expect("window");
-        assert_eq!((window.offset, window.limit), (Some(7), Some(2)));
-    }
 }

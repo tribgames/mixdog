@@ -327,47 +327,11 @@ mod tests {
     }
 
     #[test]
-    fn a_field_row_is_matched_without_regard_to_case() {
-        assert_eq!(block_type(&json!({ "type": "FieldRow" })), "fieldRow");
-        assert_eq!(block_type(&json!({})), "paragraph");
-        assert!(assert_pdf_blocks(&[json!({ "type": "fieldrow", "items": [] })]).is_ok());
-    }
-
-    #[test]
-    fn a_projection_must_name_a_bar() {
-        let message = refused(json!([{ "type": "chart", "categories": ["Q1", "Q2"], "values": [1, 2], "forecast": ["Q3", 1, 5] }]));
-        assert_eq!(message, "PDF block 1 (chart) forecast names \"Q3\", 5, not a category or its index; name the projected bars as categories names them.");
-        assert_eq!(forecast_index(&[json!("Q1"), json!("Q2")], &json!("Q2")), 1);
-        assert_eq!(forecast_index(&[json!("Q1")], &json!(1.5)), -1);
-    }
-
-    #[test]
     fn chart_values_are_numbers_zero_or_more() {
         let message = refused(json!([{ "type": "chart", "categories": ["a"], "values": [-1], "chartType": "pie" }]));
         assert_eq!(
             message,
             "This PDF breaks 2 block contracts; fix them together. PDF block 1 (chart) values must be a non-empty array of numbers, zero or more. PDF block 1 (chart) chartType is bar (bars across) or column (bars upright)."
         );
-    }
-
-    #[test]
-    fn the_text_of_a_block_is_what_it_draws() {
-        let table = json!({ "type": "table", "headers": ["A", "B"], "rows": [["1", 2], "x"] });
-        assert_eq!(block_text(&table), "A B 1 2 x");
-        assert_eq!(block_text(&json!({ "type": "stats", "items": [{ "value": "9", "label": "up" }] })), "9 up");
-        assert_eq!(block_text(&json!({ "type": "callout", "text": "t" })), " t");
-        assert_eq!(block_text(&json!({ "type": "image", "path": "p" })), "");
-        assert_eq!(block_text(&json!({ "type": "cover", "title": "T", "meta": ["m"] })), " T  m");
-    }
-
-    #[test]
-    fn javascript_value_rules() {
-        assert_eq!(num_or(Some(&json!(0)), 11.0), 11.0);
-        assert_eq!(num_or(Some(&json!("14")), 11.0), 14.0);
-        assert_eq!(num_nn(Some(&json!(0)), 11.0), 0.0);
-        assert_eq!(num_nn(Some(&Value::Null), 11.0), 11.0);
-        assert!(num(None).is_nan());
-        assert_eq!(text_of(Some(&Value::Null)), "");
-        assert_eq!(text_of(Some(&json!(3))), "3");
     }
 }

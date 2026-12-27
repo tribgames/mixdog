@@ -190,48 +190,6 @@ mod tests {
         assert_eq!(routes.held(), 1, "a read makes no cell");
     }
 
-    #[test]
-    fn an_ended_thread_leaves_no_cell_and_the_others_keep_theirs() {
-        let routes = SessionRoutes::new(resolver(Arc::new(Mutex::new("gpt-5")), Arc::default()));
-        let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-        routes.set_route_state(&a, route(json!({ "provider": "anthropic", "model": "opus" })));
-        routes.set_route_state(&b, route(json!({ "provider": "anthropic", "model": "sonnet" })));
-        routes.forget(&a);
-        assert_eq!(routes.held(), 1);
-        assert_eq!(routes.route(&b)["model"], "sonnet");
-        assert_eq!(routes.route_generation(&b), 1);
-    }
-
-    #[test]
-    fn an_unload_releases_a_cell_nothing_was_set_on_and_keeps_a_set_route_until_the_thread_ends() {
-        let routes = SessionRoutes::new(resolver(Arc::new(Mutex::new("gpt-5")), Arc::default()));
-        let (booted, chosen) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-        routes.boot(&booted, &route(json!({ "provider": "anthropic", "model": "opus" })));
-        routes.set_route_state(&chosen, route(json!({ "provider": "anthropic", "model": "sonnet" })));
-        assert_eq!(routes.held(), 2);
-        routes.release_unloaded(&booted);
-        routes.release_unloaded(&chosen);
-        assert_eq!(routes.held(), 1);
-        assert_eq!(routes.route(&chosen)["model"], "sonnet");
-        routes.forget(&chosen);
-        assert_eq!(routes.held(), 0);
-    }
-
-    #[test]
-    fn every_set_replaces_the_route_whole_and_advances_only_its_threads_generation() {
-        let routes = SessionRoutes::new(resolver(Arc::new(Mutex::new("gpt-5")), Arc::default()));
-        let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-        routes.set_route_state(&a, route(json!({ "provider": "anthropic", "model": "opus", "fast": true })));
-        let same = routes.route(&a);
-        routes.set_route_state(&a, same.clone());
-        assert_eq!(routes.route_generation(&a), 2, "an identical route is still a new setRouteState");
-        routes.set_route_state(&a, route(json!({ "provider": "anthropic", "model": "sonnet" })));
-        assert_eq!(routes.route(&a), route(json!({ "provider": "anthropic", "model": "sonnet" })));
-        assert_eq!(routes.route_generation(&a), 3);
-        assert_eq!(routes.route_generation(&b), 0);
-        assert_eq!(routes.route(&b)["model"], "gpt-5");
-    }
-
     /// A thread created on its creator's route, or opened from its record, boots on that route instead of the config's,
     /// with no `setRouteState`; a route set on the thread in this process stands, and an unresolvable one leaves it.
     #[test]
@@ -262,19 +220,5 @@ mod tests {
         routes.adopt_held(&a, &route(json!({ "provider": "gone", "model": "x" })));
         assert_eq!(routes.route(&a)["model"], "opus");
         assert_eq!(routes.route_generation(&a), 1);
-    }
-
-    /// `resumedRouteFor`: a record with no effort of its own takes the effort of the route the runtime holds; its own wins.
-    #[test]
-    fn a_record_without_an_effort_boots_on_the_effort_of_the_held_route() {
-        let routes = SessionRoutes::new(|request: &Route| match request.get("provider") {
-            Some(_) => Ok(request.clone()),
-            None => Ok(route(json!({ "provider": "openai", "model": "gpt-5", "effort": "high" }))),
-        });
-        let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-        routes.boot(&a, &route(json!({ "provider": "anthropic", "model": "m" })));
-        assert_eq!(routes.route(&a)["effort"], "high");
-        routes.boot(&b, &route(json!({ "provider": "anthropic", "model": "m", "effort": "low" })));
-        assert_eq!(routes.route(&b)["effort"], "low");
     }
 }

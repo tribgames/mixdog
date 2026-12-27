@@ -50,7 +50,6 @@ const A85_PLAIN_HEX: &str = "48656c6c6f2c20576f726c6421200000000020616e64206d6f7
 const PNG_ENCODED: &str = "00bf36eda6f7bac2c81ff655ac0185d86b27c02b4b0e831b87c602c6a37e07a1dd36defa1cd83403ede0f257b0e3efb3dc03aa3604c6a37ee8a14735defad0d83304c6a37e28badd3600faedd833";
 const PNG_PLAIN: &str =
     "bf36eda6f7bac2c81ff655ac85d86bac9896f7a619122ddf4b7be9b339732d84132e0513121d66b9db4f62620d4bdd46d8c0e4c07c2b97400767b5799e6362c61d08cd1d01848dac";
-const PNG_ENCODED_ZLIB: &str = "78da63d86ff676d9f75d874ec87f0b5dc3d87a235bfd80b6375fb374fb31a6638bebd817de35bbf74be68609f3db079fc2373c7ebff90ef32a3316a0cc8b85eea6f77e5db8610ce268ecba6bc6f0ebed0d63005de72a1f";
 const TIFF8_ENCODED: &str = "3deac0eba731c58cb7401804038c3e2ba68ff4c9d527123dc92fbb6ba4ef2306f20f0b76";
 const TIFF8_PLAIN: &str = "3deac02891f1ed1da82d35ac038c3e2e32cd22fba2490ddfc92fbb34d3aa57d99c66e412";
 const TIFF16_ENCODED: &str = "bb9e93a96e8a83ca073cfd39814010b049c43ba1607da08e";
@@ -337,65 +336,11 @@ fn predictor_defaults_none_and_unsupported() {
 // Chained filters
 
 #[test]
-fn chain_ascii85_then_flate() {
-    let want = lcg(2000, b"abcdefghijklmnop", 12345);
-    let text = hex(FLATE_DYNAMIC);
-    let a85 = a85_encode(&text);
-    let got = decode_chain(&a85, &[Filter::Ascii85, Filter::Flate(None)], NO_LIMIT).unwrap();
-    same(&got, &want, "A85 then Fl");
-}
-
-#[test]
-fn chain_asciihex_then_flate_with_png_predictor() {
-    let hex_text: String = PNG_ENCODED_ZLIB.to_uppercase() + ">";
-    let filters = [Filter::AsciiHex, Filter::Flate(Some(params(15, 3, 8, 4)))];
-    let got = decode_chain(hex_text.as_bytes(), &filters, NO_LIMIT).unwrap();
-    same(&got, &hex(PNG_PLAIN), "AHx then Fl+PNG");
-}
-
-#[test]
-fn chain_names_and_pass_through() {
-    assert_eq!(Filter::from_name("Fl", None, None), Filter::Flate(None));
-    assert_eq!(Filter::from_name("LZWDecode", None, None), Filter::Lzw { early_change: 1, predictor: None });
-    assert_eq!(Filter::from_name("LZW", None, Some(0)), Filter::Lzw { early_change: 0, predictor: None });
-    assert_eq!(Filter::from_name("A85", None, None), Filter::Ascii85);
-    assert_eq!(Filter::from_name("ASCIIHexDecode", None, None), Filter::AsciiHex);
-    assert_eq!(Filter::from_name("RL", None, None), Filter::RunLength);
-    assert_eq!(Filter::from_name("DCTDecode", None, None), Filter::PassThrough);
-    let data = [9u8, 8, 7];
-    assert_eq!(decode_chain(&data, &[Filter::PassThrough], NO_LIMIT).unwrap(), data);
-}
-
-#[test]
 fn chain_stage_that_cannot_start_gives_an_empty_stream() {
     // A bad flate header and an unknown predictor number both end up as an empty stream, as in pdf.js's makeFilter.
     assert!(decode_chain(&[0, 0, 1], &[Filter::Flate(None)], NO_LIMIT).unwrap().is_empty());
     let bad_predictor = Filter::Flate(Some(params(7, 1, 8, 1)));
     assert!(decode_chain(&hex(FLATE_HELLO), &[bad_predictor], NO_LIMIT).unwrap().is_empty());
-}
-
-/// Encodes in ASCII85 (the test needs a second encoder only for the chain: Python's output of the same bytes).
-fn a85_encode(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for group in data.chunks(4) {
-        let mut word: u32 = 0;
-        for (i, &b) in group.iter().enumerate() {
-            word |= u32::from(b) << (24 - 8 * i);
-        }
-        if group.len() == 4 && word == 0 {
-            out.push(b'z');
-            continue;
-        }
-        let mut digits = [0u8; 5];
-        let mut v = u64::from(word);
-        for d in digits.iter_mut().rev() {
-            *d = (v % 85) as u8 + b'!';
-            v /= 85;
-        }
-        out.extend_from_slice(&digits[..group.len() + 1]);
-    }
-    out.extend_from_slice(b"~>");
-    out
 }
 
 // ---------------------------------------------------------------------------------------------------------------

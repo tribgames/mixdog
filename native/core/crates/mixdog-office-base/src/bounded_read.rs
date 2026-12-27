@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use mixdog_fsio::{File, ReadProof};
-use mixdog_js::number_to_string;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -291,22 +290,6 @@ pub fn review_file_content<P: ReadProof>(proof: &P, path: &Path, budget: Option<
     })
 }
 
-/// `describeOmittedFile`: "binary (N bytes)", "larger than 8 MiB (N bytes)". A `limit` of 0 is the default limit.
-pub fn describe_omitted_file(reason: OmitReason, size: u64, limit: u64) -> String {
-    let bytes = format!("{size} bytes");
-    let mib = |limit: u64, default: u64| {
-        let bytes = if limit == 0 { default } else { limit };
-        number_to_string(bytes as f64 / MIB as f64)
-    };
-    match reason {
-        OmitReason::Binary => format!("binary (NUL bytes without a decidable text encoding, {bytes})"),
-        OmitReason::Budget => {
-            format!("over the {} MiB per-patch snapshot budget ({bytes})", mib(limit, PATCH_SNAPSHOT_BUDGET_BYTES))
-        }
-        OmitReason::Oversized => format!("larger than {} MiB ({bytes})", mib(limit, PATCH_SNAPSHOT_MAX_BYTES)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,14 +360,6 @@ mod tests {
         assert_eq!(review_file_content(&Unlaned, &dir.path().join("none"), None).expect("review"), ReviewContent::Absent);
         let mut budget = SnapshotBudget::new(2);
         assert_eq!(review_file_content(&Unlaned, &nul, Some(&mut budget)).expect("review"), ReviewContent::Omitted { size: 3, reason: OmitReason::Budget });
-    }
-
-    #[test]
-    fn omitted_files_are_described_in_words() {
-        assert_eq!(describe_omitted_file(OmitReason::Binary, 12, 0), "binary (NUL bytes without a decidable text encoding, 12 bytes)");
-        assert_eq!(describe_omitted_file(OmitReason::Oversized, 9_000_000, 0), "larger than 8 MiB (9000000 bytes)");
-        assert_eq!(describe_omitted_file(OmitReason::Budget, 70_000_000, 0), "over the 64 MiB per-patch snapshot budget (70000000 bytes)");
-        assert_eq!(describe_omitted_file(OmitReason::Budget, 5, 3 * MIB / 2), "over the 1.5 MiB per-patch snapshot budget (5 bytes)");
     }
 }
 

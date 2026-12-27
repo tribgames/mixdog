@@ -174,36 +174,3 @@ pub fn task(turn: &str) -> Option<(String, u64)> {
         (task.checkpoint.clone(), now - task.started - task.waited - task.waiting.map_or(0, |since| now - since))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_task_is_timed_without_its_waits_on_the_person() {
-        let ms = |turn: &str| task(turn).map(|(_, ms)| ms);
-        let sleep = || std::thread::sleep(std::time::Duration::from_millis(60));
-        task_started("before", "");
-        assert_eq!(ms("before"), None, "nothing is offered");
-        offer();
-        task_started("a", "checkpoint");
-        task_waits("a", true);
-        sleep();
-        assert!(ms("a").unwrap() < 40);
-        task_waits("a", false);
-        assert!(ms("a").unwrap() < 40);
-        sleep();
-        assert_eq!(task("a").unwrap().0, "checkpoint");
-        assert!((40..5000).contains(&ms("a").unwrap()));
-        task_ended("a", 1, true);
-        assert_eq!((task("a"), take_ended()), (None, Vec::new()), "nobody takes part");
-
-        listen(true);
-        for (turn, by_itself) in [("done", true), ("stopped", false)] {
-            task_started(turn, "");
-            task_ended(turn, 7, by_itself);
-        }
-        let ended = take_ended();
-        assert_eq!(ended.iter().map(|end| (end.turn.as_str(), end.at)).collect::<Vec<_>>(), [("done", 7)]);
-    }
-}

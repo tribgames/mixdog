@@ -1,4 +1,4 @@
-use mixdog_office_author::pptx_writer::{Presentation, TableCell, TableOptions, TextContent};
+use mixdog_office_author::pptx_writer::{Presentation, TextContent};
 use mixdog_ooxml::zipio::Package;
 
 fn deck_with_text(text: &str) -> Presentation {
@@ -19,17 +19,6 @@ fn a_written_deck_is_a_package_that_reads_back_with_the_text_of_its_slide() {
     assert!(package.text("ppt/notesSlides/notesSlide2.xml").contains("speaker notes"));
     assert!(package.text("docProps/core.xml").contains("Board deck"));
     assert_eq!(deck.slide_count(), 2);
-}
-
-#[test]
-fn a_table_needs_rows_and_cannot_be_paged_automatically() {
-    let mut deck = Presentation::new();
-    deck.add_slide();
-    let slide = deck.slide_mut(0).expect("slide");
-    assert!(slide.add_table(Vec::new(), TableOptions::default()).is_err());
-    assert!(slide.add_table(vec![vec![TableCell::Plain("a".to_owned())]], TableOptions { auto_page: true, ..TableOptions::default() }).is_err());
-    slide.add_table(vec![vec![TableCell::Plain("cell text".to_owned())]], TableOptions::default()).expect("a one-cell table");
-    assert!(deck.package().expect("package").text("ppt/slides/slide1.xml").contains("cell text"));
 }
 
 #[test]

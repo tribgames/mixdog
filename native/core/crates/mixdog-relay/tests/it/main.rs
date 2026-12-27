@@ -6,8 +6,6 @@
 mod connection_permits;
 #[path = "../core_units.rs"]
 mod core_units;
-#[path = "../diagnostics.rs"]
-mod diagnostics;
 #[cfg(feature = "test-support")]
 #[path = "../feedback_http.rs"]
 mod feedback_http;

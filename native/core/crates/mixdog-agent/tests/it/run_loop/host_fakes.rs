@@ -118,12 +118,6 @@ impl Observer {
             handed_on: Mutex::default(),
         })
     }
-    /// Resolves when the observer is given its first `requesting` stage.
-    pub(super) fn on_requesting(&self) -> tokio::sync::oneshot::Receiver<()> {
-        let (told, seen) = tokio::sync::oneshot::channel();
-        *self.requesting.lock().unwrap() = Some(told);
-        seen
-    }
     pub(super) fn events(&self) -> Vec<RunEvent> {
         self.events.lock().unwrap().clone()
     }
@@ -410,39 +404,6 @@ impl mixdog_agent::env::McpCatalog for FailingFoldMcp {
     }
 }
 
-/// Records every [`Resolution`] handed back by `cold_pass`.
-#[derive(Default)]
-pub(super) struct RecordingOwnsRewrite(pub(super) Mutex<Vec<mixdog_core_api::domain::cache_tail::Resolution>>);
-
-impl mixdog_core_api::domain::cache_tail::TailGate for RecordingOwnsRewrite {
-    fn admit<'a>(
-        &'a self,
-        _: mixdog_core_api::domain::cache_tail::Admission<'a>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mixdog_core_api::domain::cache_tail::Verdict> + Send + 'a>> {
-        unreachable!("the scripted provider asks no gate")
-    }
-    fn settle(&self, _: &mixdog_core_api::domain::cache_tail::Permit, _: Option<mixdog_core_api::domain::cache_tail::Counters>) {}
-    fn claim(&self, _: mixdog_core_api::domain::cache_tail::ColdRequest) -> mixdog_core_api::domain::cache_tail::Claim {
-        mixdog_core_api::domain::cache_tail::Claim::Owner
-    }
-    fn resolve(&self, _: u64, resolution: mixdog_core_api::domain::cache_tail::Resolution) -> Option<mixdog_core_api::domain::cache_tail::Unreduced> {
-        self.0.lock().unwrap().push(resolution);
-        None
-    }
-    fn rebuilt(&self) -> u64 {
-        2
-    }
-    fn snapshot(&self) -> Option<serde_json::Value> {
-        None
-    }
-    fn generation(&self) -> u64 {
-        2
-    }
-    fn wait_for(&self, _: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        unreachable!("the run owns the rewrite")
-    }
-}
-
 /// The `traceCacheBreak` records the loop hands its host.
 #[derive(Default)]
 pub(super) struct CacheBreaks(pub(super) Mutex<Vec<serde_json::Map<String, JsonValue>>>);
@@ -473,69 +434,6 @@ impl mixdog_agent::effort::EffortAdapter for RecordingEffort {
     ) -> Result<Box<dyn ModelStream>, ProviderError> {
         self.seen.lock().unwrap().push(effort);
         self.provider.attempt(request).await
-    }
-}
-
-/// The side-question capture of each logical send: opened with the request, settled with its reply.
-#[derive(Default)]
-pub(super) struct SideLog(pub(super) Mutex<Vec<String>>);
-
-pub(super) struct SideTicket(pub(super) Arc<SideLog>);
-
-impl mixdog_agent::env::SendTicket for SideTicket {
-    fn settle(self: Box<Self>, response: &mixdog_agent::response::ModelResponse) {
-        self.0.0.lock().unwrap().push(format!("settle:{}", response.content));
-    }
-
-    fn discard(self: Box<Self>) {
-        self.0.0.lock().unwrap().push("discard".to_owned());
-    }
-}
-
-/// The model responses whose results the loop reports as cut short.
-#[derive(Default)]
-pub(super) struct Cuts(pub(super) Mutex<Vec<u64>>);
-
-#[async_trait]
-impl ResultReuse for Cuts {
-    async fn lookup(&self, _call: &ToolCall, _cwd: &Path, _touch: bool) -> Option<Reused> {
-        None
-    }
-    fn results_cut(&self, response: u64, calls: &[String]) {
-        assert_eq!(calls, ["c1"], "the call whose result was offloaded, and no other");
-        self.0.lock().unwrap().push(response);
-    }
-}
-
-/// Every step of a call's post-processing as one sequence: its failure row and its cache write.
-#[derive(Default)]
-pub(super) struct Steps(pub(super) Arc<Mutex<Vec<String>>>);
-
-impl mixdog_agent::env::ToolFailureLog for Steps {
-    fn failed(&self, call: mixdog_agent::env::FailedCall) {
-        self.0.lock().unwrap().push(format!("failed {}", call.tool_name));
-    }
-    fn stall_abort(&self, _ctx: serde_json::Map<String, serde_json::Value>) {
-        panic!("the agent loop never records a watchdog stop");
-    }
-}
-
-#[async_trait]
-impl ResultReuse for Steps {
-    async fn lookup(&self, _call: &ToolCall, _cwd: &Path, _touch: bool) -> Option<Reused> {
-        None
-    }
-    async fn prepare(&self, call: &ToolCall, _cwd: &Path) -> Option<Box<dyn ReuseWrite>> {
-        Some(Box::new(StepWrite(self.0.clone(), call.id.clone())))
-    }
-}
-
-pub(super) struct StepWrite(pub(super) Arc<Mutex<Vec<String>>>, pub(super) String);
-
-#[async_trait]
-impl ReuseWrite for StepWrite {
-    async fn store(self: Box<Self>, _content: &str, _output: &ToolOutput) {
-        self.0.lock().unwrap().push(format!("stored {}", self.1));
     }
 }
 

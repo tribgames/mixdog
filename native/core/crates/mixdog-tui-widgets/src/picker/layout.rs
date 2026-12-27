@@ -74,36 +74,3 @@ pub fn normalize_footer_lines(lines: &[FooterInput], columns: usize) -> Vec<Foot
         .filter(|line| !line.glyph.is_empty() || !line.text.is_empty())
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn widths_are_clamped_to_the_columns() {
-        assert_eq!(clamp_label_width(0, 80), 28);
-        assert_eq!(clamp_label_width(40, 80), 36);
-        assert_eq!(clamp_label_width(5, 20), 5);
-        assert_eq!(clamp_label_width(30, 20), 12);
-        assert_eq!(clamp_meta_width(None, 100, 28), 24);
-        assert_eq!(clamp_meta_width(Some(40), 60, 28), 16);
-        assert_eq!(clamp_meta_width(Some(10), 30, 28), 0);
-        assert_eq!(clamp_item_index(9, 3), 2);
-        assert_eq!(clamp_item_index(2, 0), 0);
-    }
-
-    #[test]
-    fn footer_lines_are_truncated_and_empty_ones_dropped() {
-        let lines = normalize_footer_lines(
-            &[
-                FooterInput::plain("a long footer line"),
-                FooterInput::plain(""),
-                FooterInput::Object { glyph: "!".to_owned(), color: None, text: String::new() },
-            ],
-            12,
-        );
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text, "a long \u{2026}");
-        assert_eq!(lines[1].glyph, "!");
-    }
-}

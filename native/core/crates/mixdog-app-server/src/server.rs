@@ -375,12 +375,6 @@ impl ConnectionHandle {
             }
         }
     }
-
-    /// Whether this connection opted out of server notifications named `method`
-    /// (`initialize` capabilities); false before `initialize`.
-    pub fn opted_out(&self, method: &str) -> bool {
-        self.conn.session().is_some_and(|session| session.opt_out_notification_methods.contains(method))
-    }
 }
 
 impl Drop for ConnectionHandle {

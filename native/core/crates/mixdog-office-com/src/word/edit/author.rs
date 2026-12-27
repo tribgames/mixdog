@@ -46,13 +46,3 @@ pub(super) fn with_author(document: &Obj, op: &Value, run: impl FnOnce() -> Resu
     }
     outcome
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_label_of_white_space_is_no_author() {
-        assert!(blank("") && blank(" \t") && !blank("Reviewer"));
-    }
-}

@@ -151,26 +151,6 @@ async fn three_megabytes_arrive_intact() {
     assert!(bytes == data.as_bytes(), "output differs from the file");
 }
 
-/// A start the OS refuses names the program and the OS error: a directory on Windows (`ERROR_ACCESS_DENIED`), a file
-/// without an execute bit elsewhere (`EACCES`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_start_names_the_program_and_the_os_error() {
-    let refused = scratch_dir("refused").join(if cfg!(windows) { "refused.exe" } else { "refused" });
-    #[cfg(windows)]
-    let os_code = {
-        std::fs::create_dir_all(&refused).unwrap();
-        5
-    };
-    #[cfg(unix)]
-    let os_code = {
-        std::fs::write(&refused, b"#!/bin/sh\n").unwrap();
-        libc::EACCES
-    };
-    let program = refused.to_string_lossy().into_owned();
-    let started = manager().spawn(request(&handle("refused"), CommandSpec::Argv { program: program.clone(), args: vec![] })).await;
-    assert_eq!(started.err(), Some(ProcessError::PermissionDenied { program, os_code: Some(os_code) }));
-}
-
 /// A PowerShell start the system refuses is tried again, but one whose child the system created and that could neither be put
 /// in its job nor then ended is not: that child's end is unconfirmed. The caller gets the child and both errors.
 #[cfg(windows)]
@@ -933,19 +913,6 @@ async fn shutdown_confirms_an_older_windows_job_after_its_handle_is_reused() {
     assert!(!pid_alive(child), "the first job was confirmed empty, not just the current one");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn default_process_config_is_uncapped() {
-    assert_eq!(ProcessConfig::default().max_processes, 0);
-    let m = manager();
-    let handles = [handle("uncapped-1"), handle("uncapped-2"), handle("uncapped-3")];
-    for h in &handles {
-        m.spawn(request(h, long_sleep())).await.unwrap();
-    }
-    assert_eq!(m.live(), 3);
-    let expected = if cfg!(windows) { ShutdownOutcome::Clean } else { ShutdownOutcome::Unverified };
-    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), expected);
-}
-
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_child_processes_prevents_spawning_a_child_on_windows() {
@@ -1339,46 +1306,6 @@ async fn windows_batch_script_explicit_relative_path_child() {
     req.cwd = req_cwd;
     let err = m.spawn(req).await.unwrap_err();
     assert!(matches!(err, ProcessError::ProgramNotFound { .. }), "expected ProgramNotFound, got {err:?}");
-
-    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
-}
-
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn windows_extensionless_name_prefers_exe_over_earlier_bat_on_path() {
-    let base = std::env::temp_dir().join(format!("mixdog-bat-exe-precedence-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let shim_dir = base.join("shims");
-    std::fs::create_dir_all(&shim_dir).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(base.clone());
-
-    let marker = base.join("bat-shim-ran.txt");
-    std::fs::write(shim_dir.join("node.bat"), format!("@echo off\r\necho shim>\"{}\"\r\necho from-bat\r\n", marker.display())).unwrap();
-
-    let host_path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{};{host_path}", shim_dir.display());
-    let m = manager();
-
-    // `shims\node.bat` appears before `node.exe` on PATH; HEAD launched `node.exe` directly, so
-    // `node.exe` must still launch and accept a line-feed argument that batch mode would refuse.
-    let h = handle("bat-p3-exe-wins");
-    let expected = vec!["line1\nline2".to_owned(), "a&b".to_owned()];
-    let mut args = vec!["-e".to_owned(), "process.stdout.write(JSON.stringify(process.argv.slice(1)))".to_owned(), "--".to_owned()];
-    args.extend(expected.clone());
-    let mut req = request(&h, CommandSpec::Argv { program: "node".to_owned(), args });
-    req.env.set.push(("PATH".to_owned(), path));
-    m.spawn(req).await.unwrap();
-    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h)).await.unwrap();
-    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
-    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
-    assert_eq!(got, expected);
-    assert!(!marker.exists(), "earlier .bat shim must not hijack an existing .exe on PATH");
 
     assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
 }

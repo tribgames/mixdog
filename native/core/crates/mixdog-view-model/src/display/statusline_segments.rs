@@ -481,10 +481,3 @@ impl StatuslineSegments {
 pub fn unconfirmed_shell_count(status: &Value) -> usize {
     status.get("jobs").and_then(Value::as_array).map_or(0, |jobs| jobs.iter().filter(|job| is_true(job.get("terminationUnconfirmed"))).count())
 }
-
-/// `shellJobVisibleFrom(job, sessionCwd)`: whether an orphaned held shell belongs in the list of a session working in
-/// `session_cwd`; `sees(target, viewer)` is the workspace's own rule (the folders overlap, or belong to one repository).
-pub fn shell_job_visible_from(job: &Value, session_cwd: &str, sees: &dyn Fn(&str, &str) -> bool) -> bool {
-    let Some(target) = job.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) else { return false };
-    !session_cwd.is_empty() && sees(target, session_cwd)
-}

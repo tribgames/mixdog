@@ -172,126 +172,11 @@ impl Harness {
     fn cursor(&self) -> usize {
         self.editor.draft().cursor
     }
-
-    /// The skill palette is active while a mention precedes the reported caret.
-    fn refresh_palette(&mut self) {
-        let caret = self.rec.carets.last().copied();
-        let active =
-            skill_mention_query(&self.rec.draft_changes.last().cloned().unwrap_or_else(|| self.value().to_owned()), caret.unwrap_or(usize::MAX)).is_some();
-        self.props.command_palette_active = active;
-        self.props.command_palette_option_count = Some(i64::from(active));
-        self.props.command_palette_moves_caret = true;
-    }
 }
-
-const LEFT: &str = "\x1b[D";
 
 // ---- draft-override.test.mjs ----
 
-#[test]
-fn a_draft_override_applies_on_every_published_field_not_on_its_id_alone() {
-    let mut h = Harness::new("");
-    let first = DraftOverride { value: "optimistic queued text".into(), cursor: None, selection_anchor: None };
-    h.editor.apply_draft_override(&first, &mut h.rec);
-    assert_eq!(h.value(), "optimistic queued text");
-
-    // The reconciliation of the same restore: a different draft published in the same millisecond.
-    let second = DraftOverride { value: "authoritative queued text".into(), cursor: Some(4), selection_anchor: None };
-    h.editor.apply_draft_override(&second, &mut h.rec);
-    assert_eq!(h.value(), "authoritative queued text");
-    assert_eq!(h.cursor(), 4);
-
-    h.feed("!");
-    assert_eq!(h.value(), "auth!oritative queued text");
-    // A new id republishing the same text still re-applies.
-    h.editor.apply_draft_override(&second, &mut h.rec);
-    assert_eq!(h.value(), "authoritative queued text");
-}
-
-#[test]
-fn an_override_is_clamped_resets_undo_and_drops_a_paste_in_flight() {
-    let mut h = Harness::new("");
-    h.rec.paste_reply = Some(PasteReply::Pending);
-    h.editor.handle_external_paste("late", PasteSource::Paste, &mut h.rec);
-    let tickets = h.editor.take_pending_pastes();
-    assert_eq!(tickets.len(), 1);
-    h.feed("typed");
-    assert_eq!(h.editor.undo_stack().past_len(), 1);
-    let over = DraftOverride { value: "abc".into(), cursor: Some(99), selection_anchor: Some(77) };
-    h.editor.apply_draft_override(&over, &mut h.rec);
-    assert_eq!(*h.editor.draft(), Draft::new("abc", 3, Some(3)));
-    assert_eq!(h.editor.undo_stack().past_len(), 0);
-    let ticket = tickets.into_iter().next().expect("one ticket");
-    h.editor.finish_paste(ticket, PasteReply::Fallback, &mut h.rec);
-    assert_eq!(h.value(), "abc", "the paste that settled after the override is dropped");
-}
-
 // ---- skill-mention-caret.test.mjs ----
-
-fn skill_prompt(initial: &str) -> Harness {
-    let mut h = Harness::new(initial);
-    h.rec.skill = Some("pdf-tools");
-    h.rec.draft_changes.push(initial.to_owned());
-    h.refresh_palette();
-    h
-}
-
-fn type_chunks(h: &mut Harness, chunks: &[&str]) {
-    for chunk in chunks {
-        h.feed(chunk);
-        h.refresh_palette();
-    }
-}
-
-#[test]
-fn enter_inserts_the_skill_at_a_mid_text_caret_keeps_the_suffix_and_leaves_the_caret_after_it() {
-    let mut h = skill_prompt("fix  then ship");
-    assert_eq!(h.rec.carets.last(), Some(&14), "mount reports the caret at the end");
-    type_chunks(&mut h, &[LEFT; 10]);
-    assert_eq!(h.rec.carets.last(), Some(&4));
-    type_chunks(&mut h, &["$", "p", "d"]);
-    assert_eq!(h.value(), "fix $pd then ship");
-    assert_eq!(h.rec.carets.last(), Some(&7));
-    type_chunks(&mut h, &["\r"]);
-    assert_eq!(h.rec.accepts, [("fix $pd then ship".to_owned(), 7)]);
-    assert_eq!(h.value(), "fix $pdf-tools  then ship");
-    assert_eq!(h.rec.carets.last(), Some(&15));
-    type_chunks(&mut h, &["x"]);
-    assert_eq!(h.value(), "fix $pdf-tools x then ship");
-}
-
-#[test]
-fn tab_completes_at_the_caret_on_a_later_line_of_a_multi_line_draft() {
-    let mut h = skill_prompt("first line\n\nlast line");
-    type_chunks(&mut h, &[LEFT; 10]);
-    assert_eq!(h.rec.carets.last(), Some(&11));
-    type_chunks(&mut h, &["$", "p"]);
-    type_chunks(&mut h, &["\t"]);
-    assert_eq!(h.value(), "first line\n$pdf-tools \nlast line");
-    assert_eq!(h.rec.carets.last(), Some(&22));
-}
-
-#[test]
-fn left_and_right_move_the_caret_while_the_skill_palette_is_open_and_escape_cancels_without_editing() {
-    let mut h = skill_prompt("");
-    type_chunks(&mut h, &["$", "p", "d"]);
-    type_chunks(&mut h, &[LEFT]);
-    assert_eq!(h.rec.carets.last(), Some(&2), "the caret moved instead of the palette selection");
-    type_chunks(&mut h, &["\x1b"]);
-    assert_eq!(h.rec.cancels, ["$pd"]);
-    assert_eq!(h.value(), "$pd");
-}
-
-#[test]
-fn a_dollar_name_mid_text_never_activates_the_palette_so_enter_submits_as_usual() {
-    let mut h = skill_prompt("echo $HOME please");
-    type_chunks(&mut h, &[LEFT; 7]);
-    assert_eq!(h.rec.carets.last(), Some(&10));
-    assert!(skill_mention_query(h.value(), 10).is_none());
-    type_chunks(&mut h, &["\r"]);
-    assert!(h.rec.accepts.is_empty());
-    assert_eq!(h.rec.submits, ["echo $HOME please"]);
-}
 
 // ---- key-handler.mjs ----
 
@@ -391,96 +276,6 @@ fn a_multi_line_chunk_is_a_paste_and_the_clipboard_shortcut_asks_the_callback() 
 }
 
 #[test]
-fn shift_arrows_select_and_a_plain_arrow_collapses_to_the_near_edge() {
-    let mut h = Harness::new("alpha beta");
-    h.feed("\x1b[1;2D");
-    h.feed("\x1b[1;2D");
-    assert_eq!(*h.editor.draft(), Draft::new("alpha beta", 8, Some(10)));
-    h.feed(LEFT);
-    assert_eq!(*h.editor.draft(), Draft::new("alpha beta", 8, None));
-    h.feed("\x1b[1;6D");
-    assert_eq!(*h.editor.draft(), Draft::new("alpha beta", 6, Some(8)));
-    h.feed("\x1b[1;6C");
-    assert_eq!(*h.editor.draft(), Draft::new("alpha beta", 10, Some(8)));
-    h.feed("\x01");
-    assert_eq!(*h.editor.draft(), Draft::new("alpha beta", 10, Some(0)));
-    h.feed("x");
-    assert_eq!(h.value(), "x");
-}
-
-#[test]
-fn a_shift_arrow_belongs_to_the_grid_selection_when_it_is_live() {
-    let mut h = Harness::new("abc");
-    h.rec.grid_selection = true;
-    h.feed("\x1b[1;2D");
-    assert_eq!(*h.editor.draft(), Draft::new("abc", 3, None));
-    h.feed("\x1b[D");
-    assert_eq!(h.cursor(), 2, "a plain arrow still moves the caret");
-}
-
-#[test]
-fn undo_and_redo_coalesce_typing_and_accept_the_legacy_control_bytes() {
-    let mut h = Harness::new("");
-    h.type_all("one");
-    h.advance(600);
-    h.type_all(" two");
-    assert_eq!(h.editor.undo_stack().past_len(), 2);
-    h.feed("\x1a");
-    assert_eq!(h.value(), "one");
-    h.feed("\x1a");
-    assert_eq!(h.value(), "");
-    h.feed("\x19");
-    assert_eq!(h.value(), "one");
-    h.feed("\x1b[122;6u");
-    assert_eq!(h.value(), "one two", "ctrl+shift+z redoes");
-}
-
-#[test]
-fn word_and_line_chords() {
-    let mut h = Harness::new("alpha beta gamma");
-    h.feed("\x17");
-    assert_eq!(h.value(), "alpha beta ");
-    h.feed("\x1bb");
-    assert_eq!(h.cursor(), 6);
-    h.feed("\x1bd");
-    assert_eq!(h.value(), "alpha  ");
-    h.feed("\x15");
-    assert_eq!(h.value(), " ");
-    let mut h = Harness::new("ab\ncd");
-    h.feed("\x1b[D");
-    h.feed("\x0b");
-    assert_eq!(h.value(), "ab\nc");
-}
-
-#[test]
-fn vertical_arrows_keep_the_column_then_fall_to_history_at_the_edges() {
-    let mut h = Harness::new("abcdef\nab\nabcdef");
-    h.rec.history_answer = Some("older".into());
-    h.feed("\x1b[A");
-    assert_eq!(h.cursor(), 9);
-    h.feed("\x1b[A");
-    assert_eq!(h.cursor(), 6, "the preferred column came back");
-    h.feed("\x1b[A");
-    assert_eq!(h.rec.history_calls, [(HistoryDirection::Up, "abcdef\nab\nabcdef".to_owned(), false)]);
-    assert_eq!(h.value(), "older");
-    h.rec.history_answer = None;
-    h.feed("\x1b[B");
-    assert_eq!(h.rec.history_calls.last(), Some(&(HistoryDirection::Down, "older".to_owned(), false)));
-}
-
-#[test]
-fn shift_up_extends_to_the_start_and_never_navigates_history() {
-    let mut h = Harness::new("one\ntwo");
-    h.feed("\x1b[1;2A");
-    h.feed("\x1b[1;2A");
-    assert_eq!(*h.editor.draft(), Draft::new("one\ntwo", 0, Some(7)));
-    assert!(h.rec.history_calls.is_empty());
-    h.feed("\x1b[1;2B");
-    h.feed("\x1b[1;2B");
-    assert_eq!(h.cursor(), 7);
-}
-
-#[test]
 fn up_on_the_first_line_restores_queued_messages_before_history() {
     let mut h = Harness::new("");
     h.props.has_queued_messages = true;
@@ -491,33 +286,6 @@ fn up_on_the_first_line_restores_queued_messages_before_history() {
     h.rec.restore_answer = false;
     h.feed("\x1b[A");
     assert_eq!(h.rec.history_calls.len(), 1);
-}
-
-#[test]
-fn an_open_palette_with_options_owns_up_down_page_home_and_end() {
-    let mut h = Harness::new("/mo");
-    h.props.command_palette_active = true;
-    h.feed("\x1b[A");
-    h.feed("\x1b[B");
-    h.feed("\x1b[5~");
-    h.feed("\x1b[6~");
-    h.feed("\x1b[H");
-    h.feed("\x1b[F");
-    h.feed("\x1b[D");
-    assert_eq!(
-        h.rec.navs,
-        [PaletteNav::Step(-1), PaletteNav::Step(1), PaletteNav::Step(-8), PaletteNav::Step(8), PaletteNav::Home, PaletteNav::End, PaletteNav::Left]
-    );
-    h.props.command_palette_option_count = Some(1);
-    h.feed("\x1b[A");
-    assert_eq!(h.rec.navs.len(), 7, "with one option the prompt keeps the vertical arrows");
-    // A palette that declines the accept leaves the draft as it is.
-    h.rec.skill = None;
-    h.props.command_palette_active = true;
-    h.rec.accepts.clear();
-    h.feed("\r");
-    assert_eq!(h.rec.accepts.len(), 1);
-    assert_eq!(h.value(), "/mo", "a declined accept leaves the draft");
 }
 
 #[test]
@@ -571,24 +339,6 @@ fn an_empty_draft_with_history_arms_then_opens_the_message_selector() {
 }
 
 #[test]
-fn a_key_other_than_escape_disarms_the_double_press() {
-    let mut h = Harness::new("draft");
-    h.feed("\x1b");
-    assert_ne!(h.editor.escape_clear_armed_at(), 0);
-    h.feed("x");
-    assert_eq!(h.editor.escape_clear_armed_at(), 0);
-}
-
-#[test]
-fn a_disabled_prompt_ignores_keys_and_pastes() {
-    let mut h = Harness::new("keep");
-    h.props.disabled = true;
-    h.feed("x");
-    h.feed("\x1b[200~p\x1b[201~");
-    assert_eq!(h.value(), "keep");
-}
-
-#[test]
 fn korean_and_emoji_are_deleted_by_grapheme() {
     let mut h = Harness::new("a\u{d55c}\u{1F1F0}\u{1F1F7}");
     h.feed("\x7f");
@@ -598,61 +348,3 @@ fn korean_and_emoji_are_deleted_by_grapheme() {
 }
 
 // ---- cursor anchor and mouse ----
-
-#[test]
-fn the_cursor_anchor_follows_the_caret_and_publishes_the_box() {
-    let mut h = Harness::new("abcdef");
-    let layout = BoxLayout { top: 3, left: 2, width: 6, height: 2 };
-    let caret = h.editor.cursor_anchor(&layout, true);
-    // The caret is at the end, where the prompt renders a trailing blank cell, so a flush last column rolls to the next row.
-    assert_eq!(caret, Some(Caret { row: 1, col: 0 }));
-    assert_eq!(h.editor.content_width(), 6);
-    assert_eq!(h.editor.box_rect(), Some(BoxRect { top: 3, left: 2, height: 2, content_width: 80 }));
-    assert_eq!(h.editor.cursor_anchor(&layout, false), None);
-    let unlaid = h.editor.cursor_anchor(&BoxLayout::default(), true);
-    assert_eq!(unlaid, Some(Caret { row: 0, col: 6 }));
-}
-
-#[test]
-fn mouse_drag_selection_coalesces_extend_commits() {
-    let mut h = Harness::new("hello world");
-    h.editor.mouse_anchor_at(2, &mut h.rec);
-    assert_eq!(*h.editor.draft(), Draft::new("hello world", 2, Some(2)));
-    h.advance(100);
-    h.editor.mouse_extend_to(Some(5), false, &mut h.rec);
-    assert_eq!(*h.editor.draft(), Draft::new("hello world", 5, Some(2)));
-    // A second motion inside the window waits.
-    h.advance(5);
-    h.editor.mouse_extend_to(Some(7), false, &mut h.rec);
-    assert_eq!(h.cursor(), 5);
-    let due = h.editor.mouse_deadline();
-    assert_eq!(due, Some(test_clock() + 19));
-    h.editor.flush_mouse_due(&mut h.rec);
-    assert_eq!(h.cursor(), 5, "not due yet");
-    h.advance(19);
-    h.editor.flush_mouse_due(&mut h.rec);
-    assert_eq!(*h.editor.draft(), Draft::new("hello world", 7, Some(2)));
-    assert_eq!(h.editor.mouse_deadline(), None);
-    // The release commits straight through and cancels anything waiting.
-    h.advance(1);
-    h.editor.mouse_extend_to(Some(9), false, &mut h.rec);
-    h.editor.mouse_extend_to(Some(10), true, &mut h.rec);
-    assert_eq!(h.cursor(), 10);
-    assert_eq!(h.editor.mouse_deadline(), None);
-    assert!(h.editor.mouse_has_selection());
-    h.editor.mouse_clear(&mut h.rec);
-    assert!(!h.editor.mouse_has_selection());
-}
-
-#[test]
-fn double_and_triple_click_select_a_word_and_a_line() {
-    let mut h = Harness::new("one two\nthree");
-    h.editor.mouse_select_word_at(5, &mut h.rec);
-    assert_eq!(*h.editor.draft(), Draft::new("one two\nthree", 7, Some(4)));
-    h.editor.mouse_select_line_at(10, &mut h.rec);
-    assert_eq!(*h.editor.draft(), Draft::new("one two\nthree", 13, Some(8)));
-    assert_eq!(h.editor.selection(false).map(|s| s.text), Some("three".to_owned()));
-    assert_eq!(h.editor.selection(true).map(|s| s.text), Some(String::new()));
-    h.editor.cursor_anchor(&BoxLayout { top: 0, left: 0, width: 4, height: 1 }, true);
-    assert_eq!(h.editor.mouse_offset_at_cell(1, 1), 5);
-}

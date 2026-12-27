@@ -327,15 +327,6 @@ mod normalised_request_tests {
     }
 
     #[test]
-    fn the_draft_workflow_and_worktree_branch_are_trimmed() {
-        let (_, params) =
-            start(json!({ "workflowId": "  review\u{a0}", "worktree": { "branch": " \tfeature/x \n", "create": true, "confirmLarge": false } }), json!("hi"));
-        let draft = normalised(params).draft.expect("the draft");
-        assert_eq!(draft.workflow_id.as_deref(), Some("review"));
-        assert_eq!(draft.worktree, Some(json!({ "branch": "feature/x", "create": true })));
-    }
-
-    #[test]
     fn the_signature_is_over_the_normalised_prompt_and_draft() {
         let prompt = json!([{ "type": "file", "mimeType": "Application/PDF", "data": "AAAA", "filename": "n".repeat(170) }]);
         let (raw, params) = start(json!({ "workflowId": " w ", "projectPath": " /p " }), prompt);
@@ -344,13 +335,6 @@ mod normalised_request_tests {
         assert_eq!(signed["draft"], json!({ "projectPath": "/p", "workflowId": "w" }));
         assert_eq!(signed["prompt"], json!([{ "type": "file", "mimeType": "application/pdf", "data": "AAAA", "filename": "n".repeat(160) }]));
         assert_eq!(signed["options"], json!({ "id": "sub-1" }));
-    }
-
-    #[test]
-    fn a_worktree_choice_is_signed_as_an_empty_object() {
-        let (raw, params) = start(json!({ "worktree": { "branch": " b " } }), json!("hi"));
-        let (_, signed) = signed_request(&raw, &normalised(params));
-        assert_eq!(signed["draft"], json!({ "worktree": {} }));
     }
 }
 

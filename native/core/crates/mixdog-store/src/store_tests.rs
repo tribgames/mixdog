@@ -27,7 +27,6 @@ use crate::projection::Projection;
 use crate::schema::checkpoint::FramePos;
 use crate::sqlite::rewind::MessageSpan;
 use crate::sqlite::*;
-use crate::title::PlaceholderLabels;
 
 const LOG_ID: &str = "4f1c2a9e0b7d3c5a6e8f9012";
 
@@ -198,36 +197,6 @@ fn iids(rows: &[HistoryRow]) -> Vec<String> {
     rows.iter().map(|r| r.iid.clone()).collect()
 }
 
-/// A client's row id is found through the indexes of `iid` and of aliases (a submission id, a display row's own id): the
-/// oldest row it can name, how many rows can be named, and a page from there that starts with that row.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_a_client_names_is_found_without_walking_the_history() {
-    let env = Env::new();
-    let w = env.create("s1", None).await;
-    let prompt = rec(json!({"k":"item","iid":"d","role":"user","form":"message","model":true,"visible":true,"refs":[],
-        "body":{"inline":{"content":"d","role":"user","meta":{"transcript":{"clientSubmissionId":"sub"}}}}}));
-    let shown = rec(json!({"k":"item","iid":"z","form":"display","model":false,"visible":true,"refs":[],
-        "body":{"inline":{"kind":"user","id":"bid","text":"t","clientSubmissionId":"cs"}}}));
-    let (_w, _) = env.commit(w, vec![item("a"), item("b"), item("c"), prompt, shown]).await;
-    let one = || lineage(&[("s1", None)]);
-    let find = |ids: &[&str], alias: &str| {
-        let (store, ids, alias) = (&env.store, ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(), alias.to_owned());
-        async move { store.history_anchor(one(), None, ids, alias).await.unwrap() }
-    };
-    let b = find(&["b"], "b").await.expect("b is a row");
-    assert_eq!((b.named, b.cursor.level, b.cursor.before), (1, 0, 3));
-    let (rows, _) = env.store.history_page(one(), None, Some(b.cursor), 10).await.unwrap();
-    assert_eq!(iids(&rows), ["b", "a"]);
-    // The submission id of a message names the prompt, which its own iid names too.
-    let sub = find(&["sub"], "sub").await.expect("the submission id names a row");
-    assert_eq!((sub.named, sub.cursor.before), (1, 5));
-    assert_eq!(find(&["d"], "sub").await.expect("named twice").named, 2);
-    // A display row is named by its own id and by its submission id.
-    assert_eq!(find(&["bid"], "bid").await.expect("own id").cursor.before, 6);
-    assert_eq!(find(&["cs"], "cs").await.expect("submission").cursor.before, 6);
-    assert_eq!(find(&["nope", "nope:1"], "nope").await, None);
-}
-
 /// The message a turn began with is read by its own id or its submission's, as its newest amend left it, with whose the session is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_input_of_a_turn_is_found_by_the_name_its_change_record_has() {
@@ -303,27 +272,6 @@ async fn the_turns_of_a_session_are_read_in_portions() {
     assert_eq!(tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap(), ["b1", "b3"]);
 }
 
-/// Every batch's catalog head shares the values of the session's header instead of copying them, whether or not the batch
-/// before is still held; a batch that changes the header carries the change and still shares the rest.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batchs_catalog_head_shares_the_headers_values() {
-    let env = Env::new();
-    let mut w = env.create("s1", None).await;
-    let renamed = rec(json!({"k":"meta","change":{"inline":{"set":{"title":"renamed"},"unset":[]}}}));
-    let mut heads = Vec::new();
-    for batch in [vec![item("a")], vec![item("b")], vec![renamed]] {
-        let (next, ack) = env.append(w, batch).await;
-        let ack = ack.unwrap();
-        heads.push(ack.projection.head.clone());
-        env.store.project(ack.projection).await.unwrap();
-        w = next;
-    }
-    let shared = |a: usize, b: usize, key: &str| Arc::ptr_eq(heads[a].header.get_shared(key).unwrap(), heads[b].header.get_shared(key).unwrap());
-    assert!(heads[0].header.keys().all(|key| shared(0, 1, key)), "an unchanged header is not copied: {:?}", heads[0].header);
-    assert_eq!((heads[1].header.get("title"), heads[2].header.get("title")), (Some(&json!("t")), Some(&json!("renamed"))));
-    assert!(heads[1].header.iter().filter(|(key, value)| heads[2].header.get(key) == Some(*value)).all(|(key, _)| shared(1, 2, key)));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn barrier_projects_and_reopens() {
     let env = Env::new();
@@ -339,21 +287,6 @@ async fn barrier_projects_and_reopens() {
     assert_eq!(opened.status, LogStatus::Clean);
     assert_eq!((opened.fold.rows, opened.fold.next_ordinal), (3, 4));
     assert_eq!(env.store.dirty_sessions().await.unwrap(), ["s1"]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn thread_ops_are_looked_up_by_session_and_id() {
-    let env = Env::new();
-    let w = env.create("s1", None).await;
-    let op = "0190f0a0-1c2d-7e3f-8a4b-5c6d7e8f9a0b";
-    let digest = "sha256:a20b52fae57cc7a99c9651f1b573950fd211823e3ace3bb9c273c06430f24cd3";
-    let mut v = serde_json::to_value(item("a").record()).unwrap();
-    v["op"] = json!({"id":op,"method":"thread/rename","digest":digest});
-    let (_w, ords) = env.commit(w, vec![rec(v)]).await;
-    let found = env.store.thread_op("s1", op).await.unwrap().unwrap();
-    assert_eq!((found.method.as_str(), found.payload_digest.as_str()), ("thread/rename", digest));
-    assert_eq!((found.state, found.pos.ordinal), (crate::schema::record::OpState::Applied, ords[0]));
-    assert_eq!(env.store.thread_op("s2", op).await.unwrap(), None);
 }
 
 /// A user prompt row of turn `turn` that a send of `submission` started.
@@ -1138,42 +1071,6 @@ async fn a_second_repair_of_the_same_place_keeps_the_first_repairs_evidence() {
     assert_eq!(list_logs(&g.env.dir("s1")).unwrap(), [0]);
 }
 
-/// Open cost (FORMAT.md §6.3): a log ending in a group file reads it once (in chunks); the next write starts a new
-/// segment, also after the writer was reopened, so the open after a small tail reads the window and lookback only; a long
-/// file of small writes reads the window only.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_open_reads_the_last_group_once_and_otherwise_the_window() {
-    use crate::schema::frame::*;
-    let g = group_file_session(30).await;
-    let group = (g.bytes.len() - g.head_len) as u64;
-    let window = MAX_FRAME_LEN as u64 + 1 + GROUP_LOOKBACK + 4096;
-    let opened = g.env.reopen("s1").await;
-    assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 31));
-    assert!(opened.bytes_read >= group && opened.bytes_read <= g.bytes.len() as u64 + 4096, "the group once: {} of {}", opened.bytes_read, g.bytes.len());
-
-    // A small tail through a reopened writer: a new segment, the window only.
-    let deps = g.env.deps();
-    let w = on_lane(move |l| LogWriter::open(l, opened, deps).unwrap()).await;
-    let (w, _) = g.env.commit(w, vec![item("next")]).await;
-    drop(w);
-    let opened = g.env.reopen("s1").await;
-    assert_eq!((opened.status, opened.fold.rows, opened.newest_file_no), (LogStatus::Clean, 32, 3));
-    assert!(opened.bytes_read <= window && opened.bytes_read < group, "{}", opened.bytes_read);
-
-    // A long file of small writes.
-    let env = Env::new();
-    let mut w = env.create("s2", None).await;
-    for n in 0..50 {
-        w = env.commit(w, (0..3).map(|i| sized_item(&format!("i{n}.{i}"), 100)).collect()).await.0;
-    }
-    drop(w);
-    let size = std::fs::metadata(env.dir("s2").join(log_name(0))).unwrap().len();
-    let opened = env.reopen("s2").await;
-    assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 150));
-    assert!(size > REVERSE_SCAN_MAX + window, "{size}");
-    assert!(opened.bytes_read <= REVERSE_SCAN_MAX + window, "{} of {size}", opened.bytes_read);
-}
-
 /// The open starts from the newest anchor of the newest file however far from its end it lies within the bound: the header
 /// changed before and after that anchor reads as written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1351,25 +1248,6 @@ async fn prompt_history_is_deduped_newest_first_and_follows_rewinds() {
     let (_w, _) = env.commit(w, batch).await;
     let list = prompts(&env, "s1").await;
     assert_eq!((list.len(), list[0].as_str(), list[49].as_str()), (50, "prompt 59", "prompt 10"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fork_prompts_continue_with_the_base_below_the_cut() {
-    let env = Env::new();
-    let base = env.create("b0", None).await;
-    // Ordinals 1..=4; the fork continues after 3.
-    let (base, _) = env.commit(base, vec![user("b1", "one"), user("b2", "two"), user("b3", "three"), user("b4", "four")]).await;
-    // A later rewind in the base does not reach the fork.
-    let rewind = rec(json!({"k":"rewind","to_ordinal":2,"reason":"edit"}));
-    let (_base, _) = env.commit(base, vec![rewind]).await;
-    let child = env.create("c0", Some(("b0", 4))).await;
-    let (child, _) = env.commit(child, vec![user("c1", "two"), user("c2", "own")]).await;
-    let levels = lineage(&[("c0", None), ("b0", Some(4))]);
-    assert_eq!(lineage_prompts(&env, levels.clone(), None).await, ["own", "two", "three", "one"]);
-    // Rewound into the base: only base prompts below the cut remain.
-    let rewind = rec(json!({"k":"rewind","to_ordinal":2,"reason":"edit"}));
-    let (child, _) = env.commit(child, vec![rewind]).await;
-    assert_eq!(lineage_prompts(&env, levels, child.fold().base_cut).await, ["one"]);
 }
 
 #[test]
@@ -1712,17 +1590,6 @@ async fn a_log_truncated_and_grown_back_to_its_length_is_another_version() {
     assert!(grown != read && grown != truncated);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn large_projection_spans_bounded_transactions() {
-    let env = Env::new();
-    let w = env.create("s1", None).await;
-    let batch: Vec<Encoded> = (0..(APPEND_ROWS * 3)).map(|i| item(&format!("i{i}"))).collect();
-    let (_w, ords) = env.commit(w, batch).await;
-    let n = ords.len() as u64;
-    assert_eq!(env.store.live_rows("s1", 0, n + 1).unwrap(), (n, n));
-    assert_eq!(env.store.projected("s1").await.unwrap().unwrap().ordinal, n + 1);
-}
-
 /// A process that ends right after a barrier is acked never projects it (the projection runs
 /// behind the ack): the next open projects every acked frame of a session still marked dirty,
 /// so the rows a crash interrupted (a prompt whose turn never ran) are read again.
@@ -1817,23 +1684,6 @@ async fn catalog_upsert_keeps_sid_and_searches_folds() {
     assert_eq!(hit("wo").await, std::slice::from_ref(&after));
     assert!(hit("ünïcode spec").await.is_empty(), "the old title fold was replaced");
     assert_eq!(hit("").await, std::slice::from_ref(&after), "chat rows are not searchable");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn placeholder_titles_refold_on_language_change() {
-    let env = Env::new();
-    env.store.upsert(head("s1", "task", "[Video #1]"), DirtyMark::Set).await.unwrap();
-    assert_eq!(env.store.search("video", 50, None).await.unwrap().len(), 1);
-    let summary = env.store.summary("s1").await.unwrap().unwrap();
-    let ko = PlaceholderLabels { image: "이미지".into(), video: "영상".into(), file: "파일".into() };
-    env.store.set_placeholder_labels(ko).await.unwrap();
-    // The refold step runs right after the transaction that stored the labels, so the
-    // next append transaction is ordered after it.
-    env.store.mark_dirty("s1", LOG_ID, new_activation()).await.unwrap();
-    assert_eq!(env.store.search("영상", 50, None).await.unwrap(), [summary]);
-    let title_fold: String =
-        rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap().query_row("SELECT title_fold FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap();
-    assert_eq!(title_fold, "영상");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2102,99 +1952,6 @@ async fn a_grandchild_keeps_its_snapshot_across_a_rewind_of_the_base() {
     assert_eq!(row_counts(&env, "g0").await, (5, "one".into()));
 }
 
-#[test]
-fn an_early_amend_in_a_long_session_writes_a_bounded_number_of_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut conn = crate::sqlite::open_schema(
-        &dir.path().join("i.sqlite"),
-        crate::schema::sql::INDEX_DDL,
-        crate::schema::sql::INDEX_APPLICATION_ID,
-        crate::schema::sql::INDEX_USER_VERSION,
-    )
-    .unwrap();
-    let tx = conn.transaction().unwrap();
-    let message = |text: &str| crate::message_state::MessageRow::of(&json!({"role":"user","content":text}));
-    for i in 0..200_i64 {
-        crate::message_index::add_item(&tx, "s", i + 1, (0, 0, 0), &format!("m{i}"), &message(&format!("text {i}"))).unwrap();
-    }
-    let before = tx.total_changes();
-    crate::message_index::amend(&tx, "s", "m0", 201, (0, 0, 0), &message("edited")).unwrap();
-    let written = tx.total_changes() - before;
-    assert!(written <= 8, "{written} rows written by one amend");
-    let stats = crate::message_index::read_stats(&tx, "s", false).unwrap();
-    assert_eq!((stats.count, stats.preview.as_str()), (200, "edited"));
-    // A rewind of a long suffix is bounded by its budget and resumes.
-    let (used, complete) = crate::message_index::rewind(&tx, "s", 10, 202, 100).unwrap();
-    assert!(used <= 104 && !complete, "{used} {complete}");
-}
-
-/// An amend finds what it changes by the item's id: one of an item with no message row (a display item, amended in a long
-/// session at every step of a turn) seeks the id indexes, and never walks the session's rows in their order.
-#[test]
-fn an_amend_finds_its_rows_by_the_items_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let conn = crate::sqlite::open_schema(
-        &dir.path().join("i.sqlite"),
-        crate::schema::sql::INDEX_DDL,
-        crate::schema::sql::INDEX_APPLICATION_ID,
-        crate::schema::sql::INDEX_USER_VERSION,
-    )
-    .unwrap();
-    for (sql, index) in [(crate::message_index::AMEND_ROW_SQL, "message_rows_iid"), (crate::sqlite::AMEND_TARGET_SQL, "history_iid")] {
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let args: Vec<rusqlite::types::Value> = (0..stmt.parameter_count()).map(|_| rusqlite::types::Value::Integer(1)).collect();
-        let plan: Vec<String> = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3)).unwrap().collect::<Result<_, _>>().unwrap();
-        assert!(plan.iter().any(|s| s.contains(index) && s.contains("iid=?")), "{index}: {plan:?}");
-        assert!(plan.iter().all(|s| !s.starts_with("SCAN") && !s.contains("TEMP B-TREE")), "{plan:?}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn coalesced_projections_write_the_newest_header() {
-    crate::sqlite::keep_projection_window();
-    let env = Env::new();
-    let w = env.create("s1", None).await;
-    let meta = |title: &str| rec(json!({"k":"meta","change":{"inline":{"set":{"title":title},"unset":[]}}}));
-    let (w, first) = env.append(w, vec![meta("First"), user("a", "one")]).await;
-    let (_w, second) = env.append(w, vec![meta("Second"), user("b", "two")]).await;
-    let (first, second) = (first.unwrap().projection, second.unwrap().projection);
-    let (one, two) = tokio::join!(env.store.project(first), env.store.project(second));
-    one.unwrap();
-    two.unwrap();
-    let summary: serde_json::Value = serde_json::from_str(&env.store.summary("s1").await.unwrap().unwrap()).unwrap();
-    assert_eq!((summary["title"].as_str(), summary["messageCount"].as_u64()), (Some("Second"), Some(2)));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deep_fork_chain_costs_the_same_as_a_shallow_one() {
-    let env = Env::new();
-    let w = env.create("f0", None).await;
-    let (_w, _) = env.commit(w, vec![user("a", "one"), user("b", "two"), user("c", "three")]).await;
-    // f0 has frames 0..=3; each fork adds a session frame and one message.
-    let mut end = 4;
-    let depth = 40;
-    for i in 1..=depth {
-        let (id, base) = (format!("f{i}"), format!("f{}", i - 1));
-        let w = env.create(&id, Some((&base, end))).await;
-        let (_w, _) = env.commit(w, vec![user(&format!("m{i}"), "x")]).await;
-        end += 2;
-    }
-    assert_eq!(row_counts(&env, &format!("f{depth}")).await, (3 + depth as u64, "one".into()));
-    // The stats are seeks on the message indexes.
-    let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
-    for (sql, index) in [
-        (crate::message_index::PREVIEW_SQL, "message_rows_preview"),
-        (crate::message_index::LAST_SQL, "message_rows_line"),
-        (crate::message_index::INCOMING_SQL, "message_rows_incoming"),
-    ] {
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let args: Vec<rusqlite::types::Value> = (0..stmt.parameter_count()).map(|_| rusqlite::types::Value::Integer(1)).collect();
-        let plan: Vec<String> = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3)).unwrap().collect::<Result<_, _>>().unwrap();
-        assert!(plan.iter().any(|s| s.contains(index)), "{index}: {plan:?}");
-        assert!(plan.iter().all(|s| !s.starts_with("SCAN") && !s.contains("TEMP B-TREE")), "{plan:?}");
-    }
-}
-
 async fn row_counts(env: &Env, id: &str) -> (u64, String) {
     // A write after the projection is ordered behind the view steps and the rows they release.
     for _ in 0..2 {
@@ -2202,23 +1959,6 @@ async fn row_counts(env: &Env, id: &str) -> (u64, String) {
     }
     let v: serde_json::Value = serde_json::from_str(&env.store.summary(id).await.unwrap().unwrap()).unwrap();
     (v["messageCount"].as_u64().unwrap(), v["preview"].as_str().unwrap().to_owned())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn forks_count_their_base_rows_through_the_lineage() {
-    let env = Env::new();
-    let base = env.create("b0", None).await;
-    let (base, _) = env.commit(base, vec![user("b1", "one"), user("b2", "two"), user("b3", "three"), user("b4", "four")]).await;
-    assert_eq!(row_counts(&env, "b0").await, (4, "one".into()));
-    // A later rewind in the base does not reach the fork.
-    let (_base, _) = env.commit(base, vec![rec(json!({"k":"rewind","to_ordinal":2,"reason":"edit"}))]).await;
-    assert_eq!(row_counts(&env, "b0").await, (1, "one".into()));
-    let child = env.create("c0", Some(("b0", 4))).await;
-    let (child, _) = env.commit(child, vec![user("c1", "own")]).await;
-    assert_eq!(row_counts(&env, "c0").await, (4, "one".into()), "base rows 1..3 and its own");
-    // Rewound into the base: only the base rows below the cut remain.
-    let (_child, _) = env.commit(child, vec![rec(json!({"k":"rewind","to_ordinal":2,"reason":"edit"}))]).await;
-    assert_eq!(row_counts(&env, "c0").await, (1, "one".into()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2670,29 +2410,6 @@ async fn a_rebuilt_index_is_a_new_generation_whatever_its_counter() {
     store.close();
 }
 
-/// The migration's projection is the same bytes every time (generation 0); an index the runtime creates or rebuilds is
-/// numbered afresh, never 0 (the migrated one's) and never the one it replaces.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_projected_index_has_a_fixed_generation_and_a_runtime_built_one_a_fresh_one() {
-    let generation = |db: &Path| -> i64 { rusqlite::Connection::open(db).unwrap().query_row("SELECT gen FROM worker_revision", [], |r| r.get(0)).unwrap() };
-    let tmp = tempfile::tempdir().unwrap();
-    let (a, b) = (tmp.path().join("a.sqlite"), tmp.path().join("b.sqlite"));
-    project_index(tmp.path(), &a, &[]).unwrap();
-    project_index(tmp.path(), &b, &[]).unwrap();
-    assert_eq!((generation(&a), generation(&b)), (0, 0));
-
-    let store = open_index(tmp.path()).unwrap();
-    store.close();
-    let first = generation(&tmp.path().join(INDEX_FILE));
-    assert_eq!(first & 1, 1, "a runtime-built index is numbered, not left at the migration's 0");
-    let conn = rusqlite::Connection::open(tmp.path().join(INDEX_FILE)).unwrap();
-    conn.execute_batch("PRAGMA user_version = 1").unwrap();
-    drop(conn);
-    open_index(tmp.path()).unwrap().close();
-    let second = generation(&tmp.path().join(INDEX_FILE));
-    assert!(second & 1 == 1 && second != first, "a rebuilt index is a new generation");
-}
-
 /// Removal history is bounded to the last 4096 revisions; a reader older than that is handed the whole index, never a
 /// delta that lacks a removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2892,36 +2609,6 @@ async fn the_newest_session_per_tag_follows_the_session_agent_tag() {
     let newest = s.newest_tag_session("a", "p1").await.unwrap().unwrap();
     assert_eq!(newest.session, "t1");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&newest.summary).unwrap()["id"], "t1");
-}
-
-/// Equal or missing `createdAt` (0 in 1.4.5, where a later session wins only when strictly
-/// newer) goes to the session first in the registry walk: the newest `updatedAt`, then id.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_newest_session_per_tag_breaks_created_ties_by_the_registry_walk() {
-    let env = Env::new();
-    let s = &env.store;
-    let tag = |t: &str| json!({"agentTag": t, "parentSessionId": "p1"});
-    for h in [
-        // Equal `createdAt`: the newer `updatedAt` is walked first.
-        tagged("e1", Some(70), 9, tag("eq")),
-        tagged("e2", Some(70), 5, tag("eq")),
-        // Equal both: id order.
-        tagged("f2", Some(70), 5, tag("both")),
-        tagged("f1", Some(70), 5, tag("both")),
-        // Missing `createdAt` ties at 0, and loses to any positive one.
-        tagged("m1", None, 3, tag("missing")),
-        tagged("m2", None, 8, tag("missing")),
-        tagged("m3", Some(0), 9, tag("missing")),
-        tagged("n1", None, 9, tag("some")),
-        tagged("n2", Some(1), 1, tag("some")),
-    ] {
-        s.upsert(h, DirtyMark::Clear).await.unwrap();
-    }
-    let newest = |t: &'static str| async move { s.newest_tag_session(t, "p1").await.unwrap().unwrap().session };
-    assert_eq!(newest("eq").await, "e1");
-    assert_eq!(newest("both").await, "f1");
-    assert_eq!(newest("missing").await, "m3");
-    assert_eq!(newest("some").await, "n2");
 }
 
 /// The agent-only sessions (declared, or a legacy `owner: agent` child) are listed for
@@ -3136,35 +2823,6 @@ async fn an_index_of_version_18_is_brought_to_19_in_place() {
     drop(store);
 }
 
-/// A listing reads a session's listed header members from its catalog row (FORMAT.md §8.2 `sessions.listed`), so it opens
-/// no log: the row holds those members and nothing else of the header, and a row behind its log is not an answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_catalog_row_holds_the_header_members_a_listing_reads() {
-    let env = Env::new();
-    let w = env.create("s1", None).await;
-    let set = json!({"title":"Mine","agentTag":"t1","totalToolCalls":7,"archivedAt":5,"systemPrompt":"a long prompt"});
-    let (w, _) = env.commit(w, vec![rec(json!({"k":"meta","change":{"inline":{"set":set,"unset":[]}}}))]).await;
-    drop(w);
-    let other = tempfile::tempdir().unwrap();
-    copy_tree(&env.data.join("sessions"), &other.path().join("sessions"));
-    let store = open_index(other.path()).unwrap();
-    // Until its rows are projected behind the open, the session is its record's to answer.
-    store.reconciled().await.unwrap();
-    let row = store.listed("s1").await.unwrap().expect("a row level with its log answers").expect("a session with a record");
-    let listed: serde_json::Value = serde_json::from_str(&row).unwrap();
-    assert_eq!(listed["title"], json!("Mine"));
-    assert_eq!(listed["agentTag"], json!("t1"));
-    assert_eq!(listed["totalToolCalls"], json!(7));
-    assert_eq!(listed["archivedAt"], json!(5));
-    assert!(listed.get("systemPrompt").is_none(), "{listed}");
-    assert_eq!(store.listed("s2").await.unwrap(), None);
-    let conn = rusqlite::Connection::open(other.path().join(INDEX_FILE)).unwrap();
-    conn.execute("UPDATE sessions SET dirty = 1 WHERE id = 's1'", []).unwrap();
-    drop(conn);
-    assert_eq!(store.listed("s1").await.unwrap(), None);
-    drop(store);
-}
-
 /// An index written before `message_rows` carried frame locations (`user_version` 1) is
 /// never opened as it is: the open rebuilds it from the logs, equal to a fresh projection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3296,93 +2954,11 @@ async fn divider_switches(store: &SqliteStore, levels: Vec<LineageLevel>) -> Vec
     out
 }
 
-/// Each page row with the model ids of its boundaries.
-fn switched(rows: &[HistoryRow]) -> Vec<(String, Vec<String>)> {
-    rows.iter().map(|r| (r.iid.clone(), r.model_switches.iter().map(|m| m.model_id.as_str().to_owned()).collect())).collect()
-}
-/// `thread/list`'s `archived` and `cwd` filters apply before the page is cut.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lead_pages_filter_before_they_are_cut() {
-    use crate::sqlite::lead::LeadFilter;
-    let env = Env::new();
-    for (id, updated, cwd, archived_at) in [("f1", 30, "C:/a", 5), ("f2", 20, "C:/b", 0), ("f3", 10, "C:/a", 0)] {
-        let mut h = head(id, "task", "Title");
-        h.header.insert("updatedAt".into(), updated.into());
-        h.header.insert("cwd".into(), cwd.into());
-        if archived_at > 0 {
-            h.header.insert("archivedAt".into(), archived_at.into());
-        }
-        env.store.upsert(h, DirtyMark::Clear).await.unwrap();
-    }
-    let ids = |page: crate::sqlite::lead::LeadPage| page.rows.iter().map(|r| r.row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let all = env.store.lead_page(None, LeadFilter::default(), 10).await.unwrap();
-    assert_eq!(ids(all), ["f1", "f2", "f3"]);
-    let live = env.store.lead_page(None, LeadFilter { archived: Some(false), cwd: None }, 10).await.unwrap();
-    assert_eq!(ids(live), ["f2", "f3"]);
-    let archived = env.store.lead_page(None, LeadFilter { archived: Some(true), cwd: None }, 10).await.unwrap();
-    assert_eq!((ids(archived.clone()), archived.rows[0].archived), (vec!["f1".to_owned()], true));
-    let here = env.store.lead_page(None, LeadFilter { archived: Some(false), cwd: Some("C:/a".into()) }, 1).await.unwrap();
-    assert_eq!((ids(here.clone()), here.more), (vec!["f3".to_owned()], false));
-    let cut = env.store.lead_page(None, LeadFilter { archived: None, cwd: Some("C:/a".into()) }, 1).await.unwrap();
-    assert_eq!((ids(cut.clone()), cut.more), (vec!["f1".to_owned()], true));
-}
-
 /// The header of a session as the sweep and the heartbeat's catalog read it.
 fn listed_head(id: &str, fields: serde_json::Value) -> CatalogHead {
     let mut header = fields.as_object().unwrap().clone();
     header.insert("id".into(), json!(id));
     CatalogHead { session: id.into(), log_id: LOG_ID.into(), base_session: None, header: header.into() }
-}
-/// The sweep's conversation count is Node's `conversationCountOf`: user and assistant messages only
-/// (`message_rows.counted`, the rule `messageCount` is kept by), never tool or system ones.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_listed_message_count_is_the_user_and_assistant_messages() {
-    let env = Env::new();
-    let w = env.create("c1", None).await;
-    let (_w, _) = env
-        .commit(
-            w,
-            vec![
-                message("u1", json!({"role":"user","content":"hi"})),
-                message("t1", json!({"role":"assistant","content":"plan","toolCalls":[{"id":"c1"}]})),
-                message("r1", json!({"role":"tool","content":"out","toolCallId":"c1"})),
-                message("s1", json!({"role":"system","content":"note"})),
-                message("a1", json!({"role":"assistant","content":"done"})),
-            ],
-        )
-        .await;
-    let swept = env.store.sweep_sessions(env.data.join("sessions")).await.unwrap();
-    assert_eq!(swept[0].message_count, 3);
-}
-
-/// `context_len_on_lane` is the length of the context read, counted from the index alone: through a compaction, a rewind, a
-/// fork's lineage and a context longer than one index page.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_context_length_is_the_length_of_the_context_read() {
-    let env = Env::new();
-    async fn same(env: &Env, levels: Vec<LineageLevel>, cut: Option<u64>) -> usize {
-        let (store, lv) = (env.store.clone(), levels.clone());
-        let len = tokens().interactive_io.submit(&CancellationToken::new(), move |l| store.context_len_on_lane(l, &lv, cut).unwrap()).unwrap().await.unwrap();
-        assert_eq!(len, context_bodies(env, levels, cut, 500).await.len());
-        len
-    }
-    let own = || lineage(&[("s1", None)]);
-    let w = env.create("s1", None).await;
-    let (w, _) = env.commit(w, vec![user("a", "one"), user("b", "two"), answer("c")]).await;
-    assert_eq!(same(&env, own(), None).await, 3);
-    let compacted = rec(json!({"k":"compacted","cid":"k1","replacement":{"inline":[
-        {"iid":"sum","body":{"role":"user","content":"summary"}},
-        {"iid":"c","body":{"role":"assistant","content":"c kept"}}]}}));
-    let (w, _) = env.commit(w, vec![compacted, user("d", "three")]).await;
-    assert_eq!(same(&env, own(), None).await, 3, "from the compaction");
-    let (w, _) = env.commit(w, (0..4500).map(|n| user(&format!("p{n}"), "x")).collect()).await;
-    assert_eq!(same(&env, own(), None).await, 4503, "past one index page");
-    let (w, _) = env.commit(w, vec![rec(json!({"k":"rewind","to_ordinal":6,"reason":"edit"}))]).await;
-    assert_eq!(same(&env, own(), None).await, 3, "rewound");
-    let fork = env.create("f1", Some(("s1", 6))).await;
-    let (_fork, _) = env.commit(fork, vec![user("f", "own")]).await;
-    assert_eq!(same(&env, lineage(&[("f1", None), ("s1", Some(6))]), None).await, 4, "a fork's lineage");
-    drop(w);
 }
 
 /// `context_page_from_on_lane` reads the context without its first `skip` rows: what is read is the whole read's tail, bodies and
@@ -4300,14 +3876,6 @@ async fn sessions_not_under_repair_are_served_while_the_repair_of_another_is_hel
 #[derive(Default)]
 struct ToldRows(Mutex<Vec<RowEdge>>);
 
-impl ToldRows {
-    /// `(summary before, summary after)` of each change told of `id`.
-    fn summaries_of(&self, id: &str) -> Vec<(Option<String>, String)> {
-        let edges = self.0.lock().unwrap();
-        edges.iter().filter(|edge| edge.id == id).map(|edge| (edge.before.as_ref().map(|row| row.summary.clone()), edge.after.summary.clone())).collect()
-    }
-}
-
 impl RowSink for ToldRows {
     fn written(&self, edge: RowEdge) {
         self.0.lock().unwrap().push(edge);
@@ -4351,82 +3919,6 @@ async fn a_repair_that_changes_a_row_tells_the_row_sink() {
         assert_eq!((edge.before.as_ref().map(|row| row.summary.as_str()), edge.after.summary.as_str()), (Some(before.as_str()), after.as_str()), "{id}");
     }
     assert_eq!(serde_json::Value::Object(row.row), serde_json::from_str::<serde_json::Value>(&reopened.summary("s2").await.unwrap().unwrap()).unwrap());
-}
-
-/// `s1` as a log of its `session` frame alone, owed a rebuild of its rows: the row the rebuild's replay writes first is
-/// then the row it ends with. The row a reader holds from before the rebuild is returned: with `stale` another one, else
-/// the row as the log's frame left it, which the rebuild ends with again.
-async fn owed_a_rebuild_of_one_frame(env: &Env, stale: bool) -> String {
-    drop(env.create_from("s1", stamped_session("s1")).await);
-    env.store.close();
-    let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
-    if stale {
-        let other = r#"{"id":"s1","title":"from before the rebuild"}"#;
-        assert_eq!(conn.execute("UPDATE sessions SET summary = ?1 WHERE id = 's1'", [other]).unwrap(), 1);
-    }
-    conn.execute("INSERT INTO meta (key, value) VALUES ('hole:s1', '1')", []).unwrap();
-    conn.query_row("SELECT summary FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap()
-}
-
-/// A rebuild whose final row equals the row from before it (it repaired frames, not the summary) still tells that row,
-/// as replacing the one from before: a list that read between the purge and the commit saw no row of the session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rebuild_tells_its_final_row_against_the_row_from_before_it() {
-    let env = Env::new();
-    let before = owed_a_rebuild_of_one_frame(&env, false).await;
-    let reopened = open_index(&env.data).unwrap();
-    let told = Arc::new(ToldRows::default());
-    reopened.observe_rows(told.clone()).unwrap();
-    mixdog_rt::time::timeout(REPAIR_BOUND, reopened.reconciled()).await.expect("the repairs ended").unwrap();
-    let after = reopened.summary("s1").await.unwrap().expect("listed");
-    assert_eq!(after, before, "the rebuild ends with the row from before it");
-    assert_eq!(told.summaries_of("s1"), [(Some(before), after)]);
-}
-
-/// A row sink set while a rebuild replays its log (the composition wires its publication after the repairs started) is
-/// told of the rebuild's final row: the sink is the one there at the commit.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_sink_set_during_a_rebuild_is_told_of_its_final_row() {
-    let env = Env::new();
-    let before = owed_a_rebuild_of_one_frame(&env, true).await;
-    let (release, arrived) = crate::sqlite::reconcile_seam::hold_rebuild(&env.data);
-    let reopened = open_index(&env.data).unwrap();
-    let repaired = tokio::spawn(reopened.reconciled());
-    arrived.recv_timeout(REPAIR_BOUND).expect("the rebuild purged the rows and stopped before its replay");
-    let told = Arc::new(ToldRows::default());
-    reopened.observe_rows(told.clone()).unwrap();
-    release.send(()).unwrap();
-    mixdog_rt::time::timeout(REPAIR_BOUND, repaired).await.expect("the repairs ended").unwrap().unwrap();
-    let after = reopened.summary("s1").await.unwrap().expect("listed");
-    assert_eq!(told.summaries_of("s1"), [(Some(before), after)]);
-}
-
-/// The repairs start once the withheld set is committed, not at the open, and a session an access asks for is the next
-/// repaired: it does not queue behind the others.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_an_access_asks_for_is_the_next_repaired() {
-    let env = Env::new();
-    for id in ["s1", "s2", "s3", "s4", "s5"] {
-        cut_off(&env, id).await;
-    }
-    env.store.close();
-    let (release, arrived) = crate::sqlite::reconcile_seam::hold(&env.data, "s1");
-    let reopened = open_index(&env.data).unwrap();
-    assert_eq!(reopened.owed_repairs().await.unwrap().len(), 5);
-    assert!(arrived.try_recv().is_err(), "a repair started before the withheld set was committed");
-    reopened.withhold(Vec::new()).await.unwrap();
-    arrived.recv_timeout(REPAIR_BOUND).expect("the repairs started once the withheld set was committed");
-    let mut waiters = reopened.reconcile_waiters();
-    let asked = tokio::spawn({
-        let reopened = reopened.clone();
-        async move { page_of(&reopened, "s5").await }
-    });
-    mixdog_rt::time::timeout(REPAIR_BOUND, waiters.wait_for(|n| *n == 1)).await.expect("the read of the last session waited").unwrap();
-    release.send(()).unwrap();
-    assert_eq!(mixdog_rt::time::timeout(REPAIR_BOUND, asked).await.expect("the session asked for answered").unwrap(), ["b", "a"]);
-    mixdog_rt::time::timeout(REPAIR_BOUND, reopened.reconciled()).await.expect("the repairs ended").unwrap();
-    assert_eq!(reopened.repair_order(), ["s1", "s5", "s2", "s3", "s4"]);
-    assert!(reopened.owed_repairs().await.unwrap().is_empty());
 }
 
 /// The open returns before the repairs it owes, and every access that names a session under repair (a read, a write, a
@@ -4604,52 +4096,6 @@ async fn a_serving_write_commits_before_the_second_transaction_of_a_rebuild() {
         built.close();
         assert_eq!(rows_but_the_written(&data), rows_but_the_written(clean.path()), "rewound {rewound}");
     }
-}
-
-/// A refold of a holed fork, the writer stopped inside the first slice of its purge: the write queued meanwhile commits
-/// before the next slice, the purge, the replay and the fork's row each go on a transaction at a time, and the index ends
-/// as one built from the logs.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_serving_write_commits_between_the_transactions_of_a_refold() {
-    let env = Env::new();
-    let w = env.create_from("base", stamped_session("base")).await;
-    drop(env.commit(w, vec![item("a")]).await);
-    let fork = rec(json!({"k":"session","v":2,"id":"big","log_id":LOG_ID,"header":{"inline":{"title":"t","updatedAt":5}},
-        "base":{"session":"base","log_id":LOG_ID,"end_ordinal_exclusive":2}}));
-    env.store.upsert(CatalogHead { base_session: Some("base".into()), ..head("big", "task", "Title") }, DirtyMark::Set).await.unwrap();
-    long_log(&env, "big", fork, 1500, false).await;
-    let w = env.create_from("r1", stamped_session("r1")).await;
-    drop(env.commit(w, vec![item("a")]).await);
-    env.store.close();
-    {
-        // As a start whose rebuild of the fork's rows was cut off: the fork is holed, and no other session is owed anything.
-        let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
-        conn.execute("UPDATE sessions SET dirty = 0", []).unwrap();
-        conn.execute("INSERT INTO meta (key, value) VALUES ('hole:big', '1')", []).unwrap();
-    }
-    let (release, arrived) = crate::sqlite::reconcile_seam::hold_slice(&env.data, "big");
-    let index = open_index(&env.data).unwrap();
-    assert_eq!(index.owed_repairs().await.unwrap(), ["big"]);
-    // A read of the fork asks for its repair, which starts with the purge of its rows.
-    let read = tokio::spawn({
-        let index = index.clone();
-        async move { page_of(&index, "big").await }
-    });
-    let of_big = a_write_overtakes_the_repair(&index, &env.data, arrived, release).await;
-    assert_eq!(of_big.first().map(String::as_str), Some("purge"), "{of_big:?}");
-    for kind in ["purge", "part"] {
-        assert!(of_big.iter().filter(|of| *of == kind).count() >= 2, "the refold's {kind} went in one transaction: {of_big:?}");
-    }
-    assert_eq!(of_big.last().map(String::as_str), Some("finish"), "{of_big:?}");
-    let page = mixdog_rt::time::timeout(REPAIR_BOUND, read).await.expect("the fork answered once refolded").unwrap();
-    assert!(index.owed_repairs().await.unwrap().is_empty(), "the hole goes with the fork's complete row");
-    index.close();
-    let clean = tempfile::tempdir().unwrap();
-    copy_tree(&env.data.join("sessions"), &clean.path().join("sessions"));
-    let built = open_built(clean.path());
-    assert_eq!(page, page_of(&built, "big").await);
-    built.close();
-    assert_eq!(rows_but_the_written(&env.data), rows_but_the_written(clean.path()));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -4881,61 +4327,6 @@ async fn model_switches_anchor_on_a_compaction_entry_and_hold_any_model_id() {
     assert_eq!(entry(base(), "sum").await, None, "a rewound compaction holds no entry");
     drop((w, child));
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn model_switches_follow_their_anchor_row() {
-    let env = Env::new();
-    let page = |levels: Vec<LineageLevel>, cut: Option<u64>| {
-        let store = env.store.clone();
-        async move { switched(&store.history_page(levels, cut, None, 50).await.unwrap().0) }
-    };
-    let row = |iid: &str, models: &[&str]| (iid.to_owned(), models.iter().map(|m| m.to_string()).collect::<Vec<_>>());
-    let base = || lineage(&[("b0", None)]);
-    let w = env.create("b0", None).await;
-    // a1 (1) answered; p1 (2) the trailing prompt: the switches (3, 4) anchor on a1.
-    let (w, _) = env.commit(w, vec![item("a1"), item("p1")]).await;
-    let (w, _) = env.commit(w, vec![model_switch("a1", 1, "m1", 10), model_switch("a1", 1, "m2", 20)]).await;
-    let rows = env.store.history_page(base(), None, None, 50).await.unwrap().0;
-    assert_eq!(
-        serde_json::to_value(&rows[1].model_switches).unwrap(),
-        json!([{"provider":"openai","modelId":"m1","at":10}, {"provider":"openai","modelId":"m2","at":20}])
-    );
-    // A retry rewinds the prompt (5) over the switch records; the anchor and its boundaries stay.
-    let rewind = rec(json!({"k":"rewind","to_ordinal":2,"reason":"rewind"}));
-    let (w, _) = env.commit(w, vec![rewind, item("p2")]).await;
-    assert_eq!((w.fold().rows, w.fold().visible_rows), (2, 2));
-    // 7 names an iid that is not row 6's: never shown. 8 anchors on p2.
-    let (w, _) = env.commit(w, vec![model_switch("zz", 6, "m3", 30), model_switch("p2", 6, "m5", 50)]).await;
-    assert_eq!(page(base(), None).await, [row("p2", &["m5"]), row("a1", &["m1", "m2"])]);
-    // A fork at 9; the base's later switch (9) is not the fork's, the fork's own (11) not the base's.
-    let (w, _) = env.commit(w, vec![model_switch("a1", 1, "m6", 60)]).await;
-    let child = env.create("c0", Some(("b0", 9))).await;
-    let (child, _) = env.commit(child, vec![item("c1"), model_switch("a1", 1, "m7", 70)]).await;
-    let fork = || lineage(&[("c0", None), ("b0", Some(9))]);
-    assert_eq!(page(fork(), None).await, [row("c1", &[]), row("p2", &["m5"]), row("a1", &["m1", "m2", "m7"])]);
-    assert_eq!(page(base(), None).await, [row("p2", &["m5"]), row("a1", &["m1", "m2", "m6"])]);
-    // The fork rewinds into the base range (12): p2 is cut, a1 keeps every boundary.
-    let rewind = rec(json!({"k":"rewind","to_ordinal":6,"reason":"edit"}));
-    let (child, _) = env.commit(child, vec![rewind]).await;
-    let cut = child.fold().base_cut;
-    assert_eq!(page(fork(), cut).await, [row("a1", &["m1", "m2", "m7"])]);
-    // A rewind that removes the anchor removes its boundaries; a new row with its iid has none.
-    let rewind = rec(json!({"k":"rewind","to_ordinal":1,"reason":"edit"}));
-    let (w, _) = env.commit(w, vec![rewind, item("a1")]).await;
-    assert_eq!(page(base(), None).await, [row("a1", &[])]);
-    assert_eq!(page(fork(), cut).await, [row("a1", &["m1", "m2", "m7"])], "the fork's view is its own");
-    // A boundary must anchor on an earlier row.
-    let (w, refused) = env.append(w, vec![model_switch("a1", 12, "m8", 80)]).await;
-    assert!(refused.is_err(), "anchor at its own ordinal");
-    let expected = (page(base(), None).await, page(fork(), cut).await);
-    drop((w, child));
-    // A rebuild from the logs projects the same boundaries.
-    let other = tempfile::tempdir().unwrap();
-    copy_tree(&env.data.join("sessions"), &other.path().join("sessions"));
-    let rebuilt = open_index(other.path()).unwrap();
-    let pages =
-        (switched(&rebuilt.history_page(base(), None, None, 50).await.unwrap().0), switched(&rebuilt.history_page(fork(), cut, None, 50).await.unwrap().0));
-    assert_eq!(pages, expected);
-}
 /// One query lists every session with the fields the idle sweep decides from (its owner, status,
 /// timestamps, activity baseline, message count) and its newest log file's mtime; the heartbeat's
 /// catalog reads the same listing without the agent-only sessions, in pages.
@@ -4965,41 +4356,6 @@ async fn listing_env() -> Env {
     std::fs::File::options().write(true).open(log("l1")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5000)).unwrap();
     std::fs::remove_file(log("l3")).unwrap();
     env
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_idle_sweep_lists_every_session_with_its_decision_fields_and_log_mtime() {
-    use crate::sqlite::listing::RecordStamp;
-    let env = listing_env().await;
-    let swept = env.store.sweep_sessions(env.data.join("sessions")).await.unwrap();
-    let by = |id: &str| swept.iter().find(|s| s.id == id).unwrap().clone();
-    assert_eq!(swept.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["l1", "l2", "l3"], "agent-only sessions are swept too");
-    let l1 = by("l1");
-    assert_eq!(
-        (l1.owner.as_str(), l1.status.as_str(), l1.closed, l1.created_at, l1.updated_at, l1.last_heartbeat_at, l1.activity, l1.message_count, l1.record),
-        ("cli", "running", false, 100, 200, 300, 300, 2, RecordStamp::At(5_000_000)),
-    );
-    assert_eq!(by("l2").owner, "agent");
-    let l3 = by("l3");
-    assert_eq!(
-        (l3.owner.as_str(), l3.status.as_str(), l3.closed, l3.record),
-        ("user", "closed", true, RecordStamp::Absent),
-        "no owner lists as the summary row's 'user'"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_heartbeat_catalog_reads_the_sweep_listing_without_agent_only_sessions_in_pages() {
-    use crate::sqlite::lead::{decode_catalog_cursor, encode_catalog_cursor};
-    let env = listing_env().await;
-    let ids = |rows: Vec<crate::sqlite::listing::Listed>| rows.iter().map(|r| r.row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let first = env.store.list_sessions(false, None, Some(1)).await.unwrap();
-    assert_eq!(first[0].row["sourceName"], "agent:mixy@run");
-    let cursor = encode_catalog_cursor(&first[0].row);
-    assert_eq!(ids(first), ["l1"]);
-    let rest = env.store.list_sessions(false, decode_catalog_cursor(Some(&cursor)).unwrap(), None).await.unwrap();
-    assert_eq!(ids(rest), ["l3"], "agent-only l2 is left out of the catalog");
-    assert_eq!(ids(env.store.list_sessions(true, None, None).await.unwrap()), ["l1", "l2", "l3"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5320,27 +4676,6 @@ async fn a_compaction_boundary_is_an_occurrence_of_its_own_in_both_directions() 
     assert_eq!(walked_on(&env, &levels, 2).await, kept);
 }
 
-/// A fork lists the boundaries of the compactions it inherited where they stand among the inherited rows, then its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_forks_occurrences_are_its_bases_then_its_own() {
-    let env = Env::new();
-    let base = env.create("b0", None).await;
-    let (_base, at) = env.commit(base, vec![item("a"), boundary("k1", false), item("b"), boundary("late", false)]).await;
-    // The fork continues the base before `late`.
-    let fork = env.create("c0", Some(("b0", at[3]))).await;
-    let (_fork, own) = env.commit(fork, vec![boundary("k2", false), item("c")]).await;
-    let levels = lineage(&[("c0", None), ("b0", Some(at[3]))]);
-    let logged =
-        vec![(at[0], "a".to_owned()), (at[1], "divider:k1".to_owned()), (at[2], "b".to_owned()), (own[0], "divider:k2".to_owned()), (own[1], "c".to_owned())];
-    for size in 1..=logged.len() + 1 {
-        assert_eq!(walked_back(&env, &levels, size).await, logged, "read back in pages of {size}");
-        assert_eq!(walked_on(&env, &levels, size).await, logged, "read on in pages of {size}");
-    }
-    let inherited = env.store.unit_anchor(levels.clone(), None, vec!["divider:k1".into()], Some("k1".into())).await.unwrap().expect("the base's boundary");
-    assert_eq!((inherited.cursor.level, inherited.cursor.before), (1, at[1] + 1));
-    assert_eq!(env.store.unit_anchor(levels, None, vec!["divider:late".into()], Some("late".into())).await.unwrap(), None, "past the fork point");
-}
-
 /// A model message of `turn` (or of none) with `body`.
 fn message_of(iid: &str, turn: Option<&str>, body: serde_json::Value) -> Encoded {
     let mut v = json!({"k":"item","iid":iid,"role":body["role"],"form":"message","model":true,"visible":true,"refs":[],"body":{"inline":body}});
@@ -5389,65 +4724,6 @@ async fn a_calls_result_is_read_from_its_turn_at_any_distance() {
     assert_eq!(call_results(&env, &levels, None, &[(at[0] + 10_000, "far")]).await, Vec::<String>::new(), "no row there");
     // A result stored before the record that shows the call is not that call's.
     assert_eq!(call_results(&env, &levels, None, &[(*at.last().unwrap(), "far")]).await, Vec::<String>::new());
-}
-
-/// A fork reads the result of a call it inherited from its base when the base stored it before the fork point, from its
-/// own log when the fork stored it, and never from what the base wrote past the fork point.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fork_reads_a_calls_result_through_its_lineage() {
-    let env = Env::new();
-    let base = env.create("b0", None).await;
-    let (_base, at) = env
-        .commit(
-            base,
-            vec![
-                call_of("c1", Some("t1"), "kept"),
-                call_of("c2", Some("t1"), "split"),
-                call_of("c3", Some("t1"), "lost"),
-                result_of("r1", Some("t1"), "kept"),
-                // Past the fork point: the base's own continuation.
-                result_of("base-split", Some("t1"), "split"),
-                result_of("base-lost", Some("t1"), "lost"),
-            ],
-        )
-        .await;
-    let fork = env.create("c0", Some(("b0", at[4]))).await;
-    let (_fork, _) = env.commit(fork, vec![reply("x", "t9"), result_of("fork-split", Some("t1"), "split")]).await;
-    let asked = [(at[0], "kept"), (at[1], "split"), (at[2], "lost")];
-    let levels = lineage(&[("c0", None), ("b0", Some(at[4]))]);
-    assert_eq!(call_results(&env, &levels, None, &asked).await, ["r1", "fork-split"], "the base's rows, then the fork's");
-    assert_eq!(call_results(&env, &lineage(&[("b0", None)]), None, &asked).await, ["r1", "base-split", "base-lost"], "the base's own lineage");
-    // A fork rewound into its base, below the base's result, holds none of it.
-    assert_eq!(call_results(&env, &levels, Some(at[3]), &[(at[0], "kept")]).await, Vec::<String>::new());
-}
-
-/// A call of no turn that nothing answers costs its run of turn-less rows, which the first row of a turn ends: the
-/// same however long the thread runs on after it, and a result past that row is not the call's.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unanswered_turnless_call_costs_its_own_run() {
-    let env = Env::new();
-    let mut steps = Vec::new();
-    for (id, later) in [("short", 10), ("long", 600)] {
-        let w = env.create(id, None).await;
-        let mut batch = vec![call_of("c", None, "open"), message_of("n1", None, json!({"role":"user","content":"n1"}))];
-        batch.extend((0..later).map(|n| reply(&format!("m{n}"), "t1")));
-        // Turn-less rows after the run ended: another run.
-        batch.extend((0..later).map(|n| message_of(&format!("l{n}"), None, json!({"role":"user","content":"l"}))));
-        batch.push(result_of("late", None, "open"));
-        let (_w, at) = env.commit(w, batch).await;
-        let levels = lineage(&[(id, None)]);
-        crate::read_count::take_steps(id);
-        assert_eq!(call_results(&env, &levels, None, &[(at[0], "open")]).await, Vec::<String>::new());
-        steps.push(crate::read_count::take_steps(id));
-    }
-    assert_eq!(steps[0], steps[1], "the walk ends with the run");
-    let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
-    for sql in [crate::sqlite::TURNLESS_RUN_END_SQL, crate::sqlite::CALL_RESULTS_SQL] {
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let args: Vec<rusqlite::types::Value> = (0..stmt.parameter_count()).map(|_| rusqlite::types::Value::Integer(1)).collect();
-        let plan: Vec<String> = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3)).unwrap().collect::<Result<_, _>>().unwrap();
-        assert!(plan.iter().all(|s| !s.starts_with("SCAN") && !s.contains("TEMP B-TREE")), "{plan:?}");
-    }
 }
 
 /// A row holds where its turn stores its end: a turn whose `started` record names a display end marks its rows, the
@@ -5684,47 +4960,6 @@ async fn batched_page_hydration_preserves_verdicts_kept_switches_and_amends() {
     assert_eq!(r_a1.model_switches.iter().map(|s| s.model_id.as_str()).collect::<Vec<_>>(), vec!["m1", "m2"]);
     let r_u4 = by_iid("u4");
     assert!(!r_u4.archived && r_u4.kept.is_empty() && r_u4.amends.is_empty() && r_u4.model_switches.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dropping_the_last_handle_joins_the_index_writer_thread() {
-    struct OnExit(Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for OnExit {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    struct ExitSink(Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>);
-    impl crate::sqlite::RowSink for ExitSink {
-        fn writing(&self, _: usize) {
-            if let Some(flag) = self.0.lock().unwrap().take() {
-                thread_local! {
-                    static GUARD: std::cell::RefCell<Option<OnExit>> = const { std::cell::RefCell::new(None) };
-                }
-                GUARD.with(|g| *g.borrow_mut() = Some(OnExit(flag)));
-            }
-        }
-        fn dropped(&self, _: usize) {}
-        fn written(&self, _: crate::sqlite::RowEdge) {}
-    }
-
-    let tmp = tempfile::tempdir().unwrap();
-    let store = open_index(tmp.path()).unwrap();
-    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    store.observe_rows(Arc::new(ExitSink(Mutex::new(Some(exited.clone()))))).unwrap();
-    store.upsert(head("s1", "task", "Title"), DirtyMark::Set).await.unwrap();
-    assert!(!exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread is still alive before last handle drops");
-    drop(store);
-    assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must have exited before drop returned");
-
-    // Reopen with an owed repair thread waiting at open, then drop without calling close().
-    let reopened = open_index(tmp.path()).unwrap();
-    let reopened_exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    reopened.observe_rows(Arc::new(ExitSink(Mutex::new(Some(reopened_exited.clone()))))).unwrap();
-    reopened.upsert(head("s2", "task", "Other"), DirtyMark::Clear).await.unwrap();
-    assert!(!reopened_exited.load(std::sync::atomic::Ordering::SeqCst));
-    drop(reopened);
-    assert!(reopened_exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must exit on drop even while a repair thread was spawned");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

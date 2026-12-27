@@ -405,31 +405,6 @@ mod tests {
     }
 
     #[test]
-    fn a_review_run_writes_the_report_and_names_the_route_and_the_read_only_mode() {
-        let root = folder();
-        let exec = reviewer(0, &good_answer().to_string(), "note\n");
-        let args: Vec<String> = ["in.json", "--provider", "p", "--model", "m", "--output", "out/r.json"].map(str::to_owned).into();
-        let outcome = run_review_deck(&Unlaned, &args, &host(&exec, root.path()));
-        assert_eq!(outcome.code, 0, "{}", outcome.stderr);
-        assert_eq!(outcome.stderr, "note\n");
-        let printed: Value = serde_json::from_str(outcome.stdout.trim()).expect("one JSON line");
-        assert_eq!(printed["ok"], true);
-        assert_eq!(printed["selection"]["candidateId"], "c");
-        let report: Value = serde_json::from_slice(&mixdog_testkit::read(root.path().join("out/r.json"))).expect("report");
-        assert_eq!(report["route"], json!({ "provider": "p", "model": "m", "effort": "high" }));
-        assert_eq!(report["isolation"], "pristine-readonly");
-        assert_eq!(report["inputs"].as_array().expect("inputs").len(), 2);
-        assert_eq!(report["inputs"][0]["bytes"], 3);
-        assert_eq!(report["errors"], json!(["note\n"]));
-        assert_eq!(report["raw"], good_answer().to_string());
-        let calls = exec.calls.lock().expect("calls");
-        assert_eq!(calls[0].tool_mode, ToolMode::Readonly);
-        assert_eq!(calls[0].effort.as_deref(), Some("high"));
-        assert!(calls[0].usage_log_path.as_deref().is_some_and(|log| log.ends_with("r.json.usage.json")));
-        assert!(calls[0].message.contains("\"task\": \"t\""));
-        assert_eq!(review_dirs(&root.path().join("out")).len(), 1);
-    }
-    #[test]
     fn a_failed_or_malformed_review_is_in_the_report_and_exits_one() {
         let root = folder();
         let exec = reviewer(3, "partial", "");

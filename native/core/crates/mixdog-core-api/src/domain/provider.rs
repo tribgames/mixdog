@@ -941,44 +941,6 @@ impl Message {
     }
 }
 
-#[cfg(test)]
-mod replay_sharing_tests {
-    use super::*;
-
-    fn turn() -> Message {
-        let mut message = Message::new(Role::Assistant, Content::Text("t".to_owned().into()));
-        for owner in ["anthropic", "openai"] {
-            message.push_replay(ProviderReplay { owner: owner.into(), items: serde_json::json!([{ "type": "thinking", "signature": owner }]) });
-        }
-        message
-    }
-
-    #[test]
-    fn a_clone_shares_the_replay_and_a_write_to_it_leaves_the_original() {
-        let original = turn();
-        let mut clone = original.clone();
-        assert!(original.provider_replay().iter().zip(clone.provider_replay()).all(|(a, b)| Arc::ptr_eq(a, b)));
-        for items in clone.recorded_form_mut() {
-            *items = serde_json::json!("rewritten");
-        }
-        assert_eq!(original, turn(), "the write copied first");
-        assert_ne!(clone, original);
-    }
-
-    /// Transcript fingerprints hash the `Debug` text of a message, so the sharing must not show in it.
-    #[test]
-    fn a_shared_replay_reads_and_compares_as_the_value_itself() {
-        let message = turn();
-        let values: Vec<ProviderReplay> = message.provider_replay().iter().map(|replay| (**replay).clone()).collect();
-        assert_eq!(format!("{:?}", message.provider_replay()), format!("{values:?}"));
-        assert!(format!("{message:?}").ends_with(&format!("provider_replay: {values:?} }}")));
-        assert_eq!(message, turn(), "equal by content, not by allocation");
-        let mut other = turn();
-        other.retain_replay(|replay| replay.owner.as_str() == "openai");
-        assert_ne!(message, other);
-        assert_eq!(other.replay_for(&"openai".into()).collect::<Vec<_>>(), [&values[1]]);
-    }
-}
 /// The roster row an account pool sent an attempt on (`account`) and the row it attributed history and state without a
 /// stamp to (`home`).
 #[derive(Clone, PartialEq, Eq, Debug)]

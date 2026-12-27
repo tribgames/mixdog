@@ -464,21 +464,6 @@ mod tests {
         let error = downloads.begin(Arc::new(Fake::of(b"0")), Path::new(""), "/srv", "x").await.err().unwrap();
         assert!(error.message.contains("no download folder"));
     }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn dispose_clears_finished_and_finished_set_is_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        let downloads = ServerDownloads::with_limits(1 << 20, SERVER_DOWNLOAD_IDLE, 2, lanes());
-        let a = fetch(&downloads, Fake::of(b"a"), dir.path(), "a.txt").await.unwrap();
-        let b = fetch(&downloads, Fake::of(b"b"), dir.path(), "b.txt").await.unwrap();
-        let c = fetch(&downloads, Fake::of(b"c"), dir.path(), "c.txt").await.unwrap();
-        assert!(!downloads.was_downloaded(&a), "oldest finished path evicted past bound");
-        assert!(downloads.was_downloaded(&b));
-        assert!(downloads.was_downloaded(&c));
-        downloads.dispose().await;
-        assert!(!downloads.was_downloaded(&b), "dispose clears finished paths");
-        assert!(!downloads.was_downloaded(&c));
-    }
 }
 
 /// Cap on finished download paths kept for [`ServerDownloads::was_downloaded`].

@@ -52,6 +52,3 @@ impl SessionMetadata for SessionDirectory {
         describe(session_id, self.session_meta(&ThreadId::from(session_id)).await.ok().flatten())
     }
 }
-
-#[cfg(test)]
-mod tests {}

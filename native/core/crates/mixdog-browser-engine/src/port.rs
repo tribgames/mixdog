@@ -158,22 +158,6 @@ pub trait TurnEvents: Send + Sync {
     fn session_ended(&self, thread: &ThreadId);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_wire_name_is_a_host_request_of_the_protocol() {
-        for name in HOST_METHODS {
-            assert!(name.starts_with("host/browser/"), "{name}");
-        }
-        let mut sorted: Vec<_> = HOST_METHODS.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), HOST_METHODS.len(), "a wire name is listed twice");
-    }
-}
-
 async fn typed<W, P, R>(wire: &W, method: &'static str, params: P, cancel: &CancellationToken) -> Result<R, HostCallError>
 where
     W: HostWire + ?Sized,

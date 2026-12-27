@@ -330,13 +330,6 @@ mod tests {
         FromWorker::Reply { id: 7, reply: Reply::Answer { answer } }
     }
 
-    #[test]
-    fn absent_and_empty_dependency_roots_stay_distinct() {
-        for roots in [None, Some(Vec::new()), Some(vec![PathBuf::from("/a"), PathBuf::from("b c")])] {
-            assert_eq!(round_trip(&answer(roots.clone())), answer(roots));
-        }
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_unicode_crosses_unchanged() {

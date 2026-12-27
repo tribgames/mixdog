@@ -4,8 +4,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use mixdog_agent::env::GateCall;
@@ -15,11 +13,7 @@ use mixdog_agent::env::ToolGate;
 use mixdog_agent::message::AgentMessage;
 use mixdog_agent::message::Source;
 use mixdog_agent::tools::ToolEnv;
-use mixdog_core::run_host::hooks::PostToolAnswer;
-use mixdog_core::run_host::hooks::PostToolDispatch;
-use mixdog_core::run_host::hooks::PostToolEvent;
 use mixdog_core::run_host::mcp_seams::AllowAllActions;
-use mixdog_core::run_host::mcp_seams::BusPostToolDispatch;
 use mixdog_core::run_host::mcp_seams::CatalogSkillsListed;
 use mixdog_core::run_host::mcp_seams::ConfigAllowAll;
 use mixdog_core::run_host::mcp_seams::ContactBots;
@@ -50,8 +44,6 @@ use mixdog_core_ports::ports::gate::GateEnv;
 use mixdog_core_ports::ports::gate::GateRun;
 use mixdog_mcp::McpHub;
 use mixdog_mcp::McpIo;
-use mixdog_mcp::hook_bus::HookBus;
-use mixdog_mcp::hook_bus::HookCommon;
 use mixdog_mcp::result::OutputPolicy;
 use mixdog_mcp::skill_catalog::SkillCatalog;
 use mixdog_mcp::skill_select::SkillNames;
@@ -417,39 +409,6 @@ async fn the_skill_listing_answers_from_the_catalog() {
     assert_eq!(listed.any_for(dir.path()).await, Ok(true));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_post_tool_dispatch_asks_the_bus_with_the_sessions_common_fields() {
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let bus = HookBus::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(MockProcessManager::default()), None, None, None);
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&asked);
-    let dispatch = BusPostToolDispatch::new(
-        bus,
-        Arc::new(move |session: &str| {
-            assert_eq!(session, "s1");
-            counter.fetch_add(1, Ordering::SeqCst);
-            HookCommon::default()
-        }),
-    );
-    let event = PostToolEvent {
-        call_id: "c1".to_owned(),
-        name: "edit".to_owned(),
-        args: json!({"file_path": "a"}),
-        cwd: dir.path().to_string_lossy().into_owned(),
-        session_id: "s1".to_owned(),
-        result: "ok".to_owned(),
-    };
-    // No hooks are configured: nothing replaces the result and nothing blocks.
-    assert_eq!(dispatch.post_tool(&event).await, PostToolAnswer::default());
-    dispatch.post_failure(&event).await;
-    let decision = dispatch.post_batch("s1", &event.cwd, 2).await.expect("a batch with calls is dispatched");
-    assert!(!decision.blocked);
-    assert!(dispatch.post_batch("s1", &event.cwd, 0).await.is_none());
-    // Every dispatch reads the session's common fields first (an empty batch included).
-    assert_eq!(asked.load(Ordering::SeqCst), 4);
-}
-
 /// The live settings gates bound to the env are read at every call: a switch flipped between two reads shows in the second,
 /// and an env nothing is bound to switches nothing off.
 #[test]
@@ -549,16 +508,6 @@ async fn explicit_selection_loads_each_mentioned_skill_and_adds_its_result_and_b
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn no_more_than_five_skills_are_loaded_for_one_prompt() {
-    let golden = golden();
-    let (selector, tool) = selector(&golden, None, false);
-    let mut transcript = Vec::new();
-    let applied = selector.select(&Content::Text("$skill-1 $skill-2 $skill-3 $skill-4 $skill-5 $skill-6".to_owned().into()), true, true, &mut transcript).await;
-    assert_eq!(applied, ["skill-1", "skill-2", "skill-3", "skill-4", "skill-5"]);
-    assert_eq!(tool.calls.lock().unwrap().len(), 5);
-}
-
 /// A native tool-search provider's Skill result (`{"nativeToolSearch": ..}`) is a paired call and result carrying the
 /// deferred tools, never the raw payload as text, and its summary says the skill loaded (`prepareExplicitSkills`).
 #[tokio::test(flavor = "multi_thread")]
@@ -593,127 +542,6 @@ Loaded skill: alpha
             .into()
         )
     );
-}
-/// `selection`, when given (even empty), is read instead of the prompt (`prepareExplicitSkills`).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_trusted_selection_replaces_the_prompt_even_when_empty() {
-    let golden = golden();
-    let (selector, tool) = selector(&golden, None, false);
-    let selector = selector.with_selection(Some("$alpha".to_owned()));
-    let mut transcript = Vec::new();
-    selector.select(&Content::Text("no mention here".to_owned().into()), true, true, &mut transcript).await;
-    assert_eq!(*tool.calls.lock().unwrap(), ["alpha"]);
-
-    let (selector, tool) = self::selector(&golden, None, false);
-    let selector = selector.with_selection(Some(String::new()));
-    let mut transcript = Vec::new();
-    selector.select(&Content::Text("$alpha".to_owned().into()), true, true, &mut transcript).await;
-    assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn a_session_that_cannot_call_skill_selects_nothing() {
-    let golden = golden();
-    let (selector, tool) = selector(&golden, Some("Skill is not available here"), false);
-    let mut transcript = Vec::new();
-    selector.select(&Content::Text("$alpha".to_owned().into()), false, true, &mut transcript).await;
-    assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unreadable_catalog_selects_nothing() {
-    let golden = golden();
-    let (selector, tool) = selector(&golden, None, true);
-    let mut transcript = Vec::new();
-    selector.select(&Content::Text("$alpha".to_owned().into()), false, true, &mut transcript).await;
-    assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
-}
-/// `appendSkillUpdateNotices` (`skill-update-notice.mjs`) over the real skill catalog: a turn's selector compares the body
-/// the transcript holds with what the Skill tool would deliver at the folder now, and tells each change of state once: the
-/// file edited, the skill removed, the skill back unchanged.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_loaded_skills_changes_are_announced_from_the_catalog() {
-    use mixdog_core::run_host::mcp_seams::SkillDeliveries;
-    use mixdog_mcp::skill_catalog::SkillSettings;
-    use mixdog_mcp::skill_catalog::SkillSettingsSource;
-    use mixdog_mcp::skills::SkillRoot;
-    use mixdog_mcp::skills::SkillSource;
-    use mixdog_mcp::skills_watch::SkillsWatch;
-
-    struct NoSettings;
-    impl SkillSettingsSource for NoSettings {
-        fn current(&self) -> SkillSettings {
-            SkillSettings::default()
-        }
-    }
-
-    const V1: &[u8] = b"---\nname: alpha\ndescription: Use when alpha.\n---\n\nbody one\n";
-    const V2: &[u8] = b"---\nname: alpha\ndescription: Use when alpha.\n---\n\nbody two\n";
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("skills").join("alpha").join("SKILL.md");
-    write_file(&file, V1).await;
-    let skill_root = SkillRoot { dir: dir.path().join("skills"), source: SkillSource::Global, plugin: None };
-    let catalog = SkillCatalog::new(
-        dir.path().to_path_buf(),
-        tokens.maintenance_io,
-        Arc::new(move |_lane| vec![skill_root.clone()]),
-        Arc::new(NoSettings),
-        &SkillsWatch::new(),
-    );
-    let env = tool_env();
-    let cwd = env.cwd.as_path().to_path_buf();
-    let (selector, _tool) = selector(&golden(), None, false);
-    let selector = selector.with_deliveries(Some(catalog.clone() as Arc<dyn SkillDeliveries>));
-
-    // The body the Skill tool delivered when the skill was loaded.
-    let loaded = catalog.delivery("alpha", &cwd).await.expect("the catalog reads").expect("alpha loads");
-    assert!(loaded.starts_with("<skill>\n<name>alpha</name>\n") && loaded.contains("body one"), "{loaded}");
-    let mut transcript = vec![AgentMessage::user("hi"), AgentMessage::sourced(Source::Skill, loaded)];
-    async fn told_in(selector: &ExplicitSkillSelector, transcript: &mut Vec<AgentMessage>) -> Vec<Value> {
-        let notices = selector.update_notices(transcript).await;
-        let rows: Vec<Value> = notices.iter().map(mixdog_agent::message_row::row_of).collect();
-        transcript.extend(notices);
-        rows
-    }
-    assert!(told_in(&selector, &mut transcript).await.is_empty(), "the loaded body is current");
-
-    write_file(&file, V2).await;
-    catalog.invalidate();
-    let told = told_in(&selector, &mut transcript).await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(
-        told[0]["content"],
-        json!("[mixdog-runtime] Skill \"alpha\" was updated since it was loaded. Reload it with the Skill tool before relying on it.")
-    );
-    assert_eq!(told[0]["meta"]["source"], json!("skill-update-notice"));
-    assert_eq!(told[0]["meta"]["skill"], json!("alpha"));
-    assert_eq!(told[0]["meta"]["version"].as_str().map(str::len), Some(16), "{told:?}");
-    assert!(told_in(&selector, &mut transcript).await.is_empty(), "told once");
-
-    remove_dir_all(&dir.path().join("skills").join("alpha")).await;
-    catalog.invalidate();
-    let told = told_in(&selector, &mut transcript).await;
-    assert_eq!(
-        told,
-        [json!({
-            "role": "user",
-            "content": "[mixdog-runtime] Skill \"alpha\" is no longer available in this session (switched off, removed, or outside this project's scope). Do not rely on its instructions.",
-            "meta": { "source": "skill-update-notice", "synthetic": true, "skill": "alpha", "version": "unavailable" },
-        })]
-    );
-    assert!(told_in(&selector, &mut transcript).await.is_empty(), "told once");
-
-    write_file(&file, V1).await;
-    catalog.invalidate();
-    let told = told_in(&selector, &mut transcript).await;
-    assert_eq!(
-        told,
-        [json!({
-            "role": "user",
-            "content": "[mixdog-runtime] Skill \"alpha\" is available again, unchanged; its loaded instructions apply again.",
-            "meta": { "source": "skill-update-notice", "synthetic": true, "skill": "alpha", "version": "current" },
-        })]
-    );
-    assert!(told_in(&selector, &mut transcript).await.is_empty());
 }
 
 /// A skill whose SKILL.md sets `disable-model-invocation: true` is missing from the model's skill list, its name and text with

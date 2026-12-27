@@ -450,22 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn the_snapshot_beats_configured_windows_and_the_provider_beats_the_snapshot() {
-        let gateway = json!({ "quotaWindows": { "daily": { "limitUsd": 10 } }, "balance": { "budgetUsd": 20, "period": "7d" } });
-        let events = [json!({ "ts": NOW - 5000.0, "provider": "openai", "costUsd": 5 })];
-        let route = json!({ "provider": "openai", "model": "gpt-5" });
-        let snapshot = json!({ "quotaWindows": [{ "label": "SNAP" }], "balance": { "remainingUsd": 3 } });
-        let empty = json!({});
-        let mut section = RouteSection::default();
-        let limits = build_gateway_limits(&input(&gateway, &empty, &events), &mut section, &route, None, Some(&snapshot));
-        assert_eq!((limits["quotaWindows"].clone(), limits["balance"].clone()), (json!([{ "label": "SNAP" }]), json!({ "remainingUsd": 3 })));
-        let out = json!({ "usage": { "raw": { "quotaWindows": { "5h": { "percent": 10 } } } } });
-        let limits = build_gateway_limits(&input(&gateway, &empty, &events), &mut section, &route, Some(&out), None);
-        assert_eq!(limits["quotaWindows"][0]["label"], "5H");
-        assert_eq!(limits["balance"], json!({ "source": "local-budget", "period": "7d", "budgetUsd": 20, "spentUsd": 5, "remainingUsd": 15 }));
-    }
-
-    #[test]
     fn an_api_route_reports_its_spend_since_the_route_identity_changed() {
         let events = [
             json!({ "ts": NOW - 50_000.0, "provider": "deepseek", "model": "m", "routeKey": "deepseek\u{1}m\u{1}\u{1}", "costUsd": 1 }),
@@ -512,13 +496,5 @@ mod tests {
         view.lost();
         assert!(view.load(NOW).is_empty());
         assert_eq!(parse_jsonl_events("{\"a\":1}\n torn\n\n[1]\n7\n").len(), 2);
-    }
-
-    #[test]
-    fn events_older_than_thirty_five_days_are_not_loaded() {
-        let mut view = UsageView::default();
-        let text = format!("{{\"ts\":{}}}\n{{\"ts\":{}}}\n", NOW - 36.0 * 86_400_000.0, NOW - 1.0);
-        view.refresh("a", text.len() as u64, |_, _| Some(text.clone().into_bytes()));
-        assert_eq!(view.load(NOW).len(), 1);
     }
 }

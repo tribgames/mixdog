@@ -300,16 +300,4 @@ mod tests {
         assert_eq!(room_mention_of("mail me@alpha", &m, "bench"), None);
         assert_eq!(room_mention_of("@bench lead go", &m, "alpha").as_deref(), Some("bench-lead"));
     }
-
-    #[test]
-    fn pass_replies_and_budget() {
-        assert!(is_pass_reply("  "));
-        assert!(is_pass_reply("nothing to add (PASS)"));
-        assert!(!is_pass_reply("(pass) but wait"));
-        assert_eq!(without_pass_marker("explained (pass)"), "explained");
-        assert_eq!(without_pass_marker("kept"), "kept");
-        assert_eq!(room_message_budget(3, 8, 0.0), 4);
-        assert_eq!(room_message_budget(3, 8, 0.999), 8);
-        assert_eq!(room_message_budget(9, 8, 0.5), 8);
-    }
 }

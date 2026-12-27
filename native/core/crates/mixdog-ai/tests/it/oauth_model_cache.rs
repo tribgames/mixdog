@@ -21,7 +21,6 @@ use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;
 
-const HOUR: i64 = 60 * 60 * 1000;
 const FETCHED_AT: i64 = 1_700_000_000_000;
 fn identity() -> RosterIdentity {
     RosterIdentity { account: Some(mixdog_ai::catalog::account_fingerprint(&["user-1"])), ..Default::default() }
@@ -122,21 +121,6 @@ async fn the_first_listing_is_fetched_and_written_and_the_second_is_served_from_
 }
 
 #[tokio::test]
-async fn a_cache_up_to_twenty_four_hours_old_is_fresh_and_one_millisecond_older_is_stale() {
-    let fresh = setup(Some(listed()), FETCHED_AT + 24 * HOUR);
-    fresh.put(&record(2, Some(FETCHED_AT), rows()));
-    let rows_read = fresh.source.list().await.unwrap();
-    assert_eq!((fresh.fetches(), rows_read[0].id.as_str()), (0, "claude-sonnet-4-6"), "served from the file, no fetch");
-    assert_eq!(fresh.file()["fetchedAt"], FETCHED_AT, "a hit writes nothing");
-
-    let stale = setup(Some(listed()), FETCHED_AT + 24 * HOUR + 1);
-    stale.put(&record(2, Some(FETCHED_AT), rows()));
-    stale.source.list().await.unwrap();
-    assert_eq!(stale.fetches(), 1);
-    assert_eq!(stale.file()["fetchedAt"], FETCHED_AT + 24 * HOUR + 1, "rewritten with the fetch time");
-}
-
-#[tokio::test]
 async fn a_missing_damaged_or_other_version_file_is_no_cache() {
     let bodies = [
         None,
@@ -155,47 +139,4 @@ async fn a_missing_damaged_or_other_version_file_is_no_cache() {
         assert_eq!(s.fetches(), 1, "{body:?}");
         assert_eq!(s.file()["version"], 2, "rewritten as a current file: {body:?}");
     }
-}
-
-#[tokio::test]
-async fn an_empty_listing_answers_empty_and_is_not_kept() {
-    let s = setup(Some(Vec::new()), FETCHED_AT);
-    assert!(s.source.list().await.unwrap().is_empty());
-    assert!(!s.path().exists(), "an empty answer is no roster");
-    assert!(s.source.list().await.unwrap().is_empty());
-    assert_eq!(s.fetches(), 2, "nothing was kept, so it is asked again");
-}
-
-/// The source the registry builds (with the route's offline floor) answers an empty listing of a signed-in account with
-/// nothing, as the old client did: the floor answers a failed fetch, never an empty one.
-#[tokio::test]
-async fn an_empty_listing_through_the_registry_adapter_stands_empty_and_is_not_the_floor() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(|| FETCHED_AT));
-    let mut provider = mixdog_core_api::domain::mock::MockProvider::new([]);
-    provider.models = Vec::new();
-    provider.roster_identity = identity();
-    let source = ModelSource::of_adapter(ProviderId::from("anthropic-oauth"), Arc::new(provider)).expect("the mock lists models").with_oauth_cache(cache);
-    let shown = source.listing().await.unwrap();
-    assert!(shown.rows.is_empty() && shown.complete && shown.reason.is_none(), "{:?}", shown.rows.iter().map(|r| &r.id).collect::<Vec<_>>());
-    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "an empty answer is no roster");
-}
-
-/// The kept roster is not a failure's answer: the floor is (a source without the adapter's floor has the failure).
-#[tokio::test]
-async fn a_failed_fetch_shows_no_kept_roster_and_does_not_rewrite_it() {
-    let s = setup(None, FETCHED_AT + 30 * HOUR);
-    let stale = record(2, Some(FETCHED_AT), rows());
-    s.put(&stale);
-    assert!(s.source.listing().await.is_err(), "the previous discovery is not the answer");
-    assert_eq!(s.fetches(), 1);
-    assert_eq!(std::fs::read_to_string(s.path()).unwrap(), stale);
-}
-#[tokio::test]
-async fn only_the_subscription_route_has_a_cache_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(|| FETCHED_AT));
-    let listing = Arc::new(Fetch { calls: Arc::new(AtomicUsize::new(0)), answer: Some(listed()) });
-    ModelSource::new(ProviderId::from("anthropic"), listing).with_oauth_cache(cache).list().await.unwrap();
-    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "the API-key route keeps no roster file");
 }

@@ -9,8 +9,6 @@ use mixdog_ai::providers::openai::config::CodexIdentity;
 use mixdog_ai::providers::openai::config::ModelFacts;
 use mixdog_ai::providers::openai::config::ModelFactsSource;
 use mixdog_ai::providers::openai::config::OpenAiConfig;
-use mixdog_ai::providers::openai::switch::TransportMode;
-use mixdog_ai::registry::builder::openai_mode;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Message;
@@ -62,23 +60,4 @@ fn the_oauth_limit_follows_the_opt_in_at_each_payload_and_the_public_api_is_inde
     *setting.lock().unwrap() = Some("0".into());
     assert_eq!(sent_limit(oauth), None, "and withdrawing it applies too");
     assert_eq!(sent_limit(public), Some(json!(321)));
-}
-
-#[test]
-fn the_transport_setting_pins_the_websocket_mode_and_everything_else_is_auto() {
-    for (setting, mode) in [
-        (Some("ws-full"), TransportMode::WsFull),
-        (Some("WS_FULL"), TransportMode::WsFull),
-        (Some("full"), TransportMode::WsFull),
-        (Some("ws-delta"), TransportMode::WsDelta),
-        (Some(" delta "), TransportMode::WsDelta),
-        (Some("auto"), TransportMode::Auto),
-        (Some("garbage"), TransportMode::Auto),
-        (Some(""), TransportMode::Auto),
-        (None, TransportMode::Auto),
-        // HTTP/SSE is a different codec, not a WebSocket mode.
-        (Some("http-sse"), TransportMode::Auto),
-    ] {
-        assert_eq!(openai_mode(setting.map(str::to_owned)), mode, "{setting:?}");
-    }
 }

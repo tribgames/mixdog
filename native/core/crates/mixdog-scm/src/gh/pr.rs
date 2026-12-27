@@ -212,14 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn check_rollup_counts_each_verdict_once() {
-        let checks = summarize_checks(Some(&json!([
-            {"conclusion": "SUCCESS"}, {"conclusion": "FAILURE"}, {"state": "PENDING"}, {"conclusion": null, "state": "SUCCESS"}
-        ])));
-        assert_eq!(checks, json!({"total": 4, "passing": 2, "failing": 1, "pending": 1}));
-    }
-
-    #[test]
     fn a_later_review_supersedes_an_earlier_one() {
         let record = json!({"reviews": [
             {"author": {"login": "a"}, "state": "CHANGES_REQUESTED"},

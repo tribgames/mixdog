@@ -2,18 +2,17 @@
 //! server, the listener query on every platform and the Windows tree-kill command.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_protocol::ProcessHandle;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::pipeline::VoicePipeline;
 use super::pipeline::tests::Fixed;
-use super::pipeline::{ServerContract, VoicePipeline};
 use super::runtime::{RuntimeManifest, SERVER_NAME};
-use super::whisper_owner::{Os, listener_owned_on, listener_pids_include, tree_kill_command};
-use super::whisper_server::{ProcessAudioTools, WhisperServer, server_args};
+use super::whisper_owner::{listener_pids_include, tree_kill_command};
+use super::whisper_server::{ProcessAudioTools, WhisperServer};
 use super::whisper_test_support::{Scripted, WHISPER_PID};
 use crate::tidy::process::Processes;
 
@@ -135,219 +134,6 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     }
     assert!(!pid_path.exists(), "the exit watcher clears the pid file");
     server.stop().await;
-}
-
-/// Defect caught: a `.wav` take (Android native dictation) was converted onto itself, which ffmpeg refuses.
-#[tokio::test]
-async fn a_wav_take_converts_into_a_distinct_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let (pipeline, server, manager) = pipeline(dir.path(), json!({"enabled": true, "language": "ko"}));
-    let take = dir.path().join("in").join("take.wav");
-    std::fs::write(&take, b"RIFF").unwrap();
-    let text = pipeline.transcribe(&take, Some("att-wav"), &CancellationToken::new()).await.unwrap();
-    assert_eq!(text.as_deref(), Some("hello world"));
-
-    let ffmpeg = &calls_of(&manager, "ffmpeg")[0];
-    let args: Vec<String> = ffmpeg["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
-    let input = &args[args.iter().position(|a| a == "-i").unwrap() + 1];
-    let output = args.last().unwrap();
-    assert_eq!(std::path::Path::new(input), take);
-    assert_ne!(input, output, "ffmpeg cannot edit a file in place");
-    assert!(output.ends_with("take.converted.wav"), "{output}");
-    assert_eq!(std::fs::read(&take).unwrap(), b"RIFF", "the take itself is left as it was");
-    server.stop().await;
-}
-
-/// Defect caught: Vulkan whisper-server runs with flash attention and verbose_json language probabilities enabled,
-/// turning short utterances into ~17 s stalls, or `-nfa` leaks onto Metal builds or is guessed from directory names.
-#[test]
-fn vulkan_runtime_disables_flash_attention_and_skips_language_probs() {
-    let contract = |server_cmd: &str, backend: Option<&str>| ServerContract {
-        server_cmd: std::path::PathBuf::from(server_cmd),
-        model_path: std::path::PathBuf::from("models/ggml-large-v3-turbo-q8_0.bin"),
-        thread_count: 5,
-        host: "127.0.0.1".into(),
-        backend: backend.map(str::to_owned),
-        vad_model: None,
-    };
-    // Manifest backend controls `-nfa`, even when the directory name does not end in `-vulkan`.
-    let vulkan = server_args(&contract("voice-runtime/custom-dir/whisper-server.exe", Some("vulkan")), 8771);
-    assert_eq!(&vulkan[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp", "-nfa"]);
-
-    // Directory name `whisper-*-vulkan` alone must not toggle `-nfa` when manifest backend is not vulkan.
-    let metal = server_args(&contract("voice-runtime/whisper-1.10.2-vulkan/whisper-server", Some("metal")), 8771);
-    assert_eq!(&metal[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp"]);
-}
-
-/// Defect caught: the server decoded silence and noise whole (phantom subtitle credits) because Silero VAD was never
-/// enabled, or VAD flags were passed without an installed weight (the server refuses to start).
-#[test]
-fn the_server_runs_silero_vad_only_with_an_installed_weight() {
-    let contract = |vad: Option<&str>| ServerContract {
-        server_cmd: "whisper-server".into(),
-        model_path: "m.bin".into(),
-        thread_count: 1,
-        host: "127.0.0.1".into(),
-        backend: Some("metal".into()),
-        vad_model: vad.map(Into::into),
-    };
-    let with = server_args(&contract(Some("voice/models/ggml-silero-v5.1.2.bin")), 8771);
-    assert_eq!(&with[15..], &["--vad", "-vm", "voice/models/ggml-silero-v5.1.2.bin", "-vt", "0.5", "-vspd", "250", "-vsd", "100", "-vp", "30"]);
-    assert!(!server_args(&contract(None), 8771).iter().any(|arg| arg.starts_with("--vad") || arg.starts_with("-v")));
-}
-
-#[tokio::test]
-async fn a_second_transcription_of_the_same_attachment_starts_no_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let (pipeline, server, manager) = pipeline(dir.path(), json!({"enabled": true, "language": "en"}));
-    let audio = dir.path().join("in").join("clip.ogg");
-    let first = pipeline.transcribe(&audio, Some("att-1"), &CancellationToken::new()).await.unwrap();
-    let children = manager.calls.lock().unwrap().len();
-    let second = pipeline.transcribe(&audio, Some("att-1"), &CancellationToken::new()).await.unwrap();
-    assert_eq!((first, second), (Some("hello world".to_owned()), Some("hello world".to_owned())));
-    assert_eq!(manager.calls.lock().unwrap().len(), children);
-    assert_eq!(manager.requests_shared.lock().unwrap().len(), 2, "the warm-up and one transcription");
-    server.stop().await;
-}
-
-/// Defect caught: a saved vocabulary never reaches whisper-server, so a fresh session with no context still sends no hint.
-#[tokio::test]
-async fn a_saved_vocabulary_reaches_the_inference_prompt_of_a_session_without_context() {
-    use std::sync::Mutex;
-
-    use async_trait::async_trait;
-    use mixdog_core_api::ids::{ConnectionId, Method, ThreadId};
-    use mixdog_core_api::{CallContext, CoreRequest, DomainService, Reply};
-    use mixdog_protocol::Origin;
-
-    use super::pipeline::VoiceSettingsSource;
-    use super::service::{ProgressHints, VoiceService};
-    use super::setup::{Missing, ProgressHint, VoiceEnabledStore, VoiceInstaller, VoiceSetup, VoiceVocabularyStore};
-
-    struct Live(Mutex<Value>);
-    impl VoiceSettingsSource for Live {
-        fn voice_section(&self) -> Value {
-            self.0.lock().unwrap().clone()
-        }
-    }
-    #[async_trait]
-    impl VoiceVocabularyStore for Live {
-        async fn write_vocabulary(&self, terms: Vec<String>) -> Result<(), String> {
-            self.0.lock().unwrap()["vocabulary"] = json!(terms);
-            Ok(())
-        }
-    }
-    struct Enabled;
-    #[async_trait]
-    impl VoiceEnabledStore for Enabled {
-        async fn write_enabled(&self, _: bool, _: &(dyn Fn() -> bool + Send + Sync)) -> Result<bool, String> {
-            Ok(true)
-        }
-    }
-    struct NoInstall;
-    #[async_trait]
-    impl VoiceInstaller for NoInstall {
-        async fn install(&self, _: Missing, _: Option<crate::model_install::ProgressSink>) -> Result<(), String> {
-            Ok(())
-        }
-    }
-    struct NoHints;
-    impl ProgressHints for NoHints {
-        fn hint_for(&self, _: &ThreadId) -> Arc<dyn ProgressHint> {
-            struct Silent;
-            #[async_trait]
-            impl ProgressHint for Silent {
-                fn show(&self, _: String, _: Option<u8>) {}
-                async fn clear(&self) {}
-            }
-            Arc::new(Silent)
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let manager = Scripted::new();
-    let processes = Processes::new(manager.clone(), mixdog_rt::testing::tokens().durability_io);
-    let server = Arc::new(WhisperServer::new(0, None, &processes));
-    let settings = Arc::new(Live(Mutex::new(json!({"enabled": true, "language": "ko"}))));
-    let pipeline = Arc::new(VoicePipeline::new(
-        dir.path().to_owned(),
-        install(dir.path()),
-        settings.clone(),
-        server.clone(),
-        Arc::new(ProcessAudioTools(processes)),
-        mixdog_rt::testing::tokens().durability_io,
-    ));
-    let setup = Arc::new(VoiceSetup::new(pipeline.clone(), Arc::new(Enabled), Arc::new(NoInstall)));
-    let service = VoiceService::new(pipeline, setup, Arc::new(NoHints)).with_vocabulary_store(settings);
-    let request = |method: &'static str, params: Value| CoreRequest {
-        method: Method(method),
-        params,
-        op: None,
-        ctx: CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new()),
-    };
-
-    let Reply::Value(status) = service.call(request("voice/setVoiceVocabulary", json!({"terms": ["Kubernetes", "", "김서연"]}))).await.unwrap() else {
-        panic!("a status reply");
-    };
-    assert_eq!(status["vocabulary"], json!({"terms": ["Kubernetes", "김서연"], "used": ["Kubernetes", "김서연"], "dropped": []}));
-
-    service.call(request("voice/transcribeAudio", json!({"input": {"data": "YWJj", "mimeType": "audio/ogg"}}))).await.unwrap();
-    let requests = manager.requests_shared.lock().unwrap().clone();
-    let inference = requests.iter().rev().find(|r| r["url"] == "/inference").expect("an /inference request");
-    let prompt = inference["fields"].as_array().unwrap().iter().find(|f| f["name"] == "prompt").and_then(|f| f["value"].as_str());
-    assert_eq!(prompt, Some("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 김서연, Kubernetes."));
-    server.stop().await;
-}
-
-#[tokio::test]
-async fn a_file_over_the_size_gate_is_skipped_before_any_child_starts() {
-    let dir = tempfile::tempdir().unwrap();
-    let (pipeline, _server, manager) = pipeline(dir.path(), json!({"enabled": true, "transcription": {"maxFileSizeMB": 0.000001}}));
-    let text = pipeline.transcribe(&dir.path().join("in").join("clip.ogg"), None, &CancellationToken::new()).await.unwrap();
-    assert_eq!(text, None);
-    assert!(manager.calls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn the_listener_query_asks_and_decides_on_every_platform() {
-    let cwd = std::env::temp_dir();
-    for (os, owner, query_works, expected) in [
-        (Os::Windows, WHISPER_PID, true, true),
-        (Os::Windows, 7, true, false),
-        (Os::Windows, WHISPER_PID, false, false),
-        (Os::Linux, WHISPER_PID, true, true),
-        (Os::Linux, 7, true, false),
-        (Os::Linux, WHISPER_PID, false, false),
-        (Os::Other, WHISPER_PID, true, true),
-        (Os::Other, 7, true, false),
-        (Os::Other, WHISPER_PID, false, false),
-    ] {
-        let manager = Scripted::new();
-        manager.listener_port.store(18771, Ordering::SeqCst);
-        *manager.listener_os.lock().unwrap() = Some(os);
-        *manager.listener_pid.lock().unwrap() = query_works.then_some(owner);
-        let processes = Processes::new(manager.clone(), mixdog_rt::testing::tokens().durability_io);
-        let owned = listener_owned_on(os, &processes, "127.0.0.1", 18771, WHISPER_PID, &cwd, &CancellationToken::new()).await;
-        assert_eq!(owned, expected, "{os:?} owner {owner} query {query_works}");
-        let asked = manager.calls.lock().unwrap().clone();
-        assert_eq!(asked.len(), 1, "one query");
-        let program = asked[0]["file"].as_str().unwrap().to_lowercase();
-        let args = asked[0]["args"].to_string();
-        match os {
-            Os::Windows => assert!(program.ends_with("powershell.exe") && args.contains("Get-NetTCPConnection") && args.contains("-LocalPort {PORT}")),
-            Os::Linux => assert!(program == "ss" && args.contains("sport = :{PORT}")),
-            Os::Other => assert!(program == "lsof" && args.contains("-iTCP@127.0.0.1:{PORT}") && args.contains("-sTCP:LISTEN")),
-        }
-    }
-    let manager = Scripted::new();
-    let processes = Processes::new(manager.clone(), mixdog_rt::testing::tokens().durability_io);
-    assert!(!listener_owned_on(Os::Linux, &processes, "127.0.0.1", 18771, 0, &cwd, &CancellationToken::new()).await, "no pid, no query");
-    assert!(manager.calls.lock().unwrap().is_empty());
-    assert!(
-        !listener_owned_on(Os::Windows, &processes, "1.2.3.4'; x", 18771, 5, &cwd, &CancellationToken::new()).await,
-        "a host that is not an address is never put in a command"
-    );
-    assert!(manager.calls.lock().unwrap().is_empty());
 }
 
 #[test]

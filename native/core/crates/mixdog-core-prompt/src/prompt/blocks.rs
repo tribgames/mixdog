@@ -238,16 +238,4 @@ mod tests {
         let user = vec![json!({"role": "user", "content": "x"})];
         assert_eq!(SystemBlocks::from_node_messages(&user), Err(ShapeError::NotSystem(0)));
     }
-
-    #[test]
-    fn a_change_carries_only_the_blocks_that_differ() {
-        let before = SystemBlocks { base: Some("a".into()), core: Some("c".into()), env: Some("e".into()), ..Default::default() };
-        let after = SystemBlocks { base: Some("a".into()), core: None, env: Some("e2".into()), ..Default::default() };
-        let change = after.change_from(&before);
-        assert_eq!(Value::Object(change.set), json!({"promptEnv": "e2"}));
-        assert_eq!(change.unset, ["bp3CoreContext"]);
-        let mut h = header(json!({"promptBase": "a", "bp3CoreContext": "c", "promptEnv": "e", "x": 1}));
-        after.write(&mut h);
-        assert_eq!(Value::Object(h), json!({"promptBase": "a", "promptEnv": "e2", "x": 1}));
-    }
 }

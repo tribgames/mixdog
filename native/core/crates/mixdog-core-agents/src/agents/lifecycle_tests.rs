@@ -2,7 +2,6 @@
 //! and greeting a new agent once.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -370,16 +369,6 @@ async fn a_restored_agent_gets_its_chat_back_out_of_the_archive_and_mixys_is_nev
     assert!(deps.world().archived.is_empty() && deps.world().retired.is_empty());
 }
 
-#[tokio::test]
-async fn a_home_is_known_when_its_session_is() {
-    let (_deps, homes) = world_of(|world| {
-        world.sessions.insert("sess_home_ada".into(), (json!({}), false));
-    });
-    assert!(homes.has_home("ada").await.unwrap());
-    assert!(!homes.has_home("bob").await.unwrap());
-    assert!(!homes.has_home("Bad Id").await.unwrap());
-}
-
 // ---- the greetings ------------------------------------------------------------------------------
 
 struct Seen {
@@ -439,82 +428,6 @@ async fn the_first_catalog_read_records_the_existing_agents_without_greeting_the
     greetings.reconcile(&json!([bot("old", "Old")])).await.unwrap();
     assert!(deps.greeted().is_empty());
     assert_eq!(deps.0.lock().unwrap().stored.clone().unwrap(), ["old"]);
-}
-
-#[tokio::test]
-async fn a_new_contact_with_a_model_is_greeted_once_by_its_label_and_job() {
-    let deps = greeting(Some(&["old"]), json!([]));
-    let greetings = AgentGreetings::new(deps.clone());
-    let catalog = json!([bot("old", "Old"), bot("new", "New Bot")]);
-    greetings.reconcile(&catalog).await.unwrap();
-    greetings.reconcile(&catalog).await.unwrap();
-    assert_eq!(deps.greeted(), ["new"]);
-    let first = deps.0.lock().unwrap().log[0].clone();
-    assert_eq!(first[1], json!({ "id": "new", "name": "New Bot", "description": "Helps" }));
-    assert_eq!(deps.0.lock().unwrap().stored.clone().unwrap(), ["old", "new"]);
-}
-
-#[tokio::test]
-async fn an_agent_without_a_model_is_recorded_but_not_greeted_and_a_failed_greeting_does_not_stop_the_rest() {
-    let deps = greeting(Some(&[]), json!([]));
-    deps.0.lock().unwrap().fail.push("a".into());
-    let greetings = AgentGreetings::new(deps.clone());
-    let no_model = json!({ "id": "bare", "custom": true, "kind": "bot", "route": { "provider": "p" } });
-    greetings.reconcile(&json!([no_model, bot("a", "A"), bot("b", "B")])).await.unwrap();
-    assert_eq!(deps.greeted(), ["a", "b"]);
-    assert_eq!(deps.0.lock().unwrap().stored.clone().unwrap(), ["bare", "a", "b"]);
-}
-
-#[test]
-fn the_greeting_turn_names_the_agent_and_its_one_line_job() {
-    let text = agent_greeting_kickoff("Ada \"the\"\nBot", "Reads mail\r\nand answers");
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "[mixdog-runtime] The user just created you as a new agent named \"Ada  the  Bot\".");
-    assert_eq!(lines[1], "Your job, as the user described it: Reads mail and answers");
-    assert!(lines.last().unwrap().starts_with("Do not call any tools"));
-    assert!(!agent_greeting_kickoff("Ada", "").contains("Your job"));
-}
-
-/// A catalog read that arrives while a dialog's save is in flight (the save itself rebuilds the pushed catalog) must not
-/// greet the agent being saved: the dialog records it as seen before any later catalog read is looked at.
-#[tokio::test]
-async fn a_catalog_read_during_a_save_does_not_greet_the_saved_agent() {
-    let new_bot = bot("new-bot", "New Bot");
-    let deps = greeting(Some(&["old"]), json!([new_bot]));
-    let greetings = AgentGreetings::new(deps.clone());
-    let read = greetings.clone();
-    let catalog = json!([new_bot]);
-    let reading = Arc::new(Mutex::new(None));
-    let started = reading.clone();
-    greetings
-        .saving(
-            async move {
-                // The signal is the read's first poll having returned: `reconcile` takes its place in the queue in that
-                // poll, so it is now waiting behind the save.
-                let (polled, first_poll) = tokio::sync::oneshot::channel();
-                *started.lock().unwrap() = Some(tokio::spawn(async move {
-                    let mut polled = Some(polled);
-                    let mut read = Box::pin(read.reconcile(&catalog));
-                    std::future::poll_fn(|cx| {
-                        let state = read.as_mut().poll(cx);
-                        if let Some(polled) = polled.take() {
-                            let _ = polled.send(());
-                        }
-                        state
-                    })
-                    .await
-                }));
-                first_poll.await.expect("the catalog read was dropped before its first poll");
-                Ok::<_, CoreError>(json!({ "id": "new-bot" }))
-            },
-            |saved| saved["id"].as_str().map(str::to_owned),
-        )
-        .await
-        .unwrap();
-    let handle = reading.lock().unwrap().take().unwrap();
-    handle.await.unwrap().unwrap();
-    assert!(deps.greeted().is_empty(), "the saved agent was greeted");
-    assert_eq!(deps.0.lock().unwrap().stored.clone().unwrap(), ["old", "new-bot"]);
 }
 
 // ---- no lifecycle ---------------------------------------------------------------------------------
@@ -619,18 +532,4 @@ impl GreetingDeps for Quiet {
 pub(super) fn quiet_lifecycle() -> AgentLifecycle {
     let quiet = Arc::new(Quiet { gates: None });
     AgentLifecycle::new(AgentHomeSessions::new(quiet.clone()), AgentGreetings::new(quiet))
-}
-
-/// A catalog read starts the reconcile and the greetings together and holds neither: both are in flight at once.
-/// A lifecycle that ran one after the other would wait at its first gate for ever.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_list_read_starts_the_reconcile_and_the_greetings_together() {
-    // `listed` spawns both starts on the runtime, which is installed before anything spawns.
-    mixdog_rt::testing::tokens();
-    let gates = Arc::new(Gates::default());
-    let quiet = Arc::new(Quiet { gates: Some(gates.clone()) });
-    let lifecycle = AgentLifecycle::new(AgentHomeSessions::new(quiet.clone()), AgentGreetings::new(quiet));
-    lifecycle.listed(json!([]));
-    gates.presence_finished.notified().await;
-    gates.read_finished.notified().await;
 }

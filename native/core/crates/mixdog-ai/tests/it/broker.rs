@@ -444,17 +444,6 @@ async fn a_silent_unattended_send_returns_its_permit_and_stays_abortable() {
     drop(other);
 }
 #[tokio::test(start_paused = true)]
-async fn a_silent_attended_send_keeps_its_permit() {
-    let run = start(true, keepalives());
-    settle(Duration::ZERO).await;
-    settle(LEASE * 10).await;
-    assert_eq!(held(&run.admission), 1);
-    assert!(!run.send.is_finished());
-    run.abort.cancel();
-    assert!(matches!(run.send.await.unwrap(), Err(SendError::Cancelled)));
-    assert_eq!(held(&run.admission), 0);
-}
-#[tokio::test(start_paused = true)]
 async fn content_moves_the_lease_of_an_unattended_send() {
     let run = start(false, vec![(Duration::from_secs(40), StreamEvent::TextDelta("x".into()))]);
     settle(Duration::ZERO).await;

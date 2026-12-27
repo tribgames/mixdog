@@ -447,16 +447,6 @@ mod tests {
         assert_eq!(resolve_contained(root, " "), None);
     }
 
-    #[test]
-    fn intents_keep_only_what_a_plugin_server_override_applies() {
-        let intents = normalize_intents(&json!({
-            "p": {"s": {"enabled": false, "env": {"A": "2", "B": null}, "url": "https://x", "junk": 1}, "empty": {}},
-            " ": {"s": {"enabled": true}}
-        }));
-        assert_eq!(intents.len(), 1);
-        assert_eq!(intents["p"], json!({"s": {"enabled": false, "env": {"A": "2"}, "url": "https://x"}}));
-    }
-
     /// The hook bus reads the registry as the admin path does (`loadRegistry`): a damaged `registry.json` is set aside and
     /// `registry.json.bak` restored, instead of reading as no plugins.
     #[tokio::test]

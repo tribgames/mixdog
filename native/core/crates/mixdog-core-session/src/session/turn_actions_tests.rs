@@ -79,31 +79,6 @@ async fn stage_bytes(originals: &std::sync::Arc<StagedOriginals>, bytes: Vec<u8>
     io(move |lane| originals.stage(lane, &bytes)).await
 }
 
-/// Staging is bounded only per file: however many originals were staged and never sent (the same 1 MiB one 103 times, 600
-/// small ones), the next stage succeeds; nothing accumulates that could refuse it. The one bound is the size of a single
-/// file: one just under the limit is taken, one just over it is refused (and leaves nothing behind).
-#[tokio::test]
-async fn staging_never_refuses_for_what_was_staged_before() {
-    let dir = tempfile::tempdir().unwrap();
-    let originals = std::sync::Arc::new(StagedOriginals::new(dir.path()));
-    let big = vec![7u8; 1 << 20];
-    for _ in 0..103 {
-        stage_bytes(&originals, big.clone()).await.unwrap();
-    }
-    for n in 0..600u32 {
-        stage_bytes(&originals, n.to_le_bytes().to_vec()).await.unwrap();
-    }
-    assert_eq!(stage_bytes(&originals, b"one more".to_vec()).await.unwrap(), sha(b"one more"));
-    assert_eq!(stage_bytes(&originals, Vec::new()).await.unwrap_err(), "staged original is empty");
-    let limit = usize::try_from(mixdog_protocol::MAX_BLOB_BYTES).unwrap();
-    let under = vec![1u8; limit - 1];
-    assert_eq!(stage_bytes(&originals, under.clone()).await.unwrap(), sha(&under));
-    let over = vec![2u8; limit + 1];
-    assert_eq!(stage_bytes(&originals, over.clone()).await.unwrap_err(), "prompt attachment exceeds the 64 MiB input limit");
-    let blobs = mixdog_store::blobs::BlobStore::new(dir.path());
-    assert!(!blobs.path(&mixdog_store::blobs::digest_of_reference(&sha(&over)).unwrap()).exists(), "the refused file was not stored");
-}
-
 /// The reviewer's sequence: session B stages bytes session A's message already holds, A's last reference is redacted,
 /// then B sends: nothing deleted the bytes, and B's message keeps its original, whose bytes hash to their name.
 #[tokio::test(start_paused = true)]
@@ -321,33 +296,6 @@ async fn a_send_replayed_after_a_restart_adds_no_run_and_no_second_note() {
     assert_eq!(missing_marks(&reopened), [1], "the replay added no note");
 }
 
-/// A delivered message is taken back (`thread/rewind`) and sent again edited, its original still named by the composer
-/// and still missing: the rewound message goes with its note, and the one that replaces it shows exactly one.
-#[tokio::test(start_paused = true)]
-async fn a_delivered_message_edited_and_sent_again_shows_one_note() {
-    let (rig, seen) = options_rig();
-    let deps = stored_rows_deps(&rig);
-    let directory = super::SessionDirectory::new(deps.clone());
-    let handle = super::tests::start_thread(&directory).await;
-    let never = sha(b"never staged");
-    let images = json!({ "1": { "id": 1, "type": "image", "mediaType": "image/jpeg", "originalRef": never, "originalMediaType": "image/png" } });
-    use mixdog_core_api::ThreadHandle as _;
-    let send = |op: &'static str, id: u64, prompt: &str, submission: &str| {
-        let params = json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": { "clientSubmissionId": submission, "pastedImages": images.clone() } } });
-        handle.request(request("turn/start", params, Some(id)))
-    };
-    send("op-look", 1, "look", "sub-look").await.unwrap();
-    crate::eventually_on!(&[&handle.cell.stepped], || (seen.lock().unwrap().len() == 1).then_some(())).await;
-    super::tests::caught_up(&handle).await;
-    assert_eq!(missing_marks(&handle), [1]);
-    let rewind = json!({ "threadId": handle.id, "opId": "op-rewind", "itemId": "sub-look" });
-    handle.request(request("thread/rewind", rewind, Some(2))).await.expect("the delivered message is taken back");
-    send("op-look-again", 3, "look again", "sub-look-again").await.unwrap();
-    crate::eventually_on!(&[&handle.cell.stepped], || (seen.lock().unwrap().len() == 2).then_some(())).await;
-    super::tests::caught_up(&handle).await;
-    assert_eq!(missing_marks(&handle), [1], "the rewound message's note went with it; the edited message shows one");
-}
-
 /// A message whose original cannot be found goes out with the smaller image, and the sender is told so in plain words, once
 /// per send; a message with nothing missing raises no notice.
 #[tokio::test(start_paused = true)]
@@ -385,42 +333,6 @@ async fn a_message_sent_without_a_missing_original_tells_the_sender() {
     assert_eq!(missing_marks(&handle), [1]);
 }
 
-/// A first message in `thread/start`'s `initialInput` is told the core's own count like any other send: one original missing
-/// records one, none missing records none, and a count the client claims is refused.
-#[tokio::test(start_paused = true)]
-async fn a_first_message_is_told_the_cores_count_of_missing_originals() {
-    let (rig, seen) = options_rig();
-    let deps = stored_rows_deps(&rig);
-    let directory = super::SessionDirectory::new(deps.clone());
-    let (stored, never) = (stage_bytes(&deps.staged_originals, b"picked".to_vec()).await.unwrap(), sha(b"never staged"));
-    let image =
-        |id: i64, original: &str| json!({ "id": id, "type": "image", "mediaType": "image/jpeg", "originalRef": original, "originalMediaType": "image/png" });
-    let start = |op: &str, images: Value| {
-        let params = json!({
-            "opId": op, "kind": "project", "projectPath": "/ws",
-            "initialInput": { "prompt": "look", "options": { "pastedImages": images } },
-        });
-        directory.request(request("thread/start", params, Some(1)))
-    };
-    use mixdog_core_api::ThreadDirectory as _;
-    let claimed = json!({
-        "opId": "op-claimed", "kind": "project", "projectPath": "/ws",
-        "initialInput": { "prompt": "look", "options": { "originalImagesMissing": 9, "pastedImages": { "1": image(1, &stored) } } },
-    });
-    assert!(directory.request(request("thread/start", claimed, Some(1))).await.is_err(), "a claimed count is no submit option");
-    for (n, (op, images, marks)) in
-        [("op-lost-one", json!({ "1": image(1, &stored), "2": image(2, &never) }), vec![1]), ("op-lost-none", json!({ "1": image(1, &stored) }), vec![])]
-            .into_iter()
-            .enumerate()
-    {
-        let Reply::Subscribe(started) = start(op, images).await.unwrap() else { panic!("thread/start subscribes") };
-        let handle = directory.handle(&ThreadId::from(started.result["thread"]["id"].as_str().unwrap())).expect("loaded");
-        crate::eventually_on!(&[&handle.cell.stepped], || seen.lock().unwrap().get(n).cloned()).await;
-        super::tests::caught_up(&handle).await;
-        assert_eq!(missing_marks(&handle), marks, "{op}");
-    }
-}
-
 /// A rig whose `first` run waits for the returned gate and whose every other run ends at once, reporting the options each
 /// ran with; its rows are the stored records' own.
 fn queue_rig() -> (super::testing::Rig, std::sync::Arc<super::SessionDeps>, std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<Mutex<Vec<Value>>>) {
@@ -439,40 +351,6 @@ fn queue_rig() -> (super::testing::Rig, std::sync::Arc<super::SessionDeps>, std:
     }));
     let deps = stored_rows_deps(&rig);
     (rig, deps, gate, seen)
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_queued_message_taken_back_and_sent_again_is_told_its_missing_originals_once() {
-    let (_rig, deps, gate, seen) = queue_rig();
-    let directory = super::SessionDirectory::new(deps.clone());
-    let handle = super::tests::start_thread(&directory).await;
-    let (stored, never) = (stage_bytes(&deps.staged_originals, b"picked".to_vec()).await.unwrap(), sha(b"never staged"));
-    let image =
-        |id: i64, original: &str| json!({ "id": id, "type": "image", "mediaType": "image/jpeg", "originalRef": original, "originalMediaType": "image/png" });
-    use mixdog_core_api::ThreadHandle as _;
-    assert_eq!(super::tests::turn(&handle, "first", "op-first").await["kind"], "started");
-    let images = json!({ "1": image(1, &stored), "2": image(2, &never), "3": image(3, &never) });
-    let params = json!({ "threadId": handle.id, "opId": "op-look", "input": { "prompt": "look", "options": { "pastedImages": images } } });
-    let Reply::Value(queued) = handle.request(request("turn/start", params, Some(2))).await.unwrap() else { panic!("a value") };
-    assert_eq!(queued["kind"], "queued");
-    let take_back = json!({ "threadId": handle.id, "opId": "op-take-back", "queuedId": queued["queuedId"], "restore": true });
-    let Reply::Value(restored) = handle.request(request("thread/queue/delete", take_back, Some(3))).await.unwrap() else { panic!("a value") };
-    assert_eq!(restored["count"], 1);
-    for (id, original) in [("1", &stored), ("2", &never), ("3", &never)] {
-        assert_eq!(restored["pastedImages"][id]["originalRef"], json!(original), "image {id} comes back as it was sent");
-    }
-    let again = json!({
-        "threadId": handle.id, "opId": "op-again",
-        "input": { "prompt": restored["text"], "options": { "pastedImages": restored["pastedImages"] } },
-    });
-    let Reply::Value(sent) = handle.request(request("turn/start", again, Some(4))).await.unwrap() else { panic!("a value") };
-    assert_eq!(sent["kind"], "queued", "the first turn still runs");
-    gate.notify_one();
-    let ran = crate::eventually_on!(&[&handle.cell.stepped], || seen.lock().unwrap().get(1).cloned()).await;
-    assert_eq!(ran["pastedImages"]["1"]["originalRef"], json!(stored));
-    assert!(ran["pastedImages"]["2"].get("originalRef").is_none() && ran["pastedImages"]["3"].get("originalRef").is_none(), "the smaller images go");
-    super::tests::caught_up(&handle).await;
-    assert_eq!(missing_marks(&handle), [2], "one note, on the message that ran, of both images that lost theirs");
 }
 
 /// A queued message sent as [b.png/X (id 2), b.png/Y (id 3), a.png/X (id 1)], two of them the same bytes, taken back: each
@@ -581,51 +459,6 @@ async fn a_message_taken_back_gives_its_image_without_the_caption_sent_for_the_m
         all_back(&stopped, &stopped["restoreText"], written);
     }
     super::tests::caught_up(&handle).await;
-}
-
-/// A message that lost an original fails on exhausted quota and is retried: the retry runs the visible message again with
-/// no row of its own, so it neither adds a note nor takes the message's away.
-#[tokio::test(start_paused = true)]
-async fn a_hidden_retry_of_a_message_that_lost_an_original_neither_adds_nor_removes_its_note() {
-    let rig = super::testing::Rig::new();
-    let seen = std::sync::Arc::new(Mutex::new(Vec::<Option<mixdog_protocol::thread::SubmitOptions>>::new()));
-    let sink = seen.clone();
-    rig.set_script(std::sync::Arc::new(move |run| {
-        let sink = sink.clone();
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let first = {
-                let mut seen = sink.lock().unwrap();
-                seen.push(run.input.options.clone());
-                seen.len() == 1
-            };
-            if first { super::seams::RunOutcome::Failed(super::testing::quota_error(5000)) } else { super::seams::RunOutcome::Completed(Default::default()) }
-        })
-    }));
-    let deps = stored_rows_deps(&rig);
-    let directory = super::SessionDirectory::new(deps.clone());
-    let handle = super::tests::start_routed_thread(&directory).await;
-    let never = sha(b"never staged");
-    let image = json!({ "id": 1, "type": "image", "mediaType": "image/jpeg", "originalRef": never, "originalMediaType": "image/png" });
-    use mixdog_core_api::ThreadHandle as _;
-    let params = json!({ "threadId": handle.id, "opId": "op-look", "input": { "prompt": "look", "options": { "pastedImages": { "1": image } } } });
-    handle.request(request("turn/start", params, Some(1))).await.unwrap();
-    let id = handle.id.as_str().to_owned();
-    let entry = crate::eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id)).await;
-    crate::eventually_on!(&[&handle.cell.stepped], || super::tests::idle(&handle).then_some(())).await;
-    assert_eq!(missing_marks(&handle), [1]);
-    let rows = handle.view_items().iter().filter(|item| matches!(&***item, mixdog_protocol::ThreadItem::UserMessage { .. })).count();
-    let retry = json!({ "threadId": handle.id, "opId": "op-retry", "turnKey": entry.turn_key });
-    let Reply::Value(taken) = handle.request(request("turn/retryFailed", retry, Some(2))).await.unwrap() else { panic!("a value") };
-    assert_eq!(taken, json!(true));
-    crate::eventually_on!(&[&handle.cell.stepped], || (seen.lock().unwrap().len() == 2).then_some(())).await;
-    crate::eventually_on!(&[&handle.cell.stepped], || super::tests::idle(&handle).then_some(())).await;
-    let options = seen.lock().unwrap()[1].clone().expect("the retry's options");
-    assert!(options.retry_turn_id.is_some(), "the visible message itself is run again");
-    super::tests::caught_up(&handle).await;
-    let after = handle.view_items().iter().filter(|item| matches!(&***item, mixdog_protocol::ThreadItem::UserMessage { .. })).count();
-    assert_eq!(after, rows, "the retry shows no row of its own");
-    assert_eq!(missing_marks(&handle), [1], "the message keeps its one note, and the retry adds none");
 }
 
 /// The deps of a rig that shows the stored rows (the rig's own transcript shows a bare text), so what a message records

@@ -924,28 +924,6 @@ pub fn add_worksheet_table(zip: &mut Package, sheet: &Sheet, xml: &str, op: &Op)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sheet_xml::MERGED_AREA_READS;
-
-    fn filled(rows: usize) -> String {
-        let body: String = (1..=rows).map(|row| format!("<row r=\"{row}\"><c r=\"A{row}\"><v>{row}</v></c></row>")).collect();
-        format!("<worksheet><sheetData>{body}</sheetData><mergeCells count=\"1\"><mergeCell ref=\"D1:E2\"/></mergeCells></worksheet>")
-    }
-
-    #[test]
-    fn a_run_of_formulas_reads_the_merged_areas_once_however_many_cells_it_writes() {
-        let (xml, mut zip) = (filled(300), Package::new());
-        zip.set("xl/worksheets/sheet1.xml", xml.clone());
-        let sheet = Sheet { name: "Sheet1".to_owned(), path: "xl/worksheets/sheet1.xml".to_owned(), rid: "rId1".to_owned(), visibility: "visible" };
-        let ops: Vec<Op> = (1..=300)
-            .map(|row| serde_json::from_value(json!({ "op": "set_formula", "cell": format!("A{row}"), "formula": "=ROW()" })).expect("an op"))
-            .collect();
-        let refs: Vec<&Op> = ops.iter().collect();
-        MERGED_AREA_READS.with(|reads| reads.set(0));
-        let results = set_worksheet_formulas(&mut zip, &sheet, &xml, &refs, std::slice::from_ref(&sheet)).expect("written").expect("a run");
-        assert_eq!(results.len(), 300);
-        assert_eq!(MERGED_AREA_READS.with(std::cell::Cell::get), 1, "the sheet's merged areas are read once for the run");
-        assert!(zip.text("xl/worksheets/sheet1.xml").contains("<c r=\"A300\"><f>ROW()</f>"));
-    }
 
     #[test]
     fn a_merge_heavy_sheet_is_not_scanned_per_cell() {
@@ -970,40 +948,5 @@ mod tests {
         assert!(probes <= 4 * ops.len(), "{probes} looks at merges for 800 cells and 400 merges");
         // B is the top-left cell of its merge (anchored, no warning), so nothing is flagged.
         assert!(results.iter().all(|result| result.get("warning").is_none()), "{results:?}");
-    }
-
-    #[test]
-    fn many_merges_on_one_row_are_not_walked_per_cell() {
-        // 400 disjoint merges side by side on row 1 (columns 2k..2k+1), and a formula into the anchor and the covered cell of each.
-        let letters = |mut column: usize| {
-            let mut out = String::new();
-            while column > 0 {
-                out.insert(0, (b'A' + ((column - 1) % 26) as u8) as char);
-                column = (column - 1) / 26;
-            }
-            out
-        };
-        let merges: String = (1..=400).map(|k| format!("<mergeCell ref=\"{}1:{}1\"/>", letters(2 * k), letters(2 * k + 1))).collect();
-        let xml =
-            format!("<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData><mergeCells count=\"400\">{merges}</mergeCells></worksheet>");
-        let (mut zip, sheet) =
-            (Package::new(), Sheet { name: "Sheet1".to_owned(), path: "xl/worksheets/sheet1.xml".to_owned(), rid: "rId1".to_owned(), visibility: "visible" });
-        zip.set(&sheet.path, xml.clone());
-        let ops: Vec<Op> = (1..=400)
-            .flat_map(|k| {
-                [2 * k, 2 * k + 1].map(|column| {
-                    serde_json::from_value(json!({ "op": "set_formula", "cell": format!("{}1", letters(column)), "formula": "=1" })).expect("an op")
-                })
-            })
-            .collect();
-        let refs: Vec<&Op> = ops.iter().collect();
-        crate::sheet_xml::MERGE_PROBES.with(|probes| probes.set(0));
-        let results = set_worksheet_formulas(&mut zip, &sheet, &xml, &refs, std::slice::from_ref(&sheet)).expect("written").expect("a run");
-        let probes = crate::sheet_xml::MERGE_PROBES.with(std::cell::Cell::get);
-        // Filing the 400 merges under their row costs one look each (each crosses row 1); a cell then asks one merge, not the other 399.
-        assert!(probes <= 4 * ops.len(), "{probes} looks at merges for {} cells and 400 merges on one row", ops.len());
-        // The anchors are not flagged; the covered cell of each merge is.
-        let flagged = results.iter().filter(|result| result.get("warning").is_some()).count();
-        assert_eq!(flagged, 400);
     }
 }

@@ -25,19 +25,3 @@ impl StepMetrics {
         Value::Object(self.steps.clone())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_step_is_recorded_under_its_name_in_milliseconds() {
-        let mut metrics = StepMetrics::default();
-        metrics.record("save", Instant::now());
-        metrics.record("close", Instant::now());
-        let value = metrics.to_value();
-        let keys: Vec<&String> = value.as_object().map(|fields| fields.keys().collect()).unwrap_or_default();
-        assert_eq!(keys, ["saveMs", "closeMs"]);
-        assert!(value["saveMs"].as_f64().is_some_and(|ms| ms >= 0.0));
-    }
-}

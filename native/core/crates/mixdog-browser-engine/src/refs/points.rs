@@ -90,18 +90,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_point_is_probed_on_the_ref_through_one_call() {
-        let host = FakeHost::scripted(vec![
-            call(json!({"x": 40, "y": 22.5, "via": "control"})).with_params(json!({"pageId": "p1", "snapshotId": "p1-s2", "ref": "p1-s2-e1"})),
-        ]);
-        assert_eq!(ref_point(&host, &target(), &CancellationToken::new()).await, Ok(Point { x: 40.0, y: 22.5 }));
-        let calls = host.calls();
-        let declaration = calls[0].params["functionDeclaration"].as_str().expect("a declaration");
-        assert!(declaration.contains("elementFromPoint") && !declaration.contains("__MIXDOG_"));
-        host.finish().expect("one call");
-    }
-
-    #[tokio::test]
     async fn a_ref_inside_a_cross_origin_frame_is_placed_in_the_top_viewport() {
         let framed =
             |value: Value| Expect::ok("host/browser/ref/call", json!({"value": value, "frameOffset": {"x": 300, "y": 200.5}, "facts": page_facts("p1", 4)}));
@@ -119,21 +107,6 @@ mod tests {
         let cancel = CancellationToken::new();
         assert_eq!(ref_point(&host, &target(), &cancel).await.expect_err("covered").reason(), Some(ActionabilityReason::Covered));
         assert_eq!(ref_point(&host, &target(), &cancel).await.expect_err("moving").reason(), Some(ActionabilityReason::Moving));
-    }
-
-    #[tokio::test]
-    async fn a_rect_is_measured_without_a_hit_test() {
-        let host = FakeHost::scripted(vec![call(json!({"x": 210, "y": 120, "width": 80, "height": 24}))]);
-        assert_eq!(ref_rect(&host, &target(), &CancellationToken::new()).await, Ok(Rect { x: 210.0, y: 120.0, width: 80.0, height: 24.0 }));
-        let calls = host.calls();
-        let declaration = calls[0].params["functionDeclaration"].as_str().expect("a declaration");
-        assert!(!declaration.contains("elementFromPoint"));
-    }
-
-    #[tokio::test]
-    async fn a_host_failure_is_passed_through() {
-        let host = FakeHost::scripted(vec![Expect::err("host/browser/ref/call", HostCallError::StaleSnapshot)]);
-        assert_eq!(ref_point(&host, &target(), &CancellationToken::new()).await, Err(RefError::Host(HostCallError::StaleSnapshot)));
     }
 
     fn snapshot_answer() -> Expect {

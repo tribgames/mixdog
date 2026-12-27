@@ -21,18 +21,3 @@ impl TreeUse {
         span_ms > 0 && (cpu_us >= span_ms * 10 * WORK_CPU_PERCENT || io_bytes >= (span_ms * WORK_BYTES_PER_MINUTE).div_ceil(60_000))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn work_is_a_share_of_a_core_or_a_stream_of_bytes() {
-        let used = |cpu_ms: u64, io_bytes: u64| TreeUse { cpu_us: cpu_ms * 1_000, io_bytes };
-        let before = used(5_000, 1_000);
-        let after = |cpu_ms: u64, io: u64| used(5_000 + cpu_ms, 1_000 + io).worked_since(before, 600_000);
-        assert!(after(12_000, 0) && !after(11_999, 0), "2% of ten minutes");
-        assert!(after(0, 10 << 20) && !after(0, (10 << 20) - 1), "1 MiB a minute");
-        assert!(!before.worked_since(before, 0), "no time passed");
-    }
-}

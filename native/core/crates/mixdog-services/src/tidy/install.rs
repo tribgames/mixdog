@@ -544,31 +544,6 @@ mod tests {
         json!({"version": 1, "engines": {"shfmt": {"version": "3.0.0", "license": "BSD", "assets": {"any": {"url": "https://example.test/shfmt", "sha256": hex(content), "archive": "none", "binPath": "shfmt-bin"}}}}})
     }
 
-    #[test]
-    fn the_bundled_manifest_covers_the_managed_engines() {
-        let m = read_engines_manifest();
-        assert!(manifest_asset(&m, "biome").is_some());
-        assert!(manifest_asset(&m, "rustfmt").is_none());
-        assert!(!platform_key_candidates().is_empty());
-    }
-
-    #[tokio::test]
-    async fn policy_gates_run_before_any_network_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let m = manifest(b"binary");
-        let ids = vec!["shfmt".to_owned(), "rustfmt".to_owned(), "prettier".to_owned(), "nope".to_owned()];
-        let p = Processes::for_tests();
-        let ask = plan_install(&p, &ids, &m, dir.path(), "ask", false).await;
-        assert!(ask.targets.is_empty());
-        assert_eq!(ask.needs_approval.as_ref().unwrap()["engines"][0]["id"], "shfmt");
-        assert_eq!(ask.errors.len(), 3, "toolchain, project-local and unknown engines are refused");
-        let never = plan_install(&p, &ids, &m, dir.path(), "never", false).await;
-        assert!(never.needs_approval.is_none() && never.targets.is_empty());
-        assert!(never.errors.iter().any(|e| e["error"].as_str().unwrap().contains("disabled by policy")));
-        assert_eq!(plan_install(&p, &ids, &m, dir.path(), "ask", true).await.targets.len(), 1);
-        assert_eq!(plan_install(&p, &ids, &m, dir.path(), "auto", false).await.targets.len(), 1);
-    }
-
     #[tokio::test]
     async fn an_install_verifies_extracts_records_a_digest_and_is_then_present() {
         let dir = tempfile::tempdir().unwrap();

@@ -162,34 +162,6 @@ impl PartialEq for Value {
 }
 
 impl Value {
-    /// The VARIANT type name the call log uses.
-    pub fn type_tag(&self) -> &'static str {
-        match self {
-            Value::Empty => "empty",
-            Value::Null => "null",
-            Value::Bool(_) => "bool",
-            Value::I1(_) => "i1",
-            Value::I2(_) => "i2",
-            Value::I4(_) => "i4",
-            Value::I8(_) => "i8",
-            Value::UI1(_) => "ui1",
-            Value::UI2(_) => "ui2",
-            Value::UI4(_) => "ui4",
-            Value::UI8(_) => "ui8",
-            Value::R4(_) => "r4",
-            Value::R8(_) => "r8",
-            Value::Currency(_) => "cy",
-            Value::Date(_) => "date",
-            Value::Str(_) => "str",
-            Value::Error(_) => "error",
-            Value::Decimal(_) => "decimal",
-            Value::Dispatch(_) => "obj",
-            Value::Unknown(_) => "unknown",
-            Value::Array(_) => "array",
-            Value::Missing => "missing",
-        }
-    }
-
     /// The .NET type name PowerShell prints for the value in an error text.
     pub fn dotnet_type_name(&self) -> &'static str {
         match self {

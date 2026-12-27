@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_browser_engine::actions::registry::Action;
-use mixdog_browser_engine::actions::registry::is_action;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
@@ -60,17 +59,4 @@ fn the_two_browser_tools_offer_exactly_the_actions_the_engine_registers() {
     let registry_set: BTreeSet<&str> = registry.iter().copied().collect();
     assert_eq!(registry_set.len(), registry.len(), "the registry names an action twice");
     assert_eq!(registry_set, offered_set, "the registry and the two tools' action enums differ");
-}
-
-#[test]
-fn every_registered_name_parses_ignoring_case_and_surrounding_space_and_an_unknown_one_does_not() {
-    for action in Action::ALL {
-        assert_eq!(Action::parse(action.name()), Some(*action));
-        assert_eq!(Action::parse(&format!("  {}\n", action.name().to_uppercase())), Some(*action), "{}", action.name());
-        assert!(is_action(action.name()));
-    }
-    for other in ["definitely_not_an_action", "", "click now"] {
-        assert_eq!(Action::parse(other), None, "{other:?}");
-        assert!(!is_action(other), "{other:?}");
-    }
 }

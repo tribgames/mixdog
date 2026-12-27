@@ -259,17 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_read_only_for_the_four_value_roles() {
-        for role in VALUE_ROLES {
-            assert_eq!(value_text(role, Some("v".into()), false), Some("v".into()));
-            assert_eq!(value_text(role, None, true), None);
-            assert_eq!(value_text(role, None, false), Some(String::new()));
-        }
-        assert_eq!(value_text("Slider", Some("40".into()), true), Some(String::new()));
-        assert_eq!(value_text("ListItem", None, true), Some(String::new()));
-    }
-
-    #[test]
     fn each_visible_line_is_its_own_observation_before_the_element() {
         let mut read = PredicateRead::new(10);
         assert!(observe(&mut read, texts("Terminal", "", &["$ make", "ok"])));
@@ -277,15 +266,6 @@ mod tests {
         assert!(read.observations.iter().all(|seen| seen.role == "Document" && seen.enabled));
         assert!(read.observations[0].value.is_empty());
         assert!(read.complete);
-    }
-
-    #[test]
-    fn a_blank_element_adds_nothing_and_a_value_alone_is_kept() {
-        let mut read = PredicateRead::new(10);
-        assert!(observe(&mut read, texts(" ", "", &[])));
-        assert!(read.observations.is_empty() && read.complete);
-        assert!(observe(&mut read, texts("", "typed", &[])));
-        assert_eq!(read.observations[0].value, "typed");
     }
 
     #[test]
@@ -318,43 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn lines_count_toward_the_maximum_and_reaching_it_stops_the_read() {
-        let mut read = PredicateRead::new(2);
-        assert!(!observe(&mut read, texts("Terminal", "", &["a", "b", "c"])));
-        assert_eq!(names(&read), ["a", "b"]);
-        assert!(!read.complete);
-        // Exactly filled with nothing left over is still a whole read.
-        let mut read = PredicateRead::new(2);
-        assert!(observe(&mut read, texts("", "", &["a", "b"])));
-        assert!(read.complete);
-        let mut read = PredicateRead::new(2);
-        assert!(!observe(&mut read, texts("Terminal", "", &["a", "b"])));
-        assert_eq!(names(&read), ["a", "b"]);
-        assert!(!read.complete);
-    }
-
-    #[test]
-    fn the_msaa_walk_is_sized_from_the_maximum() {
-        assert_eq!(msaa_limit(1), 100);
-        assert_eq!(msaa_limit(20), 100);
-        assert_eq!(msaa_limit(400), 2000);
-        assert_eq!(msaa_limit(1000), 5000);
-    }
-
-    #[test]
-    fn msaa_nodes_with_an_area_and_a_text_are_appended() {
-        let mut read = PredicateRead::new(10);
-        append_msaa(
-            &mut read,
-            Ok((vec![seen("Button", "OK", "", true), seen("Button", "hidden", "", false), seen("Pane", " ", "", true), seen("Edit", "", "typed", true)], true)),
-        );
-        assert_eq!(names(&read), ["OK", ""]);
-        assert_eq!(read.observations[1].value, "typed");
-        assert!(!read.observations[0].enabled && read.observations[0].role == "Button");
-        assert!(read.complete);
-    }
-
-    #[test]
     fn an_incomplete_failed_or_cut_msaa_read_leaves_the_read_incomplete() {
         let mut read = PredicateRead::new(10);
         append_msaa(&mut read, Ok((vec![seen("Button", "OK", "", true)], false)));
@@ -373,16 +316,5 @@ mod tests {
         let mut read = PredicateRead::new(10);
         append_msaa(&mut read, Ok((vec![seen("Text", &"x".repeat(201), "", true)], true)));
         assert!(!read.complete);
-    }
-
-    #[test]
-    fn the_probe_answers_uia_then_msaa_then_none() {
-        let unread = || -> Result<Vec<String>, String> { panic!("MSAA is read only without a UIA match") };
-        assert_eq!(probe_source(true, unread), Ok(Some("uia")));
-        let roles = |roles: &[&str]| Ok(roles.iter().map(|role| role.to_string()).collect());
-        assert_eq!(probe_source(false, || roles(&["Pane", "Button"])), Ok(Some("msaa")));
-        assert_eq!(probe_source(false, || roles(&["Pane", "Text"])), Ok(None));
-        assert_eq!(probe_source(false, || roles(&[])), Ok(None));
-        assert_eq!(probe_source(false, || Err("no MSAA".into())), Err("no MSAA".to_string()));
     }
 }

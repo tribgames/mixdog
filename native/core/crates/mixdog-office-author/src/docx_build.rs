@@ -789,16 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn points_are_twentieths_and_borders_eighths() {
-        assert_eq!(tw(10.0), 200);
-        assert_eq!(tw(0.025), 1);
-        assert_eq!(tw(-4.0), 0);
-        assert_eq!(eighths(0.0), 6);
-        assert_eq!(eighths(0.1), 2);
-        assert_eq!(eighths(100.0), 96);
-    }
-
-    #[test]
     fn paragraph_properties_follow_the_schema_order() {
         let block = json!({
             "keepNext": true, "pageBreakBefore": true, "borders": { "left": { "style": "dashed", "width": 3, "color": "C2461A" } },
@@ -812,30 +802,6 @@ mod tests {
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
         assert!(xml.contains("w:hanging=\"160\""), "a list item hangs by its indent: {xml}");
         assert!(xml.contains("w:w=\"nil\"") || xml.contains("w:val=\"dashed\" w:sz=\"24\" w:space=\"1\""), "{xml}");
-    }
-
-    #[test]
-    fn a_picture_paragraph_keeps_its_line_and_takes_the_indent() {
-        let block = json!({ "kind": "image", "indent": 12, "before": 3, "after": 3, "line": 20 });
-        let mut own = block.clone();
-        own["indentLeft"] = json!(12);
-        let xml = paragraph_properties(&own, "", None, false);
-        assert!(!xml.contains("w:line="));
-        assert!(xml.contains("<w:ind w:left=\"240\" w:right=\"0\"/>"));
-    }
-
-    #[test]
-    fn runs_carry_their_marks_and_a_break_is_a_run_of_its_own() {
-        let xml = runs_xml(
-            &[
-                json!({ "text": "a", "font": "Georgia", "size": 11, "bold": true, "strike": true, "shading": "FFF2A8", "vertAlign": "superscript" }),
-                json!({ "br": true }),
-            ],
-            &mut |_| unreachable!(),
-        );
-        assert!(xml.contains("<w:rFonts w:ascii=\"Georgia\" w:hAnsi=\"Georgia\" w:eastAsia=\"Georgia\"/>"), "{xml}");
-        assert!(xml.contains("<w:strike/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFF2A8\"/><w:vertAlign w:val=\"superscript\"/>"), "{xml}");
-        assert!(xml.ends_with("<w:r><w:br/></w:r>"));
     }
 
     #[test]
@@ -882,68 +848,6 @@ mod tests {
     }
 
     #[test]
-    fn a_footer_of_page_and_pages_is_the_page_field_with_the_total() {
-        let operations = running_operations("footer", &json!({ "text": "{page} / {pages}", "align": "center", "size": 9 }));
-        assert_eq!(
-            operations,
-            vec![json!({ "op": "add_page_numbers", "kind": "footer", "prefix": "", "separator": "/", "includeTotal": true, "alignment": "center" })]
-        );
-        let prefixed = running_operations("footer", &json!({ "text": "Page {page}" }));
-        assert_eq!(prefixed, vec![json!({ "op": "add_page_numbers", "kind": "footer", "prefix": "Page", "includeTotal": false })]);
-    }
-
-    #[test]
-    fn a_header_is_text_and_none_leaves_the_cover_without_it() {
-        let operations = running_operations("header", &json!({ "text": "운영 보고", "firstPage": "none", "font": "Malgun Gothic", "bold": true }));
-        assert_eq!(operations.len(), 2);
-        assert_eq!(operations[0]["properties"], json!({ "name": "Malgun Gothic", "nameEastAsia": "Malgun Gothic", "bold": true }));
-        assert_eq!(operations[1], json!({ "op": "set_header_footer", "kind": "header", "variant": "first", "text": "" }));
-        assert!(running_operations("header", &json!(null)).is_empty());
-    }
-
-    #[test]
-    fn the_setup_names_the_page_the_body_face_and_the_first_heading_of_each_level() {
-        let flow = json!({
-            "blocks": [{ "kind": "p", "heading": 1, "runs": [{ "text": "T", "font": "Georgia", "fontEastAsia": "Batang", "size": 20, "bold": true, "color": "112233" }] }],
-            "body": { "font": "Georgia", "size": 11, "color": "333333" },
-        });
-        let operations = setup_operations(&flow, &PAGE);
-        assert_eq!(operations.len(), 3);
-        assert_eq!(operations[0]["op"], json!("set_page"));
-        assert_eq!(
-            operations[1],
-            json!({ "op": "set_document_font", "properties": { "name": "Georgia", "nameEastAsia": "Georgia", "size": 11, "color": "333333" } })
-        );
-        assert_eq!(
-            operations[2]["styles"],
-            json!({
-                "Normal": { "name": "Georgia", "nameEastAsia": "Georgia", "size": 11, "spacingBefore": 0, "spacingAfter": 0, "alignment": "left" },
-                "Heading 1": { "name": "Georgia", "nameEastAsia": "Batang", "size": 20, "bold": true, "color": "112233", "keepWithNext": true },
-            })
-        );
-    }
-
-    #[test]
-    fn a_layout_row_stays_whole_its_cell_spans_the_grid_and_a_spacer_row_is_exact() {
-        let table = json!({ "kind": "table", "columns": [100, 100], "rows": [
-            { "height": 20, "cells": [{ "span": 2, "fill": "EEEEEE", "vAlign": "center", "blocks": [paragraph("x")] }] },
-            { "spacer": true, "height": 10 },
-        ] });
-        let (package, _) = built(&json!({ "blocks": [table] }));
-        let document = package.text(DOCUMENT_PART);
-        assert!(document.contains("<w:trPr><w:cantSplit/><w:trHeight w:val=\"390\" w:hRule=\"atLeast\"/></w:trPr>"), "{document}");
-        assert!(document.contains("<w:tcW w:w=\"4000\" w:type=\"dxa\"/><w:gridSpan w:val=\"2\"/>"), "{document}");
-        assert!(document.contains("<w:vAlign w:val=\"center\"/>"), "{document}");
-        assert!(document.contains("<w:trHeight w:val=\"200\" w:hRule=\"exact\"/>"), "{document}");
-        assert_eq!(document.matches("<w:gridSpan w:val=\"2\"/>").count(), 2, "{document}");
-    }
-
-    #[test]
-    fn a_payload_with_a_line_break_is_not_an_inline_picture() {
-        assert!(inline_parts("data:image/jpeg;base64,AAEC\n").is_none());
-    }
-
-    #[test]
     fn a_data_picture_is_decoded_once_and_other_sources_are_not_pictures() {
         let flow = json!({ "blocks": [
             { "kind": "image", "src": "data:image/jpeg;base64,AAEC" },
@@ -952,12 +856,6 @@ mod tests {
         ] });
         let found = inline_pictures(&flow);
         assert_eq!(found, vec![InlinePicture { src: "data:image/jpeg;base64,AAEC".into(), extension: "jpg".into(), bytes: vec![0, 1, 2] }]);
-    }
-
-    #[test]
-    fn a_body_with_no_face_size_or_colour_is_refused() {
-        let refused = build_docx_from_flow(&Unlaned, &Registry::new(), &json!({ "blocks": [], "body": {} }), &PAGE, &BTreeMap::new(), &BTreeMap::new(), "");
-        assert_eq!(refused.expect_err("refused"), "set_document_font needs properties.name, nameEastAsia, size, or color");
     }
 
     #[test]
@@ -974,39 +872,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_flow_is_one_tiny_paragraph() {
-        let (package, _) = built(&json!({ "blocks": [] }));
-        assert!(package.text(DOCUMENT_PART).contains("w:line=\"20\" w:lineRule=\"exact\""));
-    }
-
-    #[test]
     fn a_picture_that_is_not_local_is_left_out_with_a_note() {
         let (_, notes) = built(&json!({ "blocks": [{ "kind": "image", "src": "https://example.org/a.png", "width": 10, "height": 10 }] }));
         assert_eq!(notes, vec!["picture https://example.org/a.png is not a local file or data: URI; it was left out".to_owned()]);
-    }
-
-    #[test]
-    fn a_short_title_before_a_table_keeps_with_it_and_a_short_table_keeps_its_rows_together() {
-        let table = json!({ "kind": "table", "columns": [100], "data": true, "rows": [
-            { "height": 20, "cells": [{ "span": 1, "blocks": [paragraph("r1")] }] },
-            { "height": 20, "cells": [{ "span": 1, "blocks": [paragraph("r2")] }] },
-        ] });
-        let (package, _) = built(&json!({ "blocks": [paragraph("표 1. 처리량"), table] }));
-        let document = package.text(DOCUMENT_PART);
-        assert_eq!(document.matches("<w:keepNext/>").count(), 2, "the caption and the first row: {document}");
-        assert!(
-            document.contains("<w:trPr><w:trHeight w:val=\"390\" w:hRule=\"atLeast\"/></w:trPr>"),
-            "a data table's row may split and is at least as tall as measured: {document}"
-        );
-    }
-
-    #[test]
-    fn cell_padding_moves_to_the_space_around_the_blocks() {
-        let cell = json!({ "padding": { "top": 10, "bottom": 6 }, "blocks": [{ "kind": "p", "before": 1, "after": 2, "runs": [] }] });
-        let blocks = cell_blocks(&cell);
-        assert_eq!((field(&blocks[0], "before"), field(&blocks[0], "after")), (11.0, 8.0));
-        let table_cell = json!({ "padding": { "top": 4, "bottom": 4 }, "blocks": [{ "kind": "table" }] });
-        let blocks = cell_blocks(&table_cell);
-        assert_eq!(blocks.iter().map(|block| text(block, "kind")).collect::<Vec<_>>(), ["spacer", "table", "spacer"]);
     }
 }

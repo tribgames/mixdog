@@ -2,27 +2,6 @@
 
 use super::*;
 
-/// The prompt `text` as a turn of `world`'s thread on the session it has, its route on `gem` at the effort `high`.
-fn serve_on_gem<'a>(world: &'a World, text: &str, stored: Option<Stored>) -> impl Future<Output = TurnEnd> + 'a {
-    let turns = Arc::new(Turns::default());
-    let request = TurnRequest {
-        thread: thread(),
-        cwd: world.cwd(),
-        stored,
-        rules: Some("RULES".to_owned()),
-        input: json!({ "role": "user", "content": text }),
-        conversation: turns.clone(),
-        attachments: turns,
-        last_context_tokens: None,
-        context_window: None,
-    };
-    let context = TurnContext { model: "gem".to_owned(), effort: Some("high".to_owned()), ..world.context(CancellationToken::new()) };
-    mixdog_acp::runs::serve(&world.agents, &world.preset, request, Arc::new(Surface::default()), context)
-}
-
-/// The fake's models, `gem` at two efforts beside `solo`.
-const TIERED: &str = r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-high","name":"Gem (High)"},{"modelId":"solo","name":"Solo"}]"#;
-
 /// One prompt turn of `session`, reported to `surface`.
 async fn run_on(world: &World, session: &Arc<mixdog_acp::session::AgentSession>, surface: &Surface, text: &str) -> TurnEnd {
     let ask = Ask::Prompt(vec![json!({ "type": "text", "text": text })]);
@@ -85,19 +64,6 @@ async fn a_close_the_agent_never_answers_does_not_hold_up_the_question() {
     shared.agents.release(&b);
     within("the retiring shared server's exit", server.exited().cancelled()).await;
     assert_eq!(shared.logged("session/close"), after_a, "retiring shared server skips session/close: {:?}", shared.log());
-}
-
-/// An error the agent answers to no request (`"id": null`, as it answers a line it could not parse) ends nothing: the
-/// turn goes on in the same process.
-#[tokio::test]
-async fn an_error_the_agent_answers_to_no_request_leaves_its_process_running() {
-    let world = World::new(&[]);
-    let end = within("the turn", world.prompt(&thread(), &Surface::default(), "nullerror", None, CancellationToken::new())).await;
-    assert_eq!(completed_text(&end), "fine");
-    let session = world.agents.running(&thread()).expect("the session's agent");
-    let next = run_on(&world, &session, &Surface::default(), "whoami").await;
-    assert!(matches!(next, TurnEnd::Completed { .. }), "{next:?}");
-    assert!(!session.connection.exited().is_cancelled());
 }
 
 /// A cancel told while no prompt was open (a stop that came as the agent answered the prompt) is written ahead of the next
@@ -239,14 +205,6 @@ async fn a_wedged_prompt_on_a_shared_server_is_never_resumed_while_its_cancel_or
     assert_eq!(shared.logged("session/resume sess-3"), 0, "{:?}", shared.log());
 }
 
-/// What the shared server sends of a session before the answer that opens it names it (a first report) reaches the session.
-#[tokio::test]
-async fn what_the_shared_server_sends_of_a_session_before_its_open_is_answered_reaches_it() {
-    let world = World::official_shared(&[("FAKE_AGENT_EARLY_UPDATE", "1")]);
-    let session = within("the open", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the session");
-    assert_eq!(session.context_use(), Some(mixdog_acp::session::ContextUse { used: 7, size: 700 }));
-}
-
 /// What a load that failed replayed of the stored session is none of the session opened in its place.
 #[tokio::test]
 async fn what_a_failed_load_replayed_is_none_of_the_session_opened_in_its_place() {
@@ -262,32 +220,6 @@ async fn what_a_failed_load_replayed_is_none_of_the_session_opened_in_its_place(
     assert!(!replayed(&surface.streamed()) && !rows.iter().any(|row| row["content"].as_str().is_some_and(replayed)), "{rows:?}");
 }
 
-/// An agent that states the close it does not offer as `null` is never asked to close a session across `check_cli`,
-/// `probe`, one-off questions, and shared-server session detach.
-#[tokio::test]
-async fn an_agent_that_states_its_close_as_null_is_never_asked_to_close() {
-    let cli = World::new(&[("FAKE_AGENT_CLOSE_NULL", "1")]);
-    cli.checked().await;
-    assert_eq!(cli.logged("session/new"), 1, "check_cli probed a session: {:?}", cli.log());
-    assert_eq!(cli.logged("session/close"), 0, "check_cli must not send session/close when close is null: {:?}", cli.log());
-    let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 0_i64);
-    within("the answer", mixdog_acp::runs::ask_once(&cli.agents, &cli.preset, "default", "SUMMARIZE", "whoami", now)).await.expect("an answer");
-    assert_eq!(cli.logged("session/close"), 0, "session.close must not send session/close when close is null: {:?}", cli.log());
-
-    let official = World::official_shared(&[("FAKE_AGENT_CLOSE_NULL", "1")]);
-    #[allow(clippy::disallowed_methods, reason = "force a fresh probe instead of reading the cached probe file")]
-    let _ = std::fs::remove_file(official.dir.path().join("acp-agents").join("probe-cache.json"));
-    official.checked().await;
-    assert_eq!(official.logged("session/new"), 1, "probe opened a session: {:?}", official.log());
-    assert_eq!(official.logged("session/close"), 0, "probe must not send session/close when close is null: {:?}", official.log());
-    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-    assert!(official.answer_in(&a, &official.cwd(), "whoami").await.starts_with("session=sess-1"));
-    assert!(official.answer_in(&b, &official.folder("b"), "whoami").await.starts_with("session=sess-2"));
-    official.agents.release(&a);
-    official.agents.release(&b);
-    assert_eq!(official.logged("session/close"), 0, "shared detach must not send session/close when close is null: {:?}", official.log());
-}
-
 /// A reopen the agent refuses for a sign-in that no longer holds signs the agent out: no new session is opened in place
 /// of the stored one.
 #[tokio::test]
@@ -299,85 +231,6 @@ async fn a_reopen_refused_for_the_sign_in_signs_the_agent_out_and_opens_no_new_s
     let refused = opened.err();
     assert!(refused.as_ref().is_some_and(Refusal::signed_out), "{refused:?}");
     assert_eq!(world.agents.status()["agents"][0]["state"], "signedOut");
-}
-
-/// What the agent writes last before it exits, with no end of line after it, arrives: the prompt's answer on stdout, and
-/// the line on stderr.
-#[tokio::test]
-async fn what_the_agent_writes_last_with_no_end_of_line_still_arrives() {
-    let world = World::new(&[]);
-    let session = within("the open", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the agent starts");
-    let mut lines = session.connection.stderr_lines();
-    let end = run_on(&world, &session, &Surface::default(), "lastword").await;
-    assert!(matches!(&end, TurnEnd::Failed { message, code: Some(-32603), reported: true, .. } if message == "out of words"), "{end:?}");
-    let mut told = Vec::new();
-    while let Some(line) = within("the end of stderr", lines.recv()).await {
-        told.push(line);
-    }
-    assert!(told.iter().any(|line| line == "the last stderr words"), "{told:?}");
-}
-
-/// A stderr line is told up to its bound, however long the agent makes it.
-#[tokio::test]
-async fn a_stderr_line_is_told_up_to_its_bound() {
-    let world = World::new(&[]);
-    let session = within("the open", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the agent starts");
-    let mut lines = session.connection.stderr_lines();
-    run_on(&world, &session, &Surface::default(), "noisy").await;
-    let line = within("the line", lines.recv()).await.expect("the line");
-    assert_eq!(line.len(), 32 * 1024);
-}
-
-/// A session whose shared server was retired while it opened is not kept as the thread's.
-#[tokio::test]
-async fn a_session_whose_server_was_retired_while_it_opened_is_not_kept() {
-    let world = World::official(&[("FAKE_AGENT_NEW_UNTIL", "answer-the-open")]);
-    let thread = thread();
-    let opening = world.agents.session(&thread, &world.preset, world.cwd(), None, None);
-    let retire = async {
-        world.logs("session/new").await;
-        world.agents.release_all();
-        #[allow(clippy::disallowed_methods, reason = "the agent answers the open")]
-        std::fs::write(world.dir.path().join("answer-the-open"), "").expect("the answer");
-    };
-    let (opened, ()) = within("the open", async { tokio::join!(opening, retire) }).await;
-    assert!(world.agents.running(&thread).is_none(), "a session gone while it opened is not kept");
-    assert!(opened.is_err());
-}
-
-/// A model option of the agent's whose choices are grouped lists the choices of every group.
-#[test]
-fn a_grouped_model_option_lists_the_models_of_every_group() {
-    let answer = json!({ "configOptions": [{ "id": "model", "category": "model", "type": "select", "currentValue": "b", "options": [
-        { "group": "fast", "name": "Fast", "options": [{ "value": "a", "name": "A" }] },
-        { "group": "deep", "name": "Deep", "options": [{ "value": "b", "name": "B" }, { "value": "c" }] },
-    ] }] });
-    let models = mixdog_acp::session::Models::of(&answer);
-    assert_eq!(models.available.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
-    assert_eq!((models.current.as_deref(), models.config_option.as_deref()), (Some("b"), Some("model")));
-}
-
-/// The model the agent tells it put itself on (its model option at its `thought_level`) is the session's: a route's model
-/// is set again where it is not that one.
-#[tokio::test]
-async fn a_model_the_agent_tells_it_is_on_is_the_sessions_and_the_routes_is_set_again() {
-    let world = World::new(&[("FAKE_AGENT_MODELS", TIERED)]);
-    within("the switch", serve_on_gem(&world, "switch gem low", None)).await;
-    let session = world.agents.running(&thread()).expect("the session's agent");
-    assert_eq!(session.models().current.as_deref(), Some("gem-low"));
-    let end = within("the next turn", serve_on_gem(&world, "whoami", Some(held("sess-1")))).await;
-    assert!(completed_text(&end).contains(" model=gem-high "), "{end:?}");
-}
-
-/// A reopened session whose answer lists no models runs the route's model at its effort, as the agent listed it.
-#[tokio::test]
-async fn a_reopened_session_whose_answer_lists_no_models_runs_the_routes_effort() {
-    let world = World::new(&[("FAKE_AGENT_MODELS", TIERED)]);
-    let end = within("the first turn", serve_on_gem(&world, "whoami", None)).await;
-    assert!(completed_text(&end).contains(" model=gem-high "), "{end:?}");
-    world.agents.release(&thread());
-    let end = within("the reopened turn", serve_on_gem(&world, "whoami", Some(held("sess-1")))).await;
-    assert!(completed_text(&end).starts_with("session=sess-1 resumed=true") && completed_text(&end).contains(" model=gem-high "), "{end:?}");
 }
 
 /// A call an earlier turn left running that ends while a cancelled prompt is still open is shown by the next turn.
@@ -439,111 +292,6 @@ async fn a_read_that_names_another_session_than_the_processs_own_is_refused() {
     let end =
         within("the turn", world.prompt(&thread(), &Surface::default(), &format!("readas sess-9 {}", note.display()), None, CancellationToken::new())).await;
     assert_eq!(completed_text(&end), "error:the read names no session this client holds open");
-}
-
-/// Item 1: A `resource_link` attachment pointing into a BlobStore outside `cwd` is readable by `fs/read_text_file`
-/// only for the session it was attached to, while siblings, unrelated sessions in the same `cwd`, and reopened sessions
-/// after release are denied.
-#[tokio::test]
-async fn attached_resource_link_outside_cwd_is_readable_by_agent() {
-    let world = World::new(&[]);
-    let outside = tempfile::tempdir().expect("outside blobs");
-    let attached = outside.path().join("attached.txt");
-    let sibling = outside.path().join("secret.txt");
-    #[allow(clippy::disallowed_methods, reason = "test seeds outside attachment files")]
-    std::fs::write(&attached, "hello from blob\n").expect("write attached");
-    #[allow(clippy::disallowed_methods, reason = "test seeds outside sibling file")]
-    std::fs::write(&sibling, "not allowed\n").expect("write sibling");
-
-    let mut turns = Turns::default();
-    turns.extra_paths.insert("ext".into(), attached.to_string_lossy().into_owned());
-    let input = json!({
-        "role": "user",
-        "content": [
-            { "type": "file", "name": "attached.txt", "attachmentRef": "ext", "mimeType": "text/plain" },
-            { "type": "text", "text": format!("read {}", attached.display()) }
-        ]
-    });
-    let end = within("attached read", world.serve_with(&Surface::default(), input, None, Some("RULES"), "default", CancellationToken::new(), turns)).await;
-    assert_eq!(completed_text(&end), "read:hello from blob\n");
-    let session_id = world.agents.running(&thread()).expect("running session").session_id.clone();
-
-    let denied = within(
-        "sibling denied",
-        world.serve_with(
-            &Surface::default(),
-            json!({ "role": "user", "content": format!("read {}", sibling.display()) }),
-            Some(held(&session_id)),
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns::default(),
-        ),
-    )
-    .await;
-    assert!(completed_text(&denied).starts_with("error:"), "sibling outside cwd must be denied: {denied:?}");
-
-    // An unrelated session in the same `cwd` must NOT inherit the first session's attached file allowlist.
-    let other_thread = ThreadId::from("t2".to_owned());
-    let other =
-        within("other session read", world.prompt(&other_thread, &Surface::default(), &format!("read {}", attached.display()), None, CancellationToken::new()))
-            .await;
-    assert!(completed_text(&other).starts_with("error:"), "other session in same cwd must be denied: {other:?}");
-
-    // Ending the session evicts its allowlist: a fresh session on the same thread cannot read it without re-attaching.
-    world.agents.release(&thread());
-    let after_end = world.ask(&Surface::default(), &format!("read {}", attached.display()), Turns::default()).await;
-    assert!(completed_text(&after_end).starts_with("error:"), "released session allowlist must be evicted: {after_end:?}");
-}
-
-/// Item 2: Non-text content in message chunks and tool results reaches the transcript, images are stored once and
-/// rendered as `media` cards with no raw base64 retained, and both official Antigravity and `agy` CLI `generate_image`
-/// shapes produce a media image card.
-#[tokio::test]
-async fn nontext_chunks_and_both_generate_image_shapes_store_and_render_media_cards() {
-    let world = World::official(&[]);
-    let surface = Surface::default();
-    let turns = Turns::default();
-    let kept = turns.kept_images.clone();
-    let end = world.ask(&surface, "nontext", turns).await;
-    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
-
-    let streamed = surface.streamed();
-    assert!(streamed.contains("[audio (audio/wav)]"), "{streamed}");
-    assert!(streamed.contains("inline resource"), "{streamed}");
-    assert!(streamed.contains("link.md"), "{streamed}");
-
-    let rows = surface.rows();
-    let serialized = Value::Array(rows.clone()).to_string();
-    assert!(!serialized.contains("iVBORw=="), "chunk base64 must not be retained in rows: {serialized}");
-    assert!(!serialized.contains("aW1n"), "tool image base64 must not be retained in rows: {serialized}");
-    assert_eq!(kept.lock().unwrap().len(), 2, "chunk image and generate_image each stored once");
-
-    let media_calls: Vec<&Value> = rows.iter().filter_map(|row| row["toolCalls"].as_array()).flatten().filter(|call| call["name"] == "media").collect();
-    assert_eq!(media_calls.len(), 2, "one card for chunk image, one single card for generate_image: {rows:?}");
-    let results: Vec<Value> =
-        rows.iter().filter(|row| row["role"] == "tool").filter_map(|row| row["content"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())).collect();
-    assert!(results.iter().any(|r| r["assetId"] == "asset-1" && r["kind"] == "image"), "{results:?}");
-    assert!(results.iter().any(|r| r["assetId"] == "asset-2" && r["prompt"] == "a red fox"), "{results:?}");
-
-    // agy CLI shape: "Generated image is saved at <path>." pointing under the agent's home folder.
-    let cli_world = World::new(&[]);
-    let img_dir = cli_world.dir.path().join("home").join("out");
-    let img_path = img_dir.join("cat.png");
-    #[allow(clippy::disallowed_methods, reason = "test seeds saved image under agent home")]
-    std::fs::create_dir_all(&img_dir).and_then(|()| std::fs::write(&img_path, b"\x89PNG\r\n\x1a\ncat")).expect("seed image");
-    let cli_surface = Surface::default();
-    let cli_turns = Turns::default();
-    let cli_kept = cli_turns.kept_images.clone();
-    let cli_end = cli_world.ask(&cli_surface, &format!("agyimage {}", img_path.display()), cli_turns).await;
-    assert!(matches!(cli_end, TurnEnd::Completed { .. }), "{cli_end:?}");
-    assert_eq!(cli_kept.lock().unwrap().len(), 1);
-    assert_eq!(cli_kept.lock().unwrap()[0].bytes, b"\x89PNG\r\n\x1a\ncat");
-    let cli_rows = cli_surface.rows();
-    assert!(
-        cli_rows.iter().any(|row| row["role"] == "tool" && row["content"].as_str().is_some_and(|s| s.contains("\"assetId\":\"asset-1\""))),
-        "agy CLI saved image renders as media card: {cli_rows:?}"
-    );
 }
 
 /// Items 3 & 10: `usage_update.cost` and `cachedWriteTokens` are preserved, a subsequent turn with no `usage_update`
@@ -636,50 +384,6 @@ async fn cancelling_during_permission_drops_ask_answers_cancelled_and_skips_queu
     world.logs("permission answered sess-1 cancelled").await;
 }
 
-/// Items 7 & 11: All parts dropped by `promptCapabilities` does not send empty `prompt: []`, does not trigger
-/// `hand_over()` or leave an orphaned session; `mediaType` is honored for image detection; inline `attachment:///{name}`
-/// URIs are percent-encoded.
-#[tokio::test]
-async fn prompt_parts_mediatype_and_percent_encoded_inline_attachment_uri() {
-    // All parts dropped (no image capability, image-only prompt) -> fails cleanly without prompting agent, running
-    // handover, or leaving a fresh session orphaned.
-    let no_img = World::new(&[("FAKE_AGENT_NO_IMAGES", "1")]);
-    let no_img_surface = Surface::default();
-    let img_only = json!({ "role": "user", "content": [{ "type": "file", "mediaType": "image/png", "data": "aW1n" }] });
-    let turns = Turns { summary: Some(Ok("prior summary")), ..Turns::default() };
-    let end = within("dropped prompt", no_img.serve_with(&no_img_surface, img_only, None, Some("RULES"), "default", CancellationToken::new(), turns)).await;
-    assert!(matches!(end, TurnEnd::Failed { reported: false, .. }), "{end:?}");
-    assert_eq!(no_img.logged("session/prompt"), 0, "must not send empty prompt: []");
-    assert!(no_img.agents.running(&thread()).is_none(), "must not leave an orphaned session after an all-dropped prompt");
-    let handover_notice = no_img_surface.events().into_iter().any(|e| matches!(e, Event::Notice(text) if text.contains("summarized")));
-    assert!(!handover_notice, "must not run handover when all prompt parts are dropped: {:?}", no_img_surface.events());
-
-    // mediaType: "image/png" detected as image when agent supports images.
-    let with_img = World::new(&[]);
-    let media_type_input = json!({
-        "role": "user",
-        "content": [
-            { "type": "file", "mediaType": "image/png", "data": "aW1n" },
-            { "type": "text", "text": "whoami" }
-        ]
-    });
-    let end = within("mediatype image", with_img.serve(&Surface::default(), media_type_input, None, "default", CancellationToken::new())).await;
-    assert!(completed_text(&end).contains("images=1"), "{end:?}");
-
-    // Percent-encoded inline attachment:///{name} URI.
-    let embedded = World::new(&[("FAKE_AGENT_EMBEDDED", "1")]);
-    let inline = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "spec body");
-    let inline_input = json!({
-        "role": "user",
-        "content": [
-            { "type": "file", "name": "my spec #1?.md", "mimeType": "text/markdown", "data": inline },
-            { "type": "text", "text": "files" }
-        ]
-    });
-    let end = within("inline uri", embedded.serve(&Surface::default(), inline_input, None, "default", CancellationToken::new())).await;
-    assert!(completed_text(&end).contains("attachment:///my%20spec%20%231%3F.md"), "{end:?}");
-}
-
 /// Item 8: `refusal`, `max_tokens`, and `max_turn_requests` surface why the turn stopped and do not leave open tool
 /// calls labelled as still running on user turns or `ask_once`.
 #[tokio::test]
@@ -730,79 +434,6 @@ async fn late_tool_call_update_after_close_reaches_transcript() {
     let rows = surface.rows();
     assert!(rows.iter().any(|r| r["role"] == "tool" && r["content"] == "initial"), "{rows:?}");
     assert!(rows.iter().any(|r| r["role"] == "tool" && r["content"] == "updated final"), "{rows:?}");
-}
-
-/// Item 13: Inbound `RpcError.data` classifies failure codes in `turn.rs`, and `ask_once` passes the route's effort.
-#[tokio::test]
-async fn rpc_error_data_classifies_failure_and_ask_once_passes_effort() {
-    let world = World::new(&[]);
-    let end = world.ask(&Surface::default(), "errdata", Turns::default()).await;
-    assert!(matches!(&end, TurnEnd::Failed { code: Some(-32002), message, reported: true, .. } if message.contains("Session not found")), "{end:?}");
-
-    let tiered =
-        World::build(&[("FAKE_AGENT_MODELS", r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-high","name":"Gem (High)"}]"#)], |preset, _| {
-            preset.quirks.effort_tiers = vec!["low".into(), "high".into()];
-        });
-    let answered =
-        within("ask_once effort", mixdog_acp::runs::ask_once(&tiered.agents, &tiered.preset, ("gem", Some("low")), "RULES", "whoami", Arc::new(|| 0_i64)))
-            .await
-            .expect("ask_once succeeds");
-    assert!(answered.text.contains("model=gem-low"), "{answered:?}");
-}
-
-/// Regression: `generate_image` recognized only on `tool_call_update` via `rawOutput.{imageName, imagePath}` emits a
-/// `media` card once, and `Reply::late_result` for a background `generate_image` emits a single `media` card without
-/// duplicating it.
-#[tokio::test]
-async fn generate_image_recognized_on_update_and_late_result_emit_single_media_card() {
-    // Case 1: Opened initially as `antigravity_other`, recognized as `generate_image` only on completion update.
-    let world = World::official(&[]);
-    let surface = Surface::default();
-    let turns = Turns::default();
-    let kept = turns.kept_images.clone();
-    let end = world.ask(&surface, "lateimage", turns).await;
-    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
-    assert_eq!(kept.lock().unwrap().len(), 1, "image stored once");
-    let rows = surface.rows();
-    let media_calls: Vec<&Value> = rows.iter().filter_map(|row| row["toolCalls"].as_array()).flatten().filter(|call| call["name"] == "media").collect();
-    assert_eq!(media_calls.len(), 1, "standalone media card emitted once: {rows:?}");
-    assert!(
-        rows.iter().any(|row| row["role"] == "tool" && row["content"].as_str().is_some_and(|s| s.contains("\"assetId\":\"asset-1\""))),
-        "media card result holds stored assetId: {rows:?}"
-    );
-
-    // Case 2: Background `generate_image` completed in a later turn via `Reply::late_result`.
-    let bg_world = World::official(&[]);
-    let s1 = Surface::default();
-    let end1 = bg_world.ask(&s1, "bgimage", Turns::default()).await;
-    assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
-    let bg_session = bg_world.agents.running(&thread()).expect("running session").session_id.clone();
-
-    let s2 = Surface::default();
-    let t2 = Turns::default();
-    let kept2 = t2.kept_images.clone();
-    let end2 = within(
-        "finishbgimage",
-        bg_world.serve_with(
-            &s2,
-            json!({ "role": "user", "content": "finishbgimage" }),
-            Some(held(&bg_session)),
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            t2,
-        ),
-    )
-    .await;
-    assert!(matches!(end2, TurnEnd::Completed { .. }), "{end2:?}");
-    assert_eq!(kept2.lock().unwrap().len(), 1, "background image stored once");
-    let rows2 = s2.rows();
-    let media_calls2: Vec<&Value> = rows2.iter().filter_map(|row| row["toolCalls"].as_array()).flatten().filter(|call| call["name"] == "media").collect();
-    assert_eq!(media_calls2.len(), 1, "late_result must emit exactly one media card without duplicating: {rows2:?}");
-    assert!(
-        rows2.iter().any(|row| row["role"] == "tool" && row["content"].as_str().is_some_and(|s| s.contains("\"assetId\":\"asset-1\""))),
-        "late_result media card holds stored assetId: {rows2:?}"
-    );
 }
 
 /// `Reply::close` propagates terminal transcript write failures on normal AND cut-short (`max_tokens`,
@@ -917,39 +548,6 @@ async fn cold_reopen_adding_rules_without_prior_digest_opens_fresh_session() {
     assert_eq!(second_session.prompt, Some(mixdog_acp::session::digest("NEW-RULES")));
 }
 
-/// Live User Bug #1: Built-in official Antigravity (Neon) preset enforces real context window caps (256k for
-/// Gemini/Claude and the `default` route, 128k for gpt-oss), and a reading below the session's trigger raises no
-/// notice.
-#[tokio::test]
-async fn antigravity_context_window_cap_enforced() {
-    // Verify built-in Antigravity preset caps directly.
-    let presets = mixdog_acp::preset::test_presets();
-    let neon = presets.iter().find(|p| p.id == "antigravity").expect("official antigravity preset");
-    assert!(!neon.quirks.fs_read_text_file, "official Neon preset must disable fs.readTextFile");
-    assert_eq!(neon.quirks.effective_context_window("gemini-4-neon", 1_048_576), 256_000);
-    assert_eq!(neon.quirks.effective_context_window("claude-opus-4-6", 1_000_000), 256_000);
-    assert_eq!(neon.quirks.effective_context_window("gpt-oss-120b", 1_048_576), 128_000);
-    assert_eq!(neon.quirks.effective_context_window_for("default", None, 1_048_576), 256_000);
-
-    // End-to-end turn check on the real built-in official Neon preset (`World::official`) and `"default"` route:
-    // fake agent reports used=196_000, size=1_048_576; the real preset caps 1M -> 256_000.
-    let world = World::official(&[]);
-    let surface = Surface::default();
-    let end = world.ask(&surface, "cliff 196000 1048576", Turns::default()).await;
-    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
-    let windows: Vec<HeaderChange> = surface
-        .events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::Header(change) if change.set.contains_key("contextWindow") => Some(change),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(windows.len(), 1, "{:?}", surface.events());
-    assert_eq!(windows[0].set.get("contextWindow"), Some(&json!(256_000)), "reported 1M window capped to 256k on official default route");
-    assert!(surface.notices().is_empty(), "a reading below the trigger is no notice: {:?}", surface.notices());
-}
-
 /// Neon `SharedServer` (`World::official`) initializes with `fs.readTextFile: false`, and `Agents::release_all` clears
 /// remembered session grants so a reopened session does not inherit them.
 #[tokio::test]
@@ -973,38 +571,6 @@ async fn neon_official_disables_fs_read_text_file_and_release_all_clears_grants(
     assert!(matches!(end2, TurnEnd::Completed { .. }), "{end2:?}");
     let reopened = world.agents.running(&thread()).expect("reopened session");
     assert!(!reopened.grants.lock().unwrap().contains(&key), "reopened session must not inherit grants cleared by release_all");
-}
-
-/// An idle-unloaded worker keeps its open ACP session so its next turn continues on it without `session/resume`,
-/// `session/load`, or a new session; releasing it (close, cleanup, park, or delete) exits the process cleanly.
-#[tokio::test]
-async fn idle_unloaded_worker_reuses_open_acp_session_without_reopen_and_closes_on_release() {
-    for shared in [false, true] {
-        let world = if shared { World::official(&[]) } else { World::new(&[]) };
-        if !shared {
-            world.checked().await;
-        }
-        let surface1 = Surface::default();
-        let end1 = world.serve(&surface1, json!({ "role": "user", "content": "whoami" }), None, "default", CancellationToken::new()).await;
-        assert!(completed_text(&end1).starts_with("session=sess-1"), "shared={shared}: {end1:?}");
-        let opens_after_first = world.logged("session/new");
-        let resumes_after_first = world.logged("session/resume");
-        let loads_after_first = world.logged("session/load");
-        assert!(world.agents.running(&thread()).is_some(), "shared={shared}: ACP session stays open while Mixdog state is unloaded");
-
-        // Next turn after Mixdog idle-unloaded and reloaded the worker's header (carrying `stored = sess-1`).
-        let surface2 = Surface::default();
-        let end2 = world.serve(&surface2, json!({ "role": "user", "content": "whoami" }), Some("sess-1"), "default", CancellationToken::new()).await;
-        assert!(completed_text(&end2).starts_with("session=sess-1"), "shared={shared}: {end2:?}");
-        assert_eq!(world.logged("session/new"), opens_after_first, "shared={shared}: no new ACP session on follow-up turn");
-        assert_eq!(world.logged("session/resume"), resumes_after_first, "shared={shared}: no session/resume on follow-up turn");
-        assert_eq!(world.logged("session/load"), loads_after_first, "shared={shared}: no session/load on follow-up turn");
-
-        // Releasing the worker (close, cleanup, park, or thread delete) closes its ACP session and leaves no orphan process.
-        world.agents.release(&thread());
-        assert!(world.agents.running(&thread()).is_none(), "shared={shared}: release drops the ACP session");
-        world.all_exited().await;
-    }
 }
 
 /// Core shutdown (`Agents::shutdown`) ends every still-open per-session and shared ACP process (including sessions

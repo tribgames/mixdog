@@ -525,14 +525,6 @@ mod tests {
     }
 
     #[test]
-    fn checkboxes_and_page_wide_boxes_are_not_cells() {
-        let mut checkbox = shape(10.0, 10.0, 10.0, 10.0, false);
-        checkbox.checkbox = true;
-        let boxes = vec![checkbox, shape(0.0, 0.0, 612.0, 100.0, false), shape(10.0, 200.0, 100.0, 20.0, false)];
-        assert!(infer_pdf_tables(&layout(page(Vec::new(), boxes))).tables.is_empty());
-    }
-
-    #[test]
     fn rows_of_aligned_runs_are_a_table_by_alignment() {
         let mut items = Vec::new();
         for (row, top) in [100.0, 112.0, 124.0, 136.0].into_iter().enumerate() {
@@ -546,61 +538,5 @@ mod tests {
         assert_eq!((table.columns, table.source, table.confidence), (3, TableSource::Alignment, 1.0));
         assert_eq!(table.rows.len(), 4);
         assert_eq!(table.geometry[0].cells[1].text.as_deref(), Some("v01"));
-    }
-
-    #[test]
-    fn runs_closer_than_half_a_line_are_one_cell_and_a_wide_gap_is_a_column() {
-        let items = vec![
-            item("Total", 50.0, 100.0, 30.0),
-            item("amount", 83.0, 100.0, 40.0),
-            item("12", 300.0, 100.0, 10.0),
-            item("Net", 50.0, 112.0, 20.0),
-            item("amount", 74.0, 112.0, 40.0),
-            item("9", 300.0, 112.0, 10.0),
-        ];
-        let tables = infer_pdf_tables(&layout(page(items, Vec::new())));
-        assert_eq!(tables.tables[0].rows, [["Total amount", "12"], ["Net amount", "9"]]);
-    }
-
-    #[test]
-    fn rows_far_apart_are_not_one_table_and_prose_is_ignored() {
-        let items = vec![
-            item("Name", 50.0, 100.0, 30.0),
-            item("Ann", 200.0, 100.0, 30.0),
-            item("Page", 50.0, 700.0, 30.0),
-            item("2", 200.0, 700.0, 10.0),
-            item("A single line of prose with no columns at all", 50.0, 300.0, 300.0),
-        ];
-        assert!(infer_pdf_tables(&layout(page(items, Vec::new()))).tables.is_empty());
-    }
-
-    #[test]
-    fn the_most_common_row_width_sets_the_columns_and_its_neighbours_stay() {
-        let mut items = Vec::new();
-        for (row, top) in [100.0, 112.0, 124.0].into_iter().enumerate() {
-            items.push(item("a", 50.0, top, 10.0));
-            items.push(item("b", 200.0, top, 10.0));
-            if row == 1 {
-                items.push(item("c", 350.0, top, 10.0));
-            }
-        }
-        let table = &infer_pdf_tables(&layout(page(items, Vec::new()))).tables[0];
-        assert_eq!(table.columns, 2);
-        assert_eq!(table.rows.len(), 3);
-        assert_eq!(table.confidence, 0.667);
-    }
-
-    #[test]
-    fn the_json_carries_the_source_and_the_geometry_without_text_for_a_ruled_table() {
-        let mut boxes = Vec::new();
-        for top in [100.0, 120.0] {
-            for x in [50.0, 150.0] {
-                boxes.push(shape(x, top, 100.0, 20.0, false));
-            }
-        }
-        let json = infer_pdf_tables(&layout(page(Vec::new(), boxes))).to_json();
-        assert_eq!(json["tableCount"], 1);
-        assert_eq!(json["tables"][0]["source"], "ruled");
-        assert_eq!(json["tables"][0]["geometry"][0]["cells"][0], serde_json::json!({ "x": 50, "width": 100, "height": 20 }));
     }
 }

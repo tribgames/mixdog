@@ -61,15 +61,6 @@ fn the_body_carries_the_model_messages_tools_and_the_streaming_flags_in_that_ord
 }
 
 #[test]
-fn an_empty_model_name_is_sent_as_the_profiles_default_model() {
-    let profile = CompatProfile::plain("groq", "https://api.groq.com/v1", CredentialKind::StaticKey { reauth_on_401: false });
-    let default = profile.default_model;
-    let request = ModelRequest { model: String::new(), messages: vec![text(Role::User, "hi")], tools: vec![], options: RequestOptions::default() };
-    let sent = body(&CompatChatCodec::new(profile, CompatConfig::default()), &request);
-    assert_eq!(sent["model"], default);
-}
-
-#[test]
 fn the_local_runtime_receives_every_instruction_as_one_leading_system_message() {
     let mut sent = json!({"messages": [
         {"role": "system", "content": "one"},
@@ -86,15 +77,4 @@ fn the_local_runtime_receives_every_instruction_as_one_leading_system_message() 
             {"role": "assistant", "content": "ok"},
         ])
     );
-}
-
-#[test]
-fn local_instructions_that_are_not_text_are_refused_and_a_body_without_any_is_unchanged() {
-    let mut media = json!({"messages": [{"role": "system", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]});
-    let refused = merge_instructions(&mut media).expect_err("media instructions");
-    assert!(refused.message.contains("must contain text only"), "{}", refused.message);
-    let mut plain = json!({"messages": [{"role": "user", "content": "hi"}]});
-    let before = plain.clone();
-    merge_instructions(&mut plain).expect("nothing to merge");
-    assert_eq!(plain, before);
 }

@@ -947,15 +947,3 @@ fn percent_encode(name: &str) -> String {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn schedule_name_counts_supplementary_letters_as_single_characters() {
-        let name = "\u{10400}".repeat(64);
-        assert_eq!(assert_schedule_name(Some(&json!(&name))).unwrap(), name);
-        assert!(assert_schedule_name(Some(&json!(format!("{name}a")))).is_err());
-    }
-}

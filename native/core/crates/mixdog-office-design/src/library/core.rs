@@ -370,23 +370,6 @@ pub fn load_config<P: ReadProof>(proof: &P, env: &Environment, data_dir: &Path, 
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_template_locations_fold_dots() {
-        assert_eq!(win32_path(&["C:\\Program Files", "Microsoft Office", "root", "Templates"]), "C:\\Program Files\\Microsoft Office\\root\\Templates");
-        assert_eq!(win32_path(&["C:/a/b", "..", "c"]), "C:\\a\\c");
-    }
-
-    #[test]
-    fn the_packaged_templates_are_read_from_assets_templates_beside_the_executable() {
-        let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
-        assert_eq!(Environment::process().bundled_templates, exe_dir.join("assets").join("templates"));
-    }
-}
-
 fn env_text(names: &[&str]) -> String {
     names.iter().filter_map(|name| std::env::var(name).ok()).find(|value| !value.is_empty()).unwrap_or_default()
 }

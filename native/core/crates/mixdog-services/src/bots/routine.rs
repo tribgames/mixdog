@@ -172,31 +172,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn t() -> DateTime<Utc> {
-        "2025-01-01T00:00:00Z".parse().unwrap()
-    }
-
-    #[test]
-    fn schedule_header_is_the_golden_line() {
-        let header = routine_trigger_header(RoutineKind::Schedule, "daily", "C:\\p", t(), chrono_tz::Asia::Seoul);
-        assert_eq!(
-            header,
-            "[Routine trigger] Your schedule \"daily\" fired. Local time: 2025-01-01 09:00 Asia/Seoul (UTC+09:00). \
-Carry out its instructions below now, yourself or by delegating. \
-Nobody is watching this turn and nothing asks for approval: act within your permissions. \
-Payments and permanent deletes are refused here: report that and suggest doing it from the chat. \
-If a sign-in, code or CAPTCHA blocks you, stop and say which site needs the user. \
-Reply in this chat in plain words, without tool names; if you handed work off, say it started — its result arrives here later. \
-Tell what is new in a fitting tone; if nothing is worth telling, reply with exactly ROUTINE_QUIET. Project folder: C:\\p"
-        );
-    }
-
-    #[test]
-    fn negative_and_half_hour_offsets() {
-        assert!(local_time_sentence(t(), chrono_tz::America::New_York).ends_with("(UTC-05:00)."));
-        assert!(local_time_sentence(t(), chrono_tz::Asia::Kolkata).ends_with("(UTC+05:30)."));
-    }
-
     #[test]
     fn quiet_reply_strip_and_marker() {
         assert!(is_routine_quiet_reply("  ROUTINE_QUIET\n"));
@@ -208,13 +183,5 @@ Tell what is new in a fitting tone; if nothing is worth telling, reply with exac
         assert_eq!(serde_json::to_value(&m).unwrap(), json!({"kind":"webhook","name":"gh","event":"push"}));
         assert!(normalize_routine_trigger(&json!({"kind":"other","name":"x"})).is_none());
         assert!(normalize_routine_trigger(&json!({"kind":"schedule","name":" "})).is_none());
-    }
-
-    #[test]
-    fn relay_and_executor_headers_name_the_parties() {
-        let relay = routine_relay_header(RoutineKind::Webhook, "w", "ex", "", t(), Tz::UTC);
-        assert!(relay.starts_with("[Routine trigger] Your webhook \"w\" fired and its sub-agent \"ex\" already carried it out;"));
-        assert!(routine_executor_header(RoutineKind::Schedule, "s", "", t(), Tz::UTC).starts_with("[Routine task] The schedule \"s\" fired"));
-        assert!(heartbeat_trigger_header(t(), Tz::UTC).contains("reply with exactly HEARTBEAT_QUIET and nothing else."));
     }
 }

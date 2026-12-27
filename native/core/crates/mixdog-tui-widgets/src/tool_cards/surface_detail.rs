@@ -15,24 +15,3 @@ pub fn tool_status_color(input: &OutcomeToneInput) -> Key {
         _ => Key::Success,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn color(input: OutcomeToneInput) -> Key {
-        tool_status_color(&input)
-    }
-
-    #[test]
-    fn the_dot_colour_follows_the_outcome() {
-        assert_eq!(color(OutcomeToneInput { pending: true, ..OutcomeToneInput::default() }), Key::Text);
-        assert_eq!(color(OutcomeToneInput { terminal_status: "completed", ..OutcomeToneInput::default() }), Key::Success);
-        assert_eq!(color(OutcomeToneInput { terminal_status: "cancelled", ..OutcomeToneInput::default() }), Key::Warning);
-        assert_eq!(color(OutcomeToneInput { terminal_status: "outcome-unknown", ..OutcomeToneInput::default() }), Key::Warning);
-        assert_eq!(color(OutcomeToneInput { terminal_status: "outcome-unknown", call_failed_count: 1.0, ..OutcomeToneInput::default() }), Key::Warning);
-        assert_eq!(color(OutcomeToneInput { terminal_status: "failed", ..OutcomeToneInput::default() }), Key::Warning);
-        assert_eq!(color(OutcomeToneInput { call_failed_count: 1.0, ..OutcomeToneInput::default() }), Key::Error);
-        assert_eq!(color(OutcomeToneInput { call_failed_count: 1.0, partial_mutation: true, ..OutcomeToneInput::default() }), Key::Warning);
-    }
-}

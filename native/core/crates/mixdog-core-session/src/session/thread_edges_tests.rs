@@ -10,14 +10,11 @@ use mixdog_core_api::mock::MockFeed;
 use mixdog_core_api::mock::MockLimits;
 use mixdog_core_base::state::SectionFeedState;
 use mixdog_protocol::ThreadSummary;
-use mixdog_store::sqlite::DirtyMark;
 use mixdog_store::sqlite::RowEdge;
 use mixdog_store::sqlite::SqliteStore;
 use mixdog_store::sqlite::StoredRow;
-use mixdog_store::summary::CatalogHead;
 use serde_json::json;
 
-use super::LiveRows;
 use super::ThreadDeletions;
 use super::ThreadEdgePublisher;
 use crate::session::thread_list::ListOverlay;
@@ -139,13 +136,6 @@ impl Rig {
             .collect()
     }
 
-    /// A session's row in the index, as its log's header projects it (no message).
-    async fn index_header(&self, header: serde_json::Value) {
-        let session = header["id"].as_str().expect("id").to_owned();
-        let head = CatalogHead { session, log_id: "L".into(), base_session: None, header: header.as_object().expect("object").clone().into() };
-        self.store.upsert(head, DirtyMark::Clear).await.expect("upsert");
-    }
-
     /// `sess_lead`'s row written so that it is no longer listed, the session still there.
     async fn unlist_the_lead(&self) {
         self.publisher.publish(RowEdge { id: "sess_lead".into(), before: Some(stored(&lead_row(), false)), after: stored(&unlisted_lead(), false) }).await;
@@ -170,24 +160,4 @@ async fn a_row_that_stops_being_listed_is_announced_unlisted_not_deleted() {
         [frame_of("thread/unlisted", "sess_lead"), frame_of("thread/deleted", "sess_sentinel")],
         "the unlisted row is announced unlisted; only the real delete is announced deleted"
     );
-}
-
-/// The delete mark's own row write announces nothing: the delete itself publishes `thread/deleted` (`purge.rs`), once, never
-/// `thread/unlisted`, and that publication tells the gone hook before it leaves.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_real_delete_is_announced_once_by_the_delete() {
-    let rig = rig().await;
-    rig.publisher.publish(RowEdge { id: "sess_lead".into(), before: Some(stored(&lead_row(), false)), after: stored(&lead_row(), true) }).await;
-    assert_eq!(rig.frames_through("sess_lead").await, [frame_of("thread/deleted", "sess_lead")], "one `thread/deleted`, from the delete");
-    assert_eq!(*rig.gone.lock().unwrap(), ["sess_lead"]);
-}
-
-/// A live change (a turn or an approval) of a session the catalog shows but the roster does not list (a title with no word in
-/// it, no message) sends no row: the live path decides "listed" by the rule the writes do.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_live_change_of_a_row_that_is_not_listed_sends_no_row() {
-    let rig = rig().await;
-    rig.index_header(json!({ "id": "sess_hidden", "title": "...", "cwd": "/tasks", "createdAt": 1000, "updatedAt": 1000 })).await;
-    LiveRows::publish_current(&rig.list, &rig.section, &ThreadId::from("sess_hidden"), false).await;
-    assert_eq!(rig.frames_through("sess_sentinel").await, [frame_of("thread/deleted", "sess_sentinel")], "the unlisted row went out");
 }

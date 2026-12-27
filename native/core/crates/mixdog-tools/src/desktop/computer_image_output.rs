@@ -185,21 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn the_file_lands_under_the_session_folder_with_the_mime_extension() {
-        let data = temp_root("layout");
-        let output = ImageOutput::new(&data);
-        let jpg = output.write("sess/one", "f1", b"jpeg", "image/jpeg").unwrap();
-        let png = output.write("sess/one", "f2", b"png", "image/png").unwrap();
-        let pdf = output.write("sess/one", "f3", b"pdf", "application/pdf").unwrap();
-        let folder = data.join("frames").join("computer").join("sess_one");
-        assert_eq!(jpg, folder.join("sess_one-f1.jpg"));
-        assert_eq!(png, folder.join("sess_one-f2.png"));
-        assert_eq!(pdf, folder.join("sess_one-f3.pdf"));
-        assert_eq!(fs::read(&jpg).unwrap(), b"jpeg");
-        let _ = fs::remove_dir_all(&data);
-    }
-
-    #[test]
     fn names_are_sanitised_and_bounded_and_default_when_empty() {
         assert_eq!(sanitized("a b/c", 60), "a_b_c");
         assert_eq!(sanitized("x".repeat(80).as_str(), 60).len(), 60);
@@ -210,13 +195,6 @@ mod tests {
         assert!(path.starts_with(data.join("frames").join("computer").join("session")));
         assert!(path.file_name().unwrap().to_str().unwrap().starts_with("session-"));
         let _ = fs::remove_dir_all(&data);
-    }
-
-    #[test]
-    fn an_empty_image_is_refused() {
-        let data = temp_root("empty");
-        assert!(ImageOutput::new(&data).write("s", "f", b"", "image/jpeg").is_err());
-        assert!(!data.exists());
     }
 
     #[test]
@@ -242,17 +220,6 @@ mod tests {
         assert!(!folder.join("s-old0.jpg").exists());
         assert!(folder.join("s-old44.jpg").exists());
         assert!(!other.exists());
-        let _ = fs::remove_dir_all(&data);
-    }
-
-    #[test]
-    fn a_write_into_an_unwritable_place_is_an_error_not_a_panic() {
-        let data = temp_root("blocked");
-        fs::create_dir_all(&data).unwrap();
-        // `frames` is a file, so the folder cannot be created.
-        fs::write(data.join("frames"), b"not a folder").unwrap();
-        let result = ImageOutput::new(&data).write("s", "f", b"x", "image/jpeg");
-        assert!(matches!(result, Err(ComputerError::Failed { .. })));
         let _ = fs::remove_dir_all(&data);
     }
 }

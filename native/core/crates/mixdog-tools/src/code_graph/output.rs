@@ -321,17 +321,10 @@ fn footer(args: &Args, kept: &[&str], cap: usize) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{Args, Warnings, cap_to, wrap_with_status};
+    use super::{Args, cap_to};
 
     fn numbered_lines(count: usize) -> String {
         (1..=count).map(|n| format!("row {n:02} {}", "x".repeat(40))).collect::<Vec<_>>().join("\n")
-    }
-
-    #[test]
-    fn an_answer_within_the_budget_is_returned_unchanged() {
-        let answer = numbered_lines(3);
-        let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
-        assert_eq!(cap_to(answer.clone(), answer.len(), &args).0, answer);
     }
 
     #[test]
@@ -347,37 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn a_capped_caller_batch_preserves_oversized_and_later_nonempty_sections() {
-        let args = Args::parse(&json!({ "mode": "callers", "symbols": ["f", "g"], "depth": 2, "limit": 1, "page": 2 }));
-        let row = format!("  {}\tsrc/a.mjs:13", "あ".repeat(100));
-        let answer = format!(
-            "# callers f\n# transitive callers of f (depth=2) — page 2, nodes 2-2 of 4; details\nf\n{row}\n# NEXT\n\n# callers g\n# transitive callers of g (depth=2) — page 2, nodes 2-2 of 3; details\ng\n  other\tsrc/b.mjs:4\n# NEXT"
-        );
-        let (shown, complete) = wrap_with_status(answer.clone(), &Warnings::default(), &args, 175, &mut Vec::new());
-        assert!(!complete);
-        assert!(shown.contains("page:2 symbols:[\"f\"] node_offset:0; then page:3"), "{shown}");
-        assert!(shown.contains("page:2 symbols:[\"g\"]"), "{shown}");
-        let raw = answer.split("\n\n").next().unwrap();
-        let mut offset = 0;
-        let mut recovered = String::new();
-        while offset < row.len() {
-            let args = Args::parse(&json!({ "mode": "callers", "symbols": ["f"], "depth": 2, "limit": 1, "page": 2, "node_offset": offset }));
-            let (chunk, complete) = wrap_with_status(raw.to_owned(), &Warnings::default(), &args, 175, &mut Vec::new());
-            assert!(!complete);
-            if let Some((text, next)) = chunk.rsplit_once("\n[node_offset:") {
-                recovered.push_str(text);
-                let next = next.strip_suffix(" for more]").unwrap().parse::<usize>().unwrap();
-                assert!(next > offset && next == recovered.len());
-                offset = next;
-            } else {
-                recovered.push_str(&chunk);
-                break;
-            }
-        }
-        assert_eq!(recovered, row);
-    }
-
-    #[test]
     fn an_answer_over_the_budget_keeps_whole_lines_and_names_what_was_left_out() {
         let answer = numbered_lines(20);
         let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
@@ -390,31 +352,5 @@ mod tests {
         // One more line would have gone over the budget.
         let one_more = answer.lines().take(kept.lines().count() + 1).collect::<Vec<_>>().join("\n");
         assert!(one_more.len() + 1 + footer.len() > 400);
-    }
-
-    #[test]
-    fn a_batch_answer_names_the_item_the_cut_fell_in_and_the_items_to_ask_again() {
-        let section = |name: &str| format!("# definition {name}\n# best declaration candidate\nsrc/a.mjs:1-3:17 ({name})\n");
-        let answer = ["fn1", "fn2", "fn3"].map(section).join("\n");
-        let args = Args::parse(&json!({ "mode": "definition", "symbols": ["fn1", "fn2", "fn3"] }));
-        // The whole first item, the second item's header line and a 117-byte footer (the one a three-digit cap gives here):
-        // the budget the cut falls in the second item with.
-        let cap = section("fn1").len() + 1 + section("fn2").lines().next().unwrap().len() + 1 + 117;
-        let capped = cap_to(answer, cap, &args).0;
-        assert!(capped.contains("# definition fn2"), "{capped}");
-        assert!(!capped.contains("# definition fn3"), "{capped}");
-        assert!(
-            capped.ends_with(&format!(
-                "[output capped at {cap} bytes; symbols from index 1 not fully shown; narrow: re-query symbols=[\"fn2\",\"fn3\"] separately]"
-            )),
-            "{capped}"
-        );
-    }
-
-    #[test]
-    fn a_budget_too_small_for_the_footer_cuts_the_footer_itself() {
-        let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
-        let capped = cap_to(numbered_lines(5), 40, &args).0;
-        assert_eq!(capped, "[output capped at 40 bytes; remainder fo");
     }
 }

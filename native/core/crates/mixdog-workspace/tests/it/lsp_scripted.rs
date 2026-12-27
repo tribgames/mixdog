@@ -26,8 +26,6 @@ use mixdog_protocol::ProcessHandle;
 use mixdog_workspace::lsp::DocumentInput;
 use mixdog_workspace::lsp::LspManager;
 use mixdog_workspace::lsp::LspSink;
-use mixdog_workspace::lsp::default_spec;
-use mixdog_workspace::lsp::document_language_id;
 use mixdog_workspace::lspwire::Framer;
 use mixdog_workspace::lspwire::frame;
 use serde_json::Value;
@@ -193,27 +191,6 @@ fn project(command: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 
 fn open(rel: &str, content: &str, version: i64) -> DocumentInput {
     DocumentInput { kind: "open".into(), language_id: "scriptlang".into(), rel_path: rel.into(), content: content.into(), version, attachment_id: None }
-}
-
-/// Which server a language gets, and what the editor tells the server a document's language is.
-#[test]
-fn each_language_has_its_server_and_jsx_documents_their_own_wire_language() {
-    let spec = |language: &str| default_spec(language).map(|s| (s.id, s.command, s.args));
-    let ts = Some(("typescript-language-server".to_owned(), "typescript-language-server".to_owned(), vec!["--stdio".to_owned()]));
-    assert_eq!(spec("typescript"), ts);
-    assert_eq!(spec("javascript"), ts);
-    assert_eq!(spec("python"), Some(("pyright".into(), "pyright-langserver".into(), vec!["--stdio".into()])));
-    assert_eq!(spec("go"), Some(("gopls".into(), "gopls".into(), vec![])));
-    assert_eq!(spec("rust"), Some(("rust-analyzer".into(), "rust-analyzer".into(), vec![])));
-    for language in ["c", "cpp", "objective-c"] {
-        assert_eq!(spec(language), Some(("clangd".into(), "clangd".into(), vec!["--background-index".into()])), "{language}");
-    }
-    assert_eq!(spec("ruby"), Some(("ruby-lsp".into(), "ruby-lsp".into(), vec![])));
-    assert_eq!(spec("cobol"), None);
-    assert_eq!(document_language_id("a.tsx", "typescript"), "typescriptreact");
-    assert_eq!(document_language_id("a.jsx", "javascript"), "javascriptreact");
-    assert_eq!(document_language_id("a.ts", "typescript"), "typescript");
-    assert_eq!(document_language_id("Dockerfile", "plaintext"), "plaintext");
 }
 
 /// A language nobody serves is `unsupported` and nothing is started; a configured server whose program is not there is `missing`

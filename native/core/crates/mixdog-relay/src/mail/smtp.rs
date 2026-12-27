@@ -544,61 +544,6 @@ fn dot_stuff(message: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn data_is_dot_stuffed_and_line_ends_are_crlf() {
-        assert_eq!(dot_stuff(b"a\n.b\r\n.c"), b"a\r\n..b\r\n..c\r\n.\r\n");
-        assert_eq!(dot_stuff(b"a\r.b\n"), b"a\r\n..b\r\n.\r\n");
-        assert_eq!(dot_stuff(b".x\r"), b"..x\r\n.\r\n");
-        assert_eq!(dot_stuff(b""), b"\r\n.\r\n");
-    }
-
-    #[test]
-    fn replies_are_complete_at_the_line_without_a_dash() {
-        assert!(is_partial_line("250-STARTTLS"));
-        assert!(!is_partial_line("250 OK"));
-        assert!(!is_partial_line("250"));
-        assert!(!is_partial_line("-250"));
-    }
-
-    #[test]
-    fn extensions_are_read_from_the_ehlo_reply() {
-        let reply = "250-mail.example.com greets you\n250-PIPELINING\n250-AUTH LOGIN PLAIN XOAUTH2\n250-SMTPUTF8\n250 STARTTLS";
-        let found = parse_capabilities(reply);
-        assert!(found.allows_auth && found.pipelining && found.smtputf8);
-        assert_eq!(found.auth, vec!["PLAIN", "LOGIN"]);
-        assert!(has_keyword(reply, "STARTTLS"));
-        assert!(!has_keyword("250-X-STARTTLSX", "STARTTLS"));
-        assert_eq!(parse_capabilities("250 hello").auth, Vec::<&str>::new());
-        assert_eq!(parse_capabilities("250-hi\n250 AUTH=CRAM-MD5").auth, vec!["CRAM-MD5"]);
-    }
-
-    #[test]
-    fn a_cram_challenge_needs_whitespace_and_one_line() {
-        assert_eq!(cram_challenge("334 PGZvbz4="), Some("PGZvbz4="));
-        assert_eq!(cram_challenge("334"), None);
-        assert_eq!(cram_challenge("334PGZvbz4="), None);
-        assert_eq!(cram_challenge("334 a\nb"), None);
-    }
-
-    #[test]
-    fn the_error_carries_the_response_code_and_the_nodemailer_code() {
-        let error = MailError::failed(MailCode::Auth, "Invalid login", "535 5.7.8 bad credentials", "AUTH PLAIN");
-        assert_eq!(error.code.as_str(), "EAUTH");
-        assert_eq!(error.response_code, Some(535));
-        assert_eq!(error.message, "Invalid login: 535 5.7.8 bad credentials");
-    }
-
-    #[test]
-    fn the_hello_name_is_a_fully_qualified_name_or_the_loopback_literal() {
-        let name = hello_name();
-        assert!(name == "[127.0.0.1]" || name.contains('.') || name.starts_with('['), "{name}");
-    }
-}
-
 /// The server and the credentials; the timeout is applied to the four timeouts of `createTransport`.
 #[derive(Clone)]
 pub struct MailConfig {

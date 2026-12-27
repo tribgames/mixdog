@@ -516,13 +516,6 @@ impl MockKeepalive {
         Self { kind, armed: Mutex::new(None), dead: Mutex::new(None), age: Mutex::new(Duration::ZERO) }
     }
 
-    /// The peer stops answering; the next probe round fails.
-    pub fn go_half_open(&self) {
-        if lock(&self.armed).is_some() {
-            *lock(&self.dead) = Some(TransportFault::KeepaliveExpired { transport: self.kind });
-        }
-    }
-
     pub fn set_age(&self, age: Duration) {
         *lock(&self.age) = age;
     }

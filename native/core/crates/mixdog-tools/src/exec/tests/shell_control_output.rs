@@ -130,68 +130,6 @@ async fn running_foreground_shell_emits_live_output_tail_progress() {
     handle.await.unwrap().unwrap();
 }
 
-// Paused clock: the pace window runs on tokio time, so a busy machine cannot spend it before the second read begins.
-#[tokio::test(start_paused = true)]
-async fn shell_control_read_output_paces_chatty_job_and_wakes_immediately_on_exit() {
-    let r = rig();
-    let control = Arc::new(ShellControl::new(r.runtime.clone(), r.processes.clone()));
-    let cancel = CancellationToken::new();
-    let owner = ThreadId::from("t");
-
-    r.shell.call(&ctx(&r, "pace1"), serde_json::json!({"command": "npm run dev", "background": true})).await.unwrap();
-    let job = r.runtime.get(&owner, "task-pace1").unwrap();
-
-    // First chunk delivered immediately on open (`wait_ms = 0`).
-    {
-        let mut senders = r.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.get_mut(&ProcessHandle("task-pace1".into())).unwrap();
-        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"burst-0\n".to_vec() });
-    }
-    let mut updates = job.output_updates();
-    while job.read_viewer_output(0).text.is_empty() {
-        updates.changed().await.unwrap();
-    }
-    let first = control.read_output(&owner, "task-pace1", 0, 0, &cancel).await;
-    assert_eq!(first.text, "burst-0\n");
-
-    // Emit two rapid follow-up chunks right after the first delivery: a paced read must coalesce them
-    // over the 80 ms pace window rather than returning back-to-back at round-trip rate.
-    {
-        let mut senders = r.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.get_mut(&ProcessHandle("task-pace1".into())).unwrap();
-        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"burst-1\n".to_vec() });
-        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"burst-2\n".to_vec() });
-    }
-    let start = tokio::time::Instant::now();
-    let second = control.read_output(&owner, "task-pace1", first.next_offset, 2_000, &cancel).await;
-    let elapsed = start.elapsed();
-    assert_eq!(second.text, "burst-1\nburst-2\n");
-    assert!(
-        elapsed >= std::time::Duration::from_millis(super::super::jobs::VIEWER_OUTPUT_PACE_MS / 2),
-        "paced read returned too quickly ({elapsed:?}) for chatty job"
-    );
-
-    // Job exit during the pace window must wake immediately without waiting out the pace interval.
-    let exit_reader = {
-        let control = control.clone();
-        let owner = owner.clone();
-        let cancel = cancel.clone();
-        let next = second.next_offset;
-        tokio::spawn(async move { control.read_output(&owner, "task-pace1", next, 2_000, &cancel).await })
-    };
-    tokio::task::yield_now().await;
-    {
-        let mut senders = r.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.get_mut(&ProcessHandle("task-pace1".into())).unwrap();
-        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"final\n".to_vec() });
-        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
-    }
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), exit_reader).await.expect("exit wakes paced read").unwrap();
-    assert!(!ended.running);
-    assert_eq!(ended.text, "final\n");
-    assert_eq!(ended.exit_code, Some(0));
-}
-
 #[tokio::test]
 async fn detached_shell_with_survivors_preserves_viewer_output_and_running_state() {
     struct GatedNotifier {

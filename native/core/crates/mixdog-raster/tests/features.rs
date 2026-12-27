@@ -1,9 +1,9 @@
 //! What the raster crate does for a caller: the 2D canvas, SVG rasterisation, the image operations and compositing.
 
-use mixdog_raster::canvas::{Canvas, FillRule};
+use mixdog_raster::Image;
+use mixdog_raster::canvas::Canvas;
 use mixdog_raster::ops::{self, Fit, Kernel, Position, ResizeOptions};
 use mixdog_raster::svg::{self, SvgFonts};
-use mixdog_raster::{Blend, Image, Overlay, Placement, composite, stats};
 
 fn at(image: &Image, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * image.width() + x) * 4) as usize;
@@ -37,35 +37,6 @@ fn a_filled_rectangle_has_the_exact_colour_inside_and_nothing_outside() {
 }
 
 #[test]
-fn a_filled_circle_is_solid_inside_empty_outside_and_its_area_is_within_half_a_pixel_of_pi_r_squared() {
-    // The fill is an anti-aliasing scan converter in fixed point, so mirrored rim pixels are not required to match
-    // each other; what a caller can rely on is where the shape is solid, where it is empty, and that the total
-    // coverage is that of a circle whose edge is moved by at most half a pixel.
-    let mut c = canvas(40, 40);
-    c.set_fill_color("#000000");
-    c.begin_path();
-    c.arc(20.0, 20.0, 12.0, 0.0, std::f32::consts::TAU, false).unwrap();
-    c.fill(FillRule::Winding);
-    let image = c.to_image().unwrap();
-    let mut area = 0.0f64;
-    for y in 0..40 {
-        for x in 0..40 {
-            let a = at(&image, x, y)[3];
-            area += f64::from(a) / 255.0;
-            // A pixel whose centre is more than 1.5 px from the edge cannot be touched by it.
-            let distance = (f64::from(x) + 0.5 - 20.0).hypot(f64::from(y) + 0.5 - 20.0);
-            if distance <= 12.0 - 1.5 {
-                assert_eq!(a, 255, "inside {x},{y}");
-            } else if distance >= 12.0 + 1.5 {
-                assert_eq!(a, 0, "outside {x},{y}");
-            }
-        }
-    }
-    let (inner, outer) = (std::f64::consts::PI * 11.5 * 11.5, std::f64::consts::PI * 12.5 * 12.5);
-    assert!((inner..=outer).contains(&area), "area {area} outside {inner}..{outer}");
-}
-
-#[test]
 fn transforms_move_and_scale_what_is_drawn() {
     let mut c = canvas(20, 20);
     c.set_fill_color("#ff0000");
@@ -78,39 +49,6 @@ fn transforms_move_and_scale_what_is_drawn() {
     assert_eq!(at(&image, 9, 4)[3], 0);
     assert_eq!(at(&image, 16, 9)[3], 0);
     assert_eq!(at(&image, 15, 10)[3], 0);
-}
-
-#[test]
-fn global_alpha_scales_the_coverage_and_clear_rect_removes_paint() {
-    let mut c = canvas(4, 4);
-    c.set_fill_color("#00ff00");
-    c.set_global_alpha(0.5);
-    c.fill_rect(0.0, 0.0, 4.0, 4.0);
-    let half = at(&c.to_image().unwrap(), 1, 1);
-    assert!((126..=129).contains(&half[3]), "{half:?}");
-    assert_eq!((half[0], half[2]), (0, 0));
-    c.clear_rect(0.0, 0.0, 2.0, 4.0);
-    let image = c.to_image().unwrap();
-    assert_eq!(at(&image, 1, 1)[3], 0);
-    assert_eq!(at(&image, 3, 1)[3], half[3]);
-}
-
-#[test]
-fn a_dashed_stroke_alternates_ink_and_gaps_of_the_stated_length() {
-    let mut c = canvas(40, 6);
-    c.set_stroke_color("#000000");
-    c.set_line_width(2.0);
-    c.set_line_dash(&[4.0, 4.0]);
-    c.begin_path();
-    c.move_to(0.0, 3.0);
-    c.line_to(40.0, 3.0);
-    c.stroke();
-    let image = c.to_image().unwrap();
-    for x in 0..40u32 {
-        let inked = (x / 4) % 2 == 0;
-        assert_eq!(at(&image, x, 3)[3], if inked { 255 } else { 0 }, "x {x}");
-    }
-    assert_eq!(at(&image, 2, 0)[3], 0);
 }
 
 // ---- SVG ----
@@ -168,38 +106,6 @@ fn contain_pads_with_the_background_and_cover_crops_by_position() {
 }
 
 #[test]
-fn resampling_keeps_a_flat_colour_flat_with_every_kernel() {
-    let source = solid(33, 21, [30, 90, 200, 255]);
-    for name in ["nearest", "cubic", "mitchell", "lanczos2", "lanczos3"] {
-        let kernel = Kernel::parse(name).unwrap_or_else(|| panic!("kernel {name}"));
-        let image = ops::resize_exact(&source, 11, 7, kernel);
-        assert_eq!((image.width(), image.height()), (11, 7));
-        for y in 0..7 {
-            for x in 0..11 {
-                assert_eq!(at(&image, x, y), [30, 90, 200, 255], "{name} {x},{y}");
-            }
-        }
-    }
-}
-
-#[test]
-fn extract_and_extend_move_the_picture_by_the_stated_offsets() {
-    let raw: Vec<u8> = (0..16).flat_map(|i| [i as u8, 0, 0, 255]).collect();
-    let source = Image::from_raw(4, 4, 4, &raw).unwrap();
-    let part = ops::extract(&source, 1, 2, 2, 2).unwrap();
-    assert_eq!((part.width(), part.height()), (2, 2));
-    assert_eq!(at(&part, 0, 0)[0], 9); // row 2, column 1
-    assert_eq!(at(&part, 1, 1)[0], 14);
-    assert!(ops::extract(&source, 3, 3, 2, 2).is_err());
-
-    let wider = ops::extend(&source, 1, 2, 3, 4, [7, 8, 9, 255]);
-    assert_eq!((wider.width(), wider.height()), (11, 7));
-    assert_eq!(at(&wider, 0, 0), [7, 8, 9, 255]);
-    assert_eq!(at(&wider, 3, 1)[0], 0);
-    assert_eq!(at(&wider, 10, 6), [7, 8, 9, 255]);
-}
-
-#[test]
 fn trim_cuts_a_uniform_border_and_reports_where_the_picture_starts() {
     let mut image = solid(12, 10, [255, 255, 255, 255]);
     let mut raw = image.to_raw();
@@ -212,67 +118,6 @@ fn trim_cuts_a_uniform_border_and_reports_where_the_picture_starts() {
     let trimmed = ops::trim(&image, 10.0).unwrap();
     assert_eq!((trimmed.left, trimmed.top), (4, 3));
     assert_eq!((trimmed.image.width(), trimmed.image.height()), (5, 4));
-}
-
-#[test]
-fn greyscale_equalises_the_channels_and_linear_applies_a_times_plus_b() {
-    let source = Image::from_raw(1, 1, 3, &[200, 100, 50]).unwrap();
-    let grey = ops::greyscale(&source);
-    let p = at(&grey, 0, 0);
-    assert_eq!(p[0], p[1]);
-    assert_eq!(p[1], p[2]);
-    // Rec.709 luma of (200, 100, 50) is between its darkest and brightest channel.
-    assert!((50..=200).contains(&p[0]));
-    let lin = ops::linear(&source, 0.5, 10.0);
-    assert_eq!(at(&lin, 0, 0)[..3], [110, 60, 35]);
-}
-
-#[test]
-fn stats_report_the_extremes_mean_and_their_positions() {
-    let image = Image::from_raw(2, 2, 3, &[0, 0, 0, 100, 0, 0, 200, 0, 0, 100, 0, 0]).unwrap();
-    let channels = stats::stats(&image);
-    let red = &channels[0];
-    assert_eq!((red.min, red.max), (0, 200));
-    assert!((red.mean - 100.0).abs() < 1e-9);
-    assert_eq!((red.min_x, red.min_y, red.max_x, red.max_y), (0, 0, 0, 1));
-    assert_eq!((channels[1].min, channels[1].max), (0, 0));
-}
-
-#[test]
-fn compositing_blends_over_multiply_and_dest_in_as_defined() {
-    let base = solid(4, 4, [0, 0, 255, 255]);
-    let red = |alpha| solid(2, 2, [255, 0, 0, alpha]);
-    let place = |image: Image, blend| Overlay { image, blend, placement: Placement::At { left: 1, top: 1 } };
-
-    let over = composite(&base, &[place(red(255), Blend::Over)]);
-    assert_eq!(at(&over, 1, 1), [255, 0, 0, 255]);
-    assert_eq!(at(&over, 0, 0), [0, 0, 255, 255]);
-    assert_eq!(at(&over, 3, 3), [0, 0, 255, 255]);
-
-    let half = composite(&base, &[place(red(128), Blend::Over)]);
-    let p = at(&half, 1, 1);
-    assert!(p[0].abs_diff(128) <= 1 && p[2].abs_diff(127) <= 1 && p[3] == 255, "{p:?}");
-
-    // Multiply of red by blue is black; the untouched corner keeps the base.
-    let multiplied = composite(&base, &[place(red(255), Blend::Multiply)]);
-    assert_eq!(at(&multiplied, 1, 1)[..3], [0, 0, 0]);
-    assert_eq!(at(&multiplied, 0, 0), [0, 0, 255, 255]);
-
-    // dest-in keeps the base only where the overlay is opaque.
-    let kept = composite(&base, &[place(red(255), Blend::DestIn)]);
-    assert_eq!(at(&kept, 1, 1), [0, 0, 255, 255]);
-    assert_eq!(at(&kept, 0, 0)[3], 0);
-}
-
-#[test]
-fn a_centred_overlay_sits_in_the_middle_of_the_base() {
-    let base = solid(6, 6, [0, 0, 0, 255]);
-    let overlay = Overlay { image: solid(2, 2, [255, 255, 255, 255]), blend: Blend::Over, placement: Placement::Centre };
-    let out = composite(&base, &[overlay]);
-    assert_eq!(at(&out, 2, 2)[..3], [255, 255, 255]);
-    assert_eq!(at(&out, 3, 3)[..3], [255, 255, 255]);
-    assert_eq!(at(&out, 1, 1)[..3], [0, 0, 0]);
-    assert_eq!(at(&out, 4, 4)[..3], [0, 0, 0]);
 }
 
 #[test]

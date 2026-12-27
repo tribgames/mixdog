@@ -1258,8 +1258,6 @@ impl mixdog_services::memory::sensitive::MarkJournal for MarksOnDisk {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_services::memory::sensitive::MarkJournal;
-
     use super::*;
 
     #[test]

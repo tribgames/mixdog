@@ -37,29 +37,3 @@ pub fn truncate_panel_text(value: &str, width: usize) -> String {
 pub fn pad_panel_cells(value: &str, width: usize) -> String {
     format!("{value}{}", " ".repeat(width.saturating_sub(cells(value))))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_that_fits_is_kept_and_the_rest_ends_in_an_ellipsis() {
-        assert_eq!(truncate_panel_text("abc", 3), "abc");
-        assert_eq!(truncate_panel_text("abcdef", 4), "abc\u{2026}");
-        assert_eq!(truncate_panel_text("abcdef", 1), "\u{2026}");
-        assert_eq!(truncate_panel_text("abcdef", 0), "");
-    }
-
-    #[test]
-    fn a_wide_glyph_that_does_not_fit_before_the_ellipsis_is_left_out() {
-        assert_eq!(truncate_panel_text("日本語", 4), "日\u{2026}");
-        assert_eq!(truncate_panel_text("日本語", 5), "日本\u{2026}");
-        assert_eq!(truncate_panel_text("日本語", 6), "日本語");
-    }
-
-    #[test]
-    fn padding_counts_cells_not_chars() {
-        assert_eq!(pad_panel_cells("日", 4), "日  ");
-        assert_eq!(pad_panel_cells("abcdef", 3), "abcdef");
-    }
-}

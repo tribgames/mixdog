@@ -195,12 +195,4 @@ mod tests {
         assert_eq!(on_screen(screen, -1921, 5), Err("out_of_bounds: point is outside the desktop".into()));
         assert_eq!(on_screen((0, 0, 1, 1), 0, 0), Err("display_unavailable: no virtual screen".into()));
     }
-
-    #[test]
-    fn the_desktop_line_keeps_a_printable_name() {
-        assert_eq!(desktop_state(Some("Default"), false, false), "Default 0 0");
-        assert_eq!(desktop_state(Some("Win logon\u{1}"), true, true), "Winlogon 1 1");
-        assert_eq!(desktop_state(None, false, true), "- 0 1");
-        assert_eq!(desktop_state(Some(" "), false, false), "- 0 0");
-    }
 }

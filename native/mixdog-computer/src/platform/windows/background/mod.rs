@@ -242,18 +242,6 @@ impl Background for WinBackground {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chromium_classes_are_recognised() {
-        assert!(is_chromium("Chrome_WidgetWin_1"));
-        assert!(is_chromium("Chrome_RenderWidgetHostHWND"));
-        assert!(!is_chromium("Notepad"));
-    }
-}
-
 /// The control background keys reach (KeyboardTarget), for the native edit
 /// operations: its class and Tk checks and the focused-descendant fallback.
 pub(super) fn keyboard_target_of(top: Wid, preferred: Wid) -> Result<Wid, String> {

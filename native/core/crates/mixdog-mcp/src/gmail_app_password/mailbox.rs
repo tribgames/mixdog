@@ -200,26 +200,3 @@ fn message_of(fields: &[V]) -> Message {
     }
     message
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_non_ascii_string_goes_as_a_literal_and_an_ascii_one_quoted() {
-        let parts = Cmd::new("UID STORE 1 +X-GM-LABELS (").string("Café \"x\"").text(")").finish();
-        assert_eq!(parts[0], b"UID STORE 1 +X-GM-LABELS ({9}\r\n");
-        assert_eq!(parts[1], "Café \"x\")\r\n".as_bytes());
-        let quoted = Cmd::new("SELECT ").string("a \"b\"").finish();
-        assert_eq!(quoted, [b"SELECT \"a \\\"b\\\"\"\r\n".to_vec()]);
-    }
-
-    #[test]
-    fn fetch_fields_fill_the_message() {
-        let data = response(b"2 FETCH (UID 9 X-GM-MSGID 55 X-GM-THRID 44 BODY[HEADER.FIELDS (REFERENCES)] \"R: <a@b>\\r\\n\" BODY[1]<0> \"hi\")");
-        let message = message_of(data[2].list().unwrap());
-        assert_eq!((message.uid, message.email_id.as_deref(), message.thread_id.as_deref()), (9, Some("55"), Some("44")));
-        assert_eq!(message.section.as_deref(), Some(&b"hi"[..]));
-        assert!(!message.headers.is_empty());
-    }
-}

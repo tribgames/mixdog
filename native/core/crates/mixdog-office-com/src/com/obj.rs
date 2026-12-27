@@ -7,7 +7,7 @@
 //!   found on this object. Verify that the property exists and can be set."
 //!
 //! The Invoke flags are fixed per kind of access here, in one place, from what the recordings show PowerShell's binder
-//! sending: [`GET_FLAGS`], [`GET_WITH_FLAGS`], [`CALL_FLAGS`], [`PUT_FLAGS`], [`PUT_REF_FLAGS`]. A call that may be a
+//! sending: [`GET_FLAGS`], [`GET_WITH_FLAGS`], [`CALL_FLAGS`] and [`PUT_FLAGS`]. A call that may be a
 //! method or a parameterized property (`Item(n)`, `Cells.Item(r, c)`) goes out with both method and property-get set,
 //! which both kinds of member accept.
 
@@ -19,7 +19,6 @@ use super::ComObject;
 use super::DISPATCH_METHOD;
 use super::DISPATCH_PROPERTYGET;
 use super::DISPATCH_PROPERTYPUT;
-use super::DISPATCH_PROPERTYPUTREF;
 use super::Error;
 use super::ItemSource;
 use super::Kind;
@@ -35,8 +34,6 @@ pub const GET_WITH_FLAGS: u32 = DISPATCH_METHOD | DISPATCH_PROPERTYGET;
 pub const CALL_FLAGS: u32 = DISPATCH_METHOD | DISPATCH_PROPERTYGET;
 /// `$obj.Name = value`.
 pub const PUT_FLAGS: u32 = DISPATCH_PROPERTYPUT;
-/// A property set by reference.
-pub const PUT_REF_FLAGS: u32 = DISPATCH_PROPERTYPUTREF;
 
 /// The type name PowerShell prints for a COM object in "Method invocation failed because [...]".
 const COM_TYPE_NAME: &str = "System.__ComObject";
@@ -102,11 +99,6 @@ impl Obj {
     /// `$obj.Name(args) = value`: a parameterized property assignment such as `$document.Compatibility(16) = $true`.
     pub fn put_with(&self, name: &str, args: &[Value], value: Value) -> Result<()> {
         self.set(Kind::Put, PUT_FLAGS, name, args, value)
-    }
-
-    /// A property set by reference (`DISPATCH_PROPERTYPUTREF`).
-    pub fn put_ref(&self, name: &str, object: &Obj) -> Result<()> {
-        self.set(Kind::PutRef, PUT_REF_FLAGS, name, &[], Value::Dispatch(object.clone()))
     }
 
     fn set(&self, kind: Kind, flags: u32, name: &str, args: &[Value], value: Value) -> Result<()> {

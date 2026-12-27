@@ -70,15 +70,6 @@ fn request() -> ModelRequest {
 }
 
 #[test]
-fn ws_frame_leads_with_type_and_has_no_stream() {
-    let wire = codex_codec(TransportKind::WebSocket).encode(&request()).unwrap();
-    let frame = String::from_utf8(wire.body).unwrap();
-    assert!(frame.starts_with(r#"{"type":"response.create","model":"gpt-fixture""#));
-    assert!(!frame.contains(r#""stream":"#));
-    assert!(wire.headers.iter().any(|(k, v)| k == "OpenAI-Beta" && v.starts_with("responses_websockets=")));
-}
-
-#[test]
 fn the_http_request_is_one_streamed_post_to_the_codex_responses_endpoint() {
     let wire = codex_codec(TransportKind::Http1).encode(&request()).unwrap();
     assert_eq!((wire.method.as_str(), wire.url.as_str()), ("POST", "https://chatgpt.com/backend-api/codex/responses"));

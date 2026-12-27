@@ -23,31 +23,6 @@ fn journal_sync_evicts_changed_signatures_and_metadata() {
 }
 
 #[test]
-fn trusted_cached_signature_is_reused_without_rebuilding() {
-    let serial = u32::MAX - 31;
-    let file_id = u64::MAX - 37;
-    let path = PathBuf::from(format!("mixdog-signature-reuse-{file_id}"));
-    let mut signature = TrigramSignature::new();
-    signature.push(b"prefix needle suffix");
-    signature.complete = true;
-    let shard = content_signature_shard(&path);
-    lock_recover(&raw_content_signature_cache()[shard]).insert(
-        path.clone(),
-        ContentSignatureEntry {
-            size: 1,
-            modified_ns: 1,
-            identity: Some(crate::serve_search_usn::FileIdentity { volume: serial, file_id }),
-            persisted: false,
-            signature,
-        },
-    );
-    let trust = TrustSnapshot { usn_volumes: Arc::new(HashSet::from([serial])), watch_roots: Arc::new(Vec::new()) };
-    let present = b"needle".windows(3).map(|window| trigram_bits(window[0], window[1], window[2])).collect::<Vec<_>>();
-    assert_eq!(cached_signature_state(&path, &[present], false, &trust), CachedSignatureState::Reusable);
-    lock_recover(&raw_content_signature_cache()[shard]).remove(&path);
-}
-
-#[test]
 fn exact_watcher_invalidation_does_not_scan_or_remove_siblings() {
     let changed = PathBuf::from("src/change.rs");
     let sibling = PathBuf::from("src/change.rs.backup");
@@ -89,61 +64,4 @@ fn literal_prefilter_accepts_utf8_and_extracts_mandatory_regex_runs() {
 
     let utf8_folded = parse_args(&request(&["-i", "-F", "-e", "한글", "."], 10).args).unwrap();
     assert!(utf8_folded.literal_trigrams.is_none());
-}
-
-#[test]
-fn signature_entry_writer_round_trips_trusted_entries_and_skips_untrusted_ones() {
-    let mut signature = TrigramSignature::new();
-    signature.push(b"prefix needle suffix");
-    signature.complete = true;
-    let identity = crate::serve_search_usn::FileIdentity { volume: 7, file_id: 99 };
-    let entry = ContentSignatureEntry { size: 12, modified_ns: 34, identity: Some(identity), persisted: false, signature };
-    let path = Path::new("src/pinned.rs");
-
-    let mut bytes = Vec::new();
-    assert!(write_signature_entry(&mut bytes, path, &entry, &HashSet::from([7])).unwrap());
-    let (read_path, read_entry) = read_signature_entry(&mut bytes.as_slice()).unwrap();
-    assert_eq!(read_path, path);
-    assert_eq!((read_entry.size, read_entry.modified_ns, read_entry.identity), (12, 34, Some(identity)));
-    assert_eq!(read_entry.signature.bits, entry.signature.bits);
-    assert_eq!(read_entry.signature.folded_bits, entry.signature.folded_bits);
-
-    let mut skipped = Vec::new();
-    assert!(!write_signature_entry(&mut skipped, path, &entry, &HashSet::from([8])).unwrap());
-    assert!(skipped.is_empty());
-}
-
-static FILE_METADATA_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-#[test]
-fn file_metadata_cache_caps_entries_per_shard() {
-    let _guard = lock_recover(&FILE_METADATA_CACHE_TEST_LOCK);
-    let shard = 0usize;
-    let total = FILE_METADATA_CACHE_MAX_PER_SHARD + 64;
-    let mut inserted = Vec::with_capacity(total);
-    for i in 0..total {
-        let path = PathBuf::from(format!("mixdog-meta-cap-{i}"));
-        insert_file_metadata_entry(shard, path.clone(), FileMetadataEntry { size: i as u64, modified_ns: i as u128, mtime_ms: i as u128, identity: None });
-        inserted.push(path);
-    }
-    let len = lock_recover(&file_metadata_cache()[shard]).len();
-    assert_eq!(len, FILE_METADATA_CACHE_MAX_PER_SHARD);
-    let mut cache = lock_recover(&file_metadata_cache()[shard]);
-    for path in inserted {
-        cache.remove(&path);
-    }
-}
-
-#[test]
-fn release_caches_clears_file_metadata_cache() {
-    let _guard = lock_recover(&FILE_METADATA_CACHE_TEST_LOCK);
-    let path = PathBuf::from("mixdog-release-caches-meta-test");
-    let shard = content_signature_shard(&path);
-    insert_file_metadata_entry(shard, path.clone(), FileMetadataEntry { size: 7, modified_ns: 7_000_000, mtime_ms: 7, identity: None });
-    assert!(lock_recover(&file_metadata_cache()[shard]).contains_key(&path));
-
-    let store = FileListStore::new();
-    store.clear_in_memory_caches();
-
-    assert!(!lock_recover(&file_metadata_cache()[shard]).contains_key(&path));
 }

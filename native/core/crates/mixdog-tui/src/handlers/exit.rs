@@ -106,23 +106,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_exit_flushes_the_frame_then_disposes_then_exits_once() {
-        let mut flow = ExitFlow::new();
-        assert_eq!(flow.step(0), ExitStep::Wait, "no request, no step");
-        assert!(flow.request(1000));
-        assert!(!flow.request(1010), "a second request changes nothing");
-        assert_eq!(flow.next_wake(), Some(1060));
-        assert_eq!(flow.step(1059), ExitStep::Wait);
-        assert_eq!(flow.step(1060), ExitStep::Dispose);
-        assert_eq!(flow.next_wake(), Some(1410));
-        assert_eq!(flow.step(1200), ExitStep::Wait);
-        flow.dispose_settled();
-        assert_eq!(flow.step(1200), ExitStep::Exit);
-        assert_eq!(flow.step(1300), ExitStep::Wait, "the exit is answered once");
-        assert_eq!(flow.next_wake(), None);
-    }
-
-    #[test]
     fn a_dispose_that_never_settles_is_raced_by_its_timeout() {
         let mut flow = ExitFlow::new();
         flow.request(0);

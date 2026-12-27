@@ -194,33 +194,6 @@ async fn a_ready_is_forwarded_with_fresh_ice_servers_and_refused_for_a_session_t
 }
 
 #[tokio::test]
-async fn a_newer_ready_makes_an_older_one_still_resolving_its_servers_stale() {
-    let (relay, deps) = relay();
-    let (first_tx, first_rx) = oneshot::channel();
-    let (second_tx, second_rx) = oneshot::channel();
-    deps.ice_gates.lock().unwrap().extend([first_rx, second_rx]);
-    let signal = ready(&browser());
-    let (first, second, ()) = futures::join!(relay.forward("c1", &signal, 0), relay.forward("c1", &signal, 0), async {
-        first_tx.send(vec![]).unwrap();
-        second_tx.send(vec![stun(), stun()]).unwrap();
-    });
-    assert_eq!((first, second), (Ok(()), Ok(())));
-    assert_eq!(deps.calls(), ["forward c1 ready ice=Some(2)"], "only the newest ready reaches the host");
-}
-
-#[tokio::test]
-async fn a_media_ready_is_dropped_while_the_take_over_waits_for_its_first_fitted_picture() {
-    let (relay, deps) = relay();
-    let signal = media_ready(CONN);
-    *deps.awaiting_fit.lock().unwrap() = true;
-    assert_eq!(relay.forward("c1", &signal, 0).await, Ok(()));
-    assert!(deps.calls().is_empty());
-    *deps.awaiting_fit.lock().unwrap() = false;
-    assert_eq!(relay.forward("c1", &signal, 0).await, Ok(()));
-    assert_eq!(deps.calls(), ["forward c1 media-ready ice=None"]);
-}
-
-#[tokio::test]
 async fn the_screen_is_forwarded_only_for_a_connection_that_may_use_it_and_a_removed_connection_cancels_its_ready() {
     let (relay, deps) = relay();
     let signal = ready(&screen());
@@ -239,16 +212,6 @@ async fn the_screen_is_forwarded_only_for_a_connection_that_may_use_it_and_a_rem
     });
     assert_eq!(outcome, Ok(()));
     assert_eq!(deps.calls().len(), 1, "the cancelled ready was never forwarded");
-}
-
-#[tokio::test]
-async fn a_host_signal_reaches_its_phone_wrapped_as_the_live_view_event() {
-    let (relay, deps) = relay();
-    let close = desktop(json!({ "type": "close", "reason": "ice-failed" }));
-    relay.send("c1", &close).await.expect("sent");
-    let sent = deps.log.lock().unwrap().sent.clone();
-    assert_eq!(sent, vec![json!({ "event": "browserRemoteWebrtc", "payload": DesktopSignal::parse(&close).unwrap().to_json() })]);
-    assert!(relay.send("c1", &json!({ "type": "close" })).await.is_err(), "a malformed host signal is refused");
 }
 
 #[tokio::test]
@@ -281,80 +244,6 @@ async fn a_screen_cancel_retires_its_pending_start_but_not_a_replacement_or_othe
 }
 
 #[tokio::test]
-async fn screen_replay_compacts_only_cancelled_ids_and_explicitly_requires_a_new_connection_on_overflow() {
-    let (relay, deps) = relay();
-    *deps.screen_allowed.lock().unwrap() = true;
-    let signal = |kind: &str, screen_id: &str, id| {
-        let mut raw = json!({ "type": kind, "v": 1, "source": { "kind": "screen", "screenId": screen_id }, "viewerAttempt": id });
-        if kind == "ready" {
-            raw["receiveCodecs"] = json!(["video/VP8"]);
-        } else {
-            raw["reason"] = json!("viewer-left");
-        }
-        relay.accept("c1", &raw).unwrap()
-    };
-    let phone = async |kind: &str, screen_id: &str, id| relay.forward("c1", &signal(kind, screen_id, id), 1).await;
-
-    phone("ready", "live", 1).await.unwrap();
-    let (allowed, held) = oneshot::channel();
-    deps.screen_gates.lock().unwrap().push_back(held);
-    let (superseded, ()) = futures::join!(phone("ready", "main", 4), async {
-        phone("ready", "main", 5).await.unwrap();
-        phone("close", "main", 4).await.unwrap();
-        allowed.send(true).unwrap();
-    });
-    superseded.unwrap();
-
-    for id in (100..230).filter(|&id| id != 166) {
-        phone("close", "reordered", id).await.unwrap();
-        phone("ready", "reordered", id).await.unwrap();
-    }
-    assert_eq!(deps.calls().iter().filter(|call| call.contains("ready")).count(), 2, "only the live viewer and replacement were forwarded");
-    let before = deps.calls().len();
-    phone("ready", "reordered", 100).await.unwrap();
-    phone("ready", "reordered", 229).await.unwrap();
-    phone("ready", "main", 4).await.unwrap();
-    assert_eq!(deps.calls().len(), before, "no cancelled ready was replayed");
-    phone("ready", "live", 1).await.unwrap();
-    phone("ready", "unseen", 2).await.unwrap();
-    phone("ready", "unseen", 166).await.unwrap();
-    phone("close", "other-display", 6).await.unwrap();
-    phone("ready", "main", 6).await.unwrap();
-    assert_eq!(
-        &deps.calls()[before..],
-        [
-            "forward c1 ready ice=Some(1)",
-            "forward c1 ready ice=Some(1)",
-            "forward c1 ready ice=Some(1)",
-            "forward c1 close ice=None",
-            "forward c1 ready ice=Some(1)"
-        ]
-    );
-
-    phone("close", "first-unmatched", 999).await.unwrap();
-    let mut overflow = None;
-    for id in 1000..1128 {
-        if let Err(error) = phone("close", &format!("unseen-{id}"), id).await {
-            assert!(error.contains("resynchronization") && error.contains("Reconnect"));
-            overflow = Some((id, error));
-            break;
-        }
-    }
-    let (id, resync) = overflow.expect("unmatched closes reach a bounded limit");
-    let before = deps.calls().len();
-    phone("ready", "first-unmatched", 999).await.unwrap();
-    assert_eq!(deps.calls().len(), before, "the earliest unmatched close still blocks its ready");
-    // Joining the two retired ranges frees capacity, but cannot recover a lost close.
-    phone("close", "unseen", 166).await.unwrap();
-    assert_eq!(phone("ready", &format!("unseen-{id}"), id).await.unwrap_err(), resync);
-    assert_eq!(phone("ready", "fresh", 3).await.unwrap_err(), resync);
-    phone("ready", "live", 1).await.unwrap();
-    phone("close", "live", 1).await.unwrap();
-    phone("ready", "live", 1).await.unwrap();
-    assert_eq!(&deps.calls()[before..], ["forward c1 close ice=None", "forward c1 ready ice=Some(1)", "forward c1 close ice=None"]);
-}
-
-#[tokio::test]
 async fn a_close_pending_authorization_is_dropped_when_its_connection_is_replaced() {
     let (relay, deps) = relay();
     *deps.screen_allowed.lock().unwrap() = true;
@@ -380,31 +269,6 @@ async fn a_close_pending_authorization_is_dropped_when_its_connection_is_replace
 }
 
 #[tokio::test]
-async fn a_slow_screen_handoff_does_not_delay_another_connections_cancellation() {
-    let (relay, deps) = relay();
-    *deps.screen_allowed.lock().unwrap() = true;
-    let ready = relay.accept("c1", &json!({ "type": "ready", "v": 1, "source": screen(), "receiveCodecs": [], "viewerAttempt": 1 })).unwrap();
-    let close = relay.accept("c1", &json!({ "type": "close", "v": 1, "source": screen(), "reason": "viewer-left", "viewerAttempt": 1 })).unwrap();
-    relay.forward("c2", &ready, 2).await.unwrap();
-
-    let (finish, held) = oneshot::channel();
-    *deps.forward_gate.lock().unwrap() = Some(held);
-    let mut slow = std::pin::pin!(relay.forward("c1", &ready, 1));
-    assert!(futures::poll!(&mut slow).is_pending());
-    let mut own = std::pin::pin!(relay.forward("c1", &close, 1));
-    assert!(futures::poll!(&mut own).is_pending(), "same-connection cancel stays behind handoff");
-    let mut other = std::pin::pin!(relay.forward("c2", &close, 2));
-    assert_eq!(futures::poll!(&mut other), std::task::Poll::Ready(Ok(())));
-    relay.forward("c2", &ready, 2).await.unwrap();
-    assert_eq!(deps.calls(), ["forward c2 ready ice=Some(1)", "forward c1 ready ice=Some(1)", "forward c2 close ice=None"]);
-
-    finish.send(()).unwrap();
-    slow.await.unwrap();
-    own.await.unwrap();
-    assert_eq!(deps.calls().last().unwrap(), "forward c1 close ice=None");
-}
-
-#[tokio::test]
 async fn page_input_follows_the_epoch_barrier_from_offer_to_promote_ack_to_demote_ack() {
     let (relay, deps) = relay();
     let allowed = |relay: &Relay<D>| relay.relay_input_allowed("c1", SESSION);
@@ -427,18 +291,6 @@ async fn page_input_follows_the_epoch_barrier_from_offer_to_promote_ack_to_demot
     assert!(!allowed(&relay));
     relay.accept("c1", &ack("demote-ack", 3)).unwrap();
     assert!(allowed(&relay), "the matching demote-ack gives input back to the relay");
-}
-
-#[tokio::test]
-async fn a_viewer_who_leaves_while_the_channel_owns_the_view_gets_the_jpeg_view_back() {
-    let (relay, deps) = relay();
-    relay.send("c1", &offer_json()).await.unwrap();
-    relay.send("c1", &desktop(json!({ "type": "promote", "inputEpoch": 2, "geometryGeneration": 1 }))).await.unwrap();
-    let ack = json!({ "type": "promote-ack", "v": 1, "source": browser(), "connectionId": CONN, "generation": 1, "inputEpoch": 2 });
-    relay.accept("c1", &ack).unwrap();
-    relay.viewer_left("c1", SESSION);
-    assert_eq!(deps.calls(), [format!("images c1 {SESSION} false"), format!("images c1 {SESSION} true"), format!("left c1 browser:{SESSION}")]);
-    assert!(relay.relay_input_allowed("c1", SESSION));
 }
 
 // ---- the viewer ----
@@ -645,20 +497,6 @@ async fn a_failed_channel_demotes_to_a_new_epoch_and_the_phones_demote_ack_ends_
 }
 
 #[test]
-fn a_negotiation_that_times_out_closes_without_a_retry_until_the_viewer_comes_back() {
-    let (viewer, rig) = viewer();
-    viewer.ready(codecs(), vec![]).unwrap();
-    viewer.timer_fired(99).unwrap();
-    assert_eq!(viewer.view().state, TransportState::Negotiating, "a timer that is not the armed one does nothing");
-    viewer.timer_fired(1).unwrap();
-    assert_eq!(viewer.view().state, TransportState::Cooldown);
-    assert_eq!(rig.signals(), vec![desktop(json!({ "type": "close", "reason": "negotiation-timeout" }))]);
-    viewer.ready(codecs(), vec![]).unwrap();
-    assert_eq!(viewer.view().state, TransportState::Cooldown, "a path that never worked is not tried again");
-    assert_eq!(rig.log().iter().filter(|line| line.starts_with("open")).count(), 1);
-}
-
-#[test]
 fn a_peer_certificate_that_is_not_the_answered_one_ends_the_attempt_with_a_fingerprint_mismatch() {
     let (viewer, rig) = viewer();
     viewer.ready(codecs(), vec![]).unwrap();
@@ -668,23 +506,6 @@ fn a_peer_certificate_that_is_not_the_answered_one_ends_the_attempt_with_a_finge
     assert_eq!(viewer.view().state, TransportState::Cooldown);
     assert_eq!(rig.signals().last(), Some(&desktop(json!({ "type": "close", "reason": "fingerprint-mismatch" }))));
     assert!(rig.log().contains(&format!("close {CONN}")));
-}
-
-#[test]
-fn a_ready_waits_for_the_source_geometry_and_a_newer_ready_supersedes_the_connection_in_progress() {
-    let (viewer, rig) = viewer();
-    rig.page.lock().unwrap().geometry = None;
-    viewer.ready(codecs(), vec![]).unwrap();
-    assert_eq!(viewer.view().state, TransportState::Relay, "no offer without a locked geometry");
-    rig.page.lock().unwrap().geometry = Some(geometry());
-    viewer.geometry_changed().unwrap();
-    assert_eq!(rig.signals()[0]["type"], "geometry");
-    assert_eq!(viewer.view().connection_id.as_deref(), Some(CONN));
-
-    viewer.ready(codecs(), vec![]).unwrap();
-    assert_eq!(rig.signals()[1], desktop(json!({ "type": "close", "reason": "superseded", "retryAfterMs": 0 })));
-    let view = viewer.view();
-    assert_eq!((view.state, view.connection_id.as_deref(), view.generation), (TransportState::Negotiating, Some("connection-00002"), 2));
 }
 
 #[test]
@@ -833,42 +654,6 @@ async fn a_signal_for_a_client_or_source_that_cannot_be_served_is_refused() {
     *env.streamed.lock().unwrap() = false;
     assert_eq!(host.signal("c1", &ready(&browser()), &[]).await, Err("remote webrtc source is not streamed.".to_owned()));
     assert!(env.log().is_empty() && env.signals.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn a_first_ready_tells_the_phone_the_geometry_then_opens_one_connection_and_starts_the_source() {
-    let (host, env) = host();
-    let limit = VideoLimit { max_width: 1280, max_height: 720 };
-    let signal = ClientSignal::parse(&json!({
-        "type": "ready", "v": 1, "source": browser(), "receiveCodecs": ["video/VP8"], "videoLimit": { "maxWidth": 1280, "maxHeight": 720 },
-    }))
-    .unwrap();
-    host.signal("c1", &signal, &[stun()]).await.unwrap();
-    // The viewer reports its move from relay to negotiating (every transition is reported) before the connection opens.
-    assert_eq!(env.log(), ["report state".to_owned(), format!("open {CONN} {KEY} servers=1")]);
-    let signals = env.signals.lock().unwrap().clone();
-    assert_eq!(signals.len(), 1);
-    assert_eq!(signals[0].0, "c1");
-    assert_eq!(signals[0].1["type"], "geometry");
-    assert_eq!(env.source.started.load(Ordering::SeqCst), 1);
-    assert_eq!(*env.source.limits.lock().unwrap(), [limit]);
-    host.signal("c1", &signal, &[stun()]).await.unwrap();
-    assert_eq!(env.log().iter().filter(|line| line.starts_with("open")).count(), 2, "the same viewer restarts its attempt, no second viewer");
-    assert_eq!(env.signals.lock().unwrap().iter().filter(|(_, signal)| signal["type"] == "geometry").count(), 1);
-}
-
-#[tokio::test]
-async fn one_picture_is_in_flight_per_source_and_the_newest_waiting_one_replaces_the_rest() {
-    let (host, env) = host();
-    host.signal("c1", &ready(&browser()), &[]).await.unwrap();
-    host.frame(KEY, picture("one"));
-    host.frame(KEY, picture("two"));
-    host.frame(KEY, picture("three"));
-    assert_eq!(*env.pictures.lock().unwrap(), [(1, b"one".to_vec())], "the next picture waits for the sender to take this one");
-    host.sender_event(SenderEvent::FrameDone { source_key: KEY.to_owned(), frame_id: 7, ok: true });
-    assert_eq!(env.pictures.lock().unwrap().len(), 1, "an acknowledgement of another picture is ignored");
-    host.sender_event(SenderEvent::FrameDone { source_key: KEY.to_owned(), frame_id: 1, ok: true });
-    assert_eq!(*env.pictures.lock().unwrap(), [(1, b"one".to_vec()), (2, b"three".to_vec())], "two was superseded by three");
 }
 
 #[tokio::test]

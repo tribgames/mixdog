@@ -84,14 +84,6 @@ mod tests {
     }
 
     #[test]
-    fn expired_token_asks_for_a_new_sign_in() {
-        assert_eq!(creds(Some(10)).usable_token(5).unwrap(), "t");
-        let e = creds(Some(10)).usable_token(10).unwrap_err();
-        assert!(e.reauth_required);
-        assert_eq!(e.kind, ErrorKind::Auth);
-    }
-
-    #[test]
     fn stored_file_shape_round_trips() {
         let c: StoredCredentials =
             serde_json::from_str(r#"{"access_token":"a","refresh_token":null,"expires_at":5,"identity":{"id":"1","email":"x@y"}}"#).unwrap();

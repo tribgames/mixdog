@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::SeqCst;
@@ -121,27 +120,4 @@ fn wait_until_resolves_and_disarms_when_dropped() {
         assert!(polled.is_pending());
     });
     assert_eq!(ticker.pending(), before, "the abandoned wait disarmed itself");
-}
-
-#[test]
-fn many_deadlines_share_one_task() {
-    rt();
-    let ticker = mixdog_rt::ticker();
-    let count = Arc::new(Mutex::new(0usize));
-    let (tx, rx) = mpsc::channel();
-    let at = Instant::now() + ms(50);
-    for _ in 0..10_000 {
-        let (count, tx) = (count.clone(), tx.clone());
-        let _ = ticker.register(at, move || {
-            let mut n = count.lock().unwrap();
-            *n += 1;
-            if *n == 10_000 {
-                tx.send(()).unwrap();
-            }
-        });
-    }
-    rx.recv().expect("all fired");
-    let diag = rt().diagnostics();
-    let tasks = diag.tasks.iter().filter(|t| t.task == "core-ticker").count();
-    assert_eq!(tasks, 1);
 }

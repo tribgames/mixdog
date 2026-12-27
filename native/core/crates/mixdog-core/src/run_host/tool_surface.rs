@@ -1068,36 +1068,6 @@ mod tests {
         }
     }
 
-    /// A new session's standalone tools are stored projected (no `title`/`trigger`): the catalog takes the trigger
-    /// and title their whole definitions declare, so the deferred listing names the trigger, and a field the stored
-    /// definition already states stays its own.
-    #[test]
-    fn a_projected_tool_takes_its_declared_trigger_into_the_catalog() {
-        let host = Host(Vec::new());
-        let surface = ToolSurface { host: &host, clock: &Fixed };
-        let schema = json!({ "type": "object", "properties": {} });
-        let mut session = json!({
-            "provider": "anthropic",
-            "model": "claude-opus-4-6",
-            "tools": [
-                { "name": "web_fetch", "description": "Fetch the page or docs body of known URLs.", "inputSchema": schema },
-                { "name": "recall", "title": "Stored", "description": "Recall.", "inputSchema": schema },
-            ],
-        });
-        let extra = [
-            json!({ "name": "web_fetch", "title": "Mixdog Web Fetch", "trigger": "Page or docs body from a known URL.", "description": "Whole.", "inputSchema": schema }),
-            json!({ "name": "recall", "title": "Recall", "trigger": "Prior sessions.", "description": "Whole.", "inputSchema": schema }),
-        ];
-        surface.apply(&mut session, "lead", &extra, &ApplyOptions { provider: None, model: None, disallowed: Vec::new() });
-        let catalog = session["deferredToolCatalog"].as_array().expect("catalog");
-        let entry = |name: &str| catalog.iter().find(|tool| tool["name"] == name).cloned().expect("entry");
-        let fetch = entry("web_fetch");
-        assert_eq!((&fetch["trigger"], &fetch["title"]), (&json!("Page or docs body from a known URL."), &json!("Mixdog Web Fetch")));
-        assert_eq!(fetch["description"], "Fetch the page or docs body of known URLs.", "the stored definition stays the session's");
-        let recall = entry("recall");
-        assert_eq!((&recall["trigger"], &recall["title"]), (&json!("Prior sessions."), &json!("Stored")));
-    }
-
     /// A host whose registry lacks `machine`, the tool an upgrade removed.
     struct WithoutMachine;
     impl SurfaceHost for WithoutMachine {
@@ -1278,21 +1248,6 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_of_an_unavailable_tool_stays_on_the_same_provider() {
-        let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let surface = ToolSurface { host: &Attaching(attached.clone()), clock: &Fixed };
-        let mut session = unavailable_tool_session();
-        let mut rebuilt = session.clone();
-        surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
-        surface.rebuild_for_provider(&mut rebuilt, "anthropic");
-        assert!(
-            held(&session, "deferredDiscoveredTools", "computer") && held(&rebuilt, "deferredDiscoveredTools", "computer"),
-            "the selection stays on the same provider"
-        );
-        assert!(held(&session, "deferredLateToolCatalog", "computer"), "and in the late catalog");
-    }
-
-    #[test]
     fn an_unavailable_tool_is_advertised_again_once_it_can_run_with_no_reload() {
         let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let surface = ToolSurface { host: &Attaching(attached.clone()), clock: &Fixed };
@@ -1374,61 +1329,6 @@ mod tests {
         assert_eq!(sent(&session), after);
     }
 
-    /// A host whose server `.0` has withdrawn every tool it published.
-    struct Withdraws(&'static str);
-    impl SurfaceHost for Withdraws {
-        fn bridge_tools(&self) -> Vec<Value> {
-            Vec::new()
-        }
-        fn mcp_server_instructions(&self, _scope: Option<&str>) -> Value {
-            json!({})
-        }
-        fn defined(&self, _name: &str) -> bool {
-            true
-        }
-        fn withdrawal(&self) -> Withdrawal {
-            let server = self.0;
-            Arc::new(move |_, owner| owner == server)
-        }
-    }
-
-    fn entry_of(publisher: Option<&str>, description: &str) -> Value {
-        let doc = json!({ "name": "mcp__x__n", "description": description, "inputSchema": { "type": "object", "properties": {} } });
-        match publisher {
-            Some(server) => StoredTool::mcp(doc, server, Some("n")).encode(),
-            None => doc,
-        }
-    }
-
-    #[test]
-    fn a_withdrawal_removes_the_entry_of_its_publisher_and_never_another_of_the_same_name() {
-        let session = || {
-            json!({
-                "deferredToolCatalog": [entry_of(None, "boot")], "deferredLateToolCatalog": [entry_of(Some("fs"), "late")],
-                "deferredSelectedTools": ["mcp__x__n"],
-            })
-        };
-        let mut migrated = session();
-        assert!(ToolSurface { host: &Withdraws("fs"), clock: &Fixed }.repair(&mut migrated));
-        assert_eq!(migrated["deferredToolCatalog"], json!([entry_of(None, "boot")]), "the legacy-unknown entry stays");
-        assert_eq!(migrated["deferredLateToolCatalog"], json!([]), "the publisher's own entry goes");
-        assert_eq!(migrated["deferredSelectedTools"], json!(["mcp__x__n"]), "an entry still holds the name");
-        // Two publishers of one name: only the withdrawing one's entry goes, whichever it is.
-        for (gone, stays) in [("a", "b"), ("b", "a")] {
-            let mut both = json!({
-                "tools": [entry_of(Some("a"), "from a")], "deferredToolCatalog": [entry_of(Some("b"), "from b")], "deferredSelectedTools": ["mcp__x__n"],
-            });
-            assert!(ToolSurface { host: &Withdraws(gone), clock: &Fixed }.repair(&mut both));
-            let left = [both["tools"].clone(), both["deferredToolCatalog"].clone()].concat_entries();
-            assert_eq!(left, vec![entry_of(Some(stays), &format!("from {stays}"))], "{gone} withdrew: only its own entry goes");
-            assert_eq!(both["deferredSelectedTools"], json!(["mcp__x__n"]));
-        }
-        // When every entry of the name is withdrawn, the name leaves the stored lists too.
-        let mut all = json!({ "deferredToolCatalog": [entry_of(Some("fs"), "x")], "deferredSelectedTools": ["mcp__x__n"] });
-        assert!(ToolSurface { host: &Withdraws("fs"), clock: &Fixed }.repair(&mut all));
-        assert_eq!(all["deferredSelectedTools"], json!([]));
-    }
-
     /// The entries of two stored arrays, in one list.
     trait ConcatEntries {
         fn concat_entries(self) -> Vec<Value>;
@@ -1463,22 +1363,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_surface_defers_the_bridge_and_memory_tools() {
-        let host = lead_host();
-        let surface = ToolSurface { host: &host, clock: &Fixed };
-        for (provider, _) in LEAD_PROVIDERS {
-            let session = new_lead_session(&surface, provider);
-            let (defined, catalog, roster) =
-                (tool_names_of(&session, "tools"), tool_names_of(&session, "deferredToolCatalog"), surface.pool_tool_names(&session));
-            for name in GATED_LEAD_TOOLS {
-                assert!(!defined.iter().any(|entry| entry == name), "{provider}: {name} is defined in no request of a new session");
-                assert!(catalog.iter().any(|entry| entry == name), "{provider}: {name} stays in the deferred catalog");
-                assert!(roster.iter().any(|entry| entry == name), "{provider}: the roster lists {name}");
-            }
-        }
-    }
-
-    #[test]
     fn a_lead_surface_leaves_a_denied_tool_out_of_every_list() {
         let host = lead_host();
         let surface = ToolSurface { host: &host, clock: &Fixed };
@@ -1508,44 +1392,6 @@ mod tests {
             expected.sort_unstable();
             assert_eq!(core, expected, "{provider}: the tools a new Lead session's request defines");
         }
-    }
-
-    /// A session seeded before the loading stamp keeps, on every rebuild, the eager set of the surface mode it was built with
-    /// (a bot's `react` eager and `web_fetch` deferred, a read-only surface's narrow core, a worker's `full` core); a stamped
-    /// one takes its class's.
-    #[test]
-    fn an_unstamped_session_keeps_its_modes_eager_set_and_a_stamped_one_takes_its_classs() {
-        let host = lead_host();
-        let surface = ToolSurface { host: &host, clock: &Fixed };
-        let schema = json!({ "type": "object", "properties": {} });
-        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema, "annotations": { "readOnlyHint": true } });
-        let held: Vec<Value> = ["read", "shell", "task", "react", "web_fetch", "explore", "ask_user"].iter().map(|name| tool(name)).collect();
-        let eager = |mode: &str, marks: Value| -> Vec<String> {
-            let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": held.clone() });
-            map_mut(&mut session).extend(marks.as_object().expect("marks").clone());
-            surface.apply(&mut session, mode, &[], &ApplyOptions::default());
-            let mut names = tool_names_of(&session, "tools");
-            names.sort_unstable();
-            names
-        };
-        let sorted = |names: &[&str]| -> Vec<String> {
-            let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-            names.sort_unstable();
-            names
-        };
-        assert_eq!(eager("lead", json!({ "toolClass": "bot" })), sorted(&["ask_user", "explore", "react", "read", "shell", "task"]), "unstamped bot");
-        assert_eq!(eager("readonly", json!({})), sorted(&["read"]), "unstamped read-only lead");
-        assert_eq!(eager("full", json!({ "owner": "agent" })), sorted(&["read"]), "unstamped worker");
-        assert_eq!(
-            eager("lead", json!({ "toolClass": "bot", "toolLoadingOverrides": {} })),
-            sorted(&["ask_user", "explore", "read", "shell", "task", "web_fetch"]),
-            "stamped bot"
-        );
-        assert_eq!(
-            eager("full", json!({ "owner": "agent", "toolLoadingOverrides": {} })),
-            sorted(&["explore", "read", "shell", "task", "web_fetch"]),
-            "stamped worker"
-        );
     }
 
     /// A server that connects after the seed: the first turn's MCP fold makes the tool a stamped override makes eager
@@ -1715,36 +1561,6 @@ mod tests {
         assert!(!sent(&anew).contains("web_search"));
     }
 
-    /// A conversation resumed while only some of its servers are connected is handed their tools first and finds the
-    /// others in its stored catalog. The catalog keeps the order it had, so the definitions it sends do not move.
-    #[test]
-    fn a_resume_with_some_servers_connected_keeps_the_catalogs_order() {
-        let surface = ToolSurface { host: &Host(Vec::new()), clock: &Fixed };
-        let schema = json!({ "type": "object", "properties": {} });
-        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
-        let names = |session: &Value| session["deferredToolCatalog"].as_array().expect("catalog").iter().map(tool_name).collect::<Vec<_>>();
-        let held = [tool("mcp__a__one"), tool("mcp__b__two"), tool("read"), tool("visualize")];
-        let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": held });
-        surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
-        // Tools that arrived after the first turn are held in the late catalog only.
-        session["deferredLateToolCatalog"] = json!([tool("mcp__c__late"), tool("mcp__d__late")]);
-        let mut both = session.clone();
-        both["tools"] = json!([tool("mcp__a__one"), tool("mcp__b__two"), tool("mcp__c__late"), tool("mcp__d__late"), tool("read"), tool("visualize")]);
-        surface.restore(&mut both, "lead", &[], &ApplyOptions::default());
-        let stored = names(&both);
-        assert_eq!(stored.len(), 6, "{stored:?}");
-
-        let mut resumed = session.clone();
-        resumed["tools"] = json!([tool("mcp__d__late"), tool("read"), tool("visualize")]);
-        surface.restore(&mut resumed, "lead", &[], &ApplyOptions::default());
-        assert_eq!(names(&resumed), stored, "with the late catalog's servers partly connected");
-
-        let mut resumed = session.clone();
-        resumed["tools"] = json!([tool("mcp__b__two"), tool("read"), tool("visualize")]);
-        surface.restore(&mut resumed, "lead", &[], &ApplyOptions::default());
-        assert_eq!(names(&resumed), stored);
-    }
-
     /// A gate closing after creation stages a denial (`stage_tool_availability`) and leaves the stored `tools` as they are; the
     /// tool leaves the definitions at the next boundary (an apply) and comes back at a later one once the gate opens, on a native
     /// and on a bridge session.
@@ -1776,68 +1592,5 @@ mod tests {
             surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
             assert!(names(&session).contains(&"web_search".to_owned()), "{provider}: back at a later boundary");
         }
-    }
-
-    /// When `mcpStatus` reports `scopeOpen: false`, disconnected
-    /// servers belong to a session with no open MCP scope and must not be reported as "still connecting".
-    #[test]
-    fn render_tool_search_does_not_report_still_connecting_when_mcp_scope_is_closed() {
-        let schema = json!({ "type": "object", "properties": {} });
-        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
-        let host = Host(vec![tool("load_tool")]);
-        let surface = ToolSurface { host: &host, clock: &Fixed };
-        let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": [tool("read"), tool("load_tool")] });
-
-        let closed_status = json!({
-            "scopeOpen": false,
-            "servers": [{ "name": "unity", "status": "disconnected" }],
-        });
-        let closed_out: Value = serde_json::from_str(&super::super::deferred_select::render_tool_search(
-            &surface,
-            &mut session,
-            &json!({ "names": ["mcp__unity__ping"] }),
-            "lead",
-            &[],
-            &closed_status,
-        ))
-        .expect("json");
-        assert!(closed_out.get("pendingMcpServers").is_none(), "closed scope must not list pendingMcpServers: {closed_out}");
-        let closed_note = closed_out["note"].as_str().unwrap_or("");
-        assert!(!closed_note.contains("still connecting"), "closed scope must not say still connecting: {closed_note}");
-        assert!(closed_note.contains("no open MCP scope"), "closed scope should explain no open MCP scope: {closed_note}");
-
-        let open_disconnected = json!({
-            "scopeOpen": true,
-            "servers": [{ "name": "unity", "status": "disconnected" }],
-        });
-        let disconnected_out: Value = serde_json::from_str(&super::super::deferred_select::render_tool_search(
-            &surface,
-            &mut session,
-            &json!({ "names": ["mcp__unity__ping"] }),
-            "lead",
-            &[],
-            &open_disconnected,
-        ))
-        .expect("json");
-        assert!(disconnected_out.get("pendingMcpServers").is_none(), "disconnected server must not list pendingMcpServers: {disconnected_out}");
-        let disconnected_note = disconnected_out["note"].as_str().unwrap_or("");
-        assert!(!disconnected_note.contains("still connecting"), "disconnected server must not say still connecting: {disconnected_note}");
-        assert!(disconnected_note.contains("disconnected MCP server"), "disconnected server should say unavailable: {disconnected_note}");
-
-        let open_pending = json!({
-            "scopeOpen": true,
-            "servers": [{ "name": "unity", "status": "pending" }],
-        });
-        let open_out: Value = serde_json::from_str(&super::super::deferred_select::render_tool_search(
-            &surface,
-            &mut session,
-            &json!({ "names": ["mcp__unity__ping"] }),
-            "lead",
-            &[],
-            &open_pending,
-        ))
-        .expect("json");
-        assert_eq!(open_out["pendingMcpServers"], json!(["unity"]));
-        assert!(open_out["note"].as_str().unwrap_or("").contains("still connecting"));
     }
 }

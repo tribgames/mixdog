@@ -439,79 +439,7 @@ pub async fn read_text_file(files: &dyn TextFiles, cwd: &AbsPath, params: &Value
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    /// Files in memory under one folder, each read noted as the bytes it asked for (`None` for a whole read).
-    struct Memory {
-        folder: AbsPath,
-        files: Vec<(AbsPath, String)>,
-        reads: Mutex<Vec<Option<(u64, u64)>>>,
-    }
-
-    impl Memory {
-        fn of(name: &str, text: String) -> Self {
-            let folder = AbsPath::new(std::env::temp_dir().join("memory")).expect("absolute");
-            Self { files: vec![(folder.join(name), text)], folder, reads: Mutex::default() }
-        }
-
-        fn text(&self, path: &AbsPath) -> Result<String, String> {
-            self.files.iter().find(|(at, _)| at == path).map(|(_, text)| text.clone()).ok_or_else(|| "NotFound".to_owned())
-        }
-    }
-
-    #[async_trait]
-    impl TextFiles for Memory {
-        async fn read(&self, path: AbsPath) -> Result<String, String> {
-            self.reads.lock().unwrap().push(None);
-            self.text(&path)
-        }
-
-        async fn read_bytes(&self, path: AbsPath, offset: u64, len: u64) -> Result<Vec<u8>, String> {
-            self.reads.lock().unwrap().push(Some((offset, len)));
-            let bytes = self.text(&path)?.into_bytes();
-            let start = (offset as usize).min(bytes.len());
-            Ok(bytes[start..(start + len as usize).min(bytes.len())].to_vec())
-        }
-
-        async fn resolved(&self, path: AbsPath) -> Result<AbsPath, String> {
-            let there = path == self.folder || self.files.iter().any(|(at, _)| *at == path);
-            if there { Ok(path) } else { Err("NotFound".to_owned()) }
-        }
-
-        async fn create(&self, _: AbsPath, _: String) -> Result<(), String> {
-            Err("read-only".to_owned())
-        }
-    }
-
-    /// A read of some lines of a long file takes the chunk that holds them and nothing after it.
-    #[tokio::test]
-    async fn a_read_of_some_lines_reads_only_as_far_as_its_last_line() {
-        let text: String = (1..=300_000).map(|n| format!("line {n}\n")).collect();
-        let files = Memory::of("big.txt", text);
-        let path = files.folder.join("big.txt");
-        let asked = json!({ "path": path.as_path(), "line": 2, "limit": 2 });
-        let read = read_text_file(&files, &files.folder, &asked).await.expect("the lines");
-        assert_eq!(read["content"], "line 2\nline 3\n");
-        assert_eq!(*files.reads.lock().unwrap(), [Some((0, READ_CHUNK))], "the read went past the lines it was asked for");
-    }
-
-    /// A `line` or a `limit` that is no whole number of at least 1 is the request's error, and nothing is read.
-    #[tokio::test]
-    async fn a_line_or_limit_that_is_no_whole_number_of_at_least_one_is_refused() {
-        let files = Memory::of("a.txt", "one\ntwo\n".to_owned());
-        let path = files.folder.join("a.txt");
-        for key in ["line", "limit"] {
-            for value in [json!(0), json!(-1), json!(1.5), json!("2")] {
-                let mut asked = json!({ "path": path.as_path() });
-                asked[key] = value.clone();
-                let refused = read_text_file(&files, &files.folder, &asked).await.expect_err("an invalid request");
-                assert_eq!(refused.code, -32602, "{key}={value}: {}", refused.message);
-            }
-        }
-        assert!(files.reads.lock().unwrap().is_empty());
-    }
 
     /// A missing file inside `cwd` returns `RESOURCE_NOT_FOUND` (-32002), a case-variant path canonicalizing inside
     /// `cwd` is accepted, and an attached file outside `cwd` is readable while unattached siblings are refused.

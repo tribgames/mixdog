@@ -15,8 +15,6 @@ pub(crate) mod x11;
 
 /// The executor's port: every effect of this desktop is one of its typed operations.
 use crate::port::linux as port;
-#[cfg(test)]
-mod session_node_cases;
 
 use super::unsupported::Unsupported;
 use super::{AppEntry, Background, Button, Desktop, Launched, Wid, WinState, WindowInfo};

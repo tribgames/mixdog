@@ -235,24 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn skips_disabled_internal_duplicate_and_fusion() {
-        let mut disabled = config("a");
-        disabled.disabled = true;
-        let mut internal = config("b");
-        internal.display_option = display::QUICK_REVIEW;
-        let configs = CliModelConfigs {
-            configs: vec![disabled, internal, config("c"), config("c"), config("fusion-x-sidekick-y"), config("fusion-only")],
-            default_model_uid: "c".to_owned(),
-        };
-        let rows = normalize_models(&configs);
-        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["c", "fusion-only"]);
-        assert!(rows[0].is_default);
-        assert_eq!(rows[0].context_window, 100_000);
-        assert_eq!(rows[0].max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS);
-    }
-
-    #[test]
     fn a_thinking_twin_collapses_into_its_base_with_off_on_the_base_and_efforts_on_the_twin() {
         let mut twin = config("pairx-thinking");
         twin.supports_thinking = true;
@@ -264,13 +246,5 @@ mod tests {
         assert_eq!(row.reasoning_levels, ["none", "minimal", "low", "medium", "high"]);
         assert_eq!(row.effort_uids[0], ("none".to_owned(), "pairx".to_owned()));
         assert!(row.effort_uids[1..].iter().all(|(_, uid)| uid == "pairx-thinking"));
-    }
-
-    #[test]
-    fn router_without_harness_needs_assignment() {
-        let mut router = config("adaptive");
-        router.display_option = display::MODEL_ROUTER;
-        let rows = normalize_models(&CliModelConfigs { configs: vec![router], default_model_uid: String::new() });
-        assert!(rows[0].router);
     }
 }

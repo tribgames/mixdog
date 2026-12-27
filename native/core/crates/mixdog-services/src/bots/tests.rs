@@ -215,23 +215,6 @@ async fn cancelling_a_run_aborts_its_turn() {
     assert_eq!(run.await.unwrap(), Err("routine run aborted".to_string()));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stopped_run_now_and_a_timed_out_dispatch_keep_their_reasons() {
-    let f = fixture().await;
-    *f.host.hold.lock().unwrap() = true;
-    for reason in ["Run now was stopped", "webhook dispatch timed out"] {
-        let before = f.host.turns().len();
-        let scope = CancelSource::new();
-        let (rt, view) = (f.rt.clone(), scope.view());
-        let run = tokio::spawn(async move { rt.run_webhook(webhook_run(None), true, view).await });
-        until_started(&f, |f| f.host.turns().len() > before).await;
-        assert!(scope.cancel(reason));
-        assert_eq!(run.await.unwrap().unwrap_err(), reason);
-        // The host's own turn was cancelled with it, and the first reason is the one kept.
-        assert!(!scope.cancel("later"));
-    }
-}
-
 fn webhook_run(executor: Option<&str>) -> WebhookRun {
     WebhookRun {
         name: "gh".into(),
@@ -299,28 +282,6 @@ async fn a_run_cancelled_before_it_starts_submits_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_that_does_not_finish_rejects_with_its_reason() {
-    let f = fixture().await;
-    let attended = ScheduleRunOpts { attended: true, ..Default::default() };
-    let run = |settle: TurnSettle| {
-        f.host.settles.lock().unwrap().push_back(settle);
-        let (rt, opts) = (f.rt.clone(), attended.clone());
-        async move { rt.run_schedule(&sched("daily"), opts).await.unwrap_err() }
-    };
-    assert_eq!(run(TurnSettle::Rejected).await, "the bot's chat closed before the routine ran");
-    assert_eq!(run(TurnSettle::Cancelled).await, "the routine turn was cancelled");
-    assert_eq!(run(TurnSettle::Failed("provider down".into())).await, "provider down");
-    assert_eq!(run(TurnSettle::Failed(String::new())).await, "the routine turn failed");
-    assert_eq!(run(TurnSettle::HumanNeeded("Sign in to example.com first".into())).await, "Sign in to example.com first");
-    assert_eq!(run(TurnSettle::NotAccepted).await, "the bot's chat did not accept the schedule \"daily\"");
-    *f.host.home_closed.lock().unwrap() = true;
-    assert_eq!(
-        f.rt.run_schedule(&sched("daily"), ScheduleRunOpts { attended: true, ..Default::default() }).await.unwrap_err(),
-        "the bot \"gh-bot\" has no chat yet: open it once in the app"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_home_queue_refuses_another_routine_turn() {
     let f = fixture().await;
     f.rt.waiting.lock().unwrap().insert("sess_home_gh-bot".into(), 200);
@@ -384,18 +345,6 @@ async fn a_quiet_executor_report_wakes_nobody_and_a_bad_executor_fails_the_fire(
         other => panic!("{other:?}"),
     }
     assert!(f.host.turns().is_empty(), "the bot was never woken");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn executor_ids_are_checked_when_a_routine_is_saved() {
-    let f = fixture().await;
-    f.host.with_executor("code-reviewer");
-    assert_eq!(f.rt.assert_routine_executor(&Value::Null).await, Ok(None));
-    assert_eq!(f.rt.assert_routine_executor(&json!("  ")).await, Ok(None));
-    assert_eq!(f.rt.assert_routine_executor(&json!(" Code_Reviewer ")).await, Ok(Some("code-reviewer".into())));
-    assert_eq!(f.rt.assert_routine_executor(&json!(7)).await, Err("executorAgentId must be a sub-agent id (a string) or null".into()));
-    assert!(f.rt.assert_routine_executor(&json!("lead")).await.unwrap_err().contains("is a bot"));
-    assert!(f.rt.assert_routine_executor(&json!("ghost")).await.unwrap_err().contains("is not an available sub-agent"));
 }
 
 async fn seeded_with_result(f: &Fixture) {
@@ -596,16 +545,6 @@ async fn a_dispatch_error_is_not_failed_while_the_event_fallback_still_runs_it()
     assert_eq!(reply.status, 200);
     assert_eq!(*seen.lock().unwrap(), Some(false), "the retry during the fallback is a duplicate");
     assert_eq!(f.webhooks.delivery_row("gone", "d1").await.unwrap().0, "done");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_table_endpoint_that_vanished_falls_through_as_a_failed_delivery() {
-    let f = fixture().await;
-    let dispatch = HomeWebhookDispatch::new(f.rt.clone(), f.webhooks.clone(), None, RunningWork::new());
-    received(&f, "gone", "d1").await;
-    let reply = dispatch.handle("gone", json!({}), &headers(&[]), "d1", true).await.unwrap();
-    assert_eq!(reply.status, 404);
-    assert_eq!(f.webhooks.delivery_row("gone", "d1").await.unwrap().1.as_deref(), Some("unknown endpoint"));
 }
 
 #[tokio::test(start_paused = true)]

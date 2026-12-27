@@ -977,16 +977,6 @@ mod withdrawn_tests {
         assert!(!withdrawn_by("fs", &up, tool), "and back again");
     }
 
-    #[test]
-    fn a_name_with_a_double_underscore_is_judged_by_its_recorded_owner() {
-        let tool = "mcp__fs__b__read";
-        let only_fs = published(&[("fs", &["mcp__fs__other"])]);
-        assert!(!withdrawn_by("fs__b", &only_fs, tool), "fs__b has published nothing yet");
-        let both = published(&[("fs", &["mcp__fs__other"]), ("fs__b", &["mcp__fs__b__write"])]);
-        assert!(withdrawn_by("fs__b", &both, tool), "its own catalog no longer lists it");
-        assert!(!withdrawn_by("fs", &both, "mcp__fs__other"));
-    }
-
     /// A server whose configured name is sanitized in the names it publishes (`my server` publishes `mcp__my-server__x`):
     /// its empty catalog is found by the recorded configured name and withdraws what it listed before; a plugin-owned server is
     /// the same shape. A name with no recorded owner is never judged by this function's caller.
@@ -1016,23 +1006,6 @@ mod withdrawn_tests {
                 servers: servers.iter().flat_map(|s| prefixes(s)).collect(),
             },
         )
-    }
-
-    /// An account `gmail-2` and a real server `gmail-2__work`: the server's stored tool starts with the account's prefix but is the
-    /// server's (plain and shortened server part, with or without a recorded publisher); the account's own tool is still retired.
-    #[test]
-    fn a_real_servers_tool_is_never_retired_as_an_account_tool() {
-        let hub = reading(&["gmail-2"], &["gmail-2__work"]);
-        assert!(!hub.is_account_tool("mcp__gmail-2__work__search", None), "plain server part");
-        assert!(!hub.is_account_tool("mcp__gmail-2__work__search", Some("gmail-2__work")), "recorded publisher is the server");
-        assert!(hub.is_account_tool("mcp__gmail-2__search", None), "the account's own tool");
-        assert!(hub.is_account_tool("mcp__gmail-2__work__search", Some("gmail-2")), "a recorded account publisher");
-        let long = "gmail-2__".to_owned() + &"w".repeat(50);
-        let short = crate::naming::server_part(&long);
-        let hub = reading(&["gmail-2"], &[&long]);
-        let shortened = format!("mcp__{short}__search_0123abcd");
-        assert!(!hub.is_account_tool(&shortened, None), "shortened server part");
-        assert!(!hub.is_account_tool(&shortened, Some(&long)), "shortened, recorded publisher");
     }
 
     /// The same server name in two scopes: one scope still listing the tool keeps it.

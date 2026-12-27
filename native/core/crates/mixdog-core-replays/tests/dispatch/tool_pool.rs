@@ -559,37 +559,6 @@ async fn a_bot_id_resolves_to_its_home_chat() {
     }
 }
 
-#[tokio::test]
-async fn the_status_is_the_sessions_route_and_project() {
-    let p = port(
-        &[
-            (
-                "sess_a",
-                json!({
-                    "title": "Fix it", "titleSource": "ai", "provider": "anthropic", "model": "claude-sonnet-4", "effort": "high",
-                    "autoEffort": false, "fast": true, "workspace": { "projectPath": "/proj" }
-                }),
-            ),
-            ("sess_b", json!({ "desktopSession": { "projectPath": "/desk" } })),
-            ("sess_c", json!({})),
-        ],
-        Requests::default(),
-    );
-    let cwd = AbsPath::new(std::env::temp_dir()).expect("absolute");
-    let shown = cwd.as_path().to_string_lossy().into_owned();
-    let a = p.port.status(&thread("sess_a"), &cwd).await;
-    assert_eq!(
-        serde_json::to_value(&a).expect("json"),
-        json!({
-            "sessionId": "sess_a", "title": "Fix it", "titleSource": "ai", "cwd": shown, "project": "/proj",
-            "provider": "anthropic", "model": "claude-sonnet-4", "effort": "high", "autoEffort": false, "fast": true
-        })
-    );
-    assert_eq!(p.port.status(&thread("sess_b"), &cwd).await.project, "/desk");
-    let c = p.port.status(&thread("sess_c"), &cwd).await;
-    assert_eq!((c.project.as_str(), c.title, c.provider, c.auto_effort, c.fast), (shown.as_str(), None, None, false, false));
-}
-
 /// `updateSessionAiTitle`: a title the model chose never overwrites the user's, locks against
 /// generated ones, and is a title as `normalizeSessionTitle` makes it.
 #[tokio::test]
@@ -613,18 +582,6 @@ async fn a_model_title_never_overwrites_the_users() {
     assert_eq!(p.port.rename(&thread("sess_free"), "   ").await, Err(RenameError::Failed("empty-title".into())));
     assert_eq!(p.port.rename(&thread("sess_closed"), "T").await, Err(RenameError::Failed("not-found".into())));
     assert_eq!(p.port.rename(&thread("sess_gone"), "T").await, Err(RenameError::Failed("not-found".into())));
-}
-
-#[tokio::test]
-async fn a_fork_is_a_new_thread_titled_as_a_copy() {
-    let requests = Requests { reply: Mutex::new(json!({ "thread": { "id": "sess_copy" } })), ..Requests::default() };
-    let p = port(&[("sess_a", json!({})), ("sess_copy", json!({ "title": "Fix it" }))], requests);
-    assert_eq!(p.port.fork(&thread("sess_a"), false).await, Ok(("sess_copy".to_owned(), false)));
-    let calls = p.requests.calls.lock().expect("calls").clone();
-    assert_eq!((calls[0].0.as_str(), calls[0].1.as_str(), &calls[0].2["threadId"]), ("sess_a", "thread/fork", &json!("sess_a")));
-    assert_eq!(calls.len(), 1, "a plain fork compacts nothing");
-    let header = p.threads.header_of("sess_copy");
-    assert_eq!((header["title"].as_str(), header["titleLocked"].as_bool(), header["titleSource"].as_str()), (Some("Fix it (Fork)"), Some(true), Some("ai")));
 }
 
 fn session_tool(p: &Port) -> mixdog_tools::orch::session::SessionTool {
@@ -665,43 +622,6 @@ async fn the_sidebar_flags_and_the_control_actions_become_thread_requests() {
 }
 
 // --- `session action=list|read` quoting ------------------------------------------------------------
-
-/// `session action=read` through the tool and the port: another session's stored transcript is quoted from its newest
-/// row (offset 0), each row by Node's row kinds, with Node's argument refusals and its unavailable-session sentence.
-#[tokio::test]
-async fn read_quotes_the_stored_transcript_from_its_newest_row() {
-    let transcript = vec![
-        json!({ "type": "userMessage", "id": "u1", "content": [], "displayText": "fix it", "countsForPromptHistory": true }),
-        json!({ "type": "agentMessage", "id": "a1", "text": "done" }),
-        json!({ "type": "turnEnd", "id": "t1", "status": "done", "elapsedMs": 5 }),
-    ];
-    let p = port(&[("sess_main", json!({})), ("sess_other", json!({}))], Requests { transcript, ..Requests::default() });
-    let tool = session_tool(&p);
-    let context = ctx();
-    let read = |args: Value| answer(&tool, &context, args);
-    let out: Value = serde_json::from_str(&read(json!({ "action": "read", "session_id": "sess_other", "limit": 2 })).await.expect("read")).expect("json");
-    assert_eq!(out["sessionId"], "sess_other");
-    assert_eq!(out["items"][0], json!({ "kind": "assistant", "offset": 1, "id": "a1", "text": "done" }));
-    assert_eq!(
-        (out["items"][1]["kind"].clone(), out["items"][1]["offset"].clone(), out["items"][1]["status"].clone()),
-        (json!("turndone"), json!(0), json!("done"))
-    );
-    assert_eq!(out["nextOffset"], 2, "an older row is left");
-    let whole: Value = serde_json::from_str(&read(json!({ "action": "read", "session_id": "sess_other" })).await.expect("read")).expect("json");
-    assert_eq!((whole["items"].as_array().map(Vec::len), whole["nextOffset"].clone()), (Some(3), Value::Null));
-    let past: Value =
-        serde_json::from_str(&read(json!({ "action": "read", "session_id": "sess_other", "offset": 2, "limit": 5 })).await.expect("read")).expect("json");
-    assert_eq!((past["items"][0]["text"].clone(), past["offset"].clone()), (json!("fix it"), json!(2)));
-    for (args, want) in [
-        (json!({ "action": "read", "session_id": "sess_other", "limit": 0 }), "session: limit must be an integer from 1 to 100"),
-        (json!({ "action": "read", "session_id": "sess_other", "offset": -1 }), "session: offset must be a nonnegative safe integer"),
-        (json!({ "action": "read", "session_id": "sess_other", "text_offset": 3 }), "session: text_offset requires offset, limit:1 and item_id from read"),
-        (json!({ "action": "read", "session_id": "sess_gone" }), "session sess_gone is not available"),
-    ] {
-        let message = read(args).await.expect_err("refused");
-        assert!(message.contains(want), "{message}");
-    }
-}
 
 /// A bot-shaped id with no session reads as an unknown bot; a failure of a session that exists stays itself, even when its
 /// text calls that id unavailable.

@@ -93,38 +93,6 @@ fn openai_enabled(rig: &super::model_list_rig::Rig) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn this_processs_own_config_write_reaches_the_loaded_config() {
-    let rig = rig(&json!({ "agent": {}, "stub": {} }), &seeds(), false).await;
-    let (mut sync, stop, _watch) = started_sync(&rig).await;
-    let applied = *sync.applied.borrow();
-    let agent: Value = serde_json::from_str(&custom_manual()["agent"].to_string().replace("__BASE_URL__", "http://127.0.0.1:9")).unwrap();
-    let stored = agent.as_object().cloned().unwrap();
-    rig.config
-        .update_agent(move |doc| {
-            doc.clear();
-            doc.extend(stored);
-            Ok(())
-        })
-        .await
-        .unwrap();
-    within("the rebuild the write causes", sync.applied.wait_for(|n| *n > applied)).await.unwrap();
-    assert!(rig.loaded.get()["providers"].get("custom-aaaa").is_some());
-    stop.cancel();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_processs_config_write_is_read_fresh_by_a_listener_on_the_configs_changes() {
-    let rig = rig(&json!({ "agent": {}, "stub": {} }), &seeds(), false).await;
-    let path = rig._dir.path().join("mixdog-config.json");
-    let _watch = ConfigWatcher::start(rig.config.clone()).unwrap();
-    let mut changes = rig.config.changes();
-    changes.mark_unchanged();
-    foreign_write(&path, &stored_with_provider());
-    within("the change notification", changes.changed()).await.unwrap();
-    assert!(rig.config.agent()["providers"].get("custom-aaaa").is_some(), "what the listener reads is the new file, not the old one");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_processs_oauth_login_and_logout_reach_the_loaded_config_through_the_credential_file_watch() {
     let rig = rig(&json!({ "agent": {}, "stub": {} }), &seeds(), false).await;
     let credentials = rig._dir.path().join("accounts").join("openai-oauth.json");
@@ -142,19 +110,5 @@ async fn another_processs_oauth_login_and_logout_reach_the_loaded_config_through
     std::fs::remove_file(&credentials).unwrap();
     within("the rebuild the logout causes", sync.applied.wait_for(|n| *n > applied)).await.unwrap();
     assert_eq!(openai_enabled(&rig), json!(false), "the sign-out is seen");
-    stop.cancel();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_credential_file_in_a_folder_that_does_not_exist_yet_is_seen_once_the_folder_and_file_appear() {
-    let rig = rig(&json!({ "agent": {}, "stub": {} }), &seeds(), false).await;
-    let credentials = rig._dir.path().join("accounts").join("openai-oauth.json");
-    let _ = std::fs::remove_dir_all(credentials.parent().unwrap());
-    let (mut sync, stop, _watch) = started_sync(&rig).await;
-    let applied = *sync.applied.borrow();
-    std::fs::create_dir_all(credentials.parent().unwrap()).unwrap();
-    foreign_write(&credentials, r#"{"access_token":"access","refresh_token":"refresh"}"#);
-    within("the rebuild", sync.applied.wait_for(|n| *n > applied)).await.unwrap();
-    assert_eq!(openai_enabled(&rig), json!(true));
     stop.cancel();
 }

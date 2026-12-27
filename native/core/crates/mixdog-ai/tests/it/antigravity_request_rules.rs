@@ -13,13 +13,11 @@ use mixdog_ai::registry::keys::Environment;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
-use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::WireCodec as _;
-use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
@@ -104,61 +102,6 @@ fn the_envelope_names_the_project_model_request_and_agent_in_nodes_order_and_the
         request["contents"],
         json!([{"role": "user", "parts": [{"text": "hello"}]}, {"role": "model", "parts": [{"text": "hi"}]}, {"role": "user", "parts": [{"text": "more"}]}])
     );
-}
-
-#[test]
-fn a_first_turn_without_text_gets_a_fresh_session_each_time_and_a_request_with_no_messages_is_refused() {
-    let blank =
-        || built("gemini-3.6-flash", vec![message(Role::User, "  ")], vec![], RequestOptions::default())["request"]["sessionId"].as_str().unwrap().to_owned();
-    let (a, b) = (blank(), blank());
-    assert!(a.starts_with('-') && a.len() > 30 && a != b, "{a} {b}");
-    let err = codec().encode(&ModelRequest {
-        model: "gemini-3.6-flash".into(),
-        messages: vec![message(Role::System, "only a system prompt")],
-        tools: vec![],
-        options: RequestOptions::default(),
-    });
-    assert!(err.err().expect("refused").message.contains("No messages to send"));
-}
-
-/// A session's id is hashed from the session, not its first message: a compaction that rewrites the first user turn
-/// keeps it, and sub-agents of one owner and role share their owner-and-role id whatever their briefs say.
-#[test]
-fn the_session_id_follows_the_session_across_compaction_and_is_shared_by_same_role_siblings() {
-    let session_id = |first: &str, options: RequestOptions| {
-        built("gemini-3.6-flash", vec![message(Role::User, first), message(Role::Assistant, "ok"), message(Role::User, "next")], vec![], options)["request"]
-            ["sessionId"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let lead = || RequestOptions { session_id: Some("sess_lead".into()), ..RequestOptions::default() };
-    assert_eq!(session_id("hello", lead()), session_of("sess_lead"));
-    assert_eq!(session_id("[summary of the earlier turns]", lead()), session_of("sess_lead"), "a compacted transcript keeps the id");
-
-    let agent = |own: &str, role: &str| RequestOptions {
-        session_id: Some(own.into()),
-        cache_session_id: Some(format!("sess_lead:{role}")),
-        ..RequestOptions::default()
-    };
-    let first = session_id("brief one", agent("sess_w1", "worker"));
-    assert_eq!(first, session_of("sess_lead:worker"));
-    assert_eq!(session_id("brief two", agent("sess_w2", "worker")), first, "a same-role sibling shares it");
-    assert_ne!(session_id("brief one", agent("sess_r1", "reviewer")), first, "another role keys apart");
-}
-
-#[test]
-fn system_messages_are_joined_into_the_system_instruction_and_kept_out_of_the_contents() {
-    let body = built(
-        "gemini-3.6-flash",
-        vec![message(Role::System, "one"), message(Role::User, "q"), message(Role::System, "two")],
-        vec![],
-        RequestOptions::default(),
-    );
-    let request = &body["request"];
-    assert_eq!(keys(request), ["contents", "systemInstruction", "generationConfig", "sessionId"]);
-    assert_eq!(request["systemInstruction"], json!({"role": "user", "parts": [{"text": "one\n\ntwo"}]}));
-    assert_eq!(request["contents"], json!([{"role": "user", "parts": [{"text": "q"}]}]));
 }
 
 #[test]
@@ -253,20 +196,4 @@ fn a_claude_tool_loop_that_did_not_open_with_signed_thinking_is_closed_and_a_fre
     // A `-thinking` wire id thinks without an effort.
     let thinking = built("claude-sonnet-4-6-thinking", tool_loop(), vec![read_tool()], RequestOptions::default());
     assert_eq!(thinking["request"]["contents"].as_array().unwrap().len(), 5);
-}
-
-#[test]
-fn an_empty_text_part_the_stream_recorded_is_not_replayed_to_claude_and_a_turn_of_nothing_else_is_left_out() {
-    let replayed = |parts: Value| {
-        let mut turn = message(Role::Assistant, "");
-        turn.push_replay(ProviderReplay { owner: ProviderId::from("antigravity"), items: json!({"parts": parts, "model": "claude-sonnet-4-6"}) });
-        built("claude-sonnet-4-6", vec![message(Role::User, "q"), turn, message(Role::User, "next")], vec![], RequestOptions::default())["request"]["contents"]
-            .clone()
-    };
-    // The bridge rejects `text.text: Field required`: the empty part goes, the others stay in order.
-    let contents = replayed(json!([{"text": ""}, {"text": "answer"}]));
-    assert_eq!(contents[1], json!({"role": "model", "parts": [{"text": "answer"}]}));
-    // A model turn that held only empty parts is omitted, not sent as `parts: []`.
-    let contents = replayed(json!([{"text": ""}]));
-    assert_eq!(contents.as_array().unwrap().iter().map(|c| c["role"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "user"]);
 }

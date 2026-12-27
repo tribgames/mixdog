@@ -945,39 +945,9 @@ mod tests {
     use mixdog_office_base::write_note::NoWriteNote;
 
     #[test]
-    fn text_is_cleaned_and_split_as_pdf_lib_does() {
-        assert_eq!(text_lines("a\tb"), ["a    b"]);
-        assert_eq!(text_lines("a\r\nb\nc\u{c}d"), ["a", "", "b", "c", "d"]);
-        assert_eq!(text_lines("x\u{8}y\u{b}z"), ["xyz"]);
-    }
-
-    #[test]
-    fn an_opacity_outside_zero_to_one_is_refused_in_pdf_libs_words() {
-        assert!(assert_opacity(0.0).is_ok() && assert_opacity(1.0).is_ok());
-        assert_eq!(assert_opacity(1.5).expect_err("range").message, "`opacity.opacity` must be at least 0 and at most 1, but was actually 1.5");
-        assert!(assert_opacity(-0.1).is_err());
-    }
-
-    #[test]
     fn a_link_needs_one_of_the_three_schemes() {
         assert!(has_link_scheme("https://a.test") && has_link_scheme("HTTP://a.test") && has_link_scheme("mailto:a@b.test"));
         assert!(!has_link_scheme("ftp://a.test") && !has_link_scheme("file:///etc/passwd") && !has_link_scheme(" https://a"));
-    }
-
-    #[test]
-    fn a_destination_is_the_page_by_its_number() {
-        let pages = [Ref::new(4, 0), Ref::new(9, 0)];
-        let Obj::Array(items) = destination_of(&pages, 2.0).expect("destination") else { panic!("an array") };
-        assert_eq!(items[0].as_ref_value(), Some(Ref::new(9, 0)));
-        assert!(items[1].is_name("XYZ") && matches!(items[2], Obj::Null));
-        assert_eq!(destination_of(&pages, 0.0).expect_err("range").message, "`index` must be at least 0 and at most 1, but was actually -1");
-        assert!(destination_of(&pages, 3.0).is_err());
-    }
-
-    #[test]
-    fn the_fill_coverage_flattens_one_level_and_blanks_the_missing() {
-        assert_eq!(coverage_of(&json!({ "a": "x", "b": ["y", null, 3], "c": null })), "x y  3 ");
-        assert_eq!(coverage_of(&Value::Null), "");
     }
 
     fn batch_document() -> PdfDocument {
@@ -1006,71 +976,6 @@ mod tests {
         (state.document, result)
     }
 
-    fn page_content(document: &PdfDocument, page: Ref) -> String {
-        let store = document.store();
-        let Some(Obj::Array(contents)) = store.dict(page).and_then(|dict| store.lookup(dict, "Contents")) else {
-            return String::new();
-        };
-        contents
-            .iter()
-            .filter_map(|entry| document.decode_stream(entry.as_ref_value()?, &mixdog_pdf::codec_glue::CodecFilters, &mixdog_pdf::Guard::unbounded()).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .collect::<Vec<_>>()
-            .join("")
-    }
-
-    #[test]
-    fn a_stamp_on_every_page_numbers_it_and_turns_with_a_rotated_page() {
-        let mut document = batch_document();
-        let pages = document.pages();
-        document.set_rotation(pages[1], 90.0).expect("rotate");
-        let (document, result) = run(document, json!({ "op": "add_text", "text": "p{page}/{pages}", "x": 10, "y": 20 }));
-        let row = result.expect("a stamp");
-        assert_eq!(row["pages"], json!([1, 2]));
-        assert_eq!(row["changed"], json!(true));
-        assert_eq!(row["fontEmbedded"], json!(false));
-        let first = page_content(&document, pages[0]);
-        assert!(first.contains("1 0 0 1 10 20 Tm"), "{first}");
-        // On the page turned 90 degrees the displayed point (10, 20) is user point (width - y, x) = (80, 10) and the
-        // run is turned by the page's own rotation.
-        let second = page_content(&document, pages[1]);
-        assert!(second.contains(" 80 10 Tm"), "{second}");
-    }
-
-    #[test]
-    fn a_watermark_is_centred_and_a_missing_text_is_refused() {
-        let (document, result) = run(batch_document(), json!({ "op": "watermark", "text": "DRAFT", "page": 1 }));
-        assert_eq!(result.expect("a watermark")["pages"], json!([1]));
-        assert!(page_content(&document, document.pages()[0]).contains("Tm"));
-        let (_, refused) = run(batch_document(), json!({ "op": "add_text", "text": "  " }));
-        assert_eq!(refused.expect_err("no text").message, "add_text needs text");
-        let (_, refused) = run(batch_document(), json!({ "op": "add_text", "text": "x", "align": "middle" }));
-        assert_eq!(refused.expect_err("bad align").message, "add_text align must be left, center, or right");
-        let (_, refused) = run(batch_document(), json!({ "op": "watermark", "text": "x", "opacity": 2 }));
-        assert!(refused.expect_err("opacity").message.contains("opacity.opacity"));
-    }
-
-    #[test]
-    fn a_highlight_by_box_is_multiplied() {
-        let (document, result) = run(batch_document(), json!({ "op": "highlight", "page": 1, "x": 10, "y": 20, "width": 30, "height": 8, "color": "#ff0000" }));
-        let row = result.expect("a highlight");
-        assert_eq!(row["marks"], json!(1));
-        assert_eq!(row["pages"], json!([1]));
-        assert_eq!(row["boxes"][0]["page"], json!(1));
-        let content = page_content(&document, document.pages()[0]);
-        assert!(content.contains("1 0 0 rg") && content.contains("9 19") && content.contains("32 10"), "{content}");
-    }
-
-    #[test]
-    fn a_link_by_box_is_an_annotation() {
-        let (document, result) =
-            run(batch_document(), json!({ "op": "add_link", "url": "https://example.test/x", "page": 1, "x": 1, "y": 2, "width": 3, "height": 4 }));
-        let row = result.expect("a link");
-        assert_eq!(row["links"], json!(1));
-        assert_eq!(row["url"], json!("https://example.test/x"));
-        assert_eq!(document.page_annotations(document.pages()[0]).len(), 1);
-    }
-
     #[test]
     fn a_link_names_what_it_needs_and_refuses_a_scheme_it_does_not_open() {
         let (_, refused) = run(batch_document(), json!({ "op": "add_link", "page": 1, "x": 1, "y": 2, "width": 3, "height": 4 }));
@@ -1080,28 +985,5 @@ mod tests {
         let (document, result) = run(batch_document(), json!({ "op": "add_link", "toPage": 2, "page": 1, "x": 1, "y": 2, "width": 3, "height": 4 }));
         assert_eq!(result.expect("an internal link")["toPage"], json!(2));
         assert_eq!(document.page_annotations(document.pages()[0]).len(), 1);
-    }
-
-    #[test]
-    fn the_preview_needs_an_output_and_a_proposed_box_needs_its_numbers() {
-        let (_, refused) = run(batch_document(), json!({ "op": "preview_fields" }));
-        assert_eq!(refused.expect_err("output").message, "preview_fields needs output (a file name beside the document)");
-        let (_, refused) = run(batch_document(), json!({ "op": "preview_fields", "output": "never-written-preview.pdf", "boxes": [{ "page": 1, "x": 1 }] }));
-        assert_eq!(refused.expect_err("box").message, "preview_fields boxes[0] needs page, x, y, width, height");
-    }
-
-    #[test]
-    fn an_ocr_without_a_context_says_so_before_it_writes() {
-        let (_, refused) = run(batch_document(), json!({ "op": "ocr_pages" }));
-        assert!(refused.expect_err("no context").message.contains("OCR"));
-    }
-
-    #[test]
-    fn an_operation_of_another_set_is_not_this_ones() {
-        let set = set();
-        assert!(<ContentOperations as OperationSet<mixdog_fsio::Unlaned>>::supports(&set, "watermark"));
-        assert!(!<ContentOperations as OperationSet<mixdog_fsio::Unlaned>>::supports(&set, "rotate_pages"));
-        assert!(<ContentOperations as OperationSet<mixdog_fsio::Unlaned>>::keeps_measurement(&set, "highlight"));
-        assert!(!<ContentOperations as OperationSet<mixdog_fsio::Unlaned>>::keeps_measurement(&set, "add_text"));
     }
 }

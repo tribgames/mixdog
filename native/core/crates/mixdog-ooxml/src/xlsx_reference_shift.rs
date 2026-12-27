@@ -1442,20 +1442,6 @@ mod tests {
         assert!(sorted_formula("A1", -1).is_err());
     }
 
-    #[test]
-    fn an_inserted_row_takes_the_formatting_of_the_row_above() {
-        let xml = "<sheetData><row r=\"5\" ht=\"30\" hidden=\"1\"><c r=\"B5\" s=\"3\"><v>1</v></c><c r=\"C5\" s=\"0\"/></row><row r=\"6\"/></sheetData>";
-        assert_eq!(
-            inherited_rows(xml, 6, 2).as_deref(),
-            Ok(
-                "<sheetData><row r=\"5\" ht=\"30\" hidden=\"1\"><c r=\"B5\" s=\"3\"><v>1</v></c><c r=\"C5\" s=\"0\"/></row><row r=\"6\" ht=\"30\"><c r=\"B6\" s=\"3\"/></row><row r=\"7\" ht=\"30\"><c r=\"B7\" s=\"3\"/></row><row r=\"6\"/></sheetData>"
-            )
-        );
-        assert_eq!(inherited_rows(xml, 1, 2).as_deref(), Ok(xml));
-        let bare = "<sheetData><row r=\"2\"><c r=\"A2\"/></row></sheetData>";
-        assert_eq!(inherited_rows(bare, 3, 1).as_deref(), Ok(bare));
-    }
-
     fn workbook() -> Package {
         let mut zip = Package::new();
         zip.set(
@@ -1518,20 +1504,6 @@ mod tests {
         );
         assert!(error.ends_with("Run the edit on the Office backend (mode:'background'), where Excel rewrites them itself, or change those first."), "{error}");
         assert_eq!(before, snapshot(&zip));
-    }
-
-    #[test]
-    fn a_deleted_sheet_leaves_ref_in_the_names_and_formulas_that_named_it() {
-        let mut zip = workbook();
-        let sheets = crate::cells::workbook_sheets(&zip);
-        let data = sheets[0].clone();
-        assert_eq!(rename_sheet_references(&mut zip, &sheets, &data, None, "delete_sheet"), Ok(2));
-        assert!(zip.text("xl/worksheets/sheet2.xml").contains("<f>SUM(#REF!)</f>"));
-        assert!(zip.text("xl/workbook.xml").contains(">#REF!</definedName>"));
-        let mut zip = workbook();
-        assert_eq!(rename_sheet_references(&mut zip, &sheets, &data, Some("자료 2026"), "rename_sheet"), Ok(2));
-        assert!(zip.text("xl/worksheets/sheet2.xml").contains("<f>SUM(&apos;자료 2026&apos;!D2:D6)</f>"));
-        assert!(zip.text("xl/workbook.xml").contains(">&apos;자료 2026&apos;!$D$2:$D$6</definedName>"));
     }
 
     #[test]

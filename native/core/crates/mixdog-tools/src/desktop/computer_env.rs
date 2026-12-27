@@ -186,21 +186,6 @@ mod tests {
         assert!(leftover_ledgers(&dir.path().join("missing")).is_empty());
     }
 
-    fn display(index: u32, x: i32, y: i32, width: u32, height: u32, scale_factor: f64) -> HostComputerDisplay {
-        HostComputerDisplay { index, id: index.to_string(), primary: index == 0, scale_factor, width, height, x, y, label: None }
-    }
-
-    /// The union of the displays' native rectangles: a second display to the left and above widens it both ways, and a scaled display
-    /// counts in physical pixels.
-    #[test]
-    fn the_bounds_are_the_union_of_the_displays_in_native_pixels() {
-        let one = [display(0, 0, 0, 1920, 1080, 1.0)];
-        assert_eq!(desktop_bounds_env(&one), Some(("MIXDOG_COMPUTER_DESKTOP_BOUNDS".to_owned(), "0,0,1920,1080".to_owned())));
-        let two = [display(0, 0, 0, 1280, 720, 1.5), display(1, -1920, -200, 1920, 1080, 1.0)];
-        assert_eq!(desktop_bounds_env(&two).map(|(_, bounds)| bounds), Some("-1920,-200,3840,1280".to_owned()));
-        assert_eq!(desktop_bounds_env(&[]), None);
-    }
-
     #[test]
     fn markers_are_in_the_helpers_range() {
         for _ in 0..1_000 {

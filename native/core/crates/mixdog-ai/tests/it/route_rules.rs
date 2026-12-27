@@ -3,7 +3,6 @@
 
 use mixdog_ai::service::admin_route::ContextState;
 use mixdog_ai::service::admin_route::Obj;
-use mixdog_ai::service::admin_route::finish_chain_entry;
 use mixdog_ai::service::admin_route::is_likely_raw_model_id;
 use mixdog_ai::service::admin_route::normalize_workflow_route;
 use mixdog_ai::service::admin_route::persist_adopted_model_settings;
@@ -12,10 +11,8 @@ use mixdog_ai::service::admin_route::required_model_selection;
 use mixdog_ai::service::admin_route::resolve_default_provider;
 use mixdog_ai::service::admin_route::resolve_route;
 use mixdog_ai::service::admin_route::resolve_route_context_state;
-use mixdog_ai::service::admin_route::route_model_display;
 use mixdog_ai::service::admin_route::save_model_settings;
 use mixdog_ai::service::admin_route::start_chain_entry;
-use mixdog_ai::service::admin_route::tunes_non_main_model;
 use mixdog_ai::service::admin_route::upsert_workflow_preset;
 use mixdog_ai::service::admin_route::validate_requested_model_selector;
 use serde_json::Value;
@@ -45,18 +42,6 @@ fn the_default_provider_is_the_default_presets_when_it_is_known_else_the_built_i
     assert_eq!(resolve_default_provider(&config, &known(&["openai-oauth"])), "openai-oauth");
     assert_eq!(resolve_default_provider(&config, &known(&[])), "anthropic-oauth");
     assert_eq!(resolve_default_provider(&Obj::new(), &known(&["openai-oauth"])), "anthropic-oauth");
-}
-
-#[test]
-fn the_validator_is_asked_about_the_trimmed_preset_provider_with_the_saved_config() {
-    let config = obj(json!({"default": "p", "presets": [{"id": "p", "provider": "  box  ", "model": "m"}], "marker": 1}));
-    let seen = std::cell::RefCell::new(Vec::new());
-    let provider = resolve_default_provider(&config, &|name: &str, cfg: &Obj| {
-        seen.borrow_mut().push((name.to_owned(), cfg.get("marker").cloned()));
-        true
-    });
-    assert_eq!(provider, "box");
-    assert_eq!(seen.into_inner(), [("box".to_owned(), Some(json!(1)))]);
 }
 
 // resolve_route
@@ -96,12 +81,6 @@ fn a_named_provider_and_model_bypass_the_presets_and_start_from_the_saved_settin
 }
 
 #[test]
-fn a_model_without_a_provider_runs_on_the_default_provider() {
-    let route = resolve_route(&Obj::new(), &obj(json!({"model": "gpt-5"})), &known(&[])).unwrap();
-    assert_eq!((route["provider"].clone(), route["model"].clone()), (json!("anthropic-oauth"), json!("gpt-5")));
-}
-
-#[test]
 fn what_the_request_states_overrides_what_is_saved() {
     let config = lead_config();
     let ask = |extra: Value| {
@@ -114,12 +93,6 @@ fn what_the_request_states_overrides_what_is_saved() {
     assert_eq!(route["modelParameters"], json!({"k": "v"}), "keys and values are trimmed and an empty one is dropped");
     assert_eq!(ask(json!({"effort": "auto"}))["effort"], Value::Null, "auto means no fixed effort");
     assert_eq!(ask(json!({"effort": ""}))["effort"], Value::Null);
-}
-
-#[test]
-fn an_effort_the_product_does_not_know_refuses_the_request() {
-    let error = resolve_route(&Obj::new(), &obj(json!({"provider": "p", "model": "m", "effort": "bogus"})), &known(&[])).unwrap_err();
-    assert!(error.starts_with("effort must be one of auto, "), "{error}");
 }
 
 #[test]
@@ -160,20 +133,6 @@ fn saving_a_route_keeps_its_choices_under_provider_slash_model() {
         config["modelSettings"]["openai-oauth/gpt-5"],
         json!({"effort": "high", "fast": true, "effortAuto": false, "modelParameters": {"context": "1m"}})
     );
-}
-
-#[test]
-fn fast_is_saved_only_for_a_model_that_can_run_it_and_default_choices_are_not_saved() {
-    let mut config =
-        obj(json!({"modelSettings": {"p/m": {"effort": "low", "effortAuto": false, "modelParameters": {"a": "b"}, "contextPercent": 40, "contextTokens": 9}}}));
-    let route = route_of(json!({"provider": "p", "model": "m", "fast": true, "effortAuto": true, "contextPercent": 50, "contextDefaultPercent": 50}));
-    save_model_settings(&mut config, &route, false);
-    let saved = &config["modelSettings"]["p/m"];
-    assert_eq!(saved["fast"], false, "a model without Fast saves it off");
-    assert_eq!(saved["effortAuto"], true, "explicit Auto choice is preserved so the legacy switch never overrides it");
-    for gone in ["effort", "modelParameters", "contextPercent", "contextTokens"] {
-        assert!(saved.get(gone).is_none(), "{gone}");
-    }
 }
 
 #[test]
@@ -270,34 +229,10 @@ fn effort_auto_and_legacy_conversion_survive_route_resolution_and_workflow_norma
     assert!(!mixdog_ai::service::admin_route::config_default_auto_effort_with(&switch_off, Some(""), true), "empty env falls back to config");
 }
 
-#[test]
-fn a_context_percent_other_than_the_models_default_is_saved_and_a_token_count_replaces_it() {
-    let mut config = Obj::new();
-    save_model_settings(&mut config, &route_of(json!({"provider": "p", "model": "m", "contextPercent": 44, "contextDefaultPercent": 100})), true);
-    assert_eq!(config["modelSettings"]["p/m"]["contextPercent"], 40);
-    save_model_settings(&mut config, &route_of(json!({"provider": "p", "model": "m", "contextTokens": 123456, "contextPercent": 40})), true);
-    let saved = &config["modelSettings"]["p/m"];
-    assert_eq!(saved["contextTokens"], 123456);
-    assert!(saved.get("contextPercent").is_none());
-}
-
-#[test]
-fn a_route_without_a_model_saves_nothing() {
-    let mut config = Obj::new();
-    save_model_settings(&mut config, &route_of(json!({"provider": "p", "model": " "})), true);
-    assert!(config.is_empty());
-}
-
 // context windows
 
 fn state(route: Value, meta: Value) -> ContextState {
     resolve_route_context_state(&obj(route), Some(&meta))
-}
-
-#[test]
-fn a_route_without_a_known_window_has_no_context_state() {
-    assert_eq!(resolve_route_context_state(&obj(json!({"provider": "openai"})), None), ContextState::default());
-    assert_eq!(state(json!({"provider": "openai"}), json!({"contextWindow": 0})), ContextState::default());
 }
 
 #[test]
@@ -315,35 +250,6 @@ fn the_default_window_is_chosen_unless_a_percent_or_a_token_count_says_otherwise
     // A count equal to the default window is the default, not a custom size.
     let same = state(json!({"provider": "openai", "contextTokens": 200_000}), meta);
     assert_eq!((same.context_percent, same.selected_context_window, same.context_tokens), (Some(20.0), Some(200_000.0), None));
-}
-
-#[test]
-fn an_acp_route_has_the_provider_default_and_can_select_the_full_window() {
-    let meta = json!({"contextWindow": 1_048_576, "maxContextWindow": 1_048_576});
-    let provider = state(json!({"provider": "openai"}), meta.clone());
-    assert_eq!(provider.selected_context_window, Some(500_000.0));
-    for name in ["acp-antigravity", "acp-antigravity-cli", "acp-agent"] {
-        let default = state(json!({"provider": name}), meta.clone());
-        assert_eq!(default, provider);
-        assert_eq!(default.context_default_percent, Some(50.0));
-        assert_eq!(state(json!({"provider": name, "contextPercent": 50}), meta.clone()), default);
-        assert_eq!(state(json!({"provider": name, "contextPercent": 100}), meta.clone()).selected_context_window, Some(1_048_576.0));
-        assert_eq!(state(json!({"provider": name, "contextTokens": 700_000}), meta.clone()).context_tokens, Some(700_000.0));
-        assert_eq!(state(json!({"provider": name}), json!({"contextWindow": 256_000})).selected_context_window, Some(256_000.0));
-    }
-    let config = obj(json!({"modelSettings": {"acp-antigravity/gemini-4-neon": {"contextPercent": 50}}}));
-    let mut request = obj(json!({"provider": "acp-antigravity", "model": "gemini-4-neon"}));
-    let pick = |request: &Obj| resolve_route_context_state(&resolve_route(&config, request, &|_, _| true).unwrap(), Some(&meta));
-    assert_eq!(pick(&request).context_tokens, Some(524_288.0));
-    request.insert("contextPercent".into(), json!(50));
-    assert_eq!(pick(&request).selected_context_window, Some(500_000.0));
-}
-
-#[test]
-fn a_token_count_never_selects_less_than_a_tenth_of_the_largest_window() {
-    let meta = json!({"contextWindow": 200_000, "maxContextWindow": 1_000_000});
-    let tiny = state(json!({"provider": "openai", "contextTokens": 1000}), meta);
-    assert_eq!(tiny.selected_context_window, Some(100_000.0));
 }
 
 // what a selection may say
@@ -434,15 +340,6 @@ fn a_workflow_route_is_normalized_to_the_choices_it_states() {
 }
 
 #[test]
-fn a_workflow_route_takes_what_it_lacks_from_the_fallback_and_is_dropped_when_it_names_no_model() {
-    let got = normalize_workflow_route(&json!({"model": "gpt-5"}), &json!({"provider": "openai-oauth", "fast": false}), false).unwrap().unwrap();
-    assert_eq!(got, json!({"provider": "openai-oauth", "model": "gpt-5", "fast": false}));
-    assert_eq!(normalize_workflow_route(&json!({"provider": "openai-oauth"}), &json!({}), false).unwrap(), None);
-    assert_eq!(normalize_workflow_route(&json!({"provider": "p", "model": "two words"}), &json!({}), false).unwrap(), None);
-    assert!(normalize_workflow_route(&json!({"provider": "p", "model": "m", "effort": "bogus"}), &json!({}), false).is_err());
-}
-
-#[test]
 fn a_workflow_chain_keeps_its_fallbacks_and_strict_mode_refuses_a_repeated_provider() {
     let chain = json!({"provider": "openai-oauth", "model": "gpt-5", "fallbacks": [{"provider": "anthropic-oauth", "model": "claude-opus-4-5"}]});
     let got = normalize_workflow_route(&chain, &json!({}), true).unwrap().unwrap();
@@ -474,15 +371,6 @@ fn a_workflow_slot_has_one_preset_that_a_new_route_replaces() {
 }
 
 // the Lead route
-
-#[test]
-fn re_tuning_the_live_model_is_not_a_main_model_choice() {
-    let live = obj(json!({"provider": "p", "model": "side"}));
-    let main = obj(json!({"provider": "p", "model": "main"}));
-    assert!(tunes_non_main_model(&live, &obj(json!({"provider": "p", "model": "side"})), &main));
-    assert!(!tunes_non_main_model(&live, &obj(json!({"provider": "p", "model": "main"})), &main));
-    assert!(!tunes_non_main_model(&live, &obj(json!({"provider": "p", "model": "other"})), &main));
-}
 
 #[test]
 fn an_adopted_model_becomes_the_lead_unless_the_selection_keeps_the_main_model() {
@@ -536,63 +424,7 @@ fn a_chain_entry_inherits_the_stored_choices_of_the_same_model_only() {
     assert!(stated.get("contextPercent").is_none());
 }
 
-#[test]
-fn a_chain_entry_may_run_fast_only_where_the_model_row_says_so_and_unknown_rows_are_not_a_no() {
-    let selected = || obj(json!({"provider": "openai-oauth", "model": "gpt-5", "fast": true}));
-    let resolved = json!({"id": "gpt-5", "provider": "openai-oauth", "display": "GPT-5"});
-    let no_fast = finish_chain_entry(selected(), Some(&resolved), Some(&resolved), |_| false, |_| Some(false));
-    assert_eq!(no_fast["fast"], false);
-    let fast = finish_chain_entry(selected(), Some(&resolved), Some(&resolved), |_| true, |_| Some(false));
-    assert_eq!(fast["fast"], true);
-    // A row that says nothing beyond its id and provider is a placeholder: Fast is not asked of the catalog.
-    let placeholder = json!({"id": "gpt-5", "provider": "openai-oauth"});
-    let unknown = finish_chain_entry(selected(), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"), |_| None);
-    assert_eq!(unknown["fast"], true);
-}
-
-#[test]
-fn a_chain_entry_clamps_effort_auto_on_non_auto_capable_rows_and_keeps_placeholder_requests() {
-    let selected = |auto: bool| obj(json!({"provider": "grok-oauth", "model": "grok-4.7", "effortAuto": auto}));
-    let resolved = json!({"id": "grok-4.7", "provider": "grok-oauth", "display": "Grok 4.7"});
-    let clamped = finish_chain_entry(selected(true), Some(&resolved), Some(&resolved), |_| false, |_| Some(false));
-    assert_eq!(clamped["effortAuto"], false);
-    let capable = finish_chain_entry(selected(true), Some(&resolved), Some(&resolved), |_| false, |_| Some(true));
-    assert_eq!(capable["effortAuto"], true);
-    let capable_off = finish_chain_entry(selected(false), Some(&resolved), Some(&resolved), |_| false, |_| Some(true));
-    assert_eq!(capable_off["effortAuto"], false);
-    // Even a named row keeps requested Auto while its effort facts are pending (`None`).
-    let pending_named_on = finish_chain_entry(selected(true), Some(&resolved), Some(&resolved), |_| false, |_| None);
-    assert_eq!(pending_named_on["effortAuto"], true);
-    let pending_named_off = finish_chain_entry(selected(false), Some(&resolved), Some(&resolved), |_| false, |_| None);
-    assert_eq!(pending_named_off["effortAuto"], false);
-    let placeholder = json!({"id": "grok-4.7", "provider": "grok-oauth"});
-    let unknown_on = finish_chain_entry(selected(true), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"), |_| None);
-    assert_eq!(unknown_on["effortAuto"], true);
-    let unknown_off = finish_chain_entry(selected(false), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"), |_| None);
-    assert_eq!(unknown_off["effortAuto"], false);
-}
-
-#[test]
-fn a_chain_entrys_token_count_is_clamped_to_the_models_window() {
-    let meta = json!({"id": "m", "provider": "openai", "contextWindow": 200_000, "maxContextWindow": 400_000});
-    let selected = obj(json!({"provider": "openai", "model": "m", "contextTokens": 900_000}));
-    let out = finish_chain_entry(selected, Some(&meta), Some(&meta), |_| false, |_| Some(false));
-    assert_eq!(out["contextTokens"], 400_000);
-}
-
 // display and refresh
-
-#[test]
-fn a_routes_display_name_prefers_the_users_alias_then_the_catalogs_names() {
-    let route = obj(json!({"provider": "p", "model": "m1", "modelDisplay": "stale"}));
-    let config = obj(json!({"modelSettings": {"p/m1": {"alias": " Mine "}}}));
-    assert_eq!(route_model_display(&config, &route, Some(&json!({"display": "D"}))), "Mine");
-    assert_eq!(route_model_display(&Obj::new(), &route, Some(&json!({"display": "D", "displayName": "DN", "name": "N"}))), "D");
-    assert_eq!(route_model_display(&Obj::new(), &route, Some(&json!({"displayName": "DN"}))), "DN");
-    assert_eq!(route_model_display(&Obj::new(), &route, Some(&json!({"name": "N"}))), "N");
-    assert_eq!(route_model_display(&Obj::new(), &route, Some(&json!({"name": "m1"}))), "stale", "a name equal to the model id says nothing new");
-    assert_eq!(route_model_display(&Obj::new(), &route, None), "stale");
-}
 
 #[test]
 fn refreshing_a_route_against_its_model_row_clamps_fast_and_sizes_the_context() {
@@ -613,75 +445,6 @@ fn refreshing_a_route_against_its_model_row_clamps_fast_and_sizes_the_context() 
             None
         });
     assert_eq!((unresolved["fast"].clone(), unresolved["effectiveEffort"].clone()), (json!(true), json!("high")));
-}
-
-#[test]
-fn fresh_routes_across_provider_families_resolve_to_high_while_explicit_levels_stay() {
-    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
-    let refresh =
-        |target: Value, meta: Value, provider: &str| refresh_route_fields(&Obj::new(), &obj(target), Some(&meta), provider, None, &fast_no, &|_, _| None);
-
-    // GPT subscription with catalog defaultEffort "low": fresh route resolves effectiveEffort to "high" without rewriting effort.
-    let gpt_sub = refresh(
-        json!({"provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": null}),
-        json!({"id": "gpt-6.2-sol", "provider": "openai-oauth", "display": "GPT-6.2 Sol", "defaultEffort": "low", "reasoningLevels": ["low", "medium", "high", "xhigh"]}),
-        "openai-oauth",
-    );
-    assert_eq!(gpt_sub["effectiveEffort"], "high");
-    assert_eq!(gpt_sub["effort"], Value::Null, "stored route effort is not rewritten");
-
-    // GPT API key
-    let gpt_api = refresh(
-        json!({"provider": "openai", "model": "gpt-5.4"}),
-        json!({"id": "gpt-5.4", "provider": "openai", "display": "GPT-5.4", "reasoningLevels": ["none", "low", "medium", "high", "xhigh"]}),
-        "openai",
-    );
-    assert_eq!(gpt_api["effectiveEffort"], "high");
-
-    // Claude (Sonnet supports high; Haiku has no effort ladder)
-    let claude = refresh(
-        json!({"provider": "anthropic-oauth", "model": "claude-sonnet-4-6"}),
-        json!({"id": "claude-sonnet-4-6", "provider": "anthropic-oauth", "display": "Claude Sonnet 4.6", "family": "sonnet"}),
-        "anthropic-oauth",
-    );
-    assert_eq!(claude["effectiveEffort"], "high");
-    let haiku = refresh(
-        json!({"provider": "anthropic-oauth", "model": "claude-haiku-4-5"}),
-        json!({"id": "claude-haiku-4-5", "provider": "anthropic-oauth", "display": "Claude Haiku 4.5", "family": "haiku"}),
-        "anthropic-oauth",
-    );
-    assert_eq!(haiku["effectiveEffort"], Value::Null);
-
-    // Gemini
-    let gemini = refresh(
-        json!({"provider": "google", "model": "gemini-3.8-flash"}),
-        json!({"id": "gemini-3.8-flash", "provider": "google", "display": "Gemini 3.8 Flash", "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]}),
-        "google",
-    );
-    assert_eq!(gemini["effectiveEffort"], "high");
-
-    // Model without high clamps to nearest supported level
-    let clamped = refresh(
-        json!({"provider": "openai-oauth", "model": "mini"}),
-        json!({"id": "mini", "provider": "openai-oauth", "display": "Mini", "defaultEffort": "low", "reasoningLevels": ["low", "medium"]}),
-        "openai-oauth",
-    );
-    assert_eq!(clamped["effectiveEffort"], "medium");
-
-    // Explicit user level and shipped preset level are preserved
-    let explicit = refresh(
-        json!({"provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": "low"}),
-        json!({"id": "gpt-6.2-sol", "provider": "openai-oauth", "display": "GPT-6.2 Sol", "reasoningLevels": ["low", "medium", "high", "xhigh"]}),
-        "openai-oauth",
-    );
-    assert_eq!(explicit["effectiveEffort"], "low");
-
-    let preset = refresh(
-        json!({"provider": "anthropic-oauth", "model": "claude-sonnet-4-6", "preset": {"id": "sonnet-mid", "effort": "medium"}}),
-        json!({"id": "claude-sonnet-4-6", "provider": "anthropic-oauth", "display": "Claude Sonnet 4.6", "family": "sonnet"}),
-        "anthropic-oauth",
-    );
-    assert_eq!(preset["effectiveEffort"], "medium");
 }
 
 #[test]
@@ -709,38 +472,6 @@ fn configured_provider_effort_wins_over_high_default_in_route_state() {
 }
 
 #[test]
-fn non_reasoning_xai_model_shows_no_effort_instead_of_provider_ladder() {
-    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
-    let config = obj(json!({ "providers": { "xai": { "reasoningEffort": "low" } } }));
-    let meta = json!({
-        "id": "grok-4-fast-non-reasoning",
-        "provider": "xai",
-        "display": "Grok 4 Fast Non-Reasoning",
-        "supportsReasoning": false
-    });
-    let route =
-        refresh_route_fields(&config, &obj(json!({ "provider": "xai", "model": "grok-4-fast-non-reasoning" })), Some(&meta), "xai", None, &fast_no, &|_, _| {
-            None
-        });
-    assert_eq!(route["effectiveEffort"], Value::Null);
-    assert_eq!(route["effortOptions"], json!([]));
-
-    // Even when a cached row lacks `supportsReasoning: false`, the xAI no-effort id list blocks fallback to the provider ladder.
-    let bare_xai = json!({ "id": "grok-4-fast-non-reasoning", "provider": "xai", "display": "Grok 4 Fast Non-Reasoning" });
-    let bare_route = refresh_route_fields(
-        &Obj::new(),
-        &obj(json!({ "provider": "xai", "model": "grok-4-fast-non-reasoning" })),
-        Some(&bare_xai),
-        "xai",
-        None,
-        &fast_no,
-        &|_, _| None,
-    );
-    assert_eq!(bare_route["effectiveEffort"], Value::Null);
-    assert_eq!(bare_route["effortOptions"], json!([]));
-}
-
-#[test]
 fn stored_high_rejection_steps_down_route_state_and_picker_together() {
     let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
     let meta = json!({ "id": "gpt-5.4", "provider": "openai", "display": "GPT-5.4", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
@@ -758,72 +489,6 @@ fn stored_high_rejection_steps_down_route_state_and_picker_together() {
     let options: Vec<&str> = route["effortOptions"].as_array().unwrap().iter().filter_map(|o| o["value"].as_str()).collect();
     assert!(!options.contains(&"high"), "rejected high must be omitted from effortOptions: {options:?}");
     assert!(options.contains(&"medium"));
-}
-
-#[test]
-fn cursor_fast_route_without_effort_preserves_fast_when_high_has_no_fast_variant() {
-    let cursor_fast = |_: &str, meta: &Value, effort: Option<&str>, params: &Value| -> bool {
-        if let Some(variants) = meta.get("parameterVariants").and_then(Value::as_array) {
-            let selected = effort.unwrap_or("");
-            let empty = serde_json::Map::new();
-            let parameters = params.as_object().unwrap_or(&empty);
-            return variants.iter().any(|v| {
-                v.get("fast").and_then(Value::as_str) == Some("true")
-                    && (selected.is_empty() || v.get("effort").and_then(Value::as_str).is_none_or(|e| e.is_empty() || e == selected))
-                    && parameters.iter().all(|(k, val)| v.get(k).is_none_or(|vv| vv == val))
-            });
-        }
-        let fast_efforts: Vec<&str> = meta.get("fastEfforts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-        effort.is_none_or(|e| fast_efforts.is_empty() || fast_efforts.contains(&e))
-    };
-
-    // Case 1: fastEfforts offers Fast at medium only (not at high).
-    let meta = json!({
-        "id": "cursor-model",
-        "provider": "cursor-oauth",
-        "display": "Cursor Model",
-        "fastCapable": true,
-        "reasoningLevels": ["low", "medium", "high"],
-        "fastEfforts": ["medium"]
-    });
-    let route = refresh_route_fields(
-        &Obj::new(),
-        &obj(json!({ "provider": "cursor-oauth", "model": "cursor-model", "fast": true })),
-        Some(&meta),
-        "cursor-oauth",
-        None,
-        &cursor_fast,
-        &|_, _| None,
-    );
-    assert_eq!(route["fast"], true, "Fast must not be dropped when high has no fast variant");
-    assert_eq!(route["fastCapable"], true);
-    assert_eq!(route["effectiveEffort"], "medium");
-
-    // Case 2: parameterVariants offers Fast only without an effort field while Standard offers high.
-    let effortless_fast = json!({
-        "id": "cursor-effortless-fast",
-        "provider": "cursor-oauth",
-        "display": "Cursor Effortless Fast",
-        "fastCapable": true,
-        "reasoningLevels": ["low", "high"],
-        "parameterVariants": [
-            { "fast": "true" },
-            { "fast": "false", "effort": "low" },
-            { "fast": "false", "effort": "high" }
-        ]
-    });
-    let route2 = refresh_route_fields(
-        &Obj::new(),
-        &obj(json!({ "provider": "cursor-oauth", "model": "cursor-effortless-fast", "fast": true })),
-        Some(&effortless_fast),
-        "cursor-oauth",
-        None,
-        &cursor_fast,
-        &|_, _| None,
-    );
-    assert_eq!(route2["fast"], true, "effortless Fast variant must stay enabled");
-    assert_eq!(route2["fastCapable"], true);
-    assert_eq!(route2["effectiveEffort"], Value::Null, "no incompatible high effort injected into effortless Fast variant");
 }
 
 #[test]

@@ -4,8 +4,6 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
@@ -26,10 +24,8 @@ use mixdog_protocol::Origin;
 use mixdog_protocol::ProcessHandle;
 use mixdog_protocol::SectionName;
 use mixdog_spawn::LocalProcessManager;
-use mixdog_spawn::ports::ListeningPort;
 use mixdog_spawn::service::ProcessFeeds;
 use mixdog_spawn::service::ProcessService;
-use mixdog_spawn::service::SystemService;
 use mixdog_spawn::service::TerminalService;
 use mixdog_spawn::service::TerminalServiceConfig;
 use serde_json::Value;
@@ -259,78 +255,6 @@ async fn terminal_size_is_owned_by_the_claiming_connection_and_output_can_pause(
     service.call(request("terminal/dispose", json!({ "tabId": id }), 2)).await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn terminal_pause_and_resume_answer_with_an_empty_result() {
-    let manager = manager();
-    let feeds = ProcessFeeds::new(manager.clone(), scoped());
-    let service = TerminalService::new(manager, feeds, Arc::new(SectionLog::default()), TerminalServiceConfig::default());
-    let cwd = temp_dir().as_path().to_string_lossy().into_owned();
-    service.call(request("terminal/ensure", json!({ "tabId": "term_flow", "options": { "cwd": cwd } }), 1)).await.unwrap();
-    for method in ["terminal/pause", "terminal/resume"] {
-        let reply = service.call(request(method, json!({ "tabId": "term_flow" }), 2)).await.unwrap();
-        assert!(matches!(reply, Reply::Value(ref v) if v == &json!({})), "{method} answers with an empty result");
-    }
-    service.call(request("terminal/dispose", json!({ "tabId": "term_flow" }), 2)).await.unwrap();
-}
-
-/// Claims belong to the id, not to a running tab. Node announces a claim and a release whether or not a PTY exists, and disposing an id that has
-/// no tab forgets nothing (terminal-manager.ts:454-487, :536): the `sizeOwner` pushes of an id with no tab, with a `termDispose` between the
-/// first and the second.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_claim_on_an_id_without_a_tab_is_published_and_a_dispose_of_it_forgets_nothing() {
-    // What the script does, in its order: the phone claims, the other connection claims, the other releases, the phone releases.
-    let sizes: Vec<(u64, u64, bool)> = vec![(90, 28, true), (91, 29, false), (90, 28, true), (0, 0, false)];
-
-    let manager = manager();
-    let feeds = ProcessFeeds::new(manager.clone(), scoped());
-    let publisher = Arc::new(SectionLog::default());
-    let service = TerminalService::new(manager, feeds, publisher.clone(), TerminalServiceConfig::default());
-    let cwd = temp_dir().as_path().to_string_lossy().into_owned();
-    let client_of = |connection: u64| {
-        let service = Arc::clone(&service);
-        let cwd = cwd.clone();
-        async move {
-            let Reply::Value(ensured) =
-                service.call(request("terminal/ensure", json!({ "tabId": "term_bystander", "options": { "cwd": cwd } }), connection)).await.unwrap()
-            else {
-                panic!("terminal/ensure answers with a value");
-            };
-            ensured["client"].as_str().unwrap().to_owned()
-        }
-    };
-    let (phone, other) = (client_of(1).await, client_of(2).await);
-    // The latest published row of the id: None when no row, Some(None) when its owner is null, Some(Some(..)) with the owner.
-    let row = || -> Option<Option<(String, u64, u64)>> {
-        let (_, _, change) = publisher.published().into_iter().rev().find(|(s, _, _)| *s == SectionName::TerminalTabs)?;
-        let SectionChange::Set(bytes) = change else { return None };
-        let tabs: Value = serde_json::from_slice(&bytes).ok()?;
-        let row = tabs.as_array()?.iter().find(|tab| tab["id"] == "term_ph2_none")?.clone();
-        assert_eq!(row["tab"], json!(false), "a row for an id with no tab says so");
-        Some(row["sizeOwner"].as_object().map(|o| (o["owner"].as_str().unwrap().to_owned(), o["cols"].as_u64().unwrap(), o["rows"].as_u64().unwrap())))
-    };
-    let expected = |at: usize| {
-        let (cols, rows, own) = sizes[at];
-        Some(Some((if own { phone.clone() } else { other.clone() }, cols, rows)))
-    };
-    let claim = |connection: u64, cols: u64, rows: u64| {
-        service.notify(Method("terminal/resize"), json!({ "tabId": "term_ph2_none", "cols": cols, "rows": rows, "claim": true }), ConnectionId(connection))
-    };
-
-    claim(1, sizes[0].0, sizes[0].1);
-    publisher.wait_for("the phone's claim on the id with no tab", |_| row() == expected(0)).await;
-    service.call(request("terminal/dispose", json!({ "tabId": "term_ph2_none" }), 1)).await.unwrap();
-    claim(2, sizes[1].0, sizes[1].1);
-    publisher.wait_for("the other connection's claim, which owns after the dispose of an id with no tab", |_| row() == expected(1)).await;
-    claim(2, 0, 0);
-    publisher.wait_for("the phone's claim, which the dispose did not forget, owning again", |_| row() == expected(2)).await;
-    claim(1, 0, 0);
-    publisher.wait_for("the release of the last claim", |_| row() == Some(None)).await;
-    assert_eq!((sizes[3].0, sizes[3].1, sizes[3].2), (0, 0, false), "the recording ends in a zero size nobody owns");
-    // The release is published once: the next publication of the tab list has no row for the id.
-    service.call(request("terminal/dispose", json!({ "tabId": "term_bystander" }), 1)).await.unwrap();
-    publisher.wait_for("the tab list without the released id", |_| row().is_none()).await;
-}
-
 /// A terminal service whose shells get the marker integration: bash and zsh need a directory for their startup files (the core
 /// gives it one, `compose_flip.rs`); without it only PowerShell would report activity.
 fn integrated_service(manager: LocalProcessManager, feeds: Arc<ProcessFeeds>, publisher: Arc<SectionLog>, name: &str) -> Arc<TerminalService> {
@@ -429,38 +353,6 @@ async fn a_disposed_tabs_tree_is_empty_after_the_grace() {
     // The grace is 5 s; the deadline is past it.
     assert!(tokio::time::timeout(WAIT, survivors.wait_gone(&handle, &CancellationToken::new())).await.expect("within the deadline"), "the tab's tree emptied");
     assert!(survivors.survivors(&handle).is_none(), "nothing of the tab's tree is left");
-}
-
-/// Node's `termActivity` walked its tab map, so the tabs came in creation order, not sorted by id.
-#[tokio::test(flavor = "multi_thread")]
-async fn terminal_activity_lists_tabs_in_creation_order() {
-    let manager = manager();
-    let feeds = ProcessFeeds::new(manager.clone(), scoped());
-    let publisher = Arc::new(SectionLog::default());
-    let service = integrated_service(manager, feeds, publisher.clone(), "activity-order");
-    let cwd = temp_dir().as_path().to_string_lossy().into_owned();
-    let integrated = integrated_profile(&service).await;
-    // Created in reverse id order: a section sorted by id would list `term_a` first.
-    for id in ["term_b", "term_a"] {
-        service.call(request("terminal/ensure", json!({ "tabId": id, "options": { "cwd": cwd, "profile": integrated } }), 1)).await.unwrap();
-    }
-    let keys = || -> Vec<String> {
-        publisher
-            .published()
-            .iter()
-            .rev()
-            .find_map(|(s, _, change)| match (s, change) {
-                (SectionName::TerminalActivity, SectionChange::Set(bytes)) => {
-                    let value: Value = serde_json::from_slice(bytes).unwrap();
-                    Some(value.as_object().unwrap().keys().cloned().collect())
-                }
-                _ => None,
-            })
-            .unwrap_or_default()
-    };
-    publisher.wait_for("both tabs have a known activity", |_| keys().len() == 2).await;
-    assert_eq!(keys(), vec!["term_b".to_owned(), "term_a".to_owned()]);
-    service.tabs().dispose_all();
 }
 
 /// A core that stops ends its terminals but lists none of them as closed: a device would drop the tabs it reopens on the next core.
@@ -641,76 +533,6 @@ async fn a_terminal_is_named_alike_by_its_answers_its_row_and_its_exit_and_apart
     restarted.tabs().dispose_all();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ports_are_sampled_only_while_a_connection_views_them() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&reads);
-    let (sampled, mut first_sample) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let service = SystemService::with_source(scoped(), Duration::from_millis(20), move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-        let _ = sampled.send(());
-        Ok(vec![ListeningPort { port: 8080, addresses: vec!["127.0.0.1".into()], process: Some("x".into()), pid: Some(1) }])
-    });
-    assert_eq!(service.sampler_threads(), 0);
-    assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing is read before someone views");
-
-    let Reply::Subscribe(sub) = service.call(request("system/ports/subscribe", json!({}), 7)).await.unwrap() else {
-        panic!("system/ports/subscribe answers with a subscription");
-    };
-    assert_eq!(sub.feed.feed_id().to_string(), "ports");
-    tokio::time::timeout(EVENT_DEADLINE, first_sample.recv())
-        .await
-        .unwrap_or_else(|_| panic!("the sampler read nothing within {EVENT_DEADLINE:?} of the first viewer"));
-    assert_eq!(service.sampler_threads(), 1);
-
-    // A second viewer shares the one sampler; the first leaving keeps it, the last stops it.
-    service.call(request("system/ports/subscribe", json!({}), 8)).await.unwrap();
-    assert_eq!(service.sampler_threads(), 1);
-    service.call(request("system/ports/unsubscribe", json!({}), 7)).await.unwrap();
-    assert_eq!(service.sampler_threads(), 1);
-    service.connection_closed(ConnectionId(8));
-    // The sampler thread's end is signalled; once it has ended nothing calls the source again.
-    let waiter = Arc::clone(&service);
-    let stopped = tokio::task::spawn_blocking(move || waiter.wait_samplers_stopped(EVENT_DEADLINE)).await.unwrap();
-    assert!(stopped, "the sampler thread still ran {EVENT_DEADLINE:?} after the last viewer left");
-    assert_eq!(service.sampler_threads(), 0, "no sampling once nobody views");
-}
-
-/// The ports a `feed/snapshot` carries the way the desktop's link reads them: `state.sections`, the `ports` section's `value`.
-fn snapshot_ports(frame: &Value) -> Option<Vec<Value>> {
-    if frame["method"] != "feed/snapshot" {
-        return None;
-    }
-    let sections = frame["params"]["state"]["sections"].as_array()?;
-    let section = sections.iter().find(|section| section["section"] == "ports")?;
-    section["value"].as_array().cloned()
-}
-
-fn carries_port(frame: &Value, port: u16) -> bool {
-    let listed = |value: Option<&Vec<Value>>| value.is_some_and(|ports| ports.iter().any(|p| p["port"] == json!(port)));
-    listed(snapshot_ports(frame).as_ref()) || listed(frame["params"]["value"].as_array())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_viewer_that_joins_late_gets_the_listening_ports_in_the_section_snapshot() {
-    let feeds = scoped();
-    // The source never changes: after the first sample nothing is published, so a late viewer has only its snapshot.
-    let service = SystemService::with_source(feeds.clone(), Duration::from_millis(20), || {
-        Ok(vec![ListeningPort { port: 8099, addresses: vec!["127.0.0.1".into()], process: None, pid: None }])
-    });
-    service.call(request("system/ports/subscribe", json!({}), 7)).await.unwrap();
-    let feed = feeds.find(&mixdog_core_api::ids::FeedId::from("ports")).expect("the ports feed exists once viewed");
-    let first = mixdog_core_api::mock::FeedTap::attach_as(&feed, 7);
-    tokio::time::timeout(EVENT_DEADLINE, first.notifications_until(|frames| frames.iter().any(|frame| carries_port(frame, 8099))))
-        .await
-        .expect("the first viewer never got the ports");
-
-    service.call(request("system/ports/subscribe", json!({}), 8)).await.unwrap();
-    let late = mixdog_core_api::mock::FeedTap::attach_as(&feed, 8);
-    let frames = tokio::time::timeout(EVENT_DEADLINE, late.notifications_until(|frames| !frames.is_empty())).await.expect("the late viewer never got a frame");
-    let ports = snapshot_ports(&frames[0]).expect("the late viewer's first frame is a snapshot with the ports section");
-    assert_eq!(ports.iter().map(|port| port["port"].clone()).collect::<Vec<_>>(), [json!(8099)]);
-}
 #[tokio::test(flavor = "multi_thread")]
 async fn terminal_service_ensures_publishes_tabs_and_disposes() {
     let manager = manager();

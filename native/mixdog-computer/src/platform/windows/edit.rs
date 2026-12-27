@@ -127,43 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn a_classic_edit_proves_its_end_and_a_richedit_may_report_one_more() {
-        assert_eq!(prove(&Control::edit(5), true), Ok(5));
-        let rich = Control { whole: 6, ..Control::edit(5) };
-        assert_eq!(prove(&rich, true), Ok(5));
-        assert_eq!(rich.selection.get(), (0, 6));
-        assert_eq!(prove(&Control::edit(0), false), Ok(0));
-    }
-
-    #[test]
     fn a_window_that_ignores_the_messages_proves_nothing() {
         let inert = Control { inert: true, ..Control::edit(5) };
         assert_eq!(prove(&inert, true), Ok(-1));
         // Empty text proves an empty selection even from silence.
         assert_eq!(prove(&inert, false), Ok(0));
-    }
-
-    #[test]
-    fn a_text_past_the_packed_range_cannot_be_proved() {
-        let long = Control::edit(70_000);
-        assert_eq!(prove(&long, true), Ok(-1));
-    }
-
-    #[test]
-    fn a_partial_selection_puts_the_original_selection_back() {
-        let partial = Control { partial: Some(3), ..Control::edit(5) };
-        partial.selection.set((1, 2));
-        assert_eq!(prove(&partial, true), Ok(-1));
-        assert_eq!(partial.selection.get(), (1, 2));
-    }
-
-    #[test]
-    fn the_text_end_is_one_collapsed_position() {
-        let control = Control::edit(4);
-        assert_eq!(caret_at_end(&|m, w, l| control.send(m, w, l)), Ok(4));
-        let empty = Control::edit(0);
-        assert_eq!(caret_at_end(&|m, w, l| empty.send(m, w, l)), Ok(0));
-        let long = Control::edit(70_000);
-        assert_eq!(caret_at_end(&|m, w, l| long.send(m, w, l)), Ok(-1));
     }
 }

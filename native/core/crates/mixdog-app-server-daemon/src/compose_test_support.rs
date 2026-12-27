@@ -79,7 +79,6 @@ use std::time::{Duration, Instant};
 
 use mixdog_services::memory::pg::runtime_install::{Manifest, Platform, install_key, ver_dir};
 
-mod runner_tests;
 mod stuck_diag;
 
 pub(crate) use stuck_diag::report_threads_if_still_running;

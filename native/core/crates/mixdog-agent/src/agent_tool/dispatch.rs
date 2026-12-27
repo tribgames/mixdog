@@ -68,7 +68,6 @@ mod cleanup;
 
 pub use cleanup::CleanupParts;
 pub use cleanup::CleanupReport;
-pub use cleanup::cleanup_idle;
 pub use cleanup::cleanup_idle_with_isolation;
 
 const CLOSE_REASON: &str = "cancelled by agent close";

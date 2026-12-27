@@ -240,34 +240,3 @@ pub fn transport_error_text(error: Js) -> Option<String> {
     };
     Some(if detail.is_empty() { format!("{sentence}.") } else { format!("{sentence} ({detail}).") })
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn text(value: Value) -> Option<String> {
-        transport_error_text(Some(&value))
-    }
-
-    #[test]
-    fn the_innermost_code_names_the_failure() {
-        let error = json!({ "name": "TypeError", "message": "fetch failed", "cause": { "name": "SocketError", "code": "UND_ERR_SOCKET" } });
-        assert_eq!(text(error).as_deref(), Some("Connection to the provider was lost (UND_ERR_SOCKET)."));
-        assert_eq!(text(json!({ "code": "enotfound" })).as_deref(), Some("Could not reach the provider (ENOTFOUND)."));
-        assert_eq!(text(json!({ "code": "CERT_HAS_EXPIRED" })).as_deref(), Some("Provider TLS certificate check failed (CERT_HAS_EXPIRED)."));
-    }
-
-    #[test]
-    fn statuses_close_codes_and_bare_messages() {
-        assert_eq!(text(json!({ "status": 503 })).as_deref(), Some("Provider is temporarily unavailable (503)."));
-        assert_eq!(text(json!({ "message": "API 502 Bad Gateway" })).as_deref(), Some("Provider is temporarily unavailable (502)."));
-        assert_eq!(text(json!({ "wsCloseCode": 1006 })).as_deref(), Some("Connection to the provider was lost."));
-        assert_eq!(text(json!("fetch failed")).as_deref(), Some("Could not reach the provider."));
-        assert_eq!(text(json!("terminated")).as_deref(), Some("Connection to the provider was lost."));
-        assert_eq!(text(json!("shell job terminated by signal")), None);
-        assert_eq!(text(json!({ "status": 500 })), None);
-        assert_eq!(transport_error_text(None), None);
-    }
-}

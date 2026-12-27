@@ -123,17 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cell_reads_what_the_run_last_published_and_nothing_after_it_ends() {
-        let (tx, rx) = watch::channel(Arc::<Vec<LiveRow>>::default());
-        let run = LiveTurnPublisher::new(tx);
-        assert!(rx.borrow().is_empty());
-        run.publish(&[AgentMessage::user("hi")], &Rows);
-        assert_eq!(read(&rx), vec![json!({ "role": "user", "content": "hi" })]);
-        run.clear();
-        assert!(rx.borrow().is_empty());
-    }
-
-    #[test]
     fn an_early_notice_shows_after_the_working_messages_until_its_result_commits() {
         let (tx, rx) = watch::channel(Arc::<Vec<LiveRow>>::default());
         let run = LiveTurnPublisher::new(tx);

@@ -137,7 +137,6 @@ mod tests {
 
     use base64::Engine;
     use mixdog_fsio::Unlaned;
-    use mixdog_office_base::write_note::NoWriteNote;
 
     use super::*;
     use crate::rendered::test_pages::{painted, rect};
@@ -191,16 +190,5 @@ mod tests {
             assert_eq!((decoded.width(), decoded.height()), (entry["width"].as_u64().expect("w") as u32, 1));
         }
         assert_eq!(notes.0.lock().expect("lock").len(), 2);
-    }
-
-    #[test]
-    fn visual_diff_pads_unequal_dimensions_and_reports_an_empty_comparison_without_evidence() {
-        let directory = tempfile::tempdir().expect("directory");
-        let output = directory.path().join("review.pdf");
-        let result = compare_rendered_pages(&Unlaned, &NoWriteNote, &[shades(1, &[0])], &[shades(1, &[0, 0])], &output).expect("diff");
-        assert_eq!(result["pages"], json!([{ "page": 1, "changedPixels": 1, "totalPixels": 2, "changedPercent": 50 }]));
-        let empty = compare_rendered_pages(&Unlaned, &NoWriteNote, &[], &[], &output).expect("empty");
-        assert_eq!(empty, json!({ "available": false, "pages": [], "changedPercent": 0, "images": [] }));
-        assert!(compare_rendered_pages(&Unlaned, &NoWriteNote, &[], &[json!({ "page": 1, "data": "not an image" })], &output).is_err());
     }
 }

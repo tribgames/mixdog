@@ -39,8 +39,6 @@ mod purge_tests;
 #[cfg(test)]
 pub(crate) mod reconcile_seam;
 #[cfg(test)]
-mod refold_tests;
-#[cfg(test)]
 mod released_tests;
 #[cfg(test)]
 mod retire_tests;
@@ -517,12 +515,6 @@ impl SqliteStore {
         while self.shared.gate.report().pending != 0 {
             changes.changed().await.expect("the gate lives");
         }
-    }
-
-    /// The sessions repaired so far, in the order their repairs ended.
-    #[cfg(test)]
-    pub(crate) fn repair_order(&self) -> Vec<String> {
-        self.shared.gate.order()
     }
 
     /// The sessions the repair threads took so far, in the order they were handed out: a rebuild repairs on several

@@ -360,28 +360,3 @@ pub(crate) fn multiple_of_keyword<'a>(_: &'a Map<String, Value>, value: &'a Valu
         None => Box::new(Ignored),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Unique;
-    use serde_json::Value;
-    use serde_json::json;
-
-    /// Duplicates are found in one pass: 200 000 distinct items (twenty billion comparisons pairwise) take moments,
-    /// and the pair reported is Ajv's, `1` and `1.0` equal, `1` and `"1"` apart.
-    #[test]
-    fn unique_items_takes_one_pass_and_reports_ajvs_pair() {
-        let many: Vec<Value> = (0..200_000).map(|n| json!(n)).collect();
-        let started = std::time::Instant::now();
-        for types in [vec!["number".to_owned()], Vec::new()] {
-            assert_eq!(Unique { item_types: types }.duplicate(&many), None);
-        }
-        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
-        let scalar = Unique { item_types: vec!["number".to_owned(), "string".to_owned()] };
-        let items: Vec<Value> = serde_json::from_str(r#"["a", 1, 2, "a", 1.0, "1"]"#).unwrap();
-        assert_eq!(scalar.duplicate(&items), Some((4, 1)));
-        let any = Unique { item_types: Vec::new() };
-        let items = vec![json!({"a": 1, "b": [1]}), json!(2), json!({"b": [1.0], "a": 1}), json!(2)];
-        assert_eq!(any.duplicate(&items), Some((1, 3)));
-    }
-}

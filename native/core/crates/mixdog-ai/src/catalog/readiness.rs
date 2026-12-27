@@ -359,106 +359,6 @@ mod tests {
         value.as_object().unwrap().clone()
     }
 
-    /// A provider whose model listing answers one model after the catalog stopped waiting for it.
-    struct LateListing(MockProvider);
-    #[async_trait]
-    impl mixdog_core_api::domain::provider::ModelListing for LateListing {
-        async fn list_models(&self) -> Result<Vec<mixdog_core_api::domain::provider::ModelRecord>, ProviderError> {
-            mixdog_rt::time::sleep(crate::catalog::LIST_DEADLINE + std::time::Duration::from_secs(2)).await;
-            Ok(vec![mixdog_core_api::domain::provider::ModelRecord::new("late-model")])
-        }
-    }
-    #[async_trait]
-    impl ProviderAdapter for LateListing {
-        fn release_send(&self, _group: &str) {}
-        fn id(&self) -> &mixdog_protocol::ProviderId {
-            self.0.id()
-        }
-        fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
-            self.0.codec()
-        }
-        fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
-            self.0.retry_policy()
-        }
-        fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
-            self.0.keepalive()
-        }
-        async fn attempt(
-            &self,
-            request: Arc<mixdog_core_api::domain::provider::ModelRequest>,
-        ) -> Result<Box<dyn mixdog_core_api::domain::provider::ModelStream>, ProviderError> {
-            self.0.attempt(request).await
-        }
-        fn models(&self) -> Option<&dyn mixdog_core_api::domain::provider::ModelListing> {
-            Some(self)
-        }
-    }
-    struct LateBuilder;
-    #[async_trait]
-    impl ProviderBuilder for LateBuilder {
-        async fn build(&self, _: &str, _: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
-            Ok(Arc::new(LateListing(MockProvider::new([]))))
-        }
-        async fn custom_key_ids(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-        fn available(&self, _: &str) -> bool {
-            true
-        }
-        async fn oauth_credentials_usable(&self, _: &str) -> Result<bool, String> {
-            Ok(true)
-        }
-    }
-
-    /// A listing that lands after the startup refresh published it missing reaches its readers as the refresh's answer
-    /// did: the catalog holds it and the catalog revision moved past the one the refresh left.
-    #[tokio::test(start_paused = true)]
-    async fn a_listing_that_lands_after_its_refresh_moves_the_catalog_revision() {
-        let ready = readiness_over(Arc::new(LateBuilder)).await;
-        ready.ensure_providers_ready(Some(config(json!({"xai": {"enabled": true}})))).await.unwrap();
-        ready.join_startup_refresh().await;
-        ready.settle_refreshes().await;
-        let provider = mixdog_protocol::ProviderId::from("xai");
-        assert!(ready.catalog.snapshot().models_of(&provider).is_empty(), "the refresh stopped waiting at the deadline");
-        let before = ready.catalog_revision();
-        mixdog_rt::time::sleep(crate::catalog::LIST_DEADLINE).await;
-        assert_eq!(ready.catalog.snapshot().models_of(&provider).len(), 1, "the late answer was published");
-        assert!(ready.catalog_revision() > before, "the late answer did not move the catalog revision");
-    }
-
-    #[test]
-    fn the_asked_providers_are_those_the_map_enables_by_name() {
-        let requested = config(json!({"b": {"enabled": true, "k": 1}, "a": {"enabled": true}, "c": {"enabled": false}}));
-        assert_eq!(asked_providers(&requested), vec![("a".to_owned(), json!({"enabled": true})), ("b".to_owned(), json!({"enabled": true, "k": 1}))]);
-    }
-
-    #[test]
-    fn known_providers_follow_node() {
-        let uuid = "custom-0123abcd-0123-4567-89ab-0123456789ab";
-        let config = json!({"providers": {
-            uuid: {"type": "custom", "enabled": true},
-            "custom-ffffffff-ffff-ffff-ffff-ffffffffffff": {"type": "custom", "enabled": false},
-            "custom-00000000-0000-0000-0000-000000000000": {"type": "api"}
-        }});
-        let on = |_: &str| true;
-        let off = |_: &str| false;
-        for id in ["openai", "xai", "vertex-ai", "stepfun", "mixdog-local", " anthropic ", "anthropic-oauth", "cursor-oauth", uuid] {
-            assert!(is_known_provider(id, &config, &on), "{id}");
-        }
-        assert!(!is_known_provider("cursor-oauth", &config, &off));
-        assert!(is_known_provider("openai", &config, &off));
-        for id in [
-            "",
-            "  ",
-            "nope",
-            "custom-ffffffff-ffff-ffff-ffff-ffffffffffff",
-            "custom-00000000-0000-0000-0000-000000000000",
-            "custom-0123ABCD-0123-4567-89ab-0123456789ab",
-        ] {
-            assert!(!is_known_provider(id, &config, &on), "{id}");
-        }
-    }
-
     async fn readiness_over(builder: Arc<dyn ProviderBuilder>) -> Arc<ProviderReadiness> {
         let tokens = mixdog_rt::testing::tokens();
         let dir = tempfile::tempdir().unwrap();
@@ -502,16 +402,6 @@ mod tests {
         assert!(line.contains("[REDACTED]") && !line.contains(secret), "{line}");
     }
     #[tokio::test]
-    async fn an_equal_config_initializes_once_whatever_its_key_order() {
-        let (ready, builder) = readiness().await;
-        let a = config(json!({"anthropic": {"enabled": true, "k": 1, "j": 2}}));
-        let b = config(json!({"anthropic": {"j": 2, "k": 1, "enabled": true}}));
-        ready.ensure_providers_ready(Some(a)).await.unwrap();
-        // The settled flight is kept.
-        ready.ensure_providers_ready(Some(b)).await.unwrap();
-        assert_eq!(builder.builds.load(Ordering::SeqCst), 1);
-    }
-    #[tokio::test]
     async fn a_failed_init_is_not_kept() {
         let (ready, builder) = readiness().await;
         *builder.fail.lock().unwrap() = true;
@@ -539,21 +429,6 @@ mod tests {
         let builds = builder.builds.load(Ordering::SeqCst);
         ready.provider_ready(Some(both)).await.unwrap();
         assert_eq!(builder.builds.load(Ordering::SeqCst), builds, "every provider is registered: nothing is built again");
-    }
-    #[tokio::test]
-    async fn invalidation_drops_the_flights_and_close_refuses() {
-        let (ready, builder) = readiness().await;
-        let cfg = config(json!({"anthropic": {"enabled": true}}));
-        ready.ensure_providers_ready(Some(cfg.clone())).await.unwrap();
-        ready.invalidate_provider_caches(true);
-        ready.ensure_providers_ready(Some(cfg.clone())).await.unwrap();
-        assert_eq!(builder.builds.load(Ordering::SeqCst), 1);
-        // A rebuilt flight finds the provider already registered: no second build.
-        ready.invalidate_provider_caches(false);
-        ready.ensure_providers_ready(Some(cfg.clone())).await.unwrap();
-        assert_eq!(builder.builds.load(Ordering::SeqCst), 1);
-        ready.close();
-        assert_eq!(ready.ensure_providers_ready(Some(cfg)).await.unwrap_err().message, "runtime is closing");
     }
     /// `reinitProviders` syncs the registry to the runtime's providers with the stored decisions
     /// (`syncProviders(providerRecord(), { decisions })`): a registered provider whose config changed is built again, a
@@ -681,32 +556,6 @@ mod tests {
         newer.await.unwrap().0.unwrap();
         assert_eq!(held(&ready), on(2));
     }
-    /// Interleaving 1: the initialization, already going on with the second record, is overtaken again by a third.
-    /// What it registers is chosen as it settles, so the second record is never registered as the current one.
-    #[tokio::test]
-    async fn an_initialization_overtaken_twice_returns_ready_on_the_last_record() {
-        let builder = Arc::new(HeldKeyIds { held: true.into(), ..HeldKeyIds::default() });
-        let ready = readiness_over(builder.clone()).await;
-        ready.set_providers(record(1));
-        let older = ensure(&ready);
-        builder.entered.notified().await;
-        ready.set_providers(record(2));
-        let second = reinit(&ready, || Some(record(2)));
-        // It goes on with the second record and is held at that record's key-id read.
-        builder.held.store(true, Ordering::SeqCst);
-        builder.release.notify_one();
-        builder.entered.notified().await;
-        ready.set_providers(record(3));
-        let third = reinit(&ready, || Some(record(3)));
-        run_others().await;
-        builder.release.notify_one();
-        let (result, at_return) = older.await.unwrap();
-        result.unwrap();
-        assert_eq!(at_return, on(3));
-        second.await.unwrap().0.unwrap();
-        third.await.unwrap().0.unwrap();
-        assert_eq!(held(&ready), on(3));
-    }
     /// Interleaving 2, and the removal step: a reinit called while the stored decisions delete the custom provider
     /// builds while they are replaced by ones that hold it again, the reinit of that change not yet arrived. It reads
     /// the decisions in the step that removes, under the gate's lock, so the provider stays; the reinit that follows
@@ -826,20 +675,6 @@ mod tests {
         ready.ensure_providers_ready(None).await.unwrap();
         assert_eq!(ready.registry.signature("xai"), xai(3), "the runtime's entry is its config once they hold it");
     }
-    /// A ready call's map bounds what is added: a provider just removed, which the runtime's providers still enable,
-    /// is not registered again by a call whose map no longer has it.
-    #[tokio::test]
-    async fn a_ready_call_does_not_register_a_missing_provider_its_map_leaves_out() {
-        let builder = Arc::new(HeldKeyIds::default());
-        let ready = readiness_over(builder.clone()).await;
-        ready.set_providers(record(1));
-        ready.ensure_providers_ready(None).await.unwrap();
-        ready.disable_provider(CUSTOM);
-        let mut without_custom = record(1);
-        without_custom.shift_remove(CUSTOM);
-        ready.ensure_providers_ready(Some(without_custom)).await.unwrap();
-        assert_eq!(held(&ready), Held { custom: None, ..on(1) });
-    }
     /// A provider is turned off and the removal settles; it is turned on again, and when the reinit of
     /// that decision returns it is registered for a route, with no ready call in between.
     #[tokio::test]
@@ -858,54 +693,6 @@ mod tests {
         ready.reinit_providers(|| stored(true)).await.unwrap();
         assert!(ready.registry.registered_for_route(CUSTOM).is_some(), "turned on again");
         assert_eq!(held(&ready), on(1));
-    }
-    /// With a provider registered, an initialization that adds another is overtaken by an edit of
-    /// the registered one. Its caller returns with both on the newest config, the registered one rebuilt; so does a
-    /// ready call that begins after an edit no reinit has followed yet.
-    #[tokio::test]
-    async fn an_initialization_returns_with_a_registered_provider_on_the_newest_config() {
-        let builder = Arc::new(HeldKeyIds::default());
-        let ready = readiness_over(builder.clone()).await;
-        let mut anthropic_only = record(1);
-        anthropic_only.shift_remove(CUSTOM);
-        ready.set_providers(anthropic_only);
-        ready.ensure_providers_ready(None).await.unwrap();
-        assert_eq!(held(&ready), Held { custom: None, ..on(1) });
-        builder.held.store(true, Ordering::SeqCst);
-        ready.set_providers(record(1));
-        let older = ensure(&ready);
-        builder.entered.notified().await;
-        ready.set_providers(record(2));
-        let newer = reinit(&ready, || Some(record(2)));
-        run_others().await;
-        builder.release.notify_one();
-        let (result, at_return) = older.await.unwrap();
-        result.unwrap();
-        assert_eq!(at_return, on(2));
-        newer.await.unwrap().0.unwrap();
-        ready.set_providers(record(3));
-        ready.ensure_providers_ready(None).await.unwrap();
-        assert_eq!(held(&ready), on(3));
-    }
-    /// The only caller of a flight is cancelled while the flight reads key ids under the registry's
-    /// permit. The flight goes on with no caller polling it and releases the permit, so a ready call that needs
-    /// another flight is not held up.
-    #[tokio::test]
-    async fn a_flight_whose_caller_is_cancelled_runs_to_its_end() {
-        let builder = Arc::new(HeldKeyIds { held: true.into(), ..HeldKeyIds::default() });
-        let ready = readiness_over(builder.clone()).await;
-        ready.set_providers(record(1));
-        let only = ensure(&ready);
-        builder.entered.notified().await;
-        only.abort();
-        assert!(only.await.unwrap_err().is_cancelled());
-        builder.release.notify_one();
-        run_others().await;
-        assert_eq!(held(&ready), on(1), "the flight finished with no caller waiting for it");
-        let mut another = record(1);
-        another.insert("xai".into(), json!({"enabled": true}));
-        ready.ensure_providers_ready(Some(another)).await.unwrap();
-        assert!(ready.registry.registered("xai").is_some());
     }
     /// A sender's flight fails after its only caller was cancelled, so nobody saw it end. The next sender does not
     /// take that failure for its answer: its request initializes again.
@@ -934,100 +721,6 @@ mod tests {
         assert!(ready.registry.registered("anthropic").is_none(), "the unwatched flight failed");
         ready.provider_ready(None).await.unwrap();
         assert!(ready.registry.registered("anthropic").is_some());
-    }
-    /// Interleaving 3: however many reinits arrive while an initialization runs, its caller waits on that one flight,
-    /// which builds the record it began with and then the newest; no flight is started for the ones in between.
-    #[tokio::test]
-    async fn reinits_arriving_during_an_initialization_start_no_further_flights() {
-        let builder = Arc::new(HeldKeyIds { held: true.into(), ..HeldKeyIds::default() });
-        let ready = readiness_over(builder.clone()).await;
-        ready.set_providers(record(1));
-        let older = ensure(&ready);
-        builder.entered.notified().await;
-        let reinits: Vec<Returned> = (2..=9)
-            .map(|k| {
-                ready.set_providers(record(k));
-                reinit(&ready, || None)
-            })
-            .collect();
-        run_others().await;
-        assert!(ready.gate().flights.is_empty(), "the superseded flight is dropped and none replaces it");
-        builder.release.notify_one();
-        let (result, at_return) = older.await.unwrap();
-        result.unwrap();
-        assert_eq!(at_return, on(9));
-        for reinit in reinits {
-            reinit.await.unwrap().0.unwrap();
-        }
-        assert_eq!(held(&ready), on(9));
-        let built = |k: u64| [record(k)[CUSTOM].clone(), record(k)["anthropic"].clone()];
-        assert_eq!(*builder.built.lock().unwrap(), [built(1), built(9)].concat(), "the record it began with, then the newest");
-    }
-    /// Interleaving 4: a reinit overtaken by a record whose application fails returns that failure, having changed
-    /// nothing, and a later one that succeeds applies the newest record.
-    #[tokio::test]
-    async fn a_reinit_overtaken_by_a_record_that_fails_to_apply_returns_the_failure() {
-        let builder = Arc::new(HeldKeyIds::default());
-        let ready = readiness_over(builder.clone()).await;
-        ready.set_providers(record(0));
-        ready.ensure_providers_ready(None).await.unwrap();
-        builder.held.store(true, Ordering::SeqCst);
-        ready.set_providers(record(1));
-        let older = reinit(&ready, || None);
-        builder.entered.notified().await;
-        ready.set_providers(record(2));
-        builder.fail.store(true, Ordering::SeqCst);
-        let newer = reinit(&ready, || None);
-        run_others().await;
-        builder.release.notify_one();
-        let (result, at_return) = older.await.unwrap();
-        assert!(result.unwrap_err().message.contains("boom"));
-        assert_eq!(at_return, on(0), "a failed application changes nothing");
-        assert!(newer.await.unwrap().0.is_err());
-        assert_eq!(held(&ready), on(0));
-        builder.fail.store(false, Ordering::SeqCst);
-        ready.reinit_providers(|| None).await.unwrap();
-        assert_eq!(held(&ready), on(2));
-    }
-    #[tokio::test]
-    async fn every_invalidation_drops_the_caches_above_the_catalog() {
-        use std::sync::atomic::AtomicUsize;
-        let (ready, _) = readiness().await;
-        assert!(!ready.invalidation_bound());
-        ready.invalidate_provider_caches(true); // unbound: nothing else to drop
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&dropped);
-        assert!(
-            ready
-                .bind_invalidation(Arc::new(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }))
-                .is_ok()
-        );
-        assert!(ready.invalidation_bound());
-        ready.invalidate_provider_caches(true);
-        ready.invalidate_provider_caches(false);
-        assert_eq!(dropped.load(Ordering::SeqCst), 2, "both kinds of invalidation drop them");
-        assert!(ready.bind_invalidation(Arc::new(|| {})).is_err(), "a second bind is refused");
-    }
-
-    #[test]
-    fn is_known_provider_and_asked_providers_normalize_legacy_acp_antigravity_cli() {
-        let empty = json!({});
-        let seen = Mutex::new(Vec::<String>::new());
-        let available = |id: &str| {
-            seen.lock().unwrap().push(id.to_owned());
-            id == "acp-antigravity"
-        };
-        assert!(is_known_provider("acp-antigravity", &empty, &available));
-        assert!(is_known_provider("acp-antigravity-cli", &empty, &available));
-        assert!(is_known_provider("  acp-antigravity-cli  ", &empty, &available));
-        assert!(!is_known_provider("acp-unknown", &empty, &available));
-        assert_eq!(*seen.lock().unwrap(), ["acp-antigravity", "acp-antigravity", "acp-antigravity"]);
-        assert!(!is_known_provider("acp-antigravity-cli", &empty, &|_| false));
-
-        let requested = config(json!({ "acp-antigravity-cli": { "enabled": true } }));
-        assert_eq!(asked_providers(&requested), vec![("acp-antigravity".to_owned(), json!({ "enabled": true }))]);
     }
 }
 

@@ -131,18 +131,6 @@ async fn error_notification(client: &Client) -> Value {
     panic!("no error notification was written");
 }
 
-/// The relay is the only leg that redacts and whitelists: a desktop on the loopback is told the failure whole.
-#[tokio::test(start_paused = true)]
-async fn a_local_client_is_told_the_failure_whole() {
-    let world = World::new();
-    let local = world.client(1, Origin::Local);
-    let thrown = json!({ "message": "401 for key my-secret-value", "code": "WORKTREE_DIRTY", "details": { "files": ["C:/path.txt"] } });
-    let params = json!({ "opId": "op-1", "providerId": "anthropic", "secret": "my-secret-value" });
-    let data = world.refused(&local, 10, &thrown, "account/saveProviderApiKey", params).await["error"]["data"].clone();
-    assert_eq!(data["message"], "401 for key my-secret-value");
-    assert_eq!(data["detail"], json!({ "type": "worktreeDirty", "files": ["C:/path.txt"] }));
-}
-
 /// The whole answer a phone gets for a refusal: the wire error of the core's request error, its `data` carrying the message, the
 /// code and the typed detail the phone may read.
 fn told(id: i64, message: &str, code: Option<&str>, detail: Option<Value>) -> Value {

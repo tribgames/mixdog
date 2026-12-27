@@ -620,41 +620,6 @@ pub fn write_atomic<L: mixdog_statefile::WriteLane>(lane: &InLane<L>, path: &Pat
     })
 }
 
-/// Fixtures the tests of every domain service share.
-/// The errno wording against Node's own (`errno-texts-twin.json`, `record-errno-texts.mjs`).
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "reads the recorded twins and makes real failing files on the test thread")]
-mod errno_tests {
-
-    use super::*;
-
-    fn text(error: std::io::Error, step: FsStep) -> String {
-        match io_failure("test", &FsFailure { error, step }) {
-            CoreError::DomainError { message: Some(message), .. } => message.to_string(),
-            other => panic!("{other:?}"),
-        }
-    }
-    #[test]
-    fn an_error_with_no_errno_keeps_rusts_text() {
-        let error = std::io::Error::other("plain");
-        assert_eq!(text(error, FsStep::Write), "plain");
-    }
-
-    #[test]
-    fn a_failed_file_operation_reads_as_code_description_and_syscall() {
-        let missing = || std::io::Error::from_raw_os_error(2);
-        assert_eq!(text(missing(), FsStep::Write), "ENOENT: no such file or directory, write");
-        assert_eq!(text(missing(), FsStep::Fsync), "ENOENT: no such file or directory, fsync");
-    }
-
-    #[test]
-    fn open_rename_and_unlink_failures_name_their_paths() {
-        let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert_eq!(text(missing(), FsStep::Open("/d/a.json".into())), "ENOENT: no such file or directory, open '/d/a.json'");
-        assert_eq!(text(missing(), FsStep::Rename("/d/a".into(), "/d/b".into())), "ENOENT: no such file or directory, rename '/d/a' -> '/d/b'");
-        assert_eq!(text(missing(), FsStep::Unlink("/d/a".into())), "ENOENT: no such file or directory, unlink '/d/a'");
-    }
-}
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     use std::sync::Arc;

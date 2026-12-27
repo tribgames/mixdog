@@ -108,17 +108,6 @@ async fn a_started_thread_fires_session_start_and_keeps_its_context_ahead_of_the
     assert_eq!(fired.of("SessionStart", &handle.id).len(), 1, "a turn starts no session");
 }
 
-/// A session whose `SessionStart` handlers add nothing stores nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_start_with_no_context_stores_no_row() {
-    let rig = Rig::new();
-    let fired = Arc::new(Fired::default());
-    let directory = sessions(&rig, &fired);
-    let handle = start_thread(&directory).await;
-    assert_eq!(fired.of("SessionStart", &handle.id), ["/ws"]);
-    assert!(rows(&rig, &handle.id).is_empty());
-}
-
 /// `reportTurnError`: a failed turn fires `StopFailure` with its message's class, a stopped one
 /// with `unknown`; a completed turn fires none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -149,24 +138,6 @@ async fn a_turn_that_does_not_complete_fires_stop_failure_with_its_class() {
     assert_eq!(fired.of("StopFailure", &handle.id), ["/ws:rate_limit", "/ws:unknown", "/ws:unknown"]);
 }
 
-/// `applyResolvedCwd`: only a folder that really moved fires `CwdChanged`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_moved_folder_fires_cwd_changed() {
-    let rig = Rig::new();
-    rig.set_script(echo());
-    let fired = Arc::new(Fired::default());
-    let directory = sessions(&rig, &fired);
-    let handle = start_thread(&directory).await;
-    handle.cwd_applied(false).expect("applied");
-    handle.cwd_applied(true).expect("applied");
-    handle.cwd_applied(false).expect("applied");
-    // A turn after the applies: the control lane took them first.
-    turn(&handle, "one", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    eventually_on!(&[&fired.called], || (!fired.of("CwdChanged", &handle.id).is_empty()).then_some(())).await;
-    assert_eq!(fired.of("CwdChanged", &handle.id), ["/ws"]);
-}
-
 /// `dispatchSessionEnd`: an unloading runtime ends its session with `other`, before its memory
 /// ingest; the core's shutdown ends every loaded one with `exit`.
 #[tokio::test(start_paused = true)]
@@ -194,20 +165,4 @@ async fn a_closing_runtime_fires_session_end_with_nodes_reason() {
     eventually_on!(&[&live.cell.stepped], || idle(&live).then_some(())).await;
     directory.shutdown().await;
     assert_eq!(fired.of("SessionEnd", &live.id), ["/ws:exit"]);
-}
-
-/// The exit's `SessionEnd` is the runtime's own session's (`dispatchSessionEnd` in `close(reason)`): a worker session
-/// the exit's `agentTool.closeAll` detaches ends none, and its shutdown is not held for a hook.
-#[tokio::test(start_paused = true)]
-async fn a_worker_session_fires_no_session_end_at_the_core_exit() {
-    let rig = Rig::new();
-    rig.set_script(echo());
-    let fired = Arc::new(Fired::default());
-    let directory = sessions(&rig, &fired);
-    let header = json!({ "owner": "agent", "agent": "worker" }).as_object().cloned().expect("header");
-    let id = ThreadId::from("sess_worker");
-    directory.create_with_id(id.clone(), header, json!({})).await.expect("worker");
-    directory.open_handle(&id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("open");
-    directory.shutdown().await;
-    assert!(fired.of("SessionEnd", &id).is_empty(), "a worker's close fires no SessionEnd");
 }

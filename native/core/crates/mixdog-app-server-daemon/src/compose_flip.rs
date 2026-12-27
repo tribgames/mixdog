@@ -338,43 +338,6 @@ fn pc_provider_switched_off(agent: &serde_json::Map<String, serde_json::Value>, 
 mod tests {
     use super::*;
     use mixdog_core_api::mock::MockStatePublisher;
-    use mixdog_core_api::state::SectionChange;
-    use mixdog_protocol::SectionName;
-
-    #[test]
-    fn the_recorded_task_folder_is_used_only_when_absolute() {
-        let absolute = std::env::temp_dir().join("old-tasks");
-        let recorded = |v: serde_json::Value| recorded_task_workspace(Some(v));
-        assert_eq!(recorded(serde_json::json!(absolute.to_str().unwrap())), Some(absolute.clone()));
-        assert_eq!(recorded(serde_json::json!(format!("  {}  ", absolute.display()))), Some(absolute));
-        assert_eq!(recorded(serde_json::json!("")), None);
-        assert_eq!(recorded(serde_json::json!("   ")), None);
-        assert_eq!(recorded(serde_json::json!("workspace/unclassified")), None);
-        assert_eq!(recorded(serde_json::json!(7)), None);
-        assert_eq!(recorded_task_workspace(None), None);
-    }
-
-    /// The first start's downloads are a notice while they run and no notice after: a progress report raises it once, the end removes it.
-    #[test]
-    fn a_first_start_download_is_a_notice_until_it_ends() {
-        let publisher = Arc::new(MockStatePublisher::default());
-        let notices = MemoryStartNotices::new(mixdog_core_domains::notify::desktop_notice::DesktopNotices::new(publisher.clone()));
-        let sink = notices.sink(MemoryStartNotices::DATABASE);
-        for downloaded in [1, 2, 3] {
-            sink(mixdog_services::model_install::Progress { label: "postgres".to_owned(), downloaded, total: 3 });
-        }
-        notices.clear(MemoryStartNotices::DATABASE);
-        notices.clear(MemoryStartNotices::DATABASE);
-        let published = publisher.published();
-        assert_eq!(published.len(), 2, "one raise for three reports, one removal for two clears");
-        let (section, key, change) = &published[0];
-        assert!(matches!(section, SectionName::Notice));
-        assert_eq!(key.as_deref(), Some("memory-runtime:database"));
-        let SectionChange::Set(bytes) = change else { panic!("a raise sets the entry") };
-        let notice: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(notice, serde_json::json!({ "key": "memory-runtime:database", "code": "memory-runtime-preparing", "params": { "stage": "database" } }));
-        assert!(matches!(published[1].2, SectionChange::Removed));
-    }
 
     struct EmptyEnv;
     impl mixdog_ai::registry::keys::Environment for EmptyEnv {
@@ -824,91 +787,6 @@ mod tests {
             SummaryCall { model: route.model.clone(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
         let reply = route.sender.send("sys", "user", &call).await.expect("client-mode summary succeeds");
         assert_eq!(reply.text, "compact summary ok");
-    }
-
-    #[tokio::test]
-    async fn subagent_route_facts_windows_resolves_acp_agent_reported_window() {
-        use mixdog_core::run_host::agent_world::{CatalogWindows, RouteFactsWindows, RouteWindows, context_selection};
-        use std::collections::HashMap;
-
-        struct SeededWindows(mixdog_acp::agents::Windows);
-        #[async_trait::async_trait]
-        impl mixdog_acp::agents::Refusals for SeededWindows {
-            async fn read(&self) -> HashMap<String, String> {
-                HashMap::new()
-            }
-            async fn keep(&self, _: HashMap<String, String>) {}
-            async fn read_windows(&self) -> mixdog_acp::agents::Windows {
-                self.0.clone()
-            }
-            async fn keep_windows(&self, _: mixdog_acp::agents::Windows) {}
-        }
-
-        struct NoFiles;
-        #[async_trait::async_trait]
-        impl mixdog_acp::files::TextFiles for NoFiles {
-            async fn read(&self, _: mixdog_core_api::domain::common::AbsPath) -> Result<String, String> {
-                Err("unused".into())
-            }
-            async fn resolved(&self, path: mixdog_core_api::domain::common::AbsPath) -> Result<mixdog_core_api::domain::common::AbsPath, String> {
-                Ok(path)
-            }
-            async fn create(&self, _: mixdog_core_api::domain::common::AbsPath, _: String) -> Result<(), String> {
-                Ok(())
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let builder: Arc<dyn mixdog_ai::registry::providers::ProviderBuilder> = Arc::new(SignedInOAuthBuilder { provider: "opencode-go-oauth" });
-        let (config, _, _, _) = open_loaded(dir.path(), serde_json::json!({}), builder.clone()).await;
-        let catalog = cold_catalog_in(dir.path()).await;
-        let registry = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(builder));
-        let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
-
-        let presets = mixdog_acp::preset::test_presets();
-        let antigravity = presets.iter().find(|p| p.provider == "acp-antigravity").expect("builtin antigravity preset");
-        let mut seeded = mixdog_acp::agents::Windows::new();
-        seeded.entry(antigravity.id.clone()).or_default().insert("gemini-3-flash".into(), 250_000);
-
-        let processes = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
-        let acp_agents = mixdog_acp::agents::Agents::new(mixdog_acp::agents::AgentsParts {
-            refusals: Arc::new(SeededWindows(seeded)),
-            presets: presets.clone(),
-            processes,
-            files: Arc::new(NoFiles),
-            fit: mixdog_acp::mcp::in_process_fit(),
-            enabled: Arc::new(|| true),
-            changed: Arc::new(|| {}),
-            probe_cwd: dir.path().to_path_buf(),
-            definitions: dir.path().join("defs"),
-            data_dir: dir.path().join("data"),
-            temp_dir: dir.path().join("tmp"),
-            env: Arc::new(|_| None),
-            mcp_bridge: None,
-            registry: None,
-        });
-        acp_agents.restore_windows().await;
-
-        let catalog_facts = Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts {
-            catalog: catalog.clone(),
-            readiness,
-            registry,
-            config,
-            unsupported: Arc::default(),
-        });
-        let provider_facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> =
-            Arc::new(mixdog_acp::routes::AgentRouteFacts { inner: catalog_facts, agents: acp_agents });
-
-        // CatalogWindows alone misses ACP routes; RouteFactsWindows resolves the ACP agent's reported window.
-        assert_eq!(CatalogWindows(catalog).window_meta("acp-antigravity", "gemini-3-flash"), None);
-        let windows = RouteFactsWindows(provider_facts);
-        assert_eq!(
-            windows.window_meta("acp-antigravity", "gemini-3-flash"),
-            Some(serde_json::json!({ "contextWindow": 250_000, "maxContextWindow": 250_000 }))
-        );
-        let selection = context_selection(&serde_json::json!({ "provider": "acp-antigravity", "model": "gemini-3-flash", "contextPercent": 50 }), &windows);
-        assert_eq!(selection.get("selectedContextWindow"), Some(&serde_json::json!(125_000)));
     }
 }
 

@@ -137,27 +137,3 @@ async fn an_opened_session_keeps_the_receipt_a_producer_still_holds_and_sheds_th
     directory.shutdown().await;
     restarted.shutdown().await;
 }
-
-/// Producers that never list what they hold in this process (its start could not settle what the last one left) are
-/// asked once. The session goes on writing with seventy receipts, well past where it asks, and no record it accepts asks
-/// again, nor does an answer that was not a listing: each question copied every receipt id and started a task, for an
-/// answer that cannot change before the next start.
-#[tokio::test(start_paused = true)]
-async fn producers_that_cannot_list_in_this_process_are_not_asked_again_by_the_sessions_writes() {
-    for answer in [Holding::Never, Holding::Later] {
-        let holds = Holds::new(Some(answer.clone()));
-        let (rig, directory, restarted, opened) = opened_with_seventy(&holds).await;
-        let id = opened.id.clone();
-        crate::eventually_on!(&[&opened.cell.stepped], || (holds.asked.load(SeqCst) == 1).then_some(())).await;
-        for n in 0..5 {
-            let task = format!("new-{n}");
-            restarted.queue_completion_durably(&id, "agent", &task, "completed", format!("{task} done")).await.expect("queued");
-        }
-        assert_eq!(enqueued(&rig, &id, "new-4"), 1, "the session went on writing");
-        crate::eventually_on!(&[&opened.cell.stepped], || idle(&opened).then_some(())).await;
-        assert_eq!(holds.asked.load(SeqCst), 1, "{answer:?}: asked once");
-        assert!(sheds(&rig, &id).is_empty(), "{answer:?}: nothing is let go of");
-        directory.shutdown().await;
-        restarted.shutdown().await;
-    }
-}

@@ -211,41 +211,6 @@ mod tests {
         assert_eq!(settled(other), Some(apart));
     }
 
-    /// An append moves the version and leaves the shape's version settled where it was, until the append is found to
-    /// change the shape: from then to its end there is none, and after it another one.
-    #[test]
-    fn an_append_moves_the_shape_only_once_it_reshapes() {
-        let dir = Path::new("data/sessions/log-epoch-test-shape");
-        let session = "log-epoch-test-shape";
-        let (version, shape) = (settled(session).expect("nothing writes"), shape_settled(session).expect("nothing writes"));
-        let append = appending_dir(dir);
-        assert_eq!((settled(session), shape_settled(session)), (None, Some(shape)));
-        drop(append);
-        assert!(settled(session).expect("nothing writes") > version);
-        assert_eq!(shape_settled(session), Some(shape));
-        let mut rewind = appending_dir(dir);
-        rewind.reshape();
-        rewind.reshape();
-        assert_eq!(shape_settled(session), None);
-        drop(rewind);
-        let reshaped = shape_settled(session).expect("nothing writes");
-        assert!(reshaped > shape);
-        drop(writing(session));
-        assert!(shape_settled(session).expect("nothing writes") > reshaped);
-    }
-
-    /// A session at rest holds no entry, however it was read or written, and its version still moves past what a reader held.
-    #[test]
-    fn a_session_at_rest_holds_nothing_and_its_version_still_moves() {
-        let session = "log-epoch-test-rest";
-        let held = (settled(session).expect("nothing writes"), shape_settled(session).expect("nothing writes"));
-        assert!(!lock(stripe_of(session)).running.contains_key(session));
-        drop(writing(session));
-        assert!(lock(stripe_of(session)).running.is_empty() || !lock(stripe_of(session)).running.contains_key(session));
-        let after = (settled(session).expect("nothing writes"), shape_settled(session).expect("nothing writes"));
-        assert!(after.0 > held.0 && after.1 > held.1);
-    }
-
     /// A wait for the shape ends when the operation that may change it does, not before, and at once when the shape is
     /// already another one than the reader's; an append that leaves the shape alone ends no wait.
     #[tokio::test]

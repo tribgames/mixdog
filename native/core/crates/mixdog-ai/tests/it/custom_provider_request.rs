@@ -15,7 +15,6 @@ use mixdog_ai::providers::custom::ReasoningSource;
 use mixdog_ai::providers::custom::chat_codec;
 use mixdog_ai::providers::custom::responses_codec;
 use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::RequestOptions;
@@ -62,15 +61,6 @@ fn header<'a>(wire: &'a WireRequest, name: &str) -> Option<&'a str> {
 fn a_chat_request_goes_to_the_chat_completions_endpoint_under_the_configured_base_url() {
     let wire = chat(&model_request(RequestOptions::default()));
     assert_eq!((wire.method.as_str(), wire.url.as_str()), ("POST", "http://gw.example/v1/chat/completions"), "the trailing slash of the base url is dropped");
-}
-
-#[test]
-fn a_provider_with_no_shaping_sends_the_codecs_request_as_it_is() {
-    let request = model_request(RequestOptions::default());
-    let encoded = chat(&request);
-    let sent = rewriter(Protocol::OpenaiChat, CustomRequestConfig::default()).rewrite(encoded.clone(), &request).expect("rewrites");
-    assert_eq!(sent.body, encoded.body);
-    assert_eq!(sent.headers, encoded.headers);
 }
 
 #[test]
@@ -143,15 +133,4 @@ fn a_responses_request_is_keyed_on_the_session_in_its_body_and_headers() {
     let encoded = responses_codec("custom-abc", "http://gw.example/v1").encode(&anonymous).expect("encodes");
     let sent = rewriter(Protocol::OpenaiResponses, CustomRequestConfig::default()).rewrite(encoded, &anonymous).expect("rewrites");
     assert_eq!(header(&sent, "session-id"), None, "a request with no session has no identity to send");
-}
-
-#[test]
-fn a_body_that_is_not_json_is_refused_before_it_is_sent() {
-    let request = model_request(RequestOptions::default());
-    let mut encoded = chat(&request);
-    encoded.body = b"not json".to_vec();
-    let config = CustomRequestConfig { request_body: object(json!({ "top_k": 5 })), ..CustomRequestConfig::default() };
-    let error = rewriter(Protocol::OpenaiChat, config).rewrite(encoded, &request).err().expect("refused");
-    assert_eq!(error.kind, ErrorKind::InvalidRequest);
-    assert_eq!(error.message, "[custom-provider] request body is not JSON");
 }

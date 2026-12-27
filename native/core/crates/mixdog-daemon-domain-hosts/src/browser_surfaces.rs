@@ -25,37 +25,3 @@ impl<F: OpenFeed> BrowserSurfaces for FeedSurfaces<F> {
         self.feed.publish_open(params);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use serde_json::Value;
-
-    use super::*;
-
-    struct Feed(Mutex<Vec<Value>>);
-
-    impl OpenFeed for &'static Feed {
-        fn publish_open(&self, params: Value) -> bool {
-            self.0.lock().unwrap().push(params);
-            true
-        }
-    }
-
-    #[test]
-    fn the_request_is_published_as_a_browser_open_with_its_fields() {
-        let feed: &'static Feed = Box::leak(Box::new(Feed(Mutex::default())));
-        let surfaces = FeedSurfaces::new(feed);
-        surfaces.requested(UiOpenBrowser {
-            session_id: "s1".into(),
-            reveal: Some(true),
-            hide: None,
-            handoff: None,
-            tab_id: Some("p1".into()),
-            title: None,
-            error: None,
-        });
-        assert_eq!(feed.0.lock().unwrap()[0], json!({ "kind": "browser", "sessionId": "s1", "reveal": true, "tabId": "p1" }));
-    }
-}

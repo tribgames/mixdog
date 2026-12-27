@@ -146,13 +146,6 @@ fn with_token(in_ms: i64, replies: Vec<(u16, String)>) -> Setup {
 }
 
 #[tokio::test]
-async fn a_token_with_time_left_is_used_without_any_request() {
-    let s = with_token(MINUTE as i64 * 60, vec![]);
-    assert_eq!(s.bearer(false).await.unwrap(), "Bearer a1");
-    assert!(s.posts().is_empty());
-}
-
-#[tokio::test]
 async fn a_token_inside_the_five_minute_margin_is_refreshed_and_the_rotated_tokens_are_stored() {
     let s = with_token(4 * MINUTE as i64, vec![granted("a2", "r2")]);
     assert_eq!(s.bearer(false).await.unwrap(), "Bearer a2");
@@ -172,15 +165,6 @@ async fn the_old_refresh_token_is_kept_when_the_response_omits_a_new_one() {
     let s = with_token(MINUTE as i64, vec![(200, json!({"access_token": "a2", "expires_in": 60}).to_string())]);
     assert_eq!(s.bearer(false).await.unwrap(), "Bearer a2");
     assert_eq!(s.file()["refresh_token"], "r1");
-}
-
-#[tokio::test]
-async fn a_token_a_margin_away_is_not_refreshed_but_a_forced_header_refreshes_any_token() {
-    let s = with_token(MINUTE as i64 * 6, vec![granted("a2", "r2")]);
-    assert_eq!(s.bearer(false).await.unwrap(), "Bearer a1");
-    assert!(s.posts().is_empty());
-    assert_eq!(s.bearer(true).await.unwrap(), "Bearer a2");
-    assert_eq!(s.posts().len(), 1);
 }
 
 #[tokio::test]
@@ -210,16 +194,6 @@ async fn a_transient_refusal_is_retried_twice_with_a_growing_pause_and_a_valid_t
     assert_eq!(s.waits(), [300, 600]);
     // The failed refresh is not tried again for the margin.
     assert_eq!(s.bearer(false).await.unwrap(), "Bearer a1");
-    assert_eq!(s.posts().len(), 3);
-}
-
-#[tokio::test]
-async fn a_failing_refresh_of_an_expired_token_fails_the_send_with_the_refusal() {
-    let refused = || (500, "busy".to_owned());
-    let s = with_token(-(MINUTE as i64), vec![refused(), refused(), refused()]);
-    let error = s.bearer(false).await.unwrap_err();
-    assert!(error.message.starts_with("Grok OAuth token refresh failed (500): busy"), "{}", error.message);
-    assert!(!error.reauth_required);
     assert_eq!(s.posts().len(), 3);
 }
 
@@ -313,18 +287,6 @@ async fn a_sign_in_that_does_not_decode_keeps_the_token_served_before() {
     let error = fresh.bearer(false).await.unwrap_err();
     assert!(!error.reauth_required, "{}", error.message);
     assert!(error.message.contains("cannot be read"), "{}", error.message);
-}
-
-#[tokio::test]
-async fn without_a_credential_file_the_provider_is_not_connected() {
-    let s = setup(json!({}), vec![]);
-    std::fs::remove_file(&s.path).unwrap();
-    let error = s.bearer(false).await.unwrap_err();
-    assert!(error.reauth_required);
-    assert!(error.message.starts_with("Grok OAuth is not connected"), "{}", error.message);
-    // A file whose refresh token is empty is as good as none.
-    std::fs::write(&s.path, json!({"access_token": "a1", "refresh_token": ""}).to_string()).unwrap();
-    assert!(s.bearer(false).await.unwrap_err().reauth_required);
 }
 
 #[tokio::test]

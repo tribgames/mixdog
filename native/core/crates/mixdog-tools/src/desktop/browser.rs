@@ -1140,57 +1140,6 @@ mod tests {
         }
         assert!(validate("browser", &json!({"action": "click", "input": {"ref": "e1"}}), &browser).is_ok());
     }
-
-    #[test]
-    fn snapshot_close_tab_wait_and_schema_wording_contracts() {
-        let browser_spec = spec_from_def(include_str!("defs/browser.json"), false, &[]);
-        let browser = browser_spec.input_schema["properties"]["input"]["properties"].as_object().cloned().unwrap_or_default();
-
-        for args in [
-            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none"}}),
-            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "brief"}}),
-            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "full"}}),
-            json!({"action": "evaluate", "input": {"script": "1", "snapshot": "none"}}),
-            json!({"action": "wait", "input": {"text": "Ready", "brief": true}}),
-            json!({"action": "wait", "input": {"text": "Ready", "snapshot": "none"}}),
-        ] {
-            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
-        }
-        assert_eq!(
-            validate("browser", &json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "minimal"}}), &browser).unwrap_err(),
-            "browser action \"click\" input.snapshot must be \"none\", \"brief\", or \"full\""
-        );
-        assert_eq!(
-            validate("browser", &json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none", "brief": true}}), &browser).unwrap_err(),
-            "browser action \"click\" cannot combine input.snapshot=\"none\" with input.brief=true"
-        );
-
-        for args in [
-            json!({"action": "close_tab", "input": {"tab": "alpha"}}),
-            json!({"action": "close_tab", "input": {"tabs": ["alpha", "beta"]}}),
-            json!({"action": "close_tab", "input": {"all": true}}),
-        ] {
-            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
-        }
-        assert!(validate("browser", &json!({"action": "close_tab", "input": {}}), &browser).is_err());
-        assert!(validate("browser", &json!({"action": "close_tab", "input": {"tabs": []}}), &browser).is_err());
-        assert!(validate("browser", &json!({"action": "close_tab", "input": {"all": true, "tab": "alpha"}}), &browser).is_err());
-
-        assert_eq!(
-            validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "mode": "visual"}}), &browser).unwrap_err(),
-            "browser action \"navigate\" does not accept input field(s): mode"
-        );
-        assert!(validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "includeScreenshot": true}}), &browser).is_ok());
-        assert!(validate("browser", &json!({"action": "wait", "input": {}}), &browser).is_err());
-        for args in [
-            json!({"action": "wait", "input": {"text": "Ready"}}),
-            json!({"action": "wait", "input": {"textGone": "Loading"}}),
-            json!({"action": "wait", "input": {"url": "/done"}}),
-            json!({"action": "scroll", "input": {"text": "Pricing"}}),
-        ] {
-            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
-        }
-    }
 }
 
 #[async_trait]

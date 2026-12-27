@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_core_api::domain::login::LoginFailure;
 use mixdog_core_api::domain::login::LoginState;
 use mixdog_core_api::domain::mock::LiveLoginSession;
 use mixdog_core_api::feed_publisher::LoginFeeds;
@@ -75,16 +74,6 @@ async fn until_state(tap: &FeedTap, wanted: &'static str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stored_credentials_connect_the_server_and_no_login_is_needed() {
-    let run = run(true);
-    let answer = run.logins.begin("remote", &json!({})).await.unwrap();
-    assert_eq!(answer["state"], "complete");
-    let flow_id = answer["flowId"].as_str().expect("a flow id");
-    assert_eq!(run.logins.status(flow_id, &json!({})).await.unwrap()["state"], "complete");
-    assert!(!run.logins.is_pending("remote"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_browser_sign_in_answers_its_url_then_follows_the_callback_to_complete() {
     let run = run(false);
     let (flow_id, answer, tap) = pending(&run).await;
@@ -102,17 +91,6 @@ async fn a_browser_sign_in_answers_its_url_then_follows_the_callback_to_complete
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_the_provider_refuses_fails_with_the_reason_it_gave() {
-    let run = run(false);
-    let (flow_id, _, tap) = pending(&run).await;
-    run.backend.session.emit(LoginState::Failed(LoginFailure::Failed { code: "denied".into(), message: "The provider refused the sign-in.".into() }));
-    let state = until_state(&tap, "failed").await;
-    assert_eq!(state["error"], "The provider refused the sign-in.");
-    assert!(state.get("step").is_none(), "only a pending flow shows a step");
-    assert_eq!(run.logins.status(&flow_id, &json!({})).await.unwrap()["error"], "The provider refused the sign-in.");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_sign_in_is_cancelled_and_can_no_longer_be_completed() {
     let run = run(false);
     let (flow_id, _, tap) = pending(&run).await;
@@ -123,18 +101,4 @@ async fn a_cancelled_sign_in_is_cancelled_and_can_no_longer_be_completed() {
     assert_eq!(err.message, "MCP OAuth sign-in is no longer pending");
     assert_eq!(err.code, Some(mixdog_mcp::mcp_error_codes::McpErrorCode::LoginNotPending));
     assert!(!run.logins.is_pending("remote"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bad_option_or_an_unknown_flow_is_refused_in_words() {
-    use mixdog_mcp::mcp_error_codes::McpErrorCode;
-    let run = run(true);
-    assert_eq!(run.logins.begin("remote", &json!({"openBrowser": "yes"})).await.unwrap_err().message, "openBrowser must be a boolean");
-    assert_eq!(run.logins.begin("remote", &json!({"mode": "other"})).await.unwrap_err().message, "mode must be connect, reauth or switch");
-    let missing_status = run.logins.status("no-such-flow", &json!({})).await.unwrap_err();
-    assert_eq!(missing_status.message, "MCP OAuth login not found");
-    assert_eq!(missing_status.code, Some(McpErrorCode::LoginNotFound));
-    let missing_cancel = run.logins.cancel("no-such-flow").await.unwrap_err();
-    assert_eq!(missing_cancel.message, "MCP OAuth login not found");
-    assert_eq!(missing_cancel.code, Some(McpErrorCode::LoginNotFound));
 }

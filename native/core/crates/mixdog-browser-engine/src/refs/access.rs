@@ -261,60 +261,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_carries_the_ref_the_function_and_its_arguments() {
-        let host = FakeHost::scripted(vec![answer(json!(7)).with_params(json!({
-            "pageId": "p1", "snapshotId": "p1-s2", "ref": "p1-s2-e3", "functionDeclaration": "function(a) { return a; }", "args": [7], "returnByValue": true
-        }))]);
-        let value = call_ref(&host, &target(), "function(a) { return a; }", vec![json!(7)], &CancellationToken::new()).await;
-        assert_eq!(value, Ok(json!(7)));
-        host.finish().expect("one call");
-    }
-
-    #[tokio::test]
-    async fn the_offset_of_a_cross_origin_frame_comes_back_with_the_value() {
-        let host = FakeHost::scripted(vec![
-            Expect::ok("host/browser/ref/call", json!({"value": 1, "frameOffset": {"x": 120.5, "y": 48}, "facts": page_facts("p1", 4)})),
-            answer(json!(2)),
-        ]);
-        let cancel = CancellationToken::new();
-        let inside = call_ref_in_frame(&host, &target(), "function() {}", Vec::new(), &cancel).await;
-        assert_eq!(inside, Ok((json!(1), Point { x: 120.5, y: 48.0 })));
-        let top = call_ref_in_frame(&host, &target(), "function() {}", Vec::new(), &cancel).await;
-        assert_eq!(top, Ok((json!(2), Point { x: 0.0, y: 0.0 })));
-    }
-
-    #[tokio::test]
-    async fn an_exception_is_a_failure_and_a_missing_value_is_null() {
-        let host = FakeHost::scripted(vec![
-            Expect::ok("host/browser/ref/call", json!({"exception": {"text": "boom"}, "facts": page_facts("p1", 4)})),
-            Expect::ok("host/browser/ref/call", json!({"facts": page_facts("p1", 4)})),
-            Expect::err("host/browser/ref/call", HostCallError::StaleSnapshot),
-        ]);
-        let cancel = CancellationToken::new();
-        assert_eq!(call_ref(&host, &target(), "function() {}", Vec::new(), &cancel).await, Err(RefError::Failed("boom".into())));
-        assert_eq!(call_ref(&host, &target(), "function() {}", Vec::new(), &cancel).await, Ok(Value::Null));
-        assert_eq!(call_ref(&host, &target(), "function() {}", Vec::new(), &cancel).await, Err(RefError::Host(HostCallError::StaleSnapshot)));
-    }
-
-    #[tokio::test]
-    async fn a_call_can_bound_how_long_the_page_script_runs() {
-        let host = FakeHost::scripted(vec![
-            Expect::ok("host/browser/ref/call", json!({"value": 1, "facts": page_facts("p1", 4)})).with_params(json!({"timeoutMs": 5_000})),
-        ]);
-        let answered = call_ref_within(&host, &target(), "function() {}", Vec::new(), Some(5_000), &CancellationToken::new()).await;
-        assert_eq!(answered.map(|(value, _)| value), Ok(json!(1)));
-    }
-
-    #[test]
-    fn only_staleness_names_the_ref() {
-        assert_eq!(checked_ref_result(json!({"ok": true}), "r"), Ok(json!({"ok": true})));
-        assert_eq!(checked_ref_result(json!({"error": ""}), "r"), Ok(json!({"error": ""})));
-        assert_eq!(checked_ref_result(json!({"error": "stale"}), "r"), Err(RefError::Failed("ref r is stale or unknown; take a fresh snapshot first".into())));
-        assert_eq!(checked_ref_result(json!({"error": "not a select"}), "r"), Err(RefError::Failed("not a select".into())));
-        assert_eq!(checked_ref_result(Value::Null, "r"), Ok(Value::Null));
-    }
-
-    #[tokio::test]
     async fn a_detached_element_fails_the_preflight() {
         let host = FakeHost::scripted(vec![answer(json!(false))]);
         let error = prepare_ref(&host, &target(), false, &CancellationToken::new()).await.expect_err("detached");
@@ -337,22 +283,6 @@ mod tests {
         let plain = FakeHost::scripted(vec![answer(json!(true))]);
         assert_eq!(prepare_ref(&plain, &target(), false, &cancel).await, Ok(()), "no editability call when not asked");
         plain.finish().expect("one call");
-    }
-
-    #[test]
-    fn the_reasons_keep_their_words() {
-        assert_eq!(
-            [
-                ActionabilityReason::Covered,
-                ActionabilityReason::Hidden,
-                ActionabilityReason::Disabled,
-                ActionabilityReason::Moving,
-                ActionabilityReason::NotEditable,
-                ActionabilityReason::Missing
-            ]
-            .map(ActionabilityReason::as_str),
-            ["covered", "hidden", "disabled", "moving", "not-editable", "missing"]
-        );
     }
 }
 

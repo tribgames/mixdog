@@ -117,11 +117,6 @@ impl MockCore {
         }
     }
 
-    /// The requests the server admitted that have not finished.
-    pub fn requests_in_flight(&self) -> usize {
-        self.requests.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
     /// The connections the server reported closed, in order (one entry per close).
     pub fn closed_connections(&self) -> Vec<ConnectionId> {
         lock(&self.closed).clone()

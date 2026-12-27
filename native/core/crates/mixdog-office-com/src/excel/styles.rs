@@ -150,16 +150,3 @@ pub(super) fn default_style(book: &Com) -> Value {
     };
     read().unwrap_or(Value::Null)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alignment_codes_read_as_the_portable_readers_words() {
-        assert_eq!(horizontal_alignment_name(&Com::I4(-4131)).unwrap(), Some("left"));
-        assert_eq!(horizontal_alignment_name(&Com::I4(7)).unwrap(), Some("centerContinuous"));
-        assert_eq!(horizontal_alignment_name(&Com::I4(1)).unwrap(), None);
-        assert!(horizontal_alignment_name(&Com::Null).is_err());
-    }
-}

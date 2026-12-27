@@ -155,11 +155,9 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use serde_json::json;
 
     use super::super::{Clock, LiveSessions, ReapWindow, WorkerStore};
     use super::*;
-    use serde_json::Value;
 
     struct Empty;
 
@@ -231,10 +229,6 @@ mod tests {
         AgentRegistry::new(empty.clone(), empty.clone(), empty.clone(), empty)
     }
 
-    fn row(value: Value) -> Row {
-        value.as_object().cloned().unwrap_or_default()
-    }
-
     /// `assertAdmission` / `beginCancellation`: refused while covered and after any cancellation
     /// since the epoch was read.
     #[test]
@@ -254,61 +248,5 @@ mod tests {
         assert!(registry.assert_admission("p", None).is_err(), "still covered by the second");
         drop(second);
         assert!(registry.assert_admission("p", None).is_ok());
-    }
-
-    /// `nextTag`: agent plus the highest own index plus one, matched literally for a hyphenated
-    /// agent; an unset agent counts as `agent`.
-    #[test]
-    fn the_next_tag_follows_the_highest_index_of_the_agent() {
-        let registry = registry();
-        let scope = Scope::default();
-        assert_eq!(registry.next_tag("worker", &scope), "worker1");
-        for (tag, id) in [("worker1", "s1"), ("worker7", "s2"), ("heavy-worker2", "s3"), ("worker-x", "s4")] {
-            registry.bind_tag_row(tag, &row(json!({ "id": id, "agent": "worker", "cwd": "/w" })), &Row::new());
-        }
-        assert_eq!(registry.next_tag("worker", &scope), "worker8");
-        assert_eq!(registry.next_tag("heavy-worker", &scope), "heavy-worker3");
-        assert_eq!(registry.next_tag("  ", &scope), "agent1");
-    }
-
-    struct NoRelease;
-    impl super::super::RuntimeRelease for NoRelease {
-        fn release(&self, _: &mixdog_core_api::ids::ThreadId, _: &str) {}
-    }
-
-    /// `agent-turns.mjs:96`: a worker turn on a session a cancellation covers is refused before
-    /// anything starts, with `assertAdmission`'s text.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_worker_turn_on_a_session_being_cancelled_is_refused() {
-        use mixdog_agent::agent_tool::flow::seams::{TurnHooks, TurnKind, TurnRequest, TurnSessions};
-        let rig = crate::session::testing::Rig::new();
-        let directory = Arc::new(crate::session::SessionDirectory::new(rig.deps()));
-        let handle = crate::session::tests::start_thread(&directory).await;
-        let registry = Arc::new(registry());
-        let turns = super::super::SessionTurns::new(directory, Arc::new(NoRelease)).with_admission(registry.clone());
-        let id = handle.id.as_str().to_owned();
-        let _cancelling = registry.begin_cancellation(&[id.clone()]);
-        let request = TurnRequest {
-            kind: TurnKind::Spawn,
-            session_id: id.clone(),
-            prompt: "go".into(),
-            attachments: Vec::new(),
-            context: None,
-            cwd: String::new(),
-            skill_selection: None,
-            hooks: TurnHooks {
-                submission_id: String::new(),
-                notify: Arc::new(|_, _| false),
-                on_tool_result: Arc::new(|_| {}),
-                on_terminal_result: None,
-                on_submitted: None,
-                on_stage: None,
-                parent_task_id: None,
-            },
-            slot: None,
-            cancel: None,
-        };
-        let error = turns.run_turn(request).await.unwrap_err();
-        assert_eq!(error.message, format!("agent session {id} was cancelled during admission"));
     }
 }

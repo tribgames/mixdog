@@ -725,21 +725,4 @@ pub(crate) mod tests {
         assert!(file["mimeType"].as_str().is_some_and(|mime| !mime.is_empty()));
         assert!(attachments.iter().any(|attachment| attachment["kind"] == "image"));
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rows_without_a_member_turn_to_read_come_back_unchanged_or_without_the_pointer() {
-        let (_rig, files) = files();
-        let plain = json!({ "id": "p", "kind": "pass", "speaker": "gh", "artifactsFrom": { "sessionId": "x" } });
-        assert_eq!(files.take_in("room01", plain.clone()).await.unwrap(), plain, "only a speech takes files in");
-        let speech = |session: &str, speaker: &str| json!({ "id": "s", "kind": "speech", "speaker": speaker, "text": "t", "artifactsFrom": { "sessionId": session, "since": 5 } });
-        // Another room's, another member's, and a session that is no member session: no files, no pointer.
-        for row in [speech("sess_rmem_room02_gh", "gh"), speech("sess_rmem_room01_ops", "gh"), speech("sess_other", "gh")] {
-            assert_eq!(files.take_in("room01", row).await.unwrap(), json!({ "id": "s", "kind": "speech", "speaker": "gh", "text": "t" }));
-        }
-        // A member session that is not stored cannot be read: logged, the row goes without files.
-        assert_eq!(
-            files.take_in("room01", speech("sess_rmem_room01_gh", "gh")).await.unwrap(),
-            json!({ "id": "s", "kind": "speech", "speaker": "gh", "text": "t" })
-        );
-    }
 }

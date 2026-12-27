@@ -304,12 +304,6 @@ impl SshHostStore {
         turn
     }
 
-    /// How many servers have a turn held or waited for.
-    #[cfg(test)]
-    pub(crate) fn turns_in_use(&self) -> usize {
-        self.inner.turns.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
-    }
-
     /// The saved servers, newest first.
     pub fn list(&self) -> Vec<SshHostRecord> {
         self.inner.state.borrow().as_ref().clone()

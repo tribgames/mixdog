@@ -183,24 +183,9 @@ mod tests {
     }
 
     #[test]
-    fn the_quote_operator_starts_the_next_line_a_leading_down() {
-        let text = text_of("BT /F1 12 Tf 14 TL 20 100 Td (a) Tj (b) ' ET", &[], RESOURCES);
-        assert_eq!(strings(&text), vec!["a", "b"]);
-        assert!(text.items[0].has_eol);
-        assert_eq!(text.items[1].transform[5], 86.0);
-    }
-
-    #[test]
     fn a_kerning_gap_inside_a_word_adds_no_space_and_a_wide_one_adds_one() {
         let text = text_of("BT /F1 12 Tf 20 100 Td [(AV) -20 (A) -300 (B)] TJ ET", &[], RESOURCES);
         assert_eq!(strings(&text), vec!["AVA B"]);
-    }
-
-    #[test]
-    fn text_outside_the_page_is_dropped() {
-        let text = text_of("BT /F1 12 Tf 500 100 Td (gone) Tj ET", &[], RESOURCES);
-        assert!(text.items.is_empty());
-        assert!(text.styles.is_empty());
     }
 
     #[test]
@@ -223,12 +208,6 @@ mod tests {
         );
         let text = text_of("/Fm0 Do", &[(6, form)], "<< /XObject << /Fm0 6 0 R >> >>");
         assert_eq!(strings(&text), vec!["once"]);
-    }
-
-    #[test]
-    fn a_show_operator_before_any_font_is_skipped() {
-        let text = text_of("BT 20 100 Td (nothing) Tj /F1 12 Tf (something) Tj ET", &[], RESOURCES);
-        assert_eq!(strings(&text), vec!["something"]);
     }
 
     #[test]

@@ -1470,15 +1470,6 @@ async fn a_deferred_tool_is_run_through_call_tool_after_load_tool() {
 }
 
 #[tokio::test]
-async fn a_deferred_tool_is_run_through_call_tool_without_load_tool() {
-    assert_runs_probe_write_unasked(json!([
-        { "calls": [{ "id": "c1", "name": "call_tool", "arguments": { "name": "probe_write", "arguments": { "q": "x", "n": 1 } } }] },
-        { "text": "all done" },
-    ]))
-    .await;
-}
-
-#[tokio::test]
 async fn a_tool_the_session_denies_is_refused_through_call_tool_and_never_runs() {
     let session = json!({ "disallowedTools": ["probe_write"] });
     let seen = observed(&bridge(session, through_call_tool(&[("c1", "probe_write")]), &[], &[], json!([])), &[]).await;

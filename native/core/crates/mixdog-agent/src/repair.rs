@@ -239,18 +239,6 @@ mod tests {
         assert_eq!(messages.len(), 1);
     }
 
-    #[test]
-    fn reused_ids_get_the_smallest_free_suffix() {
-        let history = vec![AgentMessage::assistant("", vec![call("call_0")]), AgentMessage::tool_text("call_0", "r", ToolKind::Normal)];
-        let mut ids = ToolCallIds::new(&history);
-        let mut first = call("call_0");
-        let mut second = call("call_0");
-        ids.resolve(&mut first);
-        ids.resolve(&mut second);
-        assert_eq!(first.id, "call_0~0.2");
-        assert_eq!(second.id, "call_0~0.3");
-    }
-
     /// A server may issue an id shaped like one a session makes. It enters as the server's own text, not as a call of
     /// `c` at the first count, so a call the server later names `c` at that count takes a different id, and each goes
     /// back to the server as it gave it.

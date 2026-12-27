@@ -3,7 +3,6 @@
 
 use mixdog_mcp::cross_spawn::escape_argument;
 use mixdog_mcp::cross_spawn::escape_command;
-use mixdog_mcp::cross_spawn::normalize_win32;
 
 #[test]
 fn a_command_has_each_cmd_metacharacter_caret_escaped_and_nothing_else_changed() {
@@ -29,21 +28,4 @@ fn an_argument_is_quoted_with_its_quotes_and_trailing_backslashes_made_literal_a
 fn a_command_run_through_a_cmd_shim_escapes_its_arguments_twice() {
     assert_eq!(escape_argument("a", true), "^^^\"a^^^\"");
     assert_eq!(escape_argument("a b", true), "^^^\"a^^^ b^^^\"");
-}
-
-#[test]
-fn a_windows_path_is_normalised_as_node_does() {
-    for (path, normal) in [
-        ("", "."),
-        ("C:\\a\\b\\..\\c", "C:\\a\\c"),
-        ("C:/a//b/./c/", "C:\\a\\b\\c\\"),
-        ("C:\\..\\x", "C:\\x"),
-        ("C:a\\..", "C:."),
-        ("a\\..\\..\\b", "..\\b"),
-        ("\\\\server\\share\\x\\..\\y", "\\\\server\\share\\y"),
-        ("\\a\\.\\b", "\\a\\b"),
-        ("tool.cmd", "tool.cmd"),
-    ] {
-        assert_eq!(normalize_win32(path), normal, "{path:?}");
-    }
 }

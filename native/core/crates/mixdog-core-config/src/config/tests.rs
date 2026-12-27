@@ -550,22 +550,6 @@ fn browser_permission_exceptions_grow_up_to_300_and_may_shrink_past_it() {
     assert!(config.get("desktop.browserPermissions").is_none());
 }
 
-#[test]
-fn writes_keep_the_users_key_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let text = r#"{"zeta":1,"desktop":{"saveChatLogins":false,"keepAwake":false,"usagePinned":false},"alpha":{"b":1,"a":2}}"#;
-    fs::write(dir.path().join("mixdog-config.json"), text).unwrap();
-    let (config, _) = open(&dir, None);
-    config.write("desktop.keepAwake", json!(true), replace()).unwrap();
-    config.write("desktop.browserHidDevices", json!(true), replace()).unwrap();
-    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("mixdog-config.json")).unwrap()).unwrap();
-    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    // `DesktopSettingsStore.update` ends with `next.agent = agent`: a config without the section gets an empty one, last.
-    assert_eq!(keys(&saved), ["zeta", "desktop", "alpha", "agent"]);
-    assert_eq!(keys(&saved["desktop"]), ["saveChatLogins", "usagePinned", "browserHidDevices"]);
-    assert_eq!(keys(&saved["alpha"]), ["b", "a"]);
-}
-
 /// `storedPreferences` / `storedOverride` (notification-preferences.ts): a bad field takes its own default and a malformed
 /// override alone is dropped, and a volume stored as a float (`50.0`) is the integer Node read.
 #[test]

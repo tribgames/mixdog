@@ -111,10 +111,6 @@ impl FakePlatform {
         self.state().windows.push(window);
     }
 
-    pub fn set_foreground(&self, hwnd: i64) {
-        self.state().foreground = hwnd;
-    }
-
     pub fn add_process(&self, process_id: i32, name: &str, start_ticks: i64) {
         self.state().processes.push(FakeProcess { process_id, name: name.to_string(), start_ticks, alive: true });
     }

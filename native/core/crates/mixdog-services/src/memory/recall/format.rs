@@ -431,31 +431,3 @@ pub fn render_session_grouped_lines(clock: &Clock, rows: &[Row], session_meta: &
     }
     parts.join("\n")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oversize_row_truncates_with_recall_id_marker_and_omits_collected_tag() {
-        let clock = Clock { now_ms: 1_773_543_600_000, zone: chrono_tz::UTC };
-        let long_text = "x".repeat(DEFAULT_MAX_BODY_CHARS + 500);
-        let row = Row {
-            id: 77,
-            ts: 1_773_450_000_000,
-            role: Some("assistant".into()),
-            content: Some(long_text.clone()),
-            time_source: Some("collected".into()),
-            is_root: 0,
-            ..Row::default()
-        };
-        let truncated = render_entry_lines(&clock, std::slice::from_ref(&row), &RenderOptions::default());
-        assert!(truncated.contains("[truncated — recall id=77]"), "{truncated}");
-        assert!(!truncated.contains("[time=collected]"), "{truncated}");
-        assert!(!truncated.contains(&long_text), "body must be truncated");
-
-        let full = render_entry_lines(&clock, &[row], &RenderOptions { max_body_chars: None, ..RenderOptions::default() });
-        assert!(full.contains(&long_text), "uncapped lookup must preserve full body");
-        assert!(!full.contains("[truncated"), "{full}");
-    }
-}

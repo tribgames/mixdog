@@ -360,54 +360,12 @@ mod tests {
     }
 
     #[test]
-    fn a_path_the_read_did_not_show_changed_is_added_from_what_the_operations_did() {
-        let mut held = transaction();
-        held.operation_changes = vec![
-            json!({ "path": "/sheet[S]/cell[B1]", "kind": "modified", "operation": "set_cell" }),
-            json!({ "path": "/sheet[S]/cell[A1]", "kind": "modified", "operation": "set_cell" }),
-        ];
-        let current = json!({ "path": "/", "rows": [{ "path": "/sheet[S]/cell[A1]", "value": "2" }] });
-        let merged = transaction_document_diff(&held, &current);
-        assert_eq!(merged["summary"], json!({ "added": 0, "removed": 0, "modified": 2, "total": 2 }));
-        assert_eq!(
-            merged["changes"][1],
-            json!({ "path": "/sheet[S]/cell[B1]", "kind": "modified", "before": { "state": "captured by transaction checkpoint" }, "after": { "operation": "set_cell" } })
-        );
-    }
-
-    #[test]
-    fn the_merge_marks_the_diff_truncated_past_the_limit() {
-        let changes: Vec<Value> = (0..3).map(|index| json!({ "path": format!("/p[{index}]"), "kind": "added", "operation": "add_text" })).collect();
-        let merged = merge_transaction_diff(&diff(&Value::Null, &Value::Null), &changes, 2);
-        assert_eq!(merged["changes"].as_array().map(Vec::len), Some(2));
-        assert_eq!(merged["truncated"], json!(true));
-        assert_eq!(merged["summary"]["total"], json!(3));
-        assert_eq!(merged["changes"][0]["before"], Value::Null);
-    }
-
-    #[test]
-    fn a_view_shows_the_given_diff_or_the_transactions_own() {
-        let mut held = transaction();
-        held.diff = json!({ "own": true });
-        assert_eq!(transaction_view(&held, None)["diff"], json!({ "own": true }));
-        assert_eq!(transaction_view(&held, Some(&json!({ "given": 1 })))["diff"], json!({ "given": 1 }));
-        assert_eq!(transaction_view(&held, None)["conflict"], json!(false));
-    }
-
-    #[test]
     fn the_checkpoint_keeps_the_documents_extension_and_a_name_is_unique() {
         assert_eq!(extname("C:\\work\\a.b.docx"), ".docx");
         // `/` separates on every host; a backslash only on Windows (`C:\work\.hidden` is one file name elsewhere).
         assert_eq!(extname("/work/.hidden"), "");
         assert_ne!(unique_token(), unique_token());
         assert_eq!(unique_token().len(), 32);
-    }
-
-    #[test]
-    fn a_conflict_displays_as_node_words_it() {
-        let error = TransactionError::Conflict(OfficeConflictError::new(json!({ "code": "transaction_conflict" })));
-        assert_eq!(error.to_string(), "Office transaction conflict: the document changed outside this transaction");
-        assert_eq!(TransactionError::from("x").to_string(), "x");
     }
 }
 

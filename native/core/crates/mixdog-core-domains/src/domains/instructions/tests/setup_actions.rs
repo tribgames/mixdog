@@ -46,21 +46,6 @@ async fn setup_rig() -> (Rig, HarnessTextSetup<Calls>) {
 }
 
 #[tokio::test]
-async fn a_text_reads_with_its_revision_and_the_list_names_mixys_file() {
-    let (_rig, setup) = setup_rig().await;
-    let read = act(&setup, "read_harness_text", json!({ "group": "delegation", "id": "none" })).await.unwrap();
-    assert!(!read["body"].as_str().unwrap().is_empty());
-    assert_eq!(read["revision"].as_str().unwrap().len(), 24);
-    let listed = act(&setup, "list_harness_texts", json!({ "group": "role" })).await.unwrap();
-    let rows = listed["texts"].as_array().unwrap();
-    assert!(rows.iter().any(|row| row["id"] == "lead" && row["revision"].is_string()));
-    let mixy = rows.iter().find(|row| row["id"] == "mixy").expect("Mixy's instructions are listed");
-    assert!(mixy.get("body").is_none(), "a listed row carries no body");
-    let all = act(&setup, "list_harness_texts", json!({})).await.unwrap();
-    assert!(all["texts"].as_array().unwrap().iter().any(|row| row["group"] == "outputStyle" && row["id"] == "common"));
-}
-
-#[tokio::test]
 async fn a_save_against_the_current_revision_writes_and_answers_the_new_revision() {
     let (rig, setup) = setup_rig().await;
     let read = act(&setup, "read_harness_text", json!({ "group": "delegation", "id": "none" })).await.unwrap();

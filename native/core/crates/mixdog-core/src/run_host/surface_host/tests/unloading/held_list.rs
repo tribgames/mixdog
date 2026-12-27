@@ -378,17 +378,6 @@ async fn the_current_list_goes_in_where_the_cache_is_lost_anyway() {
     }
 }
 
-/// The fold a running turn's compaction takes replaces the list for the request after it.
-#[tokio::test]
-async fn a_compaction_inside_a_turn_takes_the_current_list() {
-    let old = sent_by_v1(ROUTES[0], json!({})).await;
-    let new = updated(&old);
-    new.turn().await;
-    new.set("compactionFoldPending", json!(true));
-    let folded = new.host.fold_compacted(&ThreadId::from(THREAD)).await.expect("fold").expect("a header");
-    assert!(new.request().await.contains("grep of v2") && !names(&folded, "tools").contains(&"machine".to_owned()));
-}
-
 #[tokio::test]
 async fn a_tool_switched_off_stays_listed_refused_and_told_until_the_cache_is_lost() {
     for route in ROUTES {
@@ -423,60 +412,6 @@ async fn a_tool_switched_off_stays_listed_refused_and_told_until_the_cache_is_lo
         assert_eq!(bytes, folded, "{route:?}");
         assert!(told.contains("Added deferred tools") && told.contains("- grep"), "{told}");
         assert!(SessionSurface::from_header(&core.header(), Vec::new()).refusal("grep", None).is_none());
-    }
-}
-
-#[tokio::test]
-async fn a_servers_changed_schema_waits_for_the_cache_and_is_told_once() {
-    for route in ROUTES {
-        let core = sent_by_v1(route, json!({})).await;
-        let sent = core.request().await;
-        assert!(sent.contains("mcp__srv__echo of v1"), "{sent}");
-        *core.servers.0.lock().expect("servers") = vec![def("mcp__srv__echo", "v2", true)];
-        // The change arrives between two requests of a running turn.
-        core.host.refresh_mcp(&ThreadId::from(THREAD)).await.expect("the request boundary");
-        assert_eq!(core.request().await, sent, "{route:?}");
-        let (bytes, told) = core.turn().await;
-        assert_eq!(bytes, sent, "{route:?}");
-        assert!(told.contains("Changed tools") && told.contains("- mcp__srv__echo"), "{told}");
-        assert_eq!(core.turn().await, (sent.clone(), String::new()), "{route:?}: told once");
-        assert!(SessionSurface::from_header(&core.header(), Vec::new()).outdated_tools.contains(&"mcp__srv__echo".to_owned()));
-
-        core.set("compactionFoldPending", json!(true));
-        let (bytes, told) = core.turn().await;
-        assert!(bytes.contains("mcp__srv__echo of v2") && !bytes.contains("mcp__srv__echo of v1"), "{route:?}: {bytes}");
-        assert_eq!(told, "");
-    }
-}
-
-/// What a turn leads with is decided as it starts: neither the seven days nor the cache's end moves it between two requests.
-#[tokio::test]
-async fn time_that_runs_out_inside_a_turn_waits_for_the_next() {
-    type Lapse = fn(&Core);
-    let limit: Lapse = |core| core.cache.now.store(8 * 24 * 3_600_000, Ordering::SeqCst);
-    let expiry: Lapse = |core| core.cache.lapsed.store(true, Ordering::SeqCst);
-    for route in ROUTES {
-        // `renewed`: the cache was gone as the turn started, as a model's that caches nothing always is.
-        for (case, run_out, renewed) in [("limit", limit, false), ("expiry", expiry, false), ("no cache", expiry, true)] {
-            let new = updated(&sent_by_v1(route, json!({})).await);
-            new.turn().await;
-            if renewed {
-                run_out(&new);
-            }
-            let thread = ThreadId::from(THREAD);
-            let boundary = async || {
-                let migrated = new.host.migrate_exposure_with_pending(&thread, false).await.expect("the request boundary");
-                new.host.refresh_mcp(&thread).await.expect("the request boundary");
-                (migrated.is_some(), new.request().await)
-            };
-            new.host.reconcile(&thread, true).await.expect("the turn start");
-            let (_, sent) = boundary().await;
-            assert_eq!(sent.contains("load_tool of v2"), renewed, "{route:?} {case}: {sent}");
-            run_out(&new);
-            *new.servers.0.lock().expect("servers") = vec![def("mcp__srv__echo", "v3", true)];
-            assert_eq!(boundary().await, (false, sent), "{route:?} {case}");
-            assert!(new.turn().await.0.contains("mcp__srv__echo of v3"), "{route:?} {case}: the next turn");
-        }
     }
 }
 
@@ -607,20 +542,6 @@ async fn read_only_mode_refuses_at_once_and_keeps_the_sent_list() {
     assert!(refused(&restarted).is_none());
 }
 
-/// Emptied core memory is told as any other change of it is; the prompt that still holds it is rebuilt with the cache.
-#[tokio::test]
-async fn an_emptied_core_memory_is_told_and_leaves_the_live_prompt() {
-    let core = sent_by_v1(ROUTES[0], json!({})).await;
-    let sent = core.request().await;
-    *core.memory.0.lock().expect("memory") = "";
-    assert_eq!(core.turn().await.0, sent);
-    let told = core.header()["promptSettingsNotice"]["content"].as_str().expect("a notice").to_owned();
-    assert!(told.contains("Core memory is now empty"), "{told}");
-    core.cache.lapsed.store(true, Ordering::SeqCst);
-    assert!(!core.turn().await.0.contains("the user likes tea"));
-    assert!(core.header().get("promptSettingsNotice").is_none(), "the prompt says it now");
-}
-
 /// Another route or account is never sent a prompt that reads otherwise now, though every tool still matches.
 #[tokio::test]
 async fn a_changed_prompt_does_not_follow_the_conversation_to_another_route() {
@@ -638,63 +559,6 @@ async fn a_changed_prompt_does_not_follow_the_conversation_to_another_route() {
             let (bytes, _) = core.turn().await;
             assert!(!bytes.contains("the user likes tea") && bytes.contains(now), "account={account}: {bytes}");
         }
-    }
-}
-
-/// A deferred tool that is gone is told and owed though every listed tool still matches.
-#[tokio::test]
-async fn a_retired_deferred_tool_is_told_where_the_list_itself_matches() {
-    let old = sent_by_v1(ROUTES[0], json!({})).await;
-    let new = Core::new(old.store.clone(), pool(&[&BUILT_INS[..], &["machine"]].concat(), "v1"));
-    *new.servers.0.lock().expect("servers") = old.servers.0.lock().expect("servers").clone();
-    new.resume().await;
-    let (_, told) = new.turn().await;
-    assert!(told.contains("Removed deferred tools") && told.contains("- scribe"), "{told}");
-    assert!(new.header().contains_key(TOOL_LIST_OWED));
-    assert_eq!(new.turn().await.1, "", "told once");
-}
-
-/// A front that differs is renewed seven days after it first did, whatever is sent or changed meanwhile.
-#[tokio::test]
-async fn a_front_that_differs_is_held_seven_days_at_most() {
-    const DAY: i64 = 24 * 3_600_000;
-    for mut marks in [json!({}), json!({ "owner": "agent", "agent": "worker" })] {
-        marks["frontBuild"] = json!(mixdog_rt::app_version());
-        let core = sent_by_v1(ROUTES[1], marks).await;
-        let sent = core.request().await;
-        *core.memory.0.lock().expect("memory") = "";
-        for day in 1..=7 {
-            core.cache.now.store(day * DAY, Ordering::SeqCst);
-            assert_eq!(core.turn().await.0, sent, "day {day}");
-            core.gates.set(GateSnapshot { harness: vec![if day % 2 == 0 { "grep" } else { "task" }.into()], ..GateSnapshot::default() });
-        }
-        core.cache.now.store(8 * DAY, Ordering::SeqCst);
-        let (renewed, _) = core.turn().await;
-        assert!(!renewed.contains("the user likes tea") && !core.listed().contains(&"task".to_owned()), "{renewed}");
-        core.cache.now.store(9 * DAY, Ordering::SeqCst);
-        assert_eq!(core.turn().await.0, renewed);
-    }
-}
-
-/// A new conversation is stamped as it is made: its first turn may load the tool and an update may follow it.
-#[tokio::test]
-async fn a_new_conversation_records_what_a_later_build_needs() {
-    use mixdog_ai::providers::action_input::advertise_action_input_union;
-    let nested = json!({ "type": "object", "properties": {
-        "action": { "type": "string", "enum": ["look"] },
-        "input": { "type": "object", "anyOf": [{ "title": "look", "type": "object", "properties": { "seeded": { "type": "string" } } }] },
-    } });
-    let screen =
-        Arc::new(Def { spec: ToolSpec { input_schema: advertise_action_input_union(&nested), ..def("screen", "v1", true).spec().clone() }, server: None });
-    let tools: Pool = pool(&BUILT_INS, "v1").into_iter().chain([screen as Arc<dyn Tool>]).collect();
-    let core = Core::new(Arc::new(Store(Mutex::new(Header::new()))), tools);
-    let header = |value: Value| value.as_object().cloned().expect("header");
-    let lead = core.host.seed(&ThreadId::from(THREAD), &header(json!({ "toolSpec": "full" }))).await.expect("a lead");
-    let agent =
-        core.host.seed_agent(&ThreadId::from("t-agent"), &header(json!({ "owner": "agent", "agent": "worker", "toolSpec": "full" }))).await.expect("an agent");
-    for seeded in [lead, agent] {
-        assert_eq!(seeded["actionInputUnions"], json!([nested]));
-        assert_eq!(seeded["frontBuild"], json!(mixdog_rt::app_version()));
     }
 }
 

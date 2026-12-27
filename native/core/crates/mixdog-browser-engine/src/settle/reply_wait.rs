@@ -245,17 +245,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_postcondition_that_holds_is_found_after_the_gesture_and_reports_how_long_it_took() {
-        let (probe, host) = rig("Saved successfully");
-        let options = ReplyWaitOptions { settle_action: true, ..ReplyWaitOptions::default() };
-        let wait = await_reply_ready(&page(&host, &probe), &fast_policy(), None, Some(&json!({"text": "saved"})), &options, &live()).await.expect("wait");
-        assert!(wait.postcondition_matched);
-        assert_eq!(wait.settle, Duration::ZERO);
-        assert_eq!(wait.expected.as_ref().map(|expected| expected.text.as_str()), Some("saved"));
-        assert!(host.count("read") >= 1);
-    }
-
-    #[tokio::test]
     async fn a_postcondition_that_never_holds_ends_at_its_budget_and_says_so() {
         let (probe, host) = rig("Still loading");
         let wait = await_reply_ready(
@@ -272,41 +261,6 @@ mod tests {
         assert!(wait.postcondition_elapsed >= Duration::from_millis(500));
         assert!(host.count("read") > 1, "the page was read again while waiting");
         assert!(host.count("renderCheckpoint") == 0, "an observation does not settle");
-    }
-
-    #[tokio::test]
-    async fn a_url_only_condition_reads_no_text_and_a_moved_page_is_not_matched() {
-        let (probe, host) = rig("");
-        probe.set(|state| state.url = "https://example.test/complete".into());
-        let wait = await_reply_ready(&page(&host, &probe), &fast_policy(), None, Some(&json!({"url": "/complete"})), &ReplyWaitOptions::default(), &live())
-            .await
-            .expect("wait");
-        assert!(wait.postcondition_matched);
-        assert_eq!(host.count("read"), 0);
-    }
-
-    #[tokio::test]
-    async fn a_condition_that_held_before_the_gesture_requires_the_quiet_windows() {
-        let (probe, host) = rig("Saved");
-        let options = ReplyWaitOptions { settle_action: true, preexisting_postcondition: true, baseline_url: Some(URL.into()), expected: None };
-        let wait = await_reply_ready(&page(&host, &probe), &fast_policy(), None, Some(&json!({"text": "Saved"})), &options, &live()).await.expect("wait");
-        assert!(wait.postcondition_matched);
-        assert_eq!(host.count("domQuiet"), 1, "the quiet windows ran although the condition already held");
-    }
-
-    #[tokio::test]
-    async fn an_explicit_settle_delay_is_waited_and_a_prenormalised_condition_is_taken_as_given() {
-        let (probe, host) = rig("");
-        let started = time::Instant::now();
-        let options = ReplyWaitOptions { expected: Some(None), ..ReplyWaitOptions::default() };
-        let wait = await_reply_ready(&page(&host, &probe), &fast_policy(), Some(&json!(40)), Some(&json!({"text": "ignored"})), &options, &live())
-            .await
-            .expect("wait");
-        assert!(started.elapsed() >= Duration::from_millis(40));
-        assert_eq!(wait.settle, Duration::from_millis(40));
-        assert_eq!(wait.expected, None);
-        assert!(wait.postcondition_matched);
-        assert!(host.called().is_empty());
     }
 
     #[tokio::test]

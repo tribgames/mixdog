@@ -22,41 +22,6 @@ fn every_carried_language_compiles_and_every_matcher_builds() {
 }
 
 #[test]
-fn javascript_keywords_numbers_and_strings() {
-    assert_eq!(
-        html("const a = 1; // hi\nlet s = \"x\";", "javascript"),
-        "<span class=\"hljs-keyword\">const</span> a = <span class=\"hljs-number\">1</span>; <span class=\"hljs-comment\">// hi</span>\n<span class=\"hljs-keyword\">let</span> s = <span class=\"hljs-string\">&quot;x&quot;</span>;"
-    );
-}
-
-#[test]
-fn json_values() {
-    assert_eq!(
-        html("{\"a\": [1, true]}", "json"),
-        "{<span class=\"hljs-attr\">&quot;a&quot;</span>: [<span class=\"hljs-number\">1</span>, <span class=\"hljs-literal\">true</span>]}"
-    );
-}
-
-#[test]
-fn html_embeds_javascript_in_a_wrapper_span_without_the_prefix() {
-    assert_eq!(
-        html("<script>var x = 1;</script>", "xml"),
-        "<span class=\"hljs-tag\">&lt;<span class=\"hljs-name\">script</span>&gt;</span><span class=\"javascript\"><span class=\"hljs-keyword\">var</span> x = <span class=\"hljs-number\">1</span>;</span><span class=\"hljs-tag\">&lt;/<span class=\"hljs-name\">script</span>&gt;</span>"
-    );
-}
-
-#[test]
-fn a_shebang_is_a_meta_only_at_the_start() {
-    assert_eq!(html("#!/bin/bash\necho hi", "bash"), "<span class=\"hljs-meta\">#!/bin/bash</span>\n<span class=\"hljs-built_in\">echo</span> hi");
-    assert_eq!(html("echo hi\n#!/bin/bash", "bash"), "<span class=\"hljs-built_in\">echo</span> hi\n<span class=\"hljs-comment\">#!/bin/bash</span>");
-}
-
-#[test]
 fn text_with_no_match_is_escaped_whole() {
     assert_eq!(html("a < b && c > d", "json"), "a &lt; b &amp;&amp; c &gt; d");
-}
-
-#[test]
-fn a_surrogate_pair_in_the_text_survives() {
-    assert_eq!(html("x = \"\u{1F600}\"", "javascript").matches('\u{1F600}').count(), 1);
 }

@@ -502,12 +502,7 @@ pub struct NameTable {
     pub records: Vec<NameRecord>,
 }
 
-impl NameTable {
-    /// `namePrototype[0][6]`: the PostScript name.
-    pub fn ps_name(&self) -> Option<&str> {
-        self.names[0].get(&6).map(String::as_str)
-    }
-}
+impl NameTable {}
 
 fn read_name_table_at(file: &[u8], table: &Table) -> NameTable {
     let start = u64::from(table.offset);

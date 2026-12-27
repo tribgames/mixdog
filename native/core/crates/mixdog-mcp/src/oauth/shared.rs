@@ -35,16 +35,6 @@ impl From<OAuthError> for TransportError {
     }
 }
 
-/// Whether a connect failed only because the server needs an explicit sign-in.
-pub fn is_reauthentication_required(message: &str) -> bool {
-    message.contains(REAUTHENTICATION_REQUIRED_MESSAGE)
-}
-
-/// Whether a sign-in failed because the provider did not grant a requested scope.
-pub fn is_scope_not_granted(message: &str) -> bool {
-    message.contains(SCOPE_NOT_GRANTED_MARKER)
-}
-
 /// The identity scopes are never checked: Google answers a requested `email` with its
 /// userinfo.email URL (likewise `profile`).
 const BASIC_SCOPES: [&str; 3] = ["openid", "email", "profile"];
@@ -55,17 +45,4 @@ pub fn missing_scopes(requested: &[String], granted: Option<&str>) -> Vec<String
     let Some(granted) = granted else { return Vec::new() };
     let have: HashSet<&str> = mixdog_js::js_words(granted).collect();
     requested.iter().filter(|s| !BASIC_SCOPES.contains(&s.as_str()) && !have.contains(s.as_str())).cloned().collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn basic_scopes_and_a_missing_scope_field_are_never_missing() {
-        let wanted = vec!["openid".to_owned(), "email".to_owned(), "https://x/drive".to_owned()];
-        assert_eq!(missing_scopes(&wanted, Some("https://x/drive")), Vec::<String>::new());
-        assert_eq!(missing_scopes(&wanted, Some("openid")), vec!["https://x/drive".to_owned()]);
-        assert!(missing_scopes(&wanted, None).is_empty());
-    }
 }

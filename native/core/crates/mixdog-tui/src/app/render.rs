@@ -26,7 +26,7 @@ use crate::transcript::window::render_window::{RenderWindow, WindowTuning, trans
 use crate::transcript::window::row_index::Items;
 use crate::transcript::window::visible_items::{overlay_hint_placement, visible_transcript_items};
 use crate::view::panel::{PaletteSlot, PanelSlots, PickerSlot, TextEntrySlot, ToolApprovalSlot, fit_picker, settings_entry_layout_rows};
-use crate::view::rows::{LiveWindow, MountInput, MountedRows, mount_rows};
+use crate::view::rows::{MountInput, MountedRows, mount_rows};
 use crate::view::{AppFrame, AppViewProps, render_app};
 
 fn active(value: &Value, key: &str) -> bool {
@@ -243,11 +243,6 @@ impl AppState {
     pub(crate) fn shown_still_rows(&mut self, index: usize, lo: usize, hi: usize) -> Option<Vec<RowText>> {
         let rendered = self.render_again(index, 0, true)?;
         Some(self.lines_text(&rendered, 0, lo, hi))
-    }
-
-    /// The live window of the last frame: the streaming message it rendered the end of, if it did.
-    pub fn shown_live_window(&self) -> Option<LiveWindow> {
-        self.shown.rows.live_window
     }
 
     /// Paints the application for a terminal of `columns` by `rows`: the grid and where the hardware cursor goes.

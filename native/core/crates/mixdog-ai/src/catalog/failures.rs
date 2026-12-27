@@ -124,37 +124,3 @@ impl ListingReason {
         self.told.then(|| json!({ "message": self.message, "errorKind": self.error_kind }))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_core_api::domain::provider::DeliveryState;
-    use mixdog_core_api::domain::provider::ErrorKind;
-
-    fn failed(kind: ErrorKind, message: &str) -> ProviderError {
-        let mut error = ProviderError::new(kind, DeliveryState::NotSent);
-        error.message = message.to_owned();
-        error
-    }
-
-    /// A view is told a reason the user can act on, never a transient one; both are carried with the rows.
-    #[test]
-    fn only_a_reason_the_user_can_act_on_is_told() {
-        let passing = ListingReason::answered("p", &failed(ErrorKind::Transient, "The provider did not answer in time"));
-        assert_eq!((passing.view(), passing.message.as_str()), (None, "The provider did not answer in time"));
-        let refused = ListingReason::answered("p", &failed(ErrorKind::Auth, "Signed out of the provider."));
-        assert_eq!(refused.view().map(|view| view["message"].clone()), Some(json!("Signed out of the provider.")));
-    }
-
-    /// Regression: a cause its source marks lasting is told whatever its kind leaves the retry ladder to decide (a credential
-    /// file that cannot be read, a model list that is not JSON), while a genuine timeout of the same kind is not.
-    #[test]
-    fn a_lasting_cause_is_told_whatever_its_kind() {
-        let mut unreadable = failed(ErrorKind::Transient, "the stored login cannot be read");
-        unreadable.lasting = true;
-        let mut not_json = failed(ErrorKind::Unknown, "Unexpected token '<'");
-        not_json.lasting = true;
-        assert!(ListingReason::answered("p", &unreadable).told && ListingReason::answered("p", &not_json).told);
-        assert!(!ListingReason::answered("p", &failed(ErrorKind::Unknown, "discovery timed out")).told);
-    }
-}

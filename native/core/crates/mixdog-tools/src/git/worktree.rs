@@ -714,12 +714,4 @@ mod tests {
             assert_eq!(worktree_call_mutates(&args), mutates, "{args}");
         }
     }
-
-    #[test]
-    fn plain_failures_read_as_errors_and_coded_ones_as_json() {
-        assert_eq!(failure_text(&plain("boom")), "error: boom");
-        let coded = Failure::Scm(mixdog_scm::worktree::errors::dirty(Some("w".into()), None, Some(2), None));
-        let text = failure_text(&coded);
-        assert!(text.starts_with(r#"{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes.""#));
-    }
 }

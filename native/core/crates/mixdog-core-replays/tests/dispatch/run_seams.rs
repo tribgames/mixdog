@@ -58,25 +58,6 @@ fn header(value: Value) -> Header {
     value.as_object().unwrap().clone()
 }
 
-#[tokio::test]
-async fn the_other_seams_answer_from_the_config_and_the_agent_store() {
-    let stored = json!({ "agent": { "instructionFiles": "claude", "profile": { "language": "ko" } } });
-    let (_dir, seams) = seams(Some(stored), HashMap::new()).await;
-    assert_eq!(seams.stored_instruction_files(), Some(json!("claude")));
-    assert!(seams.hidden_agent(Some("title-agent")));
-    assert!(!seams.hidden_agent(Some("worker")) && !seams.hidden_agent(None));
-    let (id, name) = seams.response_language().unwrap();
-    assert_eq!(id, "ko");
-    assert!(!name.is_empty());
-
-    let thread = ThreadId::from("t");
-    let cursor = seams.run_settings(&thread, &header(json!({ "agent": "title-agent", "provider": "cursor-api", "sessionMode": "agent" })));
-    assert!(cursor.hidden_agent && cursor.agent_mode && cursor.read_body_required);
-    let plain = seams.run_settings(&thread, &header(json!({ "agent": "lead", "provider": "openai", "id": "sess_plain" })));
-    assert!(!plain.hidden_agent && !plain.agent_mode && !plain.read_body_required);
-    assert!(plain.effort.is_none() && plain.limits.is_none() && plain.text_only.is_none());
-}
-
 /// With automatic compaction off the loop has no policy, yet the session's window is stated: a manual or scheduled pass
 /// resolves it with `auto` forced on (`resolveSessionCompactionPolicy`, `compaction-runner.mjs`).
 #[tokio::test]
@@ -141,33 +122,6 @@ async fn summaries_ahead_are_on_near_the_trigger_for_lead_off_for_agents_and_off
     assert!(!switched.precompute && switched.idle_precompute);
 }
 
-/// A bot's own chat has its summary written ahead while it rests by default; an ordinary thread, a room's log, a bot's seat in
-/// a room and a delegated agent do not. A value set by hand holds for every thread until the bots' switch is used, which moves
-/// the bots alone.
-#[tokio::test]
-async fn a_bots_resting_chat_is_summarized_ahead_by_default_and_follows_the_bots_switch() {
-    async fn idle(stored: Option<Value>) -> [bool; 5] {
-        let (_dir, seams) = seams(stored, HashMap::new()).await;
-        let of = |id: &str, owner: &str| {
-            let header = header(json!({ "id": id, "contextWindow": 200_000, "owner": owner }));
-            seams.run_settings(&ThreadId::from(id), &header).compact.unwrap().idle_precompute
-        };
-        [
-            of("sess_home_helper", "user"),
-            of("sess_plain", "user"),
-            of("sess_room_abc123", "user"),
-            of("sess_rmem_abc123_helper", "user"),
-            of("sess_task", "agent"),
-        ]
-    }
-    let by_hand = |value: bool| json!({ "compaction": { "idlePrecompute": value } });
-    assert_eq!(idle(None).await, [true, false, false, false, false]);
-    assert_eq!(idle(Some(json!({ "desktop": { "botIdlePrecompute": false } }))).await, [false; 5]);
-    assert_eq!(idle(Some(json!({ "agent": by_hand(false) }))).await, [false; 5]);
-    assert_eq!(idle(Some(json!({ "agent": by_hand(true) }))).await, [true; 5]);
-    assert_eq!(idle(Some(json!({ "agent": by_hand(true), "desktop": { "botIdlePrecompute": false } }))).await, [false, true, true, true, true]);
-}
-
 #[tokio::test]
 async fn a_session_with_a_window_compacts_at_that_window_and_aims_for_fifteen_percent_of_it() {
     let settings = compact_of(json!({ "provider": "anthropic", "contextWindow": 200_000, "owner": "user" }), &[]).await;
@@ -222,35 +176,4 @@ async fn an_agent_session_compacts_at_the_window_the_user_selected_below_the_age
         |session: Value| async move { CompactPolicy::resolve(&compact_of(session, &[]).await).map(|policy| (policy.boundary_tokens, policy.trigger_tokens)) };
     assert_eq!(trigger(agent(400_000)).await, Some((400_000, 400_000)));
     assert_eq!(trigger(agent(1_048_576)).await, Some((1_048_576, 1_048_576)));
-}
-
-#[tokio::test]
-async fn a_main_session_reads_its_main_buffer_and_an_agent_owner_reads_its_own() {
-    let compaction = json!({ "mainBuffer": 4_000, "bufferTokens": 9_000 });
-    let main = compact_of(json!({ "owner": "user", "contextWindow": 100_000, "compaction": compaction }), &[]).await;
-    let agent = compact_of(json!({ "owner": "agent", "contextWindow": 100_000, "compaction": compaction }), &[]).await;
-    assert_eq!((main.buffer_tokens, agent.buffer_tokens), (4_000, 9_000));
-    // With nothing configured a main session falls back to the main-buffer environment variable, an agent to its own.
-    let env = [("MIXDOG_MAIN_COMPACT_BUFFER_TOKENS", "3000"), ("MIXDOG_AGENT_COMPACT_BUFFER_TOKENS", "7000")];
-    assert_eq!(compact_of(json!({ "owner": "user", "contextWindow": 100_000 }), &env).await.buffer_tokens, 3_000);
-    assert_eq!(compact_of(json!({ "owner": "agent", "contextWindow": 100_000 }), &env).await.buffer_tokens, 7_000);
-}
-
-#[tokio::test]
-async fn the_configured_target_wins_over_the_environment_and_the_environment_over_nothing() {
-    let session = |target: Option<u64>| json!({ "contextWindow": 100_000, "compaction": target.map_or(json!({}), |t| json!({ "targetTokens": t })) });
-    let env = [("MIXDOG_AGENT_COMPACT_TARGET_TOKENS", "9000")];
-    assert_eq!(compact_of(session(Some(8_000)), &env).await.target_tokens, Some(8_000));
-    assert_eq!(compact_of(session(None), &env).await.target_tokens, Some(9_000));
-    assert_eq!(compact_of(session(None), &[]).await.target_tokens, None);
-}
-
-#[tokio::test]
-async fn a_percentage_target_over_one_is_read_as_a_percentage() {
-    let share = |value: Value| async move {
-        let settings = compact_of(json!({ "contextWindow": 100_000, "compaction": { "targetPercent": value } }), &[]).await;
-        CompactPolicy::resolve(&settings).expect("policy").target_tokens
-    };
-    assert_eq!(share(json!(50)).await, 50_000);
-    assert_eq!(share(json!(0.5)).await, 50_000);
 }

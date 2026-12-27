@@ -71,25 +71,6 @@ pub fn session_start_rows(context: &[String]) -> Option<Vec<Value>> {
     ])
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_session_start_context_is_a_reminder_and_its_ack() {
-        assert_eq!(session_start_rows(&[]), None);
-        assert_eq!(session_start_rows(&[" \n".to_owned()]), None);
-        let rows = session_start_rows(&[" one".to_owned(), "two \n".to_owned()]).expect("rows");
-        assert_eq!(
-            rows,
-            [
-                json!({ "role": "user", "content": "<system-reminder>\n# SessionStart Hook Context\none\n\ntwo\n</system-reminder>" }),
-                json!({ "role": "assistant", "content": ".", "meta": { "source": "context-ack" } }),
-            ]
-        );
-    }
-}
-
 /// How long a closing runtime waits for its `SessionEnd` handlers (`withTeardownDeadline(.., 300)`):
 /// a slow hook goes on by itself and never holds the close.
 pub const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_millis(300);

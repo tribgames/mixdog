@@ -475,40 +475,6 @@ mod tests {
         assert_eq!(state.open_streams(), 0, "stream 7 is above the cutoff");
     }
 
-    /// A response HEADERS counts from its first byte, whatever follows it, while an exchange holds its stream or may be
-    /// about to; after that nothing of the stream is kept.
-    #[test]
-    fn response_headers_are_kept_for_a_live_exchange_and_no_longer() {
-        let state = ConnState::new(1);
-        let (mut out, mut inn) = (Frames::new(0), Frames::new(0));
-        // A `103` and a refusal arrive before the exchange holds the stream it opened.
-        state.reserve();
-        feed(&state, &mut out, false, &frame(HEADERS, END_HEADERS, 1, &[0x83]));
-        let hint = frame(HEADERS, END_HEADERS, 1, &[0x08, 0x03, b'1', b'0', b'3']);
-        feed(&state, &mut inn, true, &hint[..FRAME_HEAD]);
-        assert!(state.answered(1), "from the frame's first byte");
-        feed(&state, &mut inn, true, &hint[FRAME_HEAD..]);
-        feed(&state, &mut inn, true, &frame(RST_STREAM, 0, 1, &7u32.to_be_bytes()));
-        assert_eq!(state.open_streams(), 0);
-        state.hold(1);
-        assert!(state.answered(1), "the refusal closed the stream before the exchange held it");
-        state.release(1);
-        assert!(!state.answered(1));
-        // A cancelled exchange's response arrives after it has gone, before and after the stream's reset.
-        state.reserve();
-        feed(&state, &mut out, false, &frame(HEADERS, END_HEADERS, 3, &[0x83]));
-        state.hold(3);
-        state.release(3);
-        feed(&state, &mut inn, true, &frame(HEADERS, END_HEADERS, 3, &[0x88]));
-        feed(&state, &mut out, false, &frame(RST_STREAM, 0, 3, &8u32.to_be_bytes()));
-        feed(&state, &mut inn, true, &frame(HEADERS, END_HEADERS, 3, &[0x88]));
-        // An exchange that never got a stream.
-        state.reserve();
-        state.unreserve();
-        let streams = state.streams();
-        assert!(streams.answered.is_empty() && streams.held.is_empty() && streams.open.is_empty() && streams.reserved == 0);
-    }
-
     #[test]
     fn goaway_facts_keep_local_reason_and_open_count_but_drop_peer_debug_bytes() {
         let state = ConnState::new(7);

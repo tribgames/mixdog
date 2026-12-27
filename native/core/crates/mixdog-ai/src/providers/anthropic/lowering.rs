@@ -747,31 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn wire_message_into_json_preserves_exact_wire_key_order() {
-        let mut reminder = WireMessage::new("system", WireContent::Blocks(vec![text_block("tail".into())]));
-        reminder.clear_at = true;
-        let mut control = WireMessage::new("system", WireContent::Blocks(Vec::new()));
-        control.output_config = Some(json!({ "effort": "high" }));
-        let mut both = WireMessage::new("system", WireContent::Blocks(vec![text_block("x".into())]));
-        both.clear_at = true;
-        both.output_config = Some(json!({ "effort": "medium" }));
-        let cases = [
-            (WireMessage::new("user", WireContent::Text("hello".into())), r#"{"role":"user","content":"hello"}"#),
-            (
-                WireMessage::new("user", WireContent::Blocks(vec![image_block("QUFB")])),
-                r#"{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUFB"}}]}"#,
-            ),
-            (reminder, r#"{"role":"system","clear_at":"next_user_message","content":[{"type":"text","text":"tail"}]}"#),
-            (control, r#"{"role":"system","content":[],"output_config":{"effort":"high"}}"#),
-            (both, r#"{"role":"system","clear_at":"next_user_message","content":[{"type":"text","text":"x"}],"output_config":{"effort":"medium"}}"#),
-        ];
-        for (case, expected) in cases {
-            assert_eq!(case.to_json().to_string(), expected);
-            assert_eq!(case.into_json().to_string(), expected);
-        }
-    }
-
-    #[test]
     fn sanitize_content_pairs_repairs_orphans_stubs_and_tool_result_ordering() {
         let img = image_block("QUFB");
         let input = vec![

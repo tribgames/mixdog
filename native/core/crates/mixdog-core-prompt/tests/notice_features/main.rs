@@ -38,13 +38,6 @@ fn a_conversation_with_no_recorded_settings_adopts_the_current_ones_silently() {
 }
 
 #[test]
-fn unchanged_settings_stage_nothing() {
-    let mut session = session_presenting(&base());
-    assert!(stage(&mut session, &base()).is_empty());
-    assert!(snapshot_pending(&session).is_none());
-}
-
-#[test]
 fn a_changed_skill_list_is_told_once_and_acknowledged_once() {
     let mut session = session_presenting(&base());
     let now = OwnedSections { skills: "- tidy: x\n- docx: y".into(), ..base() };

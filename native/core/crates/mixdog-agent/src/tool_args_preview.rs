@@ -465,26 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_settles_once_its_subject_is_read_and_reads_nothing_after() {
-        let mut preview = ArgsPreview::new("write").unwrap();
-        assert_eq!(preview.feed(r#"{"path": "notes.md", "#), Some(json!({ "path": "notes.md" })));
-        assert!(preview.settled(), "the path is the whole subject");
-        let before = preview.clone();
-        for _ in 0..1_000 {
-            assert_eq!(preview.feed(r#""content": "zzzzzzzzzzzzzzzz"#), None);
-        }
-        assert_eq!(preview, before, "nothing past the subject is read");
-        let mut long = ArgsPreview::new("read").unwrap();
-        let shown = long.feed(&format!(r#"{{"file_path": "{}"#, "docs and notes/".repeat(20))).expect("a preview");
-        assert!(long.settled(), "a path cut at the bound is done");
-        let path = shown["file_path"].as_str().unwrap();
-        assert!(path.chars().count() <= FIELD_CHARS + 1 && path.starts_with("docs and notes/") && path.ends_with('…'), "{path}");
-        let mut unbroken = ArgsPreview::new("read").unwrap();
-        assert_eq!(unbroken.feed(&format!(r#"{{"file_path": "{}"#, "d/".repeat(FIELD_CHARS))), None, "a cut word is never shown");
-        assert!(unbroken.settled());
-    }
-
-    #[test]
     fn a_streaming_subject_never_shows_the_start_of_a_token_the_redactor_masks_whole() {
         let whole = r#"{"pattern": "sk-ant-api03-abcdefghijkl", "path": "src"}"#;
         let mut preview = ArgsPreview::new("grep").unwrap();

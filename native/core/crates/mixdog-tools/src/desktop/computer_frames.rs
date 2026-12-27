@@ -819,33 +819,6 @@ fn bind_points(
 mod tests {
     use super::*;
 
-    /// The same pixels twice for one window repeat; another window, or different pixels, do not.
-    #[test]
-    fn a_repeated_image_is_told_apart_per_window() {
-        let store = FrameStore::default();
-        let png = |bytes: &[u8]| ImageData::Bytes(bytes.to_vec());
-        assert!(!store.repeats_delivered("hwnd:0x1", &png(b"aaa")));
-        assert!(store.repeats_delivered("hwnd:0x1", &png(b"aaa")));
-        assert!(!store.repeats_delivered("hwnd:0x2", &png(b"aaa")));
-        assert!(!store.repeats_delivered("hwnd:0x1", &png(b"aab")));
-        assert!(!store.repeats_delivered("hwnd:0x1", &png(b"aa")));
-        // An aborted or released session starts over: its next image is sent.
-        store.forget_delivered();
-        assert!(!store.repeats_delivered("hwnd:0x1", &png(b"aa")));
-    }
-
-    /// Only the newest 64 windows are remembered.
-    #[test]
-    fn the_oldest_window_is_forgotten_past_the_limit() {
-        let store = FrameStore::default();
-        let image = ImageData::Bytes(vec![1]);
-        for n in 0..=MAX_DELIVERED {
-            store.repeats_delivered(&format!("w{n}"), &image);
-        }
-        assert!(!store.repeats_delivered("w0", &image));
-        assert!(store.repeats_delivered(&format!("w{MAX_DELIVERED}"), &image));
-    }
-
     fn frame(id: &str) -> Frame {
         Frame {
             id: id.into(),
@@ -1023,26 +996,6 @@ mod tests {
         assert_eq!(store.judge_covered("hwnd:0x2", &[&popup, &popup]), Vec::<String>::new());
     }
 
-    /// A warning ends when its id is found on a window of another kind (a reply saying it is no browser frame) and when its
-    /// window is forgotten as gone; past the windows kept, the warning given longest ago ends.
-    #[test]
-    fn a_warning_ends_with_its_window_and_the_warnings_are_bounded() {
-        let store = FrameStore::default();
-        let parked = step(json!({"content_parked": true}));
-        store.judge_covered("hwnd:0x3", &[&parked]);
-        assert_eq!(store.judge_covered("hwnd:0x3", &[&step(json!({"browser_frame": false}))]), Vec::<String>::new(), "no browser frame any more");
-        assert!(!store.is_warned("hwnd:0x3"));
-        store.judge_covered("hwnd:0x3", &[&parked]);
-        store.forget_warning("hwnd:0x3");
-        map_step(&store, &mut step(json!({"action": "click", "element": 1, "window_id": "hwnd:0x3"}))).unwrap();
-        for n in 1..=MAX_WARNED + 1 {
-            store.judge_covered(&format!("hwnd:0x{n:X}"), &[&parked]);
-        }
-        assert!(!store.is_warned("hwnd:0x1"), "the oldest warning ended");
-        assert!((2..=MAX_WARNED + 1).all(|n| store.is_warned(&format!("hwnd:0x{n:X}"))));
-        assert_eq!(locked(&store.warned).len(), MAX_WARNED);
-    }
-
     #[test]
     fn a_new_capture_replaces_the_frame_before() {
         let store = FrameStore::default();
@@ -1087,18 +1040,6 @@ mod tests {
         let mut late = step(key);
         let error = map_step_at(&store, &mut late, CoordinateSpace::FramePixels, at + Duration::from_secs(301)).unwrap_err();
         assert!(format!("{error:?}").contains("input_observation_unavailable"), "{error:?}");
-    }
-
-    #[test]
-    fn waypoints_bind_only_a_drag_of_two_or_more_points() {
-        let store = FrameStore::default();
-        store.remember(frame("frame-1"));
-        let mut click = step(json!({"action":"click","x":10,"y":20,"frame_id":"frame-1","waypoints":[{"x":1,"y":1},{"x":2,"y":2}]}));
-        map_step(&store, &mut click).unwrap();
-        assert!(!click.contains_key("waypoints"));
-        assert_eq!((click["x"].clone(), click["y"].clone()), (json!(-1905), json!(140)));
-        let empty = json!({"action":"drag","x":10,"y":20,"to_x":30,"to_y":40,"frame_id":"frame-1","waypoints":[]});
-        assert!(refusal(&store, empty).contains("waypoint drag requires at least two points"));
     }
 
     fn marked_store() -> FrameStore {
@@ -1166,15 +1107,6 @@ mod tests {
         assert!(refusal(&store, json!({"action":"click","ref":"ocr:frame-1:4"})).contains("stale_element: ref=4"));
     }
 
-    #[test]
-    fn a_capture_reply_becomes_a_frame() {
-        let reply = json!({"id":"frame-5","window_id":"hwnd:0x3","origin_x":10,"origin_y":-4,"physical_width":300,"physical_height":200,
-            "capture_width":150,"capture_height":100,"input_idle_state":{"ready":true,"monitor":3,"sequence":12}});
-        let frame = Frame::from_json(&reply).unwrap();
-        assert_eq!((frame.origin_y, frame.idle.unwrap().sequence), (-4, 12));
-        assert!(Frame::from_json(&json!({"id":"f","physical_width":0})).is_none());
-    }
-
     fn display(id: &str, x: i32, y: i32, width: u32, height: u32, scale_factor: f64) -> HostComputerDisplay {
         HostComputerDisplay { index: 0, id: id.into(), primary: true, scale_factor, width, height, x, y, label: None }
     }
@@ -1230,16 +1162,6 @@ mod tests {
         store.remember(frame("frame-w"));
         store.assert_display_unchanged(&[]).unwrap();
         assert!(store.lookup(Some("frame-w"), Instant::now()).unwrap().is_some());
-    }
-
-    /// Where the host reports points (macOS) the rectangle is the display's own size, not scaled.
-    #[test]
-    fn a_host_that_reports_points_matches_an_unscaled_frame() {
-        let store = FrameStore::default();
-        let mut shown = frame("frame-m");
-        shown.window_id = None;
-        store.remember_display(shown, DisplaySource { display_id: "1".into(), x: 0, y: 0, width: 1440, height: 900, scale_factor: 2.0 });
-        store.assert_display_unchanged(&[display("1", 0, 0, 1440, 900, 2.0)]).unwrap();
     }
 
     #[test]

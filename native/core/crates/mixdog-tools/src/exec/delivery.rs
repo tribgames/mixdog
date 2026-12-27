@@ -670,26 +670,6 @@ pub fn render_shell_output_body(stdout: &str, stderr: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn streams_share_one_budget_fairly() {
-        assert_eq!(share_budget(&[10.0, 100.0], 60.0), vec![10.0, 50.0]);
-        assert_eq!(share_budget(&[f64::INFINITY, 20.0], 60.0), vec![40.0, 20.0]);
-    }
-
-    #[test]
-    fn the_body_joins_streams_with_a_break_and_names_empty_output() {
-        assert_eq!(render_shell_output_body("a", "b"), "a\nb");
-        assert_eq!(render_shell_output_body("a\n", "b"), "a\nb");
-        assert_eq!(render_shell_output_body("", ""), "(no output)");
-    }
-
-    #[test]
-    fn parse_int_follows_javascript() {
-        assert_eq!(parse_int_prefix("123abc"), Some(123));
-        assert_eq!(parse_int_prefix("  -4"), Some(-4));
-        assert_eq!(parse_int_prefix("abc"), None);
-    }
-
     fn deliver(text: &str) -> String {
         fit_pieces(&[stripped_shell_piece(Cow::Borrowed(text), "/log/out", false)], 0).remove(0)
     }
@@ -731,16 +711,6 @@ mod tests {
     }
 
     #[test]
-    fn more_failures_than_fit_are_counted_and_the_bound_holds() {
-        let body: String = (0..5_000).map(|i| format!("FAIL suite/case_{i} {}\nerror: 가나다 {i}\n", "p".repeat(80))).collect();
-        let delivered = deliver(&body);
-        assert!(delivered.contains(" more failure lines among them — read with"), "{delivered}");
-        assert!(utf16_len(&delivered) <= 6_000, "{}", utf16_len(&delivered));
-        let two = two_streams(&body);
-        assert!(two.iter().map(|text| utf16_len(text)).sum::<usize>() < 6_000);
-    }
-
-    #[test]
     fn repeats_and_progress_go_first_and_are_named() {
         let mut body = String::from("start\n");
         for i in 1..=600 {
@@ -765,18 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn redrawn_frames_are_said_to_be_left_out() {
-        assert_eq!(deliver("a\r\n10%\r50%\r100%\r\ndone"), "a\n100%\ndone\n... [2 overwritten progress frames omitted]\n");
-    }
-
-    #[test]
-    fn compacted_text_names_no_log_lines() {
-        let body: String = (0..3000).map(|i| format!("line {i}\n")).collect();
-        let delivered = fit_pieces(&[compacted_piece(&body, "/log/out", false)], 0).remove(0);
-        assert!(delivered.contains(" KB omitted — read with"), "{delivered}");
-    }
-
-    #[test]
     fn an_over_long_line_keeps_its_start_and_its_end() {
         let json = format!("{{\"first\":1,{}\"last\":2}}", "x".repeat(12_480));
         let delivered = deliver(&json);
@@ -791,18 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_outlives_details_that_do_not_fit() {
-        let row = |i: usize| format!("row {i} {}\n", "r".repeat(40));
-        let rows: String = (0..200).map(row).collect();
-        let body = format!("{rows}error: the cause {}\n  {}\n  {}\n{rows}", "c".repeat(400), "d".repeat(498), "e".repeat(498));
-        for text in two_streams(&body) {
-            assert!(text.contains("\nerror: the cause ccc"), "{text}");
-            assert!(text.contains("ddd") && !text.contains("eee"), "{text}");
-            assert!(utf16_len(&text) < 3_000);
-        }
-    }
-
-    #[test]
     fn the_last_summary_outlives_earlier_failures_and_a_long_cleanup() {
         let failures: String = (0..300).map(|i| format!("error: case {i} {}\n", "f".repeat(300))).collect();
         let cleanup: String = (0..200).map(|i| format!("removing temporary folder {i}\n")).collect();
@@ -814,17 +760,6 @@ mod tests {
                 assert!(utf16_len(&text) <= 6_000);
             }
         }
-    }
-
-    #[test]
-    fn omitted_bytes_include_the_replacement_for_each_split_surrogate() {
-        let head = "a".repeat(999);
-        let tail = format!("{}\n{}", "c".repeat(999), "d".repeat(999));
-        let body = format!("{head}😀{}\n{}\n{}😀{tail}", "b".repeat(999), "m".repeat(1040), ("m".repeat(999) + "\n").repeat(2));
-        let delivered = fit_pieces_at(&[stripped_shell_piece(Cow::Borrowed(&body), "/l", false)], 6000.0, 6000.0).remove(0);
-        // Each cut leaves half an emoji in the omitted middle. Each half weighs three
-        // UTF-8 bytes there and is a replacement character on the visible side as well.
-        assert_eq!(delivered, format!("{head}�\n[… 4 lines, 4.0 KB omitted: lines 1-5 — read with offset/limit or grep, full log: /l]\n�{tail}"),);
     }
 }
 

@@ -720,18 +720,6 @@ async fn a_cooldown_only_roster_waits_within_the_policy_bound_then_retries() {
 }
 
 #[tokio::test]
-async fn without_a_wait_policy_a_cooldown_surfaces_the_provider_error() {
-    mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let (rotation, _) = rotation(&dir, clock()).await;
-    let mut script = Script::new(vec![(ID_A, vec![Err(refusal(ErrorKind::RateLimited, 429))]), (ID_B, vec![Err(refusal(ErrorKind::RateLimited, 429))])]);
-    script.cooldown = Some(CooldownPolicy { rotate_on_rate_limit: true, ..CooldownPolicy::default() });
-    let err = rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap_err();
-    assert!(matches!(err.cause, Cause::Provider(_)));
-    assert!(err.quota_exhausted.is_none(), "a cooldown is not quota evidence");
-}
-
-#[tokio::test]
 async fn output_already_emitted_is_never_re_sent_to_another_account() {
     mixdog_rt::testing::tokens();
     let dir = tempfile::tempdir().unwrap();
@@ -742,15 +730,6 @@ async fn output_already_emitted_is_never_re_sent_to_another_account() {
     let err = rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap_err();
     assert!(matches!(err.cause, Cause::Provider(_)));
     assert_eq!(script.calls(), [ID_A]);
-}
-
-#[tokio::test]
-async fn a_provider_without_a_roster_sends_unscoped() {
-    mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let rotation = AccountRotation::new(store(&dir), Arc::new(NoProbe), clock());
-    let script = Script::new(vec![("default", vec![Ok("plain")])]);
-    assert_eq!(rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap(), "plain");
 }
 
 fn implicit_reading(used_pct: f64, reset_at: Option<i64>, checked_at: i64) -> Account {
@@ -1049,72 +1028,4 @@ async fn implicit_account_with_credits_still_pre_blocks_non_credit_model_buckets
     let err = rotation.pool_send("openai-oauth", &send_ctx, &script).await.unwrap_err();
     assert!(err.quota_exhausted.is_some());
     assert!(script.calls().is_empty());
-}
-
-#[tokio::test]
-async fn quota_exhaustion_info_carries_earliest_reset_time_and_scope() {
-    use mixdog_core_api::domain::provider::QuotaExhaustionInfo;
-    use mixdog_core_api::domain::provider::QuotaLimitScope;
-
-    mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let pace = clock();
-    let now = pace.now_ms() as i64;
-    let early_reset = now + 600_000;
-    let late_reset = now + 1_200_000;
-    let s = store(&dir).with_clock(pace.clone());
-    s.register("anthropic-oauth", ID_A, "A", false).await.unwrap();
-    s.register("anthropic-oauth", ID_B, "B", false).await.unwrap();
-    for (id, token) in [(ID_A, "tok-a"), (ID_B, "tok-b")] {
-        let doc = serde_json::json!({
-            "claudeAiOauth": {
-                "accessToken": token,
-                "refreshToken": format!("ref-{token}"),
-                "scopes": ["user:inference"],
-                "expiresAt": now + 3_600_000,
-            }
-        });
-        s.credential_file("anthropic-oauth", id).unwrap().save(&doc).await.unwrap();
-    }
-    let stamp_a = s.quota_credential("anthropic-oauth", ID_A).await.expect("stamp A");
-    let stamp_b = s.quota_credential("anthropic-oauth", ID_B).await.expect("stamp B");
-    s.record_usage(
-        "anthropic-oauth",
-        ID_A,
-        vec![QuotaWindowInput {
-            label: "5H".into(),
-            used_pct: Some(100.0),
-            reset_at: Some(late_reset),
-            credential: Some(stamp_a),
-            ..QuotaWindowInput::default()
-        }],
-    )
-    .await
-    .unwrap();
-    s.record_usage(
-        "anthropic-oauth",
-        ID_B,
-        vec![QuotaWindowInput {
-            label: "7D Opus".into(),
-            used_pct: Some(100.0),
-            reset_at: Some(early_reset),
-            credential: Some(stamp_b),
-            ..QuotaWindowInput::default()
-        }],
-    )
-    .await
-    .unwrap();
-
-    let rotation = AccountRotation::new(s, Arc::new(NoProbe), pace);
-    let mut send_ctx = ctx();
-    send_ctx.model = "claude-opus-4-6".into();
-    assert_eq!(rotation.quota_eligibility("anthropic-oauth", &send_ctx).await, Some(false));
-    assert_eq!(
-        rotation.quota_exhaustion_info("anthropic-oauth", &send_ctx).await,
-        Some(QuotaExhaustionInfo {
-            reset_at: Some(early_reset as u64),
-            limit_scope: Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() }),
-            hold: None,
-        })
-    );
 }

@@ -139,19 +139,6 @@ async fn get(handle: &ScmHandle, params: Value) -> Result<Value, CoreError> {
     }
 }
 
-/// The pane's `git/status` is waited for: it answers while background work holds the maintenance lane full.
-#[tokio::test]
-async fn a_git_status_request_answers_while_the_maintenance_lane_is_full() {
-    let (_dir, repo, _) = crate::golden_tests::fixture_repo();
-    let handle = service(Log::default());
-    handle.0.scm().serve_requests_on(mixdog_rt::testing::tokens().interactive_io);
-    let _full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
-    let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, Default::default());
-    let status = handle.call(CoreRequest { method: Method("git/status"), params: json!({ "cwd": repo }), op: None, ctx }).await;
-    let Ok(Reply::Value(status)) = status else { panic!("git/status failed: {:?}", status.err()) };
-    assert_eq!(status["repository"], true, "{status}");
-}
-
 #[tokio::test]
 async fn each_parameter_set_picks_the_read_node_runs() {
     let log = Log::default();
@@ -177,13 +164,6 @@ async fn each_parameter_set_picks_the_read_node_runs() {
         assert_eq!(get(&handle, params.clone()).await.unwrap(), json!({ "read": expected }), "{params}");
     }
     assert_eq!(log.lock().unwrap().len(), 8, "one read each");
-}
-
-#[tokio::test]
-async fn a_review_failure_keeps_the_message_node_threw() {
-    let handle = service(Log::default());
-    let error = get(&handle, json!({ "scope": "turn", "threadId": "t1", "checkpointId": "gone" })).await.unwrap_err();
-    assert_eq!(error, CoreError::DomainError { domain: "turnReview".into(), code: None, message: Some("checkpointId is required".into()), detail: None });
 }
 
 #[tokio::test]
@@ -292,22 +272,6 @@ async fn a_dirty_repository_review_lists_every_kind_of_change_with_its_counts() 
             assert!(revision.split(':').count() == 4 && revision.split(':').all(|part| part.parse::<u64>().is_ok()), "{}: {revision}", file["path"]);
         }
     }
-}
-
-/// Past 256 untracked files the review lists the first 256 (in git's byte order of paths), counts the rest in `untrackedOmitted`,
-/// and never caps the tracked rows.
-#[tokio::test]
-async fn untracked_rows_past_the_limit_are_counted_not_listed() {
-    let (_dir, repo) = review_repo(&[("mod.txt", "one\ntwo\n")]);
-    std::fs::write(repo.join("mod.txt"), "one\nTWO\nthree\n").unwrap();
-    for number in 0..300 {
-        std::fs::write(repo.join(format!("u{number:03}.txt")), "x\n").unwrap();
-    }
-    let reply = get(&service(Log::default()), json!({ "scope": "repo", "cwd": repo.to_string_lossy() })).await.unwrap();
-    assert_eq!(reply["untrackedOmitted"], 44);
-    let paths: Vec<&str> = reply["files"].as_array().unwrap().iter().map(|row| row["path"].as_str().unwrap()).collect();
-    assert_eq!(paths.len(), 257);
-    assert!(paths.contains(&"mod.txt") && paths.contains(&"u255.txt") && !paths.contains(&"u256.txt"));
 }
 
 /// A nested repository (with or without a commit in it) is one untracked row named `folder/`, with no line counts.

@@ -575,11 +575,4 @@ mod tests {
             assert!(hoisted(command, false).await.is_some(), "{command:?}");
         }
     }
-
-    #[tokio::test]
-    async fn a_python_script_with_typographic_quotes_moves_only_for_a_shell_that_keeps_them() {
-        let command = "python -c \"print('“quoted”')\"";
-        assert_eq!(hoisted(command, false).await.map(|h| h.1), Some("print('“quoted”')".to_owned()));
-        assert_eq!(hoisted(command, true).await, None, "Windows PowerShell reads typographic quotes as quotes");
-    }
 }

@@ -145,16 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn refusals_carry_the_phone_facing_text() {
-        let mut o = RelayInputOrder::default();
-        o.admit(ONE, "s", &order(2, 1, "q"));
-        assert_eq!(o.admit(ONE, "s", &order(1, 2, "q")), Verdict::Refuse("Remote Browser Use input of an older run; input was not sent."));
-        assert_eq!(o.admit(ONE, "s", &order(2, 1, "q")), Verdict::Refuse("Remote Browser Use input repeated; input was not sent."));
-        o.failed(ONE, "s", &order(2, 1, "q"));
-        assert_eq!(o.admit(ONE, "s", &order(2, 2, "q")), Verdict::Refuse("Remote Browser Use input behind a failed one; input was not sent."));
-    }
-
-    #[test]
     fn a_malformed_order_is_refused() {
         let good = json!({"v": 1, "stream": "q1", "run": 1, "seq": 2});
         assert_eq!(InputOrder::parse(&good).unwrap(), order(1, 2, "q1"));

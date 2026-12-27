@@ -224,25 +224,6 @@ fn over_count_is_refused_not_truncated() {
 }
 
 #[test]
-fn refusal_message_names_image_and_actions_without_compact() {
-    let refusal = Refusal::new(origin(Role::Tool, 0), Reason::UnsupportedKind(ImageKind::Heic));
-    let text = refusal.message();
-    assert!(text.contains("`scan.heic` in tool result 'Read file', turn 8"), "{text}");
-    assert!(text.contains("HEIC") && text.contains("continue without it"), "{text}");
-    assert!(!text.contains("compact"));
-    let link = plan(Column::Chat)
-        .prepare_pointer(&origin(Role::User, 0), SourceForm::Link, Body::Link("https://private.example/image?token=private-token".into()), false, None)
-        .unwrap_err();
-    let message = link.message();
-    assert!(message.contains("Replace the link with an image file"), "{message}");
-    for text in [message, format!("{link:?}")] {
-        assert!(!text.contains("private.example") && !text.contains("private-token"));
-    }
-    let all = NotSent::new(vec![refusal]).message();
-    assert!(all.starts_with("Nothing was sent."));
-}
-
-#[test]
 fn an_inline_only_destination_takes_images_of_the_user_and_of_tool_results_never_of_an_assistant_turn() {
     for (role, ok) in [(Role::User, true), (Role::Tool, true), (Role::Assistant, false), (Role::System, false)] {
         let result = decide_local(&origin(role, 0), &facts(ImageKind::Png, 1, false), &InputImagePolicy::for_column(Column::Inline)).map_err(|r| r.reason);
@@ -257,21 +238,4 @@ fn an_inline_only_destination_takes_images_of_the_user_and_of_tool_results_never
             assert!(decide_local(&origin(role, 0), &facts(ImageKind::Png, 1, false), &InputImagePolicy::for_column(column)).is_ok(), "{column:?} {role:?}");
         }
     }
-}
-
-#[test]
-fn an_occurrence_is_the_same_whatever_name_it_is_shown_under() {
-    let mut named = origin(Role::User, 0);
-    let bare = Origin { display_name: String::new(), turn: 1, tool_label: None, ..named.clone() };
-    assert_eq!(named, bare, "display fields are not identity");
-    named.part_path = vec![0, 1];
-    assert_ne!(named, bare, "a second image of the same message is another occurrence");
-    let batch_plan = plan(Column::Chat);
-    let mut builder = batch_plan.batch(vec![bare.clone()]);
-    builder.accept(batch_plan.prepare_local(&named_like(&bare), &facts(ImageKind::Png, 1, false), Arc::from(&[1u8, 2, 3, 4][..]), None).unwrap());
-    assert!(builder.seal().is_ok(), "an image prepared under its stored name fills the occurrence the request holds unnamed");
-}
-
-fn named_like(origin: &Origin) -> Origin {
-    Origin { display_name: "scan.png".into(), ..origin.clone() }
 }

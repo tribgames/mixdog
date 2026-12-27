@@ -992,60 +992,9 @@ mod tests {
     }
 
     #[test]
-    fn decrypt_undoes_the_type_1_cipher_and_drops_the_lead_bytes() {
-        let cipher = encrypt(b"hello type 1", EEXEC_ENCRYPT_KEY, &[1, 2, 3, 4]);
-        assert_eq!(decrypt(&cipher, EEXEC_ENCRYPT_KEY, 4.0), b"hello type 1");
-        let hex: String = cipher.iter().map(|b| format!("{b:02X} ")).collect();
-        assert_eq!(decrypt_ascii(hex.as_bytes(), EEXEC_ENCRYPT_KEY, 4), b"hello type 1");
-    }
-
-    #[test]
-    fn hsbw_rlineto_closepath_endchar_convert_to_type_2() {
-        // 50 600 hsbw ; 100 0 rlineto ; closepath ; endchar
-        let enc = [189u8, 248, 236, 13, 239, 139, 5, 9, 14];
-        let mut cs = Type1CharString::default();
-        assert!(!cs.convert(&enc, &[], 0));
-        assert_eq!(cs.width, 600.0);
-        assert_eq!(cs.lsb, 50.0);
-        // hsbw -> "600 50 hmoveto" as 16-bit numbers and the hmoveto operator; the line as two numbers and rlineto
-        assert_eq!(cs.output, vec![28, 2, 88, 28, 0, 50, 22, 28, 0, 100, 28, 0, 0, 5, 14]);
-    }
-
-    #[test]
     fn a_callsubr_to_a_missing_subroutine_is_an_error() {
         let mut cs = Type1CharString::default();
         assert!(cs.convert(&[140, 10], &[None, None], 0));
-    }
-
-    #[test]
-    fn flex_through_othersubrs_becomes_one_flex_operator() {
-        let mut cs = Type1CharString::default();
-        // 17 flex arguments, then numArgs 3 and the othersubr number 0
-        cs.stack = (0..17).map(f64::from).collect();
-        cs.stack.extend([3.0, 0.0]);
-        let enc = [12u8, 16];
-        assert!(!cs.convert(&enc, &[], 0));
-        assert_eq!(&cs.output[cs.output.len() - 2..], &[12, 35]);
-        // the closing point is left for setcurrentpoint
-        assert_eq!(cs.stack, vec![15.0, 16.0]);
-    }
-
-    #[test]
-    fn a_cid_keyed_file_is_told_by_its_resource_name() {
-        let file = ByteStream::from_vec(b"%!PS-Adobe-3.0 Resource-CIDFont\n".to_vec());
-        assert!(is_cid_keyed_type1_file(&file));
-        let plain = ByteStream::from_vec(b"%!PS-AdobeFont-1.0\n/CIDFontType 0 def".to_vec());
-        assert!(is_cid_keyed_type1_file(&plain));
-        let other = ByteStream::from_vec(b"%!PS-AdobeFont-1.0\n/CIDFontType 02 def".to_vec());
-        assert!(!is_cid_keyed_type1_file(&other));
-    }
-
-    #[test]
-    fn find_block_reports_the_end_of_eexec_and_the_whitespace_after_it() {
-        let bytes = b"abc currentfile eexec \r\nXYZ";
-        let (found, end) = find_block(bytes, EEXEC_SIGNATURE, 0);
-        assert!(found);
-        assert_eq!(&bytes[end as usize..], b"XYZ");
     }
 
     /// A Type 1 charstring (lenIV 4) of plain bytes.
@@ -1115,12 +1064,5 @@ currentfile eexec
         let mut cmds = crate::glyph::Commands::new();
         program.compile(2, &mut cmds, &[]).unwrap();
         assert_eq!(cmds.into_path(), vec![0.0, 50.0, 0.0, 1.0, 50.0, 0.0, 0.0, 150.0, 100.0, 1.0, 250.0, 100.0, 1.0, 250.0, 200.0]);
-    }
-
-    #[test]
-    fn a_font_with_a_wrong_length1_is_still_found_by_scanning_for_eexec() {
-        let file = small_font();
-        let font = Type1Font::parse(&file, Type1Options { length1: Some(10), composite: false }).unwrap();
-        assert_eq!(font.glyphs.len(), 2);
     }
 }

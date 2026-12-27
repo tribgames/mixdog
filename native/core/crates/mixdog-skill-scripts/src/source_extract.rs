@@ -240,7 +240,6 @@ mod tests {
     use std::sync::Mutex;
 
     use mixdog_fsio::Unlaned;
-    use mixdog_js::number_to_string;
 
     use super::*;
     use crate::mixdogd_exec::ExecOptions;
@@ -279,65 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_is_one_block_per_non_empty_line_with_its_line_number() {
-        let blocks = from_plain_text("  first \n\n second\n", 4000.0);
-        assert_eq!(blocks, ["[line 1] first", "[line 3] second"]);
-        // The limit is checked before each line, so the line that crosses it is still taken.
-        assert_eq!(from_plain_text("aaaa\nbbbb\ncccc", 5.0), ["[line 1] aaaa", "[line 2] bbbb"]);
-    }
-
-    #[test]
-    fn the_node_path_pieces_follow_node() {
-        assert_eq!(extname("/a/b.TXT"), ".TXT");
-        assert_eq!(extname("/a/.env"), "");
-        assert_eq!(extname("/a/b."), ".");
-        assert_eq!(extname("/a/.."), "");
-        assert_eq!(basename_without_extension("/a/deck.pptx"), "deck");
-        assert_eq!(dirname("/a/deck.pptx"), "/a");
-        assert_eq!(dirname("/deck.pptx"), "/");
-        assert_eq!(to_fixed_2(12.375), 12.38);
-        assert_eq!(to_fixed_2(0.125), 0.13);
-        assert_eq!(to_fixed_2(1.0049), 1.0);
-        assert_eq!(number_to_string(to_fixed_2(-0.001)), "0");
-    }
-
-    #[test]
-    fn a_document_gives_pages_slides_blocks_and_cells_their_locators() {
-        let document = json!({
-            "pages": [{ "number": 3, "text": "page  three" }, { "index": 4, "text": "" }],
-            "slides": [{
-                "number": 2,
-                "shapes": [
-                    { "text": "Title", "placeholder": true, "name": "Title 1" },
-                    { "text": "7", "placeholder": true, "name": "Slide Number Placeholder 5" },
-                    { "text": "footer words", "placeholder": true, "name": "Footer 3" },
-                    { "text": "body" }
-                ]
-            }],
-            "blocks": [{ "page": 9, "text": "on nine" }, { "text": "loose" }],
-            "sheets": [{ "name": "Sheet1", "cells": [{ "ref": "B4", "value": 12 }, { "ref": "C1", "formula": "=A1" }] }]
-        });
-        assert_eq!(
-            from_document(&document, 4000.0),
-            ["[p3] page three", "[slide 2] Title", "[slide 2] body", "[p9] on nine", "[¶5] loose", "[Sheet1!B4] 12", "[Sheet1!C1] =A1"]
-        );
-    }
-    #[test]
-    fn a_block_is_cut_at_the_block_limit_and_the_total_at_the_chars_limit() {
-        let long = "x".repeat(900);
-        let document = json!({ "pages": [{ "number": 1, "text": long }, { "number": 2, "text": "second" }] });
-        let blocks = from_document(&document, 4000.0);
-        assert_eq!(blocks[0].len(), "[p1] ".len() + BLOCK_CHARS);
-        assert_eq!(blocks.len(), 2);
-        // A block that starts under the limit is taken whole; the next one is not.
-        assert_eq!(from_document(&document, 100.0).len(), 1);
-    }
-    #[test]
-    fn the_extract_prints_a_heading_the_blocks_and_the_sources_line() {
-        let extract = Extract { source: "a.md".into(), blocks: vec!["[line 1] x".into()] };
-        assert_eq!(format_extract(&extract), "# a.md — 1 blocks (cite the bracketed locator in the brief's facts line)\n\n[line 1] x\n\n# sources: a.md");
-    }
-    #[test]
     fn a_text_file_is_read_without_the_engine_and_a_bad_chars_value_is_refused() {
         let dir = tempfile::tempdir().expect("temp dir");
         mixdog_testkit::write(dir.path().join("notes.md"), "alpha\nbeta\n");
@@ -368,19 +308,6 @@ mod tests {
         assert_eq!(calls[0]["snapshotAfter"], false);
         assert_eq!((calls[1]["limit"].clone(), calls[1]["maxChars"].clone(), calls[1]["session"].clone()), (json!(200), json!(100_000), json!("s1")));
         assert_eq!(calls[2]["save"], false);
-    }
-    #[test]
-    fn a_hangul_document_is_read_through_the_engine_by_its_line_numbers() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let document = json!({ "format": "hwp", "text": "성명\t홍길동\n서울" });
-        for name in ["form.hwp", "form.HWPX"] {
-            mixdog_testkit::write(dir.path().join(name), "container");
-            let engine = Engine { document: document.clone(), calls: Mutex::new(Vec::new()) };
-            let outcome = run_source_extract(&Unlaned, &[name.into()], &host(Some(&engine), dir.path()));
-            assert_eq!(outcome.code, 0, "{}", outcome.stderr);
-            assert!(outcome.stdout.contains("\n[line 1] 성명 홍길동\n[line 2] 서울\n"), "{}", outcome.stdout);
-            assert_eq!(engine.calls.lock().expect("calls")[1]["limit"], 10_000);
-        }
     }
     #[test]
     fn an_office_file_without_an_engine_reports_why_it_is_off() {

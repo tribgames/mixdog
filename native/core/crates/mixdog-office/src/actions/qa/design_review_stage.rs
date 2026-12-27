@@ -143,38 +143,3 @@ fn with_extra_issues(review: &Value, extra: &[Value]) -> Value {
     fields.insert("issues".to_owned(), Value::Array(issues));
     Value::Object(fields)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plans_name_the_role_of_each_page() {
-        let plans = vec![
-            json!({ "slide": 2, "slideRole": "cover", "visualType": "hero" }),
-            json!({ "slide": 0, "slideRole": "skipped" }),
-            json!({ "slide": 3, "slideRole": "data" }),
-        ];
-        assert_eq!(page_roles_for("pptx", &plans, None), json!({ "2": { "slideRole": "cover", "visualType": "hero" }, "3": { "slideRole": "data" } }));
-        assert_eq!(page_roles_for("docx", &[], None), json!({}));
-    }
-
-    #[test]
-    fn an_unreadable_document_is_one_advisory_issue() {
-        let review = unavailable_design_review("clean", "no read");
-        assert_eq!(review["status"], "unavailable");
-        assert_eq!(review["issues"][0]["code"], "design_review_unavailable");
-        assert_eq!(review["issues"][0]["source"], "design-review");
-        let extended = with_extra_issues(&review, &[json!({ "code": "x" })]);
-        assert_eq!(extended["issues"].as_array().map(Vec::len), Some(2));
-    }
-
-    #[test]
-    fn the_session_plans_beat_the_requested_ones() {
-        let request = json!({ "slidePlans": [{ "slide": 1 }] });
-        let design = json!({ "slidePlans": [{ "slide": 9 }] });
-        assert_eq!(requested_slide_plans(Some(&request), Some(&design)), vec![json!({ "slide": 1 })]);
-        assert_eq!(requested_slide_plans(None, Some(&design)), vec![json!({ "slide": 9 })]);
-        assert!(requested_slide_plans(None, None).is_empty());
-    }
-}

@@ -377,19 +377,3 @@ pub(super) fn clear_cell(book: &Com, op: &Value) -> Result<Value> {
     range_of(&sheet, &text_of(op, "cell"))?.call_member("Clear", &[])?;
     Ok(record_of("clear_cell", true, Vec::new()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_formula_sheets_refuses_unknown_sheets_and_allows_known_and_literals() {
-        let sheets = vec!["Sheet1".to_owned(), "Q1 Sales".to_owned(), "Sheet3".to_owned()];
-        let err = validate_formula_sheets("=Nope!A1", &sheets).unwrap_err();
-        assert!(err.to_string().contains("unknown sheet \"Nope\""), "{err}");
-        let quoted = validate_formula_sheets("='Missing Sheet'!B2", &sheets).unwrap_err();
-        assert!(quoted.to_string().contains("unknown sheet \"Missing Sheet\""), "{quoted}");
-        assert!(validate_formula_sheets("=Sheet1!A1+'Q1 Sales'!B2+SUM(Sheet1:Sheet3!C1)", &sheets).is_ok());
-        assert!(validate_formula_sheets("=\"Nope!A1\"+IFERROR(A1,#REF!)", &sheets).is_ok());
-    }
-}

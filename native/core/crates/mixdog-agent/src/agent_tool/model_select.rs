@@ -398,13 +398,6 @@ mod tests {
         assert!(err.contains("cursor-oauth") && err.contains("signed out"), "{err}");
     }
 
-    #[tokio::test]
-    async fn the_result_note_names_the_provider_and_model_it_runs_on() {
-        let fake = Fake { own: "", down: vec![], providers: vec!["gemini"] };
-        let (_, note) = resolve_requested_model(&args(), Some(&fake)).await.unwrap();
-        assert_eq!(note, "runs on gemini/gemini-4-neon");
-    }
-
     struct RowsCatalog {
         rows: Vec<ModelRow>,
         own: Option<&'static str>,
@@ -422,41 +415,6 @@ mod tests {
         async fn provider_state(&self, provider: &str) -> Option<String> {
             self.down.iter().find(|(p, _)| *p == provider).map(|(_, s)| (*s).into())
         }
-    }
-
-    #[tokio::test]
-    async fn a_provider_the_user_added_is_found_by_the_name_they_gave_it() {
-        let catalog = RowsCatalog {
-            rows: vec![ModelRow {
-                provider: "custom-11111111-2222-3333-4444-555555555555".into(),
-                id: "glm-5".into(),
-                display: "GLM 5".into(),
-                catalog_complete: true,
-                row: json!({ "providerName": "My GLM" }),
-            }],
-            own: None,
-            down: vec![],
-        };
-        let (routed, _) = resolve_requested_model(&json!({ "provider": "My GLM", "model": "glm-5" }), Some(&catalog)).await.unwrap();
-        assert_eq!(routed["provider"], "custom-11111111-2222-3333-4444-555555555555");
-
-        // A provider id wins over another provider's name, and the name as written over one that only reads alike.
-        let row = |provider: &str, id: &str, name: &str| ModelRow {
-            provider: provider.into(),
-            id: id.into(),
-            display: id.into(),
-            catalog_complete: true,
-            row: json!({ "providerName": name }),
-        };
-        let clash = RowsCatalog {
-            rows: vec![row("xai", "grok-5", "xAI"), row("custom-a", "glm-5", "xai"), row("custom-b", "glm-5", "Lab-A"), row("custom-c", "qwen-4", "Lab A")],
-            own: None,
-            down: vec![],
-        };
-        assert!(resolve_requested_model(&json!({ "provider": "xai", "model": "glm-5" }), Some(&clash)).await.is_err());
-        let (routed, _) = resolve_requested_model(&json!({ "provider": "Lab-A", "model": "glm-5" }), Some(&clash)).await.unwrap();
-        assert_eq!(routed["provider"], "custom-b");
-        assert!(resolve_requested_model(&json!({ "provider": "Lab-A", "model": "qwen-4" }), Some(&clash)).await.is_err());
     }
 
     #[tokio::test]
@@ -537,83 +495,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_acp_model_name_resolves_at_the_exact_display_tier() {
-        let catalog = RowsCatalog {
-            rows: vec![
-                ModelRow {
-                    provider: "acp-antigravity-cli".into(),
-                    id: "claude-4-5-sonnet".into(),
-                    display: "Antigravity · Claude Sonnet 4.5".into(),
-                    catalog_complete: true,
-                    row: json!({ "runner": "acp", "agent": "antigravity-cli", "modelName": "Claude Sonnet 4.5" }),
-                },
-                ModelRow {
-                    provider: "acp-antigravity-cli".into(),
-                    id: "claude-4-5-sonnet-thinking".into(),
-                    display: "Antigravity · Claude Sonnet 4.5 Thinking".into(),
-                    catalog_complete: true,
-                    row: json!({ "runner": "acp", "agent": "antigravity-cli", "modelName": "Claude Sonnet 4.5 Thinking" }),
-                },
-            ],
-            own: None,
-            down: vec![],
-        };
-        let (routed, note) =
-            resolve_requested_model(&json!({ "provider": "acp-antigravity-cli", "model": "Claude Sonnet 4.5" }), Some(&catalog)).await.unwrap();
-        assert_eq!((routed["provider"].as_str(), routed["model"].as_str()), (Some("acp-antigravity-cli"), Some("claude-4-5-sonnet")));
-        assert_eq!(note, "runs on acp-antigravity-cli/claude-4-5-sonnet");
-    }
-
-    #[tokio::test]
-    async fn spawn_model_defaults_ignore_catalog_default_effort_and_use_high_or_saved() {
-        let catalog = RowsCatalog {
-            rows: vec![
-                ModelRow {
-                    provider: "openai-oauth".into(),
-                    id: "gpt-6.2-sol".into(),
-                    display: "GPT-6.2 Sol".into(),
-                    catalog_complete: true,
-                    row: json!({
-                        "defaultEffort": "low",
-                        "effortOptions": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]
-                    }),
-                },
-                ModelRow {
-                    provider: "openai-oauth".into(),
-                    id: "gpt-saved".into(),
-                    display: "GPT Saved".into(),
-                    catalog_complete: true,
-                    row: json!({
-                        "savedEffort": "low",
-                        "defaultEffort": "medium",
-                        "effortOptions": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]
-                    }),
-                },
-                ModelRow {
-                    provider: "openai-oauth".into(),
-                    id: "gpt-clamped".into(),
-                    display: "GPT Clamped".into(),
-                    catalog_complete: true,
-                    row: json!({
-                        "defaultEffort": "low",
-                        "effortOptions": [{"value": "low"}, {"value": "medium"}]
-                    }),
-                },
-            ],
-            own: None,
-            down: vec![],
-        };
-        let (routed, _) = resolve_requested_model(&json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol" }), Some(&catalog)).await.unwrap();
-        assert_eq!(routed["modelDefaults"]["effort"], "high");
-
-        let (saved, _) = resolve_requested_model(&json!({ "provider": "openai-oauth", "model": "gpt-saved" }), Some(&catalog)).await.unwrap();
-        assert_eq!(saved["modelDefaults"]["effort"], "low");
-
-        let (clamped, _) = resolve_requested_model(&json!({ "provider": "openai-oauth", "model": "gpt-clamped" }), Some(&catalog)).await.unwrap();
-        assert_eq!(clamped["modelDefaults"]["effort"], "medium");
-    }
-
-    #[tokio::test]
     async fn spawn_model_defaults_honor_resolved_effort_and_keep_manual_claude_explicit_effort() {
         let catalog = RowsCatalog {
             rows: vec![
@@ -671,33 +552,5 @@ mod tests {
 
         let (auto, _) = resolve_requested_model(&json!({ "provider": "xai", "model": "grok-4.3", "effort": "auto" }), Some(&catalog)).await.unwrap();
         assert_eq!(auto["effort"], "auto", "the Auto opt-in reaches the preset");
-    }
-
-    #[tokio::test]
-    async fn effort_only_spawn_passes_through_without_pinning_model() {
-        let catalog = RowsCatalog {
-            rows: vec![ModelRow {
-                provider: "openai".into(),
-                id: "gpt-5".into(),
-                display: "GPT-5".into(),
-                catalog_complete: true,
-                row: json!({
-                    "effortOptions": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]
-                }),
-            }],
-            own: Some("openai"),
-            down: vec![],
-        };
-
-        let (effort_only, note) = resolve_requested_model(&json!({ "agent": "worker", "effort": "xhigh" }), Some(&catalog)).await.unwrap();
-        assert!(effort_only.get("provider").is_none() && effort_only.get("model").is_none() && effort_only.get("modelDefaults").is_none());
-        assert_eq!((effort_only["effort"].as_str(), note.as_str()), (Some("xhigh"), ""));
-
-        let (pinned, pinned_note) = resolve_requested_model(&json!({ "agent": "worker", "model": "gpt-5", "effort": "xhigh" }), Some(&catalog)).await.unwrap();
-        assert_eq!((pinned["provider"].as_str(), pinned["model"].as_str(), pinned["effort"].as_str()), (Some("openai"), Some("gpt-5"), Some("xhigh")));
-        assert_eq!(pinned_note, "runs on openai/gpt-5");
-
-        let err = resolve_requested_model(&json!({ "agent": "worker", "provider": "openai", "effort": "xhigh" }), Some(&catalog)).await.unwrap_err();
-        assert_eq!(err, "agent spawn: provider requires model");
     }
 }

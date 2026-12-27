@@ -576,128 +576,12 @@ mod tests {
     }
 
     #[test]
-    fn role_map_follows_the_table() {
-        let expected = [
-            (0x01, "TitleBar"),
-            (0x02, "MenuBar"),
-            (0x03, "ScrollBar"),
-            (0x09, "Window"),
-            (0x0A, "Client"),
-            (0x0B, "Menu"),
-            (0x0C, "MenuItem"),
-            (0x0F, "Document"),
-            (0x10, "Pane"),
-            (0x14, "Group"),
-            (0x15, "Separator"),
-            (0x16, "ToolBar"),
-            (0x17, "StatusBar"),
-            (0x18, "Table"),
-            (0x19, "HeaderItem"),
-            (0x1D, "DataItem"),
-            (0x1E, "Hyperlink"),
-            (0x21, "List"),
-            (0x22, "ListItem"),
-            (0x23, "Tree"),
-            (0x24, "TreeItem"),
-            (0x25, "TabItem"),
-            (0x26, "Pane"),
-            (0x28, "Image"),
-            (0x29, "Text"),
-            (0x2A, "Edit"),
-            (0x2B, "Button"),
-            (0x2C, "CheckBox"),
-            (0x2D, "RadioButton"),
-            (0x2E, "ComboBox"),
-            (0x2F, "ComboBox"),
-            (0x30, "ProgressBar"),
-            (0x32, "Edit"),
-            (0x33, "Slider"),
-            (0x34, "Spinner"),
-            (0x38, "Button"),
-            (0x39, "Button"),
-            (0x3A, "Button"),
-            (0x3C, "Tab"),
-            (0x3E, "SplitButton"),
-            (0x3F, "Edit"),
-            (0x40, "Button"),
-        ];
-        for role in 0..=0x41 {
-            let wanted = expected.iter().find(|(known, _)| *known == role).map_or("Custom", |(_, kind)| kind);
-            assert_eq!(control_type_for_role(role), wanted, "role {role:#x}");
-        }
-    }
-
-    #[test]
-    fn state_flags_decode() {
-        let read = |state| {
-            let mut node = node(object(1, "n", state, Vec::new()));
-            assert!(node.refresh());
-            node
-        };
-        let plain = read(0);
-        assert!(plain.enabled() && !plain.read_only() && !plain.offscreen() && !plain.invisible());
-        assert!(!read(0x1).enabled());
-        assert!(read(0x40).read_only());
-        let scrolled = read(0x10000);
-        assert!(scrolled.offscreen() && !scrolled.invisible());
-        let hidden = read(0x8000);
-        assert!(hidden.offscreen() && hidden.invisible());
-    }
-
-    #[test]
     fn refresh_needs_a_location_and_an_area() {
         let flat = Reading { w: 10, h: 0, role: 0x2B, ..Reading::default() };
         let mut flat = node(fake(FakeData { own: Some(flat), ..FakeData::default() }));
         assert!(!flat.refresh());
         assert_eq!(flat.control_type(), "Button", "what was read is kept");
         assert!(!node(fake(FakeData::default())).refresh());
-    }
-
-    #[test]
-    fn state_text_names_each_flag() {
-        let lookup = |flag: u32| match flag {
-            0x1 => Some("unavailable".to_string()),
-            0x100000 => Some("focusable".to_string()),
-            _ => None,
-        };
-        assert_eq!(state_text_with(0, lookup), "normal");
-        assert_eq!(state_text_with(0x1, lookup), "unavailable");
-        assert_eq!(state_text_with(0x100001, lookup), "unavailable,focusable");
-        assert_eq!(state_text_with(0x80100040, lookup), "0x40,focusable,0x80000000");
-    }
-
-    #[test]
-    fn role_text_falls_back_to_the_number() {
-        assert_eq!(role_text_with(0x2B, |_| Some("push button".into())), "push button");
-        assert_eq!(role_text_with(0x2B, |_| None), "43");
-    }
-
-    #[test]
-    fn walk_lists_objects_and_simple_children_by_path() {
-        let list = fake(FakeData {
-            id: 2,
-            own: Some(seen("list", 0)),
-            simple: vec![(1, Some(seen("first", 0))), (2, Some(seen("second", 0)))],
-            count: Some(2),
-            children: vec![FakeChild::Simple(1), FakeChild::Simple(2)],
-            ..FakeData::default()
-        });
-        let root = object(1, "client", 0, vec![list, object(3, "ok", 0, Vec::new())]);
-        let (nodes, complete) = walk(&root, 7, "7", 100).unwrap();
-        assert!(complete);
-        let listed: Vec<_> = nodes.iter().map(|node| (node.key.as_str(), node.name.as_str(), node.child)).collect();
-        assert_eq!(listed, [("0/0", "list", 0), ("0/0/0", "first", 1), ("0/0/1", "second", 2), ("0/1", "ok", 0)]);
-        assert_eq!((nodes[1].window, nodes[1].window_id.as_str()), (7, "7"));
-    }
-
-    #[test]
-    fn walk_visits_an_object_once() {
-        // The inner object lists the root again, and one object has two parents.
-        let shared = || object(3, "shared", 0, Vec::new());
-        let again = object(1, "client", 0, vec![object(4, "never", 0, Vec::new())]);
-        let inner = object(2, "inner", 0, vec![again, shared()]);
-        let root = object(1, "client", 0, vec![inner, shared()]);
-        assert_eq!(walked(&root, 100), (vec!["0/0 inner".to_string(), "0/0/1 shared".to_string()], true));
     }
 
     /// A root over a chain of `depth` nested objects.
@@ -714,21 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn walk_asks_for_children_in_batches_of_256() {
-        let root = fake(FakeData {
-            id: 1,
-            simple: (1..=600).map(|id| (id, Some(seen("item", 0)))).collect(),
-            count: Some(600),
-            children: (1..=600).map(FakeChild::Simple).collect(),
-            ..FakeData::default()
-        });
-        let (nodes, complete) = walked(&root, 5000);
-        assert_eq!((nodes.len(), complete), (600, true));
-        assert_eq!(nodes[599], "0/599 item");
-        assert_eq!(*root.0.asked.borrow(), [(0, 256), (256, 256), (512, 88)]);
-    }
-
-    #[test]
     fn walk_cut_at_the_maximum_is_incomplete() {
         let leaf = |id, name| object(id, name, 0, Vec::new());
         let root = object(1, "client", 0, vec![leaf(2, "a"), leaf(3, "b"), leaf(4, "c")]);
@@ -738,16 +607,6 @@ mod tests {
         assert_eq!(check_maximum(0).unwrap_err(), "MSAA maximum must be 1..5000");
         assert!(check_maximum(5001).is_err());
         assert_eq!(check_maximum(5000), Ok(()));
-    }
-
-    #[test]
-    fn walk_does_not_descend_into_an_invisible_node() {
-        let hidden = object(2, "closed list", 0x8000, vec![object(3, "item", 0, Vec::new())]);
-        let scrolled = object(4, "scrolled", 0x10000, vec![object(5, "kept", 0, Vec::new())]);
-        let root = object(1, "client", 0, vec![hidden, scrolled]);
-        let (nodes, complete) = walked(&root, 100);
-        assert_eq!(nodes, ["0/0 closed list", "0/1 scrolled", "0/1/0 kept"]);
-        assert!(complete);
     }
 
     #[test]

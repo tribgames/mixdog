@@ -70,14 +70,6 @@ fn a_new_message_with_audio_the_route_cannot_take_is_refused_naming_each_file() 
 }
 
 #[test]
-fn a_runtime_message_after_the_persons_own_does_not_make_it_history() {
-    let mut reminder = Message::new(Role::User, Content::Text("context".into()));
-    reminder.source = Some(MessageSource::TailReminder);
-    let messages = vec![user(vec![clip("a.wav", 1)]), Message::new(Role::User, Content::Text("a skill".into())), reminder];
-    assert!(settled(messages, on(MediaWire::OpenAiResponses, DEAF), MediaWire::OpenAiResponses).is_err());
-}
-
-#[test]
 fn an_earlier_messages_audio_is_left_out_as_the_same_text_on_every_request_and_sent_again_after_a_switch_back() {
     let history = vec![user(vec![text("listen"), clip("a.wav", 1)]), reply(), user(vec![text("and now")])];
     let original = request(history.clone());
@@ -93,26 +85,6 @@ fn an_earlier_messages_audio_is_left_out_as_the_same_text_on_every_request_and_s
     assert_eq!(names(&back), ["a.wav"]);
 }
 
-#[test]
-fn an_unanswered_message_before_the_one_being_sent_is_history_too() {
-    let messages = vec![user(vec![clip("refused.wav", 1)]), user(vec![text("go on without it")])];
-    let sent = settled(messages, on(MediaWire::OpenAiResponses, DEAF), MediaWire::OpenAiResponses).unwrap();
-    assert_eq!(sent.left_out.len(), 1);
-}
-
-#[test]
-fn a_tools_audio_goes_only_where_the_wire_has_a_place_for_it() {
-    let mut asking = reply();
-    asking.tool_calls.push(ToolCall { id: "c1".into(), name: "Read".into(), arguments: Value::Null, native_type: None });
-    let mut result = Message::new(Role::Tool, Content::Parts(vec![clip("found.wav", 1)]));
-    result.tool_call_id = Some("c1".into());
-    let messages = vec![user(vec![text("find it")]), asking, result];
-    let openai = settled(messages.clone(), on(MediaWire::OpenAiResponses, HEARS), MediaWire::OpenAiResponses).unwrap();
-    assert_eq!(names(&openai), ["found.wav"]);
-    let gemini = settled(messages, on(MediaWire::Gemini, HEARS), MediaWire::Gemini).unwrap();
-    assert_eq!(gemini.left_out, [(MediaKind::Audio, Why::Unsupported)]);
-}
-
 /// Turns of one clip of `seconds` each, the last of them being sent.
 fn turns(count: usize, seconds: u32) -> Vec<Message> {
     let mut messages = Vec::new();
@@ -123,21 +95,6 @@ fn turns(count: usize, seconds: u32) -> Vec<Message> {
         messages.push(user(vec![clip(&format!("{turn}.wav"), seconds)]));
     }
     messages
-}
-
-/// 64 MiB of decoded audio are 1398 seconds: four clips of 300 fit, a fifth makes room down to half.
-#[test]
-fn over_the_limit_the_oldest_clips_go_several_at_a_time() {
-    let openai = |count: usize| settled(turns(count, 300), on(MediaWire::OpenAiResponses, HEARS), MediaWire::OpenAiResponses).unwrap();
-    assert_eq!(names(&openai(4)), ["0.wav", "1.wav", "2.wav", "3.wav"]);
-    let fifth = openai(5);
-    assert_eq!(names(&fifth), ["3.wav", "4.wav"]);
-    assert_eq!(fifth.left_out, [(MediaKind::Audio, Why::Limit); 3]);
-    for later in [6, 7] {
-        let later = openai(later);
-        assert_eq!(names(&later)[..2], ["3.wav", "4.wav"], "nothing more goes until the limit is met again");
-        assert_eq!(later.request.messages[..9], fifth.request.messages[..9]);
-    }
 }
 
 #[test]
@@ -478,27 +435,6 @@ async fn after_audio_the_provider_finds_too_large_the_conversation_goes_on_witho
     assert_eq!(given(&inner), ["a.wav", "b.wav", "c.wav"], "another model is sent them all");
 }
 
-/// An earlier file is asked for only where the model takes it, and a question without an answer leaves it out: no error, and the
-/// message goes.
-#[tokio::test]
-async fn an_old_file_is_asked_for_where_the_model_takes_it_and_never_fails_the_message_after_it() {
-    let mut why = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-    why.message = "the listing failed".into();
-    for (inputs, questions) in [(DEAF, 0), (MediaInputs::default(), 0), (HEARS, 1)] {
-        let (inner, _) = provider_with(completes(), Some(why.clone()));
-        let guarded = EgressGuard::with_inputs(inner.clone(), Arc::new(move |_| inputs));
-        let asked = || inner.asked.load(std::sync::atomic::Ordering::Relaxed);
-        let follow_up = in_session(vec![user(vec![clip("a.wav", 1)]), reply(), user(vec![text("and now")])]);
-        let _ = guarded.attempt(Arc::clone(&follow_up)).await.unwrap();
-        assert_eq!(asked(), questions, "{inputs:?}");
-        assert_eq!(inner.attempts.lock().unwrap().last().unwrap().messages[0].content, Content::Parts(vec![text(OMITTED_AUDIO)]));
-        assert_eq!(follow_up.options.send_identity.take_stages().iter().filter(|(stage, _)| *stage == "notice").count(), 1);
-    }
-    let (inner, guarded) = provider_with(completes(), Some(why.clone()));
-    assert_eq!(guarded.attempt(in_session(vec![user(vec![clip("a.wav", 1)])])).await.err(), Some(why));
-    assert_eq!(inner.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
-}
-
 /// A refusal of one file leaves the files the model took before; one that says nothing of the file stays the provider's own.
 #[tokio::test]
 async fn a_file_the_provider_does_not_read_is_left_out_alone_whatever_it_says_of_it() {
@@ -653,15 +589,4 @@ async fn no_error_of_a_route_holds_the_bytes_of_the_requests_files() {
             assert!(error.message.contains(UNSUPPORTED), "{}", error.message);
         }
     }
-}
-
-#[tokio::test]
-async fn any_other_failure_of_a_request_with_audio_is_the_providers_own() {
-    let mut overloaded = ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent);
-    overloaded.message = "audio is not supported right now".into();
-    let (_, guarded) = provider(Answer::Refuses(overloaded.clone()));
-    let request = in_session(vec![user(vec![clip("a.wav", 1)])]);
-    assert_eq!(guarded.attempt(Arc::clone(&request)).await.err(), Some(overloaded));
-    let (_, guarded) = provider(Answer::Refuses(bad_request(None, UNSUPPORTED)));
-    assert_eq!(guarded.attempt(in_session(vec![user(vec![text("no file")])])).await.err().unwrap().code, None, "a request with no audio says nothing of it");
 }

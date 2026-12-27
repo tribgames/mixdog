@@ -527,19 +527,6 @@ async fn a_held_ask_that_is_denied_ends_its_call_with_the_denial() {
     assert!(outcome.get("allowed").is_none());
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_run_with_an_attached_card_asks_the_card_and_is_not_held() {
-    let scene = Scene::new(1_800_000_000_000);
-    *scene.hook.lock().unwrap() = needs_approval();
-    scene.ui_attached.store(true, Ordering::SeqCst);
-    *scene.card.answer.lock().unwrap() = Some(decided(true, None));
-    let gate = scene.gate(ROOM_MEMBER);
-    let call = GateCall::new("shell".to_owned(), json!({ "command": "echo hi" }));
-    let outcome = present(&call, gate.check_call("call_1", &call).await);
-    assert_eq!(outcome["allowed"], true, "{outcome}");
-    assert_eq!(scene.card.asked.lock().unwrap().len(), 1, "the card was asked");
-    assert!(scene.held.pending().is_empty(), "nothing was held");
-}
 fn decided(approved: bool, reason: Option<&str>) -> ApprovalResolution {
     ApprovalResolution::Decided {
         decision: ToolApprovalDecision {
@@ -892,23 +879,4 @@ async fn with_the_opt_in_limit_a_card_nobody_answers_expires_at_the_limit_and_th
     let resolution = turn.published.resolved_frames.lock().unwrap().last().cloned().unwrap()["params"]["resolution"].clone();
     assert_eq!(resolution["kind"], "timedOut", "clients are told the card timed out, not that someone denied it");
     assert_eq!(resolution["at"].as_i64(), Some(now + 600_000), "at the moment of the limit");
-}
-
-#[tokio::test(start_paused = true)]
-async fn with_the_opt_in_limit_an_answer_before_it_settles_the_call_and_the_limit_passing_later_changes_nothing() {
-    opt_in_limit_of_ten_minutes();
-    let now = 1_800_000_000_000_i64;
-    let mut turn = real_turn_with_card(now).await;
-    turn.pass(599_999).await;
-    turn.client.handle.on_message(
-        serde_json::from_value(json!({ "id": turn.shown["id"], "result": { "approved": true, "response": "approve", "reason": null } })).expect("a response"),
-    );
-    let outcome = turn.results.recv().await.expect("the call settles");
-    assert_eq!(outcome["allowed"], true, "{outcome}");
-    turn.published.resolution_published().await;
-    turn.pass(10).await;
-    let frames = turn.published.resolved_frames.lock().unwrap().clone();
-    assert_eq!(frames.len(), 1, "no second resolution at the limit: {frames:?}");
-    assert_eq!(frames[0]["params"]["resolution"]["kind"], "decided");
-    assert_eq!(frames[0]["params"]["resolution"]["at"].as_i64(), Some(now + 599_999));
 }

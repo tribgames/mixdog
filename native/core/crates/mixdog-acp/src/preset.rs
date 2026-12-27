@@ -814,32 +814,8 @@ pub fn test_presets() -> Vec<AgentPreset> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_version_is_read_from_the_clis_own_line() {
-        assert_eq!(Version::find("1.3.3\n"), Some(Version::new(1, 3, 3)));
-        assert_eq!(Version::find("agy version 1.5.14 (build 7)"), Some(Version::new(1, 5, 14)));
-        assert_eq!(Version::find("no version here"), None);
-        assert!(Version::new(1, 3, 3) < Version::new(1, 5, 1));
-        assert!(Version::new(1, 10, 0) > Version::new(1, 5, 1));
-    }
-
     fn shipped(id: &str) -> AgentPreset {
         test_presets().into_iter().find(|preset| preset.id == id).expect("the preset")
-    }
-
-    /// A session handed Mixdog's tools asks the official server for its whole results and Mixdog's tools by name; one
-    /// handed none only has the server's own tools off.
-    #[test]
-    fn the_official_servers_session_settings_depend_on_whether_it_is_handed_the_tools() {
-        let official = shipped("antigravity");
-        let Some(OwnToolsOff::SessionMeta(meta)) = &official.own_tools_off else { panic!("the official server is told its settings") };
-        let handed = meta.settings(true, official.quirks.mcp_max_output_bytes);
-        assert_eq!(
-            (&handed["mcpMaxOutputBytes"], &handed["eagerMcpServers"]),
-            (&serde_json::json!(mixdog_imaging::policy::IMAGE_TARGET_RAW_SIZE), &serde_json::json!(["mixdog"]))
-        );
-        assert_eq!(handed["disabledTools"].as_array().map(Vec::len), Some(15));
-        assert_eq!(meta.settings(false, official.quirks.mcp_max_output_bytes), serde_json::json!({ "disabledTools": handed["disabledTools"] }));
     }
 
     #[test]

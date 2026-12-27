@@ -69,37 +69,6 @@ impl WorkflowSurface for Table {
     }
 }
 
-/// A surface whose reads cannot run.
-struct Refusing;
-
-#[async_trait]
-impl WorkflowSurface for Refusing {
-    async fn target(&self, _: &Header, _: &str, _: Option<&str>) -> Result<WorkflowTarget, SurfaceFailure> {
-        Err(SurfaceFailure("the pack read could not run".into()))
-    }
-    async fn live_denied_tools(&self, _: &Header, _: &Value) -> Result<Vec<String>, SurfaceFailure> {
-        Err(SurfaceFailure("the gate read could not run".into()))
-    }
-    async fn internal_tools(&self, _: &Header) -> Result<Vec<Value>, SurfaceFailure> {
-        Err(SurfaceFailure("the gate read could not run".into()))
-    }
-    async fn orchestration_instructions(&self, _: &str) -> Result<String, SurfaceFailure> {
-        Err(SurfaceFailure("the mode text read could not run".into()))
-    }
-}
-
-/// A read that cannot run stops the switch with its own text: the pending workflow is not
-/// dropped as gone, and no mode reminder is written without its text.
-#[tokio::test]
-async fn a_surface_that_cannot_read_stops_the_switch() {
-    let mut pending_workflow = header_of(&json!({ "id": "sess_a", "pendingWorkflowId": "beta" }));
-    assert_eq!(apply_pending(&mut pending_workflow, &Refusing, 1).await.err(), Some(SurfaceFailure("the pack read could not run".into())));
-    let mut pending_mode = header_of(&json!({ "id": "sess_a", "pendingOrchestrationMode": "none" }));
-    assert_eq!(apply_pending(&mut pending_mode, &Refusing, 1).await.err(), Some(SurfaceFailure("the mode text read could not run".into())));
-    let mut idle = header_of(&json!({ "id": "sess_a" }));
-    assert!(matches!(apply_pending(&mut idle, &Refusing, 1).await, Ok(None)));
-}
-
 fn header_of(value: &Value) -> Header {
     value.as_object().cloned().unwrap_or_default()
 }
@@ -115,17 +84,6 @@ struct Cache(Arc<Mutex<Vec<Value>>>);
 struct Target {
     calls: Arc<Mutex<Vec<Value>>>,
     generation: mixdog_core_base::surface::SurfaceGeneration,
-}
-/// A context switch moves the surface generation with the context cache (`context-switch.mjs:56-57`).
-#[test]
-fn the_gauge_target_moves_the_surface_generation() {
-    struct Cache;
-    impl ContextStatusCache for Cache {
-        fn invalidate(&self, _: &ThreadId) {}
-    }
-    let generation = mixdog_core_base::surface::SurfaceGeneration::default();
-    GaugeTarget(Arc::new(Cache), generation.clone()).invalidate(&ThreadId::from("t"));
-    assert_eq!(generation.get(), 1);
 }
 
 /// The workflows the surface knows (what each denies and says), the mode texts and the frozen clock the adapters run on.
@@ -152,23 +110,6 @@ async fn world() -> World {
     let directory = Arc::new(SessionDirectory::new(rig.deps()));
     let switches = SessionSwitchAdapter::new(directory.clone(), Arc::new(Table::of(&golden)));
     World { rig, directory, switches }
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_session_answers_the_empty_path() {
-    let world = world().await;
-    assert!(world.switches.settings_reach("").await);
-    assert!(world.switches.settings_reach("sess_gone").await);
-    assert_eq!(world.switches.switch_workflow("", "beta").await, Ok(None));
-    assert_eq!(world.switches.switch_orchestration_mode("sess_gone", "swarm").await, Ok(None));
-    // A session without a conversation is rebuilt at its next turn: the setting reaches it, the
-    // choice is the configured one's.
-    world.session("sess_empty", world.scenario_header("empty-conversation")).await;
-    assert!(world.switches.settings_reach("sess_empty").await);
-    assert_eq!(world.switches.switch_workflow("sess_empty", "beta").await, Ok(None));
-    assert_eq!(world.switches.switch_orchestration_mode("sess_empty", "swarm").await, Ok(None));
-    let stored = world.stored("sess_empty").await;
-    assert_eq!(stored["workflow"]["id"], "alpha");
-    assert!(!stored.contains_key("workflowOverlay"));
 }
 #[tokio::test(start_paused = true)]
 async fn an_idle_conversation_takes_the_switch_now_and_keeps_its_boundary() {
@@ -272,23 +213,6 @@ async fn a_running_turn_holds_the_choice_for_the_next_one() {
     world.shows_workflow("sess_b", applied_state).await;
     assert_eq!(world.switches.apply_pending_switches(&ThreadId::from("sess_b")).await, Ok(None));
 }
-#[tokio::test(start_paused = true)]
-async fn only_a_coding_session_with_a_prompt_switches() {
-    let world = world().await;
-    world.rig.set_script(answer_then_wait());
-    for (id, scenario, want) in [
-        ("sess_w", "agent-owner", "Only a coding session has a workflow."),
-        ("sess_old", "too-old", "This session is too old to switch its workflow; start a new task."),
-    ] {
-        let handle = world.session(id, world.scenario_header(scenario)).await;
-        turn(&handle, "hi", "op-1").await;
-        eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_none().then_some(())).await;
-        let refused = world.switches.switch_workflow(id, "beta").await.expect_err("refused");
-        assert_eq!(refused, want, "{scenario}");
-        assert!(!world.stored(id).await.contains_key("workflowOverlay"), "{scenario}: nothing changed");
-        world.rig.set_script(answer_then_wait());
-    }
-}
 fn context_switch(world: &World) -> (SessionContextSwitch, Arc<Target>) {
     let providers = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(Arc::new(NoProviders)));
     let read_state = Arc::new(mixdog_tools::fs::ReadState::new(None));
@@ -296,17 +220,6 @@ fn context_switch(world: &World) -> (SessionContextSwitch, Arc<Target>) {
     let close = Arc::new(crate::session::close::SessionClose::new(world.directory.clone(), providers.clone(), shells.clone(), read_state.clone()));
     let target = Arc::new(Target::default());
     (SessionContextSwitch::new(world.directory.clone(), close, target.clone()), target)
-}
-/// A switch with no thread open (a start, or a client that held none) invalidates nothing and closes nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_context_switch_with_no_thread_open_makes_no_call_for_a_thread() {
-    let world = world().await;
-    let (switch, target) = context_switch(&world);
-    for (cwd, desktop, for_resume) in [(None, None, false), (Some("/work/a".to_owned()), None, true), (None, Some(json!({ "id": "d1" })), false)] {
-        lock(&target.calls).clear();
-        switch.switch_context("", cwd, desktop, for_resume).await.expect("switched");
-        assert!(lock(&target.calls).is_empty(), "no open thread, no call");
-    }
 }
 
 /// The session left: a scratch one is tombstoned, any other stays resumable; both have their

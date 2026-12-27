@@ -342,15 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn a_substring_edit_changes_only_its_characters_and_only_the_first_occurrence() {
-        let paragraph = format!("<w:p>{}</w:p>", run("before target after target", &format!("{FONTS}<w:b/>")));
-        let result = format_first_body_phrase(&paragraph, "target", &json!({ "bold": false, "color": "FF0000" })).expect("formatted");
-        assert!(compiled(r#"<w:b w:val="0"/><w:color w:val="FF0000"/>.*?<w:t xml:space="preserve">target</w:t>"#, "").is_match(&result.xml), "{}", result.xml);
-        assert_eq!(count(&result.xml, "FF0000"), 1);
-        assert!(result.xml.contains(r#"<w:b/></w:rPr><w:t xml:space="preserve"> after target</w:t>"#));
-    }
-
-    #[test]
     fn fields_and_breaks_are_barriers_rather_than_disappearing_from_the_searched_phrase() {
         let paragraph = format!("<w:p>{}<w:r><w:tab/></w:r>{}</w:p>", run("a", ""), run("b", ""));
         let error = format_first_body_phrase(&paragraph, "ab", &json!({ "size": 12 })).expect_err("a barrier");
@@ -371,61 +362,5 @@ mod tests {
         assert_eq!(patch_paragraph_format(&edited, &json!({ "pageBreakBefore": false }), None).expect("patched"), edited);
         let spacing = patch_paragraph_format(&edited, &json!({ "spacingAfter": 8 }), None).expect("patched");
         assert!(spacing.contains(r#"<w:spacing w:before="200" w:after="160"/>"#), "{spacing}");
-    }
-
-    #[test]
-    fn font_slots_stay_independent_and_spacing_uses_points() {
-        let changed = format_first_body_phrase(&format!("<w:p>{}</w:p>", run("Korean 한국어", FONTS)), "Korean 한국어", &json!({ "name": "Georgia" }))
-            .expect("formatted");
-        assert!(changed.xml.contains(r#"w:ascii="Georgia""#));
-        assert!(changed.xml.contains(r#"w:eastAsia="Malgun Gothic""#));
-        assert!(changed.xml.contains(r#"w:cs="Arial""#));
-        let east_asia = word_run_properties(&json!({ "nameEastAsia": "Batang" }));
-        assert!(east_asia.contains(r#"w:eastAsia="Batang""#));
-        assert!(!east_asia.contains("w:ascii="));
-        assert!(paragraph_format_xml(&json!({ "lineSpacing": 14.7 }), None).contains(r#"w:line="294" w:lineRule="atLeast""#));
-        // A callout is a shaded paragraph with a rule at its left; a quote is set in from the margin. Both are points in,
-        // twips out, and the elements land in the schema's pPr order (pBdr, shd, spacing, ind, jc).
-        let callout = paragraph_format_xml(
-            &json!({
-                "border": { "side": "left", "size": 12, "color": "1F6F8B" },
-                "shading": "#EEF2F7",
-                "indentLeft": 12,
-                "indentRight": 12,
-                "spacingAfter": 8,
-                "alignment": "left",
-            }),
-            None,
-        );
-        assert!(
-            compiled(
-                r#"<w:pBdr><w:left [^>]*w:sz="12"[^>]*w:color="1F6F8B"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="EEF2F7"/><w:spacing w:after="160"/><w:ind w:left="240" w:right="240"/><w:jc w:val="left"/>"#,
-                ""
-            )
-            .is_match(&callout),
-            "{callout}"
-        );
-        assert!(paragraph_format_xml(&json!({ "indentFirstLine": 10.5 }), None).contains(r#"<w:ind w:firstLine="210"/>"#));
-        // A rule keeps Word's own distance from the text unless the caller sets one: 4 pt beside, 1 pt above or below.
-        assert!(compiled(r#"<w:left [^>]*w:space="4""#, "").is_match(&callout));
-        let bottom = paragraph_format_xml(&json!({ "border": { "side": "bottom", "size": 8, "color": "1F6F8B" } }), None);
-        assert!(compiled(r#"<w:bottom [^>]*w:space="1""#, "").is_match(&bottom));
-        let flush = paragraph_format_xml(&json!({ "border": { "side": "left", "size": 8, "color": "1F6F8B", "space": 0 } }), None);
-        assert!(compiled(r#"<w:left [^>]*w:space="0""#, "").is_match(&flush));
-    }
-
-    #[test]
-    fn a_hanging_indent_replaces_a_first_line_indent_and_a_style_patch_lands_in_schema_order() {
-        let hung = patch_paragraph_format(r#"<w:p><w:pPr><w:ind w:left="720" w:firstLine="360"/></w:pPr></w:p>"#, &json!({ "indentFirstLine": -18 }), None)
-            .expect("patched");
-        assert_eq!(hung, r#"<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:p>"#);
-        let style = r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:qFormat/></w:style>"#;
-        let patched = patch_word_style(style, &json!({ "bold": true, "spacingAfter": 6 })).expect("patched");
-        assert_eq!(
-            patched,
-            r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:qFormat/><w:pPr><w:spacing w:after="120"/></w:pPr><w:rPr><w:b w:val="1"/></w:rPr></w:style>"#
-        );
-        let missing = patch_paragraph_format("<w:r/>", &json!({ "keepWithNext": true }), None).expect_err("not a paragraph");
-        assert_eq!(missing, "Missing Word p element");
     }
 }

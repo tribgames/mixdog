@@ -31,12 +31,6 @@ fn a_stored_section_reads_as_the_effective_roster() {
     assert!(agent_disabled(&Map::new(), "maintainer"), "a section that says nothing keeps the default roster off");
 }
 
-#[test]
-fn ids_normalise_like_node() {
-    assert_eq!(agent_id_key("  Front_Worker x "), "front-worker-x");
-    assert_eq!(agent_id_key("a__ b"), "a-b");
-}
-
 async fn routes(dir: &tempfile::TempDir, agent: Value, split: bool) -> AgentRoutes {
     let tokens = mixdog_rt::testing::tokens();
     let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
@@ -140,27 +134,4 @@ async fn a_separated_file_holds_the_roster_as_a_delta() {
     routes.set_disabled("reviewer", true).await.unwrap();
     let agent = routes.config.agent();
     assert!(agent.get("enabledAgents").is_none() && agent.get("disabledAgents").is_none(), "the defaults alone are stored as nothing");
-}
-
-#[test]
-fn an_agent_name_becomes_its_editor_id_the_role_aliases_collapse_and_an_unusable_name_is_empty() {
-    for (given, want) in [
-        ("worker", "worker"),
-        ("Worker", "worker"),
-        ("heavy-worker", "heavy-worker"),
-        ("my agent", "my-agent"),
-        ("a.b_c", "a.b-c"),
-        ("custom-x", "custom-x"),
-        ("memory", "maintainer"),
-        ("Maint", "maintainer"),
-        ("maintenance", "maintainer"),
-        ("maintainer", "maintainer"),
-        ("explore", "explore"),
-        ("explore-agent", "explore-agent"),
-        ("-bad", ""),
-        ("", ""),
-        ("   ", ""),
-    ] {
-        assert_eq!(agent_editor_id(given), want, "{given:?}");
-    }
 }

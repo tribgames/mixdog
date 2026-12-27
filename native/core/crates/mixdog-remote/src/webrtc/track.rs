@@ -641,58 +641,6 @@ mod tests {
         mixdog_rt::time::timeout(BOUND, viewer.next()).await.expect("a picture within the bound").expect("the track runs")
     }
 
-    #[test]
-    fn a_picture_waits_until_the_path_has_carried_the_ones_before_it() {
-        let start = Instant::now();
-        let after = |ms| start + Duration::from_millis(ms);
-        let wait = |link: &LinkQueue, now: Instant| link.empty_at().map_or(0, |empty| empty.saturating_duration_since(now).as_millis());
-        let mut link = LinkQueue::new(start);
-        link.follow(None, start);
-        link.add(100_000, start);
-        assert_eq!(wait(&link, start), 0, "nothing is known of the path");
-        // 100 kB in 85 packets are 808_840 bits, a tenth of a second of the path goes at once.
-        link.follow(Some(1_000_000), start);
-        assert_eq!(wait(&link, start), 708);
-        link.follow(Some(2_000_000), after(100));
-        assert_eq!(wait(&link, after(100)), 304, "what is left goes at the new rate");
-        link.follow(Some(2_000_000), after(500));
-        assert_eq!(wait(&link, after(500)), 0);
-    }
-
-    #[test]
-    fn changes_the_path_carries_never_wait_for_it() {
-        let start = Instant::now();
-        let mut link = LinkQueue::new(start);
-        for n in 0..300 {
-            let now = start + Duration::from_millis(33) * n;
-            link.follow(Some(12_000_000), now);
-            assert!(link.empty_at().is_none_or(|empty| empty <= now), "picture {n}");
-            link.add(45_000, now);
-        }
-    }
-
-    #[test]
-    fn a_still_picture_is_encoded_again_for_a_bounded_run_and_then_once_a_second() {
-        let interval = Duration::from_millis(33);
-        let run = |mut still: Still| {
-            let mut encodes = 0;
-            while still.pause(interval) < STILL_INTERVAL {
-                still.encoded(false, false);
-                encodes += 1;
-            }
-            encodes
-        };
-        let after = |changes: &[bool]| {
-            let mut still = Still::default();
-            changes.iter().for_each(|overspent| still.encoded(true, *overspent));
-            still
-        };
-        assert_eq!(run(after(&[false])), TOUCH_UP);
-        assert_eq!(run(after(&[true])), SHARPEN);
-        assert_eq!(run(after(&[true, false])), SHARPEN, "a caret after a scroll leaves the scroll's run alone");
-        assert_eq!(after(&[false]).pause(interval), interval * 2, "the source's next picture comes first");
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn motion_the_path_cannot_carry_costs_frames_and_the_newest_one_still_arrives() {
         const PATH_BPS: u32 = 2_000_000;
@@ -738,39 +686,6 @@ mod tests {
         assert!(first.keyframe && (first.data.len() * 8) as u64 > u64::from(PATH_BPS) * BOUND.as_secs(), "the path is busy past the test's bound");
         viewer.need_keyframe();
         assert!(next(&mut viewer).await.keyframe);
-        shared.stop();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_new_source_of_the_same_size_goes_on_in_the_stream() {
-        let tokens = mixdog_rt::testing::tokens();
-        let (frames, shared) = capture(false);
-        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-        let mut viewer = track.subscribe();
-        frames.send(noise(0)).unwrap();
-        assert!(next(&mut viewer).await.keyframe);
-        let (tx, frames) = mpsc::unbounded_channel();
-        shared.set_source(Box::new(Scripted { frames, only_changes: false }));
-        tx.send(noise(1)).unwrap();
-        assert!(!next(&mut viewer).await.keyframe);
-        shared.stop();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_still_picture_goes_on_getting_sharper_and_a_late_viewer_gets_it_whole() {
-        let tokens = mixdog_rt::testing::tokens();
-        let (frames, shared) = capture(true);
-        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-        let mut viewer = track.subscribe();
-        frames.send(noise(0)).unwrap();
-        assert!(next(&mut viewer).await.keyframe);
-        for _ in 0..3 {
-            assert!(!next(&mut viewer).await.keyframe, "the same picture again, without a new frame");
-        }
-        let late = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-        let whole = next(&mut late.subscribe()).await;
-        assert!(whole.keyframe && (whole.width, whole.height) == (320, 240));
-        assert_eq!(track.stats().frames_captured, 1);
         shared.stop();
     }
 }

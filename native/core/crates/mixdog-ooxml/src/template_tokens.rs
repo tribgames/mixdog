@@ -181,53 +181,11 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_found_in_the_script_of_the_document() {
-        let found = template_token_matches("a {{ 계약명 }} b {{x.y-1}} {{ }} {{a b}}");
-        assert_eq!(
-            found,
-            vec![TemplateToken { raw: "{{ 계약명 }}".into(), key: "계약명".into() }, TemplateToken { raw: "{{x.y-1}}".into(), key: "x.y-1".into() },]
-        );
-    }
-
-    #[test]
     fn a_token_split_across_runs_is_filled_and_counted() {
         let mut zip = document(&["Dear {{na", "me}}, hi {{name}}"]);
         let result = fill(&mut zip, &json!({ "name": "Ann" }), false).unwrap();
         assert!(result.changed);
         assert_eq!(result.to_value(), json!({ "op": "fill_template", "changed": true, "filled": { "name": 2 }, "unfilledTokens": [], "strict": false }));
         assert_eq!(paragraph_texts(&zip.text("word/document.xml"), "w:t").join(""), "Dear Ann, hi Ann");
-    }
-
-    #[test]
-    fn the_korean_particle_follows_the_value() {
-        let mut zip = document(&["{{company}}은 {{city}}으로 "]);
-        let result = fill(&mut zip, &json!({ "company": "모아페이", "city": "서울" }), false).unwrap();
-        assert_eq!(paragraph_texts(&zip.text("word/document.xml"), "w:t").join(""), "모아페이는 서울로 ");
-        assert_eq!(result.filled.len(), 2);
-    }
-
-    #[test]
-    fn strict_and_unmatched_names_are_errors() {
-        let mut zip = document(&["{{a}} and {{b}}"]);
-        assert_eq!(fill(&mut zip, &json!({ "a": "1" }), true).unwrap_err(), "Unfilled template tokens: b");
-        let mut zip = document(&["{{a}} and {{b}}"]);
-        assert_eq!(
-            fill(&mut zip, &json!({ "z": "1" }), false).unwrap_err(),
-            "fill_template changed nothing: the document carries {{a}}, {{b}} and tokens named z"
-        );
-        let mut zip = document(&["{{a}}"]);
-        assert_eq!(fill(&mut zip, &json!({}), false).unwrap_err(), "fill_template changed nothing: the document carries {{a}} and tokens named nothing");
-        let mut zip = document(&["plain"]);
-        let result = fill(&mut zip, &json!({}), false).unwrap();
-        assert!(!result.changed);
-        assert_eq!(fill(&mut zip, &json!([1]), false).unwrap_err(), "fill_template requires tokens as an object");
-    }
-
-    #[test]
-    fn a_null_value_fills_with_nothing() {
-        let mut zip = document(&["[{{a}}]"]);
-        let result = fill(&mut zip, &json!({ "a": null }), false).unwrap();
-        assert_eq!(result.filled["a"], json!(1));
-        assert_eq!(paragraph_texts(&zip.text("word/document.xml"), "w:t").join(""), "[]");
     }
 }

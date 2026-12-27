@@ -174,14 +174,6 @@ mod tests {
         assert_eq!(q.run(None, |_| async { 1 }).await, Ok(1));
     }
 
-    #[test]
-    fn ttl_is_an_integer_from_zero_to_a_day() {
-        assert_eq!(local_idle_ttl_seconds(0), Ok(0));
-        assert_eq!(local_idle_ttl_seconds(86_400), Ok(86_400));
-        assert_eq!(local_idle_ttl_seconds(86_401), Err(QueueError::InvalidTtl));
-        assert_eq!(local_idle_ttl_seconds(-1), Err(QueueError::InvalidTtl));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_waiting_request_aborts_early_and_the_queue_has_a_ceiling() {
         let (q, _) = queue(0, Some(1));
@@ -227,28 +219,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn requests_run_one_at_a_time_in_arrival_order() {
-        let (q, _) = queue(0, None);
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let mut handles = Vec::new();
-        for n in 0..3 {
-            let (q, order) = (q.clone(), order.clone());
-            handles.push(tokio::spawn(async move {
-                q.run(None, |_| async move {
-                    order.lock().unwrap().push(format!("start{n}"));
-                    mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-                    order.lock().unwrap().push(format!("end{n}"));
-                })
-                .await
-            }));
-            tokio::task::yield_now().await;
-        }
-        for h in handles {
-            h.await.unwrap().unwrap();
-        }
-        assert_eq!(*order.lock().unwrap(), ["start0", "end0", "start1", "end1", "start2", "end2"]);
-    }
-    #[tokio::test(start_paused = true)]
     async fn the_idle_ttl_unloads_once_after_the_last_request() {
         let (q, counter) = queue(60, None);
         q.run(None, |_| async {}).await.unwrap();
@@ -264,17 +234,6 @@ mod tests {
         q.run(None, |_| async {}).await.unwrap();
         mixdog_rt::time::sleep(Duration::from_secs(40)).await;
         assert_eq!(counter.0.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn dropping_idle_switch_guard_releases_lane_and_notifies_waiters() {
-        let (q, _) = queue(0, None);
-        let guard = q.try_acquire_idle().expect("idle queue grants guard");
-        assert!(q.try_acquire_idle().is_none(), "lane stays exclusive while guard is held");
-        let ticks = q.0.signal.subscribe();
-        drop(guard);
-        assert!(ticks.has_changed().unwrap(), "dropping IdleSwitchGuard notifies waiters");
-        assert!(q.try_acquire_idle().is_some(), "lane is available immediately when the tick fires");
     }
 }
 

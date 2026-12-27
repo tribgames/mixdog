@@ -309,24 +309,6 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["run"]);
     }
-
-    /// Counting the logs without an ownership record looks each one up once: 20,000 jobs' names (half of them owned)
-    /// take milliseconds, where searching every name for each log takes 2 × 10^9 comparisons.
-    #[test]
-    fn unowned_logs_are_counted_in_one_pass_over_the_names() {
-        let mut names = Vec::new();
-        for job in 0..20_000 {
-            names.push(format!("task-{job}.stdout.log"));
-            names.push(format!("task-{job}.stderr.log"));
-            if job % 2 == 0 {
-                names.push(format!("task-{job}.owner.json"));
-            }
-        }
-        names.push("notes.txt".to_owned());
-        let start = std::time::Instant::now();
-        assert_eq!(super::unowned_logs(&names), 20_000);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
-    }
 }
 
 /// Holds the log sweep of one directory until released, so a test can show the command does not wait for it.

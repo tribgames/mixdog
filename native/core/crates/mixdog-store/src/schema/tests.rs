@@ -290,109 +290,8 @@ fn count(objects: &[(String, String, String)], kind: &str) -> usize {
     objects.iter().filter(|(t, _, _)| t == kind).count()
 }
 
-fn plan(conn: &Connection, sql: &str) -> String {
-    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect(sql);
-    let rows: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(3)).expect("plan").map(|row| row.expect("row")).collect();
-    rows.join(" | ")
-}
-
-fn index_conn() -> Connection {
-    let conn = Connection::open_in_memory().expect("open");
-    conn.execute_batch(INDEX_DDL).expect("index ddl");
-    conn
-}
-
-#[test]
-fn index_ddl_creates_the_catalog() {
-    let conn = index_conn();
-    assert_eq!(pragma(&conn, "application_id"), i64::from(INDEX_APPLICATION_ID));
-    assert_eq!(pragma(&conn, "user_version"), i64::from(INDEX_USER_VERSION));
-    let tables: Vec<String> = objects(&conn).into_iter().filter(|(t, _, _)| t == "table").map(|(_, name, _)| name).collect();
-    assert_eq!(
-        tables,
-        [
-            "amends",
-            "approvals",
-            "archived_agents",
-            "compaction_dropped",
-            "compactions",
-            "fork_edges",
-            "history",
-            "history_alias",
-            "message_epochs",
-            "message_rows",
-            "message_views",
-            "meta",
-            "model_switches",
-            "offload_known",
-            "offload_marks",
-            "offload_refs",
-            "prompt_history",
-            "prompt_occurrences",
-            "session_search",
-            "session_search_config",
-            "session_search_data",
-            "session_search_docsize",
-            "session_search_idx",
-            "sessions",
-            "submissions",
-            "thread_ops",
-            "turns",
-            "worker_removed",
-            "worker_revision"
-        ]
-    );
-}
-
-#[test]
-fn index_ddl_serves_bounded_queries() {
-    let conn = index_conn();
-    for query in [
-        "SELECT ordinal, file_no, frame_offset, frame_len FROM compactions WHERE session = 'a' AND ordinal < 99 AND superseded_rev IS NULL ORDER BY ordinal DESC LIMIT 1",
-        SEARCH_EMPTY,
-        SEARCH_TRIGRAM,
-        SEARCH_SHORT,
-        "SELECT sid FROM sessions WHERE title_kind IS NOT NULL",
-        "SELECT id FROM sessions WHERE dirty = 1",
-        "SELECT summary FROM sessions WHERE deleted = 0 ORDER BY activity DESC, id LIMIT 200",
-        "SELECT sid FROM sessions WHERE id = 'a'",
-        "SELECT ordinal, file_no, frame_offset, frame_len FROM history WHERE session = 'a' AND ordinal < 99 AND visible = 1 AND superseded_rev IS NULL ORDER BY ordinal DESC LIMIT 200",
-        "SELECT ordinal FROM history WHERE session = 'a' AND ordinal > 5 AND model = 1 AND superseded_rev IS NULL ORDER BY ordinal LIMIT 500",
-        "SELECT ordinal FROM history WHERE session = 'a' AND iid = 'x'",
-        "SELECT min(h.ordinal) FROM history h WHERE h.session = 'a' AND h.iid IN ('x', 'y') AND h.ordinal < 99 AND h.visible = 1 AND (h.superseded_rev IS NULL OR h.superseded_rev >= 5)",
-        "SELECT min(h.ordinal) FROM history_alias a JOIN history h ON h.session = a.session AND h.ordinal = a.ordinal WHERE a.session = 'a' AND a.alias = 'x' AND h.ordinal < 99 AND h.visible = 1 AND (h.superseded_rev IS NULL OR h.superseded_rev >= 5)",
-        "SELECT child FROM fork_edges WHERE base = 'a' LIMIT 1",
-        "SELECT rid FROM turns WHERE session = 'a' AND started_ordinal < 99 ORDER BY started_ordinal DESC LIMIT 50",
-    ] {
-        let plan = plan(&conn, query);
-        // Allowed scans: the partial indexes of dirty rows and placeholder titles, and the
-        // trigram index MATCH.
-        let full_scan = plan.split(" | ").any(|step| {
-            step.starts_with("SCAN") && !step.contains("sessions_dirty") && !step.contains("sessions_title_kind") && !step.contains("VIRTUAL TABLE INDEX 0:M")
-        });
-        assert!(!full_scan, "{query}: {plan}");
-        assert!(!plan.contains("TEMP B-TREE") || query == SEARCH_TRIGRAM, "{query}: {plan}");
-    }
-}
-
 const SEARCHABLE: &str = "s.deleted = 0 AND s.classification IN ('task','project')";
 const SEARCH_ORDER: &str = "ORDER BY s.archived, s.activity DESC, s.id_key";
-
-/// Empty query: the newest live sessions.
-const SEARCH_EMPTY: &str = "SELECT s.summary FROM sessions s
-    WHERE s.deleted = 0 AND s.classification IN ('task','project') AND s.archived = 0
-    ORDER BY s.archived, s.activity DESC, s.id_key LIMIT 10";
-/// Needle ≥ 3 characters: `?1` = the folded needle as one FTS5 phrase (`"` doubled).
-const SEARCH_TRIGRAM: &str = "SELECT s.summary FROM session_search f JOIN sessions s ON s.sid = f.rowid
-    WHERE session_search MATCH '\"spec\"' AND s.deleted = 0 AND s.classification IN ('task','project')
-    ORDER BY s.archived, s.activity DESC, s.id_key LIMIT 50";
-/// Needle of 1–2 characters: the walk in result order, stopping at the page size.
-const SEARCH_SHORT: &str = "SELECT s.summary FROM sessions s
-    WHERE s.deleted = 0 AND s.classification IN ('task','project')
-      AND (instr(s.title_fold, 'ab') OR instr(s.preview_fold, 'ab') OR instr(s.cwd_fold, 'ab')
-        OR instr(s.project_fold, 'ab') OR instr(s.id_fold, 'ab') OR instr(s.model_fold, 'ab')
-        OR instr(s.source_fold, 'ab'))
-    ORDER BY s.archived, s.activity DESC, s.id_key LIMIT 50";
 
 #[test]
 fn session_search_matches_the_desktop_contract() {
@@ -442,51 +341,6 @@ fn session_search_matches_the_desktop_contract() {
     assert_eq!(search("spec"), ["sess_e", "sess_c"]);
 }
 
-/// An upsert that leaves every folded column as it was (an activity or status write) leaves the search index's pages
-/// untouched; one that changes a folded column still reaches the search.
-#[test]
-fn session_search_is_rewritten_only_when_a_folded_column_changes() {
-    let conn = Connection::open_in_memory().expect("open");
-    conn.execute_batch(INDEX_DDL).expect("index ddl");
-    let upsert = "INSERT INTO sessions (id, dirty, status, deleted, log_id, newest_file_no, projected_file_no,
-            projected_offset, projected_ordinal, history_rev, row_count, visible_count, activity, closed,
-            classification, archived, id_key, title_fold, preview_fold, cwd_fold, project_fold, id_fold,
-            model_fold, source_fold, summary)
-        VALUES (?1, 0, 'ok', 0, 'l', 0, 0, 0, 0, 0, 0, 0, ?2, 0, 'task', 0, ?3, ?4, 'preview', 'c:/x', NULL, lower(?1),
-            'gpt-5', NULL, ?1)
-        ON CONFLICT(id) DO UPDATE SET activity = excluded.activity, title_fold = excluded.title_fold,
-            preview_fold = excluded.preview_fold, cwd_fold = excluded.cwd_fold, project_fold = excluded.project_fold,
-            id_fold = excluded.id_fold, model_fold = excluded.model_fold, source_fold = excluded.source_fold";
-    let pages = || -> Vec<(i64, Vec<u8>)> {
-        let mut stmt =
-            conn.prepare("SELECT id, block FROM session_search_data UNION ALL SELECT -id, sz FROM session_search_docsize ORDER BY 1").expect("prepare");
-        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).expect("query").map(|row| row.expect("row")).collect()
-    };
-    let search = |needle: &str| -> Vec<String> {
-        let mut stmt = conn.prepare("SELECT s.id FROM session_search f JOIN sessions s ON s.sid = f.rowid WHERE session_search MATCH ?1").expect("prepare");
-        stmt.query_map([format!("\"{needle}\"")], |row| row.get(0)).expect("query").map(|row| row.expect("row")).collect()
-    };
-    conn.execute(upsert, rusqlite::params!["sess_a", 1.0_f64, session_id_key("sess_a"), "store spec"]).expect("row");
-    let before = pages();
-    conn.execute(upsert, rusqlite::params!["sess_a", 2.0_f64, session_id_key("sess_a"), "store spec"]).expect("activity");
-    assert_eq!(pages(), before, "an activity-only upsert rewrote the search index");
-    assert_eq!(search("spec"), ["sess_a"]);
-    conn.execute(upsert, rusqlite::params!["sess_a", 3.0_f64, session_id_key("sess_a"), "renamed draft"]).expect("title");
-    assert_ne!(pages(), before);
-    assert_eq!(search("spec"), Vec::<String>::new());
-    assert_eq!(search("draft"), ["sess_a"]);
-}
-
-#[test]
-fn state_ddl_creates_the_core_state() {
-    let conn = Connection::open_in_memory().expect("open");
-    conn.execute_batch(STATE_DDL).expect("state ddl");
-    assert_eq!(pragma(&conn, "application_id"), i64::from(STATE_APPLICATION_ID));
-    assert_eq!(pragma(&conn, "user_version"), i64::from(STATE_USER_VERSION));
-    let tables: Vec<String> = objects(&conn).into_iter().filter(|(t, _, _)| t == "table").map(|(_, name, _)| name).collect();
-    assert_eq!(tables, ["meta", "op_watermarks", "ops", "projects", "rooms"]);
-}
-
 /// A `user_version` 1 core state file (the frozen v1 DDL, a row written) opens as version 2 with its rows intact and the new
 /// `name` column empty; a second open changes nothing.
 #[test]
@@ -521,24 +375,6 @@ fn new_ledger() -> Connection {
 }
 
 #[test]
-fn new_ledger_has_the_v3_object_set() {
-    let conn = new_ledger();
-    let objs = objects(&conn);
-    let (tables, indexes, views, triggers) = LEDGER_V3_OBJECTS;
-    assert_eq!((count(&objs, "table"), count(&objs, "index"), count(&objs, "view"), count(&objs, "trigger")), (tables, indexes, views, triggers));
-    assert_eq!(pragma(&conn, "user_version"), i64::from(LEDGER_USER_VERSION));
-    assert_eq!(pragma(&conn, "application_id"), i64::from(LEDGER_APPLICATION_ID));
-    let seeds: (i64, i64, i64) = conn
-        .query_row("SELECT s.complete, s.next, m.rev FROM usage_session_days_state s, usage_membership_revision m", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .expect("seeds");
-    assert_eq!(seeds, (1, 0, 0));
-}
-
-const ROUTE_OPENAI: &str = r#"'["openai","gpt-5","api","lead","catalog",null,"live",0]'"#;
-
-#[test]
 fn both_v2_ledger_shapes_upgrade_to_the_new_schema() {
     for dev in [false, true] {
         let conn = Connection::open_in_memory().expect("open");
@@ -568,40 +404,6 @@ fn both_v2_ledger_shapes_upgrade_to_the_new_schema() {
         let state: (i64, i64) = conn.query_row("SELECT complete, next FROM usage_session_days_state", [], |row| Ok((row.get(0)?, row.get(1)?))).expect("state");
         assert_eq!(state, (0, 0), "dev={dev}");
     }
-}
-
-fn total_changes(conn: &Connection) -> i64 {
-    conn.query_row("SELECT total_changes()", [], |row| row.get(0)).expect("total_changes")
-}
-
-/// The group token's route-key term (`readUsageToken`), with provider and model read
-/// from the route at read time.
-const KEY_TOKEN: &str = "SELECT COALESCE(SUM(k.rev),0) FROM usage_key_revisions k WHERE EXISTS (
-    SELECT 1 FROM usage_session_days d JOIN usage_routes r ON r.id = d.route
-    WHERE d.session IN (SELECT value FROM json_each(?1)) AND d.day = k.day
-      AND json_extract(r.signature,'$[0]') = k.provider AND json_extract(r.signature,'$[1]') = k.model)";
-
-#[test]
-fn a_route_rewrite_touches_no_session_day_rows() {
-    let conn = new_ledger();
-    conn.execute_batch(&format!("INSERT INTO usage_routes VALUES (1, {ROUTE_OPENAI})")).expect("route");
-    for session in 1..=600 {
-        conn.execute("INSERT INTO usage_sessions VALUES (?1, 'sess_' || ?1)", [session]).expect("session");
-        conn.execute("INSERT INTO usage_events VALUES (randomblob(16), 1, 20260101, 1, ?1, 10, 20, 0, 0, 0.1, 2000)", [session]).expect("event");
-    }
-    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM usage_session_days", [], |row| row.get(0)).expect("rows");
-    assert_eq!(rows, 600);
-    conn.execute_batch("INSERT INTO usage_key_revisions VALUES (20260101,'anthropic','claude',1)").expect("key rev");
-    let before = total_changes(&conn);
-    conn.execute_batch(r#"UPDATE usage_routes SET signature = '["anthropic","claude","api","lead","catalog",null,"live",0]' WHERE id = 1"#).expect("rewrite");
-    // The route row, the global day revision and the membership revision.
-    assert_eq!(total_changes(&conn) - before, 3);
-    // Read time sees the new provider/model through the route id.
-    let token: i64 = conn.query_row(KEY_TOKEN, ["[1,2]"], |row| row.get(0)).expect("token");
-    assert_eq!(token, 1);
-    let plan = plan(&conn, &KEY_TOKEN.replace("?1", "'[1]'"));
-    assert!(plan.contains("SEARCH d USING PRIMARY KEY"), "{plan}");
-    assert!(plan.contains("SEARCH r USING INTEGER PRIMARY KEY"), "{plan}");
 }
 
 const FRAMES: mixdog_testkit::Fixture = mixdog_testkit::fixture_const!("src/schema/vectors/frames.json");

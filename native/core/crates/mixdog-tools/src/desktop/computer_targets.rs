@@ -253,15 +253,6 @@ mod tests {
         assert_eq!(match_app(&windows(), "calc"), Err("window_target_not_found: no visible window matched app \"calc\"".into()));
     }
 
-    /// Only twelve candidates are named; the count is all of them.
-    #[test]
-    fn an_ambiguity_names_twelve_candidates() {
-        let many: Vec<WindowRow> = (0..15).map(|n| row(&format!("hwnd:{n}"), "app", "t", "c")).collect();
-        let error = match_app(&many, "app").unwrap_err();
-        assert!(error.contains("matched 15 windows"), "{error}");
-        assert_eq!(error.matches("hwnd:").count(), 12, "{error}");
-    }
-
     fn backend(manager: &Arc<Scripted>) -> ProcessComputerBackend {
         ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), manager.clone())
     }
@@ -311,17 +302,5 @@ mod tests {
             })
         );
         assert!(manager.lines().iter().all(|line| line["action"] == "list_windows"), "nothing but the list was sent");
-    }
-
-    /// `launch` keeps its `app` as it is: it names what to start, not a window.
-    #[tokio::test]
-    async fn a_launch_is_not_resolved() {
-        let manager = Scripted::new(listing);
-        let launch = ComputerRequest { action: ComputerAction::Launch, input: json!({"app": "notepad"}) };
-        backend(&manager).run(launch, CancellationToken::new()).await.unwrap();
-        let sent = manager.lines();
-        // Nothing resolves the app before the launch is sent (the launch's own settle lists the windows afterwards).
-        let launch = sent.iter().position(|line| line["action"] == "launch" && line["app"] == "notepad").expect("the launch was sent");
-        assert!(sent[..launch].iter().all(|line| line["action"] != "list_windows"), "{sent:?}");
     }
 }

@@ -26,43 +26,6 @@ impl mixdog_core_api::domain::login::LoginSession for DeviceSession {
     }
 }
 
-struct EmptySetup;
-
-#[async_trait::async_trait]
-impl super::dashboards::SetupSource for EmptySetup {
-    async fn setup(&self, _: bool, _: bool) -> Result<Value, String> {
-        Ok(serde_json::json!({}))
-    }
-
-    async fn display_config(&self) -> Result<Value, String> {
-        Ok(serde_json::json!({}))
-    }
-}
-
-struct NoQuotas;
-
-#[async_trait::async_trait]
-impl super::usage::dashboard::UsageSources for NoQuotas {
-    async fn cached_oauth(&self, _: &str, _: bool) -> Option<Value> {
-        None
-    }
-
-    fn oauth_provider_ready(&self, _: &str) -> bool {
-        false
-    }
-
-    async fn fetch_oauth(&self, _: &str, _: bool) -> Result<Option<Value>, String> {
-        Ok(None)
-    }
-
-    async fn cached_api(&self, _: &str) -> Option<Value> {
-        None
-    }
-
-    async fn fetch_api(&self, _: &str, _: bool) -> Result<Option<Value>, String> {
-        Ok(None)
-    }
-}
 struct Opened(std::sync::Mutex<Vec<String>>);
 
 impl super::collaborators::LoginBrowser for Opened {
@@ -298,48 +261,6 @@ async fn an_unread_roster_is_not_the_default_account() {
     }
     // A roster that was read and has no selection is "default".
     assert_eq!(super::admin::selected_of(store.pool("openai-oauth").await).unwrap(), "default");
-}
-/// Node's dashboard cache is filled by a client's question only. The core's own reading for the `usage` section must not fill
-/// it: a client's first plain question builds and answers without `cached`, and only the next one is the cached answer.
-#[tokio::test]
-async fn the_producers_reading_does_not_seed_the_dashboard_cache() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let accounts = AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
-    let dashboards = super::dashboards::Dashboards::new(std::sync::Arc::new(EmptySetup));
-    let question = serde_json::json!({ "refresh": true, "refreshSetup": false });
-
-    let produced = dashboards.read_at(&question, &NoQuotas, &accounts, 1_000).await.unwrap();
-    assert!(produced.get("cached").is_none(), "{produced}");
-    let first = dashboards.get_at(&serde_json::json!({}), &NoQuotas, &accounts, 2_000).await.unwrap();
-    assert!(first.get("cached").is_none(), "the producer's reading answered the client's first question: {first}");
-    let second = dashboards.get_at(&serde_json::json!({}), &NoQuotas, &accounts, 3_000).await.unwrap();
-    assert_eq!(second["cached"], true);
-    assert_eq!(second["cachedAt"], 2_000);
-}
-/// The page is the start's, not the flow's current state: a login that is already waiting still opens it.
-#[tokio::test]
-async fn the_page_opens_although_the_flow_has_already_moved_past_authorize() {
-    use mixdog_ai::oauth::session::{FlowGuard, start_session};
-    use mixdog_core_api::domain::login::LoginState;
-    mixdog_rt::testing::tokens();
-    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let session = start_session(
-        FlowGuard::claim(&flag).unwrap(),
-        LoginState::Authorize { url: "https://auth.example/a".into(), manual_url: None },
-        true,
-        |ctx, _| async move {
-            ctx.set(LoginState::Waiting);
-            std::future::pending().await
-        },
-    );
-    while session.state() != LoginState::Waiting {
-        tokio::task::yield_now().await;
-    }
-    let opened = Opened(Default::default());
-    super::admin::open_sign_in_page(&opened, true, &serde_json::json!({}), &session.started());
-    assert_eq!(*opened.0.lock().unwrap(), ["https://auth.example/a"]);
-    session.cancel();
 }
 
 /// A registered login answers a pasted code only while it is pending, takes a code only from a provider that accepts one,

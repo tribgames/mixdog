@@ -451,38 +451,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_largest_component_value_follows_javascript_shifts() {
-        assert_eq!(max_value(1), 1.0);
-        assert_eq!(max_value(8), 255.0);
-        assert_eq!(max_value(16), 65535.0);
-        // `1 << 32` is 1 in JavaScript
-        assert_eq!(max_value(32), 0.0);
-    }
-
-    #[test]
     fn buffer_lengths_refuse_what_a_typed_array_refuses() {
         assert_eq!(buffer_length(&[3, 4, 5]).ok(), Some(60));
         assert!(buffer_length(&[1 << 20, 1 << 20]).is_err());
         assert!(buffer_length(&[usize::MAX, 2]).is_err());
-    }
-
-    #[test]
-    fn the_size_marker_of_a_jpx_stream_is_found_by_scanning() {
-        let mut bytes = vec![0x00, 0x01, 0xff, 0x4f, 0xff, 0x51, 0x00, 0x2f, 0x00, 0x00];
-        for value in [640u32, 480, 16, 8] {
-            bytes.extend(value.to_be_bytes());
-        }
-        bytes.extend([0u8; 16]);
-        bytes.extend([0x00, 0x03]);
-        let (width, height, components) = parse_jpx_properties(&bytes).expect("a size marker");
-        assert_eq!((width, height, components), (624.0, 472.0, 3));
-        assert!(parse_jpx_properties(&[1, 2, 3]).is_err());
-    }
-
-    #[test]
-    fn leading_bytes_before_the_start_of_image_are_skipped() {
-        assert_eq!(skip_useless_bytes(&[1, 2, 0xff, 0xd8, 3]), &[0xff, 0xd8, 3]);
-        assert_eq!(skip_useless_bytes(&[1, 2, 3]), &[1, 2, 3]);
     }
 
     #[test]

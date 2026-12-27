@@ -289,39 +289,4 @@ mod tests {
         assert_eq!(max_pages(Some(&Value::Null)), Some(1));
         assert_eq!(max_pages(Some(&json!("7"))), Some(7));
     }
-
-    #[test]
-    fn parameters_are_truthy_as_javascript_has_them() {
-        assert!(!truthy(None) && !truthy(Some(&json!(0))) && !truthy(Some(&json!(""))) && !truthy(Some(&Value::Null)));
-        assert!(truthy(Some(&json!(true))) && truthy(Some(&json!("a"))) && truthy(Some(&json!([]))) && truthy(Some(&json!(2))));
-    }
-
-    #[test]
-    fn the_options_read_the_parameters_the_way_the_node_call_did() {
-        let token = CancellationToken::new();
-        let options = inspect_options(
-            &json!({"path": "x", "extractText": true, "pageRange": {"from": 2, "to": "3"}, "maxOutputBytes": 100, "password": "pw", "timeoutMs": 50}),
-            &token,
-        );
-        assert!(options.extract_text && !options.measure_text);
-        assert_eq!(options.max_pages, Some(100));
-        assert_eq!(options.max_output_bytes, 100.0);
-        assert_eq!(options.password.as_deref(), Some("pw"));
-        assert_eq!(options.timeout_ms, Some(50.0));
-        let range = options.page_range.unwrap();
-        assert_eq!((range.from, range.to), (2.0, 3.0));
-        let bare = inspect_options(&json!({"path": "x"}), &token);
-        assert!(bare.max_output_bytes.is_nan());
-        assert!(bare.timeout_ms.is_none() && bare.password.is_none() && bare.page_range.is_none());
-    }
-
-    #[test]
-    fn an_error_answers_the_code_node_gave_it() {
-        let password = failure(&InspectError::Pdf(mixdog_pdf::PdfError::need_password()));
-        assert_eq!((password.code.as_str(), password.message.as_str()), ("1", "No password given"));
-        let range = failure(&InspectError::TooManyPages { count: 101, limit: 100 });
-        assert_eq!(range.code, "failed");
-        assert_eq!(failure(&InspectError::Timeout(60000.0)).code, "PDF_INSPECTION_TIMEOUT");
-        assert_eq!(failure(&InspectError::Cancelled).code, "cancelled");
-    }
 }

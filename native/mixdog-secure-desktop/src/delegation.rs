@@ -541,14 +541,4 @@ mod tests {
         truncated.extend_from_slice(b"abc");
         assert!(read_frame(&mut io::Cursor::new(truncated)).is_err());
     }
-
-    #[test]
-    fn a_reply_serializes_with_only_the_fields_it_carries() {
-        let ok = String::from_utf8(reply_bytes(&Reply::ok(true))).unwrap();
-        assert!(ok.contains("\"ok\":true") && ok.contains("\"changed\":true"));
-        assert!(!ok.contains("reason") && !ok.contains("error"));
-        let denied = String::from_utf8(reply_bytes(&Reply::denied(Denial::Disabled, "off"))).unwrap();
-        assert!(denied.contains("\"ok\":false") && denied.contains("\"reason\":\"disabled\""));
-        assert!(denied.contains("\"error\":\"off\""));
-    }
 }

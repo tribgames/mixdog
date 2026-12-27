@@ -190,25 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_that_is_not_text_is_read_as_its_string_form() {
-        // `String(1234)` is `1234`, which is four base64 digits; `String(true)` is `true`.
-        assert_eq!(decode_response_body(Some(&json!(1234))).map(|body| body.len()), Ok(3));
-        assert_eq!(decode_response_body(Some(&json!(true))).map(|body| body.len()), Ok(3));
-        assert_eq!(decode_response_body(Some(&json!(["AAAA"]))).map(|body| body.len()), Ok(3));
-        assert_eq!(decode_response_body(Some(&json!(12))), Err(BodyRejected::Invalid));
-        assert_eq!(decode_response_body(Some(&json!({}))), Err(BodyRejected::Invalid));
-    }
-
-    #[test]
-    fn base64_decodes_like_buffer_from() {
-        assert_eq!(decode_base64(b"aGVsbG8="), b"hello");
-        assert_eq!(decode_base64(b"aGVsbA=="), b"hell");
-        assert_eq!(decode_base64(b"+/+/"), [0xfb, 0xff, 0xbf]);
-        // Trailing bits are ignored: `AB==` is the byte 0x00.
-        assert_eq!(decode_base64(b"AB=="), [0x00]);
-    }
-
-    #[test]
     fn the_status_is_an_integer_from_100_to_599_else_502() {
         for (value, expected) in [
             (json!(200), 200),

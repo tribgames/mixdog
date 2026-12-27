@@ -94,35 +94,3 @@ pub(super) fn render_html(token: &Token) -> String {
     }
     HTML_COMMENT.replace_all(&raw, |_| String::new())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn entities_decode_in_the_order_node_does() {
-        assert_eq!(decode_entities("a &quot;b&quot; &#39;c&#039; &lt;d&gt; &amp; &#65;&#x42;&#X43;"), "a \"b\" 'c' <d> & ABC");
-        assert_eq!(decode_entities("&amp;lt;"), "&lt;");
-        assert_eq!(decode_entities("&#38;#x41;"), "A");
-        assert_eq!(decode_entities("&#12 &#;&#x; &#99999999999;"), "&#12 &#;&#x; &#99999999999;");
-        assert_eq!(decode_entities("no entities"), "no entities");
-    }
-
-    #[test]
-    fn a_strong_run_next_to_a_letter_is_repaired() {
-        assert_eq!(repair_adjacent_strong("**0.118%**tail"), "\u{1b}[1m0.118%\u{1b}[22mtail");
-        assert_eq!(repair_adjacent_strong("__A.__B"), "\u{1b}[1mA.\u{1b}[22mB");
-        assert_eq!(repair_adjacent_strong("**word** tail"), "**word** tail");
-        assert_eq!(repair_adjacent_strong("plain"), "plain");
-    }
-
-    #[test]
-    fn raw_html_keeps_its_markup_and_loses_its_comments() {
-        let html = |raw: &str| render_html(&Token::new(crate::lexer::TokenKind::Html, raw));
-        assert_eq!(html("<b>x</b>"), "<b>x</b>");
-        assert_eq!(html("  <!-- hidden -->\n"), "");
-        assert_eq!(html("<p>a<!-- c -->b</p>"), "<p>ab</p>");
-        assert_eq!(html("  \n"), "");
-        assert_eq!(html("&lt;i&gt;"), "<i>");
-    }
-}

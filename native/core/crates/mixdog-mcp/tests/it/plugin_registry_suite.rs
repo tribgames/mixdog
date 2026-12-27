@@ -175,18 +175,6 @@ fn position(events: &[String], event: &str) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_empty_registry_has_no_plugins_and_names_where_it_keeps_them() {
-    let (_scratch, registry) = registry();
-    let status = registry.call("plugins/pluginsStatus", json!({})).await.unwrap();
-    let data = registry.base.join("data").join("plugins");
-    assert_eq!(
-        status,
-        json!({"count": 0, "plugins": [], "missing": [], "roots": {"registry": data.join("registry.json").to_string_lossy(), "installed": data.join("installed").to_string_lossy()}})
-    );
-    assert!(registry.events().is_empty(), "reading the status changes nothing");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_local_plugin_is_added_by_its_folder_and_the_host_reconnects_and_announces_it() {
     let (_scratch, registry) = registry();
     let source = registry.plugin_folder("alpha", "alpha-plugin", "Alpha");

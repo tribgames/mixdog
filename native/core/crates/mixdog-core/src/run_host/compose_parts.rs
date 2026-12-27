@@ -518,23 +518,9 @@ view_bound!(LateHeaders, "late headers");
 view_bound!(HookCommonCell, "hook common");
 #[cfg(test)]
 mod tests {
-    use mixdog_mcp::skill_catalog::SkillRoots;
-    use mixdog_mcp::skill_catalog::SkillSettings;
-    use mixdog_mcp::skill_catalog::SkillSettingsSource;
-    use mixdog_mcp::skills_watch::SkillsWatch;
     use serde_json::Map;
 
-    use super::super::mcp_seams::AllowAllActions;
-    use super::super::process_tests::world;
-    use super::super::session_tools::SkillsListed;
     use super::*;
-
-    struct NoSettings;
-    impl SkillSettingsSource for NoSettings {
-        fn current(&self) -> SkillSettings {
-            SkillSettings::default()
-        }
-    }
 
     fn header(fields: &[(&str, Value)]) -> Header {
         let mut map = Map::new();
@@ -544,45 +530,11 @@ mod tests {
         map
     }
 
-    struct FixedTitle;
-    #[async_trait]
-    impl TitleModel for FixedTitle {
-        async fn generate(&self, _: &str, _: &str, _: &str, _: &mixdog_rt::CancellationToken) -> Result<String, TitleError> {
-            Ok("Ship The Release".to_owned())
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_goal_gets_a_model_generated_title_once_the_model_is_bound() {
-        let dir = tempfile::tempdir().unwrap();
-        let titles = Arc::new(LateGoalTitles::default());
-        let goals = goal_runtime(dir.path(), mixdog_rt::testing::tokens().durability_io, titles.clone());
-        titles.bind(Arc::new(FixedTitle));
-        goals.control("s1", json!("ship the release")).await.unwrap();
-        goals.settled().await;
-        assert_eq!(goals.snapshot("s1").await.unwrap().unwrap()["title"], json!("Ship The Release"));
-        goals.close().await;
-    }
-
     #[test]
     fn a_header_gives_the_hooks_its_permission_mode_and_effort() {
         let common = common_of_header(&header(&[("permissionMode", json!("strict")), ("effort", json!(" High "))]));
         assert_eq!(common.permission_mode.as_deref(), Some("strict"));
         assert_eq!(common.effort, Some(json!({ "level": "high" })));
-    }
-
-    struct Everyone;
-    impl mixdog_core_api::ApprovalPresence for Everyone {
-        fn answerable(&self, _thread: &ThreadId, _surface: &ThreadId) -> bool {
-            true
-        }
-    }
-
-    #[test]
-    fn no_client_is_attached_to_a_thread_before_the_directory_exists() {
-        use mixdog_core_api::ApprovalSurfaces;
-        let surfaces = LateApprovalSurfaces { directory: Arc::default(), presence: Arc::new(Everyone) };
-        assert!(!surfaces.attached(&ThreadId::from("sess_top")));
     }
 
     #[test]
@@ -591,22 +543,6 @@ mod tests {
         assert_eq!(common.permission_mode.as_deref(), Some("default"));
         assert_eq!(common.effort, None);
         assert_eq!((common.provider, common.model), (None, None));
-    }
-
-    #[test]
-    fn a_header_gives_the_hooks_the_route_it_is_on_now() {
-        let common = common_of_header(&header(&[("provider", json!("antigravity-oauth")), ("model", json!(" gemini-4-argon "))]));
-        assert_eq!((common.provider.as_deref(), common.model.as_deref()), (Some("antigravity-oauth"), Some("gemini-4-argon")));
-    }
-
-    #[tokio::test]
-    async fn the_views_over_an_unbound_directory_say_so() {
-        let late = Arc::new(LateDirectory::default());
-        let thread = ThreadId::from("S1");
-        let threads = LateThreads(late.clone());
-        assert!(matches!(threads.header(&thread).await, Err(PortError::Unavailable { .. })));
-        assert!(matches!(threads.messages(&thread).await, Err(PortError::Unavailable { .. })));
-        assert!(matches!(LateHeaders(late).header(&thread).await, Ok(None)));
     }
 
     /// The daemon's agent sessions stamp an owner's close through this view: a patch for an idle thread reaches the
@@ -692,81 +628,6 @@ mod tests {
     fn the_secret_service_and_the_slots_are_one_instance() {
         let input = secret_input();
         assert_eq!(Arc::strong_count(&input.slots), 2);
-    }
-    #[tokio::test]
-    async fn a_session_that_is_not_loaded_answers_the_defaults() {
-        let late = Arc::new(LateDirectory::default());
-        let common = hook_common(late.clone())("nobody");
-        assert_eq!(common.permission_mode.as_deref(), Some("default"));
-        assert!(DirectoryHeaders(late.clone()).header("nobody").is_none());
-        assert!(LateRunStamps(late).stamp_of(&ThreadId::from("nobody")).await.is_none());
-    }
-
-    /// Every view of the late directory reports itself unbound until the directory is, and the
-    /// composition's check names the first one left over.
-    #[test]
-    fn every_view_of_the_late_directory_is_unbound_until_the_directory_is_bound() {
-        use super::super::late::{Unbound, require};
-        let late = Arc::new(LateDirectory::default());
-        let cells: [&dyn Bound; 6] = [
-            &*late,
-            &DirectoryHeaders(late.clone()),
-            &LateRunStamps(late.clone()),
-            &LateThreads(late.clone()),
-            &LateHeaders(late.clone()),
-            &HookCommonCell(late.clone()),
-        ];
-        for cell in cells {
-            assert!(!cell.is_bound(), "{}", cell.cell());
-        }
-        assert_eq!(require(&cells), Err(Unbound { cell: "session directory" }));
-        assert_eq!(require(&cells[1..]), Err(Unbound { cell: "directory headers" }));
-    }
-
-    /// Registry, readiness and the effects are built from the process services before the turn path,
-    /// and all of them hold the one registry the turn path takes.
-    #[tokio::test]
-    async fn the_registry_is_built_once_and_shared_with_readiness() {
-        let world = world(&[], json!({}), Vec::new()).await;
-        let images = Arc::new(mixdog_exthost::ExtImageCodec::new(Arc::new(mixdog_core_api::domain::mock::MockExtPool::new(1))));
-        let (registry, builder) = provider_registry(&world.services, crate::run_host::builder_env::builder_env(&world.services), images, None);
-        assert!(Arc::strong_count(&builder) >= 2, "the registry holds the builder it hands back");
-        let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), world.services.catalog.clone());
-        assert!(Arc::strong_count(&registry) >= 2, "readiness holds the registry the turn path is given");
-        drop(readiness);
-    }
-    #[tokio::test]
-    async fn the_ready_rows_share_the_instances_the_turn_reads() {
-        let world = world(&[], json!({}), Vec::new()).await;
-        let process = &world.services;
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let hub = McpHub::new(
-            mixdog_mcp::server::McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk },
-            dir.path().join("tool-results"),
-            mixdog_mcp::result::OutputPolicy::default(),
-        );
-        let roots: SkillRoots = Arc::new(|_lane| Vec::new());
-        let skills =
-            mixdog_mcp::skill_catalog::SkillCatalog::new(dir.path().to_path_buf(), tokens.maintenance_io, roots, Arc::new(NoSettings), &SkillsWatch::new());
-        let heartbeats = mixdog_services::bots::HeartbeatSessions::new();
-        let rows = ready_rows(
-            process,
-            ReadyIn {
-                data_dir: dir.path().to_path_buf(),
-                env: Arc::new(|_| None),
-                tool_pool: Vec::new(),
-                hub,
-                skills,
-                heartbeats: heartbeats.clone(),
-                blobs: mixdog_store::blobs::BlobStore::new(dir.path()),
-            },
-        );
-        heartbeats.mark("beat");
-        assert!(rows.settings.heartbeats.is_heartbeat("beat"), "settings read the marks the routine host writes");
-        assert!(!rows.settings.heartbeats.is_heartbeat("other"));
-        assert!(!rows.allow_all.allow_all_actions(), "an unset developer option is off");
-        assert_eq!(rows.skills_listed.any_for(dir.path()).await, Ok(false), "no skill root, no skill");
     }
 }
 

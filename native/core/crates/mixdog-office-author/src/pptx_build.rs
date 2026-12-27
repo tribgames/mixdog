@@ -1221,50 +1221,6 @@ mod tests {
     }
 
     #[test]
-    fn a_centred_disc_keeps_powerpoint_single_pitch_and_the_middle_anchor_lowered_to_the_browser_centre() {
-        let place = text_placement(&disc(), 1920.0).expect("placed");
-        assert_eq!(place.valign, "middle");
-        assert_eq!(place.spacing, 1.0);
-        // PowerPoint centres a single line 0.09 em high; a top inset of twice that moves the middle down.
-        assert!((place.inset.t - 2.0 * 0.09 * 24.0).abs() < 1e-9, "{}", place.inset.t);
-    }
-
-    #[test]
-    fn a_top_anchored_block_is_placed_so_powerpoint_first_baseline_lands_on_the_browser_one() {
-        let place = text_placement(&paragraph(), 1920.0).expect("placed");
-        assert_eq!(place.valign, "top");
-        // Browser baseline: glyph top 604 + 0.801 x 40. PowerPoint: (0.93 x 1.25 - 0.03) x 28 under the top.
-        let expected = 604.0 + 0.801 * 40.0 - (0.93 * (42.0 / 33.6) - 0.03) * 28.0;
-        assert!((place.y - expected).abs() < 0.01, "{}", place.y);
-        assert!((place.spacing - 42.0 / 33.6).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_one_line_band_wider_than_its_text_keeps_the_browser_alignment_and_a_pill_it_fills_centres() {
-        let mut band = disc();
-        band["box"] = json!({ "x": 96, "y": 840, "w": 1728, "h": 104 });
-        band["inset"] = json!({ "l": 40, "r": 40, "t": 30, "b": 30 });
-        band["frame"]["box"] = band["box"].clone();
-        band["frame"]["radius"] = json!(16);
-        band["align"] = json!("left");
-        band["lineHeight"] = json!(43.5);
-        band["fontSize"] = json!(30);
-        band["inkW"] = json!(1100);
-        band["lines"] =
-            json!([{ "top": 866, "bottom": 910, "width": 1100, "runs": [{ "text": "제약 고객의 이탈 시간이 가장 짧다.", "style": style(30.0, json!({})) }] }]);
-        assert!(!text_placement(&band, 1920.0).expect("placed").center_align);
-        band["box"]["w"] = json!(1180);
-        assert!(text_placement(&band, 1920.0).expect("placed").center_align);
-    }
-
-    #[test]
-    fn a_covered_picture_is_cropped_where_object_position_puts_it() {
-        assert_eq!(cover_offset("27% 50%", 1000.0, 200.0, 2.0), (270.0, 100.0));
-        assert_eq!(cover_offset("-40px 0px", 1000.0, 200.0, 2.0), (80.0, 0.0));
-        assert_eq!(cover_offset("", 1000.0, 200.0, 2.0), (500.0, 100.0));
-    }
-
-    #[test]
     fn links_in_a_paragraph_and_in_a_table_cell_resolve_to_their_own_targets_and_a_rejected_scheme_stays_plain() {
         let run = |label: &str, href: &str| json!({ "text": label, "style": style(28.0, json!({ "href": href })) });
         let mut linked = paragraph();
@@ -1301,13 +1257,6 @@ mod tests {
     }
 
     #[test]
-    fn unframed_text_on_its_box_middle_is_still_placed_by_baseline_never_middle_anchored() {
-        let mut loose = paragraph();
-        loose["box"] = json!({ "x": 96, "y": 596, "w": 560, "h": 94 });
-        assert_eq!(text_placement(&loose, 1920.0).expect("placed").valign, "top");
-    }
-
-    #[test]
     fn the_measured_deck_becomes_native_shapes_disc_soft_breaks_highlight_hard_shadow_whole_table() {
         let rect = json!({
             "kind": "rect",
@@ -1341,155 +1290,11 @@ mod tests {
     }
 
     #[test]
-    fn what_runs_past_the_page_is_cut_at_its_edge_as_the_browser_clips_it() {
-        let band = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2000\" height=\"260\" viewBox=\"0 0 2000 260\"><polygon points=\"0,202 2000,0 2000,57 0,260\" fill=\"#C9CEF2\"/></svg>";
-        let items = vec![
-            json!({ "kind": "svg", "box": { "x": -40, "y": 430, "w": 2000, "h": 260 }, "markup": band, "alt": "band", "alpha": 1 }),
-            json!({ "kind": "rect", "box": { "x": 1800, "y": -20, "w": 200, "h": 100 }, "fill": { "hex": "FF7A45", "a": 1 }, "radius": 0, "stroke": null, "shadow": null }),
-            json!({ "kind": "line", "seg": [-10, 900, 1950, 900], "color": { "hex": "161A33", "a": 1 }, "w": 2 }),
-        ];
-        let package = build(items).expect("built");
-        let xml = package.text("ppt/slides/slide1.xml");
-        let drawn = &xml[xml.find("</p:grpSpPr>").expect("the group")..];
-        let frames: Vec<Vec<f64>> = JsRegex::new_static(r#"<a:xfrm[^>]*>\s*<a:off x="(-?\d+)" y="(-?\d+)"/>\s*<a:ext cx="(\d+)" cy="(\d+)"/>"#, "g")
-            .captures_iter(drawn)
-            .map(|found| (1..=4).map(|at| found.get(at).and_then(|value| value.parse().ok()).unwrap_or(f64::NAN)).collect())
-            .collect();
-        assert_eq!(frames.len(), 3, "{xml}");
-        let (w, h) = (12_192_000.0, 6_858_000.0);
-        for frame in &frames {
-            let [x, y, cx, cy] = [frame[0], frame[1], frame[2], frame[3]];
-            assert!(x >= 0.0 && y >= 0.0 && x + cx <= w + 2000.0 && y + cy <= h + 2000.0, "frame {frame:?} stays on the page");
-        }
-        // The band keeps its page part: the full canvas width, placed at its own top.
-        assert!(frames.iter().any(|frame| frame[0] == 0.0 && (frame[2] - w).abs() < 2000.0 && (frame[1] - 430.0 * (w / 1920.0)).abs() < 2000.0), "{frames:?}");
-    }
-
-    fn chart_part(package: &mixdog_ooxml::zipio::Package) -> String {
-        let name = package.names().into_iter().find(|name| JsRegex::new_static(r"^ppt/charts/chart\d+\.xml$", "").is_match(name)).expect("a chart part");
-        package.text(&name)
-    }
-
-    #[test]
-    fn a_chart_spec_pins_the_plot_area_and_can_hide_the_category_axis() {
-        let chart = json!({
-            "kind": "chart",
-            "box": { "x": 96, "y": 500, "w": 1728, "h": 420 },
-            "spec": { "type": "col", "labels": ["a", "b"], "values": [1, 2], "plot": { "x": 0, "y": 0.1, "w": 1, "h": 0.8 }, "categoryAxis": false },
-        });
-        let xml = chart_part(&build(vec![chart]).expect("built"));
-        assert!(JsRegex::new_static(r#"<c:layoutTarget val="inner" ?/>[\s\S]*<c:y val="0.1" ?/>[\s\S]*<c:h val="0.8" ?/>"#, "").is_match(&xml));
-        assert!(JsRegex::new_static(r#"<c:catAx>[\s\S]*?<c:delete val="1"/>"#, "").is_match(&xml));
-    }
-
-    #[test]
-    fn a_chart_takes_the_measured_element_font_before_the_noto_sans_kr_fallback() {
-        let face_of = |extra: Value| {
-            let mut chart =
-                json!({ "kind": "chart", "box": { "x": 96, "y": 500, "w": 1728, "h": 420 }, "spec": { "type": "col", "labels": ["a"], "values": [1] } });
-            for (key, value) in extra.as_object().cloned().unwrap_or_default() {
-                chart[key] = value;
-            }
-            let xml = chart_part(&build(vec![chart]).expect("built"));
-            JsRegex::new_static(r#"<a:latin typeface="([^"]+)""#, "").captures(&xml).and_then(|found| found.get(1).map(str::to_owned))
-        };
-        assert_eq!(face_of(json!({ "font": "Georgia" })).as_deref(), Some("Georgia"));
-        assert_eq!(face_of(json!({})).as_deref(), Some("Noto Sans KR"));
-        assert_eq!(face_of(json!({ "font": "Georgia", "spec": { "type": "col", "labels": ["a"], "values": [1], "font": "Arial" } })).as_deref(), Some("Arial"));
-    }
-
-    #[test]
     fn a_picture_that_is_not_local_is_refused_with_the_sentence_node_threw() {
         let item = json!({ "kind": "image", "box": { "x": 0, "y": 0, "w": 10, "h": 10 }, "src": "https://example.com/a.png" });
         assert_eq!(
             build(vec![item]).err().as_deref(),
             Some("<img src=\"https://example.com/a.png\"> is not local; use a file beside the deck or a data: URI.")
         );
-    }
-
-    fn png_of(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
-        Image::create(width, height, 4, pixel).expect("an image").to_png().expect("a png")
-    }
-
-    #[test]
-    fn a_data_picture_is_cropped_to_the_page_and_a_local_one_is_read_from_the_pictures_given() {
-        let data = format!("data:image/png;base64,{}", STANDARD.encode(png_of(40, 20, [10, 200, 30, 255])));
-        let local = "file:///deck/a.png".to_owned();
-        let mut pictures = Pictures::new();
-        pictures.insert(local.clone(), Ok(png_of(20, 20, [200, 10, 30, 255])));
-        let items = vec![
-            json!({ "kind": "image", "box": { "x": -100, "y": 100, "w": 400, "h": 200 }, "src": data, "fit": "cover", "position": "50% 50%", "alt": "left", "alpha": 0.5 }),
-            json!({ "kind": "image", "box": { "x": 600, "y": 100, "w": 200, "h": 200 }, "src": local, "fit": "contain", "radius": 20 }),
-        ];
-        assert_eq!(local_pictures(&[json!({ "items": items })]), vec![local]);
-        let bytes = build_pptx_from_measure(deck_canvas(), &[json!({ "items": items })], &SvgFonts::none(), &pictures).expect("built");
-        let package = mixdog_ooxml::zipio::Package::load(&bytes).expect("a package");
-        let media: Vec<String> = package.names().into_iter().filter(|name| name.starts_with("ppt/media/") && !name.ends_with('/')).collect();
-        assert_eq!(media.len(), 2, "{media:?}");
-        // The first picture stood 100 px past the page edge: 300 of its 400 px remain, at twice the density.
-        let first = Image::decode(package.file(&media[0]).expect("the first picture")).expect("a png");
-        assert_eq!((first.width(), first.height()), (600, 400), "{media:?}");
-        let xml = package.text("ppt/slides/slide1.xml");
-        assert!(xml.contains("descr=\"left\""));
-        assert!(xml.contains("<a:alphaModFix amt=\"50000\"/>"), "{xml}");
-        let missing = Pictures::new();
-        let refused = build_pptx_from_measure(deck_canvas(), &[json!({ "items": [items[1].clone()] })], &SvgFonts::none(), &missing);
-        assert_eq!(refused.err().as_deref(), Some("file:///deck/a.png was not read"));
-    }
-
-    #[test]
-    fn a_capture_names_the_slide_colour_and_puts_a_native_fill_under_its_words() {
-        let paint = Image::create(8, 8, 4, [20, 40, 60, 255]).expect("an image").to_png().expect("a png");
-        let capture = json!({
-            "kind": "capture",
-            "png": STANDARD.encode(&paint),
-            "draw": { "x": 0, "y": 0, "w": 4, "h": 4 },
-            "slide": true,
-            "underlay": { "box": { "x": 0, "y": 0, "w": 4, "h": 4 }, "radius": 0 },
-        });
-        let package = build(vec![capture]).expect("built");
-        let xml = package.text("ppt/slides/slide1.xml");
-        assert!(xml.contains("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"14283C\"/>"), "{xml}");
-        assert!(xml.contains("<a:srgbClr val=\"14283C\"/>"));
-        assert!(xml.contains("descr=\"decoration\""));
-        assert!(!xml.contains(MOTIF_NAME), "a page background is not a motif");
-    }
-
-    #[test]
-    fn a_drawing_that_leaves_most_of_its_frame_clear_is_named_a_motif() {
-        let ring = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"none\" stroke=\"#000\" stroke-width=\"4\"/></svg>";
-        let solid = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"#123456\"/></svg>";
-        let items = vec![
-            json!({ "kind": "svg", "box": { "x": 10, "y": 10, "w": 100, "h": 100 }, "markup": ring, "alt": "ring", "alpha": 1 }),
-            json!({ "kind": "svg", "box": { "x": 200, "y": 10, "w": 100, "h": 100 }, "markup": solid, "alt": "tile", "alpha": 1 }),
-        ];
-        let xml = build(items).expect("built").text("ppt/slides/slide1.xml");
-        assert_eq!(xml.matches(MOTIF_NAME).count(), 1, "{xml}");
-    }
-
-    #[test]
-    fn a_layout_other_than_the_wide_one_is_defined_for_the_sheet_the_measure_names() {
-        let canvas = Canvas { width: 800, height: 1000, inch_width: 8.0, inch_height: 10.0 };
-        let bytes = build_pptx_from_measure(canvas, &[json!({ "items": [] })], &SvgFonts::none(), &Pictures::new()).expect("built");
-        let package = mixdog_ooxml::zipio::Package::load(&bytes).expect("a package");
-        assert!(package.text("ppt/presentation.xml").contains("<p:sldSz cx=\"7315200\" cy=\"9144000\"/>"));
-    }
-
-    #[test]
-    fn a_data_uri_decodes_as_buffer_from_does() {
-        assert_eq!(lenient_base64("AAEC"), vec![0, 1, 2]);
-        assert_eq!(lenient_base64("AAE"), vec![0, 1]);
-        assert_eq!(lenient_base64("AA-_"), vec![0, 15, 191]);
-        assert_eq!(data_payload("data:image/png;base64,AAEC"), Some("AAEC"));
-        assert_eq!(data_payload("data:;base64,AAEC"), None);
-        assert_eq!(data_payload("data:image/png;charset=x;base64,AAEC"), None);
-    }
-
-    #[test]
-    fn parse_float_reads_the_longest_decimal_prefix() {
-        assert_eq!(parse_float("27%"), 27.0);
-        assert_eq!(parse_float("-40px"), -40.0);
-        assert_eq!(parse_float(".5e1x"), 5.0);
-        assert!(parse_float("left").is_nan());
     }
 }

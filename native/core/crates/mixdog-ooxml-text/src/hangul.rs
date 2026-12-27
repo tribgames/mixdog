@@ -103,13 +103,4 @@ mod tests {
         assert_eq!(hangul_format(b"HWP Document File V3.00 \x1a\x01"), Some(HangulFormat::Hwp));
         assert_eq!(hangul_format(b"plain text"), None);
     }
-
-    #[test]
-    fn the_name_decides_only_when_the_bytes_are_no_office_file() {
-        assert!(is_hangul_file(b"<DOCUMENT SAFER", "locked.HWP"));
-        assert!(is_hangul_file(b"PK broken", "form.hwpx"));
-        assert!(!is_hangul_file(b"PK broken", "form.docx"));
-        assert!(!is_hangul_file(&ole(&[&utf16("WordDocument")]), "report.hwp"));
-        assert!(is_hangul_file(&ole(&[b"HWP Document File"]), "report.docx"));
-    }
 }

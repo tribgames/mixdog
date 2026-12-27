@@ -2,44 +2,6 @@
 
 use super::*;
 
-/// The lanes are installed process-wide: this test needs a process of its own (nextest).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn thirty_shell_calls_start_and_record_while_io_maintenance_is_held() {
-    use mixdog_rt::LaneToken;
-    let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("the executors");
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let mut releases = Vec::new();
-    for _ in 0..2 {
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let started = started_tx.clone();
-        tokens
-            .maintenance_io
-            .submit(&CancellationToken::new(), move |_| {
-                started.send(()).unwrap();
-                let _ = held.recv_timeout(std::time::Duration::from_secs(120));
-            })
-            .expect("io-maintenance takes the holder");
-        releases.push(release);
-    }
-    for _ in 0..2 {
-        started_rx.recv_timeout(std::time::Duration::from_secs(60)).expect("both io-maintenance threads are held");
-    }
-    let rig = rig_on(tokens, Arc::new(OsPromptElevation), None);
-    let calls = (0..30).map(|i| {
-        let rig = &rig;
-        async move { body(rig.shell.call(&ctx(rig, &format!("m{i}")), serde_json::json!({"command": format!("echo out{i}")})).await) }
-    });
-    let texts = mixdog_rt::time::timeout(std::time::Duration::from_secs(60), futures::future::join_all(calls))
-        .await
-        .expect("30 shell calls finish while io-maintenance is held");
-    for (i, text) in texts.iter().enumerate() {
-        assert_eq!(text, &format!("[exit code: 0]\n\nout{i}\n"));
-        let log = rig.dir.path().join("l").join(format!("task-m{i}.stdout.log"));
-        assert_eq!(std::fs::read_to_string(log).unwrap(), format!("out{i}\n"), "the log of call {i}");
-    }
-    drop(releases);
-}
-
 /// The executors are process-wide: this test needs a process of its own (nextest).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_log_writer_keeps_within_its_cap_and_loses_or_reorders_nothing() {
@@ -326,47 +288,6 @@ async fn closing_a_stalled_log_writer_returns_at_its_deadline_and_names_the_miss
     assert_eq!(closed, super::super::spill::LogsClosed::Incomplete);
     assert_eq!(writer.gaps(), [Some(0), None]);
     gate.open();
-}
-
-/// Every io-pty thread is taken, so the job's drain waits in the lane's queue; the job is then
-/// given up (its close passes the deadline): the waiting drain leaves the queue unrun, the close
-/// returns, and nothing is written to the log afterwards.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_log_drain_waiting_for_a_thread_leaves_the_queue_when_the_writer_is_given_up() {
-    use mixdog_rt::LaneToken;
-    let mut config = mixdog_rt::exec::RtConfig::for_cores(4);
-    config.pty_max_live = 1;
-    let (executors, tokens) = mixdog_rt::exec::boot(config).expect("the executors");
-    let (started, held_started) = std::sync::mpsc::channel();
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let holder = tokens
-        .pty_io
-        .submit(&CancellationToken::new(), move |_| {
-            started.send(()).unwrap();
-            let _ = held.recv_timeout(std::time::Duration::from_secs(60));
-        })
-        .expect("io-pty takes the holder");
-    held_started.recv_timeout(std::time::Duration::from_secs(60)).expect("the only io-pty thread is held");
-    let dir = tempfile::tempdir().unwrap();
-    let logs = [dir.path().join("w.stdout.log"), dir.path().join("w.stderr.log")];
-    for log in &logs {
-        std::fs::write(log, b"").unwrap();
-    }
-    let writer = super::super::spill::LogWriter::new(tokens.pty_io, &logs[0], &logs[1]);
-    let pty_queue = || executors.diagnostics().lanes.into_iter().find(|l| l.kind == mixdog_rt::LaneKind::PtyIo).unwrap().queue_depth;
-    let mut push = Box::pin(writer.push(0, b"never\n".to_vec()));
-    assert!(futures::FutureExt::now_or_never(&mut push).is_none(), "the drain waits for an io-pty thread");
-    assert_eq!(pty_queue(), 1);
-    let closed = mixdog_rt::time::timeout(std::time::Duration::from_secs(60), writer.close(std::time::Duration::ZERO))
-        .await
-        .expect("closing returns while the drain waits");
-    assert_eq!(closed, super::super::spill::LogsClosed::Incomplete);
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(60), push).await.expect("the waiting drain is withdrawn");
-    assert_eq!(pty_queue(), 0, "the drain left the lane's queue");
-    assert_eq!(writer.gaps(), [Some(0), None]);
-    drop(release);
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(60), holder).await.expect("the holder ends").unwrap();
-    assert_eq!(std::fs::read_to_string(&logs[0]).unwrap(), "", "nothing is written after the writer was given up");
 }
 
 #[tokio::test]

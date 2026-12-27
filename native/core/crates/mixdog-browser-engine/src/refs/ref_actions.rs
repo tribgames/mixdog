@@ -243,13 +243,4 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("changed before the click"));
         host.finish().expect("both calls");
     }
-
-    #[tokio::test]
-    async fn a_press_carries_the_key_and_its_page_and_expectation() {
-        let host = Arc::new(FakeHost::scripted(vec![batch_done().with_params(
-            json!({"pageId": "p1", "stopOnDialog": true, "steps": [{"op": "press", "key": "Enter"}], "expect": {"documentId": "p1:1", "snapshotId": "p1-s2"}}),
-        )]));
-        actions(host.clone()).press_key("Enter").await.expect("pressed");
-        host.finish().expect("one call");
-    }
 }

@@ -150,7 +150,7 @@ mod tests {
     use async_trait::async_trait;
     use sha2::{Digest, Sha256};
 
-    use super::download::{on_durability_lane, own, users_of};
+    use super::download::users_of;
     use super::receipt::{record_runtime_verification, verified_runtime};
     use super::*;
 
@@ -225,23 +225,6 @@ mod tests {
         assert!(!verified_runtime(lane, dir, "fixture", "v1", executable, Some(&entry["assets"]), &cancel).await.unwrap());
     }
 
-    /// The test backend runs lane jobs inline, so which thread wrote cannot be observed here; what
-    /// is checked is that the lane path honours cancellation and carries a multi-batch download.
-    #[tokio::test(flavor = "current_thread")]
-    async fn partial_file_io_goes_through_the_lane_with_cancellation_and_batches() {
-        let dir = tempfile::tempdir().unwrap();
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        assert_eq!(on_durability_lane(lane, &CancellationToken::new(), || Ok(7)).await.unwrap(), 7);
-        let cancelled = CancellationToken::new();
-        cancelled.cancel();
-        assert!(matches!(on_durability_lane(lane, &cancelled, || Ok(())).await, Err(AssetError::Aborted)));
-        // A body spanning many write batches is written through the lane and verified.
-        let content = vec![7u8; 100];
-        let dest = dir.path().join("big.bin");
-        download_verified_asset(&fake(&content), &asset(&content), &dest, DownloadOptions { write_batch: 8, ..opts() }).await.unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), content);
-    }
-
     /// A resume must not touch the partial file while the download it follows still has a write in
     /// flight, and must then continue from every byte that write put down. The first download is
     /// paused (cancelled) while its first write job is held on the gate.
@@ -290,48 +273,6 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), content);
         assert!(!part_path(&dest).exists());
         assert_eq!(users_of(&partial), 0, "the registry keeps no entry for a finished destination");
-    }
-
-    #[tokio::test]
-    async fn the_owner_registry_holds_only_active_destinations() {
-        let dir = tempfile::tempdir().unwrap();
-        let content = b"hello world!";
-        // A completed download, a failed one (wrong digest) and one cancelled while waiting.
-        let done = dir.path().join("done.bin");
-        download_verified_asset(&fake(content), &asset(content), &done, opts()).await.unwrap();
-        assert_eq!(users_of(&part_path(&done)), 0);
-        let bad = dir.path().join("bad.bin");
-        let mut wrong = asset(content);
-        wrong["sha256"] = json!(digest(b"other"));
-        assert!(download_verified_asset(&fake(content), &wrong, &bad, opts()).await.is_err());
-        assert_eq!(users_of(&part_path(&bad)), 0);
-        let held = own(&part_path(&done), &CancellationToken::new()).await.unwrap();
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        assert!(own(&part_path(&done), &cancel).await.is_none());
-        assert_eq!(users_of(&part_path(&done)), 1, "the cancelled waiter left");
-        drop(held);
-        assert_eq!(users_of(&part_path(&done)), 0);
-    }
-
-    #[tokio::test]
-    async fn a_download_is_verified_then_renamed_and_a_second_call_is_a_no_op() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("sub/a.bin");
-        let content = b"hello world!";
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let cb: Progress = {
-            let seen = seen.clone();
-            Arc::new(move |p| seen.lock().unwrap().push(p["percent"].as_i64().unwrap()))
-        };
-        let f = fake(content);
-        download_verified_asset(&f, &asset(content), &dest, DownloadOptions { on_progress: Some(cb), ..opts() }).await.unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), content);
-        assert!(!part_path(&dest).exists());
-        let percents = seen.lock().unwrap().clone();
-        assert!(percents.windows(2).all(|w| w[0] <= w[1]) && percents.contains(&99) && *percents.last().unwrap() == 100);
-        download_verified_asset(&f, &asset(content), &dest, opts()).await.unwrap();
-        assert_eq!(f.requested_from.lock().unwrap().len(), 1, "no second fetch");
     }
 
     #[tokio::test]

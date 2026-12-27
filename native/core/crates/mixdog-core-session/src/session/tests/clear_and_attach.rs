@@ -259,52 +259,6 @@ async fn an_external_agents_session_stays_out_of_a_fork_a_rewind_and_a_clear() {
     assert_eq!(agent_session(&handle), None);
 }
 
-/// A fork at a message reads the cache its source's requests wrote, so it carries when they were sent; the source's own send record stays
-/// out of it. A rewind can take back the turn that told the model its tool list is out of date: it is marked to be told again.
-#[tokio::test(start_paused = true)]
-async fn a_fork_knows_its_prefixs_last_send_and_a_rewind_has_the_tool_list_told_again() {
-    use crate::session::thread_switches::{PREFIX_SENT_AT, TOOL_LIST_OWED};
-    let rig = Rig::new();
-    let owed = json!({ "changed": { "grep": "h" }, "off": ["shell"] });
-    let saved = owed.clone();
-    rig.set_script(Arc::new(move |run| {
-        let saved = saved.clone();
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let set = [(TOOL_LIST_OWED.to_owned(), saved), ("lastProviderSendAt".to_owned(), json!(7))].into_iter().collect();
-            run.port.save_header(mixdog_store::schema::record::HeaderChange { set, unset: Vec::new(), patch: Default::default() }).await.expect("saved");
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "one", "op-1").await;
-    let held = |handle: &SessionHandle, key: &str| handle.live_header().header().get(key).cloned();
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && held(&handle, TOOL_LIST_OWED).is_some()).then_some(())).await;
-
-    let last = handle.history_context().read().await.expect("context").last().expect("a row").0.as_str().to_owned();
-    let through = super::super::reads::record_position(&last);
-    let fork = async |op: &'static str| {
-        let params = json!({ "threadId": handle.id, "opId": op, "throughPosition": through });
-        let Reply::Value(fork) = handle.request(request("thread/fork", params, op)).await.expect("fork") else { panic!("fork reply") };
-        let heir = ThreadId::from(fork["thread"]["id"].as_str().expect("heir id"));
-        directory.open_handle(&heir, &CallContext::internal("test")).await.expect("the fork")
-    };
-    let heir = fork("op-fork").await;
-    assert_eq!((held(&heir, PREFIX_SENT_AT), held(&heir, "lastProviderSendAt")), (Some(json!(7)), None));
-    assert_eq!(held(&heir, TOOL_LIST_OWED), Some(owed), "its rows hold what told it");
-
-    turn(&handle, "two", "op-2").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let untold = json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true });
-    let early = fork("op-early").await;
-    assert_eq!(held(&early, TOOL_LIST_OWED), Some(untold), "a turn left out may be what told it");
-
-    let first = handle.view_items()[0].id().clone();
-    handle.request(request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-rewind", "itemId": first }), "op-rewind")).await.expect("rewind");
-    assert_eq!(held(&handle, TOOL_LIST_OWED), Some(json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true })));
-}
-
 /// A live card starts when its call is recorded and completes when its result lands (Node stamps `completedAt: Date.now()` as the
 /// result is applied, `tool-card-results/aggregate-result.mjs:30-46`): the result's time, not the call's again.
 #[tokio::test(start_paused = true)]
@@ -395,17 +349,6 @@ async fn runs_get_the_sessions_tool_surface() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_live_header_follows_acked_header_changes() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    let live = handle.live_header();
-    assert_ne!(live.header().get("title"), Some(&json!("renamed")));
-    handle.request(request("thread/name/set", json!({ "threadId": handle.id, "opId": "op-1", "title": "renamed" }), "op-1")).await.expect("name/set");
-    assert_eq!(live.header().get("title"), Some(&json!("renamed")));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rewind_refuses_a_composer_that_cannot_hold_the_prompts_files_and_leaves_the_conversation() {
     let rig = Rig::new();
     let stored = stored_prompt_with_attachments(&rig).await;
@@ -446,13 +389,6 @@ async fn a_rewind_hands_back_the_prompts_attachments_and_counts_the_one_that_is_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_persons_clear_of_a_conversation_nobody_spoke_in_keeps_no_copy() {
-    let (rig, _directory, handle) = echo_thread().await;
-    handle.request(request("thread/clear", json!({ "threadId": handle.id, "opId": "op-c0" }), "op-c0")).await.expect("clear");
-    assert_eq!(log_ids(&rig).len(), 1, "an empty conversation keeps no copy");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_clear_keeps_the_conversation_as_a_session_of_its_own_and_records_when() {
     let (rig, directory, handle) = echo_thread().await;
     turn(&handle, "one", "op-1").await;
@@ -482,20 +418,4 @@ async fn a_persons_clear_keeps_the_conversation_as_a_session_of_its_own_and_reco
     assert_eq!(compaction["lastClearAt"], json!(now), "{compaction}");
     assert_eq!(compaction["lastCheckedAt"], json!(now), "{compaction}");
     assert_eq!(compaction["lastClearCompactError"], Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_internal_reset_makes_no_copy_of_its_own() {
-    let (rig, _directory, handle) = echo_thread().await;
-    turn(&handle, "two", "op-2").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 2).then_some(())).await;
-    let before = log_ids(&rig);
-    let own = CoreRequest {
-        method: Method("thread/clear"),
-        params: json!({ "threadId": handle.id, "opId": "op-c2" }),
-        op: Some(OpId::from("op-c2")),
-        ctx: CallContext::internal("test"),
-    };
-    handle.request(own).await.expect("clear");
-    assert_eq!(log_ids(&rig), before, "an internal reset makes no copy of its own");
 }

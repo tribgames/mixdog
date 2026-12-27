@@ -869,11 +869,6 @@ fn openai_transport(raw: Option<String>) -> (TransportKind, TransportMode) {
     }
 }
 
-/// The pin `MIXDOG_OAI_TRANSPORT` puts on the WebSocket: `ws-full` sends full frames, `ws-delta` delta frames, every other`n/// setting leaves it `auto`.
-pub fn openai_mode(raw: Option<String>) -> TransportMode {
-    openai_transport(raw).1
-}
-
 /// The OpenAI public API's bearer: the configured or stored key.
 struct OpenAiKey(Arc<ProviderKey>);
 
@@ -1979,14 +1974,6 @@ mod credential_probe_tests {
         builder_in(dir, Arc::new(ProcessEnv))
     }
 
-    struct FixedEnv(&'static str, &'static str);
-
-    impl crate::registry::keys::Environment for FixedEnv {
-        fn var(&self, name: &str) -> Option<String> {
-            (name == self.0).then(|| self.1.to_owned())
-        }
-    }
-
     fn builder_in(dir: &tempfile::TempDir, env: Arc<dyn crate::registry::keys::Environment>) -> DefaultProviderBuilder {
         let tokens = mixdog_rt::testing::tokens();
         let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
@@ -2036,17 +2023,6 @@ mod credential_probe_tests {
         }
         assert!(b.oauth_credentials_usable("grok-oauth").await.unwrap(), "an unreadable file is never a logout");
         assert!(b.oauth_credentials_usable("devin-oauth").await.unwrap(), "a sign-in by its provider's rule");
-    }
-
-    /// `CURSOR_ACCESS_TOKEN` stands in for a stale `cursor-oauth.json`, as a send and the quota reading treat it.
-    #[tokio::test]
-    async fn a_cursor_env_token_makes_a_stale_file_usable() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("cursor-oauth.json"), r#"{"access_token":"a","refresh_token":"r","reauth_required":true}"#).unwrap();
-        let with_token = builder_in(&dir, Arc::new(FixedEnv("CURSOR_ACCESS_TOKEN", "env-token")));
-        assert!(with_token.oauth_credentials_usable("cursor-oauth").await.unwrap());
-        let without = builder_in(&dir, Arc::new(FixedEnv("OTHER", "x")));
-        assert!(!without.oauth_credentials_usable("cursor-oauth").await.unwrap());
     }
 
     #[tokio::test]

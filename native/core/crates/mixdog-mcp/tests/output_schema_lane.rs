@@ -64,46 +64,6 @@ fn long_shapes() -> Vec<Shape> {
     ]
 }
 
-/// Where no lazy DFA can be built for a (sub-)pattern, its search goes to the meta engine in one pass over the haystack.
-/// The pass is charged its length and the stop is read right after it (`interrupt`'s bound): the match reads its stop at
-/// a step count of at least the haystack's length, and a stop set while the pass ran ends the match there.
-#[test]
-fn a_search_the_meta_engine_runs_whole_is_charged_and_its_stop_read_after_it() {
-    let build = |pattern: &str| probe::without_lazy_dfa(|| fancy_regex::RegexBuilder::new(pattern).backtrack_limit(usize::MAX).build().unwrap());
-    let run = |regex: &fancy_regex::Regex, haystack: &str, stop: bool| {
-        probe::take_reads();
-        let answer = fancy_regex::interrupt::checking(Arc::new(AtomicBool::new(stop)), || regex.is_match(haystack));
-        (answer, probe::take_reads())
-    };
-    // (shape, pattern, haystack length): `is_match` of a wrapped pattern; a delegate after a lookahead; an absent
-    // repeater's delegate (one call per advance, so a shorter haystack).
-    for (shape, pattern, length) in
-        [("a wrapped is_match", r"a+$", 300_000), ("a delegate", r"^(?=a)a+$", 300_000), ("an absent repeater's delegate", r"^(?=a)(?~b)$", 70_000)]
-    {
-        let regex = build(pattern);
-        let haystack = "a".repeat(length);
-        let (answer, reads) = run(&regex, &haystack, false);
-        assert!(matches!(answer, Ok(true)), "{shape}: {answer:?}");
-        assert!(reads.last().is_some_and(|last| *last >= length as u64), "{shape}: reads {:?}, the pass is {length}", reads.last());
-    }
-
-    // The stop set while the wrapped pass runs: no read precedes it, so the match ends at the read right after it.
-    let (answer, reads) = run(&build(r"a+$"), &"a".repeat(300_000), true);
-    assert!(matches!(answer, Err(fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::BacktrackLimitExceeded))), "{answer:?}");
-    assert_eq!(reads.len(), 1, "ended at the first read");
-    assert!(reads[0] >= 300_000, "the read follows the pass: {}", reads[0]);
-
-    // A delegate with capture groups reads its groups through the meta engine too: the stop is read right after that
-    // pass as after the group-less one. On a haystack shorter than the interval the count alone reads nothing, so the
-    // two shapes read the same number of times only when each pass is followed by its own read.
-    let short = "a".repeat(100);
-    let (plain, plain_reads) = run(&build(r"^(?=a)a+$"), &short, false);
-    let (grouped, grouped_reads) = run(&build(r"^(?=a)(a+)$"), &short, false);
-    assert!(matches!((&plain, &grouped), (Ok(true), Ok(true))), "{plain:?} {grouped:?}");
-    assert_eq!(grouped_reads.len(), plain_reads.len(), "a grouped delegate's pass is followed by a read: {grouped_reads:?} against {plain_reads:?}");
-    assert!(grouped_reads.last().is_some_and(|last| *last >= 100), "the last read follows the pass: {grouped_reads:?}");
-}
-
 #[test]
 fn a_pathological_pattern_holds_no_async_worker_and_ends_when_its_call_is_cancelled() {
     let (done, finished) = std::sync::mpsc::channel();

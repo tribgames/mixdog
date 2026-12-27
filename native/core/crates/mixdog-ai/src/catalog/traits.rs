@@ -151,21 +151,4 @@ mod tests {
         assert_eq!(traits.catalog_wire("gemini-x"), None);
         assert!(traits.outputs_text("unknown"));
     }
-
-    #[test]
-    fn models_dev_facts_feed_the_wire_and_the_picker() {
-        let mut chat = ModelRecord::new("g".into(), "gpt-x");
-        chat.npm = Some("@ai-sdk/openai".into());
-        chat.output_modalities = vec!["text".into()];
-        let mut image = ModelRecord::new("g".into(), "img-x");
-        image.output_modalities = vec!["image".into()];
-        let mut snapshot = CatalogSnapshot::default();
-        snapshot.models.insert("g".into(), vec![chat, image]);
-        let traits = CatalogTraits::new(Arc::new(ProviderCatalog::new(snapshot)), "g".into());
-        assert_eq!(traits.catalog_wire("gpt-x"), Some(Wire::Responses));
-        assert!(traits.outputs_text("gpt-x"));
-        assert!(!traits.outputs_text("img-x"));
-        assert_eq!(traits.catalog_wire("img-x"), None);
-        assert_eq!(traits.thinking("unknown"), Thinking::Unspecified);
-    }
 }

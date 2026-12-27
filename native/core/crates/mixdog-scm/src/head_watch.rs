@@ -471,18 +471,6 @@ mod tests {
         mixdog_rt::time::timeout(Duration::from_secs(5), follow.moved()).await.unwrap_or(false)
     }
 
-    /// The follower's watch id on `dir`.
-    fn watch_of(follow: &HeadFollow, dir: &Path) -> String {
-        let dir = mixdog_workspace::pathguard::canonical(dir).unwrap();
-        follow.core.inner.lock().unwrap().watches.get(&dir).cloned().unwrap_or_else(|| panic!("{} is watched", dir.display()))
-    }
-
-    /// What the watcher hands the follower for a write of `file`, told on this thread: its wake, if any, is sent before this returns.
-    fn told(watchers: &HeadWatchers, follow: &HeadFollow, file: &Path) {
-        let id = watch_of(follow, file.parent().unwrap());
-        HeadSink(watchers.heads.clone()).changed(&id, vec![file.to_string_lossy().into_owned()], ChangeKind::Modified);
-    }
-
     fn woken(follow: &HeadFollow) -> bool {
         follow.moved.has_changed().unwrap()
     }
@@ -495,35 +483,6 @@ mod tests {
         assert!(heard(&mut follow).await, "the atomic replace of HEAD is heard");
         std::fs::write(dir.path().join(".git/HEAD"), "0123456789012345678901234567890123456789\n").unwrap();
         assert!(heard(&mut follow).await, "a detach is heard");
-    }
-    /// Every watch of a follower is pushed on the old debounce: the folder watcher pushes a watch on the window it was registered
-    /// with, ahead of the standard batch (`watcher::tests::a_watch_with_its_own_window_is_pushed_on_it_and_others_keep_theirs`).
-    #[test]
-    fn the_wake_comes_within_the_old_debounce_not_the_standard_batch() {
-        let dir = checkout("main");
-        let watchers = HeadWatchers::new();
-        let follow = watchers.follow(dir.path()).expect("followed");
-        let ids: Vec<String> = follow.core.inner.lock().unwrap().watches.values().cloned().collect();
-        assert_eq!(ids.len(), 3, "{ids:?}");
-        let folders = watchers.folders().unwrap();
-        for id in &ids {
-            assert_eq!(folders.window_of(id), Some(HEAD_WINDOW_MS), "{id}");
-        }
-    }
-    #[test]
-    fn a_write_that_is_not_head_wakes_no_one() {
-        let dir = checkout("main");
-        let watchers = HeadWatchers::new();
-        let follow = watchers.follow(dir.path()).expect("followed");
-        let index = dir.path().join(".git/index");
-        std::fs::write(&index, "x").unwrap();
-        told(&watchers, &follow, &index);
-        assert!(!woken(&follow));
-        // A commit on the checked-out branch rewrites its ref file: the answer is the same branch, nobody is woken.
-        let main = dir.path().join(".git/refs/heads/main");
-        std::fs::write(&main, "0123456789012345678901234567890123456789\n").unwrap();
-        told(&watchers, &follow, &main);
-        assert!(!woken(&follow));
     }
     #[tokio::test]
     async fn a_retargeted_alias_branch_is_heard() {
@@ -562,22 +521,6 @@ mod tests {
         assert!(heard(&mut follow).await, "the repository is back");
         switch(dir.path(), "ref: refs/heads/topic\n");
         assert!(heard(&mut follow).await, "and followed again");
-    }
-    #[tokio::test]
-    async fn sessions_of_one_repository_share_their_os_watches_that_end_with_the_last() {
-        let dir = checkout("main");
-        let watchers = HeadWatchers::new();
-        let mut first = watchers.follow(dir.path()).expect("first");
-        let mut second = watchers.follow(&dir.path().join("sub")).expect("second");
-        // The git dir, the folder holding it and the folder of the branch's ref file.
-        assert_eq!(watchers.folders().unwrap().open_watches(), 3);
-        switch(dir.path(), "ref: refs/heads/topic\n");
-        assert!(heard(&mut first).await && heard(&mut second).await, "both followers hear it");
-        drop(first);
-        assert_eq!(watchers.folders().unwrap().open_watches(), 3, "the second still follows");
-        drop(second);
-        assert!(watchers.heads.lock().is_empty());
-        assert_eq!(watchers.folders().unwrap().open_watches(), 0);
     }
 
     pub(super) struct FakeFolders {

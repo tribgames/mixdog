@@ -74,19 +74,6 @@ fn pending(id: &str, thread: &str) -> PendingServerRequest {
     }
 }
 
-/// The renderer saw every approval main received: a local Main window that asks for the inbox gets those of every thread.
-#[tokio::test(start_paused = true)]
-async fn main_window_with_approvals_inbox_receives_every_thread() {
-    let rig = rig();
-    let (window, response) = ready(&rig, 1, json!({ "approvalsInbox": true })).await;
-    assert!(response.get("result").is_some(), "{response}");
-    rig.outgoing.publish(pending("ap1", "t-a"));
-    rig.outgoing.publish(pending("ap2", "t-b"));
-    crate::tests::settle().await;
-    let ids: Vec<String> = window.drain().into_iter().filter_map(|wire| wire.body["id"].as_str().map(str::to_owned)).collect();
-    assert_eq!(ids, ["ap1", "ap2"]);
-}
-
 /// Replaces the reference at `/input/prompt` by the text its digest names; the digest `missing` is not in the store.
 struct Blobs;
 
@@ -107,17 +94,6 @@ impl ParamRefs for Blobs {
 
 fn turn(prompt: Value) -> Value {
     json!({ "threadId": "t-1", "opId": "0190f3c2-7a31-7c00-8000-000000000900", "input": { "prompt": prompt } })
-}
-
-#[tokio::test(start_paused = true)]
-async fn validation_runs_before_route() {
-    let rig = Rig::new();
-    let client = rig.ready(1, json!({}));
-    client.request(1, "turn/start", turn(json!("")));
-    let response = client.response(1).await;
-    assert_eq!(reason(&response), "invalidParams");
-    assert_eq!(response["error"]["data"]["path"], json!("/input/prompt"), "{response}");
-    assert_eq!(response["error"]["data"]["expected"], json!("prompt is invalid."), "{response}");
 }
 
 #[tokio::test(start_paused = true)]

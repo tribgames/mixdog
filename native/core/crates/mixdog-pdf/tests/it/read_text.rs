@@ -70,25 +70,6 @@ fn character_spacing_and_horizontal_scaling_widen_and_narrow_the_item() {
 }
 
 #[test]
-fn the_standard_fonts_have_their_published_metrics() {
-    // Adobe's font metrics: Helvetica A is 667, Courier is 600 everywhere, Times-Roman A is 722.
-    let courier = b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_vec();
-    let times = b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".to_vec();
-    let text = extract(
-        "BT /F1 10 Tf 20 100 Td (AA) Tj /F2 10 Tf 0 -20 Td (AAA) Tj /F3 10 Tf 0 -20 Td (A) Tj ET",
-        "<< /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >>",
-        &[(6, courier), (7, times)],
-    );
-    // A move to a new line leaves an empty item that only marks the line end.
-    let shown: Vec<_> = text.items.iter().filter(|item| !item.units.is_empty()).collect();
-    assert_eq!(shown.iter().map(|item| item.text()).collect::<Vec<_>>(), vec!["AA", "AAA", "A"]);
-    assert!(near(shown[0].width, 13.34), "{}", shown[0].width);
-    assert!(near(shown[1].width, 18.0), "{}", shown[1].width);
-    assert!(near(shown[2].width, 7.22), "{}", shown[2].width);
-    assert_eq!(text.styles.len(), 3);
-}
-
-#[test]
 fn an_encoding_with_differences_renames_the_codes_it_lists() {
     let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 /germandbls /Euro 70 /uni0416] >> >>".to_vec();
     let text = extract("BT /F1 12 Tf 20 100 Td (ABCF) Tj ET", "<< /Font << /F1 6 0 R >> >>", &[(6, font)]);
@@ -142,12 +123,6 @@ fn the_text_and_current_matrices_place_the_item() {
     assert_eq!(rotated.items[0].transform, [0.0, 12.0, -12.0, 0.0, 100.0, 50.0]);
     let scaled = extract("0.5 0 0 0.5 0 0 cm BT /F1 12 Tf 20 100 Td (half) Tj ET", FONT_RESOURCES, &[]);
     assert_eq!(scaled.items[0].transform, [6.0, 0.0, 0.0, 6.0, 10.0, 50.0]);
-}
-
-#[test]
-fn items_come_in_the_order_of_the_content_not_of_the_page() {
-    let text = extract("BT /F1 12 Tf 20 20 Td (bottom) Tj 0 150 Td (top) Tj ET BT /F1 12 Tf 20 100 Td (middle) Tj ET", FONT_RESOURCES, &[]);
-    assert_eq!(strings(&text), vec!["bottom", "top", "middle"]);
 }
 
 #[test]

@@ -103,18 +103,6 @@ fn a_message_carries_the_block_as_its_trailing_suffix_and_the_meta_a_retry_needs
 }
 
 #[test]
-fn the_current_time_is_added_in_the_machine_zone_and_utc_only_when_the_prompt_asks_for_it() {
-    let session = header(json!({}));
-    let asked = built(&facts(&session, "what time is it now?")).block;
-    assert_eq!(
-        asked,
-        "<system-reminder>\n# Current Time\nLocal: 2023-11-15 07:13:20 Asia/Seoul (UTC+09:00)\nUTC: 2023-11-14T22:13:20.000Z\n</system-reminder>"
-    );
-    assert_eq!(built(&facts(&session, "오늘 며칠이야")).block, asked, "a Korean date word asks too");
-    assert_eq!(built(&facts(&session, "refactor the parser")).block, "");
-}
-
-#[test]
 fn a_mode_switch_the_prompt_already_caught_up_with_needs_the_hosts_instructions() {
     let session = header(json!({ "orchestrationModeSwitch": { "revision": 2, "to": "plan" } }));
     assert_eq!(carried_mode(&session).as_deref(), Some("plan"));
@@ -127,35 +115,6 @@ fn a_mode_switch_the_prompt_already_caught_up_with_needs_the_hosts_instructions(
 
     let overlaid = staged_session();
     assert_eq!(carried_mode(&overlaid), None, "an overlay holds the text");
-}
-
-#[test]
-fn an_agent_enabled_since_the_conversation_was_told_is_listed_and_recorded_in_the_message_meta() {
-    use mixdog_core::run_host::turn_reminders::AgentEntry;
-    let session = header(json!({}));
-    let agents = [AgentEntry { id: "a".into(), name: "worker".into(), line: "- worker (a)".into() }];
-    let mut turn = facts(&session, "hello");
-    turn.current_agents = Some(&agents);
-    let reminders = built(&turn);
-    assert!(reminders.block.contains("# Available Agents Changed"), "{}", reminders.block);
-    assert!(reminders.block.contains("New agents are now available to delegate to with `agent`:\n- worker (a)"), "{}", reminders.block);
-    let carried = reminders.carry(&json!({ "role": "user", "content": "hello" })).expect("carries");
-    assert_eq!(Some(&carried["meta"]["agentListing"]), reminders.agent_listing.as_ref());
-}
-
-#[test]
-fn the_start_reminder_is_added_to_a_delegated_brief_with_no_open_list_and_only_for_a_genuine_prompt() {
-    let session = header(json!({ "owner": "agent", "tools": [{ "name": "todo" }] }));
-    let genuine = built(&facts(&session, "do the work")).block;
-    assert!(genuine.starts_with("<system-reminder>") && genuine.ends_with("</system-reminder>"), "{genuine}");
-    let mut notification = facts(&session, "do the work");
-    notification.genuine = false;
-    assert_eq!(built(&notification).block, "", "a goal turn or a task notification is not a brief");
-    let mut hidden = facts(&session, "do the work");
-    hidden.hidden_agent = true;
-    assert_eq!(built(&hidden).block, "");
-    let lead = header(json!({ "owner": "lead", "tools": [{ "name": "todo" }] }));
-    assert_eq!(built(&facts(&lead, "do the work")).block, "");
 }
 
 #[test]

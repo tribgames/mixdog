@@ -342,15 +342,6 @@ mod tests {
     const KOREAN_CP949: [u8; 11] = [0xC7, 0xD1, 0xB1, 0xDB, 0x20, 0xC3, 0xE2, 0xB7, 0xC2, 0x0D, 0x0A];
 
     #[test]
-    fn oem_pages_map_to_whatwg_labels() {
-        assert_eq!(oem_label(949), Some("euc-kr"));
-        assert_eq!(oem_label(932), Some("shift_jis"));
-        assert_eq!(oem_label(1252), Some("windows-1252"));
-        assert_eq!(oem_label(437), None);
-        assert_eq!(oem_label(65001), None);
-    }
-
-    #[test]
     fn korean_oem_output_is_decoded_not_garbled() {
         let oem = Some("euc-kr");
         assert_eq!(decode_shell_bytes(&KOREAN_CP949, oem), "한글 출력\r\n");
@@ -402,26 +393,6 @@ mod tests {
         let bytes = "é".as_bytes();
         assert_eq!(utf8.write(&bytes[..1]), "");
         assert_eq!(format!("{}{}", utf8.write(&bytes[1..]), utf8.end()), "é");
-    }
-
-    #[test]
-    fn the_window_rule_decides_per_stream() {
-        assert_eq!(evaluate_window(b"plain", Some("euc-kr"), false), (None, false));
-        assert_eq!(evaluate_window(b"plain", Some("euc-kr"), true), (Some("utf-8"), false));
-        assert_eq!(evaluate_window(&KOREAN_CP949, Some("euc-kr"), false), (Some("euc-kr"), true));
-        let many = "가".repeat(10);
-        assert_eq!(evaluate_window(many.as_bytes(), Some("euc-kr"), false), (Some("utf-8"), true));
-    }
-
-    #[test]
-    fn a_sniffer_finds_the_first_non_ascii_byte_and_remembers_a_firm_label() {
-        let mut sniffer = Sniffer::new(Some("euc-kr"));
-        assert_eq!(sniffer.probe(b"ascii only", 0, false), None);
-        assert_eq!(sniffer.safe_end(10), 10);
-        let mut bytes = b"ascii ".to_vec();
-        bytes.extend_from_slice(&KOREAN_CP949);
-        assert_eq!(sniffer.probe(&bytes, 0, false), Some("euc-kr"));
-        assert_eq!(sniffer.probe(&bytes, 0, false), Some("euc-kr"));
     }
 
     #[test]

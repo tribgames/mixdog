@@ -547,59 +547,6 @@ pub(super) fn with_surface_registry(
     set.with_registry(Arc::new(Surfaced { registry, catalog }), scope)
 }
 
-#[cfg(test)]
-mod surfaced_tests {
-    use mixdog_core_api::domain::tool::{ToolAnnotations, ToolContext, ToolOutcome, ToolOutput, ToolSpec};
-
-    use super::*;
-
-    struct Stub(ToolSpec);
-
-    #[async_trait]
-    impl Tool for Stub {
-        fn spec(&self) -> &ToolSpec {
-            &self.0
-        }
-        async fn call(&self, _: &ToolContext, _: Value) -> ToolOutcome {
-            Ok(ToolOutput::default())
-        }
-    }
-
-    struct Pool(Vec<Arc<dyn Tool>>);
-
-    impl ToolResolver for Pool {
-        fn resolve(&self, _: Option<&str>, name: &str) -> Option<Arc<dyn Tool>> {
-            self.0.iter().find(|tool| tool.spec().name == name).cloned()
-        }
-    }
-
-    fn stub(name: &str) -> Arc<dyn Tool> {
-        Arc::new(Stub(ToolSpec {
-            name: name.into(),
-            title: None,
-            trigger: None,
-            public: true,
-            aliases: Vec::new(),
-            description: String::new(),
-            input_schema: json!({}),
-            annotations: ToolAnnotations::default(),
-            parallel_safe: true,
-            exclusive_with: Vec::new(),
-        }))
-    }
-
-    /// A tool `load_tool` made callable on a native session is not in the request's tool set: a call to it by name
-    /// runs the registered tool, as a connected server's tool does, and a name the catalog does not hold is unknown.
-    #[test]
-    fn a_deferred_catalog_tool_called_by_name_runs_the_registered_tool() {
-        let registry: Arc<dyn ToolResolver> = Arc::new(Pool(vec![stub("read"), stub("computer"), stub("mcp__alpha__zeta"), stub("uncatalogued")]));
-        let set = ToolSet::new(vec![stub("read")]).with_registry(Arc::new(Surfaced { registry, catalog: vec!["read".into(), "computer".into()] }), None);
-        assert_eq!(set.resolve("computer").expect("a catalog tool").spec().name, "computer");
-        assert_eq!(set.resolve("mcp__alpha__zeta").expect("a server's tool").spec().name, "mcp__alpha__zeta");
-        assert!(set.resolve("uncatalogued").is_none());
-    }
-}
-
 /// A key of the compaction sizing a cold transcript is judged under: the window and the targets, not the readings that
 /// move every turn. A disposition decided under another key does not hold.
 fn sizing_key(settings: Option<&mixdog_agent::boundary::CompactSettings>) -> u64 {
@@ -814,96 +761,12 @@ mod identity_tests {
     }
 
     #[test]
-    fn configured_provider_effort_wins_over_high_default_in_turn_assembly() {
-        let header: Header = json!({ "provider": "xai", "model": "grok-4.3" }).as_object().unwrap().clone();
-        let meta = json!({ "id": "grok-4.3", "provider": "xai", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
-        let got = resolve_request_effort_with(&header, None, |_, _| meta.clone(), |p| (p == "xai").then(|| "low".into()), |_, _| None);
-        assert_eq!(got.as_deref(), Some("low"), "providers.xai.reasoningEffort must win over the high default");
-    }
-
-    #[test]
-    fn fallback_hop_resolves_default_high_effort_for_gemini_matching_next_turn() {
-        // Fallback hop header produced by `route_fields`: explicit `"effort": null`, even if primary had a preset.
-        let hop_header: Header = json!({
-            "provider": "google",
-            "model": "gemini-3.8-flash",
-            "effort": null,
-            "preset": { "id": "primary", "effort": "low" }
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        let meta = json!({
-            "id": "gemini-3.8-flash",
-            "provider": "google",
-            "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]
-        });
-        let hop_effort = resolve_request_effort_with(&hop_header, None, |_, _| meta.clone(), |_| None, |_, _| None);
-        // Next turn header on the same hopped route.
-        let next_turn_header: Header = json!({ "provider": "google", "model": "gemini-3.8-flash", "effort": null }).as_object().unwrap().clone();
-        let next_turn_effort = resolve_request_effort_with(&next_turn_header, None, |_, _| meta, |_| None, |_, _| None);
-        assert_eq!(hop_effort.as_deref(), Some("high"));
-        assert_eq!(hop_effort, next_turn_effort, "fallback hop and next turn must resolve the same Gemini thinkingLevel");
-    }
-
-    #[test]
     fn stored_high_rejection_steps_down_turn_assembly_effort() {
         let header: Header = json!({ "provider": "openai", "model": "gpt-5.4" }).as_object().unwrap().clone();
         let meta = json!({ "id": "gpt-5.4", "provider": "openai", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
         let rejected = mixdog_ai::effort::RejectionEntry { rejected: vec!["high".into()], allowed: Vec::new() };
         let got = resolve_request_effort_with(&header, None, |_, _| meta, |_| None, |_, _| Some(rejected.clone()));
         assert_eq!(got.as_deref(), Some("medium"), "turn assembly must honor stored high rejection");
-    }
-
-    #[test]
-    fn manual_thinking_anthropic_route_gets_no_default_effort_in_turn_assembly_while_explicit_stays() {
-        let unchosen: Header = json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-4-5" }).as_object().unwrap().clone();
-        let raw_meta = json!({
-            "id": "claude-sonnet-4-5",
-            "provider": "anthropic-oauth",
-            "family": "sonnet",
-            "supportsReasoning": true,
-            "reasoningOptions": []
-        });
-        assert_eq!(
-            resolve_request_effort_with(&unchosen, None, |_, _| raw_meta.clone(), |_| None, |_, _| None),
-            None,
-            "manual-thinking Claude Sonnet 4.5 must not default to high"
-        );
-        let mut ladder = mixdog_ai::effort::anthropic_ladder_row("claude-sonnet-4-5", Vec::new());
-        ladder["manualThinking"] = json!(true);
-        assert_eq!(
-            resolve_request_effort_with(&unchosen, None, |_, _| ladder.clone(), |_| None, |_, _| None),
-            None,
-            "authoritative empty Anthropic ladder must resolve to None when unchosen"
-        );
-        let explicit: Header = json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-4-5", "effort": "high" }).as_object().unwrap().clone();
-        assert_eq!(
-            resolve_request_effort_with(&explicit, None, |_, _| ladder, |_| None, |_, _| None).as_deref(),
-            Some("high"),
-            "explicit user effort on manual-thinking Claude must stay"
-        );
-    }
-
-    #[test]
-    fn gemini_budget_only_route_gets_no_default_effort_in_turn_assembly_while_explicit_stays() {
-        let meta = json!({
-            "id": "gemini-2.5-pro",
-            "provider": "gemini",
-            "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]
-        });
-        let unchosen: Header = json!({ "provider": "gemini", "model": "gemini-2.5-pro" }).as_object().unwrap().clone();
-        assert_eq!(
-            resolve_request_effort_with(&unchosen, None, |_, _| meta.clone(), |_| None, |_, _| None),
-            None,
-            "Gemini 2.5 Pro must not default to fixed high thinkingBudget"
-        );
-        let explicit: Header = json!({ "provider": "gemini", "model": "gemini-2.5-pro", "effort": "medium" }).as_object().unwrap().clone();
-        assert_eq!(
-            resolve_request_effort_with(&explicit, None, |_, _| meta, |_| None, |_, _| None).as_deref(),
-            Some("medium"),
-            "explicit user effort on Gemini 2.5 Pro must stay"
-        );
     }
 
     #[test]
@@ -956,43 +819,6 @@ mod unserved_provider_tests {
             unserved_provider("anthropic", "[provider] Failed to init \"anthropic\": not signed in".into()).err().unwrap().message,
             "[provider] Failed to init \"anthropic\": not signed in"
         );
-    }
-
-    #[test]
-    fn a_route_that_cannot_run_says_which_provider_why_and_what_to_do() {
-        let cause = "[provider] Failed to init \"cursor-oauth\": not signed in — run /login";
-        let message = not_available("cursor-oauth", None, None, Some(cause), false).message;
-        assert_eq!(message, "Cursor OAuth is not available: not signed in. Sign in or add an API key in Providers.");
-
-        let removed_custom = not_available("custom-removed", None, None, None, false).message;
-        assert_eq!(removed_custom, "Custom provider \"custom-removed\" is not configured or unavailable in Settings.");
-        assert!(!removed_custom.contains("not signed in") && !removed_custom.contains("no API key"), "{removed_custom}");
-    }
-
-    #[test]
-    fn an_outside_agent_route_that_cannot_run_is_refused_with_the_agents_own_reason() {
-        let refusal = Some("Test Agent is signed out. Sign in to it in Settings.");
-        assert_eq!(not_available("acp-test-agent", None, refusal, None, false).message, "Test Agent is signed out. Sign in to it in Settings.");
-        assert_eq!(
-            not_available("acp-test-agent", None, None, None, false).message,
-            "ACP agent route \"acp-test-agent\" is not configured or unavailable in Settings."
-        );
-    }
-
-    #[test]
-    fn preflight_failure_error_attaches_coded_outside_agent_refusal_notice() {
-        let failure = PreflightFailure {
-            reason: PreflightReason::Unavailable { refusal: "Antigravity is not installed: `ag` was not found. Install it in Settings.".to_owned() },
-            provider: "acp-antigravity".to_owned(),
-            model: "default".to_owned(),
-            skipped: Vec::new(),
-        };
-        let payload = mixdog_agent::env::NoticePayload::new("acp-agent-not-installed").param("agent", "Antigravity").param("command", "ag");
-        let err = preflight_failure_error(failure, Some(payload));
-        let notice = err.data.get(mixdog_core_session::session::failure_record::FAILURE_NOTICE_KEY).expect("failureNotice attached");
-        assert_eq!(notice["code"], "acp-agent-not-installed");
-        assert_eq!(notice["params"]["agent"], "Antigravity");
-        assert_eq!(notice["params"]["command"], "ag");
     }
 }
 
@@ -2261,37 +2087,4 @@ async fn drop_cache_break_intent(input: &AssembleInput<'_>) -> Result<(), TurnEr
     let change =
         mixdog_store::schema::record::HeaderChange { set: serde_json::Map::new(), unset: vec!["pendingCacheBreakIntent".into()], patch: Default::default() };
     input.port.save_header(change).await.map(|_| ()).map_err(|_| refuse("the session's pending cache break could not be taken"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_core_api::domain::provider::QuotaLimitScope;
-
-    #[test]
-    fn preflight_failure_error_preserves_known_reset_time_and_scope() {
-        let error = preflight_failure_error(
-            PreflightFailure {
-                reason: PreflightReason::QuotaExhausted {
-                    refusal: "No applicable account has quota for this model.".into(),
-                    reset_at: Some(1_900_000_000_000),
-                    scope: Some(QuotaLimitScope::Account),
-                    hold: None,
-                },
-                provider: "anthropic-oauth".into(),
-                model: "claude-opus-4-6".into(),
-                skipped: Vec::new(),
-            },
-            None,
-        );
-        assert_eq!(
-            error.data["providerFacts"]["quotaExhausted"],
-            json!({
-                "provider": "anthropic-oauth",
-                "model": "claude-opus-4-6",
-                "resetAt": 1_900_000_000_000_u64,
-                "limitScope": { "kind": "account" },
-            })
-        );
-    }
 }

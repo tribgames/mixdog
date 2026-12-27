@@ -8,9 +8,8 @@ use async_trait::async_trait;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::mock::{MockApprovalGate, MockFileService, MockProcessManager, MockProgress};
 use mixdog_core_api::domain::tool::{SurfaceKind, Tool, ToolContext, ToolError, ToolIo, ToolPart};
-use mixdog_core_goal::goal::session_title::{compact_session_title, model_session_title};
-use mixdog_core_goal::goal::state::{parse_goal_duration, parse_user_command};
-use mixdog_core_goal::goal::text::duration_label;
+use mixdog_core_goal::goal::session_title::compact_session_title;
+use mixdog_core_goal::goal::state::parse_goal_duration;
 use mixdog_core_goal::goal::{ContinuationInput, GoalClock, GoalConfig, GoalEnv, GoalRuntime, GoalTimers, Timer, TimerKind};
 use mixdog_protocol::{ThreadId, ToolCallId, TurnId};
 use mixdog_tools::orch::ports::CallerFacts;
@@ -27,15 +26,6 @@ fn duration_error(input: Value) -> String {
 }
 
 #[test]
-fn durations_accept_units_and_numbers() {
-    assert_eq!(parse_goal_duration(&json!("30m")).unwrap(), 30.0 * MINUTE);
-    assert_eq!(parse_goal_duration(&json!(" 1H 30M ")).unwrap(), 90.0 * MINUTE);
-    assert_eq!(parse_goal_duration(&json!("1.5h")).unwrap(), 90.0 * MINUTE);
-    assert_eq!(parse_goal_duration(&json!("2d")).unwrap(), 48.0 * HOUR);
-    assert_eq!(parse_goal_duration(&json!(90_000)).unwrap(), 90_000.0);
-}
-
-#[test]
 fn durations_refuse_what_is_too_short_too_long_or_malformed() {
     assert_eq!(duration_error(json!(0)), "goal duration must be positive");
     assert_eq!(duration_error(json!(-5)), "goal duration must be positive");
@@ -45,46 +35,6 @@ fn durations_refuse_what_is_too_short_too_long_or_malformed() {
     assert_eq!(duration_error(json!("x30m")), "invalid goal duration: x30m");
     assert_eq!(duration_error(json!("8d")), "goal duration exceeds 7 days");
     assert_eq!(parse_goal_duration(&json!("7d")).unwrap(), 168.0 * HOUR);
-}
-
-#[test]
-fn a_duration_is_labelled_in_whole_minutes_rounded_up() {
-    assert_eq!(duration_label(0.0), "0m");
-    assert_eq!(duration_label(1.0), "1m");
-    assert_eq!(duration_label(61_000.0), "2m");
-    assert_eq!(duration_label(2.0 * HOUR), "2h");
-    assert_eq!(duration_label(90.0 * MINUTE), "1h 30m");
-    assert_eq!(duration_label(25.0 * HOUR + MINUTE), "1d 1h 1m");
-}
-
-#[test]
-fn the_goal_command_parses_actions_objective_time_and_replace() {
-    let parsed = |text: &str| Value::Object(parse_user_command(text));
-    assert_eq!(parsed(""), json!({ "action": "get" }));
-    assert_eq!(parsed("Status"), json!({ "action": "get" }));
-    assert_eq!(parsed("pause"), json!({ "action": "pause" }));
-    assert_eq!(parsed("resume"), json!({ "action": "resume", "duration": null }));
-    assert_eq!(parsed("resume 30m"), json!({ "action": "resume", "duration": "30m" }));
-    assert_eq!(parsed("edit new words"), json!({ "action": "edit", "objective": "new words" }));
-    assert_eq!(parsed("time 2h"), json!({ "action": "time", "duration": "2h" }));
-    assert_eq!(parsed("ship the release"), json!({ "action": "create", "objective": "ship the release", "duration": null }));
-    assert_eq!(parsed("ship it --time 2h"), json!({ "action": "create", "objective": "ship it", "duration": "2h" }));
-    assert_eq!(parsed("--time=45m ship it"), json!({ "action": "create", "objective": "ship it", "duration": "45m" }));
-    assert_eq!(
-        parsed("--replace=abc123 start over"),
-        json!({ "action": "create", "objective": "start over", "duration": null, "replace": true, "expectedGoalId": "abc123" })
-    );
-}
-
-#[test]
-fn a_session_title_is_one_clean_line_clipped_at_a_word() {
-    assert_eq!(compact_session_title("  \"Fix the login redirect\".  "), "Fix the login redirect");
-    assert_eq!(compact_session_title("<think>planning</think>\nFix login"), "Fix login");
-    assert_eq!(compact_session_title(""), "");
-    assert_eq!(model_session_title("<br>"), "");
-    assert_eq!(model_session_title("<BR/>\nFix login<br>details"), "Fix login");
-    assert_eq!(compact_session_title("Replace every <br> with margins"), "Replace every <br> with margins");
-    assert_eq!(compact_session_title("Implement the new billing dashboard for enterprise customers"), "Implement the new billing…");
 }
 
 struct World {

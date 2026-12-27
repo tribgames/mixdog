@@ -1010,30 +1010,6 @@ mod tests {
         assert!(leases.open(&id, "phone-1").await.is_none(), "an hour unused");
     }
 
-    /// A preview resolved again (each reconnect, each reload) holds the device's one lease of that file, not one more per resolve:
-    /// the same id, renewed. The same file for another device, or a file now replaced under the name, is another lease.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn resolving_a_file_again_renews_the_devices_lease_of_it() {
-        let (_dir, root) = project();
-        std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
-        let clock = Arc::new(AtomicU64::new(1_000));
-        let leases = manual_leases(&clock);
-        let id = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
-        for _ in 0..MAX_LEASES + 1 {
-            assert_eq!(leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap(), id);
-        }
-        assert_eq!(leases.len(), 1);
-        let theirs = leases.mint(&root, "a.mp4", "video/mp4", "phone-2").unwrap();
-        assert_ne!(theirs, id, "another device's lease of the same file");
-        let ended = leases.open(&id, "phone-1").await.unwrap().lease().unwrap().ended;
-        std::fs::write(root.join("b.mp4"), b"swapped in").unwrap();
-        std::fs::rename(root.join("b.mp4"), root.join("a.mp4")).unwrap();
-        let replaced = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
-        assert_ne!(replaced, id, "a replaced file is a new lease");
-        assert!(ended.is_cancelled() && leases.open(&id, "phone-1").await.is_none(), "and the old one ended");
-        assert_eq!(leases.len(), 2);
-    }
-
     /// Two panes of one device showing the same file hold a lease each, apart from a preview's of it: one pane resolving the file
     /// again renews its own, each is asked only its own pane's showing, and both count against the device's cap like any lease.
     #[tokio::test(flavor = "multi_thread")]

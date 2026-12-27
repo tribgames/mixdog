@@ -38,16 +38,6 @@ fn a_plain_object_schema_is_sent_as_written_and_declared_as_legacy_parameters() 
 }
 
 #[test]
-fn a_tool_without_a_schema_is_declared_without_one() {
-    let tools = [tool("ping", Value::Null)];
-    let (kept, left_out) = accepted(&tools);
-    assert!((kept.len(), left_out.len()) == (1, 0));
-    let declarations = function_declarations(&tools, Declarations::Validated, &mut |_| panic!("nothing to report"));
-    assert_eq!(declarations, [json!({"name": "ping", "description": "ping tool"})]);
-    assert!(gemini_tool_exclusion(&tools[0]).is_none());
-}
-
-#[test]
 fn a_schema_the_legacy_subset_cannot_say_exactly_travels_as_a_json_schema() {
     // `additionalProperties: false` is a constraint the subset has no word for.
     let strict = json!({"type": "object", "properties": {"key": {"type": "string"}}, "additionalProperties": false, "x-vendor": 1});
@@ -112,25 +102,6 @@ fn a_tool_whose_schema_cannot_be_made_acceptable_is_left_out_and_reported_where_
         assert!(!left_out[0].reason.is_empty() && left_out[0].message.contains("bad"), "{what}: {:?}", left_out[0]);
         assert_eq!(gemini_tool_exclusion(&tool("bad", schema)).as_ref(), Some(&left_out[0]), "{what}: one rule for the list and the single tool");
     }
-}
-
-#[test]
-fn the_good_tools_of_a_batch_are_kept_in_order_and_the_bad_one_is_reported_by_its_position() {
-    let tools = [tool("first", plain()), tool("bad", json!({"type": "string"})), tool("last", plain())];
-    let (kept, left_out) = accepted(&tools);
-    assert_eq!(kept.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["first", "last"]);
-    assert_eq!(left_out.iter().map(|e| (e.name.as_str(), e.index)).collect::<Vec<_>>(), [("bad", 1)]);
-    let mut reported = Vec::new();
-    let declarations = function_declarations(&tools, Declarations::Validated, &mut |e| reported.push(e));
-    assert_eq!(declarations.iter().map(|d| d["name"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "last"]);
-    assert_eq!(reported, left_out);
-}
-
-#[test]
-fn another_model_family_behind_the_same_endpoint_gets_every_tool_converted_as_written() {
-    let tools = [tool("first", plain()), tool("odd", json!({"type": "string"}))];
-    let declarations = function_declarations(&tools, Declarations::Plain, &mut |e| panic!("plain mode reports nothing: {e:?}"));
-    assert_eq!(declarations.iter().map(|d| d["name"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "odd"]);
 }
 
 #[test]

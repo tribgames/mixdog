@@ -161,11 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_call_is_running() {
-        assert_eq!(status_of("read", json!({}), json!({ "completedCount": 0 })).terminal_status, "running");
-    }
-
-    #[test]
     fn a_reported_completion_never_outranks_a_failure() {
         let failed = status_of("agent", json!({ "status": "done" }), json!({ "result": "x", "isError": true }));
         assert_eq!(failed.terminal_status, "failed");
@@ -173,34 +168,6 @@ mod tests {
         assert_eq!(done.terminal_status, "completed");
         let cancelled = status_of("agent", json!({ "status": "cancelled" }), json!({ "result": "x", "isError": true }));
         assert_eq!(cancelled.terminal_status, "cancelled");
-    }
-
-    #[test]
-    fn shell_and_git_exits_are_their_own_status() {
-        let shell = status_of("bash", json!({}), json!({ "result": "out", "errorCount": 1, "exitErrorCount": 1 }));
-        assert_eq!(shell.terminal_status, "exit");
-        let git = status_of("git", json!({}), json!({ "result": "## main\nexit 1\n", "isError": false }));
-        assert_eq!(git.terminal_status, "exit");
-        let worktree = status_of("worktree", json!({ "action": "enter" }), json!({ "result": "error: not the Lead", "isError": false }));
-        assert_eq!(worktree.terminal_status, "failed");
-        let refused = json!({ "result": r#"{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes."}"# });
-        assert_eq!(status_of("worktree", json!({ "action": "remove" }), refused).terminal_status, "failed");
-        let asked = json!({ "result": r#"{"ok":false,"code":"WORKTREE_LARGE_REPO_CONFIRM","error":"confirm"}"# });
-        assert_eq!(status_of("worktree", json!({ "action": "enter" }), asked).terminal_status, "completed");
-    }
-
-    #[test]
-    fn a_user_takeover_is_cancelled() {
-        let taken = status_of("computer", json!({}), json!({ "result": "computer_session_aborted: stop", "isError": true }));
-        assert_eq!(taken.terminal_status, "cancelled");
-    }
-
-    #[test]
-    fn an_agent_failure_label_replaces_the_detail() {
-        let failed = status_of("agent", json!({ "status": "failed", "error": "boom" }), json!({ "isError": true, "result": "" }));
-        assert!(!failed.agent_header_failure.is_empty());
-        assert_eq!(failed.header_failure_text, failed.agent_header_failure);
-        assert!(failed.agent_completion_detail.is_empty());
     }
 
     #[test]

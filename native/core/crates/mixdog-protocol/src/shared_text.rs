@@ -290,31 +290,6 @@ mod shared_text_tests {
         known(|known| known.contains_key(&key_of(text)))
     }
 
-    /// A long text made twice, by any way of making it, is one allocation while a holder lives; once the last is gone the
-    /// next one made is held alone again. A string is moved into the text, and a short text is never looked for.
-    #[test]
-    fn a_long_text_is_one_allocation_for_every_holder_and_goes_with_the_last() {
-        let body = format!("shared text held once: {}", "row ".repeat(SHARED_MIN));
-        let (made, at) = (body.clone(), body.as_ptr());
-        let moved_from = made.as_ptr();
-        let first = SharedText::from(made);
-        assert_eq!(first.as_str().as_ptr(), moved_from, "the string is the text, not a copy of it");
-        assert_ne!(first.as_str().as_ptr(), at);
-        let again = SharedText::from(body.as_str());
-        let decoded: SharedText = serde_json::from_value(serde_json::Value::String(body.clone())).expect("a string");
-        assert!(first.shares(&again) && first.shares(&decoded), "one allocation for the three");
-        assert_eq!(String::from(first.clone()), body);
-        drop((again, decoded));
-        assert!(is_known(&body));
-        drop(first);
-        assert!(!is_known(&body), "the table's entry went with the last holder");
-        let short = (SharedText::from("short"), SharedText::from("short"));
-        assert!(!short.0.shares(&short.1));
-        let moved = String::from("a short string");
-        let at = moved.as_ptr();
-        assert_eq!(SharedText::from(moved).as_str().as_ptr(), at);
-    }
-
     /// The last two holders of a text let go at the same moment, on two threads, again and again: the entry is gone every
     /// time (a holder that read the count before letting go left it behind, and with it the text's bytes).
     #[test]

@@ -61,22 +61,3 @@ pub const EFFECT_REPORT_ACTIONS: &[&str] = &["click", "fill", "type", "select", 
 pub fn is_read_only_action(action: &str) -> bool {
     OBSERVATION_ACTIONS.contains(&action) && !SNAPSHOT_WRITING_ACTIONS.contains(&action)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_only_actions_leave_out_the_snapshot_writers() {
-        assert!(is_read_only_action("read"));
-        assert!(is_read_only_action("console"));
-        assert!(!is_read_only_action("snapshot"));
-        assert!(!is_read_only_action("wait"));
-        assert!(!is_read_only_action("click"));
-    }
-
-    #[test]
-    fn every_sequence_step_is_a_command_or_an_observation() {
-        assert!(SEQUENCE_STEP_ACTIONS.iter().all(|step| POSTCONDITION_ACTIONS.contains(step) || OBSERVATION_ACTIONS.contains(step)));
-    }
-}

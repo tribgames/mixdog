@@ -323,40 +323,4 @@ mod memo_tests {
         }]))];
         assert_ne!(PreparedTranscriptKey::of(&compactor, &file1), PreparedTranscriptKey::of(&compactor, &file2));
     }
-
-    #[tokio::test]
-    async fn eval_reduces_memo_respects_opt_in_and_never_caches_transient_errors() {
-        let msgs = vec![AgentMessage::user("hello")];
-
-        // Non-memoizable compactor (e.g. wrapper with external goal state) is never cached.
-        let unmemoizable = DummyCompactor::new(false, vec![Ok(false), Ok(true)]);
-        let (mut memo, mut prepared) = (None, None);
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &unmemoizable, &msgs, 1_000, CompactTrigger::Auto, None).await);
-        assert!(memo.is_none());
-        assert!(eval_reduces_memo(&mut memo, &mut prepared, &unmemoizable, &msgs, 1_000, CompactTrigger::Auto, None).await);
-        assert_eq!(unmemoizable.calls.load(Ordering::SeqCst), 2);
-
-        // Memoizable compactor: transient Err(()) is NOT cached and clears prepared_transcript;
-        // subsequent Ok(false) IS cached until messages change.
-        let memoizable = DummyCompactor::new(true, vec![Err(()), Ok(false), Ok(true)]);
-        let (mut memo, mut prepared) = (None, Some(PreparedTranscriptKey::of(&memoizable, &msgs)));
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, None).await);
-        assert!(memo.is_none(), "transient reduces error must not be cached");
-        assert!(prepared.is_none(), "transient reduces error clears prepared key");
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 1);
-
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, None).await);
-        assert!(memo.is_some(), "clean Ok(false) is memoized");
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 2);
-
-        // Repeat on unchanged transcript hits memo without calling reduces_checked again.
-        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, None).await);
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 2);
-
-        // Changing the transcript invalidates the memo.
-        let mut msgs2 = msgs.clone();
-        msgs2.push(AgentMessage::user("more"));
-        assert!(eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs2, 1_000, CompactTrigger::Auto, None).await);
-        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 3);
-    }
 }

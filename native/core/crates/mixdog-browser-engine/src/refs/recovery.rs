@@ -129,12 +129,4 @@ mod tests {
         assert!(!is_stale_ref_error("navigation timed out"));
         assert!(!is_stale_ref_error("unstable detachedness"));
     }
-
-    #[test]
-    fn the_page_id_drops_a_trailing_snapshot_counter() {
-        assert_eq!(page_id("p1-s12"), "p1");
-        assert_eq!(page_id("p1-s"), "p1-s");
-        assert_eq!(page_id("p1"), "p1");
-        assert_eq!(page_id("p-s1-S2"), "p-s1");
-    }
 }

@@ -10,7 +10,6 @@ pub use rows::RowError;
 pub use store::RecordReply;
 pub use store::TraceStore;
 pub use store::retention_days;
-pub use store::trace_enabled;
 pub use store::trace_marker_name;
 pub use store::trace_marker_path;
 

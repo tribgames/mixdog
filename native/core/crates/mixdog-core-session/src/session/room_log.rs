@@ -104,13 +104,8 @@ fn unavailable(session_id: &str, error: CoreError) -> CoreError {
     }
 }
 
-/// The post itself, on a log already opened (what [`RoomLog::append_rows`] does after it opened the log): a log that closes
-/// before the rows are taken in refuses them.
-pub async fn post_on_opened(handle: &super::SessionHandle, messages: Vec<Value>) -> Result<usize, CoreError> {
-    post(handle, messages, CallContext::internal("room-log"), None).await
-}
-
-/// [`post_on_opened`] with the room's view as it stands with the rows: one update of the log.
+/// The post itself, on a log already opened (what [`RoomLog::append_rows`] does after it opened the log), with the room's view as
+/// it stands with the rows: one update of the log. A log that closes before the rows are taken in refuses them.
 pub async fn post_on_opened_with_view(handle: &super::SessionHandle, messages: Vec<Value>, view: Option<ThreadRoomView>) -> Result<usize, CoreError> {
     post(handle, messages, CallContext::internal("room-log"), Some(view)).await
 }

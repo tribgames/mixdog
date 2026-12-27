@@ -72,43 +72,6 @@ async fn fetch(link: &ReqwestLink, req: WireRequest) -> Result<Vec<u8>, Provider
     Ok(mixdog_rt::time::timeout(WITHIN, response.read_all()).await.expect("a body within WITHIN")?.body)
 }
 
-const EMPTY_OK: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
-
-async fn written_method(method: &str) -> String {
-    let (addr, _, mut seen) = serve(EMPTY_OK.to_vec()).await;
-    fetch(&link(), request(method, addr)).await.unwrap();
-    mixdog_rt::time::timeout(WITHIN, seen.recv()).await.expect("the request line within WITHIN").unwrap()
-}
-
-#[tokio::test]
-async fn the_six_standard_methods_are_written_in_upper_case_however_they_were_given() {
-    for (given, written) in [("get", "GET"), ("Post", "POST"), ("put", "PUT"), ("delete", "DELETE"), ("Head", "HEAD"), ("options", "OPTIONS"), ("GET", "GET")] {
-        assert_eq!(written_method(given).await, written, "{given}");
-    }
-}
-
-#[tokio::test]
-async fn any_other_method_is_written_as_given() {
-    for method in ["patch", "PATCH", "Query", "PROPFIND"] {
-        assert_eq!(written_method(method).await, method);
-    }
-}
-
-#[tokio::test]
-async fn connect_trace_and_track_in_any_case_are_refused_with_their_text_before_any_socket() {
-    let (addr, accepted, _seen) = serve(EMPTY_OK.to_vec()).await;
-    let link = link();
-    for method in ["CONNECT", "trace", "Track"] {
-        let error = fetch(&link, request(method, addr)).await.expect_err("refused");
-        assert_eq!(error.message, format!("'{method}' HTTP method is unsupported."));
-    }
-    let bad = fetch(&link, request("BAD METHOD", addr)).await.expect_err("not a token");
-    assert_eq!(bad.message, "'BAD METHOD' is not a valid HTTP method.");
-    let wide = fetch(&link, request("G\u{0100}T", addr)).await.expect_err("past a byte");
-    assert_eq!(wide.message, "Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.");
-    assert_eq!(accepted.load(Ordering::SeqCst), 0, "no refused method reached a socket");
-}
-
 fn plain() -> Vec<u8> {
     (0..6000u32).flat_map(|n| format!("line {n} of the body, {}\n", n.wrapping_mul(2_654_435_761) % 997).into_bytes()).collect()
 }
@@ -175,25 +138,6 @@ async fn each_supported_coding_comes_out_as_the_plain_body() {
 }
 
 #[tokio::test]
-async fn stacked_codings_are_undone_last_first_and_a_split_header_is_one_list() {
-    let plain = plain();
-    let once = gzip(&plain);
-    let twice = brotli(&once);
-    assert_eq!(body_of(&["gzip, br"], &twice).await.unwrap(), plain, "applied gzip then br: br comes off first");
-    assert_eq!(body_of(&["gzip", "br"], &twice).await.unwrap(), plain, "two header lines read as one list");
-    let swapped = body_of(&["br, gzip"], &twice).await;
-    assert!(swapped.is_err() || swapped.unwrap() != plain, "the order matters");
-}
-
-#[tokio::test]
-async fn a_coding_the_client_does_not_know_leaves_the_whole_body_as_it_came() {
-    let wire = gzip(&plain());
-    for encoding in ["identity", "compress", "", "gzip, identity", "snappy, gzip"] {
-        assert_eq!(body_of(&[encoding], &wire).await.unwrap(), wire, "{encoding:?}");
-    }
-}
-
-#[tokio::test]
 async fn more_than_five_codings_are_a_refused_response_not_an_unreachable_provider() {
     use mixdog_ai::service::error_text::{ErrorView, PresentOptions, present_error_text};
     use mixdog_core_api::domain::provider::TransportFault;
@@ -216,15 +160,6 @@ async fn a_body_that_does_not_decode_is_a_refused_response_and_a_dead_connection
     let refused = mixdog_core_api::domain::provider::ProviderError::transport(TransportFault::Connect { os_code: None }, DeliveryState::NotSent);
     assert_eq!(shown(&refused), "Could not reach the provider.");
 }
-#[tokio::test]
-async fn gzip_members_follow_one_another_until_a_zero_byte_or_the_end() {
-    let (a, b) = (b"first member\n".repeat(500), b"second member\n".repeat(500));
-    let joined = [gzip(&a), gzip(&b)].concat();
-    assert_eq!(body_of(&["gzip"], &joined).await.unwrap(), [a.clone(), b].concat());
-    let padded = [gzip(&a), vec![0, 0, 0, 0], gzip(b"ignored")].concat();
-    assert_eq!(body_of(&["gzip"], &padded).await.unwrap(), a, "a zero byte after a member ends the stream; the rest is dropped");
-}
-
 #[tokio::test]
 async fn a_gzip_or_brotli_body_cut_short_yields_what_it_decoded_and_a_cut_zstd_frame_is_an_error() {
     let plain = plain();

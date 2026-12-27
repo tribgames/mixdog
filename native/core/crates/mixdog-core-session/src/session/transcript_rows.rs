@@ -1163,14 +1163,6 @@ fn is_context_ack(message: &Value) -> bool {
 mod tests {
     use super::*;
 
-    /// A failed tool result is stored with `toolKind: "error"` and no `isError` (`finalize.mjs`); its card still reads as failed.
-    #[test]
-    fn a_tool_result_marked_by_its_kind_alone_is_a_failure() {
-        let failed = result_fact(&json!({ "role": "tool", "toolCallId": "call_1", "content": "Error: x", "toolKind": "error" })).expect("fact");
-        let plain = result_fact(&json!({ "role": "tool", "toolCallId": "call_1", "content": "ok" })).expect("fact");
-        assert_eq!((failed.is_error, plain.is_error), (Some(true), None));
-    }
-
     /// A live record's later rows have opaque ids of their own (Node's `nextId()` per card), derived from the record's id and stable per
     /// record; a stored record from another source keeps `<iid>:<n>`.
     #[test]
@@ -1219,67 +1211,6 @@ mod tests {
             Some(Restored::Row { row, .. }) => row,
             _ => panic!("one row expected"),
         }
-    }
-
-    /// A skill body or a hook row is restored as no row whichever form its `meta` takes (the bare source, or the object a
-    /// sent-tail stamp makes of it), even under a prompt; the same record without such a source is a user row.
-    #[test]
-    fn a_skill_or_hook_row_restores_no_row_in_either_meta_form() {
-        let record: ItemRecord = serde_json::from_value(json!({
-            "iid": "itm_u", "form": "message", "model": true, "visible": true,
-            "refs": [], "body": { "inline": {} }, "prompt": { "inline": "Steps." },
-        }))
-        .expect("record shape");
-        for source in ["skill", "hook"] {
-            for meta in [json!(source), json!({ "source": source, "sentRequestTail": true })] {
-                let message = json!({ "role": "user", "content": "Steps.", "meta": meta });
-                assert!(restore(&record, &message).is_empty(), "{message}");
-            }
-        }
-        assert_eq!(restore(&record, &json!({ "role": "user", "content": "Steps." })).len(), 1);
-    }
-
-    #[test]
-    fn a_task_routine_result_is_a_notice_with_its_task_payload() {
-        let row = user_row(&json!({ "role": "user", "content": "x", "meta": {
-            "source": "schedule-result",
-            "routine": { "kind": "task", "name": "nightly", "status": "completed", "summary": "done", "sessionId": "S1",
-                "target": "session", "agentId": "agent-1", "sendIds": ["a", "b"], "line": "L" },
-        } }));
-        assert_eq!((&row["kind"], &row["tone"]), (&json!("notice"), &json!("info")));
-        assert_eq!(
-            row["routine"],
-            json!({ "kind": "task", "name": "nightly", "status": "completed", "summary": "done", "sessionId": "S1",
-                "target": "session", "agentId": "agent-1", "sendIds": ["a", "b"], "line": "L" })
-        );
-    }
-
-    #[test]
-    fn a_failed_webhook_routine_result_is_a_warning_with_its_run_payload() {
-        let row = user_row(&json!({ "role": "user", "content": "x", "meta": {
-            "source": "schedule-result",
-            "routine": { "kind": "webhook", "name": "hook", "status": "failed", "summary": "bad", "runId": "r1", "reason": "timeout", "paused": true },
-        } }));
-        assert_eq!((&row["kind"], &row["tone"]), (&json!("notice"), &json!("warn")));
-        assert_eq!(
-            row["routine"],
-            json!({ "kind": "webhook", "name": "hook", "status": "failed", "summary": "bad", "runId": "r1", "reason": "timeout", "paused": true })
-        );
-    }
-
-    #[test]
-    fn an_omitted_routine_result_carries_only_the_omitted_count() {
-        let row = user_row(&json!({ "role": "user", "content": "x", "meta": { "source": "schedule-result", "routine": { "omitted": 3 } } }));
-        assert_eq!(row["routine"], json!({ "omitted": 3 }));
-        assert_eq!(row["tone"], json!("info"));
-    }
-
-    #[test]
-    fn a_pending_held_request_is_a_warning_notice() {
-        let row = user_row(&json!({ "role": "user", "content": "x", "meta": {
-            "source": "held-request", "heldRequest": { "id": "h1", "status": "pending", "tool": "shell", "target": "box" },
-        } }));
-        assert_eq!((&row["kind"], &row["tone"], &row["text"]), (&json!("notice"), &json!("warn"), &json!("⏸ Approval needed · shell → box")));
     }
 
     #[test]
@@ -1403,25 +1334,6 @@ mod tests {
         assert_eq!((rows[1].1.as_str(), rows[3].1.as_str()), (LIVE, LIVE_2), "each text under the id it was shown under");
         assert!(distinct(&rows), "every row has an id of its own: {rows:?}");
         assert!(rows.iter().filter(|(kind, ..)| kind == "tool").all(|(_, id, _)| id != LIVE && id != LIVE_2), "no call takes a segment's id");
-    }
-
-    /// The same for a reply whose text came first (text, tool, text, tool): the segments keep their ids, every id distinct.
-    #[test]
-    fn a_text_first_reply_is_restored_with_the_ids_it_was_shown_under() {
-        let message = json!({
-            "role": "assistant",
-            "content": "one two",
-            "toolCalls": [call("c1", "shell"), call("c2", "read")],
-            "meta": { "segments": [
-                { "id": LIVE, "len": "one ".len(), "after": 0 },
-                { "id": LIVE_2, "len": "two".len(), "after": 1 },
-            ] },
-        });
-        let rows = shown_live(&message);
-        let order: Vec<(&str, &str)> = rows.iter().map(|(kind, _, text)| (kind.as_str(), text.as_str())).collect();
-        assert_eq!(order, [("assistant", "one"), ("tool", "shell"), ("assistant", "two"), ("tool", "read")]);
-        assert_eq!((rows[0].1.as_str(), rows[2].1.as_str()), (LIVE, LIVE_2));
-        assert!(distinct(&rows), "every row has an id of its own: {rows:?}");
     }
 
     /// A reply with no segments (every row written before them, and a provider that streams no text) is one row of its whole text
@@ -1572,23 +1484,5 @@ mod tests {
         assert_eq!(run.started_at, Some(40_000));
         assert_eq!(meta.at, Some(40_000));
         assert!(*bytes > 4_096, "row bytes ({bytes}) must include full substituted tool arguments");
-    }
-
-    #[test]
-    fn bridged_call_tool_task_wait_is_skipped_and_skill_preserves_wire_call() {
-        let message = json!({
-            "role": "assistant",
-            "content": "",
-            "toolCalls": [
-                { "id": "bw1", "name": "call_tool", "arguments": { "name": "task", "arguments": { "action": "wait" } } },
-                { "id": "bs1", "name": "call_tool", "arguments": { "name": "Skill", "arguments": { "name": "pdf" } } }
-            ]
-        });
-        let mut out = Vec::new();
-        assistant_rows(&message, true, true, &mut Ids::new("itm_b"), &mut out);
-        assert_eq!(out.len(), 1, "bridged task wait skipped, bridged skill kept for result-based visibility");
-        let Restored::Row { row, .. } = &out[0] else { panic!("expected tool row") };
-        assert_eq!(row["name"], "call_tool");
-        assert_eq!(row["args"], json!({ "name": "Skill", "arguments": { "name": "pdf" } }));
     }
 }

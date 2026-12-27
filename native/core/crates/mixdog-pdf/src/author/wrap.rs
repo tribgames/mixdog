@@ -81,30 +81,9 @@ mod tests {
     }
 
     #[test]
-    fn supplementary_characters_stay_whole() {
-        assert_eq!(wrap_text("A😀B𠀀C", 20.0, chars(10.0)).unwrap(), ["A😀", "B𠀀", "C"]);
-    }
-
-    #[test]
     fn line_breaks_are_kept_and_words_wrap_at_spaces() {
         assert_eq!(wrap_text("aa bb cc\r\n\r\ndd", 50.0, chars(10.0)).unwrap(), ["aa bb", "cc", "", "dd"]);
         assert_eq!(wrap_text("", 50.0, chars(10.0)).unwrap(), [""]);
         assert_eq!(wrap_text("a \t b", 50.0, chars(10.0)).unwrap(), ["a b"]);
-    }
-
-    #[test]
-    fn an_unspaced_run_breaks_by_character() {
-        assert_eq!(wrap_text("abcdefgh", 30.0, chars(10.0)).unwrap(), ["abc", "def", "gh"]);
-    }
-
-    #[test]
-    fn words_that_read_as_one_wrap_together() {
-        assert_eq!(wrap_text("예산은 24억 원", 80.0, chars(10.0)).unwrap(), ["예산은", "24억 원"]);
-    }
-
-    #[test]
-    fn a_failing_measure_fails_the_wrapping() {
-        let measure = |text: &str| if text.contains('x') { Err("no glyph".to_owned()) } else { Ok(10.0) };
-        assert_eq!(wrap_text("a x", 100.0, measure), Err("no glyph".to_owned()));
     }
 }

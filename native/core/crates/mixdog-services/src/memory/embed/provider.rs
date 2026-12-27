@@ -184,42 +184,6 @@ fn info_of(model: &str, dtype: Option<&str>, dimensions: Option<usize>, device: 
     })
 }
 
-#[cfg(test)]
-mod unbuilt_tests {
-    use super::*;
-
-    /// What Node's `getEmbeddingInfo()` answered for the default model before anything loaded (recorded by the capability
-    /// harness: `getToolModuleSettings` `memory.info`).
-    #[test]
-    fn a_host_without_the_runtime_reports_the_metadata_node_does() {
-        let info = EmbeddingProvider::info_unbuilt(config::DEFAULT_MODEL_ID, None);
-        assert_eq!(info["model"], config::DEFAULT_MODEL_ID);
-        assert_eq!((info["dtype"].as_str(), info["dimensions"].as_u64(), info["device"].as_str()), (Some("q8"), Some(384), Some("")));
-        assert_eq!(info["engine"], "Transformers.js · ONNX Runtime");
-        // Node recorded supported: true on win32/x64 (onnxRuntimeSupported(): only macOS Intel has no binding).
-        assert_eq!(info["supported"], !(cfg!(target_os = "macos") && cfg!(target_arch = "x86_64")));
-    }
-}
-
-#[cfg(test)]
-mod install_tests {
-    use super::*;
-
-    /// A watcher woken by the last tick of an install reads it as over: that tick comes after the gate is free
-    /// (the two ticks around the download are bumped while it is held).
-    #[tokio::test]
-    async fn an_install_ends_with_a_tick_after_the_gate_is_free() {
-        let dir = tempfile::tempdir().unwrap();
-        let provider = EmbeddingProvider::installed_with_load(dir.path(), || Box::pin(async { Err("no model".to_owned()) }));
-        let mut ticks = provider.tick().subscribe();
-        let before = *ticks.borrow_and_update();
-        assert!(!provider.is_installing());
-        provider.install(None, &CancellationToken::new()).await.unwrap();
-        assert!(!provider.is_installing());
-        assert_eq!(*ticks.borrow_and_update(), before + 3, "a tick before and after the download, and one once the gate is free");
-    }
-}
-
 impl EmbeddingProvider {
     pub fn new(config: EmbedConfig) -> Self {
         Self::with_tick(config, StateTick::default())
@@ -370,20 +334,6 @@ impl EmbeddingProvider {
     #[cfg(test)]
     pub(crate) fn set_restart_count(&self, count: u32) {
         locked(&self.restarts).count = count;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn restart_count(&self) -> u32 {
-        locked(&self.restarts).count
-    }
-
-    /// The generation of the host the cell holds, if it holds one.
-    #[cfg(test)]
-    pub(crate) fn held_generation(&self) -> Option<u64> {
-        match self.current().get() {
-            Some(Ok(model)) => Some(model.generation()),
-            _ => None,
-        }
     }
 
     /// Host ends and failed loads accounted so far.

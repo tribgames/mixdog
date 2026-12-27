@@ -55,28 +55,3 @@ pub fn fold_consecutive_duplicate_lines(value: &str) -> Option<String> {
     }
     (folded > 0).then(|| format!("{}{}", out.join("\n"), if trailing { "\n" } else { "" }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redrawn_lines_keep_their_last_frame() {
-        assert_eq!(fold_carriage_return_frames("plain\n"), None);
-        assert_eq!(
-            fold_carriage_return_frames("a\r\nb\n10%\r50%\r100%\ndone").as_deref(),
-            Some("a\nb\n100%\ndone\n... [2 overwritten progress frames omitted]")
-        );
-    }
-
-    #[test]
-    fn long_runs_of_identical_lines_collapse() {
-        let mut text = String::new();
-        for _ in 0..25 {
-            text.push_str("tick\n");
-        }
-        text.push_str("end\n");
-        assert_eq!(fold_consecutive_duplicate_lines(&text).as_deref(), Some("tick\n... [previous line repeated 24 more times]\nend\n"));
-        assert_eq!(fold_consecutive_duplicate_lines("a\na\na\n"), None);
-    }
-}

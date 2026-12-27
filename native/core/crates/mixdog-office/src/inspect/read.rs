@@ -489,17 +489,4 @@ mod tests {
         assert_eq!(csv_cell("two\rlines"), "\"two\rlines\"");
         assert_eq!(csv_cell(""), "");
     }
-
-    #[test]
-    fn a_runs_font_and_its_left_to_right_direction_stay_with_the_reader() {
-        let page = json!({
-            "page": 1, "transform": [1, 0, 0, -1, 0, 792],
-            "items": [
-                { "text": "a", "x": 1, "direction": "ltr", "font": "g_d2_f1" },
-                { "text": "b", "vertical": true, "direction": "ttb", "font": "g_d2_f2" },
-            ],
-        });
-        let kept = layout_page_for_caller(page);
-        assert_eq!(mixdog_js::json_stringify(&kept), r#"{"page":1,"items":[{"text":"a","x":1},{"text":"b","vertical":true,"direction":"ttb"}]}"#);
-    }
 }

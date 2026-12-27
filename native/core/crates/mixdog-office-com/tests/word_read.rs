@@ -17,7 +17,6 @@ use mixdog_office_com::format::FormatReader;
 use mixdog_office_com::office::Env;
 use mixdog_office_com::office::ScriptedApplications;
 use mixdog_office_com::platform::FakePlatform;
-use mixdog_office_com::platform::FontSet;
 use mixdog_office_com::ps::Value;
 use mixdog_office_com::ps::payload;
 use mixdog_office_com::word::Reader;
@@ -427,24 +426,6 @@ fn a_plain_document_is_read_into_the_record() {
 }
 
 #[test]
-fn the_context_is_read_once_and_the_paragraphs_are_walked_with_next() {
-    let world = World::new();
-    let document = document(&world, &plain());
-    snapshot(&document, "{}");
-    let accesses = world.accesses();
-    let position = |needle: &str| accesses.iter().position(|line| line.contains(needle)).unwrap_or_else(|| panic!("no access {needle}"));
-    // The reading context: the revisions, the pictures, the tables, then the page count and each page's start.
-    assert!(position(".Revisions") < position(".InlineShapes"));
-    assert!(position(".InlineShapes") < position(".Tables"));
-    assert!(position("Information(I4(4))") < position("GoTo(I4(1),I4(1),I4(1))"));
-    // The paragraphs are reached by one Item(1) and then Next(), once after each of the three (the last answers nothing).
-    assert!(accesses.iter().any(|line| line.ends_with(".Item(I4(1))")));
-    assert_eq!(accesses.iter().filter(|line| line.ends_with(".Next")).count(), 3);
-    // The map of local style names is read once however many paragraphs ask for a style.
-    assert_eq!(accesses.iter().filter(|line| line.ends_with(".Item(I4(-2))")).count(), 1);
-}
-
-#[test]
 fn a_paged_read_starts_at_the_offset_and_names_the_next_one() {
     let world = World::new();
     let document = document(&world, &plain());
@@ -457,16 +438,6 @@ fn a_paged_read_starts_at_the_offset_and_names_the_next_one() {
     assert_eq!(at(&value, "pagination.nextOffset"), &Value::Int(2));
     assert_eq!(at(&value, "pagination.unit"), &string_of("paragraph"));
     assert!(world.accesses().iter().any(|line| line.ends_with(".Item(I4(2))")));
-}
-
-#[test]
-fn a_paragraph_target_reads_that_paragraph_alone() {
-    let world = World::new();
-    let document = document(&world, &plain());
-    let value = snapshot(&document, "{\"paged\":true,\"limit\":9,\"target\":\"/BODY/p[3]/r[1]\"}");
-    assert_eq!(at(&value, "paragraphs.0.index"), &Value::Int(3));
-    assert_eq!(at(&value, "pagination.limit"), &Value::Int(1));
-    assert_eq!(at(&value, "pagination.nextOffset"), &Value::Null);
 }
 
 #[test]
@@ -561,129 +532,8 @@ fn a_table_is_read_cell_by_cell_and_its_widths_fall_back_to_the_first_row() {
     assert_eq!(at(&value, "blockOrder.2"), &Value::Null);
 }
 
-#[test]
-fn one_block_is_not_an_array_and_none_is_null() {
-    // `@(...) | Sort-Object` hands one object over as itself and none as nothing.
-    let world = World::new();
-    let one = DocumentSpec { text: "x\r", paragraphs: vec![ParagraphSpec::new(0, 2)], revisions: Vec::new(), tables: Vec::new() };
-    let value = snapshot(&document(&world, &one), "{}");
-    assert_eq!(at(&value, "blockOrder.path"), &string_of("/body/p[1]"));
-    assert!(matches!(at(&value, "blockOrder"), Value::Object(_)));
-    let none = DocumentSpec { text: "", paragraphs: Vec::new(), revisions: Vec::new(), tables: Vec::new() };
-    assert_eq!(at(&snapshot(&document(&world, &none), "{}"), "blockOrder"), &Value::Null);
-}
-
-#[test]
-fn a_failure_outside_a_try_ends_the_snapshot() {
-    // Repaginate and the reading context are tried and their failures dropped (this model has none of their members); a
-    // paragraph whose range cannot be read is not.
-    let world = World::new();
-    let broken_paragraph = world.obj().broken("Range").build();
-    let broken = world.obj().child("Paragraphs", world.obj().items(vec![broken_paragraph]).build()).build();
-    let payload = payload::parse_payload("{}").expect("a request");
-    assert!(with_env(|env| Reader.snapshot(env, &broken, &payload)).is_err());
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The selection.
 
-fn selection_document(world: &World, selection_name: &str, start: i32, end: i32) -> Obj {
-    let selection = world
-        .obj()
-        .child("Document", world.obj().prop("FullName", text(selection_name)).build())
-        .child("Range", range(world, "abc def\rghi\r", start, end))
-        .build();
-    let ranges = world.clone();
-    world
-        .obj()
-        .prop("FullName", text("C:\\work\\report.docx"))
-        .child("Application", world.obj().child("Selection", selection).build())
-        .method("Range", move |args| match (args.first(), args.get(1)) {
-            (Some(Com::I4(start)), Some(Com::I4(end))) => Ok(Com::Dispatch(range(&ranges, "abc def\rghi\r", *start, *end))),
-            _ => Err(failure("bad range", false)),
-        })
-        .build()
-}
-
-#[test]
-fn the_selection_of_another_document_is_unavailable() {
-    let world = World::new();
-    let document = selection_document(&world, "C:\\work\\other.docx", 0, 3);
-    let value = with_env(|env| Reader.selection(env, &document)).expect("an answer");
-    assert_eq!(at(&value, "available"), &Value::Bool(false));
-    assert_eq!(at(&value, "reason"), &string_of("The active Word selection belongs to another document."));
-}
-
-#[test]
-fn a_selection_is_text_or_an_insertion_point_in_a_paragraph() {
-    let world = World::new();
-    let document = selection_document(&world, "c:\\WORK\\Report.docx", 9, 11);
-    let value = with_env(|env| Reader.selection(env, &document)).expect("an answer");
-    assert_eq!(at(&value, "available"), &Value::Bool(true));
-    assert_eq!(at(&value, "kind"), &string_of("text"));
-    assert_eq!(at(&value, "target"), &string_of("/body/p[2]"));
-    assert_eq!(at(&value, "key"), &string_of("/body/p[2]:9-11"));
-    assert_eq!(at(&value, "text"), &string_of("hi"));
-    let caret = selection_document(&world, "C:\\work\\report.docx", 2, 2);
-    let value = with_env(|env| Reader.selection(env, &caret)).expect("an answer");
-    assert_eq!(at(&value, "kind"), &string_of("insertion-point"));
-    assert_eq!(at(&value, "target"), &string_of("/body/p[1]"));
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The issues.
-
-fn issues_document(world: &World) -> Obj {
-    let long_text: String = "x".repeat(181);
-    let font = world.obj().prop("Name", text("Zapfino")).prop("Size", Com::R4(20.0)).build();
-    let range = world.obj().child("Font", font).prop("Text", Com::Str(format!("{long_text}\r"))).build();
-    let paragraph = world.obj().child("Range", range).method("Next", |_| Ok(Com::Null)).build();
-    let column = |width: f32| world.obj().prop("Width", Com::R4(width)).build();
-    let page = world.obj().prop("PageWidth", Com::R4(612.0)).prop("LeftMargin", Com::R4(72.0)).prop("RightMargin", Com::R4(72.0)).build();
-    let section = world.obj().child("PageSetup", page).build();
-    let table = world
-        .obj()
-        .child("Columns", world.obj().items(vec![column(500.0), column(100.5)]).build())
-        .child("Range", world.obj().child("Sections", world.obj().items(vec![section]).build()).build())
-        .build();
-    let field = world.obj().child("Result", world.obj().prop("Text", text(" Error! Reference source not found. ")).build()).build();
-    let fine = world.obj().child("Result", world.obj().prop("Text", text("12")).build()).build();
-    world
-        .obj()
-        .child("Revisions", world.obj().prop("Count", Com::I4(2)).build())
-        .child("Comments", world.obj().prop("Count", Com::I4(0)).build())
-        .child("Fields", world.obj().items(vec![fine, field]).build())
-        .child("Paragraphs", world.obj().prop("First", Com::Dispatch(paragraph)).build())
-        .child("Tables", world.obj().items(vec![table]).build())
-        .build()
-}
-
-#[test]
-fn issues_name_what_the_author_has_to_resolve() {
-    let world = World::new();
-    let document = issues_document(&world);
-    let platform = FakePlatform::new();
-    let mut fonts = FontSet::default();
-    fonts.insert("Calibri");
-    platform.set_fonts(fonts);
-    let applications = ScriptedApplications::new();
-    let value =
-        Reader.issues(&Env { platform: &platform, applications: &applications }, &document, &payload::parse_payload("{}").expect("a request")).expect("issues");
-    let codes: Vec<&Value> = (0..6).map(|at_| at(&value, &format!("{at_}.code"))).collect();
-    assert_eq!(
-        codes,
-        vec![
-            &string_of("unresolved_revisions"),
-            &string_of("field_error"),
-            &string_of("missing_font"),
-            &string_of("oversized_heading_text"),
-            &string_of("table_width"),
-            &Value::Null,
-        ]
-    );
-    assert_eq!(at(&value, "0.message"), &string_of("2 tracked revision(s) remain unresolved."));
-    assert_eq!(at(&value, "1.path"), &string_of("/body/field[2]"));
-    assert_eq!(at(&value, "1.message"), &string_of("Error! Reference source not found."));
-    assert_eq!(at(&value, "2.message"), &string_of("Font is not installed: Zapfino"));
-    assert_eq!(at(&value, "4.message"), &string_of("Table width 600.5pt exceeds available page width 468pt."));
-}

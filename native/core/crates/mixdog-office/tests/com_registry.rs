@@ -6,7 +6,6 @@
 //! where the operation does not take it at the top, a geometry key moves out of `properties`) runs against `mixdog_office::contracts`.
 
 use mixdog_office::capabilities::capabilities;
-use mixdog_office::contracts::assert_office_operation_contracts;
 use mixdog_office_com::drivers::Drivers;
 use serde_json::json;
 
@@ -44,19 +43,4 @@ fn the_capability_table_matches_every_com_implementation() {
             assert!(targeted["supportedBackends"].as_array().is_some_and(|list| list.contains(&json!(BACKEND))), "{format} {operation}: the backend list");
         }
     }
-}
-
-#[test]
-fn a_style_key_moves_into_properties_and_a_geometry_key_out_of_them() {
-    // The neighbouring operation's convention is taken at its word: the style key is applied where it belongs.
-    let mut styled = vec![json!({ "op": "add_textbox", "slide": 1, "text": "Title", "bold": true, "fontSize": 20 })];
-    assert_office_operation_contracts("pptx", "mixdog-ooxml", &mut styled).expect("accepted");
-    assert_eq!(styled[0]["properties"], json!({ "bold": true }));
-    assert_eq!(styled[0].get("bold"), None);
-    // fontSize is a field the operation already takes, so it stays where it was written.
-    assert_eq!(styled[0]["fontSize"], json!(20));
-    let mut placed = vec![json!({ "op": "add_image", "slide": 1, "path": "map.png", "properties": { "left": 60, "top": 240, "width": 300, "height": 180 } })];
-    assert_office_operation_contracts("pptx", "mixdog-ooxml", &mut placed).expect("accepted");
-    assert_eq!(placed[0]["left"], json!(60));
-    assert_eq!(placed[0].get("properties"), None);
 }

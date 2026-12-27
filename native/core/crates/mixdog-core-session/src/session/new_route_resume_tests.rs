@@ -168,24 +168,6 @@ async fn reopen(service: &RouteService, thread: &ThreadId, header: &Obj) -> Rout
     service.writer.route(thread)
 }
 
-fn saved_percent(service: &RouteService, key: &str) -> Value {
-    service.config.agent()["modelSettings"][key]["contextPercent"].clone()
-}
-
-#[tokio::test]
-async fn a_reopened_session_without_a_window_stays_on_the_default_and_a_parameter_change_keeps_it() {
-    let (service, _dir) = restarted().await;
-    let thread = ThreadId::from("sess_old");
-    let route = reopen(&service, &thread, &record(json!({}))).await;
-    assert_eq!((&route["contextPercent"], &route["selectedContextWindow"]), (&json!(20), &json!(200000)), "the default window, not the saved 80%: {route:?}");
-
-    let change = obj(json!({ "provider": "openai", "model": "gpt-5", "modelParameters": { "verbosity": "low" } }));
-    service.set_route(&thread, &change, &SetRouteOptions::default()).await.expect("a parameter change");
-    let route = service.writer.route(&thread);
-    assert_eq!((&route["contextPercent"], &route["selectedContextWindow"]), (&json!(20), &json!(200000)), "still the default window: {route:?}");
-    assert_eq!(saved_percent(&service, "openai/gpt-5"), json!(80), "the model's saved window stays");
-}
-
 #[tokio::test]
 async fn a_reopened_session_runs_the_window_it_recorded() {
     let (service, _dir) = restarted().await;

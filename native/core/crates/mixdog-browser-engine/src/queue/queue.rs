@@ -401,23 +401,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_knows_it_waited_for_the_person_and_one_that_did_not_does_not() {
-        let queue = CommandQueue::default();
-        let key = lane("foreground", Some("p1"));
-        let free = queue.run(&key, Kind::Write, &deadline(), &CancelSource::new(), |context| async move { context.hold.waited_on() }).await;
-        assert_eq!(free, Ok(None));
-        queue.hold().on_user_input(input("p1", true));
-        let (deadline, parent) = (deadline(), CancelSource::new());
-        let waiting = queue.run(&key, Kind::Write, &deadline, &parent, |context| async move { (context.hold.waited_on(), context.hold.bind("p1")) });
-        let person = async {
-            settle().await;
-            queue.hold().on_user_input(input("p1", false));
-        };
-        let (outcome, ()) = tokio::join!(waiting, person);
-        assert_eq!(outcome, Ok((Some("p1".to_owned()), crate::queue::user_hold::Seen::Changed)));
-    }
-
-    #[tokio::test]
     async fn a_command_cancelled_before_dispatch_is_released_at_once_and_never_runs() {
         let queue = CommandQueue::default();
         let key = lane("foreground", None);

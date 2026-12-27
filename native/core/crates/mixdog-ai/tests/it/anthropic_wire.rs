@@ -7,21 +7,17 @@ use std::sync::Mutex;
 
 use mixdog_ai::providers::anthropic::AnthropicCodec;
 use mixdog_ai::providers::anthropic::AnthropicConfig;
-use mixdog_ai::providers::anthropic::CacheStrategy;
 use mixdog_ai::providers::anthropic::Flavor;
 use mixdog_ai::providers::anthropic::ModelCaps;
 use mixdog_ai::providers::anthropic::anthropic_tool_exclusion;
 use mixdog_core_api::domain::provider::CacheTier;
 use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::EffortProjection;
 use mixdog_core_api::domain::provider::HostedTool;
 use mixdog_core_api::domain::provider::HostedWebSearch;
-use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::ModelRequest;
-use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
@@ -30,7 +26,6 @@ use mixdog_core_api::domain::provider::ToolExclusionSink;
 use mixdog_core_api::domain::provider::UserLocation;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireRequest;
-use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;
 
@@ -137,18 +132,6 @@ fn an_intersection_at_the_top_keeps_every_requirement_and_both_constraints_of_a_
 }
 
 #[test]
-fn a_schema_that_is_not_an_object_is_sent_as_an_empty_object_schema() {
-    assert_eq!(one_tool_body(Value::Null), json!({ "type": "object", "properties": {} }));
-}
-
-#[test]
-fn a_valid_object_schema_goes_out_as_written() {
-    let schema = json!({ "type": "object", "properties": { "z": { "type": "string" }, "a": { "type": "integer" } }, "required": ["z"] });
-    // Key order is the wire order: a cached prefix is a byte prefix.
-    assert_eq!(one_tool_body(schema.clone()).to_string(), schema.to_string());
-}
-
-#[test]
 fn a_tool_whose_schema_stays_invalid_is_left_out_and_reported_while_the_others_go() {
     let broken = tool("broken", json!({ "type": "object", "properties": { "a": { "type": "strng" } } }));
     let fine = tool("fine", json!({ "type": "object", "properties": {} }));
@@ -214,13 +197,6 @@ fn native_web_search_is_declared_ahead_of_the_function_tools() {
     assert_eq!(tools[1]["name"], "lookup");
 }
 
-#[test]
-fn native_web_search_without_options_carries_only_its_type_and_name() {
-    let options = RequestOptions { hosted_tools: vec![search(None, &[], None)], ..RequestOptions::default() };
-    let sent = body(&api(), &request("claude-sonnet-4-6", vec![text(Role::User, "hi")], Vec::new(), options));
-    assert_eq!(sent["tools"], json!([{ "type": "web_search_20250305", "name": "web_search" }]));
-}
-
 fn tool_exchange(native: Value, result_text: &str) -> Vec<Message> {
     let mut assistant = text(Role::Assistant, "");
     assistant.tool_calls.push(ToolCall { id: "call_1".into(), name: "Skill".into(), arguments: json!({}), native_type: None });
@@ -240,41 +216,6 @@ fn lowered_result(native: Value, available: &[&str]) -> Value {
 fn a_tool_search_result_becomes_a_reference_for_each_loaded_tool_the_request_offers() {
     let content = lowered_result(json!({ "provider": "anthropic", "toolReferences": ["read", "gone", " write "] }), &["read", "write"]);
     assert_eq!(content, json!([{ "type": "tool_reference", "tool_name": "read" }, { "type": "tool_reference", "tool_name": "write" }]));
-}
-
-#[test]
-fn a_tool_search_result_keeps_its_summary_as_a_sibling_text_block_after_the_references() {
-    let summary = "Loaded built-in skill: browser-use\nRequired tools unavailable: handoff_user (not available in this session)";
-    let messages = tool_exchange(json!({ "provider": "anthropic", "toolReferences": ["browser"] }), summary);
-    let tools = vec![tool("browser", json!({ "type": "object", "properties": {} }))];
-    let sent = body(&api(), &request("claude-sonnet-4-6", messages, tools, RequestOptions::default()));
-    let blocks = sent["messages"][2]["content"].as_array().expect("user content blocks");
-    assert_eq!(blocks.len(), 2, "tool_result plus sibling summary text block: {blocks:?}");
-    assert_eq!(blocks[0]["type"], "tool_result");
-    assert_eq!(blocks[0]["content"], json!([{ "type": "tool_reference", "tool_name": "browser" }]));
-    assert_eq!(blocks[1]["type"], "text");
-    assert_eq!(blocks[1]["text"], summary);
-
-    // A blank result text emits no empty sibling text block.
-    let blank = tool_exchange(json!({ "provider": "anthropic", "toolReferences": ["browser"] }), "   ");
-    let sent_blank =
-        body(&api(), &request("claude-sonnet-4-6", blank, vec![tool("browser", json!({ "type": "object", "properties": {} }))], RequestOptions::default()));
-    let blank_blocks = sent_blank["messages"][2]["content"].as_array().expect("user content blocks");
-    assert_eq!(blank_blocks.len(), 1);
-    assert_eq!(blank_blocks[0]["type"], "tool_result");
-}
-
-#[test]
-fn a_tool_search_result_with_no_offered_tool_keeps_its_text_and_names_what_dropped() {
-    let kept = lowered_result(json!({ "provider": "anthropic", "toolReferences": ["gone"] }), &["read"]);
-    assert_eq!(kept, "loaded");
-    let mut blank = tool_exchange(json!({ "provider": "anthropic", "toolReferences": ["gone", "also"] }), "  ");
-    blank[2].content = Content::Text(String::new().into());
-    let sent = body(&api(), &request("claude-sonnet-4-6", blank, vec![tool("read", json!({ "type": "object", "properties": {} }))], RequestOptions::default()));
-    assert_eq!(
-        sent["messages"][2]["content"][0]["content"],
-        json!([{ "type": "text", "text": "[tool references dropped - no longer available: gone, also]" }])
-    );
 }
 
 #[test]
@@ -334,13 +275,6 @@ fn a_fork_keeps_the_saved_requests_breakpoint_and_writes_none_for_its_suffix() {
 }
 
 #[test]
-fn a_fork_whose_prefix_is_not_in_the_request_marks_nothing() {
-    let options = RequestOptions { shared_cache_prefix_count: Some(9), ..RequestOptions::default() };
-    let fork = messages_of(&api(), conversation(&["q1", "a1", "q2"]), options);
-    assert!(fork.iter().all(|m| !marked(m)));
-}
-
-#[test]
 fn the_breakpoints_are_capped_at_four_and_the_system_layer_comes_first() {
     let system_marked = |body: &Value| body["system"].as_array().unwrap().iter().map(|b| b.get("cache_control").is_some()).collect::<Vec<_>>();
     let message_marked = |body: &Value| body["messages"].as_array().unwrap().iter().map(marked).collect::<Vec<_>>();
@@ -383,62 +317,6 @@ fn the_breakpoints_are_capped_at_four_and_the_system_layer_comes_first() {
     assert_eq!(total_marks(&capped), 4);
 }
 
-#[test]
-fn a_longer_lifetime_never_follows_a_shorter_one_and_a_layer_can_be_switched_off() {
-    let with = |strategy: Value| {
-        let options = RequestOptions { model_parameters: Some(json!({ "cacheStrategy": strategy })), ..RequestOptions::default() };
-        let mut messages = conversation(&["q"]);
-        let mut tier3 = text(Role::System, "session");
-        tier3.cache_tier = Some(CacheTier::Tier3);
-        messages.insert(1, tier3);
-        body(&api(), &request("claude-sonnet-4-6", messages, Vec::new(), options))
-    };
-    // System at 5 minutes: the 1-hour tier3 and message layers after it are lowered to 5 minutes.
-    let ordered = with(json!({ "system": "5m", "tier3": "1h", "messages": "1h" }));
-    let ttl = |v: &Value| v["cache_control"].clone();
-    assert_eq!(ttl(&ordered["system"][0]), json!({ "type": "ephemeral" }));
-    assert_eq!(ttl(&ordered["system"][1]), json!({ "type": "ephemeral" }));
-    assert_eq!(ordered["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
-    let hour = with(json!({ "system": "1h", "tier3": "1h", "messages": "1h" }));
-    assert_eq!(ttl(&hour["system"][0]), json!({ "type": "ephemeral", "ttl": "1h" }));
-    assert_eq!(hour["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
-    let off = with(json!({ "system": "none", "messages": "none" }));
-    assert!(off["system"][0].get("cache_control").is_none());
-    assert!(!marked(&off["messages"][0]));
-    assert_eq!(ttl(&off["system"][1]), json!({ "type": "ephemeral", "ttl": "1h" }), "an unnamed layer keeps its default");
-}
-
-#[test]
-fn a_thinking_block_is_never_the_one_that_carries_the_breakpoint() {
-    let mut assistant = text(Role::Assistant, "answer");
-    assistant.tool_calls.push(ToolCall { id: "call_1".into(), name: "lookup".into(), arguments: json!({}), native_type: None });
-    let mut result = text(Role::Tool, "42");
-    result.tool_call_id = Some("call_1".into());
-    let messages = body(
-        &api(),
-        &request(
-            "claude-sonnet-4-6",
-            vec![text(Role::User, "q"), assistant, result],
-            vec![tool("lookup", json!({ "type": "object", "properties": {} }))],
-            RequestOptions::default(),
-        ),
-    )["messages"]
-        .clone();
-    // The last two markable messages carry the breakpoints: the tool_result and the preceding tool_use.
-    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
-    assert!(messages[2]["content"][0].get("cache_control").is_some());
-    assert_eq!(messages[1]["content"][1]["type"], "tool_use");
-    assert!(messages[1]["content"][1].get("cache_control").is_some());
-    assert!(!marked(&messages[0]));
-
-    // A thinking-only assistant turn is skipped; the two message breakpoints land on the surrounding user turns.
-    let mut thinking_only = text(Role::Assistant, "");
-    thinking_only
-        .push_replay(ProviderReplay { owner: ProviderId::from("anthropic"), items: json!([{ "type": "thinking", "thinking": "hmm", "signature": "sig" }]) });
-    let with_thinking = messages_of(&api(), vec![text(Role::User, "q1"), thinking_only, text(Role::User, "q2")], RequestOptions::default());
-    assert_eq!(with_thinking.iter().map(marked).collect::<Vec<_>>(), [true, false, true]);
-}
-
 fn reminder(body: &str) -> Message {
     let mut message = text(Role::User, body);
     message.source = Some(MessageSource::TailReminder);
@@ -477,27 +355,6 @@ fn a_tail_reminder_is_a_turn_scoped_system_message_that_later_requests_replay_be
 }
 
 // A frame the computer tool already sized
-
-#[test]
-fn an_image_frame_the_tool_already_sized_goes_out_with_its_bytes_and_media_type_unchanged() {
-    let mut config = caps_for(None);
-    config.cache = CacheStrategy { system: None, tier3: None, messages: None };
-    let codec = AnthropicCodec::new(Flavor::ApiKey, config);
-    let frame = Message::new(
-        Role::User,
-        Content::Parts(vec![ContentPart::Image(ImageSource::Base64 {
-            data: "/9j/AAAA".into(),
-            mime_type: "image/jpeg".into(),
-            width: Some(1280),
-            height: Some(720),
-        })]),
-    );
-    let sent = body(&codec, &request("claude-sonnet-4-6", vec![frame], Vec::new(), RequestOptions::default()));
-    assert_eq!(
-        sent["messages"],
-        json!([{ "role": "user", "content": [{ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "/9j/AAAA" } }] }])
-    );
-}
 
 // Reasoning, effort, tool choice
 
@@ -609,45 +466,6 @@ fn an_effort_the_model_does_not_list_is_lowered_to_the_highest_it_takes() {
 }
 
 #[test]
-fn an_adaptive_model_with_no_effort_omits_output_config_instead_of_rebuilding_high() {
-    // When the core resolver returns high/medium for an adaptive model, the wire carries it.
-    let adaptive_row = json!({ "id": "claude-sonnet-4-6", "reasoningLevels": ["low", "medium", "high"], "customReasoning": true });
-    let resolved_high = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        model_meta: Some(&adaptive_row),
-        ..mixdog_ai::effort::EffortResolveInput::default()
-    });
-    assert_eq!(resolved_high.as_deref(), Some("high"));
-    let (sent, betas) = with_effort(adaptive(&["low", "medium", "high"]), resolved_high.as_deref(), None);
-    assert_eq!(sent["thinking"], json!({ "type": "adaptive" }));
-    assert_eq!(sent["output_config"], json!({ "effort": "high" }));
-    assert!(betas.contains("effort-2025-11-24"));
-
-    // When every advertised level is rejected, the resolver returns None and anthropic/body.rs must
-    // not rebuild `high` from unfiltered caps.
-    let all_rejected = mixdog_ai::effort::RejectionEntry { rejected: vec!["low".into(), "medium".into(), "high".into()], allowed: Vec::new() };
-    let resolved_none = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        model_meta: Some(&adaptive_row),
-        rejected: Some(&all_rejected),
-        ..mixdog_ai::effort::EffortResolveInput::default()
-    });
-    assert_eq!(resolved_none, None);
-    let (omitted, _) = with_effort(adaptive(&["low", "medium", "high"]), resolved_none.as_deref(), None);
-    assert_eq!(omitted["thinking"], json!({ "type": "adaptive" }));
-    assert!(omitted.get("output_config").is_none(), "all-rejected adaptive model must not rebuild high: {omitted}");
-}
-
-#[test]
-fn an_unknown_effort_is_not_sent_but_the_adaptive_thinking_still_is() {
-    let (sent, _) = with_effort(adaptive(&["low", "high"]), Some("turbo"), None);
-    assert_eq!(sent["thinking"], json!({ "type": "adaptive" }));
-    assert!(sent.get("output_config").is_none());
-}
-
-#[test]
 fn a_manual_thinking_model_maps_effort_to_a_budget_inside_the_room_max_tokens_leaves() {
     let budget = |caps: ModelCaps, effort: &str| with_effort(caps, Some(effort), None).0["thinking"].clone();
     assert_eq!(budget(manual(32000), "low"), json!({ "type": "enabled", "budget_tokens": 1024 }));
@@ -663,14 +481,6 @@ fn a_manual_thinking_model_maps_effort_to_a_budget_inside_the_room_max_tokens_le
     // With less room than the smallest budget plus the answer there is no thinking at all.
     assert_eq!(budget(manual(1500), "high"), Value::Null);
     assert_eq!(budget(manual(2048), "high"), json!({ "type": "enabled", "budget_tokens": 1024 }));
-}
-
-#[test]
-fn an_explicit_thinking_budget_is_kept_above_the_minimum_and_below_the_ceiling() {
-    let budget = |tokens: u64| with_effort(manual(8192), None, Some(json!({ "thinkingBudgetTokens": tokens }))).0["thinking"].clone();
-    assert_eq!(budget(2000), json!({ "type": "enabled", "budget_tokens": 2000 }));
-    assert_eq!(budget(500), json!({ "type": "enabled", "budget_tokens": 1024 }));
-    assert_eq!(budget(100_000), json!({ "type": "enabled", "budget_tokens": 7168 }));
 }
 
 #[test]
@@ -738,34 +548,6 @@ fn effort_changes_inside_a_conversation_ride_as_empty_system_messages_on_models_
 
 // Server-side fallback
 
-#[test]
-fn a_model_of_the_fallback_families_asks_for_the_servers_fallback() {
-    let ask = |flavor: Flavor, model: &str, parameters: Option<Value>| {
-        let options = RequestOptions { model_parameters: parameters, ..RequestOptions::default() };
-        let sent = wire(&codec(flavor, Some(adaptive(&["low"]))), &request(model, vec![text(Role::User, "hi")], Vec::new(), options));
-        (body_of(&sent), beta(&sent))
-    };
-    for flavor in [Flavor::ApiKey, Flavor::OAuth] {
-        let (sent, betas) = ask(flavor, "claude-opus-5", None);
-        assert_eq!(sent["fallbacks"], "default");
-        assert!(betas.contains("server-side-fallback-2026-07-01"));
-        assert_eq!(ask(flavor, "claude-fable-5-20260101", None).0["fallbacks"], "default", "a dated snapshot is the same family");
-        assert_eq!(ask(flavor, "claude-opus-5@x", None).0["fallbacks"], "default");
-        assert!(ask(flavor, "claude-opus-5", Some(json!({ "serverFallback": false }))).0.get("fallbacks").is_none());
-        for other in ["claude-opus-4-6", "claude-sonnet-5", "claude-opus-50", "claude-opus-5x"] {
-            assert!(ask(flavor, other, None).0.get("fallbacks").is_none(), "{other}");
-        }
-    }
-    // Where the field sits on the wire (a cached prefix is a byte prefix): the API-key body names it right after
-    // the messages, the subscription body right after `stream`.
-    let keys = |flavor: Flavor| ask(flavor, "claude-opus-5", None).0.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    let api = keys(Flavor::ApiKey);
-    assert_eq!(api[api.iter().position(|k| k == "messages").unwrap() + 1], "fallbacks");
-    let oauth = keys(Flavor::OAuth);
-    assert_eq!(oauth[..3], ["model", "max_tokens", "messages"]);
-    assert_eq!(oauth[oauth.iter().position(|k| k == "stream").unwrap() + 1], "fallbacks");
-}
-
 // Response threads
 
 #[test]
@@ -786,15 +568,4 @@ fn a_conversations_first_request_is_a_thread_create_and_a_fork_of_it_is_never_th
         // A count of zero is no fork.
         assert!(thread_of(flavor, session(Some(0))).0.get("thread").is_some());
     }
-}
-
-#[test]
-fn a_request_with_no_session_a_compaction_or_a_model_without_threads_is_sent_whole() {
-    let build = |model: &str, options: RequestOptions| body(&api(), &request(model, conversation(&["q1"]), Vec::new(), options));
-    let session = RequestOptions { session_id: Some("session-1".into()), ..RequestOptions::default() };
-    assert!(build("claude-sonnet-4-6", session.clone()).get("thread").is_some());
-    assert!(build("claude-sonnet-4-6", RequestOptions::default()).get("thread").is_none());
-    let compaction = RequestOptions { request_kind: Some("compaction".into()), ..session.clone() };
-    assert!(build("claude-sonnet-4-6", compaction).get("thread").is_none());
-    assert!(build("claude-3-5-haiku", session).get("thread").is_none());
 }

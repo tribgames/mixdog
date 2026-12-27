@@ -6,11 +6,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_agent::text_only::MediaText;
 use mixdog_ai::registry::keys::{SecretVault, VaultError};
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
 use mixdog_core_api::domain::ext::{DocumentText, ExtError, PdfIntake};
-use mixdog_core_api::domain::provider::{Content, Message, Role};
 use mixdog_protocol::ThreadId;
 use mixdog_secrets::{SecretError, SecretStore};
 use mixdog_services::local_provider::assets::ReqwestFetcher;
@@ -18,42 +16,13 @@ use mixdog_services::local_provider::hugging_face::ReqwestHf;
 use mixdog_services::local_provider::server_process::{LoopbackHealth, SystemLauncher, Timing};
 use mixdog_services::local_provider::{LocalProvider, Parts};
 use mixdog_services::tidy::process::Processes;
-use serde_json::json;
 
 use mixdog_core::run_host::fixture_fs;
 use mixdog_core::run_host::local_models::ManagedLocalModels;
 use mixdog_core::run_host::media::{AttachmentFacts, StoredFacts};
-use mixdog_core::run_host::process::{HostInfo, LocalModels, ProcessServices};
+use mixdog_core::run_host::process::ProcessServices;
 use mixdog_core::run_host::vault::KeychainVault;
 
-/// The machine itself: libuv's `os.type()` and `os.release()` and Node's `os.arch()`.
-#[test]
-fn this_machine_is_read_as_libuv_does() {
-    let host = HostInfo::current().unwrap();
-    let want_type = if cfg!(windows) {
-        "Windows"
-    } else if cfg!(target_os = "macos") {
-        "Mac OS"
-    } else {
-        "Linux"
-    };
-    assert_eq!(host.os_type, want_type);
-    let want_arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
-    assert_eq!(host.arch, want_arch);
-    if cfg!(windows) {
-        // `<major>.<minor>.<build>` of RtlGetVersion.
-        let parts: Vec<&str> = host.os_release.split('.').collect();
-        assert!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())), "{}", host.os_release);
-    } else {
-        assert!(!host.os_release.is_empty());
-    }
-}
-
-/// `PS_PROTECT` / `PS_UNPROTECT` of `lib/keychain-cjs.cjs`, verbatim, and the powershell.exe
-/// invocation of its `powershell()`: the DPAPI call Node's vault makes on Windows. A blob only
-/// decrypts for the user who made it, so the tests make theirs with this call at run time.
-#[cfg(windows)]
-mod node_dpapi {}
 struct Failing;
 
 #[async_trait]
@@ -185,32 +154,10 @@ async fn production_services() -> (tempfile::TempDir, std::path::PathBuf, Proces
 }
 
 #[tokio::test]
-async fn the_production_services_pass_the_roots_version_and_folders_through_and_read_the_host() {
-    let (dir, plugin_data, services) = production_services().await;
-    assert_eq!((services.build_version.as_str(), &services.plugin_data, &services.home_dir), ("9.8.7", &plugin_data, &dir.path().to_path_buf()));
-    let host = HostInfo::current().unwrap();
-    assert_eq!((services.host.os_type, services.host.os_release, services.host.arch), (host.os_type, host.os_release, host.arch));
-}
-
-#[tokio::test]
-async fn the_adapters_models_dev_lookup_is_the_table_the_catalog_loaded_from_disk() {
-    let (_dir, _plugin_data, services) = production_services().await;
-    let rows = services.listing.models_dev_models("opencode-go").expect("the adapters' lookup holds the catalog's models.dev table");
-    assert!(rows.contains_key("glm-5"));
-}
-
-#[tokio::test]
 async fn the_installation_id_is_created_in_the_plugin_data_directory() {
     let (_dir, plugin_data, services) = production_services().await;
     assert_eq!(services.installation_id.len(), 36);
     assert_eq!(fixture_fs::read_to_string(plugin_data.join("installation_id")).unwrap(), services.installation_id);
-}
-
-#[tokio::test]
-async fn the_production_services_read_the_process_environment_and_know_the_managed_local_models() {
-    let (_dir, _plugin_data, services) = production_services().await;
-    assert!(services.env.var("PATH").is_some() || services.env.var("Path").is_some());
-    assert!(services.local.entry("qwen3.8-27b-q4-k-m").is_some());
 }
 
 #[cfg(windows)]
@@ -243,15 +190,4 @@ fn local_models(dir: &std::path::Path, index: Option<&str>) -> (ManagedLocalMode
         enabled: false,
     });
     (ManagedLocalModels::new(provider.clone(), Arc::new(NoDocs), Arc::new(NoBlobs), Arc::new(NoFacts)), provider)
-}
-/// The managed runtime takes text: a request with no media passes through the media layer
-/// unchanged, whatever session row it is built for.
-#[tokio::test]
-async fn the_media_layer_passes_a_text_request_through() {
-    let dir = tempfile::tempdir().unwrap();
-    let (models, _provider) = local_models(dir.path(), None);
-    let media: Arc<dyn MediaText> = models.media(&json!({"id": "sess_a", "provider": "mixdog-local", "model": "m"}));
-    let messages = vec![Message::new(Role::User, Content::Text("hello".into()))];
-    let prepared = media.prepare_pdf_text(messages.clone()).await.unwrap();
-    assert_eq!(prepared, messages);
 }

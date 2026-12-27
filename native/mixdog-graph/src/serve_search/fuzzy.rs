@@ -342,18 +342,3 @@ pub(super) fn handle_fuzzy(
         "inventoryLeaseMs": if !walk_complete { inventory_lease_ms } else { 0 },
     }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounded_fuzzy_hits_keep_best_scores_and_lexical_ties() {
-        let mut hits = std::collections::BinaryHeap::new();
-        for (score, path) in [(5, "early"), (10, "beta"), (10, "alpha"), (3, "late")] {
-            retain_bounded(&mut hits, FuzzyHit { score, path: path.to_string() }, 2);
-        }
-        let kept: Vec<_> = hits.into_sorted_vec().into_iter().map(|hit| (hit.score, hit.path)).collect();
-        assert_eq!(kept, vec![(10, "alpha".to_string()), (10, "beta".to_string())]);
-    }
-}

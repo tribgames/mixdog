@@ -6,9 +6,6 @@ pub(super) enum Step {
     Event(StreamEvent),
     Fail(ProviderError),
     Hang,
-    /// The open stream raises a stage the way an adapter does from inside `next` (a resumed WebSocket's retry): a name and
-    /// its payload.
-    Raise(&'static str, Option<serde_json::Value>),
     /// The stream goes on once the count reaches the number: a response still streaming while the calls it handed over run.
     Until(tokio::sync::watch::Receiver<usize>, usize, &'static str),
     /// The response is still waiting for the wire until the future ends.
@@ -25,12 +22,7 @@ pub(super) enum Attempt {
 }
 
 /// The stream, and the count of completed tool calls it has handed to the core.
-pub(super) struct ScriptedStream(
-    pub(super) VecDeque<Step>,
-    pub(super) Option<Arc<dyn Fn() + Send + Sync>>,
-    pub(super) Arc<std::sync::atomic::AtomicU64>,
-    pub(super) Option<mixdog_core_api::domain::provider::SendIdentity>,
-);
+pub(super) struct ScriptedStream(pub(super) VecDeque<Step>, pub(super) Option<Arc<dyn Fn() + Send + Sync>>, pub(super) Arc<std::sync::atomic::AtomicU64>);
 
 #[async_trait]
 impl ModelStream for ScriptedStream {
@@ -46,15 +38,6 @@ impl ModelStream for ScriptedStream {
                 }
                 Some(Step::Fail(error)) => Some(Err(error)),
                 Some(Step::Hang) => std::future::pending().await,
-                Some(Step::Raise(stage, payload)) => {
-                    let identity = self.3.as_ref().expect("a stream that raises stages is built with its send identity");
-                    match payload {
-                        Some(payload) => identity.raise_stage_with(stage, payload),
-                        None => identity.raise_stage(stage),
-                    }
-                    tokio::task::yield_now().await;
-                    continue;
-                }
                 Some(Step::Until(mut count, at, what)) => {
                     let reached = tokio::time::timeout(Duration::from_secs(30), count.wait_for(|n| *n >= at)).await;
                     assert!(reached.is_ok(), "the stream waited 30 s for {what}");
@@ -118,11 +101,6 @@ pub(super) struct SendLog(pub(super) Mutex<Vec<Sent>>);
 impl Scripted {
     pub(super) fn new(script: Vec<Attempt>) -> Arc<Self> {
         Self::with_policy(script, RetryPolicy::codex_default())
-    }
-
-    /// A provider that raises `requesting` as `stages` declares, and from inside its attempt when `raises_requesting`.
-    pub(super) fn staged(script: Vec<Attempt>, stages: mixdog_core_api::domain::provider::SendStages, raises_requesting: bool) -> Arc<Self> {
-        Arc::new(Self { stages, raises_requesting, ..Arc::into_inner(Self::new(script)).expect("one owner") })
     }
 
     /// The provider `id`.
@@ -196,10 +174,9 @@ impl ProviderAdapter for Scripted {
                 request.messages.iter().map(|m| (wire_role(&AgentMessage::new(m.clone())).to_owned(), AgentMessage::new(m.clone()).text())).collect();
             log.0.lock().unwrap().push((false, messages));
         }
-        let identity = request.options.send_identity.clone();
         self.requests.lock().unwrap().push(request);
         match self.script.lock().unwrap().pop_front() {
-            Some(Attempt::Stream(steps)) => Ok(Box::new(ScriptedStream(steps.into(), None, self.calls_handed.clone(), Some(identity)))),
+            Some(Attempt::Stream(steps)) => Ok(Box::new(ScriptedStream(steps.into(), None, self.calls_handed.clone()))),
             Some(Attempt::Reject(error)) => Err(error),
             None => panic!("provider script exhausted"),
         }
@@ -273,10 +250,6 @@ pub(super) fn overloaded() -> Attempt {
     error.status = Some(529);
     error.message = "overloaded".into();
     Attempt::Reject(error)
-}
-
-pub(super) fn shaped(model: &str, shape: mixdog_agent::one_shot::CallShape) -> mixdog_agent::one_shot::OneShotCall {
-    mixdog_agent::one_shot::OneShotCall { model: model.into(), max_output_tokens: Some(400), max_output_tokens_at_most: None, fast: false, shape }
 }
 
 pub(super) fn refused() -> Attempt {

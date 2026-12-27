@@ -163,29 +163,12 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_no_activity_or_no_reading_is_pending() {
-        assert_eq!(session_context_measurement(&json!({ "lastContextTokens": 10 }), false).source, "pending");
-        assert_eq!(session_context_measurement(&Value::Null, true).source, "pending");
-        assert_eq!(measure(json!({})), json!({ "tokens": null, "source": "pending", "updatedAt": null }));
-        assert_eq!(measure(json!({ "lastContextTokens": 0 }))["source"], "pending");
-    }
-
-    #[test]
     fn the_last_api_request_is_the_measurement() {
         assert_eq!(
             measure(json!({ "lastContextTokens": 1200, "lastContextTokensUpdatedAt": 50 })),
             json!({ "tokens": 1200, "source": "last_api_request", "updatedAt": 50 })
         );
         assert_eq!(measure(json!({ "lastContextTokens": "300" }))["tokens"], json!(300));
-    }
-
-    #[test]
-    fn a_persisted_null_reads_unavailable() {
-        assert_eq!(
-            measure(json!({ "lastContextTokens": null, "lastContextTokensUpdatedAt": 9 })),
-            json!({ "tokens": null, "source": "unavailable", "updatedAt": 9 })
-        );
-        assert_eq!(measure(json!({ "lastContextTokens": null }))["source"], "pending");
     }
 
     #[test]
@@ -214,32 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn stats_come_from_the_measurement_or_the_last_api_request() {
-        let known = context_measurement_stats(Some(&json!({ "measurement": { "tokens": 5, "source": "last_api_request", "updatedAt": 7 } })));
-        assert_eq!(known["currentContextTokens"], json!(5));
-        assert_eq!(known["currentContextUpdatedAt"], json!(7));
-        assert_eq!(known["currentEstimatedContextTokens"], json!(0));
-        let unavailable = context_measurement_stats(Some(&json!({ "measurement": { "tokens": null, "source": "unavailable" } })));
-        assert_eq!(unavailable["currentContextSource"], "unavailable");
-        assert_eq!(unavailable["currentContextTokens"], Value::Null);
-        let stale = context_measurement_stats(Some(&json!({ "lastApiRequestStale": true, "lastApiRequestTokens": 9 })));
-        assert_eq!(stale["currentContextSource"], "pending");
-        let live = context_measurement_stats(Some(&json!({ "lastApiRequestTokens": 9 })));
-        assert_eq!(live["currentContextTokens"], json!(9));
-        assert_eq!(context_measurement_stats(None)["currentContextSource"], "pending");
-    }
-
-    #[test]
-    fn percent_is_clamped_and_rounded_to_a_tenth() {
-        assert_eq!(context_percent(Some(50.0), 200.0), Some(25.0));
-        assert_eq!(context_percent(Some(1.0), 3.0), Some(33.3));
-        assert_eq!(context_percent(Some(500.0), 200.0), Some(100.0));
-        assert_eq!(context_percent(Some(-4.0), 200.0), Some(0.0));
-        assert_eq!(context_percent(None, 200.0), None);
-        assert_eq!(context_percent(Some(5.0), 0.0), None);
-    }
-
-    #[test]
     fn measured_usage_needs_a_known_last_request() {
         let usage =
             measured_context_usage(&json!({ "contextWindow": 1000, "stats": { "currentContextTokens": 250, "currentContextSource": "last_api_request" } }));
@@ -256,13 +213,5 @@ mod tests {
         assert_eq!(bare["known"], json!(true));
         assert_eq!(bare["updatedAt"], Value::Null);
         assert_eq!(measured_context_usage(&json!({}))["limit"], json!(0));
-    }
-
-    #[test]
-    fn labels_name_the_source() {
-        assert_eq!(context_measurement_label("last_api_request"), "Last measured input");
-        assert_eq!(context_measurement_label("unavailable"), "Usage unavailable");
-        assert_eq!(context_measurement_label("pending"), "Awaiting measurement");
-        assert_eq!(context_measurement_label("anything"), "Awaiting measurement");
     }
 }

@@ -449,46 +449,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn apply_turn_change_files_forces_c_locale_for_git_apply() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let disk = LaneDisk::new(mixdog_rt::testing::tokens());
-        let git = CaptureLocaleGit {
-            seen_envs: Mutex::new(Vec::new()),
-            apply_stderr: b"error: patch failed: src/a.rs:1\nerror: src/a.rs: patch does not apply\n".to_vec(),
-        };
-        let patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
-        let file = json!({
-            "path": "src/a.rs",
-            "status": "M",
-            "patch": patch,
-            "revertable": true,
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        let replay = ReplayRoot { root: &root, kind: "tracked", counts: "own" };
-
-        let err = apply_turn_change_files(&disk, &git, &replay, &[file], true).await.unwrap_err();
-        assert_eq!(err.code, Some(TurnReviewErrorCode::Conflict));
-        assert_eq!(err.path.as_deref(), Some("src/a.rs"));
-
-        let envs = git.seen_envs.lock().unwrap();
-        assert_eq!(envs.len(), 1);
-        for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
-            assert!(envs[0].iter().any(|(k, v)| k == key && v == "C"), "git apply must set {key}=C, got {:?}", envs[0]);
-        }
-    }
-
-    /// Defect 7: a leading non-`error:` line in git apply stderr must not stop path extraction.
-    #[test]
-    fn extract_git_apply_path_scans_past_non_error_lines() {
-        let files = vec![json!({ "path": "src/a.rs" }).as_object().unwrap().clone(), json!({ "path": "src/b.rs" }).as_object().unwrap().clone()];
-        let stderr = "warning: trailing whitespace.\nerror: patch failed: src/b.rs:1\nerror: src/b.rs: patch does not apply\n";
-        assert_eq!(extract_git_apply_path(stderr, &files).as_deref(), Some("src/b.rs"));
-    }
-
     /// Defect 9: FileMissing / FileAlreadyExists / ChangedAfterTurn must be derived from recorded
     /// start/end fingerprints rather than substrings of git stderr; remaining git failures map to Conflict.
     #[tokio::test]

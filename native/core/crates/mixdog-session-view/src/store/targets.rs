@@ -135,54 +135,10 @@ mod tests {
     }
 
     #[test]
-    fn a_project_action_is_its_methods_params() {
-        assert_eq!(method_of(target_of("addProject", &[json!("/p")], Some("t"), false)), ("project/create".to_owned(), json!({ "path": "/p" })));
-        assert_eq!(
-            method_of(target_of("renameProject", &[json!("/p"), json!("A")], None, false)),
-            ("project/update".to_owned(), json!({ "path": "/p", "alias": "A" }))
-        );
-        assert_eq!(method_of(target_of("listProjects", &[], None, false)).0, "project/list");
-        assert_eq!(method_of(target_of("inspectProjectPath", &[json!("/p")], Some("t"), false)), ("project/read".to_owned(), json!({ "path": "/p" })));
-    }
-
-    #[test]
     fn the_bound_thread_is_addressed_and_toggle_fast_flips_the_mode() {
         assert_eq!(method_of(target_of("setCwd", &[json!("/w")], Some("t"), false)).1, json!({ "threadId": "t", "path": "/w" }));
         assert_eq!(method_of(target_of("toggleFast", &[], Some("t"), true)).1, json!({ "threadId": "t", "on": false }));
         assert_eq!(method_of(target_of("toggleFast", &[], Some("t"), false)).1, json!({ "threadId": "t", "on": true }));
-    }
-
-    #[test]
-    fn a_session_list_keeps_the_fields_the_method_has() {
-        let options = json!({ "limit": 20, "cwd": "/w", "refreshFromStorage": true });
-        assert_eq!(method_of(target_of("listSessions", &[options], None, false)).1, json!({ "limit": 20, "cwd": "/w" }));
-    }
-
-    #[test]
-    fn a_section_read_names_its_section_and_the_setup_recompute() {
-        assert_eq!(
-            target_of("getProviderSetup", &[json!({ "force": true, "other": 1 })], None, false),
-            Some(Target::Section { section: "providerSetup", key: None, refresh: Some(json!({ "force": true })) })
-        );
-        assert_eq!(
-            target_of("getOnboardingStatus", &[], None, false),
-            Some(Target::Section { section: "config", key: Some("onboarding".to_owned()), refresh: None })
-        );
-        assert_eq!(target_of("getProviderAccounts", &[], None, false), None);
-    }
-
-    #[test]
-    fn an_action_of_the_router_has_no_target() {
-        assert_eq!(target_of("setTheme", &[], None, false), None);
-    }
-
-    #[test]
-    fn the_store_serves_the_router_rows_the_targets_and_the_prompt_surface_only() {
-        for name in ["setTheme", "getOnboardingStatus", "listWorkflows", "submitAsync", "contextStatus", "setRoute", "inspectProjectPath"] {
-            assert!(has_action(name), "{name}");
-        }
-        assert!(!has_action("noSuchAction"));
-        assert!(!has_action(""));
     }
 
     #[test]

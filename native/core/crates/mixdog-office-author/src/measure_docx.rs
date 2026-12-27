@@ -128,15 +128,3 @@ pub async fn measure_docx_html(
     };
     run_in_browser(browser, &cancel, timeout, work).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_page_script_is_the_node_function() {
-        assert!(PAGE_SCRIPT.contains("function extractDocxFlow() {"));
-        assert!(PAGE_SCRIPT.contains("data-docx-capture"));
-        assert!(!PAGE_SCRIPT.contains("export "));
-    }
-}

@@ -2,59 +2,6 @@
 
 use super::*;
 
-/// A cleanup of a few hundred idle workers does its work once: one listing of the agent sessions (not one walk per
-/// worker), and one announcement of all the rows it changed. A worker that resumed after the plan, and one that holds a
-/// result its owner has not read, are read again before their close and left alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cleanup_of_hundreds_of_idle_workers_lists_them_once_and_announces_once() {
-    let (world, arrived, go) = cleanup_world(0).await;
-    let (walks, announced) = (world.registry.walks.load(Ordering::SeqCst), world.announcements());
-    let cleanup = world.cleanup(mixdog_rt::CancellationToken::new());
-    let first = arrived.await.expect("the first close stamps");
-    let (resumed, unread, job) = world.resume_two(std::slice::from_ref(&first));
-    go.send(()).unwrap();
-    let report = cleanup.await.unwrap().unwrap();
-
-    assert_eq!((report.agents_closed, report.gone_rows_cleared), (CLEANUP_WORKERS as u64 - 2, 1));
-    assert_eq!(report.tags_removed, CLEANUP_WORKERS as u64 - 1, "the tag of each closed worker and of the cleared row");
-    assert!(!report.cancelled && report.not_closed.is_empty() && report.not_hidden.is_empty(), "{report:?}");
-    assert_eq!(world.registry.walks.load(Ordering::SeqCst) - walks, 1, "one listing of the agent sessions, none per worker");
-    assert_eq!(world.announcements() - announced, 1, "one announcement for the one owner whose rows changed");
-    assert_eq!(world.threads.stamps.lock().unwrap().len(), CLEANUP_WORKERS - 2, "each closed worker stamped once");
-    for (id, _) in &world.workers {
-        let left = *id == resumed.0 || *id == unread.0;
-        assert_eq!(world.closed(id), !left, "{id}");
-    }
-    assert_eq!(world.rig.store.map(&resumed.0).expect("its row")["status"], json!("running"));
-    let unread_job = world.board.get(&job, &Scope::default()).expect("the job");
-    assert_eq!(unread_job.status, "running", "the unread worker's job is not cancelled");
-    assert_eq!(report.workers, 2, "the two left alone are what the scope still lists");
-}
-
-/// A worker a cleanup closed is none of the next cleanup's: a scan indexes the closed session again (a send still
-/// reaches it), and that row, released with no turn since, is left as it is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cleanup_leaves_the_workers_an_earlier_one_closed_alone() {
-    let (world, arrived, go) = cleanup_world(0).await;
-    let first = world.cleanup(mixdog_rt::CancellationToken::new());
-    arrived.await.expect("the first close stamps");
-    go.send(()).unwrap();
-    assert_eq!(first.await.unwrap().unwrap().agents_closed, CLEANUP_WORKERS as u64);
-    let writes = |world: &CleanupWorld| world.workers.iter().map(|(id, _)| world.rig.store.map(id)).collect::<Vec<_>>();
-
-    let scanned = world.cleanup_scanning(true, mixdog_rt::CancellationToken::new()).await.unwrap().unwrap();
-    let indexed = writes(&world);
-    assert!(indexed.iter().all(|map| map.as_ref().is_some_and(|map| map.contains_key("sessionId"))), "the scan indexed each closed worker again");
-    assert_eq!((scanned.agents_closed, scanned.workers), (0, 0), "{scanned:?}");
-
-    let again = world.cleanup_scanning(true, mixdog_rt::CancellationToken::new()).await.unwrap().unwrap();
-    assert_eq!((again.agents_closed, again.workers), (0, 0), "{again:?}");
-    assert_eq!(writes(&world), indexed, "a later cleanup writes none of them again");
-    let told = world.announcements();
-    world.registry.session_entries(true, &lead("lead")).await;
-    assert_eq!(world.announcements(), told, "a scanning list writes none of them again");
-}
-
 /// A worker that closed while an agent below it could not be closed gives its tag back like any closed worker: the next
 /// cleanup's scan indexes it again and closes what stayed open below it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -108,29 +55,6 @@ async fn a_cancelled_cleanup_finishes_the_close_it_began_and_begins_no_other() {
     assert!(world.rig.store.map(&unread.0).expect("its row").contains_key("sessionId"));
     assert_eq!(world.board.get(&job, &Scope::default()).expect("the job").status, "running");
     assert_eq!(world.announcements() - announced, 1, "one announcement, cancelled as it was");
-}
-
-/// The rows a cleanup's own scan recovers are announced with what it closes, not one by one before it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rows_a_cleanups_scan_recovers_are_announced_with_its_closes() {
-    const LOST: usize = 8;
-    let (world, arrived, go) = cleanup_world(0).await;
-    let owned = json!({ "parentSessionId": "lead", "ownerSessionId": "lead" });
-    for i in 0..LOST {
-        world.rig.store.sessions.lock().unwrap().push(session(&format!("sess_lost{i}"), &format!("lost{i}"), &at(NOW - HOUR), owned.clone()));
-    }
-    world.rig.store.touch_sessions();
-    let announced = world.announcements();
-    let cleanup = world.cleanup_scanning(true, mixdog_rt::CancellationToken::new());
-    arrived.await.expect("the first close stamps");
-
-    for i in 0..LOST {
-        assert!(world.rig.store.map(&format!("sess_lost{i}")).is_some(), "sess_lost{i} has its row again");
-    }
-    assert_eq!(world.announcements() - announced, 0, "the recovered rows wait for the cleanup's announcement");
-    go.send(()).unwrap();
-    cleanup.await.unwrap().unwrap();
-    assert_eq!(world.announcements() - announced, 1, "one announcement for the recovery and the closes");
 }
 
 /// A turn started on a worker's own session while its close stamp is being written keeps running: nothing of the

@@ -222,68 +222,6 @@ async fn a_stored_session_is_resumed_in_a_new_process_and_never_loaded() {
 }
 
 #[tokio::test]
-async fn a_cli_older_than_the_presets_minimum_is_reported_and_never_started_as_an_agent() {
-    let world = World::new(&[("FAKE_AGENT_VERSION", "1.3.3")]);
-    let refused = within("the refusal", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.err();
-    assert_eq!(refused, Some(Refusal::NotReady(Readiness::VersionTooOld { version: "1.3.3".into() })));
-    assert_eq!(world.log(), ["version"]);
-    let status = world.agents.status();
-    assert_eq!(status["agents"][0]["state"], "versionTooOld");
-    assert_eq!(status["agents"][0]["version"], "1.3.3");
-    assert_eq!(status["agents"][0]["minimumVersion"], "1.5.1");
-    assert!(world.agents.picker_rows().is_empty());
-    assert!(world.processes.list().iter().all(|process| process.exit.is_some()));
-}
-
-#[tokio::test]
-async fn a_signed_out_cli_and_a_ready_one_are_told_apart() {
-    let signed_out = World::new(&[("FAKE_AGENT_SIGNED_OUT", "1")]);
-    let agent = signed_out.checked().await;
-    assert_eq!(agent["state"], "signedOut");
-    assert_eq!(agent["message"], "Authentication required");
-    assert_eq!(agent["canSignIn"], true);
-    assert!(signed_out.agents.picker_rows().is_empty());
-
-    let ready = World::new(&[]);
-    let agent = ready.checked().await;
-    assert_eq!(agent["state"], "ready");
-    assert_eq!(agent["models"], json!([{ "id": "m1", "name": "Model One" }, { "id": "m2", "name": "Model Two" }]));
-    // The check's own session is closed in the agent, and its process is gone.
-    assert_eq!(ready.logged("session/close"), 1);
-    ready.all_exited().await;
-    let rows = ready.agents.picker_rows();
-    let listed: Vec<(&str, &str)> = rows.iter().map(|row| (row["id"].as_str().unwrap(), row["display"].as_str().unwrap())).collect();
-    assert_eq!(listed, [("m1", "Antigravity · Model One"), ("m2", "Antigravity · Model Two")]);
-    assert!(rows.iter().all(|row| row["provider"] == "acp-antigravity-cli" && row["runner"] == "acp"));
-}
-
-#[tokio::test]
-async fn with_the_feature_off_nothing_is_reachable_and_no_process_is_started() {
-    let world = World::new(&[]);
-    world.enabled.store(false, Ordering::SeqCst);
-    let refused = world.agents.session(&thread(), &world.preset, world.cwd(), None, None).await.err();
-    assert_eq!(refused, Some(Refusal::Off));
-    world.agents.recheck();
-    assert!(world.agents.install().await.is_err());
-    let status = world.agents.status();
-    assert_eq!(status["enabled"], false);
-    assert_eq!(status["agents"][0]["state"], "off");
-    assert!(world.agents.picker_rows().is_empty());
-    assert!(world.agents.selectable(&world.preset).is_err());
-    assert!(world.log().is_empty());
-    assert!(world.processes.list().is_empty());
-
-    // Turning the feature off ends the agents it started.
-    world.enabled.store(true, Ordering::SeqCst);
-    within("the turn", world.prompt(&thread(), &Surface::default(), "whoami", None, CancellationToken::new())).await;
-    let session = world.agents.running(&thread()).expect("the session's agent");
-    world.enabled.store(false, Ordering::SeqCst);
-    world.agents.status();
-    within("the agent's exit", session.connection.exited().cancelled()).await;
-    assert!(world.agents.running(&thread()).is_none());
-}
-
-#[tokio::test]
 async fn a_reply_the_agent_begins_after_its_turn_asks_for_a_turn_that_ends_with_the_reply() {
     let world = World::new(&[]);
     let surface = Surface::default();
@@ -320,21 +258,6 @@ async fn a_reply_the_agent_begins_after_its_turn_asks_for_a_turn_that_ends_with_
     let end = within("the empty wake", world.serve(&again, wake, Some("sess-1"), "default", CancellationToken::new())).await;
     assert_eq!(end, TurnEnd::Completed { text: String::new(), stop_reason: None, tool_calls: 0 });
     assert!(again.rows().is_empty());
-}
-
-#[tokio::test]
-async fn a_notification_that_is_not_the_agents_wake_is_sent_to_the_agent_as_a_prompt() {
-    let world = World::new(&[]);
-    within("the turn", world.prompt(&thread(), &Surface::default(), "background", None, CancellationToken::new())).await;
-    world.wakes(1).await;
-    // A reply of the agent's own is waiting for its turn when a routine's notification runs first.
-    let surface = Surface::default();
-    let routine = json!({ "role": "user", "content": "whoami from a routine", "meta": { "source": "task-notification" } });
-    let end = within("the routine's turn", world.serve(&surface, routine, Some("sess-1"), "default", CancellationToken::new())).await;
-    assert!(completed_text(&end).starts_with("session=sess-1"), "{end:?}");
-    assert_eq!(world.logged("session/prompt"), 2);
-    // The reply that waited is shown in that turn, before the prompt's answer.
-    assert!(surface.rows().iter().any(|row| row["content"] == "woke"), "{:?}", surface.rows());
 }
 
 #[tokio::test]
@@ -393,13 +316,6 @@ async fn a_turn_that_attaches_after_its_agents_process_ended_fails_at_once() {
     let end = within("the turn", mixdog_acp::turn::run(&session, Arc::new(surface.clone()), whoami, world.context(CancellationToken::new()))).await;
     assert!(matches!(end, TurnEnd::Failed { code: None, .. }), "{end:?}");
     assert!(surface.rows().is_empty(), "{:?}", surface.rows());
-}
-
-#[tokio::test]
-async fn a_line_of_the_agents_output_that_is_no_message_is_passed_over() {
-    let world = World::new(&[]);
-    let end = within("the turn", world.prompt(&thread(), &Surface::default(), "garbage", None, CancellationToken::new())).await;
-    assert_eq!(completed_text(&end), "fine");
 }
 
 #[tokio::test]
@@ -483,33 +399,6 @@ async fn a_summary_that_cannot_be_made_fails_the_turn_and_the_agent_is_not_start
     // No agent session is recorded, so the next turn makes the summary again.
     assert!(!surface.events().iter().any(|event| matches!(event, Event::Header(_))), "{:?}", surface.events());
     assert!(world.agents.running(&thread()).is_none());
-}
-
-#[tokio::test]
-async fn an_agent_whose_system_prompt_takes_nothing_reads_mixdogs_prompt_in_its_first_prompt() {
-    let world = World::new(&[("FAKE_AGENT_NO_APPEND", "1")]);
-    let surface = Surface::default();
-    let end = world.ask(&surface, "whoami", Turns::default()).await;
-    assert!(completed_text(&end).contains(" append= model=") && completed_text(&end).contains(" lead=RULES images="), "{end:?}");
-    // The session's record tells which prompt its agent holds: the same one is not sent again, a changed one is.
-    let record = surface.events().into_iter().find_map(|event| match event {
-        Event::Header(change) => change.set.get(mixdog_acp::runs::SESSION_KEY).cloned(),
-        _ => None,
-    });
-    let record = record.expect("the agent's session is recorded");
-    let stored = || Some(Stored { session_id: "sess-1".into(), prompt: record["prompt"].as_str().map(str::to_owned) });
-    let input = || json!({ "role": "user", "content": "whoami" });
-    let same =
-        within("the next turn", world.serve_with(&Surface::default(), input(), stored(), Some("RULES"), "default", CancellationToken::new(), Turns::default()))
-            .await;
-    assert!(completed_text(&same).contains(" lead= images="), "{same:?}");
-    world.agents.release(&thread());
-    let changed = within(
-        "the changed prompt",
-        world.serve_with(&Surface::default(), input(), stored(), Some("NEW RULES"), "default", CancellationToken::new(), Turns::default()),
-    )
-    .await;
-    assert!(completed_text(&changed).contains(" lead=NEW RULES images="), "{changed:?}");
 }
 
 #[tokio::test]

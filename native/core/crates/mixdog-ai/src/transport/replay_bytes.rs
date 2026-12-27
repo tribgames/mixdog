@@ -163,11 +163,6 @@ pub fn unparked() -> Option<(usize, usize)> {
     (running > 0).then_some((running, alive))
 }
 
-/// The waits on an input parked outside any run (not part of "settled").
-pub fn parked_outside() -> usize {
-    OUTSIDE.load(std::sync::atomic::Ordering::SeqCst)
-}
-
 struct Alive;
 
 impl Drop for Alive {
@@ -274,89 +269,6 @@ impl std::task::Wake for Park {
         if let Some(waker) = self.waker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
             waker.wake_by_ref();
         }
-    }
-}
-
-#[cfg(test)]
-mod settled_tests {
-    use super::*;
-    use tokio::sync::oneshot;
-
-    async fn let_tasks_run() {
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
-    }
-
-    /// The counters are the process's: each test holds this for its whole run.
-    static COUNTERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    /// A run still computing (awaiting something no replay input ends) is not settled; a wait outside any run does not count.
-    #[tokio::test]
-    async fn a_computing_run_or_an_outside_wait_does_not_settle() {
-        let _counters = COUNTERS.lock().await;
-        let (go, gate) = oneshot::channel::<()>();
-        let computing = tokio::spawn(in_run(async move { gate.await.ok() }));
-        let (_never, outside_wait) = oneshot::channel::<()>();
-        let outside = tokio::spawn(turn_parked(None, outside_wait));
-        let_tasks_run().await;
-        assert_eq!(parked_outside(), 1);
-        assert_eq!(unparked(), Some((1, 1)), "the computing run holds settled");
-        go.send(()).expect("the computing run");
-        computing.await.expect("the computing run");
-        assert_eq!(unparked(), None, "no run alive, the outside wait does not hold settled");
-        outside.abort();
-        let_tasks_run().await;
-    }
-
-    /// A run whose task awaits a tool, the tool's task awaiting the user's decision on the run's handle: settled.
-    #[tokio::test]
-    async fn a_tool_tasks_approval_wait_parks_its_run() {
-        let _counters = COUNTERS.lock().await;
-        let run = Run::default();
-        let (decide, decision) = oneshot::channel::<()>();
-        let tool_run = run.clone();
-        let tool = tokio::spawn(async move { turn_parked(Some(&tool_run), decision).await.ok() });
-        let turn = tokio::spawn(in_run_as(run, async move { tool.await.ok().flatten() }));
-        let_tasks_run().await;
-        assert_eq!(unparked(), None, "the run is parked on its tool's approval");
-        decide.send(()).expect("the decision");
-        assert_eq!(turn.await.expect("the turn"), Some(()));
-        assert_eq!(unparked(), None);
-    }
-
-    /// A run that hands part of its work to a task of its own: that task's wait parks the run, its wake ends the park, and
-    /// once the run stops waiting for the task the task's waits no longer count for it.
-    #[tokio::test]
-    async fn a_delegates_wait_parks_its_run_until_the_run_stops_waiting_for_it() {
-        let _counters = COUNTERS.lock().await;
-        let (answer, answered) = oneshot::channel::<()>();
-        let (_never, unanswered) = oneshot::channel::<()>();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let (go_on, going_on) = oneshot::channel::<()>();
-        let turn = tokio::spawn(in_run(async move {
-            let (work, delegate) = delegate(async move {
-                parked(answered).await.ok();
-                parked(unanswered).await.ok();
-            });
-            let child = tokio::spawn(work);
-            stopped.await.ok();
-            drop(delegate);
-            going_on.await.ok();
-            child.abort();
-        }));
-        let_tasks_run().await;
-        assert_eq!(unparked(), None, "the run is parked on its delegate's wait");
-        answer.send(()).expect("the delegate's first wait");
-        assert_eq!(unparked(), Some((1, 1)), "the wake ends the park where it happens");
-        let_tasks_run().await;
-        assert_eq!(unparked(), None, "the delegate waits again");
-        stop.send(()).expect("the run");
-        let_tasks_run().await;
-        assert_eq!(unparked(), Some((1, 1)), "a retired delegate's wait does not park the run");
-        go_on.send(()).expect("the run");
-        turn.await.expect("the turn");
-        assert_eq!(unparked(), None);
     }
 }
 

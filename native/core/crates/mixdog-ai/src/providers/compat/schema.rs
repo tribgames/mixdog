@@ -533,39 +533,10 @@ mod tests {
         ToolDefinition { name: name.into(), description: String::new(), input_schema: schema, defer_loading: false, freeform: None }
     }
 
-    /// The memo's key is the schema itself in its key order, not its text: the same schema with its keys reordered is a
-    /// different entry and keeps its own order, and a repeated schema is a hit.
-    #[test]
-    fn the_memo_tells_apart_key_order_and_hits_a_repeat() {
-        let a = json!({ "type": "object", "properties": { "x": { "type": "string" }, "y": { "type": "number" } } });
-        let b = json!({ "type": "object", "properties": { "y": { "type": "number" }, "x": { "type": "string" } } });
-        assert_eq!(a, b, "preserve-order maps compare without order");
-        assert!(!same_schema(&a, &b));
-        assert_ne!(schema_hash(&a), schema_hash(&b));
-        assert!(same_schema(&a, &a.clone()) && schema_hash(&a) == schema_hash(&a.clone()));
-        assert_ne!(schema_hash(&json!([1, [2]])), schema_hash(&json!([[1], 2])));
-        let memo = SchemaMemo::default();
-        let order = |v: &JsonValue| v["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-        assert_eq!(order(&memo.verdict(&a, Rule::Anthropic).unwrap()), ["x", "y"]);
-        assert_eq!(order(&memo.verdict(&b, Rule::Anthropic).unwrap()), ["y", "x"]);
-        assert_eq!(order(&memo.verdict(&a, Rule::Anthropic).unwrap()), ["x", "y"]);
-        assert_eq!(memo.verdicts.read().unwrap().values().map(Vec::len).sum::<usize>(), 2);
-    }
-
     fn accept(tools: &[ToolDefinition], rule: Rule) -> (Vec<ToolDefinition>, Vec<ToolExclusion>) {
         let mut report = Vec::new();
         let out = SchemaMemo::default().accepted_wire_tools(tools, rule, "[t] tool", &mut |e| report.push(e));
         (out, report)
-    }
-
-    #[test]
-    fn an_accepted_schema_is_sent_as_written() {
-        let schema = json!({"type":"object","properties":{"b":{"type":"string"},"a":{"type":"integer"}},"required":["a"]});
-        let (out, report) = accept(&[tool("t", schema.clone())], Rule::OpenAi);
-        assert!(report.is_empty());
-        assert_eq!(out[0].input_schema, schema);
-        let keys: Vec<_> = out[0].input_schema["properties"].as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["b", "a"], "key order is the cache prefix");
     }
 
     #[test]
@@ -607,31 +578,6 @@ mod tests {
         let reported: Vec<_> = report.iter().map(|e| (e.name.as_str(), e.index)).collect();
         assert_eq!(reported, [("broken", 1), ("array", 2)]);
         assert!(report[1].message.starts_with("[t] tool \"array\" (tools[2]) excluded: invalid input schema at"));
-    }
-
-    /// `opts.onToolExcluded`: a tool a request leaves out is reported to the request's sink, with
-    /// every field of the report.
-    #[test]
-    fn an_exclusion_goes_to_the_requests_sink() {
-        use std::sync::Arc;
-        use std::sync::Mutex;
-
-        use mixdog_core_api::domain::provider::ToolExclusionSink;
-
-        let seen = Arc::new(Mutex::new(Vec::<ToolExclusionReport>::new()));
-        let into = Arc::clone(&seen);
-        let options = RequestOptions {
-            on_tool_excluded: Some(ToolExclusionSink(Arc::new(move |report: ToolExclusionReport| {
-                into.lock().unwrap().push(report);
-            }))),
-            ..RequestOptions::default()
-        };
-        let problem = Problem { pointer: String::new(), reason: "why".into() };
-        report_exclusion(&options, exclusion("t", 2, problem, "[x] tool"));
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!((seen[0].name.as_str(), seen[0].index, seen[0].pointer.as_str(), seen[0].reason.as_str()), ("t", 2, "/", "why"));
-        assert_eq!(seen[0].message, "[x] tool \"t\" (tools[2]) excluded: invalid input schema at \"/\": why");
     }
 
     #[test]

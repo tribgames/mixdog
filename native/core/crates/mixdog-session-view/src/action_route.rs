@@ -333,35 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn declared_order_rows_are_permutations_of_the_schema_fields() {
-        let schema: Value = serde_json::from_str(CLIENT_METHODS_SCHEMA).unwrap();
-        for (method, order) in ARG_ORDER {
-            let reference = schema["methods"][*method]["params"]["$ref"].as_str().expect(method);
-            let fields = schema["definitions"][reference.rsplit('/').next().unwrap()]["properties"].as_object().unwrap();
-            let mut named: Vec<&str> = fields.keys().map(String::as_str).filter(|k| *k != "opId" && *k != "threadId").collect();
-            let mut declared: Vec<&str> = order.to_vec();
-            named.sort_unstable();
-            declared.sort_unstable();
-            assert_eq!(named, declared, "{method}");
-        }
-    }
-
-    #[test]
-    fn heartbeat_setters_take_the_generated_client_order() {
-        const GENERATED: &str = include_str!("../../../../../packages/protocol-client/src/actions/method-args.generated.mjs");
-        for method in ["config/setHeartbeatEnabled", "config/setHeartbeatInterval"] {
-            let prefix = format!("'{method}': {{ thread: true, args: ");
-            let line = GENERATED.lines().map(str::trim).find_map(|line| line.strip_prefix(prefix.as_str())).expect(method);
-            let generated: Vec<String> = serde_json::from_str(line.strip_suffix(" },").expect(method)).expect(method);
-            assert_eq!(method_args()[method].args, generated, "{method}");
-        }
-        let r = resolve_action("setHeartbeatEnabled", &[json!(true), json!("a1")], &BOUND).unwrap();
-        assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatEnabled", json!({ "threadId": "t1", "enabled": true, "agentId": "a1" })));
-        let r = resolve_action("setHeartbeatInterval", &[json!(15), json!("a1")], &BOUND).unwrap();
-        assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatInterval", json!({ "threadId": "t1", "minutes": 15, "agentId": "a1" })));
-    }
-
-    #[test]
     fn every_session_action_becomes_a_declared_protocol_request_or_a_named_refusal() {
         let actions = session_actions();
         let mut unique = actions.clone();

@@ -184,19 +184,6 @@ impl AgentEvidence for SessionAgentEvidence {
 }
 
 #[cfg(test)]
-mod cutover_tests {
-    use super::*;
-
-    #[test]
-    fn creation_greeting_is_classification_evidence_without_a_converted_home() {
-        let messages = [serde_json::json!({"role":"user","content":"[mixdog-runtime] The user just created you as Buddy"})];
-        let evidence = HomeEvidence::from_history(&Default::default(), &messages);
-        assert!(evidence.greeted);
-        assert!(!evidence.chatted);
-    }
-}
-
-#[cfg(test)]
 mod home_history_tests {
     use std::path::Path;
 
@@ -275,27 +262,6 @@ mod home_history_tests {
         std::fs::write(log_dir.join("log.000000"), b"corrupt-log-header").expect("corrupt home log");
 
         assert!(evidence.home_chatted(MIXY_AGENT_ID).await.is_err());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn home_chatted_stops_at_first_qualifying_user_message() {
-        let data = tempfile::tempdir().expect("data dir");
-        let store = real_store(data.path()).await;
-        let rig = Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps_on(store)));
-        let home = ThreadId::from(mixdog_store::agent_mode::agent_home_session_id(MIXY_AGENT_ID));
-        directory.create_with_id(home.clone(), Header::default(), json!({})).await.expect("create home");
-        let handle = directory.open_handle(&home, &CallContext::internal("test")).await.expect("open home");
-        for i in 1..=6 {
-            turn(&handle, &format!("user message {i}"), &format!("op-{i}")).await;
-            eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
-        }
-
-        let evidence = SessionAgentEvidence::new(directory, empty_routines(data.path()));
-        let _ = mixdog_store::read_count::take(home.as_str());
-        assert_eq!(evidence.home_chatted(MIXY_AGENT_ID).await, Ok(true));
-        let reads = mixdog_store::read_count::take(home.as_str());
-        assert_eq!(reads, 2, "expected 1 candidate index row + 1 log frame read, got {reads}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

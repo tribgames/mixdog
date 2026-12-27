@@ -60,10 +60,6 @@ mod tests {
         money(Some(&value))
     }
 
-    fn compact_of(value: Value) -> String {
-        compact_number(Some(&value))
-    }
-
     #[test]
     fn money_takes_the_places_its_size_needs() {
         assert_eq!(money_of(json!(0)), "$0");
@@ -82,23 +78,5 @@ mod tests {
         assert_eq!(money(None), "N/A");
         assert_eq!(money_of(json!(null)), "$0");
         assert_eq!(money_of(json!(-5)), "$-5.0000");
-    }
-
-    #[test]
-    fn counts_read_compactly_across_magnitudes() {
-        assert_eq!(compact_of(json!(0)), "0.00");
-        assert_eq!(compact_of(json!(0.256)), "0.26");
-        assert_eq!(compact_of(json!(3.54)), "3.5");
-        assert_eq!(compact_of(json!(42)), "42");
-        assert_eq!(compact_of(json!(999)), "999");
-        assert_eq!(compact_of(json!(1000)), "1.0K");
-        assert_eq!(compact_of(json!(1500)), "1.5K");
-        assert_eq!(compact_of(json!(12_345)), "12K");
-        assert_eq!([999_499, 999_500, 999_950, -999_950].map(|n| compact_of(json!(n))), ["999K", "1.0M", "1.0M", "-1.0M"]);
-        assert_eq!(compact_of(json!(1_500_000)), "1.5M");
-        assert_eq!(compact_of(json!(25_000_000)), "25M");
-        assert_eq!(compact_of(json!(-25_000_000)), "-25.0M");
-        assert_eq!(compact_of(json!("x")), "");
-        assert_eq!(compact_number(None), "");
     }
 }

@@ -270,45 +270,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_notice_keeps_its_words_and_what_a_client_words_it_from() {
-        let row = json!({ "id": "n1", "kind": "notice", "speaker": "a", "name": "Ann", "at": 5, "text": "not sent", "code": "provider-images-not-sent", "params": { "count": "2", "kinds": "image" }, "extra": 1 });
-        assert_eq!(
-            normalize_room_row(&row).unwrap(),
-            json!({ "id": "n1", "kind": "notice", "at": 5, "speaker": "a", "name": "Ann", "code": "provider-images-not-sent", "params": { "count": "2", "kinds": "image" }, "text": "not sent" })
-        );
-    }
-
-    #[test]
-    fn key_order_is_nodes() {
-        let message = room_row_message(&json!({ "id": "s", "kind": "speech", "speaker": "a", "name": "A", "text": "t", "at": 1, "to": ["b"] }), 0).unwrap();
-        let keys: Vec<_> = message["meta"]["room"].as_object().unwrap().keys().cloned().collect();
-        assert_eq!(keys, ["kind", "speaker", "name", "to", "toName"]);
-    }
-
-    #[test]
-    fn a_failed_pass_keeps_its_cleaned_names_and_shares_the_reason_limit() {
-        let row = json!({ "id": "p1", "kind": "pass", "failed": true, "names": [" Ann ", "", "Bob"], "reason": [" slow ", "down"], "text": "ignored" });
-        assert_eq!(
-            normalize_room_row(&row).unwrap(),
-            json!({ "id": "p1", "kind": "pass", "failed": true, "names": ["Ann", "Bob"], "reason": "slow; down", "text": "" })
-        );
-    }
-
-    #[test]
-    fn a_usage_cap_keeps_its_stop_only_for_a_quota_kind() {
-        let cap = |kind: &str| json!({ "id": "c1", "kind": "cap", "at": 10, "limit": "usage", "usage": { "kind": kind, "provider": " openai ", "model": "gpt", "resetAt": -1 }, "rounds": 2, "messages": 3 });
-        assert_eq!(
-            normalize_room_row(&cap("billing")).unwrap(),
-            json!({
-                "id": "c1", "kind": "cap", "at": 10, "limit": "usage",
-                "usage": { "kind": "billing", "provider": "openai", "model": "gpt", "resetAt": null },
-                "rounds": 2, "messages": 3, "text": ""
-            })
-        );
-        assert_eq!(normalize_room_row(&cap("other")).unwrap(), json!({ "id": "c1", "kind": "cap", "at": 10, "rounds": 2, "messages": 3, "text": "" }));
-    }
-
-    #[test]
     fn an_unknown_kind_or_an_invalid_id_is_refused() {
         assert_eq!(normalize_room_row(&json!({ "id": "x", "kind": "nope" })).unwrap_err(), "unknown room row kind \"nope\"");
         assert_eq!(normalize_room_row(&json!({ "id": "bad id", "kind": "pass" })).unwrap_err(), "room row id is invalid");

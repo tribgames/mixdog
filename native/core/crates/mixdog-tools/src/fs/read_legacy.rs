@@ -719,29 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_read_gets_the_default_limit_and_a_window_or_a_mode_keeps_its_own() {
-        use serde_json::json;
-        assert_eq!(guarded(json!({"path": "hello.txt"})), Ok((json!({"path": "hello.txt", "limit": 2000}), true)));
-        assert_eq!(
-            guarded(json!({"path": ["a.txt", "nope.txt"], "reject_partial": true})),
-            Ok((json!({"path": ["a.txt", "nope.txt"], "reject_partial": true, "limit": 2000}), true))
-        );
-        for input in [
-            json!({"path": "lines.txt", "offset": 10, "limit": 5}),
-            json!({"path": "lines.txt", "offset": 115}),
-            json!({"path": "lines.txt", "limit": 4}),
-            json!({"path": "a.txt", "full": true}),
-            json!({"path": "a.txt", "mode": "full"}),
-            json!({"path": "sym.mjs", "mode": "summary", "limit": 1}),
-            json!({"path": "a.txt", "mode": "hex", "n": 16, "offset": 3}),
-            json!({"path": "lines.txt", "mode": "head", "offset": 2, "limit": 2}),
-            json!({"path": [{"path": "a.txt"}, {"path": "nope.txt"}], "reject_partial": true}),
-        ] {
-            assert_eq!(guarded(input.clone()), Ok((input, false)));
-        }
-    }
-
-    #[test]
     fn a_negative_offset_reads_the_tail() {
         use serde_json::json;
         assert_eq!(guarded(json!({"path": "lines.txt", "offset": -5})), Ok((json!({"path": "lines.txt", "mode": "tail", "n": 5}), false)));

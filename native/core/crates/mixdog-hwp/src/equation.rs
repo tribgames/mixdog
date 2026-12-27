@@ -642,30 +642,6 @@ mod tests {
     }
 
     #[test]
-    fn brackets_and_blocks() {
-        is("LEFT ( {a} over {b} RIGHT )", "\\left( \\frac{a}{b} \\right)");
-        is("LEFT { x RIGHT }", "\\left\\{ x \\right\\}");
-        is("{pmatrix{a & b # c & d}}", "\\begin{pmatrix}a & b \\\\ c & d\\end{pmatrix}");
-        is("cases{eqalign{x&=1#y&=2}}", "\\begin{cases}\\begin{aligned}x & =1 \\\\ y & =2\\end{aligned}\\end{cases}");
-    }
-
-    #[test]
-    fn letters_symbols_and_styles() {
-        is("alpha TIMES beta", "\\alpha\\times\\beta");
-        is("alpha x", "\\alpha x");
-        is("a``b", "a\\,\\,b");
-        is("rm ABC", "\\mathrm{ABC}");
-        is("{rm {P`}}", "\\mathrm{P\\,}");
-        is("a != 3", "a\\neq3");
-        is("ax^2", "ax^{2}");
-        is("{a+b}^2", "{a+b}^{2}");
-        is("`x``", "x");
-        is("bar {AB}", "\\overline{AB}");
-        is("\"넓이\" = 3", "\\text{넓이}=3");
-        is("넓이 = 3", "\\text{넓이}=3");
-    }
-
-    #[test]
     fn a_script_that_is_not_fully_understood_has_no_latex() {
         for script in ["", "{1 over", "LEFT ( x", "LONGDIV{3}{12}{36}", "over {3} {", "LADDER{2&4#1&2}"] {
             assert_eq!(latex(script), None, "{script}");

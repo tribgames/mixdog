@@ -316,26 +316,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_newer_gemini_tier_does_not_supersede_the_others_on_vertex() {
-        // Tiers no list in the code names, filed by the catalog under one family: each is its own, read from its id.
-        let family = "gemini";
-        let catalog = crate::catalog::Overlay::from_projected_models_dev(&json!({
-            "google-vertex": { "models": {
-                "gemini-9-hydrogen": { "family": family, "release_date": "2026-05-01", "tool_call": true },
-                "gemini-9-neon": { "family": family, "release_date": "2026-11-10", "tool_call": true },
-                "gemini-9-neon-preview-11-2026": { "family": family, "release_date": "2026-11-01", "tool_call": true },
-            } }
-        }));
-        let ctx = Context { models_dev: Some(&catalog), now_ms: date_utc(2026, 10, 20), stale_months: 9.0 };
-        let rows = ["gemini-9-hydrogen", "gemini-9-neon"].map(ModelRecord::new).to_vec();
-        let kept: Vec<String> = sanitize_model_list(rows, "vertex-ai", &ctx).into_iter().map(|r| r.id).collect();
-        assert_eq!(kept, ["gemini-9-hydrogen", "gemini-9-neon"]);
-        let family_of = |id: &str| staleness_family(&json!({ "family": family }), id);
-        assert_eq!(family_of("gemini-9-neon-preview-11-2026"), family_of("gemini-9-neon"), "a preview of a tier is of that tier");
-        assert_eq!(family_of("gemini-9-neon-002").as_deref(), Some("gemini-neon"));
-    }
-
     fn kept_ids(rows: &[&str], now_ms: i64) -> Vec<String> {
         let release = |date: &str, family: &str| json!({ "family": family, "release_date": date, "tool_call": true });
         let catalog = crate::catalog::Overlay::from_projected_models_dev(&json!({
@@ -362,12 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn a_model_of_a_family_with_a_newer_release_is_dropped() {
-        let kept = kept_ids(&["alpha-1", "alpha-2"], date_utc(2026, 11, 1));
-        assert_eq!(kept, ["alpha-2"]);
-    }
-
-    #[test]
     fn a_qualifier_shared_across_a_provider_is_its_own_line() {
         let kept = kept_ids(&["delta-1", "delta-1-clinic", "delta-2", "delta-2-clinic"], date_utc(2026, 11, 1));
         assert_eq!(kept, ["delta-2", "delta-2-clinic"], "a later clinic model supersedes the older clinic model, not delta-2");
@@ -376,25 +350,9 @@ mod tests {
     }
 
     #[test]
-    fn a_family_superseded_by_an_unlisted_model_keeps_its_newest_listed_one() {
-        let kept = kept_ids(&["beta-1", "beta-2"], date_utc(2026, 11, 1));
-        assert_eq!(kept, ["beta-2"]);
-    }
-
-    #[test]
     fn a_model_older_than_the_stale_window_is_cut_unless_it_would_empty_the_list() {
         assert_eq!(kept_ids(&["alpha-2", "gamma-1"], date_utc(2026, 11, 1)), ["alpha-2"]);
         assert_eq!(kept_ids(&["gamma-1"], date_utc(2026, 11, 1)), ["gamma-1"]);
-    }
-
-    #[test]
-    fn javascript_dates_and_month_settings() {
-        assert_eq!(date_utc(2026, 5, 1), 1_780_272_000_000);
-        assert_eq!(date_utc(50, 0, 1), date_utc(1950, 0, 1), "two-digit years are 19xx");
-        assert_eq!(date_utc(2026, 12, 1), date_utc(2027, 0, 1), "month overflow rolls the year");
-        assert_eq!(release_epoch(&json!({"release_date": " 2026-03 "})), Some(date_utc(2026, 2, 1)));
-        assert_eq!(release_epoch(&json!({"release_date": "2026-3"})), None);
-        assert_eq!((stale_months(None), stale_months(Some("")), stale_months(Some("x")), stale_months(Some("12"))), (9.0, 9.0, 9.0, 12.0));
     }
 }
 

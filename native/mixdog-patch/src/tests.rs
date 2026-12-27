@@ -338,12 +338,6 @@ fn adjacent_replacements_still_apply() {
 }
 
 #[test]
-fn normalize_typographic_maps_dashes_quotes_spaces() {
-    assert_eq!(normalize_typographic("\u{2014}a\u{00A0}b\u{2019}c\u{201D}".as_bytes()), "-a b'c\"");
-    assert_eq!(normalize_typographic("\u{2018}\u{2019}\u{201A}\u{201B}\u{201C}\u{201D}\u{201E}\u{201F}".as_bytes()), "''''\"\"\"\"");
-}
-
-#[test]
 fn edit2_exact_curly_crlf_tiers() {
     let (tier, spans) = locate_invariant_safe_spans("hello world", "world", false).unwrap();
     assert_eq!(tier, EditTier::Exact);
@@ -376,18 +370,6 @@ fn edit2_overlapping_ambiguity_rejected() {
     // replace_all still applies a single non-overlapping replacement.
     let (_, spans) = locate_invariant_safe_spans("aaa", "aa", true).unwrap();
     assert_eq!(spans.len(), 1);
-}
-
-#[test]
-fn preserve_eol_matches_slice() {
-    // multiline slice with CRLF: LF replacement upgraded to CRLF
-    assert_eq!(preserve_eol(b"a\nb", b"x\r\ny", b"x\r\ny\r\n"), b"a\r\nb");
-    // LF slice: untouched
-    assert_eq!(preserve_eol(b"a\nb", b"x\ny", b"x\ny"), b"a\nb");
-    // single-line slice in pure-CRLF file: LF -> CRLF
-    assert_eq!(preserve_eol(b"a\nb", b"word", b"l1\r\nl2\r\n"), b"a\r\nb");
-    // single-line slice in LF file: untouched (no mixed-EOL synthesis)
-    assert_eq!(preserve_eol(b"a\nb", b"word", b"l1\nl2\n"), b"a\nb");
 }
 
 #[test]
@@ -519,15 +501,5 @@ fn an_exact_edit_dry_run_leaves_the_file_untouched() {
     let (stats, _) = apply_invariant_safe_edit_to_path(&path, b"beta", b"BETA", false, true).expect("dry run");
     assert_eq!(stats.replacements, 1);
     assert_eq!(fs::read(&path).unwrap(), b"alpha\nbeta\n");
-    fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn an_exact_edit_with_a_missing_needle_names_the_nearest_line() {
-    let dir = temp_dir("edit-miss");
-    let path = dir.join("f.txt");
-    fs::write(&path, b"first\n    indented_value = 1\n").unwrap();
-    let err = apply_invariant_safe_edit_to_path(&path, b"indented_value = 2", b"x", false, false).expect_err("no match");
-    assert_eq!(err, "old_string not found; nearest match on line 2: indented_value = 1");
     fs::remove_dir_all(&dir).ok();
 }

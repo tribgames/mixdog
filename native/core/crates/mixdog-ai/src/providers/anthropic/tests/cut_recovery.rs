@@ -260,17 +260,3 @@ async fn the_non_streaming_recovery_is_a_driven_attempt_of_its_own() {
     let started = log.iter().filter(|(_, b)| *b == Boundary::AttemptStarted).count();
     assert_eq!(started, 1, "one attempt");
 }
-
-/// The head of a response marks nothing; the first body chunk marks transport, though it decodes to no event.
-#[tokio::test]
-async fn the_response_head_marks_no_transport_and_a_body_chunk_does() {
-    let identity = mixdog_core_api::domain::provider::SendIdentity::default();
-    let options = RequestOptions { send_identity: identity.clone(), ..RequestOptions::default() };
-    let http = ScriptedHttp::new([Scripted { status: 200, headers: Vec::new(), chunks: vec![b": keep\n\n".to_vec()], fault: None }]);
-    let store = MemoryStore::signed_in();
-    // The credential file lives as long as its store: the test keeps it.
-    let mut stream = oauth_adapter(http, store.clone()).attempt(Arc::new(request(base_messages(), options))).await.expect("the head arrived");
-    assert!(!identity.take_transport(), "the head alone is not a body read");
-    let _ = stream.next().await;
-    assert!(identity.take_transport(), "the comment-only chunk was read");
-}

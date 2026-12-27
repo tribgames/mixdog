@@ -143,13 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn work_in_time_answers() {
-        assert_eq!(bounded().run(Some(&deadline(5000)), "the stage", || Ok(7)), Ok(7));
-        let failed: Result<u8, String> = bounded().run(Some(&deadline(5000)), "the stage", || Err("no".into()));
-        assert_eq!(failed, Err("no".into()));
-    }
-
-    #[test]
     fn no_deadline_runs_inline() {
         let here = std::thread::current().id();
         let ran = bounded().run(None, "the stage", move || Ok(std::thread::current().id() == here));

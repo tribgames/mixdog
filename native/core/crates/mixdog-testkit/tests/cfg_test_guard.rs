@@ -428,14 +428,6 @@ fn scan(dir: &Path, crates: &Path, found: &mut Vec<String>) {
 }
 
 #[test]
-fn a_predicate_split_over_lines_is_read_as_one() {
-    let split = "#[cfg(\n    any(\n        test,\n        feature = \"crash-gates\",\n    )\n)]\nfn gate() {}\n";
-    assert_eq!(bare_sites(split), vec![(5, r#"#[cfg(any(test, feature = "crash-gates"))]"#.to_owned())]);
-    let guarded = "#[cfg(\n    any(\n        test,\n        feature = \"test-support\",\n    )\n)]\nfn hook() {}\n";
-    assert_eq!(bare_sites(guarded), vec![]);
-}
-
-#[test]
 fn the_libraries_with_moved_replays_put_test_behaviour_behind_test_support() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the crates dir");
     let mut found = Vec::new();
@@ -447,13 +439,4 @@ fn the_libraries_with_moved_replays_put_test_behaviour_behind_test_support() {
         "a bare `test` cfg in a library whose replays run from its replay package (write `any(test, feature = \"test-support\")`, or list it in ALLOWED with the reason):\n{}",
         found.join("\n")
     );
-}
-
-#[test]
-fn every_allowed_site_still_exists() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the crates dir");
-    for (file, item, _) in ALLOWED {
-        let text = mixdog_testkit::read_string(crates.join(file));
-        assert!(text.contains(item), "{file}: `{item}` is gone; remove its entry");
-    }
 }

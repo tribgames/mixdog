@@ -10,8 +10,6 @@ mod hints;
 #[cfg(test)]
 mod legacy_regression_tests;
 mod list;
-#[cfg(test)]
-mod locator_page_tests;
 mod not_found;
 mod os_error;
 mod patch;

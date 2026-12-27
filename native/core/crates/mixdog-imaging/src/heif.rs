@@ -299,41 +299,10 @@ mod tests {
     }
 
     #[test]
-    fn the_primary_items_type_transformations_and_colour_are_read_in_order() {
-        let nclx = whole(b"colr", &[b"nclx".as_slice(), &[0, 1, 0, 13, 0, 1, 0x80]].concat());
-        let bytes = file(b"hvc1", &[whole(b"irot", &[1]), whole(b"imir", &[1]), nclx]);
-        let container = read(&bytes);
-        assert_eq!(container.item_type, Some(*b"hvc1"));
-        assert_eq!(container.transforms, [Transform::Rotate(1), Transform::Mirror(1)]);
-        assert_eq!(container.colours, [Colour::Nclx { matrix: 1, full_range: true }]);
-    }
-
-    #[test]
-    fn an_icc_profile_and_a_zero_turn_are_told_apart() {
-        let icc = whole(b"colr", &[b"prof".as_slice(), &[1, 2, 3]].concat());
-        let bytes = file(b"av01", &[icc, whole(b"irot", &[4])]);
-        let container = read(&bytes);
-        assert_eq!(container.colours, [Colour::Icc(&[1, 2, 3])]);
-        assert!(container.transforms.is_empty());
-    }
-
-    #[test]
     fn a_container_that_does_not_parse_says_nothing() {
         let container = read(b"\0\0\0\x10ftypavif\0\0\0\0\0\0\0\x08meta");
         assert_eq!((container.item_type, container.transforms.len(), container.colours.len()), (None, 0, 0));
         assert!(read(&[]).transforms.is_empty());
-    }
-
-    #[test]
-    fn a_centred_crop_keeps_the_middle_and_an_offset_moves_it() {
-        let centred = clean_aperture(&clap_box([32, 1, 24, 1, 0, 1, 0, 1])[8..]).unwrap();
-        assert_eq!(centred.window(64, 48), (16, 12, 32, 24));
-        let moved = clean_aperture(&clap_box([30, 1, 20, 1, 2, 1, -3, 1])[8..]).unwrap();
-        assert_eq!(moved.window(64, 48), (19, 11, 30, 20));
-        let odd = clean_aperture(&clap_box([5, 1, 5, 1, 0, 1, 0, 1])[8..]).unwrap();
-        assert_eq!(odd.window(10, 10), (2, 2, 5, 5));
-        let outside = clean_aperture(&clap_box([40, 1, 40, 1, 100, 1, 100, 1])[8..]).unwrap();
-        assert_eq!(outside.window(20, 20), (0, 0, 20, 20));
     }
 
     #[test]

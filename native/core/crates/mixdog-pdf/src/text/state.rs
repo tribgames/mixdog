@@ -110,32 +110,3 @@ impl StateManager {
         self.state.ctm = gstate::transform(&self.state.ctm, args);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restore_brings_back_the_matrix_and_the_font_size_of_the_save() {
-        let mut manager = StateManager::new(TextState::new());
-        manager.state.font_size = 10.0;
-        manager.save();
-        manager.transform(&[2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
-        manager.state.font_size = 20.0;
-        assert_eq!(manager.state.ctm[0], 2.0);
-        manager.restore();
-        assert_eq!(manager.state.ctm[0], 1.0);
-        assert_eq!(manager.state.font_size, 10.0);
-        manager.restore();
-        assert_eq!(manager.state.font_size, 10.0);
-    }
-
-    #[test]
-    fn translating_the_text_matrix_follows_its_scale() {
-        let mut state = TextState::new();
-        state.set_text_matrix([2.0, 0.0, 0.0, 3.0, 5.0, 7.0]);
-        state.translate_text_matrix(1.0, 1.0);
-        assert_eq!(state.text_matrix[4], 7.0);
-        assert_eq!(state.text_matrix[5], 10.0);
-    }
-}

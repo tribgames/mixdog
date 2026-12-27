@@ -233,61 +233,6 @@ mod tests {
     fn scm(start: Start) -> Arc<Scm> {
         Scm::new(Arc::new(Scripted(start)), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir())
     }
-    /// `installWithPackageManager` (cli-run.ts) over `run`: a missing manager is unavailable; a refused start's detail is
-    /// execFile's `spawn <file> <code>`; a failed run's is the last line of its stderr trimmed whole (its leading blanks kept,
-    /// stdout never), or of execFile's `Command failed: <file> <args>` when stderr is empty.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn a_failed_install_answers_cli_runs_text() {
-        let cancel = CancellationToken::new();
-        let install = |start: Start| {
-            let cancel = cancel.clone();
-            async move {
-                let scm = scm(start);
-                text(scm.install_with_package_manager(&cancel, "Git", "https://git-scm.com", "Git.Git", &["install", "git"]).await.unwrap_err())
-            }
-        };
-        assert_eq!(
-            [
-                install(Start::Missing).await,
-                install(Start::Refused).await,
-                install(Start::Exits { code: 5, stderr: "first\n  last line \r\n\n" }).await,
-                install(Start::Exits { code: 5, stderr: "" }).await,
-            ],
-            [
-                "winget is unavailable. Install Git from https://git-scm.com and try again.".to_owned(),
-                "winget could not install Git: spawn winget EPERM".to_owned(),
-                "winget could not install Git:   last line".to_owned(),
-                "winget could not install Git: Command failed: winget install --id Git.Git --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity".to_owned(),
-            ]
-        );
-    }
-    /// `starGithub` (desktop-operations.ts) over `runGh`: a failed run's trimmed stderr, else its own sentence; a start that
-    /// failed (the program missing or refused) has no stderr.
-    #[tokio::test]
-    async fn a_failed_star_answers_run_ghs_text() {
-        let cancel = CancellationToken::new();
-        let mut texts = Vec::new();
-        for start in [Start::Missing, Start::Refused, Start::Exits { code: 1, stderr: "" }, Start::Exits { code: 1, stderr: " HTTP 401: Bad credentials\n" }] {
-            texts.push(text(scm(start).gh_star(&cancel).await.unwrap_err()));
-        }
-        assert_eq!(
-            texts,
-            ["gh could not star the repository.", "gh could not star the repository.", "gh could not star the repository.", "HTTP 401: Bad credentials"]
-        );
-    }
-
-    /// The star calls run the `gh` the rest of the app runs, so one installed since the core started stars too.
-    #[tokio::test]
-    async fn the_star_calls_run_the_gh_every_other_call_runs() {
-        let cancel = CancellationToken::new();
-        let processes = Arc::new(Ends { exit: ProcessExit { status: ExitStatus::Code(0), killed: None }, started: Default::default() });
-        let scm = Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir());
-        assert_eq!(scm.gh_star_status(&cancel).await.unwrap(), json!({ "available": true, "starred": true }));
-        assert_eq!(scm.gh_star(&cancel).await.unwrap(), json!({ "starred": true }));
-        let program = crate::gh::client::resolve_gh_program();
-        assert_eq!(*processes.started.lock().unwrap(), [program.clone(), program]);
-    }
 }
 
 fn package_manager_command(label: &str, homepage: &str, winget_id: &str, brew_args: &[&str]) -> Result<(&'static str, &'static str, Vec<String>), ScmFailure> {

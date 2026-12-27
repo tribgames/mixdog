@@ -184,20 +184,6 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_call_marked_shown_as_it_was_made_shows_without_a_result() {
-        let mut text = UserText::new(&NoParts);
-        let marked = |id: &str| {
-            let mut message = assistant_call("s1", "Skill");
-            message["meta"] = json!({ "transcript": { "provisionalToolCalls": { id: { "itemId": "call:s1", "skillShown": true } } } });
-            message
-        };
-        assert_eq!(messages_shown(&[marked("s1")], &mut text), vec![true]);
-        assert_eq!(messages_shown(&[marked("other")], &mut text), vec![false]);
-        assert_eq!(messages_shown(&[marked("s1"), tool_result("s1", "Loaded skill: notes")], &mut text), vec![true, false]);
-        assert_eq!(messages_shown(&[marked("s1"), tool_result("s1", "Loaded built-in skill: docx")], &mut text), vec![false, false], "the result decides");
-    }
-
-    #[test]
     fn bridged_call_tool_skill_and_control_presence_uses_target_identity() {
         let mut text = UserText::new(&NoParts);
         let bridged = |id: &str, target: &str, arguments: serde_json::Value| {

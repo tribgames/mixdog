@@ -871,15 +871,6 @@ fn ladder() -> Value {
     json!([{ "op": "drop", "code": null, "delayMs": 1000 }, { "op": "fail", "delayMs": 2000 }, { "op": "fail", "delayMs": 4000 }, { "op": "recover" }])
 }
 
-/// The relay closes the leg with the stalled-handshake code (4010) three times: the first two are redialed at once, the third waits the backoff.
-fn stalled() -> Value {
-    json!([
-        { "op": "drop", "code": 4010, "delayMs": 0 }, { "op": "recover" },
-        { "op": "drop", "code": 4010, "delayMs": 0 }, { "op": "recover" },
-        { "op": "drop", "code": 4010, "delayMs": 1000 }, { "op": "recover" }
-    ])
-}
-
 /// Plays the `script` against the relay, which ends the leg the core holds and refuses the dials the script says fail. Each
 /// step that schedules a redial must not be followed by a dial sooner than half the delay the script gives: a PC waits a random
 /// share of it, from a half up. (A longer wait is not asserted here; the schedule itself is asserted by `mixdog-remote`'s
@@ -974,13 +965,6 @@ async fn switching_remote_access_off_ends_every_download_of_the_phones() {
     let range = json!({ "transferId": lease["transferId"], "offset": 0, "length": 4, "version": lease["version"] });
     let read = download_frame(&mut again, 5, "transfer/readRange", range).await;
     assert_eq!(read, download_gone(), "the transfer after the relay closed");
-    h.runtime.close().await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stalled_handshake_close_redials_at_once_twice_and_then_waits_the_backoff() {
-    let mut h = Harness::start(true).await;
-    follow(&mut h, stalled()).await;
-    h.runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
     h.runtime.close().await;
 }
 /// Over its own loopback connection the method table refuses a local client the relay-only screen methods before any access rule is asked

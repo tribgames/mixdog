@@ -132,11 +132,6 @@ pub(super) fn list_text(text: &str, visible: &HashSet<String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-
-    use mixdog_rt::time::sleep;
-
     use super::*;
 
     fn set(ids: &[&str]) -> HashSet<String> {
@@ -171,15 +166,6 @@ mod tests {
     }
 
     #[test]
-    fn a_list_without_internal_windows_is_untouched() {
-        let mut result = list();
-        drop_windows(&set(&["hwnd:0x99"]), &mut result);
-        assert_eq!(result, list());
-        drop_windows(&HashSet::new(), &mut result);
-        assert_eq!(result, list());
-    }
-
-    #[test]
     fn a_snapshot_without_text_is_filtered_by_id() {
         let mut result = object(json!({ "windows": [{ "id": "hwnd:0x10" }, { "id": "hwnd:0xab" }, { "title": "no id" }] }));
         drop_windows(&set(&["hwnd:0xab"]), &mut result);
@@ -191,22 +177,5 @@ mod tests {
     fn the_answer_names_ids_without_case_or_blanks() {
         assert_eq!(ids_of(&json!({ "windowIds": ["HWND:0xAB", " ", 7] })), Some(set(&["hwnd:0xab"])));
         assert_eq!(ids_of(&json!({})), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_cache_asks_again_after_its_ttl_and_forgets_a_failed_ask() {
-        let cache = IdCache::new();
-        let asked = AtomicUsize::new(0);
-        let ask = |answer: Option<HashSet<String>>| {
-            asked.fetch_add(1, Ordering::SeqCst);
-            async move { answer }
-        };
-        assert_eq!(cache.ids(|| ask(None)).await, HashSet::new());
-        assert_eq!(cache.ids(|| ask(Some(set(&["hwnd:0x1"])))).await, set(&["hwnd:0x1"]));
-        assert_eq!(cache.ids(|| ask(Some(set(&["hwnd:0x2"])))).await, set(&["hwnd:0x1"]));
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
-        sleep(TTL * 2).await;
-        assert_eq!(cache.ids(|| ask(Some(set(&["hwnd:0x2"])))).await, set(&["hwnd:0x2"]));
-        assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 }

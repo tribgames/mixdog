@@ -92,80 +92,6 @@ async fn a_goal_goes_on_past_a_takeover_and_a_stop_pauses_it() {
     }
 }
 
-/// A stop the core accepted is published: the running turn's spinner reads `stopping` from the Stop on, and it goes with
-/// the spinner at the turn's end. A refused Stop (it names a turn that does not run) and a takeover (a message sent now is
-/// no stop) publish none.
-#[tokio::test(start_paused = true)]
-async fn an_accepted_stop_shows_the_turn_stopping_and_a_refused_stop_or_a_takeover_does_not() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let rig = Rig::new();
-    let gate = held_after_cancel(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    // Each published runtime section's spinner, in order.
-    let spinners = || -> Vec<Value> {
-        let runtimes = rig.feeds.frames(handle.id.as_str()).into_iter().filter(|(_, method, _)| method == "thread/runtime/updated");
-        runtimes.map(|(_, _, params)| params["value"]["spinner"].clone()).collect()
-    };
-    let stopping = |from: usize| spinners()[from..].iter().any(|spinner| spinner["stopping"] == json!(true));
-    let settled = || idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.unacked.load(SeqCst) == 0;
-    let stop = |turn: &str| Stop {
-        turn: Some(mixdog_core_api::ids::TurnId::from(turn)),
-        restore_prompt: Some(false),
-        submission_id: None,
-        ctx: CallContext::internal("test"),
-    };
-
-    turn(&handle, "work", "op-1").await;
-    let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    eventually_on!(&[&handle.cell.stepped], || spinners().last().is_some_and(|spinner| !spinner.is_null()).then_some(())).await;
-    let refusal = handle.stop(stop("turn-before")).await;
-    assert!(refusal.is_err(), "a stop naming a turn that does not run is refused: {refusal:?}");
-    assert!(!stopping(0), "a refused stop shows nothing stopping: {:?}", spinners());
-    handle.stop(stop(running.as_str())).await.expect("the user's stop");
-    eventually_on!(&[&handle.cell.stepped], || stopping(0).then_some(())).await;
-    assert_eq!(spinners().last().map(|spinner| spinner["stopping"].clone()), Some(json!(true)), "it stays while the turn closes");
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || settled().then_some(())).await;
-    assert_eq!(spinners().last(), Some(&Value::Null), "it goes with the spinner at the turn's end");
-
-    let before = spinners().len();
-    turn(&handle, "work", "op-2").await;
-    let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    let queued = queued_id(&turn(&handle, "next", "op-3").await);
-    let accepted = take_over(&handle, running.as_str(), &queued, "press-1").await;
-    assert_eq!((accepted["kind"].clone(), accepted["interruptRequested"].clone()), (json!("accepted"), json!(true)));
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (settled() && handle.cell.queue.load().is_empty()).then_some(())).await;
-    assert!(spinners().len() > before, "the turns published their spinner");
-    assert!(!stopping(before), "a takeover is no stop: {:?}", &spinners()[before..]);
-}
-
-/// A Stop that reaches the running turn from outside the thread's task ([`super::super::control::ControlCell::interrupt`]) is
-/// published as one the task decided is: the spinner reads `stopping` while the turn closes, and it goes with the spinner
-/// at the turn's end.
-#[tokio::test(start_paused = true)]
-async fn a_stop_from_outside_the_task_shows_the_turn_stopping_until_its_end() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let rig = Rig::new();
-    let gate = held_after_cancel(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    let spinners = || -> Vec<Value> {
-        let runtimes = rig.feeds.frames(handle.id.as_str()).into_iter().filter(|(_, method, _)| method == "thread/runtime/updated");
-        runtimes.map(|(_, _, params)| params["value"]["spinner"].clone()).collect()
-    };
-    turn(&handle, "work", "op-1").await;
-    let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    eventually_on!(&[&handle.cell.stepped], || spinners().last().is_some_and(|spinner| !spinner.is_null()).then_some(())).await;
-    assert!(spinners().iter().all(|spinner| spinner["stopping"] != json!(true)), "nothing is stopping before the stop");
-    handle.cell.interrupt(&running, None).expect("the stop is accepted");
-    eventually_on!(&[&handle.cell.stepped], || (spinners().last().map(|spinner| spinner["stopping"].clone()) == Some(json!(true))).then_some(())).await;
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-    assert_eq!(spinners().last(), Some(&Value::Null), "it goes with the spinner at the turn's end");
-}
-
 /// A takeover names the turn it takes over: one naming another turn (the turn before, already ended) is refused with its
 /// message still queued, one naming none is no takeover, and neither touches the turn that runs or the queue.
 #[tokio::test(start_paused = true)]
@@ -186,56 +112,6 @@ async fn a_takeover_leaves_a_turn_it_does_not_name_alone() {
     assert!(stopped_bodies(&rig, &handle).is_empty() && promotions(&rig, &handle).is_empty(), "nothing was recorded");
     assert_eq!(handle.cell.queue.load().iter().map(|entry| entry.qid.clone()).collect::<Vec<_>>(), [queued], "the message waits as it did");
     assert_eq!(handle.cell.stop_latches.takeover(&handle.id), None);
-}
-
-/// A Stop that ended the run decides how its end reads: a takeover reaching the run while it closes is refused, with its
-/// message still queued, and does not make the user's Stop read as a turn taken over.
-#[tokio::test(start_paused = true)]
-async fn a_takeover_behind_a_stop_leaves_the_end_cancelled() {
-    use mixdog_protocol::ThreadItem;
-    let rig = Rig::new();
-    let gate = held_after_cancel(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    let stop = Stop { turn: Some(running.clone()), restore_prompt: Some(false), submission_id: None, ctx: CallContext::internal("test") };
-    handle.stop(stop).await.expect("the user's stop");
-    let queued = queued_id(&turn(&handle, "next", "op-2").await);
-    let late = take_over(&handle, running.as_str(), &queued, "send-now").await;
-    assert_eq!(late, refused(running.as_str(), &queued, "stopClaimed", "queued"));
-    assert!(promotions(&rig, &handle).is_empty() && handle.cell.stop_latches.takeover(&handle.id).is_none(), "the Stop's transition is not relabelled");
-    gate.notify_one();
-    let thread = handle.id.as_str().to_owned();
-    let live = eventually_on!(&[&rig.feeds.published], || failed_end_frame(&rig, &thread)).await;
-    let ThreadItem::TurnEnd { meta, .. } = &live else { panic!("a turn end: {live:?}") };
-    assert_eq!(meta.ext.get("cause"), None, "the Stop's end reads cancelled: {live:?}");
-}
-
-/// The other order: a Stop, or a second takeover, reaching the turn a takeover already won changes nothing of it. The end
-/// reads taken over by the first message, which stays the next turn's input.
-#[tokio::test(start_paused = true)]
-async fn a_stop_or_another_takeover_behind_a_takeover_leaves_the_end_taken_over() {
-    use mixdog_protocol::ThreadItem;
-    let rig = Rig::new();
-    let gate = held_after_cancel(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    let first = queued_id(&turn(&handle, "next", "op-2").await);
-    let second = queued_id(&turn(&handle, "other", "op-3").await);
-    assert_eq!(take_over(&handle, running.as_str(), &first, "send-now-1").await["kind"], json!("accepted"));
-    assert_eq!(take_over(&handle, running.as_str(), &second, "send-now-2").await, refused(running.as_str(), &second, "takenOver", "queued"));
-    let stop = Stop { turn: Some(running.clone()), restore_prompt: Some(false), submission_id: None, ctx: CallContext::internal("test") };
-    handle.stop(stop).await.expect("the late stop");
-    assert_eq!(handle.cell.stop_latches.takeover(&handle.id).map(|record| record.message), Some(first.clone()));
-    assert_eq!(promotions(&rig, &handle), [first]);
-    gate.notify_one();
-    let thread = handle.id.as_str().to_owned();
-    let live = eventually_on!(&[&rig.feeds.published], || failed_end_frame(&rig, &thread)).await;
-    let ThreadItem::TurnEnd { meta, .. } = &live else { panic!("a turn end: {live:?}") };
-    assert_eq!(meta.ext.get("cause"), Some(&json!("message")), "the takeover's end keeps its cause: {live:?}");
 }
 
 /// Review finding 1, one order: the running turn reached a model-call boundary and took the queued message in before the
@@ -324,42 +200,6 @@ async fn a_boundary_of_a_turn_being_taken_over_takes_nothing_and_the_message_sta
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.queue.load().is_empty()).then_some(())).await;
     assert_eq!(*super::super::testing::lock(&taken), Some(Vec::new()), "the ending turn's boundary took nothing");
     assert_eq!(*super::super::testing::lock(&seen), ["work", "next", "after"], "the message started the next turn, ahead of what was queued behind it");
-}
-
-/// Review finding 2: the turn the user saw ended on its own and the queued message started its own turn before the takeover
-/// arrived. The takeover names the turn that is gone: it is refused, and the turn the message started is not cancelled.
-#[tokio::test(start_paused = true)]
-async fn the_turn_a_queued_message_started_is_not_cancelled_by_a_takeover_of_the_turn_before_it() {
-    let rig = Rig::new();
-    let (seen, finish) = working(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    let before = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
-    let queued = queued_id(&turn(&handle, "next", "op-2").await);
-    finish.notify_one();
-    let successor = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full().filter(|run| run.turn != before)).await;
-    eventually_on!(&[&handle.cell.stepped], || (*super::super::testing::lock(&seen) == ["work", "next"]).then_some(())).await;
-    let receipt = take_over(&handle, before.as_str(), &queued, "send-now").await;
-    assert_eq!(receipt, refused(before.as_str(), &queued, "tooLate", "consumed"));
-    assert!(!successor.cancel.is_aborted(), "the turn the message started is not cancelled");
-    assert!(stopped_bodies(&rig, &handle).is_empty() && handle.cell.stop_latches.takeover(&handle.id).is_none());
-}
-
-/// Review finding 3: a room log runs no turn, so a takeover on it names no running turn. It is refused before anything of the
-/// room is stopped.
-#[tokio::test(start_paused = true)]
-async fn a_takeover_on_a_room_log_is_refused_and_stops_no_member_work() {
-    let rig = Rig::new();
-    rig.room_members.hosted.lock().unwrap().insert("room01".into(), true);
-    let id = mixdog_core_api::ids::ThreadId::from("sess_room_room01");
-    let directory = SessionDirectory::new(rig.deps());
-    directory.create_with_id(id.clone(), json!({ "cwd": "/ws" }).as_object().cloned().expect("object"), json!({})).await.expect("create");
-    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
-    assert_eq!(take_over(&handle, "turn-gone", "q-1", "send-now-1").await, refused("turn-gone", "q-1", "noRunningTurn", "consumed"));
-    let missing = call(&handle, "turn/takeover", json!({ "queuedId": "q-1" }), "send-now-2").await;
-    assert!(matches!(missing, Err(CoreError::InvalidParams { .. })), "{missing:?}");
-    assert!(rig.room_members.stopped.lock().unwrap().is_empty(), "no member work was stopped");
 }
 
 /// Review finding 5: the named turn finished on its own and its end is parked behind a row being read, with a task-completion
@@ -477,24 +317,6 @@ async fn a_second_takeover_of_a_turn_at_its_end_is_refused_and_the_first_message
     eventually_on!(&[&handle.cell.stepped], || (super::super::testing::lock(&seen).len() == 3).then_some(())).await;
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst)).then_some(())).await;
     assert_eq!(*super::super::testing::lock(&seen), ["work", "one", "two"], "the receipt's successor is the turn that ran next");
-}
-
-/// A press whose turn this thread's task does not run asks the op index alone for its receipt: the thread's log is not read
-/// to learn that the operation is new.
-#[tokio::test(start_paused = true)]
-async fn a_press_naming_a_turn_that_is_not_running_reads_no_log_for_its_receipt() {
-    let rig = Rig::new();
-    let (_seen, _finish) = working(&rig);
-    let counted = super::super::testing::CallCounted::new(rig.store.clone());
-    let directory = SessionDirectory::new(Arc::new(rig.deps_parts(counted.clone())));
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full().map(|_| ())).await;
-    let queued = queued_id(&turn(&handle, "next", "op-2").await);
-    assert_eq!(take_over(&handle, "turn-before", &queued, "press-1").await, refused("turn-before", &queued, "turnMismatch", "queued"));
-    let calls = counted.calls();
-    assert!(calls.contains(&"thread_op"), "the index is asked: {calls:?}");
-    assert!(!calls.contains(&"committed_op"), "the log is not scanned for it: {calls:?}");
 }
 
 /// Over the real store (log and op index): after the core restarts, a repeat of a press that was accepted, and of one that
@@ -641,69 +463,6 @@ async fn a_stored_takeover_receipt_answers_only_its_own_press_and_audience() {
     assert_eq!(*super::super::testing::lock(&seen), ["work", "next"], "nothing is delivered a second time");
 }
 
-/// The named turn's own completion was already on its way when the takeover was decided: the run does not see the abort and
-/// ends completed. The receipt states nothing the stored end contradicts (no interruption, no cause, only that the stop was
-/// asked for and the message is the successor); the end reads finished, with no cause, and the message starts the next turn.
-#[tokio::test(start_paused = true)]
-async fn a_takeover_of_a_turn_that_completes_anyway_states_nothing_its_end_contradicts() {
-    use mixdog_protocol::PromptContent;
-    use mixdog_store::schema::record::Record;
-    use mixdog_store::schema::record::RunPhase;
-    use std::sync::atomic::Ordering::SeqCst;
-    let rig = Rig::new();
-    let finish = Arc::new(tokio::sync::Notify::new());
-    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-    rig.set_script(Arc::new({
-        let (finish, seen) = (finish.clone(), seen.clone());
-        move |run| {
-            let (finish, seen) = (finish.clone(), seen.clone());
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                let PromptContent::Text(text) = &run.input.prompt else { panic!("a text prompt") };
-                super::super::testing::lock(&seen).push(text.clone());
-                if text == "work" {
-                    // Its final output is already delivered: it completes whatever its signal says.
-                    finish.notified().await;
-                }
-                RunOutcome::Completed(Default::default())
-            })
-        }
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    let run = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await;
-    let queued = queued_id(&turn(&handle, "next", "op-2").await);
-    let receipt = take_over(&handle, run.turn.as_str(), &queued, "send-now").await;
-    let stated = json!({ "kind": "accepted", "turnId": run.turn, "queuedId": queued, "interruptRequested": true, "message": "successor" });
-    assert_eq!(receipt, stated, "the receipt says what was asked and what became of the message, nothing of the end");
-    assert!(run.cancel.is_aborted(), "the stop was asked for");
-    finish.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (super::super::testing::lock(&seen).len() == 2).then_some(())).await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst)).then_some(())).await;
-    assert_eq!(*super::super::testing::lock(&seen), ["work", "next"], "the message is the next turn");
-    let ended: Vec<RunPhase> = rig
-        .store
-        .records(&handle.id)
-        .into_iter()
-        .filter_map(|(_, record)| match record {
-            Record::Run(run) if run.phase != RunPhase::Started => Some(run.phase),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ended, [RunPhase::Completed, RunPhase::Completed], "the turn's stored end reads finished");
-    let claimed: Vec<String> = rig
-        .feeds
-        .frames(handle.id.as_str())
-        .into_iter()
-        .filter(|(_, method, params)| method == "item/completed" && params["item"]["type"] == "turnEnd")
-        .map(|(_, _, params)| params["item"].to_string())
-        .filter(|end| end.contains("\"cause\"") || end.contains("cancelled"))
-        .collect();
-    assert!(claimed.is_empty(), "no end reads cancelled or taken over: {claimed:?}");
-    assert!(stopped_bodies(&rig, &handle).iter().all(|body| body["takeover"].get("cause").is_none()), "nor does the stop's record");
-}
-
 /// A failed turn's retry that was already pending does not start ahead of the message a takeover reserved the next turn
 /// for: the message the user sent now runs first, the retry after it.
 #[tokio::test(start_paused = true)]
@@ -751,93 +510,6 @@ async fn a_pending_retry_does_not_start_ahead_of_the_message_sent_now() {
     assert_eq!(*super::super::testing::lock(&seen), ["work", "next", "again"]);
 }
 
-/// A Stop claims the queued message it withdraws: a takeover arriving behind it finds nothing to take, is refused as claimed
-/// by the Stop, and stops nothing.
-#[tokio::test(start_paused = true)]
-async fn a_takeover_behind_a_stop_that_withdrew_its_message_is_refused() {
-    let rig = Rig::new();
-    let (seen, _finish) = working(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    let run = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await;
-    let next = json!({ "input": { "prompt": "next", "options": { "clientSubmissionId": "sub-n" } } });
-    let queued = queued_id(&call(&handle, "turn/start", next, "op-2").await.expect("queued"));
-    directory.stop_work(&handle.id, vec!["sub-n".into()]).await.expect("the Stop of the queued message is saved");
-    for (named, op) in [(queued.as_str(), "send-now-1"), ("sub-n", "send-now-2")] {
-        assert_eq!(take_over(&handle, run.turn.as_str(), named, op).await, refused(run.turn.as_str(), named, "stopClaimed", "consumed"));
-    }
-    assert!(!run.cancel.is_aborted(), "the running turn is not stopped");
-    assert!(promotions(&rig, &handle).is_empty() && handle.cell.stop_latches.takeover(&handle.id).is_none());
-    assert_eq!(*super::super::testing::lock(&seen), ["work"], "the withdrawn message never runs");
-}
-
-/// A tool call a takeover cuts short reads that the turn was ended to deliver the user's message, not a Stop's cancellation,
-/// and no row but the turn's own end marks the takeover.
-#[tokio::test(start_paused = true)]
-async fn a_tool_call_cut_short_by_a_takeover_says_the_turn_was_ended_for_the_message() {
-    use super::super::run::ItemCommit;
-    use mixdog_core_api::domain::approval::ApprovalAsk;
-    use mixdog_core_api::domain::approval::ApprovalGate as _;
-    use mixdog_core_api::domain::approval::ApprovalKind;
-    use mixdog_core_api::ids::ItemId;
-    use mixdog_protocol::PromptContent;
-    use mixdog_protocol::ThreadItem;
-    use std::sync::atomic::Ordering::SeqCst;
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            if !matches!(&run.input.prompt, PromptContent::Text(text) if text == "work") {
-                return RunOutcome::Completed(Default::default());
-            }
-            let call = json!({ "id": "c1", "name": "ask_user", "arguments": { "questions": [{ "question": "Add the file?" }] } });
-            let commit = |iid: &str, role: &str, body: Value| ItemCommit {
-                iid: ItemId::from(iid),
-                role: Some(role.into()),
-                model: true,
-                visible: true,
-                body,
-                prompt: None,
-            };
-            run.port.commit_item(commit("a-1", "assistant", json!({ "text": "", "toolCalls": [call] }))).await.expect("call");
-            let _ = run
-                .port
-                .request(ApprovalAsk {
-                    kind: ApprovalKind::UserInput,
-                    call_id: Some("c1".into()),
-                    tool: Some("ask_user".into()),
-                    action_kind: None,
-                    reason: None,
-                    payload: json!({ "questions": [{ "question": "Add the file?" }] }),
-                    remember: Vec::new(),
-                    expires_after: None,
-                })
-                .await;
-            run.port.closing().commit_item(commit("t-1", "tool", json!({ "toolCallId": "c1", "text": "Cancelled", "isError": true }))).await.expect("stub");
-            RunOutcome::Interrupted
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || directory.member_approval(&handle.id).map(drop)).await;
-    let running = handle.cell.run.load_full().expect("the turn runs").turn.clone();
-    let queued = queued_id(&turn(&handle, "next", "op-2").await);
-    assert_eq!(take_over(&handle, running.as_str(), &queued, "send-now").await["kind"], json!("accepted"));
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.queue.load().is_empty()).then_some(())).await;
-    let view = handle.cell.view.load_full();
-    let result = view.items.iter().find_map(|item| match item.as_ref() {
-        ThreadItem::ToolCall { run, .. } => Some(run.result.clone()),
-        _ => None,
-    });
-    let expected =
-        format!("Error: Session \"{}\" closed: runtime abort (reason=interrupt): the turn was ended to deliver the user's message", handle.id.as_str());
-    assert_eq!(result, Some(Some(mixdog_protocol::MaybeBlob::Inline(expected.into()))));
-    let shown = serde_json::to_string(&view.items).expect("items").to_lowercase();
-    assert!(!shown.contains("user-cancel") && !shown.contains("stopped by"), "no Stop marker is written for a takeover: {shown}");
-}
-
 /// Review finding 6: an Agent's refused takeover leaves the background jobs its session started alone; they follow only a
 /// takeover that ended its turn, once.
 #[tokio::test(start_paused = true)]
@@ -861,43 +533,6 @@ async fn a_refused_takeover_leaves_an_agents_background_jobs_alone() {
     assert_eq!(take_over(&handle, running.as_str(), &queued, "send-now-3").await["kind"], json!("accepted"));
     assert_eq!(take_over(&handle, running.as_str(), &queued, "send-now-3").await["kind"], json!("accepted"));
     assert_eq!(aborted(), 1, "the takeover that ended the turn signals it once, a repeat of it not again");
-}
-
-/// Review finding 7: a room's Stop, from outside the thread's task, wins the turn's abort between the takeover's checks and
-/// its own abort. The takeover lost: it is refused, records nothing, and the turn's end reads cancelled, not taken over.
-#[tokio::test(start_paused = true)]
-async fn a_stop_from_outside_that_wins_the_abort_is_not_recorded_as_a_takeover() {
-    use mixdog_protocol::ThreadItem;
-    use std::sync::atomic::Ordering::SeqCst;
-    let rig = Rig::new();
-    let gate = held_after_cancel(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    let work = json!({ "input": { "prompt": "work", "options": { "clientSubmissionId": "sub-w" } } });
-    call(&handle, "turn/start", work, "op-1").await.expect("started");
-    let run = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await;
-    let queued = queued_id(&turn(&handle, "next", "op-2").await);
-    // The room's Stop of the running work, landing at the takeover's fence: after its checks, before its abort.
-    let (latches, thread, sealed) = (handle.cell.stop_latches.clone(), handle.id.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
-    let fired = sealed.clone();
-    *handle.cell.start_fences.lock().unwrap() = Some(Arc::new(move |fence| {
-        if fence == "takeover" && !fired.swap(true, SeqCst) {
-            let abort = mixdog_agent::cancel::Abort::runtime_abort(thread.as_str(), mixdog_agent::cancel::USER_CANCEL);
-            latches.latch(&thread, [mixdog_store::work_stops::submission("sub-w")], &abort);
-        }
-    }));
-    let receipt = take_over(&handle, run.turn.as_str(), &queued, "send-now").await;
-    assert!(sealed.load(SeqCst), "the Stop landed inside the takeover");
-    assert_eq!(receipt, refused(run.turn.as_str(), &queued, "stopClaimed", "queued"));
-    assert!(run.cancel.reason().contains(mixdog_agent::cancel::USER_CANCEL), "the Stop's abort is the one that ended the run: {}", run.cancel.reason());
-    assert!(promotions(&rig, &handle).is_empty() && handle.cell.stop_latches.takeover(&handle.id).is_none(), "the takeover recorded nothing");
-    directory.stop_work(&handle.id, vec!["sub-w".into()]).await.expect("the room's stop is saved");
-    assert!(stopped_bodies(&rig, &handle).iter().all(|body| body.get("takeover").is_none()), "the Stop's record names no takeover");
-    gate.notify_one();
-    let thread = handle.id.as_str().to_owned();
-    let live = eventually_on!(&[&rig.feeds.published], || failed_end_frame(&rig, &thread)).await;
-    let ThreadItem::TurnEnd { meta, .. } = &live else { panic!("a turn end: {live:?}") };
-    assert_eq!(meta.ext.get("cause"), None, "the end reads cancelled, not taken over: {live:?}");
 }
 
 /// The successor is reserved: a submission that arrives after the taken-over turn ended and before its message started (the

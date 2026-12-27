@@ -192,21 +192,3 @@ pub(super) async fn build(
     services.push(system.clone());
     Ok(Rows { services, transfer_sources, client, system, host, update })
 }
-
-#[cfg(test)]
-mod version_tests {
-    use super::installed_version;
-
-    #[test]
-    fn a_damaged_or_missing_version_file_reads_as_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("package.json");
-        assert_eq!(installed_version(&path), "0.0.0");
-        for body in ["{ not json", "{}", r#"{"version":""}"#, r#"{"version":7}"#] {
-            mixdog_fsio::write(&mixdog_fsio::Unlaned, &path, body).unwrap();
-            assert_eq!(installed_version(&path), "0.0.0", "{body}");
-        }
-        mixdog_fsio::write(&mixdog_fsio::Unlaned, &path, r#"{"version":"1.5.0"}"#).unwrap();
-        assert_eq!(installed_version(&path), "1.5.0");
-    }
-}

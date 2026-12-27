@@ -3,8 +3,7 @@
 //! [`VtGrid`] is a small terminal on `vte`: it replays the bytes the frame writer produces (or Ink produced) and keeps
 //! what a terminal shows, so a test compares screens instead of byte strings. It understands cursor movement (CUP, HVP,
 //! CUU, CUD, CUF, CUB, CNL, CPL, CHA, VPA), erase (ED, EL, with the background of the current style as a terminal
-//! erases), SGR, the private modes the frame writer uses (1049 and 47 and 1047 alternate screen, 2026 synchronized
-//! update, 25 cursor visibility, 7 autowrap), DECSCUSR, OSC 8 hyperlinks, save and restore cursor, scrolling at the
+//! erases), SGR, the private modes the frame writer uses (1049 and 47 and 1047 alternate screen, 25 cursor visibility, 7 autowrap), DECSCUSR, OSC 8 hyperlinks, save and restore cursor, scrolling at the
 //! bottom row, autowrap with the pending-wrap state, and wide and combining characters.
 //!
 //! [`grid_from_ink_frame`] reads a frame string as Ink recorded it (`FORCE_COLOR=3`) into a [`Grid`], for cell
@@ -34,8 +33,6 @@ struct Screen {
     cursor_visible: bool,
     cursor_style: u16,
     autowrap: bool,
-    synchronized: bool,
-    synchronized_frames: u32,
     saved: Option<(u16, u16, Style)>,
     scrollback: Vec<String>,
     last_glyph: Option<(u16, u16)>,
@@ -58,8 +55,6 @@ impl VtGrid {
                 cursor_visible: true,
                 cursor_style: 0,
                 autowrap: true,
-                synchronized: false,
-                synchronized_frames: 0,
                 saved: None,
                 scrollback: Vec::new(),
                 last_glyph: None,
@@ -108,16 +103,6 @@ impl VtGrid {
 
     pub fn in_alternate_screen(&self) -> bool {
         self.screen.use_alt
-    }
-
-    /// Whether a synchronized update (`?2026h`) is open.
-    pub fn in_synchronized_update(&self) -> bool {
-        self.screen.synchronized
-    }
-
-    /// How many synchronized updates were closed.
-    pub fn synchronized_updates(&self) -> u32 {
-        self.screen.synchronized_frames
     }
 
     /// The rows that scrolled off the top of the main screen, oldest first.
@@ -372,12 +357,6 @@ impl Screen {
             47 | 1047 => self.switch_screen(on, false),
             25 => self.cursor_visible = on,
             7 => self.autowrap = on,
-            2026 => {
-                if !on && self.synchronized {
-                    self.synchronized_frames += 1;
-                }
-                self.synchronized = on;
-            }
             _ => {}
         }
     }
@@ -635,94 +614,5 @@ fn read_ink_line(grid: &mut Grid, y: i32, line: &str, wide: bool) {
             }
             rest = tail;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::frame::{Color, Rgb};
-
-    #[test]
-    fn cursor_moves_text_and_erase() {
-        let mut vt = VtGrid::new(10, 3);
-        vt.feed(b"\x1b[2;3Hab\x1b[1;1Hxyz\x1b[3;4Hq");
-        assert_eq!(vt.dump(), vec!["xyz", "  ab", "   q"]);
-        vt.feed(b"\x1b[2;3H\x1b[K\x1b[1;2H\x1b[1K");
-        assert_eq!(vt.dump(), vec!["  z", "", "   q"]);
-        vt.feed(b"\x1b[2J");
-        assert_eq!(vt.dump(), vec!["", "", ""]);
-    }
-
-    #[test]
-    fn sgr_and_links_land_on_cells_and_erase_uses_the_current_background() {
-        let mut vt = VtGrid::new(8, 2);
-        vt.feed(b"\x1b[1;38;2;1;2;3mA\x1b[0m\x1b]8;;http://x/\x1b\\L\x1b]8;;\x1b\\N");
-        let a = vt.grid().cell(0, 0).unwrap();
-        assert!(a.style.bold);
-        assert_eq!(a.style.fg, Color::Rgb(Rgb::new(1, 2, 3)));
-        let link = vt.grid().cell(1, 0).unwrap().link;
-        assert_eq!(vt.grid().link_url(link), Some("http://x/"));
-        assert_eq!(vt.grid().cell(2, 0).unwrap().link, 0);
-        vt.feed(b"\x1b[2;1H\x1b[44m\x1b[K");
-        assert_eq!(vt.grid().cell(3, 1).unwrap().style.bg, Color::Indexed(4));
-        vt.feed(b"\x1b[0m\x1b[2;1H\x1b[0m\x1b[K");
-        assert!(vt.grid().cell(3, 1).unwrap().is_plain_blank());
-    }
-
-    #[test]
-    fn modes_are_tracked() {
-        let mut vt = VtGrid::new(6, 2);
-        vt.feed(b"main\x1b[?1049h\x1b[H\x1b[?25l\x1b[2 qalt\x1b[?2026h");
-        assert!(vt.in_alternate_screen() && !vt.cursor_visible() && vt.in_synchronized_update());
-        assert_eq!(vt.cursor_style(), 2);
-        assert_eq!(vt.row_text(0), "alt");
-        vt.feed(b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
-        assert_eq!(vt.row_text(0), "main");
-        assert!(vt.cursor_visible() && !vt.in_alternate_screen());
-        assert_eq!(vt.synchronized_updates(), 1);
-    }
-
-    #[test]
-    fn wide_glyphs_wrap_and_the_bottom_row_scrolls() {
-        let mut vt = VtGrid::new(4, 2);
-        vt.feed("ab日".as_bytes());
-        assert_eq!(vt.grid().cell(2, 0).unwrap().width, 2);
-        vt.feed("界x".as_bytes());
-        assert_eq!(vt.row_text(1), "界x");
-        vt.feed(b"\r\n\r\nz");
-        assert_eq!(vt.scrollback(), ["ab日", "界x"]);
-        assert_eq!(vt.row_text(1), "z");
-    }
-
-    #[test]
-    fn a_combining_mark_joins_and_a_variation_selector_widens() {
-        let mut vt = VtGrid::new(6, 1);
-        vt.feed("e\u{301}x".as_bytes());
-        assert_eq!(vt.grid().cell(0, 0).unwrap().text(), "e\u{301}");
-        assert_eq!(vt.grid().cell(1, 0).unwrap().text(), "x");
-    }
-
-    #[test]
-    fn an_ink_frame_becomes_a_grid() {
-        let frame = "\x1b[31mred\x1b[39m \x1b]8;;http://u\x07日本\x1b]8;;\x07!\x1b[0m\nplain";
-        let grid = grid_from_ink_frame_with(frame, 12, false);
-        assert_eq!(grid.height, 2);
-        assert_eq!(grid.cell(0, 0).unwrap().style.fg, Color::Indexed(1));
-        assert_eq!(grid.cell(3, 0).unwrap().style.fg, Color::Default);
-        assert_eq!(grid.cell(4, 0).unwrap().width, 2);
-        assert!(grid.cell(5, 0).unwrap().is_continuation());
-        assert_eq!(grid.link_url(grid.cell(4, 0).unwrap().link), Some("http://u"));
-        assert_eq!(grid.cell(8, 0).unwrap().text(), "!");
-        assert_eq!(grid.cell(8, 0).unwrap().link, 0);
-        assert_eq!(grid.row_text(1).trim_end(), "plain");
-    }
-
-    #[test]
-    fn a_policy_widened_glyph_swallows_its_literal_blank() {
-        let grid = grid_from_ink_frame_with("\u{2460} z", 6, true);
-        assert_eq!(grid.cell(0, 0).unwrap().width, 2);
-        assert!(grid.cell(1, 0).unwrap().is_continuation());
-        assert_eq!(grid.cell(2, 0).unwrap().text(), "z");
     }
 }

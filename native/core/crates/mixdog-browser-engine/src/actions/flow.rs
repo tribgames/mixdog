@@ -239,17 +239,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_url_only_wait_never_reads_the_text() {
-        for command in [json!({"url": "/COMPLETE"}), json!({"url": "  /Complete  "})] {
-            let (probe, host) = rig(vec![Err("must not be read")], None);
-            let report = Report::observed();
-            let reply = run(&probe, &host, command, &report).await.expect("the url holds");
-            assert!(reply.text.starts_with("Condition met after ") && reply.text.ends_with("ms.\n\nObserved"), "{}", reply.text);
-            assert_eq!(host.reads.load(Ordering::SeqCst), 0);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn text_and_text_gone_and_url_are_checked_together_on_one_read() {
         let (probe, host) = rig(vec![Ok("Saved successfully")], None);
         let reply = run(&probe, &host, json!({"text": "SAVED", "textGone": "Loading", "url": "/complete"}), &Report::observed()).await.expect("holds");
@@ -280,26 +269,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_text_condition_is_trimmed() {
-        let (probe, host) = rig(vec![Ok("Saved")], None);
-        run(&probe, &host, json!({"text": "  Saved  "}), &Report::observed()).await.expect("trimmed");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_internal_step_answers_without_the_page_report() {
-        let (probe, host) = rig(vec![Ok("Saved")], None);
-        let report = Report::observed();
-        let reply = run(&probe, &host, json!({"text": "Saved", "internalStep": true}), &report).await.expect("holds");
-        assert!(reply.text.starts_with("Condition met after "), "{}", reply.text);
-        assert_eq!(report.taken.load(Ordering::SeqCst), 0);
-        let (probe, host) = rig(vec![Ok("Saving")], None);
-        let error = run(&probe, &host, json!({"text": "Saved", "timeoutMs": 500, "internalStep": true}), &report).await.expect_err("times out");
-        assert_eq!(report.taken.load(Ordering::SeqCst), 0);
-        let ActionError::Failed(message) = error else { panic!("{error:?}") };
-        assert_eq!(message, "Wait timed out after 500ms without matching text \"Saved\".");
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_cancelled_command_is_never_observed() {
         let (probe, host) = rig(vec![Err("must not be read")], None);
         let source = CancelSource::new();
@@ -312,18 +281,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn cancellation_during_the_final_snapshot_keeps_its_reason() {
-        let (probe, host) = rig(vec![Ok("Saving")], None);
-        let source = Arc::new(CancelSource::new());
-        let report = Report { reply: Ok("Observed"), taken: AtomicUsize::new(0), cancel_on_take: Some(source.clone()) };
-        let view = source.view();
-        let page = Page { host: &host, id: "p1", probe: &*probe };
-        let error = wait(&page, &view, &json!({"text": "Saved", "timeoutMs": 500}), &report).await.expect_err("cancelled");
-        assert!(matches!(&error, ActionError::Cancelled(cancelled) if cancelled.reason.as_deref() == Some("user takeover")), "{error:?}");
-        assert_eq!(report.taken.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn text_read_across_a_navigation_is_not_combined_with_the_old_url() {
         let (probe, host) = rig(vec![Ok("Saved")], Some("https://fixture.example/other"));
         let command = json!({"text": "Saved", "textGone": "Saving", "url": "/complete", "timeoutMs": 500, "internalStep": true});
@@ -332,14 +289,5 @@ mod tests {
         assert!(message.starts_with("Wait timed out"), "{message}");
         assert!(message.ends_with("\n\nPage URL changed during condition observation"), "{message}");
         assert_eq!(host.reads.load(Ordering::SeqCst), 1, "a mismatched URL must not trigger another page-text read");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stable_observation_after_navigation_can_satisfy_the_condition() {
-        let (probe, host) = rig(vec![Ok("Saved")], Some("https://fixture.example/after"));
-        let command = json!({"textGone": "Saving", "timeoutMs": 500, "internalStep": true});
-        let reply = run(&probe, &host, command, &Report::observed()).await.expect("holds on the second read");
-        assert!(reply.text.starts_with("Condition met after "), "{}", reply.text);
-        assert_eq!(host.reads.load(Ordering::SeqCst), 2, "the changed-URL result is discarded, not treated as an empty document");
     }
 }

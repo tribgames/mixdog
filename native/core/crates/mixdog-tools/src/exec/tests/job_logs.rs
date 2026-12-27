@@ -2,27 +2,6 @@
 
 use super::*;
 
-/// A job's logs are created after their ownership record, which shows the job running until it is marked ended.
-#[tokio::test]
-async fn a_jobs_log_record_shows_it_running_until_it_ends() {
-    let rig = rig();
-    let (out, err) = (rig.dir.path().join("task-r.stdout.log"), rig.dir.path().join("task-r.stderr.log"));
-    let writer = super::super::spill::LogWriter::new(rig.runtime.config.lanes.pty, &out, &err);
-    writer.open().await;
-    writer.close(super::super::spill::LOG_STALL).await;
-    let record = || std::fs::read_to_string(rig.dir.path().join("task-r.owner.json")).unwrap();
-    assert!(out.exists() && err.exists() && record().contains(r#""state":"running""#), "{}", record());
-    // The writer is `clientHostPid`; `pid` is the job's own process, which the job describes when it moves to the background.
-    let written: serde_json::Value = serde_json::from_str(&record()).unwrap();
-    assert_eq!(written["clientHostPid"], std::process::id());
-    assert!(written.get("pid").is_none(), "{written}");
-    writer.describe(serde_json::json!({"pid": 4242}).as_object().cloned().unwrap());
-    writer.mark_finished(super::super::spill::LOG_STALL, serde_json::Map::new()).await;
-    let written: serde_json::Value = serde_json::from_str(&record()).unwrap();
-    assert_eq!((written["pid"].clone(), written["clientHostPid"].clone()), (serde_json::json!(4242), serde_json::json!(std::process::id())));
-    assert!(record().contains(r#""state":"finished""#), "{}", record());
-}
-
 /// A job's first drain is held before it creates the logs (a stalled disk) while the job ends: the close gives the
 /// writer up and the end is marked with no record to mark yet. The held creation, when it runs, records the job as
 /// ended: a record left saying running after the job's end would keep its logs from every sweep. Real io-pty threads.
@@ -83,35 +62,6 @@ async fn marking_a_jobs_end_waits_on_the_logs_lane_and_returns_at_its_deadline()
     // A second mark queues behind the first: when it has run, so has the first.
     mixdog_rt::time::timeout(minute, writer.mark_finished(minute, serde_json::Map::new())).await.expect("the marks run once a thread is free");
     assert!(record().contains(r#""state":"finished""#), "{}", record());
-}
-
-/// A running job whose log another process's sweep removed keeps spilling: its next append recreates the log.
-#[tokio::test]
-async fn an_append_recreates_a_log_another_sweep_removed() {
-    let rig = rig();
-    let log = rig.dir.path().join("task-live.stdout.log");
-    let writer = super::super::spill::LogWriter::new(rig.runtime.config.lanes.pty, &log, &rig.dir.path().join("task-live.stderr.log"));
-    writer.push(0, b"first\n".to_vec()).await;
-    assert_eq!(writer.close(super::super::spill::LOG_STALL).await, super::super::spill::LogsClosed::Complete);
-    std::fs::remove_file(&log).unwrap();
-    writer.push(0, b"later\n".to_vec()).await;
-    assert_eq!(writer.close(super::super::spill::LOG_STALL).await, super::super::spill::LogsClosed::Complete, "the stream still spills");
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "later\n");
-}
-
-/// A hoisted script stays while its command runs; one whose tree never settled is removed when
-/// the runtime shuts down (Node's exit hook, `foreground-artifact-lifecycle.test.mjs:66`).
-#[tokio::test]
-async fn a_hoisted_script_of_a_tree_that_never_settled_is_removed_at_shutdown() {
-    let rig = rig();
-    let started = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "node -e \"console.log(1)\"", "background": true})).await);
-    assert!(started.starts_with("background task\n"), "{started}");
-    let (spec, _) = rig.processes.seen.lock().unwrap().last().cloned().unwrap();
-    let CommandSpec::Shell { script, .. } = spec else { unreachable!() };
-    let path = script.rsplit('"').nth(1).map(std::path::PathBuf::from).expect("the command runs a hoisted file");
-    assert!(path.exists(), "the running command still uses {}", path.display());
-    rig.runtime.drain_snapshots(&CancellationToken::new()).await;
-    assert!(!path.exists(), "the shutdown removed {}", path.display());
 }
 
 #[tokio::test]

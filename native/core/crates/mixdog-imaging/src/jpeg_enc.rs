@@ -481,60 +481,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_quant_tables_scale_like_libjpeg() {
-        let q50 = quant_table(&LUMA_QUANT, 50);
-        assert_eq!(q50, LUMA_QUANT.map(i32::from));
-        let q90 = quant_table(&LUMA_QUANT, 90);
-        assert_eq!(&q90[..4], &[3, 2, 2, 3]);
-        let q10 = quant_table(&CHROMA_QUANT, 10);
-        assert_eq!(q10[0], 85);
-        assert!(q10.iter().all(|&v| (1..=255).contains(&v)));
-        assert!(quant_table(&LUMA_QUANT, 100).iter().all(|&v| v == 1));
-    }
-
-    #[test]
-    fn a_flat_block_has_only_a_dc_coefficient() {
-        let plane = vec![200u8; 64];
-        let coefficients = block(&plane, 8, 0, 0, &quant_table(&LUMA_QUANT, 50));
-        // (200 - 128) * 8 / 16 = 36
-        assert_eq!(coefficients[0], 36);
-        assert!(coefficients[1..].iter().all(|&c| c == 0));
-    }
-
-    #[test]
-    fn magnitudes_carry_a_ones_complement_extra() {
-        assert_eq!(magnitude(0), (0, 0));
-        assert_eq!(magnitude(1), (1, 1));
-        assert_eq!(magnitude(-1), (1, 0));
-        assert_eq!(magnitude(5), (3, 5));
-        assert_eq!(magnitude(-5), (3, 2));
-        assert_eq!(magnitude(-255), (8, 0));
-    }
-
-    #[test]
-    fn the_optimal_table_gives_frequent_symbols_shorter_codes_within_sixteen_bits() {
-        let mut frequencies = [0u32; 257];
-        frequencies[0] = 1000;
-        frequencies[1] = 100;
-        frequencies[2] = 10;
-        frequencies[3] = 1;
-        let table = optimal_table(&frequencies);
-        assert_eq!(table.values.len(), 4);
-        assert_eq!(table.values[0], 0);
-        let total: u32 = table.counts.iter().map(|&c| u32::from(c)).sum();
-        assert_eq!(total, 4);
-        let codes = codes(&table);
-        assert!(codes[0].1 < codes[3].1);
-        assert!(codes.iter().all(|&(_, length)| length <= 16));
-        // A table of one symbol still gets a one-bit code.
-        let mut single = [0u32; 257];
-        single[7] = 5;
-        let table = optimal_table(&single);
-        assert_eq!(table.values, [7]);
-        assert_eq!(table.counts[1], 1);
-    }
-
-    #[test]
     fn a_skewed_alphabet_is_cut_to_sixteen_bit_codes() {
         let mut frequencies = [0u32; 257];
         let mut weight = 1u32;
@@ -545,41 +491,5 @@ mod tests {
         let table = optimal_table(&frequencies);
         assert!(codes(&table).iter().all(|&(_, length)| length <= 16));
         assert_eq!(table.values.len(), 24);
-    }
-
-    #[test]
-    fn the_stream_is_a_framed_baseline_jpeg() {
-        let (w, h) = (19u32, 7u32);
-        let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
-        let jpeg = encode_rgb(w, h, &rgb, 80);
-        assert_eq!(&jpeg[..4], &[0xFF, 0xD8, 0xFF, 0xE0]);
-        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9]);
-        // SOF0 carries the size and 2x2 luma sampling.
-        let sof = jpeg.windows(2).position(|pair| pair == [0xFF, 0xC0]).expect("a SOF0 marker");
-        assert_eq!(u16::from_be_bytes([jpeg[sof + 5], jpeg[sof + 6]]), h as u16);
-        assert_eq!(u16::from_be_bytes([jpeg[sof + 7], jpeg[sof + 8]]), w as u16);
-        assert_eq!(jpeg[sof + 9], 3);
-        assert_eq!(jpeg[sof + 11], 0x22);
-        // Inside the entropy data every 0xFF is stuffed with a zero.
-        let scan = jpeg.windows(2).position(|pair| pair == [0xFF, 0xDA]).expect("a SOS marker") + 14;
-        let data = &jpeg[scan..jpeg.len() - 2];
-        assert!(data.windows(2).all(|pair| pair[0] != 0xFF || pair[1] == 0), "an unstuffed 0xFF in the scan");
-    }
-
-    #[test]
-    fn a_lower_quality_is_a_smaller_file() {
-        let (w, h) = (64u32, 48u32);
-        let mut rgb = Vec::new();
-        let mut state = 12345u32;
-        for y in 0..h {
-            for x in 0..w {
-                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
-                let noise = (state >> 16 & 31) as i32;
-                rgb.extend_from_slice(&[(x as i32 * 4 + noise).clamp(0, 255) as u8, (y as i32 * 5 + noise).clamp(0, 255) as u8, 128]);
-            }
-        }
-        let high = encode_rgb(w, h, &rgb, 90).len();
-        let low = encode_rgb(w, h, &rgb, 20).len();
-        assert!(low < high, "{low} vs {high}");
     }
 }

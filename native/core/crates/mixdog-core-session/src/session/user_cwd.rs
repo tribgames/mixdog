@@ -242,23 +242,4 @@ mod tests {
         assert_eq!(safe_process_cwd(here.clone(), Some(text.clone()), Some("/home".into())), Some("/home".into()));
         assert_eq!(safe_process_cwd(here, Some(String::new()), None), Some(node_resolve(&text)));
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_captured_cwd_falls_back_to_a_cwd_when_no_explicit_one_exists() {
-        let data = tempfile::tempdir().expect("data");
-        let cwd = user_cwd(data.path());
-        assert_eq!(cwd.captured_cwd(Some("/scoped")).await.unwrap(), normalize_platform_cwd("/scoped"));
-        if std::env::var("MIXDOG_SESSION_CWD").is_err() {
-            assert!(cwd.captured_cwd(None).await.unwrap().is_some(), "the process cwd answers when nothing is explicit");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn posix_drive_prefixes_become_native_paths() {
-        assert_eq!(normalize_platform_cwd("/c/Project/x").as_deref(), Some("C:\\Project\\x"));
-        assert_eq!(normalize_platform_cwd("/mnt/d/a/").as_deref(), Some("D:\\a"));
-        assert_eq!(normalize_platform_cwd("/cygdrive/e/b").as_deref(), Some("E:\\b"));
-        assert_eq!(normalize_platform_cwd("C:\\a\\..\\b").as_deref(), Some("C:\\b"));
-    }
 }

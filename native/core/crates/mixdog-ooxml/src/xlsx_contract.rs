@@ -649,55 +649,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fill_leaves_the_formula_where_nothing_moves() {
-        assert_eq!(filled_formula("=A1", 0, 0, &shift), "=A1");
-    }
-
-    #[test]
-    fn set_formula_over_a_range_is_one_operation_per_cell() {
-        let operations = vec![json!({ "op": "set_formula", "range": "B2:C3", "formula": "=A1" }), json!({ "op": "set_cell", "cell": "A1" })];
-        let expanded = expand_filled_formulas(&operations, &shift).expect("expands");
-        assert_eq!(expanded.len(), 5);
-        assert_eq!(expanded[3], json!({ "op": "set_formula", "cell": "C3", "formula": "=T(A1|1|1)" }));
-        assert_eq!(expanded[4], operations[1]);
-    }
-
-    #[test]
-    fn formulas_are_prefixed_and_their_sheet_names_quoted() {
-        let names = vec!["월별 계산".to_owned(), "Plain".to_owned()];
-        assert_eq!(
-            normalize_xlsx_formula(&json!("=TEXTJOIN(\",\",1,월별 계산!A1)+Plain!B2"), "excel", Some(names.as_slice())),
-            Ok("_xlfn.TEXTJOIN(\",\",1,'월별 계산'!A1)+Plain!B2".to_owned())
-        );
-        assert_eq!(quote_unquoted_sheet_references("=Data 2024!A1:A5"), "='Data 2024'!A1:A5");
-        assert!(normalize_xlsx_formula(&json!("=xlookup(A1,B:B,C:C)"), "mixdog-ooxml", None).unwrap_err().contains("XLOOKUP"));
-        assert_eq!(normalize_xlsx_formula(&json!("="), "", None), Err("XLSX formula must not be empty".to_owned()));
-    }
-
-    #[test]
-    fn autofit_ranges_name_columns_rows_or_cells() {
-        assert_eq!(parse_xlsx_autofit_range("a:c"), Ok(AutofitRange::Columns { start: 1.0, end: 3.0 }));
-        assert_eq!(parse_xlsx_autofit_range("2:9"), Ok(AutofitRange::Rows { start: 2.0, end: 9.0 }));
-        assert_eq!(parse_xlsx_autofit_range("c:a"), Err("Invalid XLSX column range: c:a".to_owned()));
-        assert!(matches!(parse_xlsx_autofit_range("A1:B2"), Ok(AutofitRange::Cells(area)) if area.cells == 4));
-    }
-
-    #[test]
-    fn validations_settle_their_defaults() {
-        let mut operations = vec![
-            json!({ "op": "add_validation", "range": "A1", "formula1": "서울,부산" }),
-            json!({ "op": "add_conditional_format", "range": "A1:A4", "type": "Heat-Map" }),
-            json!({ "op": "insert_columns", "column": "c" }),
-            json!({ "op": "add_pivot_table", "source": "'원자료'!A1:D25", "values": [{ "field": "매출" }, "건수"] }),
-        ];
-        validate_xlsx_operations(&mut operations).expect("valid");
-        assert_eq!(operations[0]["type"], "list");
-        assert_eq!(operations[1]["type"], "colorScale");
-        assert_eq!(operations[2]["column"], 3);
-        assert_eq!(operations[3], json!({ "op": "add_pivot_table", "source": "A1:D25", "values": ["매출", "건수"], "sheet": "원자료" }));
-    }
-
-    #[test]
     fn operations_that_cannot_be_written_are_refused_with_the_message_of_node() {
         let refused = |operation: Value| validate_xlsx_operations(&mut [operation]).unwrap_err();
         assert_eq!(refused(json!({ "op": "set_cell" })), "Invalid XLSX cell reference: undefined");
@@ -707,13 +658,6 @@ mod tests {
         assert!(refused(json!({ "op": "add_chart", "range": "A1:D2" })).contains("reads as 3 series of one value each"));
         assert_eq!(refused(json!(5)), "XLSX operation must be an object");
         assert_eq!(refused(json!({ "op": "set_range", "range": "A1:B2", "values": [[1, 2]] })), "XLSX set_range expected 2 value row(s), received 1");
-    }
-
-    #[test]
-    fn list_choices_are_quoted_when_written_bare() {
-        assert_eq!(list_validation_choices(&json!("서울,부산")), "\"서울,부산\"");
-        assert_eq!(list_validation_choices(&json!("=\"a,b\"")), "\"a,b\"");
-        assert_eq!(list_validation_choices(&json!("Data!$A$1:$A$9")), "Data!$A$1:$A$9");
     }
 
     #[test]

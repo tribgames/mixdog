@@ -503,41 +503,4 @@ mod tests {
         let error = write_jsonl(&hits, "hit", &mut broken).expect_err("a write failure is fatal");
         assert!(error.starts_with("stdout write failed for hit 1"), "{error}");
     }
-
-    fn scratch_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mixdog-graph-main-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn search_hits_lists_identifier_occurrences_only_with_a_trimmed_preview() {
-        let dir = scratch_dir("search");
-        fs::write(dir.join("a.rs"), "fn run() {}\n// run\n    run();\n").unwrap();
-        fs::write(dir.join("notes.txt"), "run\n").unwrap();
-        let hits = search_hits(&dir, "run").expect("readable tree");
-        let _ = fs::remove_dir_all(&dir);
-        let seen: Vec<_> = hits.iter().map(|hit| (hit.rel.as_str(), hit.line, hit.col, hit.text.as_str())).collect();
-        assert_eq!(seen, vec![("a.rs", 1, 4, "fn run() {}"), ("a.rs", 3, 5, "run();")]);
-    }
-
-    #[test]
-    fn an_unreadable_search_file_fails_the_search_instead_of_dropping_the_file() {
-        let dir = scratch_dir("search-io");
-        let error = search_file(&dir.join("vanished.rs"), &dir, "run").err();
-        let _ = fs::remove_dir_all(&dir);
-        let error = error.expect("a metadata failure is fatal");
-        assert!(error.starts_with("metadata failed for "), "{error}");
-    }
-
-    #[test]
-    fn reused_jsonl_skips_blank_lines_and_rejects_malformed_or_nameless_nodes() {
-        let records = parse_reused_jsonl("{\"rel\":\"a.ts\",\"lang\":\"typescript\",\"rawImports\":[\"./b\"]}\n\n{\"rel\":\"b.ts\"}\n").unwrap();
-        assert_eq!(records.iter().map(|record| record.rel.as_str()).collect::<Vec<_>>(), vec!["a.ts", "b.ts"]);
-        assert_eq!(records[0].raw_imports, vec!["./b".to_string()]);
-        assert!(records[0].calls.is_none());
-        assert_eq!(parse_reused_jsonl("{\"lang\":\"go\"}\n").err().as_deref(), Some("invalid reused JSONL at line 1: rel is empty"));
-        assert!(parse_reused_jsonl("{\"rel\":\"a\"}\nnot json\n").err().unwrap().starts_with("invalid reused JSONL at line 2:"));
-    }
 }

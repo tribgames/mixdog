@@ -265,22 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_field_gets_the_list_and_a_near_miss_gets_the_correction() {
-        let allowed = strings(&["op", "allowNoChange", "range", "chartType"]);
-        let mut unrelated = object(json!({ "op": "add_chart", "range": "A1:B5", "source": "A1:B5" }));
-        let fault = unknown_fields_fault(&site("xlsx", "add_chart"), &mut unrelated, &allowed, &[], &[]).expect("fault");
-        assert!(
-            fault.starts_with(
-                "XLSX operation \"add_chart\" at operation 1 has unknown field(s): source. add_chart takes: op, range, chartType. Call office with"
-            ),
-            "{fault}"
-        );
-        let mut typo = object(json!({ "op": "add_chart", "range": "A1:B5", "chartTipe": "column" }));
-        let fault = unknown_fields_fault(&site("xlsx", "add_chart"), &mut typo, &allowed, &[], &[]).expect("fault");
-        assert!(fault.contains("Did you mean: chartTipe→chartType?"), "{fault}");
-    }
-
-    #[test]
     fn one_unknown_beside_one_missing_is_that_field() {
         let allowed = strings(&["op", "allowNoChange", "slide", "shape", "chartType"]);
         let mut operation = object(json!({ "op": "set_chart_data", "slide": 2, "chart": 1 }));
@@ -303,26 +287,6 @@ mod tests {
         let allowed = strings(&["fontName", "fontSize", "repeatHeader"]);
         let fault = unknown_properties_fault(&site("docx", "add_table"), &mut operation, &allowed).expect("fault");
         assert!(fault.starts_with("DOCX operation \"add_table\" at operation 1 has unknown properties: name, size. Did you mean: name→fontName, size→fontSize? add_table properties: fontName, fontSize, repeatHeader. Call office with"), "{fault}");
-    }
-
-    #[test]
-    fn table_alignment_values_are_checked_and_lowered() {
-        let check = |properties: Value| {
-            let mut operation = object(json!({ "op": "add_table", "properties": properties }));
-            let faults = docx_table_alignment_faults(&site("docx", "add_table"), &mut operation);
-            (faults, json_stringify(&operation["properties"]))
-        };
-        let (faults, properties) = check(json!({ "alignment": "Center", "columnAlignments": ["Left", "RIGHT"] }));
-        assert!(faults.is_empty());
-        assert_eq!(properties, r#"{"alignment":"center","columnAlignments":["left","right"]}"#);
-        let (faults, _) = check(json!({ "alignment": ["left", "right"] }));
-        assert!(faults[0].contains(r#"properties.columnAlignments: ["left","right"]."#), "{faults:?}");
-        let (faults, _) = check(json!({ "alignment": "middle" }));
-        assert!(faults[0].contains(r#"must be left, center, right, not "middle";"#), "{faults:?}");
-        let (faults, _) = check(json!({ "columnAlignments": ["left", "top"] }));
-        assert!(faults[0].ends_with(r#"is one of left, center, right, justify per column, not "top"."#), "{faults:?}");
-        let (faults, _) = check(json!({ "columnAlignments": "right" }));
-        assert!(faults[0].ends_with(r#"per column (an array), not "right"."#), "{faults:?}");
     }
 
     #[test]

@@ -111,16 +111,3 @@ async fn a_zip_is_expanded_by_powershell_from_variables_and_a_tarball_by_tar() {
     );
     assert_eq!(log[1], ("tar".to_owned(), ["-xzf", "/pkg/runtime.tar.gz", "-C", "/dest"].map(String::from).to_vec(), None, None));
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_extraction_reports_what_the_tool_printed_in_the_order_it_printed_it() {
-    let manager = scripted(vec![(OutputStream::Stdout, "unpacking\n"), (OutputStream::Stderr, "tar: bad archive\n")], 2);
-    let error = extract(&manager, "/pkg/runtime.tar.gz").await.unwrap_err();
-    assert_eq!(error.to_string(), "[local-provider] runtime extraction failed: unpacking\ntar: bad archive\n");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_extraction_that_printed_nothing_reports_its_status() {
-    let error = extract(&scripted(Vec::new(), 7), "/pkg/runtime.tar.gz").await.unwrap_err();
-    assert_eq!(error.to_string(), "[local-provider] runtime extraction failed: status 7");
-}

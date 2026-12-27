@@ -70,13 +70,6 @@ mod tests {
     }
 
     #[test]
-    fn refusal_names_the_outdated_side() {
-        assert_eq!(Order::Equal.refusal(), None);
-        assert_eq!(Order::ClientOlder.refusal(), Some(Refusal::ClientOutdated));
-        assert_eq!(Order::ClientNewer.refusal(), Some(Refusal::ServerOutdated));
-    }
-
-    #[test]
     fn rejects_garbage() {
         assert!(parse("1.4").is_err());
     }

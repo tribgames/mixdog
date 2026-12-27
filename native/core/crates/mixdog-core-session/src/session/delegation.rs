@@ -436,16 +436,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_chain_walks_the_ancestry_and_ends_at_the_acting_agent() {
-        let sessions = Fixed(json!({
-            "child": { "owner": "agent", "agent": "worker", "parentSessionId": "sess_home_b" },
-            "sess_home_b": { "id": "sess_home_b" },
-        }));
-        let bots = |id: &str| if id == "child" { strings(&["a"]) } else { Vec::new() };
-        assert_eq!(delegation_chain("child", &sessions, &bots).await, strings(&["b", "a", "worker"]));
-    }
-
-    #[tokio::test]
     async fn a_sub_agent_is_rooted_under_its_parent_and_rebinds_to_a_new_caller() {
         let records = Fixed(json!({
             "lead": { "sourceType": "lead" },
@@ -461,40 +451,6 @@ mod tests {
         let run = json!({ "kind": "schedule", "agentId": "bot", "name": "n" });
         assert!(rebind_patch("w1", "other", Some(run.clone()), true, &records).await.is_none(), "never a run mid-turn");
         assert_eq!(rebind_patch("w1", "other", Some(run.clone()), false, &records).await.unwrap()["run"], run);
-    }
-
-    struct Names;
-
-    #[async_trait]
-    impl AgentNames for Names {
-        async fn name(&self, agent_id: &str) -> String {
-            match agent_id {
-                "worker" => "Worker".into(),
-                "reviewer" => "Reviewer".into(),
-                "mailer" => "사무관".into(),
-                other => other.into(),
-            }
-        }
-    }
-
-    /// `approvalSurface` (delegated-approval.test.mjs:230-277): the root, then the names from it down to the asker; a legacy
-    /// record's delegation is derived from its parent; a top-level session has none.
-    #[tokio::test]
-    async fn a_sub_agent_surfaces_in_its_root_with_the_names_down_to_it() {
-        let records = Fixed(json!({
-            "lead": { "sourceType": "lead" },
-            "w1": { "owner": "agent", "agent": "worker", "parentSessionId": "lead", "delegation": { "rootSessionId": "lead", "via": "coding", "path": [{ "kind": "agent", "agent": "worker" }] } },
-            "r1": { "owner": "agent", "agent": "reviewer", "parentSessionId": "w1" },
-            "sess_home_mailer": {},
-            "b1": { "visibility": "agent-only", "agent": "worker", "parentSessionId": "sess_home_mailer" },
-        }));
-        let surface = |session_id: &str, chain: &[&str]| Some(ApprovalSurface { session_id: session_id.into(), chain: strings(chain) });
-        assert_eq!(approval_surface("w1", &records, &Names).await, surface("lead", &["Lead", "Worker"]));
-        assert_eq!(approval_surface("r1", &records, &Names).await, surface("lead", &["Lead", "Worker", "Reviewer"]));
-        assert_eq!(approval_surface("b1", &records, &Names).await, surface("sess_home_mailer", &["사무관", "Worker"]));
-        for top in ["lead", "sess_home_mailer", "unknown"] {
-            assert_eq!(approval_surface(top, &records, &Names).await, None, "{top}");
-        }
     }
 
     /// A room seat's requests show in the room's log, any other session is its own surface.

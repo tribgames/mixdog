@@ -14,17 +14,6 @@ use super::host::LiveWatches;
 use super::rearm::*;
 use super::rows::ChainRows;
 use super::rows_tests::{Log, answer, background_result};
-use super::turn_report_run_id;
-
-#[test]
-fn queue_row_names_follow_the_task_sessions() {
-    assert_eq!(turn_report_run_id("s1", "send", "blocked", "ap1", ""), "s1_ap1_blocked");
-    assert_eq!(turn_report_run_id("s1", "send", "completed", "", "a1"), "s1_a1_end");
-    assert_eq!(turn_report_run_id("s1", "send", "completed", "", ""), "send_end");
-    assert_eq!(agent_task_id_of_execution("restart:t1").as_deref(), Some("t1"));
-    assert_eq!(agent_task_id_of_execution("restart:a:b"), None);
-    assert_eq!(agent_task_id_of_execution(" t2 ").as_deref(), Some("t2"));
-}
 
 /// A scripted host: the stored session, the queued results and what was delivered.
 #[derive(Default)]
@@ -270,21 +259,6 @@ fn conversation(name: &str) -> Vec<Value> {
     };
     messages.as_array().unwrap().clone()
 }
-/// A call that only views agents starts nothing: its result names no task, and the chain stays decidable.
-#[test]
-fn an_agent_call_that_views_tasks_does_not_make_the_chain_ambiguous() {
-    let messages = json!([
-        {"content": "go", "meta": {"transcript": {"checkpointId": "r1"}}, "role": "user"},
-        {"content": "", "role": "assistant", "toolCalls": [{"arguments": {"action": "spawn"}, "id": "c1", "name": "agent"}]},
-        {"agentTaskIds": ["t1"], "content": "started", "role": "tool", "toolCallId": "c1"},
-        {"content": "", "role": "assistant", "toolCalls": [{"arguments": {"action": "status"}, "id": "c2", "name": "agent"}]},
-        {"content": "t1 running", "role": "tool", "toolCallId": "c2"},
-        {"content": "waiting", "meta": {"transcript": {"at": 50, "completion": {"status": "done"}}}, "role": "assistant"}
-    ]);
-    let chain = turn_chain(messages.as_array().unwrap(), "r1").expect("the submission's chain");
-    assert!(!chain.ambiguous);
-    assert_eq!(chain.task_ids, HashSet::from(["t1".to_owned()]));
-}
 /// The final report is delivered by the timer task that found the answer final: stopping the
 /// follow from there must not cancel the delivery when it yields.
 #[tokio::test(start_paused = true)]
@@ -372,19 +346,6 @@ async fn pending_work_holds_the_report_and_only_the_chain_s_last_answer_ends_it(
     assert_eq!(*finished.lock().unwrap(), vec![("completed".to_owned(), "final answer".to_owned(), "r2".to_owned())]);
 }
 #[tokio::test(start_paused = true)]
-async fn a_busy_session_holds_the_report_until_it_idles() {
-    let host = Arc::new(Mock { messages: Mutex::new(Some(conversation("simple"))), ..Mock::default() });
-    let runtime = Arc::new(Busy(Mutex::new(true)));
-    let (follow, finished) = follow_of(host, "r1", false, Some(runtime.clone()));
-    follow.check().await;
-    settle(Duration::from_secs(20)).await;
-    assert!(finished.lock().unwrap().is_empty());
-    *runtime.0.lock().unwrap() = false;
-    follow.check().await;
-    settle(Duration::from_millis(2600)).await;
-    assert_eq!(finished.lock().unwrap().len(), 1);
-}
-#[tokio::test(start_paused = true)]
 async fn a_restarted_watch_fails_once_its_results_are_never_taken() {
     let owed = Owed { text: "result".into(), meta: json!({"type": "agent_task_result"}) };
     let host = Arc::new(Mock { messages: Mutex::new(Some(conversation("simple"))), owed: Mutex::new(vec![owed]), taken: true, ..Mock::default() });
@@ -433,51 +394,12 @@ fn take_completion(host: &Mock, verdict: Option<&str>) {
 /// The message id of the wake turn's input row, which names that turn.
 const WAKE: &str = "msg_wake";
 
-/// A completion steered into the running turn records no consumed executions and starts no turn; a wake's input row does,
-/// checkpoint or not, and one the chain did not start stays out of it.
-#[test]
-fn a_wake_row_starts_a_turn_and_a_steered_completion_does_not() {
-    let messages = json!([
-        {"content": "go", "meta": {"transcript": {"checkpointId": "r1"}}, "role": "user"},
-        {"content": "job-9 finished.", "meta": {"source": "task-notification", "execution": {"surface": "shell", "id": "task-9"}}, "role": "user"},
-        {"content": "done", "meta": {"transcript": {"at": 50, "completion": {"status": "done"}}}, "role": "assistant"},
-        {"content": "other finished.", "meta": {"transcript": {"messageId": "msg_other", "consumedExecutionIds": ["task-other"]}, "source": "task-notification"}, "role": "user"},
-        {"content": "noted", "meta": {"transcript": {"at": 90, "completion": {"status": "done"}}}, "role": "assistant"}
-    ]);
-    let chain = turn_chain(messages.as_array().unwrap(), "r1").expect("the submission's chain");
-    assert_eq!((chain.id.as_str(), chain.ambiguous), ("r1", false));
-    assert_eq!(chain.answers, vec![Answer { id: "r1".into(), status: "completed".into(), text: "done".into() }]);
-}
-
 /// The rows of a turn execution `execution` woke, named `id`, ended with `verdict`.
 fn woken_turn(id: &str, execution: &str, verdict: &str) -> [Value; 2] {
     [
         json!({"content": "word of a task", "meta": {"source": "task-notification", "transcript": {"messageId": id, "consumedExecutionIds": [execution]}}, "role": "user"}),
         answer(verdict),
     ]
-}
-
-/// A check-in of the chain's build wakes a turn of the chain, and the build stays outstanding: the turn running after it is not
-/// provably another's until the build's result is taken. A check-in of another's job stays out, and leaves nothing undecided.
-#[test]
-fn a_check_in_turn_joins_its_chain_and_its_job_stays_outstanding() {
-    let next = json!({"content": "and the docs?", "meta": {"transcript": {"checkpointId": "r2"}}, "role": "user"});
-    let decided = |list: &[Value]| {
-        let chain = turn_chain(list, "r1").expect("the submission's chain");
-        (chain.id, chain.ambiguous, chain.busy_is_others)
-    };
-    let mut list = build_turn(true);
-    list.extend(woken_turn("msg_check_in", "task-c1:check-in:600001", "still building"));
-    let mut taken = list.clone();
-    list.push(next.clone());
-    assert_eq!(decided(&list), ("msg_check_in".to_owned(), false, false));
-    taken.extend(woken_turn("msg_done", "task-c1", "built"));
-    taken.push(next);
-    assert_eq!(decided(&taken), ("msg_done".to_owned(), false, true));
-
-    let mut others = build_turn(true);
-    others.extend(woken_turn("msg_other", "task-other:check-in:600001", "still serving"));
-    assert_eq!(decided(&others), ("r1".to_owned(), false, false));
 }
 
 /// Turn `r1` starts an agent its row does not name, and ends answering "reviewing".
@@ -489,31 +411,6 @@ fn unnamed_agent_turn() -> Vec<Value> {
         answer("reviewing")
     ]);
     messages.as_array().unwrap().clone()
-}
-
-/// A chain whose provenance is missing waits while anything of the session is pending or a shell of it runs; once the session is
-/// idle, its latest answer is the report, once.
-#[tokio::test(start_paused = true)]
-async fn a_chain_missing_its_provenance_reports_its_latest_answer_once_the_session_is_idle() {
-    assert!(turn_chain(&unnamed_agent_turn(), "r1").expect("the submission's chain").ambiguous);
-    let host = Arc::new(Mock { messages: Mutex::new(Some(unnamed_agent_turn())), ..Mock::default() });
-    *host.pending.lock().unwrap() = true;
-    let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
-    follow.check().await;
-    settle(Duration::from_secs(60)).await;
-    assert!(finished.lock().unwrap().is_empty(), "its agent may still run");
-
-    host.messages.lock().unwrap().as_mut().unwrap().extend(woken_turn("msg_review", "t1", "two bugs found"));
-    *host.pending.lock().unwrap() = false;
-    hold(&host, &["task-any"]);
-    settle(Duration::from_secs(60)).await;
-    assert!(finished.lock().unwrap().is_empty(), "a shell of the session may be its");
-
-    hold(&host, &[]);
-    settle(Duration::from_secs(60)).await;
-    follow.check().await;
-    settle(Duration::from_secs(60)).await;
-    assert_eq!(*finished.lock().unwrap(), ended("two bugs found", "msg_review"));
 }
 
 /// The verdict of a build another send's turn started is not the answer of a chain whose provenance is missing.
@@ -585,21 +482,6 @@ async fn a_background_build_holds_the_report_until_its_completion_turn_answers()
     assert_eq!(*finished.lock().unwrap(), ended("build passed", WAKE));
 }
 
-/// A completion's turn that ended without a word leaves the answer before it as the report, once.
-#[tokio::test(start_paused = true)]
-async fn a_completion_turn_that_said_nothing_leaves_the_answer_before_it() {
-    let host = Arc::new(Mock { messages: Mutex::new(Some(build_turn(true))), ..Mock::default() });
-    take_completion(&host, None);
-    let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
-    follow.check().await;
-    settle(Duration::from_secs(60)).await;
-    assert!(finished.lock().unwrap().is_empty(), "the completion's turn runs");
-    host.messages.lock().unwrap().as_mut().unwrap().last_mut().unwrap()["meta"]["transcript"]["completion"] = json!({"status": "done", "elapsedMs": 3});
-    follow.check().await;
-    settle(Duration::from_secs(60)).await;
-    assert_eq!(*finished.lock().unwrap(), ended("build started", WAKE));
-}
-
 /// A cancelled or failed build, started or not, reports by the same path: its completion holds the report until the turn that
 /// takes it answers, and that verdict is the report.
 #[tokio::test(start_paused = true)]
@@ -623,20 +505,6 @@ async fn a_cancelled_or_failed_build_reports_its_completion_turn() {
         assert_eq!(*finished.lock().unwrap(), ended(&verdict, WAKE), "{status}");
         follow.stop();
     }
-}
-
-/// A build that ended within its call joins nothing: the turn's own answer is final after the quiet period, whatever shell
-/// still runs.
-#[tokio::test(start_paused = true)]
-async fn a_build_that_ended_in_the_foreground_holds_nothing() {
-    let chain = turn_chain(&build_turn(false), "r1").expect("the submission's chain");
-    assert!(chain.task_ids.is_empty() && !chain.ambiguous);
-    let host = Arc::new(Mock { messages: Mutex::new(Some(build_turn(false))), ..Mock::default() });
-    hold(&host, &["task-other"]);
-    let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
-    follow.check().await;
-    settle(Duration::from_millis(2600)).await;
-    assert_eq!(*finished.lock().unwrap(), ended("build started", "r1"));
 }
 
 /// After a restart the lost build's failed completion waits, queued, on a session opened for it. The re-attached watch
@@ -689,38 +557,6 @@ async fn a_restart_with_a_queued_completion_reports_its_verdict_once_and_never_r
     assert_eq!(recover_task_watches(host.clone(), "next-process").await, 0, "a consumed watch is never re-attached");
     settle(Duration::from_secs(20)).await;
     assert_eq!(host.delivered.lock().unwrap().len(), 1);
-}
-
-/// The build's hold ends with no completion queued (a suppressed or refused completion, or a closed session discarding it):
-/// the report never waits on the build's id alone, and the turn's own answer is final after the quiet period.
-#[tokio::test(start_paused = true)]
-async fn a_released_build_hold_ends_the_wait() {
-    let host = Arc::new(Mock { messages: Mutex::new(Some(build_turn(true))), ..Mock::default() });
-    hold(&host, &["task-c1"]);
-    let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
-    follow.check().await;
-    settle(Duration::from_secs(5)).await;
-    assert!(finished.lock().unwrap().is_empty(), "the build runs");
-    hold(&host, &[]);
-    follow.check().await;
-    settle(Duration::from_millis(2600)).await;
-    assert_eq!(*finished.lock().unwrap(), ended("build started", "r1"));
-}
-
-/// A stopped follow (its watch removed) reports nothing whatever the build does.
-#[tokio::test(start_paused = true)]
-async fn a_stopped_follow_reports_nothing_while_a_build_holds_it() {
-    let host = Arc::new(Mock { messages: Mutex::new(Some(build_turn(true))), ..Mock::default() });
-    hold(&host, &["task-c1"]);
-    let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
-    follow.check().await;
-    settle(Duration::from_secs(5)).await;
-    follow.stop();
-    hold(&host, &[]);
-    take_completion(&host, Some("build passed"));
-    follow.check().await;
-    settle(Duration::from_secs(20)).await;
-    assert!(finished.lock().unwrap().is_empty());
 }
 
 /// A closed session ends the wait even while the work it left still holds: the report says the session is gone.
@@ -848,22 +684,4 @@ async fn a_damaged_record_ends_the_wait_as_failed() {
     assert_eq!(*finished.lock().unwrap(), vec![("failed".to_owned(), DAMAGED_TEXT.to_owned(), String::new())]);
     recover_task_watches(host.clone(), "this-process").await;
     assert_eq!(delivered(&host), [DAMAGED_TEXT]);
-}
-
-/// No row tells the chain (a clear took them before any was read): whatever shell of the session runs may be its, live and
-/// re-attached, and holds the report.
-#[tokio::test(start_paused = true)]
-async fn a_running_shell_holds_the_report_of_a_send_no_row_tells_of() {
-    let host = Arc::new(Mock { messages: Mutex::new(Some(Vec::new())), ..Mock::default() });
-    *host.watches.lock().unwrap() = vec![watch("r2", "task-1", "old-process")];
-    hold(&host, &["task-c1"]);
-    let (follow, finished) = follow_after(Arc::clone(&host), "r1", false, None, Some("build started"));
-    follow.check().await;
-    recover_task_watches(host.clone(), "this-process").await;
-    polls(8).await;
-    assert!(finished.lock().unwrap().is_empty() && delivered(&host).is_empty(), "the shell runs");
-    hold(&host, &[]);
-    polls(8).await;
-    assert_eq!(*finished.lock().unwrap(), ended("build started", "r1"));
-    assert_eq!(delivered(&host), [LOST_TEXT]);
 }

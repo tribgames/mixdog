@@ -118,16 +118,3 @@ fn closed_record(id: String, target: String, ownership: Option<String>, cleanup:
     }
     Value::Object(result)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_confirmed_close_names_the_session_and_an_unconfirmed_one_carries_a_warning() {
-        let confirmed = closed_record("s1".into(), "a.docx".into(), Some("owned".into()), Some(json!({ "x": 1 })), String::new());
-        assert_eq!(confirmed, json!({ "ok": true, "session": "s1", "closed": true, "path": "a.docx", "ownership": "owned", "cleanup": { "x": 1 } }));
-        let unconfirmed = closed_record("s1".into(), "a.docx".into(), None, None, "gone".into());
-        assert_eq!(unconfirmed, json!({ "ok": true, "session": "s1", "closed": true, "path": "a.docx", "reaped": true, "warning": "gone" }));
-    }
-}

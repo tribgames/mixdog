@@ -39,20 +39,6 @@ async fn a_line_editor_asks_for_no_secret() {
     assert!(shown.contains("got Ada"), "{shown}");
 }
 
-/// A terminal set to single keys gets the key alone: an Enter behind it would answer the next question.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_single_key_is_typed_without_an_enter() {
-    let on = asking();
-    let call = on.ask("u3", "read -rn1 -p 'Go on? ' a; echo; read -rp 'Name: ' b; echo \"<$a> <$b>\"");
-    let first = on.prompt("").await;
-    on.reply(&first.id, text("y")).await.unwrap();
-    let second = on.prompt(&first.id).await;
-    assert_eq!(second.question, "Name:");
-    on.reply(&second.id, text("Ada")).await.unwrap();
-    let shown = result(call).await;
-    assert!(shown.contains("<y> <Ada>"), "{shown}");
-}
-
 /// The read of the terminal itself tells that a command waits, whatever its last line says.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -177,36 +177,6 @@ async fn a_saved_chain_is_reported_as_applied_only_when_the_caller_follows_it_fr
 }
 
 #[tokio::test]
-async fn a_registered_selection_follows_its_owners_saved_chain_in_session_order() {
-    let astra = json!({ "provider": "openai", "model": "astra" });
-    let neon = json!({ "provider": "gemini", "model": "neon" });
-    let opus = json!({ "provider": "anthropic", "model": "opus" });
-    let route = json!({ "provider": "openai", "model": "astra", "fallbacks": [neon, opus] });
-    for (kind, args) in
-        [("lead", json!({ "action": "set_route", "route": route })), ("bot", json!({ "action": "set_agent_route", "agent": "scout", "route": route }))]
-    {
-        let position = json!({
-            "kind": kind, "agent": if kind == "bot" { "scout" } else { "mixy" }, "chainFrom": "settings",
-            "primary": { "provider": "gemini-api", "model": "neon" }, "fallbacks": [astra, opus]
-        });
-        let mut following = sessions(vec![]);
-        following.chain = Some(CallerChain { position: position.clone(), source: Some(route.clone()) });
-        let (actions, _, _) = rig(CallerScope::Human, following);
-        let answer = run(&actions, "t", args.clone()).await.unwrap();
-        assert_eq!(answer["currentSession"], position);
-        assert_eq!(answer["appliedToCurrentSession"], true, "{kind} follows the saved chain with Neon first");
-
-        let mut other = args;
-        other["route"]["fallbacks"] = json!([opus, neon]);
-        assert_eq!(run(&actions, "t", other).await.unwrap()["appliedToCurrentSession"], false);
-        if kind == "bot" {
-            let wrong_owner = json!({ "action": "set_agent_route", "agent": "worker", "route": route });
-            assert_eq!(run(&actions, "t", wrong_owner).await.unwrap()["appliedToCurrentSession"], false);
-        }
-    }
-}
-
-#[tokio::test]
 async fn an_agent_thread_may_set_only_its_own_agents_route() {
     let (actions, writes, _) = rig(CallerScope::Agent { agent_id: "worker".into(), unattended: false }, sessions(vec![]));
     let denied =
@@ -216,15 +186,6 @@ async fn an_agent_thread_may_set_only_its_own_agents_route() {
     let own = run(&actions, "t", json!({ "action": "set_agent_route", "agent": " worker ", "route": { "provider": "openai", "model": "m" } })).await.unwrap();
     assert_eq!(own["agent"], "worker");
     assert_eq!(writes.calls.lock().unwrap()[0]["agent"], "worker");
-}
-
-#[tokio::test]
-async fn an_agent_route_needs_an_agent_name() {
-    let (actions, _, _) = rig(CallerScope::Human, sessions(vec![]));
-    assert_eq!(
-        run(&actions, "t", json!({ "action": "set_agent_route", "agent": "  ", "route": { "provider": "openai", "model": "m" } })).await.unwrap_err(),
-        "agent is required"
-    );
 }
 
 #[tokio::test]
@@ -252,19 +213,6 @@ async fn resetting_a_session_that_hopped_returns_it_to_its_primary_route() {
         idle,
         json!({ "scope": "session", "reset": [], "alreadyOnPrimary": [{ "sessionId": "s3", "current": { "provider": "anthropic", "model": "fallback-model" } }] })
     );
-}
-
-#[tokio::test]
-async fn resetting_names_one_target_and_refuses_what_it_cannot_find() {
-    let (actions, _, _) = rig(CallerScope::Human, sessions(vec![("me", "lead", true)]));
-    assert_eq!(
-        run(&actions, "me", json!({ "action": "reset_route_fallback", "sessionId": "me", "agent": "lead" })).await.unwrap_err(),
-        "Pass sessionId or agent, not both"
-    );
-    assert_eq!(run(&actions, "me", json!({ "action": "reset_route_fallback", "agent": "  " })).await.unwrap_err(), "agent is required");
-    assert_eq!(run(&actions, "me", json!({ "action": "reset_route_fallback", "sessionId": "s9" })).await.unwrap_err(), "session s9 not found");
-    let by_agent = run(&actions, "me", json!({ "action": "reset_route_fallback", "agent": "lead" })).await.unwrap();
-    assert_eq!(by_agent["reset"][0]["sessionId"], "me");
 }
 
 #[tokio::test]

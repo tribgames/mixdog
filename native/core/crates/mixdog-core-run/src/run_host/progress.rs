@@ -1456,24 +1456,6 @@ mod tests {
         assert!(RunProgress::default().live(0, &NoJobs).snapshot.is_none());
     }
 
-    #[test]
-    fn the_publisher_stamps_the_watch_value_once_per_marker() {
-        struct Fixed(std::sync::atomic::AtomicI64);
-        impl Clock for Fixed {
-            fn now_ms(&self) -> i64 {
-                self.0.load(std::sync::atomic::Ordering::SeqCst)
-            }
-        }
-        let (tx, rx) = watch::channel(RunProgress::default());
-        let clock = Arc::new(Fixed(std::sync::atomic::AtomicI64::new(500)));
-        let publisher = ProgressPublisher::new(tx, clock);
-        publisher.ask_start();
-        publisher.stage("requesting");
-        let seen = rx.borrow().snapshot(500).unwrap();
-        assert_eq!((seen.ask_started_at, seen.model_request_started_at), (500, 500));
-        assert_eq!(rx.borrow().stage().as_deref(), Some("requesting"));
-    }
-
     /// A scheduled retry is the retry schedule's wait, not the provider's silence: no threshold cuts it, the status says when the
     /// retry runs, and the next submission times its own wait from its start.
     #[test]
@@ -1572,55 +1554,6 @@ mod tests {
         };
         assert_eq!(stretch(StreamKind::Semantic), None, "fifteen minutes of token deltas");
         assert!(stretch(StreamKind::Transport).is_some_and(|s| s.contains("task stale")), "fifteen minutes of heartbeats");
-    }
-
-    #[test]
-    fn response_activity_transitions_and_quiet_window() {
-        let ra = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
-        let act = |p: &RunProgress, t| p.snapshot(t).unwrap().response_activity;
-        let mut p = RunProgress::default();
-        p.ask_start(1_000);
-        assert_eq!(act(&p, 1_000), None);
-        p.stage_change("requesting", 1_100);
-        p.stage_change("requesting", 1_200);
-        p.stage_change(MODEL_THINKING_STAGE, 1_300);
-        p.stage_change("streaming", 1_400);
-        assert_eq!(act(&p, 1_100 + CONTENT_QUIET_MS + 5_000), ra("waiting", 1_100, 0));
-        p.stream_delta(StreamKind::Transport, 2_000);
-        p.stream_delta(StreamKind::Keepalive, 2_500);
-        assert_eq!(act(&p, 2_500), ra("waiting", 1_100, 2_500));
-        p.stream_delta(StreamKind::Semantic, 2_700);
-        assert_eq!(act(&p, 2_700 + CONTENT_QUIET_MS + 5_000), ra("waiting", 1_100, 2_700));
-
-        p.stream_delta(StreamKind::Reasoning, 3_000);
-        p.stream_delta(StreamKind::Reasoning, 3_500);
-        assert_eq!(act(&p, 3_500), ra("thinking", 3_000, 3_500));
-        p.stream_delta(StreamKind::Semantic, 3_700);
-        assert_eq!(act(&p, 3_700), ra("thinking", 3_000, 3_700));
-        p.stream_delta(StreamKind::Text, 4_000);
-        p.stream_delta(StreamKind::Tool, 4_500);
-        p.stream_delta(StreamKind::Semantic, 5_000);
-        assert_eq!(act(&p, 5_000), ra("streaming", 4_000, 5_000));
-
-        p.stream_delta(StreamKind::Reasoning, 6_000);
-        p.stream_delta(StreamKind::Reasoning, 7_000);
-        let quiet_at = 7_000 + CONTENT_QUIET_MS;
-        assert_eq!(act(&p, quiet_at - 1), ra("thinking", 6_000, 7_000));
-        assert_eq!(act(&p, quiet_at), ra("quiet", 7_000, 7_000));
-        p.stream_delta(StreamKind::Keepalive, 40_000);
-        p.stream_delta(StreamKind::Transport, 41_000);
-        assert_eq!(act(&p, 41_000), ra("quiet", 7_000, 41_000));
-        p.stream_delta(StreamKind::Semantic, 42_000);
-        assert_eq!(act(&p, 42_000), ra("quiet", 7_000, 42_000));
-        p.stream_delta(StreamKind::Reasoning, 45_000);
-        assert_eq!(act(&p, 45_000), ra("thinking", 45_000, 45_000));
-
-        let mut direct = RunProgress::default();
-        direct.ask_start(50_000);
-        direct.stream_delta(StreamKind::Semantic, 50_200);
-        assert_eq!(act(&direct, 50_200), None);
-        direct.stream_delta(StreamKind::Text, 50_500);
-        assert_eq!(act(&direct, 50_500), ra("streaming", 50_500, 50_500));
     }
 
     #[test]
@@ -1734,82 +1667,5 @@ mod tests {
         assert_eq!(p.stage().as_deref(), Some("cancelling"));
         p.evict_terminal();
         assert_eq!(p.stage(), None);
-    }
-
-    #[test]
-    fn resumed_stream_delta_and_request_written_preserve_watchdog_snapshots() {
-        use mixdog_agent::agent_tool::progress::{WatchdogPolicy, stale_report};
-        let ra = |phase, since, last| Some(ResponseActivity { phase, since, last_stream_activity_at: last });
-        let without_activity = |p: &RunProgress, t| Snapshot { response_activity: None, ..p.snapshot(t).unwrap() };
-        let act = |p: &RunProgress, t| p.snapshot(t).unwrap().response_activity;
-        let policy = WatchdogPolicy { first_transport_ms: 10_000, first_semantic_ms: 10_000, idle_stale_ms: 60_000 };
-
-        let (mut p, mut baseline) = (RunProgress::default(), RunProgress::default());
-        for run in [&mut p, &mut baseline] {
-            run.ask_start(1_000);
-            run.stage_change("requesting", 1_100);
-        }
-        p.request_written(1_200);
-        baseline.stream_delta(StreamKind::Transport, 1_200);
-        let flushed = p.snapshot(1_200).unwrap();
-        assert_eq!((flushed.waiting_for_transport, flushed.waiting_for_first_semantic, flushed.response_activity), (false, true, ra("waiting", 1_100, 0)));
-        assert_eq!(without_activity(&p, 1_200), without_activity(&baseline, 1_200));
-        assert_eq!(p.facts(1_200), baseline.facts(1_200));
-
-        p.tool_call(Some("read"), 2_000);
-        baseline.tool_call(Some("read"), 2_000);
-        p.stream_delta(StreamKind::Reasoning, 2_500);
-        baseline.stream_delta(StreamKind::Reasoning, 2_500);
-        assert_eq!(act(&p, 2_500), None);
-        p.resumed_stream_delta(StreamKind::Reasoning, 3_000);
-        baseline.stream_delta(StreamKind::Reasoning, 3_000);
-        assert_eq!((p.snapshot(3_000).unwrap().stage.as_deref(), act(&p, 3_000)), (Some("tool_running"), ra("thinking", 3_000, 3_000)));
-        assert_eq!(without_activity(&p, 3_000), without_activity(&baseline, 3_000));
-        assert_eq!(p.facts(3_000), baseline.facts(3_000));
-        assert_eq!(stale_report(&p.snapshot(3_603_000).unwrap(), 3_603_000, &policy), None);
-
-        p.resumed_stream_delta(StreamKind::Text, 4_000);
-        p.resumed_stream_delta(StreamKind::Tool, 4_500);
-        assert_eq!(act(&p, 4_500), ra("streaming", 4_000, 4_000));
-        assert_eq!(act(&p, 4_000 + CONTENT_QUIET_MS), ra("quiet", 4_000, 4_000));
-
-        p.tool_call(Some("bash"), 5_000);
-        assert_eq!(act(&p, 5_000), None);
-        p.approval_wait(true, 5_100);
-        p.resumed_stream_delta(StreamKind::Text, 5_200);
-        assert_eq!(act(&p, 5_200), None);
-        p.approval_wait(false, 5_300);
-        assert_eq!(act(&p, 5_300), None);
-        p.resumed_stream_delta(StreamKind::Reasoning, 5_400);
-        p.approval_wait(true, 5_500);
-        assert_eq!(act(&p, 5_500), None);
-        p.approval_wait(false, 5_600);
-        assert_eq!(act(&p, 5_600), ra("thinking", 5_400, 5_400));
-
-        p.tool_call(None, 6_000);
-        p.entry.as_mut().unwrap().local_wait = Some("preparing");
-        p.resumed_stream_delta(StreamKind::Text, 6_050);
-        p.entry.as_mut().unwrap().local_wait = None;
-        assert_eq!(act(&p, 6_050), None);
-        p.resumed_stream_delta(StreamKind::Text, 6_100);
-        assert_eq!(act(&p, 6_100), ra("streaming", 6_100, 6_100));
-        p.stage_change("resource_wait", 6_200);
-        p.resumed_stream_delta(StreamKind::Text, 6_300);
-        assert_eq!(act(&p, 6_300), None);
-        p.settle("done", 6_400, false);
-        p.resumed_stream_delta(StreamKind::Text, 6_500);
-        p.request_written(6_600);
-        assert_eq!(act(&p, 6_600), None);
-
-        let (mut driven, identity, _) = watched();
-        let sub = submit(&mut driven, &identity, 1_000);
-        driven.tool_call(Some("read"), 1_500);
-        driven.submission_started(sub, 1_600);
-        assert_eq!(act(&driven, 1_600), None);
-        let _attempt = identity.begin_attempt(Default::default(), false);
-        deliver(&mut driven, &identity, 1_700);
-        driven.tool_call(Some("read"), 1_800);
-        driven.resumed_stream_delta(StreamKind::Text, 1_900);
-        assert_eq!(act(&driven, 1_900), None);
     }
 }

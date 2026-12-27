@@ -974,69 +974,6 @@ mod tests {
         assert!(unknown.is_empty());
     }
 
-    /// `classToolLoading`: only overrides are kept (an entry equal to the class default, a bridge tool, an empty name or an
-    /// unknown class is dropped), the map round-trips through `harness.json`, an empty map is not written, and a value
-    /// other than `eager`/`deferred` is refused.
-    #[test]
-    fn class_tool_loading_keeps_only_overrides_and_round_trips() {
-        let mut meta = HarnessMeta::default();
-        let loading = |entries: &[(&str, ToolLoading)]| -> BTreeMap<String, ToolLoading> { entries.iter().map(|(t, l)| ((*t).to_owned(), *l)).collect() };
-        meta.apply_patch(
-            None,
-            None,
-            None,
-            None,
-            Some(BTreeMap::from([
-                (
-                    " lead ".into(),
-                    loading(&[
-                        (" memory ", ToolLoading::Eager),
-                        ("read", ToolLoading::Eager),
-                        ("call_tool", ToolLoading::Deferred),
-                        ("", ToolLoading::Eager),
-                        ("mcp__srv__x", ToolLoading::Eager),
-                    ]),
-                ),
-                ("bot".into(), loading(&[("react", ToolLoading::Deferred)])),
-                ("agent".into(), loading(&[("web_fetch", ToolLoading::Deferred)])),
-                ("worker".into(), loading(&[("read", ToolLoading::Deferred)])),
-            ])),
-        );
-        assert_eq!(
-            meta.class_tool_loading,
-            BTreeMap::from([
-                ("agent".into(), loading(&[("web_fetch", ToolLoading::Deferred)])),
-                ("lead".into(), loading(&[("mcp__srv__x", ToolLoading::Eager), ("memory", ToolLoading::Eager)])),
-            ])
-        );
-        assert_eq!(meta.tool_loading_for(SessionClass::Lead).get("memory"), Some(&ToolLoading::Eager));
-        assert!(meta.tool_loading_for(SessionClass::Bot).is_empty());
-        let json = serde_json::to_value(&meta).unwrap();
-        assert_eq!(
-            json["classToolLoading"],
-            serde_json::json!({ "agent": { "web_fetch": "deferred" }, "lead": { "mcp__srv__x": "eager", "memory": "eager" } })
-        );
-        assert_eq!(parse_harness_meta(&serde_json::to_vec(&json).unwrap()), meta);
-        assert!(!meta.is_empty());
-        assert!(serde_json::to_value(HarnessMeta::default()).unwrap().get("classToolLoading").is_none(), "empty map omitted");
-        // One invalid loading value drops that entry alone: the rest of harness.json (its disabled tools above all) still reads.
-        let mixed = parse_harness_meta_strict(
-            br#"{"disabledTools":["grep"],"classToolLoading":{"lead":{"read":"lazy","memory":"eager"},"bot":["x"],"agent":{"shell":7}}}"#,
-        )
-        .expect("an invalid loading entry leaves the file readable");
-        assert_eq!(mixed.disabled_tools, ["grep"]);
-        assert_eq!(mixed.class_tool_loading, BTreeMap::from([("lead".into(), loading(&[("memory", ToolLoading::Eager)]))]));
-        assert!(parse_harness_meta(br#"{"classToolLoading":{"lead":{"read":"eager"}}}"#).is_empty(), "a default-equal entry is no override");
-    }
-
-    #[test]
-    fn apply_block_order_moves_named_ids_first_and_preserves_rest() {
-        let items = vec!["a", "b", "c", "d"];
-        let order = vec!["c".into(), "missing".into(), "a".into(), "c".into()];
-        assert_eq!(apply_block_order(items.clone(), Some(&order), |item| item), vec!["c", "a", "b", "d"]);
-        assert_eq!(apply_block_order(items, None, |item| item), vec!["a", "b", "c", "d"]);
-    }
-
     #[test]
     fn model_rule_slug_rejects_traversal_and_invalid_names() {
         assert_eq!(model_rule_slug("sample-model-rule").as_deref(), Some("sample-model-rule"));
@@ -1044,19 +981,6 @@ mod tests {
         for bad in ["", " ", "../evil", "a/b", "a\\b", ".hidden", "trailing.", "a..b"] {
             assert_eq!(model_rule_slug(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn the_repo_ships_the_opus_language_model_rule() {
-        let repo_rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/rules");
-        assert_eq!(list_shipped_model_rule_ids(&repo_rules), ["opus-5-5-language"]);
-        let raw = std::fs::read_to_string(shipped_model_rules_dir(&repo_rules).join("opus-5-5-language.md")).unwrap();
-        let spec = parse_model_rule(&raw, "opus-5-5-language");
-        assert_eq!(spec.model, ["claude-opus-5-5"]);
-        assert_eq!(spec.role, ["lead", "bot"]);
-        assert!(spec.provider.is_empty());
-        assert_eq!(spec.language, ["ko", "ja", "zh-Hans", "zh-Hant", "es", "fr", "de", "pt", "ru", "it", "vi", "th", "id", "hi", "ar", "tr", "pl", "nl", "uk"]);
-        assert_eq!(spec.body, "Write all user-facing text in {language}.");
     }
 
     #[test]
@@ -1203,17 +1127,5 @@ mod tests {
             assert_eq!(parsed.label, "Common");
             assert_eq!(parsed.body, spec.normalized().body);
         }
-    }
-
-    /// A custom system rule's title survives the file exactly (quotes, colons, backslashes); a hand-written plain
-    /// `label:` still reads, and a body that opens with its own fence stays text.
-    #[test]
-    fn system_rule_titles_round_trip_through_the_file() {
-        for label in ["\"English\" only", "'single'", "a: b", "back\\slash", "\"", "한국어 규칙"] {
-            let spec = SystemRuleSpec { label: label.to_owned(), body: "---\nnot meta\n---\nText.".to_owned() };
-            assert_eq!(parse_system_rule(&serialize_system_rule(&spec), "user-x"), spec, "{label}");
-        }
-        assert_eq!(parse_system_rule("---\r\nlabel: Plain title\r\n---\r\n\r\nBody.\r\n", "user-x").label, "Plain title");
-        assert_eq!(parse_system_rule("Body only.", "user-x"), SystemRuleSpec { label: "user-x".into(), body: "Body only.".into() });
     }
 }

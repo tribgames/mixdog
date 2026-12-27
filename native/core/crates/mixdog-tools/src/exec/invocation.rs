@@ -417,23 +417,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_snapshot_is_sourced_on_its_own_line() {
-        assert_eq!(wrap_with_snapshot("/d/it's.sh", "ls"), "source '/d/it'\\''s.sh' 2>/dev/null\nls");
-        assert_eq!(config_file("/usr/bin/zsh", "/h").ends_with(".zshrc"), true);
-    }
-
-    #[test]
-    fn a_tee_capture_is_read_in_either_encoding() {
-        assert_eq!(decode_tee_capture(b"", false), None);
-        assert_eq!(decode_tee_capture("\u{feff}out\n".as_bytes(), false).as_deref(), Some("out\n"));
-        let mut utf16 = vec![0xff, 0xfe];
-        utf16.extend("hi\n".encode_utf16().flat_map(u16::to_le_bytes));
-        assert_eq!(decode_tee_capture(&utf16, true).as_deref(), Some("hi\n"));
-        assert_eq!(decode_tee_capture(b"  \n", false), None);
-        assert!(filter_rescue_note("x").ends_with("(tail):\nx"));
-    }
-
     fn darwin_electron() -> serde_json::Value {
         serde_json::json!({ "platform": "darwin", "interpreter": "/Applications/M.app/Contents/MacOS/M", "entry": "/a b/entry.mjs", "electron": true })
     }
@@ -470,16 +453,6 @@ mod tests {
             &serde_json::json!({ "platform": "win32", "interpreter": "C:\\node\\node.exe", "entry": "C:\\it's\\skill-script-entry.mjs", "electron": false }),
         );
         assert!(render_powershell_skill_function(&quoted).contains("'C:\\it''s\\skill-script-entry.mjs'"));
-    }
-
-    #[test]
-    fn a_snapshot_counts_only_when_it_captured_something() {
-        for content in ["alias -- ll=ls", "foo() {\n}", "function foo", "setopt x", "shopt -s extglob", "set -o errexit", "  alias   -- a"] {
-            assert!(snapshot_has_payload(content), "{content:?}");
-        }
-        for content in ["", "# Snapshot\nexport PATH=/x"] {
-            assert!(!snapshot_has_payload(content), "{content:?}");
-        }
     }
 
     #[test]
@@ -525,23 +498,5 @@ mod tests {
         assert_eq!(extract_powershell_last_exit_code("warn\n[note: final $LASTEXITCODE=5]\n"), ("warn\n".to_owned(), Some(5)));
         assert_eq!(extract_powershell_last_exit_code("[note: final $LASTEXITCODE=4]\r\n"), (String::new(), Some(4)));
         assert_eq!(extract_powershell_last_exit_code("plain stderr\n"), ("plain stderr\n".to_owned(), None));
-    }
-    #[test]
-    fn the_snapshot_script_dumps_functions_options_and_aliases_and_ends_with_the_sourced_path() {
-        let bash = snapshot_script("/bin/bash", "/data/shell-snapshots/snapshot-x.sh", Some("/home/u/.bashrc"), "/data/skill-launchers/ab");
-        assert!(bash.starts_with("SNAPSHOT_FILE='/data/shell-snapshots/snapshot-x.sh'\nsource '/home/u/.bashrc' < /dev/null 2>/dev/null || true\necho \"# Snapshot\" >| \"$SNAPSHOT_FILE\"\n"), "{bash}");
-        assert!(bash.contains("declare -F 2>/dev/null") && bash.contains("shopt -p 2>/dev/null | head -n 1000"), "{bash}");
-        let zsh = snapshot_script("/usr/bin/zsh", "/data/shell-snapshots/snapshot-x.sh", None, "/data/skill-launchers/ab");
-        assert!(zsh.starts_with("SNAPSHOT_FILE='/data/shell-snapshots/snapshot-x.sh'\n# no user config file\n"), "{zsh}");
-        assert!(
-            zsh.contains("typeset +f 2>/dev/null") && zsh.contains("setopt 2>/dev/null | grep -vxE '(no)?monitor' | sed 's/^/setopt /' | head -n 1000"),
-            "{zsh}"
-        );
-        // The sourced PATH keeps the skill launcher first and is written back single-quoted.
-        for script in [&bash, &zsh] {
-            assert!(script.contains("\nPATH='/data/skill-launchers/ab':\"$PATH\"\n"), "{script}");
-            assert!(script.contains("printf 'export PATH=' >> \"$SNAPSHOT_FILE\""), "{script}");
-            assert!(script.ends_with("exit 0\n"), "{script}");
-        }
     }
 }

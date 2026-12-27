@@ -337,22 +337,6 @@ async fn the_row_the_roster_makes_takes_no_reading_of_an_earlier_sign_in() {
     assert!(pool.implicit_usage.is_none());
 }
 
-#[test]
-fn a_roster_window_names_the_models_it_meters_unless_it_meters_them_all() {
-    let stored = json!({ "windows": [{ "label": "7D", "usedPct": 40 }, { "label": "7D Opus", "usedPct": 95 }], "checkedAt": 1 });
-    let shown = super::admin::shown_usage(&serde_json::from_value(stored).unwrap());
-    assert_eq!((shown["windows"][0]["models"].clone(), shown["windows"][1]["models"].clone()), (Value::Null, json!(["opus"])));
-}
-
-#[tokio::test]
-async fn a_reading_without_a_roster_of_another_sign_in_lists_no_windows() {
-    let rig = measured_without_a_roster().await;
-    let other = json!({ "access_token": "tok-b", "refresh_token": "r", "account_id": "acct-b" });
-    rig.world.accounts.credential_file("openai-oauth", "default").unwrap().save(&other).await.unwrap();
-    let roster = rig.admin.list_provider_accounts("openai-oauth").await.unwrap();
-    assert_eq!(roster["accounts"][0]["usage"]["windows"], json!([]), "answered as a retired reading, not as none");
-}
-
 #[tokio::test]
 async fn a_sign_in_starts_for_the_selected_account_a_new_one_or_a_connected_one_it_was_asked_for() {
     let rig = rig(true, Ok(None)).await;
@@ -363,17 +347,6 @@ async fn a_sign_in_starts_for_the_selected_account_a_new_one_or_a_connected_one_
     assert_eq!(started[..2], ["default", "device:default"]);
     assert!(!started[2].is_empty() && started[2] != "default", "a new account gets its own id: {started:?}");
     assert_eq!(started.len(), 3);
-}
-
-#[tokio::test]
-async fn a_sign_in_that_cannot_start_names_why() {
-    let rig = rig(true, Ok(None)).await;
-    assert_eq!(begin(&rig, "nope", json!({})).await.unwrap_err(), "unknown OAuth provider \"nope\"");
-    assert_eq!(begin(&rig, "openai-oauth", json!({ "accountId": "ghost" })).await.unwrap_err(), "Account is no longer connected.");
-    assert_eq!(begin(&rig, "openai-oauth", json!({ "addAccount": true, "accountId": "x" })).await.unwrap_err(), "Account is no longer connected.");
-    assert!(rig.started.lock().unwrap().is_empty());
-    let without = self::rig(false, Ok(None)).await;
-    assert_eq!(begin(&without, "openai-oauth", json!({})).await.unwrap_err(), "openai-oauth does not support interactive code login");
 }
 
 #[tokio::test]

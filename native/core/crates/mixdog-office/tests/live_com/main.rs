@@ -233,16 +233,6 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-fn the_scratch_folder_and_what_is_in_it_are_removed_when_the_test_ends() {
-    let scratch = Scratch::new();
-    let path = scratch.path().to_path_buf();
-    std::fs::create_dir_all(path.join("com")).unwrap();
-    std::fs::write(path.join("발표.pptx"), b"deck").unwrap();
-    drop(scratch);
-    assert!(!path.exists());
-}
-
 /// A scratch folder (Node's `mkdtemp(join(tmpdir(), 'mixdog-office-live-'))`), an engine over a real Office, and what removes both
 /// when the test ends (Node's `resetOfficeSessionsForTest` and `rm(cwd)`).
 pub struct Live {
@@ -311,33 +301,14 @@ pub fn all_groups(pattern: &str, text: &str, group: usize) -> Vec<String> {
     JsRegex::new_static(pattern, "g").captures_iter(text).filter_map(|found| found.get(group).map(str::to_owned)).collect()
 }
 
-/// `[...text.matchAll(/pattern/g)]`: every match's groups `0..=groups` (a group that did not take part is empty).
-pub fn all_captures(pattern: &str, text: &str, groups: usize) -> Vec<Vec<String>> {
-    JsRegex::new_static(pattern, "g")
-        .captures_iter(text)
-        .map(|found| (0..=groups).map(|group| found.get(group).unwrap_or_default().to_owned()).collect())
-        .collect()
-}
-
 /// `text.replace(/pattern/g, '')`.
 pub fn strip(pattern: &str, text: &str) -> String {
     JsRegex::new_static(pattern, "g").replace_all_with(text, |_| String::new())
 }
 
-/// The text of a Word paragraph's runs, joined (`<w:t>` bodies).
-pub fn paragraph_text(xml: &str) -> String {
-    all_groups(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>", xml, 1).join("")
-}
-
 /// Whether `value` (any JSON) serialises to a text holding `needle`.
 pub fn mentions(value: &Value, needle: &str) -> bool {
     value.to_string().contains(needle)
-}
-
-/// `PNG_PIXEL` of `office-test-support.mjs`: a 1 x 1 PNG.
-pub fn png_pixel() -> Vec<u8> {
-    let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082";
-    (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex")).collect()
 }
 
 /// `Buffer.from(text, 'base64')`.

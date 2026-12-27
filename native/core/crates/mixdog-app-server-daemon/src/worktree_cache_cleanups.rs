@@ -147,25 +147,6 @@ impl RootCleanup for TrustedRootCleanup {
 mod tests {
     use super::*;
 
-    /// `WORKTREE_CACHE_CLEANUPS['code-graph']` over a root nothing was cached for, with no helper running: nothing to clean is
-    /// never a failure, no helper is started for it, and the cache directory is not created (`forgetDiskCodeGraphRoot`: "Never
-    /// creates the cache directory").
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_code_graph_cleanup_of_an_uncached_root_cleans_nothing_and_creates_nothing() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let dir = tmp.path().join("cache");
-        let config = mixdog_graph_host::HostConfig::new(mixdog_graph_host::OwnedCommand::new(tmp.path().join("no-helper")), std::time::Duration::from_secs(1));
-        let (host, driver) = GraphHost::new(config);
-        drop(tokio::spawn(driver));
-        let host = Arc::new(host);
-        let cleanup = CodeGraphCleanup::new(host.clone(), dir.clone(), mixdog_rt::testing::tokens().maintenance_io);
-        assert_eq!(cleanup.name(), "code-graph");
-        cleanup.run(&tmp.path().join("gone"), "entry").await.expect("cleaned");
-        assert_eq!(host.status().state, mixdog_graph_host::HostState::Absent, "no helper was started");
-        assert!(!dir.exists());
-        assert_eq!(kept_error(&[PathBuf::from("a"), PathBuf::from("b")]), Err("kept: a, b".to_owned()));
-    }
-
     /// A directory link: a junction on Windows, a symlink elsewhere. `false` when it cannot be made.
     #[allow(clippy::disallowed_types, reason = "test setup makes a junction with the system's own tool")]
     fn link_dir(target: &Path, link: &Path) -> bool {

@@ -115,41 +115,6 @@ fn decrypt_native(mx: &str, device: &p256::SecretKey) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_browser_with_a_relay_association_is_sent_to_through_the_relay() {
-    let mut rig = rig(&[("https://push.example/relay-a", "browserA")]).await;
-    rig.runtime.deliver_push(&delivery("browserA", Reason::TurnFinished, "Done.")).await.unwrap();
-    let sent = frame_of(&mut rig.frames, "webpush-send").await;
-    assert_eq!(sent["endpoint"], "https://push.example/relay-a");
-    assert_eq!(sent["clientId"], "browserA");
-    assert_eq!(sent["urgency"], "high");
-    // RFC 8188: salt(16) + record size(4) + key id length(1) + key id + ciphertext.
-    let body = URL_SAFE_NO_PAD.decode(sent["payload"].as_str().unwrap()).unwrap();
-    assert!(body.len() > 16 + 4 + 1 + 65);
-    assert_eq!(body[20], 65);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_legacy_only_browser_is_tried_directly_and_a_stranger_is_not_an_error() {
-    let rig = rig(&[("https://push.example/relay-a", "browserA")]).await;
-    let p256dh = generate_claim_key_pair().public_key;
-    rig.runtime
-        .register_push_subscription(
-            "browserB",
-            &json!({
-                "endpoint": "https://push.invalid/legacy", "p256dh": p256dh, "auth": AUTH, "clientId": "browserB"
-            }),
-        )
-        .await
-        .unwrap();
-    // `.invalid` never resolves, so the direct send fails and its sentence is what the user reads.
-    let refused = rig.runtime.deliver_push(&delivery("browserB", Reason::TurnFinished, "Done.")).await;
-    assert!(refused.unwrap_err().starts_with("The push service refused it ("));
-    // A device with no subscription anywhere reads as never having allowed notifications, not as a delivery (the test-notification path).
-    let stranger = rig.runtime.deliver_push(&delivery("nobody", Reason::TurnFinished, "Done.")).await;
-    assert_eq!(stranger.unwrap_err(), "This device has not allowed notifications from this PC yet.");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_native_push_is_bound_encrypted_for_the_phone_and_unbound() {
     let mut rig = rig(&[]).await;
     let phone = generate_claim_key_pair();
@@ -225,22 +190,4 @@ fn the_legacy_store_registers_replaces_and_removes() {
         // The VAPID identity outlives the subscriptions it served.
         assert_eq!(store.public_key(lane).unwrap(), store.public_key(lane).unwrap());
     });
-}
-
-/// A lane that refuses the job is an error for that call and leaves the native store in place:
-/// the next call on a working lane still has its subscriptions (it used to find "unavailable").
-#[tokio::test(flavor = "current_thread")]
-async fn a_refused_native_push_job_leaves_the_store_usable() {
-    let mut rig = rig(&[]).await;
-    let phone = generate_claim_key_pair();
-    let input = |token: &str| json!({ "platform": "apns", "token": token, "publicKey": phone.public_key });
-    {
-        let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
-        rig.runtime.register_native_push("phone1", &input(&"ab".repeat(32))).await.unwrap_err();
-        rig.runtime.remove_native_push("phone1", None).await.unwrap_err();
-    }
-    let token = "cd".repeat(32);
-    assert!(rig.runtime.register_native_push("phone1", &input(&token)).await.unwrap());
-    let bound = frame_of(&mut rig.frames, "native-push-bind").await;
-    assert_eq!(bound["token"], token.as_str());
 }

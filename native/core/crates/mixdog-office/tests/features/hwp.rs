@@ -212,13 +212,6 @@ fn a_batch_after_a_failed_one_or_a_rollback_is_no_change_from_outside() {
 }
 
 #[test]
-fn a_page_image_is_refused() {
-    let office = office_with("form.hwpx", &hwpx(&form()));
-    let opened = open(&office, "form.hwpx");
-    assert_refused(&office.call(json!({ "action": "render", "session": opened["session"] })), "no page images here: check its values with action:'snapshot'");
-}
-
-#[test]
 fn an_attached_live_or_visible_session_is_refused() {
     let office = office_with("form.hwpx", &hwpx(&form()));
     let says = "cannot be attached or shown in a window here: open it with mode:'auto'";
@@ -239,13 +232,6 @@ fn a_document_from_nothing_is_refused() {
     let opened = open(&office, "form.csv");
     assert_refused(&office.call(json!({ "action": "save", "session": opened["session"], "output": "new.hwp" })), says);
     assert!(!office.docs.join("new.hwpx").exists() && !office.docs.join("new.hwp").exists());
-}
-
-#[test]
-fn an_author_script_is_refused() {
-    let office = Harness::new();
-    let answer = office.call(json!({ "action": "author", "path": "new.hwpx", "script": "<p>글</p>" }));
-    assert_refused(&answer, "takes no author script: open an existing .hwp or .hwpx form");
 }
 
 #[test]

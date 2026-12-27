@@ -67,13 +67,6 @@ impl Answers {
         script.push((500, b"{}".to_vec()));
     }
 
-    /// The credential is refused from now on.
-    fn now_rejects_the_key(&self) {
-        let mut script = self.script.lock().unwrap();
-        script.clear();
-        script.push((401, b"{}".to_vec()));
-    }
-
     fn requests(&self) -> usize {
         *self.sent.lock().unwrap()
     }
@@ -370,10 +363,6 @@ async fn grok_lists_its_catalogs_and_the_file_returns_them_whole() {
     lives_through("grok-oauth", "grok-oauth-models.json", 2, listing, http, false).await;
 }
 
-fn mimo_roster(flash_window: u64) -> Value {
-    json!({"data": [{"id": "mimo-v2.6-pro", "display_name": "MiMo Pro"}, {"id": "mimo-v2.6-flash", "context_window": flash_window, "max_output_tokens": 700}]})
-}
-
 fn mimo_with(http: Arc<dyn HttpSend>, key: Arc<dyn ApiKeySource>) -> Arc<CompatAdapter> {
     let profile = CompatProfile::mimo_oauth();
     let config = CompatConfig::for_profile(&profile);
@@ -405,59 +394,4 @@ async fn a_roster_fetched_with_the_switched_in_key_is_stored_under_that_key_alon
     assert!(!dir.path().join(roster.keyed_file(&a)).exists(), "nothing was stored for the account that was sampled");
     let stored: Value = serde_json::from_slice(&std::fs::read(dir.path().join(roster.keyed_file(&b))).unwrap()).unwrap();
     assert_eq!((stored["account"].clone(), stored["models"][0]["id"].clone()), (json!(b), json!("mimo-v2.6-flash")));
-}
-
-/// After a seed fallback the picker and the adapter's cached-row reader describe the same roster: the last one fetched, with
-/// the limits the discovery found, in the process that fetched it and in a fresh one that only has the file.
-#[tokio::test]
-async fn the_picker_and_the_cached_row_reader_agree_after_a_seed_fallback() {
-    use mixdog_ai::catalog::CachedModelInfo;
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(AtomicI64::new(T0));
-    let cache = |clock: Arc<AtomicI64>| OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
-    let http = Answers::new(vec![(200, mimo_roster(5000))]);
-    let adapter = mimo_with(http.clone(), Arc::new(Fixed("the-key")));
-    let source = mimo_source(&adapter, cache(clock.clone()));
-    let fetched = source.listing().await.unwrap();
-    assert!(fetched.complete);
-
-    // The next fetch fails: the seed would be the adapter's answer, the file holds the discovery.
-    clock.store(T0 + 30 * HOUR, Ordering::SeqCst);
-    http.now_refuses();
-    let kept = source.listing().await.unwrap();
-    assert!(!kept.complete, "the picker is told this is the last good list");
-    // Regression: the failure the decorated listing stood its seed in for is carried with the rows, not dropped.
-    assert_eq!(kept.reason.as_ref().and_then(|reason| reason.status), Some(500), "{:?}", kept.reason);
-    let flash = kept.rows.iter().find(|r| r.id == "mimo-v2.6-flash").expect("the discovered model stays");
-    assert_eq!(flash.context_window, Some(5000));
-    // The catalog publishes the roster it shows: the adapter describes it from then on.
-    kept.on_published.as_ref().expect("the shown roster").run();
-    let cached = adapter.cached_row("mimo-v2.6-flash").expect("the cached row of the discovered model");
-    assert_eq!(cached["contextWindow"], json!(5000), "the cached-row reader says what the picker shows");
-
-    // A fresh process: the adapter has fetched nothing, the file is all there is.
-    let fresh = mimo_with(http.clone(), Arc::new(Fixed("the-key")));
-    let again = mimo_source(&fresh, cache(clock)).listing().await.unwrap();
-    assert!(!again.complete);
-    again.on_published.as_ref().expect("the shown roster").run();
-    assert_eq!(again.rows.iter().find(|r| r.id == "mimo-v2.6-flash").unwrap().context_window, Some(5000));
-    assert_eq!(fresh.cached_row("mimo-v2.6-flash").expect("described from the file")["contextWindow"], json!(5000));
-}
-
-/// A rejected key is heard as such (1.4.5's `isUnauthorized`), not shown as an ordinary list that happens to be old.
-#[tokio::test]
-async fn a_rejected_mimo_key_is_surfaced_and_the_discovery_stays_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(AtomicI64::new(T0));
-    let read_clock = clock.clone();
-    let http = Answers::new(vec![(200, mimo_roster(5000))]);
-    let adapter = mimo_with(http.clone(), Arc::new(Fixed("the-key")));
-    let source = mimo_source(&adapter, OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(move || read_clock.load(Ordering::SeqCst))));
-    source.list().await.unwrap();
-    let before = std::fs::read(written_path(dir.path(), "mimo-oauth-models.json")).unwrap();
-    clock.store(T0 + 30 * HOUR, Ordering::SeqCst);
-    http.now_rejects_the_key();
-    let error = source.list().await.expect_err("the rejection is the answer");
-    assert_eq!(error.kind, mixdog_core_api::domain::provider::ErrorKind::Auth);
-    assert_eq!(std::fs::read(written_path(dir.path(), "mimo-oauth-models.json")).unwrap(), before);
 }

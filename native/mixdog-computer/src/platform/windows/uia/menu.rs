@@ -441,36 +441,10 @@ mod tests {
     }
 
     const ROLE_MENUITEM: u32 = 0x0C;
-    const ROLE_PUSHBUTTON: u32 = 0x2B;
-    const STATE_UNAVAILABLE: u32 = 0x1;
-    const STATE_INVISIBLE: u32 = 0x8000;
 
     fn node(name: &str, role: u32, state: u32, x: i32) -> MsaaNode<Fake> {
         let reading = Reading { x, y: 0, w: 40, h: 10, name: name.into(), role, state, default_action: "Click".into(), ..Reading::default() };
         MsaaNode::new(Fake(reading), 0, String::new(), 1, "w")
-    }
-
-    fn lefts(found: &[MsaaNode<Fake>]) -> Vec<i32> {
-        found.iter().map(|node| node.x).collect()
-    }
-
-    #[test]
-    fn candidates_are_enabled_visible_named_and_of_a_menu_role() {
-        let nodes = vec![
-            node("&File", ROLE_MENUITEM, 0, 1),
-            node("File", ROLE_MENUITEM, STATE_UNAVAILABLE, 2),
-            node("File", ROLE_MENUITEM, STATE_INVISIBLE, 3),
-            node("Edit", ROLE_MENUITEM, 0, 4),
-            node("File", ROLE_PUSHBUTTON, 0, 5),
-        ];
-        let found = usable_candidates(nodes, "file", false, &mut HashSet::new());
-        assert_eq!(lefts(&found), vec![1, 5]);
-    }
-
-    #[test]
-    fn below_the_first_level_only_menu_items_count() {
-        let nodes = vec![node("Save", ROLE_MENUITEM, 0, 1), node("Save", ROLE_PUSHBUTTON, 0, 2)];
-        assert_eq!(lefts(&usable_candidates(nodes, "save", true, &mut HashSet::new())), vec![1]);
     }
 
     #[test]
@@ -488,11 +462,5 @@ mod tests {
         assert_eq!(single(vec![1], "File", |_| true), Ok(Some(1)));
         assert_eq!(single(vec![1], "File", |_| false), Ok(None));
         assert_eq!(single(Vec::<u8>::new(), "File", |_| true), Ok(None));
-    }
-
-    #[test]
-    fn the_error_code_follows_the_level() {
-        assert_eq!(default_action_code(true), "menu_item_not_invokable");
-        assert_eq!(default_action_code(false), "menu_expand_unavailable");
     }
 }

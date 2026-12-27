@@ -1890,11 +1890,6 @@ impl Tools {
         self.calls_with_gate_and_artifacts(surface, Arc::new(Witness(self.seen.clone())), None)
     }
 
-    /// The calls of one turn with an artifact store for oversized-result offloading.
-    fn calls_with_artifacts(&self, surface: &Surface, artifacts: Arc<dyn mixdog_agent::offload::ArtifactStore>) -> Arc<HandedCalls> {
-        self.calls_with_gate_and_artifacts(surface, Arc::new(Witness(self.seen.clone())), Some(artifacts))
-    }
-
     /// The calls of one turn with a custom `ToolGate`.
     fn calls_with_gate(&self, surface: &Surface, gate: Arc<dyn ToolGate>) -> Arc<HandedCalls> {
         self.calls_with_gate_and_artifacts(surface, gate, None)

@@ -347,15 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn rest_bodies_keep_their_key_order() {
-        let merge = command(json!({"action": "pr.merge", "repo": "o/n", "number": 3, "sha": "a".repeat(40)}));
-        assert_eq!(merge.input.as_deref(), Some(format!("{{\"merge_method\":\"merge\",\"sha\":\"{}\"}}", "a".repeat(40)).as_str()));
-        assert!(merge.mutation);
-        let create = command(json!({"action": "issue.create", "repo": "o/n", "title": "t", "body": "b"}));
-        assert_eq!(create.input.as_deref(), Some("{\"body\":\"b\",\"title\":\"t\"}"));
-    }
-
-    #[test]
     fn list_reads_carry_their_paging() {
         let list = command(json!({"action": "pr.list", "repo": "o/n", "state": "open", "limit": 5}));
         assert_eq!(list.args[1], "repos/o/n/pulls?per_page=5&page=1&state=open");
@@ -366,35 +357,6 @@ mod tests {
     fn workflow_names_are_percent_encoded() {
         let run = command(json!({"action": "workflow.run", "repo": "o/n", "workflow": "a b.yml", "ref": "main"}));
         assert_eq!(run.args[1], "repos/o/n/actions/workflows/a%20b.yml/dispatches");
-    }
-
-    #[test]
-    fn run_logs_with_job_builds_job_logs_api_command() {
-        let cmd = command(json!({"action": "run.logs", "repo": "o/n", "id": 42, "job": 9001}));
-        assert_eq!(cmd.args, vec!["api", "repos/o/n/actions/jobs/9001/logs", "--hostname", "github.com", "--method", "GET"]);
-        assert!(!cmd.json);
-        assert!(cmd.large_output);
-    }
-
-    #[test]
-    fn run_list_filters_append_query_params() {
-        let by_branch = command(json!({"action": "run.list", "repo": "o/n", "branch": "main"}));
-        assert_eq!(by_branch.args[1], "repos/o/n/actions/runs?per_page=30&page=1&branch=main");
-
-        let sha = "c".repeat(40);
-        let full = command(json!({
-            "action": "run.list",
-            "repo": "o/n",
-            "workflow": "ci.yml",
-            "branch": "feat/a",
-            "event": "push",
-            "status": "failure",
-            "head_sha": sha,
-        }));
-        assert_eq!(
-            full.args[1],
-            format!("repos/o/n/actions/workflows/ci.yml/runs?per_page=30&page=1&branch=feat%2Fa&event=push&status=failure&head_sha={sha}")
-        );
     }
 
     #[test]

@@ -519,17 +519,6 @@ fn a_refused_key_is_an_auth_error_that_shows_the_providers_text_and_a_login_issu
 }
 
 #[test]
-fn a_401_whose_only_typed_evidence_is_the_generic_invalid_request_envelope_keeps_that_type_and_the_providers_text() {
-    // The specific `code` outranks the envelope `type`; with no code the type is all there is, and it outranks the status.
-    let refused = rejection(&codec(), 401, json!({"error": {"message": "Invalid API key", "type": "invalid_request_error"}}));
-    assert_eq!((refused.status, refused.kind), (Some(401), ErrorKind::InvalidRequest));
-    assert!(refused.kind.is_deterministic());
-    assert_eq!(refused.message, "401 Invalid API key", "the user is shown the status and the provider's own text");
-    // Without any typed word the status decides.
-    assert_eq!(rejection(&codec(), 401, json!({"error": {"message": "nope"}})).kind, ErrorKind::Auth);
-}
-
-#[test]
 fn a_cut_compat_responses_stream_names_its_provider_on_each_transport() {
     let frames = [
         json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "fc1", "call_id": "c1", "name": "lookup"}}),

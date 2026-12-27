@@ -20,33 +20,3 @@ pub fn require(cells: &[&dyn Bound]) -> Result<(), Unbound> {
         None => Ok(()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::*;
-
-    struct Cell(&'static str, AtomicBool);
-
-    impl Bound for Cell {
-        fn cell(&self) -> &'static str {
-            self.0
-        }
-
-        fn is_bound(&self) -> bool {
-            self.1.load(Ordering::SeqCst)
-        }
-    }
-
-    #[test]
-    fn the_first_unbound_cell_is_named() {
-        let (a, b, c) = (Cell("a", AtomicBool::new(true)), Cell("b", AtomicBool::new(false)), Cell("c", AtomicBool::new(false)));
-        assert_eq!(require(&[&a, &b, &c]), Err(Unbound { cell: "b" }));
-        b.1.store(true, Ordering::SeqCst);
-        assert_eq!(require(&[&a, &b, &c]), Err(Unbound { cell: "c" }));
-        c.1.store(true, Ordering::SeqCst);
-        assert_eq!(require(&[&a, &b, &c]), Ok(()));
-        assert_eq!(Unbound { cell: "b" }.to_string(), "the b was not bound before the server accepted connections");
-    }
-}

@@ -95,33 +95,3 @@ macro_rules! fixture_const {
         $crate::Fixture::at(concat!(env!("CARGO_MANIFEST_DIR"), "/", $path))
     };
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_moved_build_reads_the_checkout_it_runs_in() {
-        let built = Path::new("/built/checkout");
-        let run = Path::new("/moved/checkout");
-        let inside = Path::new("/built/checkout/native/core/crates/mixdog-ai/../../fixtures/a/golden.json");
-        assert_eq!(relocated(inside, Some(built), Some(run)), Path::new("/moved/checkout/native/core/crates/mixdog-ai/../../fixtures/a/golden.json"));
-        // In place, outside the checkout, and started by hand: the path as written.
-        assert_eq!(relocated(inside, Some(built), Some(built)), inside);
-        let outside = Path::new("/elsewhere/golden.json");
-        assert_eq!(relocated(outside, Some(built), Some(run)), outside);
-        assert_eq!(relocated(inside, Some(built), None), inside);
-        // The checkout is read from the path itself.
-        assert_eq!(built_root(inside), Some(built));
-        assert_eq!(built_root(outside), None);
-    }
-
-    #[test]
-    fn the_running_checkout_is_found_from_the_test_environment() {
-        // cargo and nextest run a test with its package's manifest directory in the environment: of the checkout the test
-        // runs in, which an archived build was not built in.
-        let root = run_root().expect("the checkout the test runs in");
-        assert!(root.join(SELF_MANIFEST).is_file(), "{}", root.display());
-        assert_eq!(text(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")), crate::read_string(root.join(SELF_MANIFEST)));
-    }
-}

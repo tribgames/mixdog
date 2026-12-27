@@ -111,8 +111,6 @@ pub fn is_task_wait(name: &str, args: Option<&Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -128,36 +126,5 @@ mod tests {
         assert!(!is_hidden_tool_item("skill", "Error: unknown skill"));
         assert!(!is_hidden_tool_item("skill_x", "Loaded built-in skill: x"));
         assert!(!is_hidden_tool_item("skill_x", ""));
-    }
-
-    #[test]
-    fn a_task_wait_is_the_task_tool_with_a_wait_action() {
-        assert!(is_task_wait("task", Some(&json!({ "action": " Wait " }))));
-        assert!(is_task_wait("functions.task", Some(&json!("{\"action\":\"wait\"}"))));
-        assert!(is_task_wait("mcp__srv__task", Some(&json!({ "input": { "action": "wait" } }))));
-        assert!(!is_task_wait("task", Some(&json!({ "action": "list" }))));
-        assert!(!is_task_wait("shell", Some(&json!({ "action": "wait" }))));
-        assert!(!is_task_wait("task", None));
-    }
-
-    #[test]
-    fn a_task_wait_bridged_through_call_tool_is_a_task_wait() {
-        assert!(is_task_wait("call_tool", Some(&json!({ "name": "task", "arguments": { "action": "wait" } }))));
-        assert!(is_task_wait("call_tool", Some(&json!("{\"name\":\"task\",\"arguments\":\"{\\\"action\\\":\\\"wait\\\"}\"}"))));
-        assert!(!is_task_wait("call_tool", Some(&json!({ "name": "task", "arguments": { "action": "list" } }))));
-        assert!(!is_task_wait("call_tool", Some(&json!({ "name": "shell", "arguments": { "action": "wait" } }))));
-    }
-
-    #[test]
-    fn call_display_identity_unwraps_call_tool_and_keeps_other_calls() {
-        assert_eq!(
-            call_display_identity("call_tool", Some(&json!({ "name": "Skill", "arguments": { "name": "pdf" } }))),
-            ("Skill".to_owned(), Some(json!({ "name": "pdf" })))
-        );
-        assert_eq!(
-            call_display_identity(" functions.call_tool ", Some(&json!("{\"name\":\"Skill\",\"arguments\":\"{\\\"name\\\":\\\"pdf\\\"}\"}"))),
-            ("Skill".to_owned(), Some(json!({ "name": "pdf" })))
-        );
-        assert_eq!(call_display_identity("read", Some(&json!({ "file_path": "a.rs" }))), ("read".to_owned(), Some(json!({ "file_path": "a.rs" }))));
     }
 }

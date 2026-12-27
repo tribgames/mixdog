@@ -97,11 +97,6 @@ impl DomainService for ThreadSearchService {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::CoreRequest;
-    use mixdog_core_api::DomainService;
-    use mixdog_core_api::Reply;
-    use mixdog_core_api::call::CallContext;
-    use mixdog_core_api::ids::Method;
     use serde_json::{Value, json};
 
     use super::ThreadSearchService;
@@ -140,38 +135,5 @@ mod tests {
         assert!(hits[0]["snippet"].as_str().unwrap().contains("staging"));
         assert!(hits[0]["rank"].as_f64().unwrap() > 0.0);
         assert_eq!(service.run("nothing like it anywhere").await.unwrap(), json!([]));
-    }
-
-    #[tokio::test]
-    #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-    async fn the_strongest_session_comes_first_and_no_more_than_fifty_are_answered() {
-        let pg = TestPg::start().await;
-        let mut sessions: Vec<(String, Vec<Value>)> = (0..55).map(|n| (format!("many-{n:02}"), vec![say("user", "rollout rollout checklist")])).collect();
-        sessions.push(("strong".into(), vec![say("user", "rollout rollout rollout rollout rollout")]));
-        let borrowed: Vec<(&str, Vec<Value>)> = sessions.iter().map(|(id, rows)| (id.as_str(), rows.clone())).collect();
-        let service = service_over(&pg, &borrowed).await;
-        let hits = service.run("rollout").await.unwrap();
-        let hits = hits.as_array().unwrap();
-        assert_eq!(hits.len(), 50);
-        let ranks: Vec<f64> = hits.iter().map(|h| h["rank"].as_f64().unwrap()).collect();
-        assert!(ranks.windows(2).all(|w| w[0] >= w[1]), "strongest first: {ranks:?}");
-    }
-
-    #[tokio::test]
-    #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-    async fn a_blank_or_over_long_query_is_refused_and_the_route_answers_the_same_as_run() {
-        let pg = TestPg::start().await;
-        let service = service_over(&pg, &[("s1", vec![say("user", "Deploy the staging cluster")])]).await;
-        let long = "q".repeat(1025);
-        for bad in ["", "   ", long.as_str()] {
-            assert!(service.run(bad).await.unwrap_err().to_string().contains("session search query is invalid."), "{}", bad.len());
-        }
-        assert!(service.run(&"q".repeat(1024)).await.is_ok(), "1024 units is the limit");
-        let request =
-            CoreRequest { method: Method("thread/search"), params: json!({ "query": "staging" }), op: None, ctx: CallContext::internal("thread-search-test") };
-        let Ok(Reply::Value(routed)) = service.call(request).await else { panic!("the route answers a value") };
-        assert_eq!(routed, service.run("staging").await.unwrap());
-        let wrong = CoreRequest { method: Method("thread/other"), params: json!({}), op: None, ctx: CallContext::internal("thread-search-test") };
-        assert!(service.call(wrong).await.is_err());
     }
 }

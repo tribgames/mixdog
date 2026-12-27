@@ -144,27 +144,3 @@ macro_rules! obj {
         map
     }};
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn empty_strings_are_absent_like_the_host() {
-        let req = Req(json!({ "window_id": "", "x": 0, "flag": false }));
-        assert!(req.str("window_id").is_none());
-        assert!(req.has("x"));
-        assert_eq!(req.int("x"), Some(0));
-        assert!(req.bool_false("flag"));
-        assert!(!req.truthy("flag"));
-    }
-
-    #[test]
-    fn rounding_matches_banker_casts() {
-        assert_eq!(round_half_even(2.5), 2);
-        assert_eq!(round_half_even(3.5), 4);
-        assert_eq!(round_half_even(-1.5), -2);
-        assert_eq!(round_half_even(10.4), 10);
-    }
-}

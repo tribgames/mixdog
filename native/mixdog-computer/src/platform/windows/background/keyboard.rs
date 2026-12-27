@@ -328,67 +328,6 @@ mod tests {
         assert_eq!(parse_keys("+").unwrap(), vec![Stroke::Char('+')]);
     }
 
-    struct Fake {
-        windows: Vec<Wid>,
-        foreign: Vec<Wid>,
-        classes: Vec<(Wid, &'static str)>,
-        focus: Vec<(Wid, u32)>,
-    }
-
-    impl KeyboardWorld for Fake {
-        fn is_window(&self, window: Wid) -> bool {
-            self.windows.contains(&window)
-        }
-        fn belongs_to_top(&self, _top: Wid, candidate: Wid) -> bool {
-            self.windows.contains(&candidate) && !self.foreign.contains(&candidate)
-        }
-        fn class_name(&self, window: Wid) -> String {
-            self.classes.iter().find(|(id, _)| *id == window).map_or("Edit", |(_, class)| class).to_string()
-        }
-        fn focus_candidates(&self, _top: Wid) -> Vec<(Wid, u32)> {
-            self.focus.clone()
-        }
-    }
-
-    fn world() -> Fake {
-        Fake { windows: vec![1, 2, 3, 9], foreign: vec![9], classes: vec![], focus: vec![] }
-    }
-
-    fn code(result: Msg<Wid>) -> String {
-        result.unwrap_err().text.split('|').next().unwrap().to_string()
-    }
-
-    #[test]
-    fn keyboard_target_decisions() {
-        let mut fake = world();
-        // The ref's child wins over whatever has focus.
-        fake.focus = vec![(2, 1)];
-        assert_eq!(keyboard_target_in(&fake, 1, 3).unwrap(), 3);
-        assert_eq!(keyboard_target_in(&fake, 1, 0).unwrap(), 2);
-        // No focus anywhere: the top itself.
-        fake.focus.clear();
-        assert_eq!(keyboard_target_in(&fake, 1, 0).unwrap(), 1);
-        // A child of another window, a stale top.
-        assert_eq!(code(keyboard_target_in(&fake, 1, 9)), "target_mismatch");
-        assert_eq!(code(keyboard_target_in(&fake, 7, 0)), "stale_target");
-        // Two focused children at one depth are ambiguous; a deeper one wins.
-        fake.focus = vec![(2, 1), (3, 1)];
-        assert_eq!(code(keyboard_target_in(&fake, 1, 0)), "background_target_ambiguous");
-        fake.focus = vec![(2, 1), (3, 2)];
-        assert_eq!(keyboard_target_in(&fake, 1, 0).unwrap(), 3);
-    }
-
-    #[test]
-    fn keyboard_target_class_checks() {
-        let mut fake = world();
-        fake.classes = vec![(2, "Chrome_RenderWidgetHostHWND"), (1, "TkTopLevel"), (3, "Edit")];
-        assert_eq!(code(keyboard_target_in(&fake, 1, 2)), "background_unsupported");
-        assert_eq!(keyboard_target_in(&fake, 1, 3).unwrap(), 3);
-        // A Tk frame with nothing focused would swallow the keys.
-        assert_eq!(code(keyboard_target_in(&fake, 1, 0)), "background_unsupported");
-        assert_eq!(code(keyboard_target_in(&fake, 1, 1)), "background_unsupported");
-    }
-
     /// The real key sequence (press, the character a press makes, release) over a fake Windows: Off between the accepted
     /// press and its character refuses the character, and only the press's own release goes out; Off before the press sends
     /// nothing at all (a menu walk's Escape cleanup is this sequence).

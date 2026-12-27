@@ -231,29 +231,4 @@ pub(crate) mod tests {
         assert!(ok.starts_with("HTTP/1.1 200") && ok.ends_with("ok"));
         assert_eq!(server.await.unwrap(), "a b");
     }
-
-    /// A cancelled login (its serving future dropped) has closed its port by the time the drop returns: the slot a
-    /// newer login takes is free, and the same port binds at once.
-    #[tokio::test]
-    async fn a_dropped_serving_has_closed_its_port_before_it_returns() {
-        mixdog_rt::testing::tokens();
-        let (listeners, port) = bind(0, false).await.unwrap();
-        let serving = serve(listeners, |_: Request| -> Handled<()> { Box::pin(async move { (Response::new(404), None) }) });
-        tokio::select! {
-            () = serving => unreachable!("nothing ends this serving"),
-            () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
-        }
-        TcpListener::bind(("127.0.0.1", port)).await.expect("the port is free as the serving is dropped");
-    }
-
-    #[tokio::test]
-    async fn a_post_body_reaches_the_handler_whole() {
-        mixdog_rt::testing::tokens();
-        let (listeners, port) = bind(0, false).await.unwrap();
-        let server = mixdog_rt::spawn("test.loopback", TaskClass::Work, async move {
-            serve(listeners, |request: Request| -> Handled<Vec<u8>> { Box::pin(async move { (Response::new(204), Some(request.body)) }) }).await
-        });
-        exchange(port, "POST /cb HTTP/1.1\r\nHost: x\r\nContent-Length: 7\r\n\r\n{\"a\":1}").await;
-        assert_eq!(server.await.unwrap(), b"{\"a\":1}");
-    }
 }

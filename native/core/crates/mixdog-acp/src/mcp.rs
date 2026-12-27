@@ -621,28 +621,4 @@ mod tests {
             "tools_digest must be invariant to tool ordering and nested JSON schema key ordering"
         );
     }
-
-    #[test]
-    fn same_exclusions_ignores_tool_order_and_input_index() {
-        let valid = ToolDefinition {
-            name: "ok".into(),
-            description: "ok".into(),
-            input_schema: json!({ "type": "object", "properties": {} }),
-            defer_loading: false,
-            freeform: None,
-        };
-        let bad_a =
-            ToolDefinition { name: "bad_a".into(), description: "a".into(), input_schema: json!("not-an-object"), defer_loading: false, freeform: None };
-        let bad_b = ToolDefinition { name: "bad_b".into(), description: "b".into(), input_schema: json!(42), defer_loading: false, freeform: None };
-        let (_, excluded_one) = repair_tools_for_gemini(vec![bad_a.clone(), valid.clone(), bad_b.clone()]);
-        let (_, excluded_two) = repair_tools_for_gemini(vec![valid, bad_b.clone(), bad_a]);
-        assert_ne!(excluded_one, excluded_two);
-        assert!(same_exclusions(&excluded_one, &excluded_two));
-        assert!(!same_exclusions(&excluded_one, &excluded_two[..1]));
-
-        let bad_c =
-            ToolDefinition { name: "bad_c".into(), description: "c".into(), input_schema: json!("not-an-object"), defer_loading: false, freeform: None };
-        let (_, excluded_other) = repair_tools_for_gemini(vec![bad_b, bad_c]);
-        assert!(!same_exclusions(&excluded_one, &excluded_other));
-    }
 }

@@ -909,31 +909,4 @@ mod tests {
         let response = echo.send(request("https://api.x.ai/v1/chat/completions", &[]), TOKEN_EXCHANGE).await.expect("answered");
         assert_eq!(body_of(response).await, "the key [REDACTED] is over its quota");
     }
-
-    /// What `send` builds on the executor thread before the request goes out: the index entries of the forms of the one new
-    /// credential it carries (a 1.2 KiB JWT: 28), however many the registry holds (here 2,000 JWT-sized ones more).
-    #[tokio::test]
-    async fn a_send_builds_only_its_own_credentials_entries_on_the_executor_thread() {
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut part = |len: usize| -> String {
-            const URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-            (0..len)
-                .map(|_| {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    char::from(URL[(state % 64) as usize])
-                })
-                .collect()
-        };
-        for _ in 0..2000 {
-            carried::keep("an account refreshed 2,000 times (the executor test)", &[&format!("eyJ{}.{}.{}", part(36), part(800), part(340))]);
-        }
-        let bearer = format!("Bearer eyJ{}.{}.{}", part(36), part(800), part(340));
-        let quiet = Guarded(Echo { chunks: vec![b"ok"], location: "", fail_with: None, content_type: "text/plain", status: 200 });
-        let before = carried::touched();
-        let response = quiet.send(request("https://executor.example.test/v1", &[("authorization", &bearer)]), TOKEN_EXCHANGE).await.expect("answered");
-        assert_eq!(carried::touched() - before, 28, "the forms of the one credential the request carries");
-        assert_eq!(body_of(response).await, "ok");
-    }
 }

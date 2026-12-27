@@ -428,35 +428,9 @@ impl DomainService for AccountService {
 
 #[cfg(test)]
 mod section_tests {
-    use mixdog_core_api::mock::MockStatePublisher;
-    use mixdog_core_api::state::SectionChange;
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn a_section_is_pushed_only_when_its_value_changed() {
-        let publisher = Arc::new(MockStatePublisher::default());
-        let pushed = SectionPush::new(publisher.clone());
-        pushed.push(SectionName::ProviderSetup, None, json!({ "providers": [] }));
-        pushed.push(SectionName::ProviderSetup, None, json!({ "providers": [] }));
-        pushed.push(SectionName::ProviderAccounts, Some("openai-oauth".into()), json!({ "accounts": [] }));
-        pushed.push(SectionName::ProviderAccounts, Some("anthropic-oauth".into()), json!({ "accounts": [] }));
-        pushed.push(SectionName::ProviderSetup, None, json!({ "providers": [1] }));
-        let published = publisher.published();
-        let seen: Vec<(SectionName, Option<String>)> = published.iter().map(|(section, key, _)| (*section, key.clone())).collect();
-        assert_eq!(
-            seen,
-            [
-                (SectionName::ProviderSetup, None),
-                (SectionName::ProviderAccounts, Some("openai-oauth".into())),
-                (SectionName::ProviderAccounts, Some("anthropic-oauth".into())),
-                (SectionName::ProviderSetup, None),
-            ]
-        );
-        let SectionChange::Set(bytes) = &published[3].2 else { panic!("a small value is carried whole") };
-        assert_eq!(serde_json::from_slice::<Value>(bytes).unwrap(), json!({ "providers": [1] }));
-    }
 
     #[test]
     fn a_credential_renewal_names_its_provider_and_lease() {

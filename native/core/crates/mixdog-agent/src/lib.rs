@@ -48,8 +48,6 @@ pub mod test_hooks;
 pub use send::assemble_request;
 pub use send::kept_messages;
 pub use send::wire_request;
-pub use send::with_tail_reminder;
-pub use send::without_tail_reminder;
 pub mod steer;
 pub mod step_effort;
 pub mod subagent;

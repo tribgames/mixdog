@@ -110,15 +110,6 @@ mod tests {
     /// A client numbered by the connection that made it.
     struct Client(usize);
 
-    /// "gone": the connection failed; "unknown session": the provider does not know the client.
-    fn gone(error: &&str) -> Option<Loss> {
-        match *error {
-            "gone" => Some(Loss::Unknown),
-            "unknown session" => Some(Loss::Unmade),
-            _ => None,
-        }
-    }
-
     /// A burst of calls, concurrent from the first one or one after another, reaches the provider as one client.
     #[tokio::test]
     async fn a_burst_of_calls_shares_one_connection() {

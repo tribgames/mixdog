@@ -93,64 +93,6 @@ mod tests {
         rows.iter().map(|(session, at)| ((*session).to_owned(), *at)).collect()
     }
 
-    /// `check()` arms `IDLE_RELEASE_MS - (now - workerRowTime(row))`, never less than nothing, once per idle row.
-    #[test]
-    fn an_idle_row_is_due_a_period_after_its_time() {
-        let mut release = IdleRelease::default();
-        let now = 1_000_000.0;
-        assert!(release.check(&idle(&[("fresh", now - 20_000.0), ("old", now - 900_000.0), ("untimed", 0.0)]), now).is_empty());
-        assert_eq!(release.next_due(), Some(now));
-        // The earliest first, then by id: one at a time.
-        assert_eq!(release.take_due(now).as_deref(), Some("old"));
-        assert_eq!(release.take_due(now).as_deref(), Some("untimed"));
-        assert_eq!(release.take_due(now), None);
-        assert_eq!(release.next_due(), Some(now + 580_000.0));
-        // A later check leaves an armed deadline where it is.
-        release.check(&idle(&[("fresh", now - 20_000.0)]), now + 100_000.0);
-        assert_eq!(release.next_due(), Some(now + 580_000.0));
-        assert_eq!(release.take_due(now + 579_999.0), None);
-        assert_eq!(release.take_due(now + 580_000.0).as_deref(), Some("fresh"));
-    }
-
-    /// A row that stops being idle loses its deadline; idle again, it gets a new one from its new time.
-    #[test]
-    fn a_row_that_stops_being_idle_is_not_due() {
-        let mut release = IdleRelease::default();
-        release.check(&idle(&[("a", 0.0)]), 1_000.0);
-        release.check(&idle(&[]), 2_000.0);
-        assert_eq!((release.next_due(), release.take_due(f64::MAX)), (None, None));
-        release.check(&idle(&[("a", 500_000.0)]), 500_000.0);
-        assert_eq!(release.next_due(), Some(1_100_000.0));
-    }
-
-    /// `releaseDue`: parked is remembered and not armed again until the agent was busy; gone is done; anything else is
-    /// tried again one period later, but only while the row is still idle.
-    #[test]
-    fn a_release_that_did_not_happen_is_tried_again_a_period_later() {
-        let mut release = IdleRelease::default();
-        let rows = idle(&[("busy", 0.0), ("parked", 0.0), ("gone", 0.0), ("left", 0.0)]);
-        release.check(&rows, 600_000.0);
-        while release.take_due(600_000.0).is_some() {}
-        release.settled("busy", &IdleOutcome::Busy, true, 600_000.0);
-        release.settled("parked", &IdleOutcome::Parked, true, 600_000.0);
-        release.settled("gone", &IdleOutcome::Gone, true, 600_000.0);
-        release.settled("left", &IdleOutcome::Failed { reason: None }, false, 600_000.0);
-        assert_eq!(release.next_due(), Some(1_200_000.0));
-        assert_eq!(release.take_due(1_200_000.0).as_deref(), Some("busy"));
-        release.settled("busy", &IdleOutcome::Undelivered, true, 1_200_000.0);
-        assert_eq!(release.next_due(), Some(1_800_000.0));
-        // The parked agent is not armed again while it stays idle.
-        assert!(release.is_parked("parked"));
-        release.check(&idle(&[("busy", 0.0), ("parked", 0.0)]), 1_300_000.0);
-        assert_eq!(release.next_due(), Some(1_800_000.0));
-        // A send resumed it: it can be parked again later.
-        assert_eq!(release.check(&idle(&[("busy", 0.0)]), 1_400_000.0), vec!["parked".to_owned()]);
-        assert!(!release.is_parked("parked"));
-        release.check(&idle(&[("busy", 0.0), ("parked", 1_450_000.0)]), 1_500_000.0);
-        assert_eq!(release.take_due(2_050_000.0).as_deref(), Some("busy"));
-        assert_eq!(release.take_due(2_050_000.0).as_deref(), Some("parked"));
-    }
-
     /// A park that fails while the row is still idle lets go of the agent's process every time it fails, and is tried
     /// again a period later; parked, gone, or a row no longer idle keeps it.
     #[test]

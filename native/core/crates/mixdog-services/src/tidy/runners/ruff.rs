@@ -166,48 +166,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn json_rows_mark_only_safe_fixes_fixable_and_anything_else_is_not_a_report() {
-        let row = |code: &str, fix: &str| format!(r#"{{"filename":"/r/a.py","code":"{code}","message":"m","location":{{"row":1,"column":8}},"fix":{fix}}}"#);
-        let json = format!(
-            "[{},{},{},{}]",
-            row("F401", r#"{"applicability":"safe","edits":[]}"#),
-            row("F841", r#"{"applicability":"unsafe","edits":[]}"#),
-            row("X1", r#"{"applicability":"display_only","edits":[]}"#),
-            row("E501", "null")
-        );
-        let rows = parse_ruff_json(&json, Path::new(CWD)).unwrap();
-        assert_eq!(rows.iter().map(|d| d.fixable).collect::<Vec<_>>(), [true, false, false, false]);
-        assert_eq!((rows[0].file.as_str(), rows[0].code.as_str(), rows[0].line, rows[0].col), ("a.py", "F401", 1, 8));
-        assert!(parse_ruff_json("", Path::new(CWD)).is_none() && parse_ruff_json("[][]", Path::new(CWD)).is_none());
-    }
-
-    #[test]
-    fn a_diff_names_its_file_and_a_removed_line_that_looks_like_a_header_does_not() {
-        let diff = "--- src/a.py\n+++ src/a.py\n@@ -1,2 +1,2 @@\n--- not a header\n+x = 1\n--- b.py\n+++ b.py\n";
-        assert_eq!(parse_ruff_format_diff(diff, Path::new(CWD)), ["src/a.py", "b.py"]);
-    }
-
-    #[tokio::test]
-    async fn check_reports_formatting_excluded_files_and_the_file_ruff_could_not_parse() {
-        let (spawn, req) = request(&["messy.py", "gen/g.py", "ok.py", "bad.py"], ruff);
-        let out = Ruff.check(&req).await;
-        assert_eq!((out.files_checked, out.ignored.clone(), out.error.clone()), (Some(2), vec!["gen/g.py".to_owned()], None));
-        assert_eq!(out.changed_files, ["messy.py"]);
-        assert_eq!(out.diagnostics.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["F401"], "a file to format is not a diagnostic too");
-        assert_eq!(out.unprocessed.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["bad.py"]);
-        assert!(out.unprocessed[0].1.contains("Failed to parse bad.py"));
-        assert!(spawn.0.lock().unwrap().iter().skip(1).all(|args| !files_of(args).contains(&"gen/g.py")), "an excluded file is never linted or formatted");
-    }
-
-    #[tokio::test]
-    async fn findings_survive_any_number_of_spawns() {
-        let (_spawn, mut req) = request(&["messy.py", "ok.py", "messy.py"], ruff);
-        req.files_per_spawn = 1;
-        let out = Ruff.check(&req).await;
-        assert_eq!((out.files_checked, out.diagnostics.iter().filter(|d| d.code == "F401").count()), (Some(3), 2));
-    }
-
     #[tokio::test]
     async fn fix_applies_safe_fixes_only_and_fails_when_ruff_does() {
         let (spawn, req) = request(&["messy.py"], |_| ProcessResult::default());

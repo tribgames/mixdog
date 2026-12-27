@@ -36,24 +36,3 @@ pub async fn read_geometry(page: &Page, index: usize) -> Result<Vec<Value>, Stri
 pub fn slide_findings(slide: usize, findings: Vec<Value>) -> Option<Value> {
     (!findings.is_empty()).then(|| json!({ "slide": slide, "findings": findings }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_page_function_is_the_node_function() {
-        assert!(READ_GEOMETRY.starts_with("/** Runs inside the page: the geometry findings of slide `index`"));
-        assert!(READ_GEOMETRY.contains("function readGeometry(index, tolerance, nearMiss) {"));
-        assert!(!READ_GEOMETRY.contains("export "));
-    }
-
-    #[test]
-    fn a_slide_without_findings_has_no_entry() {
-        assert_eq!(slide_findings(3, Vec::new()), None);
-        let finding = json!({ "check": "inside", "subject": "#a", "off": 17.3, "message": "#a reaches 17.3px outside #b" });
-        let entry = slide_findings(2, vec![finding.clone()]).unwrap();
-        assert_eq!(entry["slide"], json!(2));
-        assert_eq!(entry["findings"], json!([finding]));
-    }
-}

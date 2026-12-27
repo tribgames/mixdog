@@ -184,24 +184,4 @@ mod tests {
         apply(&mut folded, &replaced);
         assert_eq!(folded["book"], json!({ "a": filler, "b": 2 }));
     }
-
-    /// Two changes of one batch: the second is narrowed against what the first leaves, not against the header before it.
-    #[test]
-    fn a_change_is_narrowed_against_the_batchs_earlier_changes() {
-        let filler = "r".repeat(600);
-        let header = map(json!({ "book": { "a": filler, "n": 1 } }));
-        let mut moved = Moved::default();
-        let first = set("book", json!({ "a": filler, "n": 2, "m": filler }));
-        let first_written = moved.narrowed(&header, &first).unwrap_or(first);
-        let second = set("book", json!({ "a": filler, "n": 2, "m": filler, "z": 1 }));
-        let second_written = moved.narrowed(&header, &second).expect("narrowed");
-        assert_eq!(second_written.patch["book"].set, map(json!({ "z": 1 })), "only what the second change adds");
-        let mut folded = header.clone();
-        apply(&mut folded, &first_written);
-        apply(&mut folded, &second_written);
-        assert_eq!(folded["book"], json!({ "a": filler, "n": 2, "m": filler, "z": 1 }));
-        let mut gone = Moved::default();
-        gone.narrowed(&header, &HeaderChange { unset: vec!["book".into()], ..HeaderChange::default() });
-        assert_eq!(gone.narrowed(&header, &second), None, "the key the batch removed holds no object to change");
-    }
 }

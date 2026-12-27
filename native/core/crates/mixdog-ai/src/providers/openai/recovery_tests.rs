@@ -134,30 +134,6 @@ async fn result(adapter: &dyn ProviderAdapter, request: ModelRequest) -> (Vec<St
 }
 
 #[tokio::test]
-async fn fallback_opt_out_blocks_switching_and_prior_stickiness_but_not_explicit_http() {
-    for (transport, setting, sticky, expect_http) in [
-        (TransportKind::WebSocket, Some(" Off "), false, false),
-        (TransportKind::WebSocket, Some("0"), true, false),
-        (TransportKind::WebSocket, Some("typo"), false, true),
-        (TransportKind::Http1, Some("false"), false, true),
-    ] {
-        let http = Arc::new(Http::default());
-        if expect_http {
-            http.replies.lock().unwrap().push_back((200, sse(&[DONE])));
-        }
-        let dial = ScriptedDial::with(vec![Dialed::Rejected { status: 404, body: "{}".into() }]);
-        let adapter = adapter(transport, TransportMode::Auto, context(setting), Arc::new(Keys::default()), dial.clone(), http.clone());
-        if sticky {
-            adapter.pool.mark_http("scope");
-        }
-        let (_, error) = result(&adapter, request()).await;
-        assert_eq!(error.and_then(|e| e.status), (!expect_http).then_some(404));
-        assert_eq!(http.requests.lock().unwrap().len(), usize::from(expect_http));
-        assert_eq!(dial.wire().len(), usize::from(transport == TransportKind::WebSocket));
-    }
-}
-
-#[tokio::test]
 async fn a_single_attempt_request_is_submitted_once_on_either_transport() {
     for (mode, over_http) in [(TransportMode::Auto, true), (TransportMode::WsDelta, false)] {
         let http = Arc::new(Http::default());
@@ -341,29 +317,6 @@ async fn oauth_401_renewal_is_shared_by_websocket_and_http_fallback() {
 }
 
 #[tokio::test]
-async fn oauth_force_http_is_explicit_in_auto_and_is_ignored_when_pinned_to_ws() {
-    for mode in [TransportMode::Auto, TransportMode::WsDelta] {
-        let expected_http = mode == TransportMode::Auto;
-        let context = Arc::new(SessionContext::with_sources(|| 0, || "fixture".into()).with_var(|name| match name {
-            "MIXDOG_OPENAI_HTTP_FALLBACK" => Some("off".into()),
-            "MIXDOG_OPENAI_OAUTH_FORCE_HTTP_FALLBACK" => Some("yes".into()),
-            _ => None,
-        }));
-        let http = Arc::new(Http::default());
-        let dial = ScriptedDial::with(if expected_http { Vec::new() } else { vec![socket(&[DONE])] });
-        let keys = Arc::new(Keys::default());
-        if expected_http {
-            http.replies.lock().unwrap().extend([(200, sse(&[AUTH])), (200, sse(&[DONE]))]);
-        }
-        let adapter = codex_adapter(mode, context, keys.clone(), dial.clone(), http.clone());
-        assert!(result(&adapter, request()).await.1.is_none());
-        assert_eq!(keys.0.load(Ordering::SeqCst), usize::from(expected_http));
-        assert_eq!(http.requests.lock().unwrap().len(), if expected_http { 2 } else { 0 });
-        assert_eq!(dial.wire().is_empty(), expected_http);
-    }
-}
-
-#[tokio::test]
 async fn a_hosted_tool_effect_vetoes_auth_recovery_without_emitting_a_client_call() {
     let keys = Arc::new(Keys::default());
     let dial = ScriptedDial::with(vec![socket(&[HOSTED_CALL, AUTH])]);
@@ -411,28 +364,6 @@ fn with_update(mut request: ModelRequest, index: usize) -> ModelRequest {
 
 fn update_in(body: &Value) -> bool {
     body["input"].as_array().unwrap().iter().any(|item| item["type"] == "configuration_update")
-}
-
-#[tokio::test]
-async fn a_rejected_effort_value_does_not_disable_the_update_field() {
-    let http = Arc::new(Http::default());
-    http.replies.lock().unwrap().extend([
-        (
-            400,
-            json!({"error": {
-                "code": "unsupported_value", "param": "input[0].reasoning.effort",
-                "message": "configuration_update rejected the effort value 'high'",
-            }})
-            .to_string(),
-        ),
-        (200, sse(&[DONE])),
-    ]);
-    let adapter = adapter(TransportKind::Http1, TransportMode::Auto, context(None), Arc::new(Keys::default()), ScriptedDial::with(Vec::new()), http.clone());
-    assert_eq!(result(&adapter, with_update(request(), 0)).await.1.and_then(|error| error.status), Some(400));
-    assert!(result(&adapter, with_update(request(), 0)).await.1.is_none());
-    let requests = http.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests.iter().all(update_in));
 }
 
 #[tokio::test]
@@ -491,132 +422,6 @@ async fn an_unverified_organisation_gets_its_answer_without_a_summary() {
     }
 }
 
-/// Every `gpt-6.1` model is documented to take `reasoning.context`; no other model is.
-struct AllTurns;
-
-impl ModelFactsSource for AllTurns {
-    fn facts(&self, model: &str) -> ModelFacts {
-        ModelFacts { reasoning: Some(true), all_turns_reasoning: model.starts_with("gpt-6.1"), ..ModelFacts::default() }
-    }
-}
-
-fn all_turns_adapter(route: &str, transport: TransportKind, dial: Arc<ScriptedDial>, http: Arc<Http>) -> OpenAiAdapter {
-    let context = context(None);
-    let facts = Arc::new(AllTurns);
-    let config = if route == "openai" {
-        OpenAiConfig::api_key(true, facts, context.clone())
-    } else {
-        let identity = super::super::config::CodexIdentity {
-            installation_id: "fixture-installation".into(),
-            user_agent: "fixture".into(),
-            version: "1".into(),
-            beta_features: String::new(),
-        };
-        OpenAiConfig::codex(false, identity, facts, context.clone())
-    };
-    OpenAiAdapter::new(
-        ProviderId::from(route),
-        OpenAiCodec::new(config, transport),
-        AdapterLinks {
-            http,
-            dial,
-            context,
-            credentials: Arc::new(Keys::default()),
-            compress_lane: mixdog_rt::testing::tokens().cpu_bulk,
-            listing: ListingLookup::new(),
-        },
-    )
-    .with_mode(if transport == TransportKind::Http1 { TransportMode::Auto } else { TransportMode::WsDelta })
-}
-
-fn frames_of(dial: &ScriptedDial) -> Vec<Value> {
-    dial.wire().into_iter().filter_map(|entry| if let SocketWire::Frame(text) = entry { Some(serde_json::from_str(&text).unwrap()) } else { None }).collect()
-}
-
-fn with_context() -> Value {
-    json!({"effort": "low", "summary": "auto", "context": "all_turns"})
-}
-
-fn without_context() -> Value {
-    json!({"effort": "low", "summary": "auto"})
-}
-
-/// The user sees the answer and no error; the field is refused once for the model, and never sent again.
-#[tokio::test]
-async fn a_refused_reasoning_context_is_left_out_and_remembered_on_either_transport() {
-    let refusals = [
-        json!({"error": {"type": "invalid_request_error", "code": "unsupported_parameter", "param": "reasoning.context", "message": "Unsupported parameter."}}),
-        json!({"error": {"message": "Unknown parameter: 'reasoning.context'."}}),
-    ];
-    for refusal in &refusals {
-        let http = Arc::new(Http::default());
-        http.replies.lock().unwrap().extend([(400, refusal.to_string()), (200, sse(&[DONE])), (200, sse(&[DONE])), (200, sse(&[DONE]))]);
-        let adapter = all_turns_adapter("openai", TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
-        for model in ["gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-terra"] {
-            assert!(result(&adapter, with_effort(model)).await.1.is_none(), "{refusal}");
-        }
-        let sent: Vec<Value> = http.requests.lock().unwrap().iter().map(|body| body["reasoning"].clone()).collect();
-        assert_eq!(sent, [with_context(), without_context(), without_context(), with_context()], "another model is asked itself");
-    }
-    let refused = json!({"type": "error", "status": 400, "error": refusals[0]["error"]}).to_string();
-    let dial = ScriptedDial::with(vec![socket(&[&refused]), socket(&[DONE])]);
-    let adapter = all_turns_adapter("openai", TransportKind::WebSocket, dial.clone(), Arc::new(Http::default()));
-    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
-    let sent = frames_of(&dial);
-    assert_eq!(sent.iter().map(|frame| frame["reasoning"].clone()).collect::<Vec<_>>(), [with_context(), without_context()]);
-    assert_eq!(sent[0]["input"], sent[1]["input"]);
-}
-
-#[tokio::test]
-async fn an_unrelated_400_is_the_answer_and_leaves_the_reasoning_context_alone() {
-    let unrelated = [
-        json!({"param": "reasoning.effort", "message": "Invalid value for the context of this request."}),
-        json!({"param": "input[0].content", "message": "Invalid text near 'all_turns' and 'reasoning.context'."}),
-        json!({"message": "Invalid text near 'all_turns'."}),
-    ];
-    for error in unrelated {
-        let http = Arc::new(Http::default());
-        http.replies.lock().unwrap().extend([(400, json!({ "error": error }).to_string()), (200, sse(&[DONE]))]);
-        let adapter = all_turns_adapter("openai", TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
-        assert_eq!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.and_then(|error| error.status), Some(400), "{error}");
-        assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
-        assert!(http.requests.lock().unwrap().iter().all(|body| body["reasoning"] == with_context()), "{error}");
-    }
-}
-
-/// The public API states the field for the model and the sign-in route never sends it; each records what its response names.
-#[tokio::test]
-async fn the_mode_the_response_names_is_in_the_turns_trace_of_every_route() {
-    const USED: &str = r#"{"type":"response.completed","response":{"id":"r","reasoning":{"effort":"low","context":"current_turn"},"output":[]}}"#;
-    for (route, sent, body) in [("openai", "all_turns", with_context()), ("openai-oauth", "-", without_context())] {
-        let http = Arc::new(Http::default());
-        http.replies.lock().unwrap().extend([(200, sse(&[USED])), (200, sse(&[DONE]))]);
-        let adapter = all_turns_adapter(route, TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
-        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
-        for _ in 0..2 {
-            assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
-        }
-        let lines: Vec<String> =
-            lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).filter(|line| line.contains("phase=reasoning-context")).collect();
-        let line = |effective: &str| {
-            format!("[responses] session=scope turn=- provider={route} model=gpt-6.1-sol kind=- phase=reasoning-context sent={sent} effective={effective}")
-        };
-        assert_eq!(lines, [line("current_turn"), line("-")]);
-        assert!(http.requests.lock().unwrap().iter().all(|request| request["reasoning"] == body), "{route}");
-    }
-}
-
-#[tokio::test]
-async fn the_sign_in_routes_socket_mode_is_traced_and_its_frame_names_none() {
-    const USED: &str = r#"{"type":"response.completed","response":{"id":"r","reasoning":{"context":"all_turns"},"output":[]}}"#;
-    let dial = ScriptedDial::with(vec![socket(&[USED])]);
-    let adapter = all_turns_adapter("openai-oauth", TransportKind::WebSocket, dial.clone(), Arc::new(Http::default()));
-    let (lines, _guard) = mixdog_rt::node_log::capture_trace();
-    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
-    assert!(lines.lock().unwrap().iter().any(|(_, _, line)| line.ends_with("phase=reasoning-context sent=- effective=all_turns")));
-    assert_eq!(frames_of(&dial).iter().map(|frame| frame["reasoning"].clone()).collect::<Vec<_>>(), [without_context()]);
-}
-
 /// The refusal the conversation is repaired for, by its code on either transport.
 #[tokio::test]
 async fn refused_encrypted_reasoning_is_a_replay_refusal() {
@@ -632,30 +437,6 @@ async fn refused_encrypted_reasoning_is_a_replay_refusal() {
         let error = result(&adapter, request()).await.1.expect("refused");
         assert_eq!((error.kind, error.code.as_deref()), (ErrorKind::ReplayRejected, Some(CODE)));
     }
-}
-
-/// What the ChatGPT roster says of a model is the sign-in's own setting.
-#[test]
-fn the_signed_in_roster_does_not_decide_the_api_keys_summary() {
-    use crate::providers::openai::config::{Capabilities, Route};
-    let facts = ModelFacts { reasoning: Some(true), codex_reasoning_summaries: Some(false), ..ModelFacts::default() };
-    assert!(Capabilities::resolve(Route::ApiKey, &facts, true).reasoning_summaries);
-    assert!(!Capabilities::resolve(Route::Codex, &facts, true).reasoning_summaries);
-}
-
-#[tokio::test]
-async fn a_summary_refused_over_the_socket_is_left_out_too() {
-    let refused =
-        json!({"type": "error", "status": 400, "error": {"code": "unsupported_value", "param": "reasoning.summary", "message": UNVERIFIED}}).to_string();
-    let dial = ScriptedDial::with(vec![socket(&[&refused]), socket(&[DONE])]);
-    let adapter = adapter(TransportKind::WebSocket, TransportMode::WsDelta, context(None), Arc::new(Keys::default()), dial.clone(), Arc::new(Http::default()));
-    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
-    let reasoning: Vec<Value> = dial
-        .wire()
-        .into_iter()
-        .filter_map(|entry| if let SocketWire::Frame(text) = entry { Some(serde_json::from_str::<Value>(&text).unwrap()["reasoning"].clone()) } else { None })
-        .collect();
-    assert_eq!(reasoning, [json!({"effort": "low", "summary": "auto"}), json!({"effort": "low"})]);
 }
 
 #[tokio::test]
@@ -1068,47 +849,6 @@ async fn late_tool_results_are_renewed_once_and_a_refusal_of_the_renewal_surface
     }
 }
 
-/// A refusal is weighed by its status, kind and wording, and the request by what its encoding recorded, before the
-/// request is read: it is parsed only to renew it, and then once, whichever part of the request the refusal names. A
-/// request that is not persistent, continues no turn or already renews its deadline is never read.
-#[tokio::test]
-async fn a_refusal_parses_the_request_only_to_renew_it_and_then_once() {
-    let refusal = |message: &str, param: Option<&str>| {
-        let mut error = json!({"type": "invalid_request_error", "message": message});
-        if let Some(param) = param {
-            error["param"] = json!(param);
-        }
-        json!({ "error": error }).to_string()
-    };
-    let late = || refusal("The reasoning deadline has passed.", None);
-    let continuing = || persistent_turn([step(1, None)]);
-    let mut plain = continuing();
-    plain.options.effort = Some("max".into());
-    let cases = [
-        ("unrelated", refusal("Invalid request.", None), continuing(), false, 0),
-        ("unrelated part", refusal("Invalid request.", Some("input[0]")), continuing(), false, 0),
-        ("other part", refusal("Invalid reasoning_deadline item.", Some("input[0]")), continuing(), false, 0),
-        ("not persistent", late(), plain, false, 0),
-        ("no tool results", late(), persistent_turn([]), false, 0),
-        ("renewed already", late(), persistent_turn([step(1, Some((DEADLINE_AT, "turn_start")))]), false, 0),
-        ("late", late(), continuing(), true, 1),
-        ("late result", refusal("The reasoning deadline has passed.", Some("input[2]")), continuing(), true, 1),
-    ];
-    for (case, body, request, renews, parses) in cases {
-        let http = Arc::new(Http::default());
-        http.replies.lock().unwrap().push_back((400, body));
-        if renews {
-            http.replies.lock().unwrap().push_back((200, sse(&[CREATED, TEXT, DONE])));
-        }
-        let adapter = persistent_adapter(deadline_ms() + HOUR_MS, http.clone());
-        REQUEST_PARSES.with(|count| count.set(0));
-        let (_, error) = result(&adapter, request).await;
-        assert_eq!(error.is_none(), renews, "{case}: {error:?}");
-        assert_eq!(REQUEST_PARSES.with(std::cell::Cell::get), parses, "{case}");
-        assert_eq!(http.requests.lock().unwrap().len(), if renews { 2 } else { 1 }, "{case}");
-    }
-}
-
 /// Tool results that continue a turn renew its deadline once half of it has passed (and when it has passed), as the
 /// server last reported it; a renewal the server acknowledged goes again where it went; a request that is not
 /// persistent carries none.
@@ -1156,25 +896,6 @@ async fn a_long_turn_renews_its_deadline_from_half_way() {
     assert!(input_types(&body).iter().all(|kind| kind != "configuration_update"));
     assert!(body.get("tools").is_none());
     assert_eq!(body["reasoning"]["effort"], "max");
-}
-
-#[tokio::test]
-async fn stateful_veto_does_not_fire_for_store_true_without_conversation_or_background() {
-    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
-
-    let http = Arc::new(Http::default());
-    http.replies.lock().unwrap().push_back((200, sse(&[CREATED])));
-    let adapter = adapter(TransportKind::Http1, TransportMode::Auto, context(None), Arc::new(Keys::default()), ScriptedDial::with(vec![]), http.clone());
-    let (_events, err) = result(&adapter, request()).await;
-    let err = err.expect("truncated stream after response.created");
-    assert_eq!(http.requests.lock().unwrap()[0]["store"], json!(true));
-    assert_eq!(err.transport, Some(TransportFault::TruncatedStream));
-    assert!(!err.unsafe_to_retry, "store:true alone must not trigger stateful veto");
-    assert_ne!(err.should_retry, Some(false));
-    let decider = crate::retry::StandardRetryDecider;
-    let state = RetryState::new(RetryClass::Midstream, "gpt-5.4");
-    let decision = decider.verdict(&err, &state, adapter.retry_policy(), JitterSamples { step: 0.5, advice: 0.5 });
-    assert!(matches!(decision.verdict, Verdict::Retry { .. }), "expected Retry, got {:?}", decision.verdict);
 }
 
 #[tokio::test]

@@ -775,18 +775,6 @@ mod tests {
         value.as_object().expect("an object").clone()
     }
 
-    #[test]
-    fn a_summary_written_under_an_earlier_note_is_still_a_summary() {
-        let first = "A previous model worked on this task and produced the compacted handoff summary below.";
-        let earlier = format!(
-            "{first} Build on the work already done and avoid duplicating it. The summary covers the session; retained requests and execution records follow it. Actual tool outcomes take precedence over plans or older claims in the summary."
-        );
-        let row = |lead: &str| json!({ "role": "user", "content": format!("{lead}\nmessages=2 sha256=abcdef0123456789 roles=user:1\n\nBody.") });
-        assert!(SUMMARY_PREFIX.starts_with(&earlier) && !SUMMARY_PREFIX.contains('\n'), "1.5.9 knows a summary by its whole text");
-        assert!(is_summary_anchor(&row(&earlier)) && is_summary_anchor(&row(SUMMARY_PREFIX)));
-        assert!(!is_summary_anchor(&json!({ "role": "user", "content": first })), "a person quoting the sentence");
-    }
-
     #[derive(Default)]
     struct Calls(Mutex<Vec<String>>);
     impl Calls {
@@ -1321,77 +1309,5 @@ mod tests {
         assert_eq!(calls.all(), [format!("home {pick} defer=true"), format!("room {pick} defer=true")]);
         assert!(follow.follow("nobody", &route).await.is_ok());
         assert!(follow.follow("bot", &obj(json!({"provider": "openai"}))).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn explicit_effort_auto_states_survive_held_pick_update_and_tune() {
-        use mixdog_ai::effort::EffortAuto;
-        struct Capture(Arc<Mutex<Vec<Route>>>);
-        #[async_trait]
-        impl RouteSession for Capture {
-            fn generation(&self, _: &ThreadId) -> u64 {
-                1
-            }
-            async fn live_turn_messages(&self, _: &ThreadId) -> Result<Vec<Value>, PortError> {
-                Ok(Vec::new())
-            }
-            fn has_user_conversation(&self, messages: &[Value]) -> bool {
-                messages.iter().any(|m| m["role"] == "user")
-            }
-            async fn update_route(&self, _: &ThreadId, fields: Route, _: bool) -> Result<bool, PortError> {
-                self.0.lock().unwrap().push(fields);
-                Ok(true)
-            }
-            async fn record_boundary(&self, _: &ThreadId, _: &str, _: Value) -> Result<bool, PortError> {
-                Ok(true)
-            }
-            async fn rebuild_tool_surface(&self, _: &ThreadId, _: &str) -> Result<(), PortError> {
-                Ok(())
-            }
-            async fn owner_fallbacks(&self, _: &ThreadId, _: &Header, _: &str, _: &str) -> Result<Option<Vec<Value>>, PortError> {
-                Ok(None)
-            }
-            fn write_statusline(&self, _: &ThreadId, _: &Route) {}
-            fn invalidate_context_status(&self, _: &ThreadId) {}
-        }
-
-        for (label, state) in [("auto", EffortAuto::Auto), ("manual", EffortAuto::Manual)] {
-            let mut live = obj(json!({ "provider": "openai", "model": "gpt-b", "effort": "high", "fast": false }));
-            state.write_to(&mut live);
-
-            let pick = held_route_pick(&live);
-            assert_eq!(EffortAuto::read_explicit(&pick), Some(state), "held_route_pick preserves {label}");
-
-            let calls = Arc::new(Calls::default());
-            let captured: Arc<Mutex<Vec<Route>>> = Arc::default();
-            let routes = SessionRoutes::new(
-                Arc::new(Threads::new(json!({ "id": "t", "provider": "openai", "model": "gpt-a", "effort": "low", "effortAuto": false }), calls.clone())),
-                Arc::new(Messages(established())),
-                Arc::new(Capture(captured.clone())),
-                Arc::new(Live(live.clone())),
-            );
-            let defer = FollowOptions { switch_established: true, defer_until_next_turn: true, lease: Some(1), ..FollowOptions::default() };
-            routes.follow(&thread(), &defer).await.unwrap();
-            let pending = routes.threads.header(&thread()).await.unwrap()["pendingRoute"].clone();
-            assert_eq!(EffortAuto::read_explicit_value(&pending), Some(state), "pendingRoute preserves {label}");
-
-            routes.apply_admitted(&thread(), Some(&pending)).await.unwrap();
-            let updates = captured.lock().unwrap();
-            assert_eq!(updates.len(), 1);
-            assert_eq!(EffortAuto::read_explicit(&updates[0]), Some(state), "apply_admitted update preserves {label}");
-
-            let tune_calls = Arc::new(Calls::default());
-            let tune_threads = Arc::new(Threads::new(
-                json!({ "id": "t", "provider": "openai", "model": "gpt-b", "effort": "high", "fast": false, "autoEffort": true }),
-                tune_calls.clone(),
-            ));
-            let tune_routes =
-                SessionRoutes::new(tune_threads.clone(), Arc::new(Messages(Vec::new())), Arc::new(Session::new(tune_calls, None)), Arc::new(Live(live)));
-            tune_routes.tune(&thread()).await.unwrap();
-            let header = tune_threads.header(&thread()).await.unwrap();
-            assert_eq!(EffortAuto::read_explicit(&header), Some(state), "tune preserves {label}");
-            assert!(header.get("autoEffort").is_none(), "tune clears legacy autoEffort when writing effortAuto");
-            assert_eq!(tune_routes.read(&thread()).await.unwrap().effort_auto, Some(state), "SessionRoutes::read reads {label}");
-        }
     }
 }

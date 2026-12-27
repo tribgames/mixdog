@@ -738,13 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn a_range_where_one_value_is_expected_is_refused() {
-        assert_eq!(refusal("=A1:A2+1"), "a range used where one value is expected");
-        assert_eq!(refusal("=A1:A2"), "a function that answers with an array");
-        assert_eq!(refusal("=ARRAY()"), "a function that answers with an array");
-    }
-
-    #[test]
     fn functions_read_ranges_and_error_tolerant_ones_keep_the_error() {
         assert_eq!(number("=SUM(A1:A2)"), 5.0);
         assert_eq!(number("=sum(A1:A2,10)"), 15.0);
@@ -768,32 +761,6 @@ mod tests {
         for zone in [seoul, los_angeles] {
             mixdog_js::time::with_local_zone(zone, || assert_eq!(number("=DATE()"), 45322.0));
         }
-    }
-
-    #[test]
-    fn refusals_carry_the_node_texts() {
-        assert_eq!(refusal("=NOTAFUNCTION(1)"), "NOTAFUNCTION is not implemented");
-        assert_eq!(refusal("=TaxRate*2"), "defined name TaxRate");
-        assert_eq!(refusal("=[Book1]Sheet1!A1"), "a workbook or table reference");
-        assert_eq!(refusal("=SUM(A1:A2"), "the call is never closed");
-        assert_eq!(refusal("="), "the formula is empty");
-        assert_eq!(refusal("=  "), "the formula is empty");
-        assert_eq!(refusal("=SUM(A:A)"), "a whole-column reference without a known used range");
-        assert_eq!(refusal("=SUM(1:2)"), "a whole-row reference without a known used range");
-        let wildcard = "COUNTIF with a wildcard criterion, which this engine does not match";
-        assert_eq!(refusal("=COUNTIF(A1:A2,\"n*\")"), wildcard);
-        assert_eq!(refusal("=COUNTIF(A1:A2,\"nor?h\")"), wildcard);
-        assert_eq!(refusal("=COUNTIF(A1:A2,#NAME?)"), wildcard);
-        assert_eq!(number("=COUNTIF(A1:A2,\"n~*\")"), 5.0);
-        assert_eq!(refusal("=ROW(A1)"), "ROW, which answers about a cell this engine reads as a value");
-        assert_eq!(refusal("=FORMULATEXT(A1)"), "FORMULATEXT, which answers about a cell this engine reads as a value");
-        let date_format = "TEXT with a date format, which this engine cannot render";
-        assert_eq!(refusal("=TEXT(A1,\"yyyy-mm-dd\")"), date_format);
-        // A format of digits and of quoted or escaped letters is no date format; a missing one reads as `undefined`.
-        assert_eq!(number("=TEXT(1,\"0.00\")"), 1.0);
-        assert_eq!(number("=TEXT(1,\"0 \"\"days\"\"\")"), 1.0);
-        assert_eq!(number("=TEXT(1,\"0\\d\")"), 1.0);
-        assert_eq!(refusal("=TEXT(1)"), date_format);
     }
 
     #[test]

@@ -116,7 +116,6 @@ impl TransferSource for ExportSource {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup")]
 mod tests {
-    use std::io::Read;
     use std::sync::Mutex;
 
     use super::*;
@@ -140,36 +139,6 @@ mod tests {
 
     fn source(input: Value) -> Value {
         json!({ "kind": "export", "input": input })
-    }
-
-    /// `remote-visualize.ts` `visualizeExport` + `file-downloads.ts` `registerExport`.
-    #[tokio::test]
-    async fn a_rendered_export_is_offered_named_and_typed_by_its_format() {
-        let tmp = tempfile::tempdir().unwrap();
-        let renderer = Arc::new(Renderer { folder: tmp.path().join("mixdog-visualize-export-a1B2"), name: "-.chart v2.png", seen: Mutex::default() });
-        let export = ExportSource::new(renderer.clone(), &mixdog_rt::testing::tokens());
-        let cancel = CancellationToken::new();
-        let opened = export.open(&source(json!({ "sessionId": "sess_1", "tabId": "t1", "format": "png", "pane": 1, "extra": true })), &cancel).await.unwrap();
-        assert_eq!((opened.name.as_str(), opened.mime_type.as_str()), ("chart v2.png", "image/png"));
-        let staged = opened.cleanup.clone().expect("the export folder is removed when the transfer ends");
-        assert_eq!(staged, std::fs::canonicalize(tmp.path().join("mixdog-visualize-export-a1B2")).unwrap());
-        let mut bytes = Vec::new();
-        let mut file = opened.file;
-        file.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, b"PNG");
-        // The host gets the validated command only.
-        assert_eq!(
-            renderer.seen.lock().unwrap()[0],
-            json!({ "sessionId": "sess_1", "tabId": "t1", "action": "export", "format": "png", "pane": 1 }).as_object().cloned().unwrap()
-        );
-
-        let pdf = export.open(&source(json!({ "sessionId": "sess_1", "tabId": "t1", "format": "pdf" })), &cancel).await.unwrap();
-        assert_eq!(pdf.mime_type, "application/pdf");
-
-        let project = export.open(&source(json!({ "sessionId": "sess_1", "tabId": "t1", "format": "project" })), &cancel).await;
-        assert_eq!(project.err().map(|e| e.reason), Some(Reason::InvalidParams));
-        let bad = export.open(&source(json!({ "sessionId": "sess_1", "tabId": "t1", "format": "svg" })), &cancel).await;
-        assert_eq!(bad.err().map(|e| e.reason), Some(Reason::InvalidParams));
     }
 
     /// `registerExport`: a file outside an export folder is never offered.

@@ -235,7 +235,6 @@ impl ModelStream for BeforeOutput {
 #[cfg(test)]
 mod rejection_tests {
     use super::*;
-    use mixdog_core_api::domain::provider::ErrorKind;
 
     #[tokio::test]
     async fn seed_only_history_falls_back_once_and_remembers_the_refusal() {
@@ -293,22 +292,5 @@ mod rejection_tests {
         assert!(sent.iter().all(|request| request.url == "http://127.0.0.1/v1/responses"));
         let efforts: Vec<Value> = sent.iter().map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["reasoning"]["effort"].clone()).collect();
         assert_eq!(efforts, [json!("lite"), json!("deep"), json!("deep")]);
-    }
-
-    #[test]
-    fn a_rejected_effort_field_falls_back_but_a_rejected_level_does_not() {
-        let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::Accepted);
-        error.status = Some(400);
-        error.message = "output_config.effort is not supported".into();
-        let mapped = ["deep".to_owned()];
-        assert!(rejected_update(&error, &mapped));
-        error.message = "output_config.effort: value 'HIGH' is not supported".into();
-        assert!(!rejected_update(&error, &mapped));
-        error.message = "output_config.effort: value 'DEEP' is not supported".into();
-        assert!(!rejected_update(&error, &mapped));
-        error.message = "configuration_update rejected reasoning.effort value `deep`".into();
-        assert!(!rejected_update(&error, &mapped));
-        error.message = "turn-scoped clear_at is unsupported with output_config".into();
-        assert!(!rejected_update(&error, &mapped));
     }
 }

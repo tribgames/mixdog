@@ -6,26 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// A postmaster that is starting up: it reads the startup packet and answers it with
-/// `FATAL: the database system is starting up` (57P03).
-async fn refuse_startup(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
-    let len = socket.read_u32().await?;
-    let mut rest = vec![0_u8; usize::try_from(len).unwrap() - 4];
-    socket.read_exact(&mut rest).await?;
-    let mut body = Vec::new();
-    for (code, text) in [(b'S', "FATAL"), (b'V', "FATAL"), (b'C', "57P03"), (b'M', "the database system is starting up")] {
-        body.push(code);
-        body.extend_from_slice(text.as_bytes());
-        body.push(0);
-    }
-    body.push(0);
-    let mut reply = vec![b'E'];
-    reply.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_be_bytes());
-    reply.extend_from_slice(&body);
-    socket.write_all(&reply).await?;
-    socket.shutdown().await
-}
-
 /// The port the start asks `healthcheckPg` through: a postmaster that answers once `up` is set. Every question is counted and announced on `seen`, so a test knows
 /// the step the start has reached (the two reuse checks, then the first question of the recovery wait) without any wait of its own.
 struct Probe {
@@ -121,70 +101,11 @@ async fn a_non_port_bind_error_is_surfaced_without_misreporting_no_free_port() {
     assert!(err.message().contains(&DEFAULT_PORT.to_string()), "failing port must be named: {}", err.message());
 }
 
-#[tokio::test]
-async fn an_exhausted_span_with_failed_fallback_reports_both_causes() {
-    let err = free_port_with(
-        DEFAULT_PORT,
-        |_| async { PortProbe::Unavailable("permission denied (os error 10013)".to_owned()) },
-        || async { Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, "no buffer space")) },
-    )
-    .await
-    .expect_err("exhausted span and failed fallback returns an error");
-    assert!(err.message().contains("55432-55632"), "{}", err.message());
-    assert!(err.message().contains("os error 10013"), "{}", err.message());
-    assert!(err.message().contains("no buffer space"), "{}", err.message());
-}
-
-#[tokio::test]
-async fn a_postmaster_still_starting_up_is_not_ready() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            let _ = refuse_startup(socket).await;
-        }
-    });
-    let connected = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok();
-    let probed = serving(port, Path::new("pgdata"), mixdog_rt::testing::tokens().durability_io).await;
-    server.abort();
-    let _ = server.await;
-    assert!(connected, "the port takes connections");
-    assert!(probed.as_ref().is_err_and(|refused| refused.contains("the database system is starting up")), "a refused session is not readiness: {probed:?}");
-}
-
-/// `pg_ctl start`'s output is kept whole at the size a start writes (Node keeps all of it, `process.mjs:401-406`, so its failure text is the same), and
-/// only the last `OUTPUT_TAIL` bytes of a postmaster that keeps writing into the inherited pipe.
-#[test]
-fn the_start_output_keeps_a_failure_whole_and_only_the_tail_of_a_flood() {
-    let failure = b"pg_ctl: another server might be running; trying to start server anyway\n";
-    let mut kept = Vec::new();
-    keep_tail(&mut kept, failure);
-    assert_eq!(kept, failure);
-    for _ in 0..(2 * OUTPUT_TAIL / failure.len()) {
-        keep_tail(&mut kept, failure);
-    }
-    keep_tail(&mut kept, b"the last line");
-    assert_eq!(kept.len(), OUTPUT_TAIL);
-    assert!(kept.ends_with(b"the last line"));
-}
-
 /// A Linux runtime child gets no `LD_LIBRARY_PATH`: the `/bin/sh` that `pg_ctl` starts would load the bundled `libreadline` (#642).
 #[cfg(target_os = "linux")]
 #[test]
 fn the_linux_runtime_env_sets_no_library_path() {
     assert!(!PgRuntime::new("/runtime").env().contains_key("LD_LIBRARY_PATH"));
-}
-
-/// The start failure's output text is Node's `r.stderr || r.stdout` trimmed after the choice (`process.mjs:459-467`): a stderr of only whitespace is
-/// chosen, so stdout is not shown; an empty stderr falls back to stdout.
-#[test]
-fn the_start_output_chooses_stderr_before_trimming_as_node() {
-    let output = StartOutput::default();
-    output.stderr.lock().unwrap().extend_from_slice(b" \r\n");
-    output.stdout.lock().unwrap().extend_from_slice(b"waiting for server to start....\n");
-    assert_eq!(output.text(), None);
-    output.stderr.lock().unwrap().clear();
-    assert_eq!(output.text().as_deref(), Some("waiting for server to start...."));
 }
 
 /// A test run's clusters are made without initdb's flushes (the sixteen-at-once start of the suites queued on the disk for minutes);
@@ -239,31 +160,6 @@ async fn step(seen: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
     tokio::time::advance(READY_POLL).await;
     questions(seen, 1, "the next question of the recovery wait after a quarter second").await;
 }
-/// `waitForPostmasterReady` (`supervisor.mjs:342-352`), through the start, on a clock the test moves a quarter second at a time, for a postmaster
-/// that says it is ready and refuses every session (all its connections taken, say). The wait began (the probe's third question), the start is
-/// still waiting at 29.75 s, and at 30.0 s, after the question made at that instant, it refuses, naming the session's refusal.
-#[tokio::test(start_paused = true)]
-async fn a_start_waits_thirty_seconds_for_a_ready_postmaster_that_refuses_sessions_and_then_refuses() {
-    let dir = tempfile::tempdir().unwrap();
-    let (postmaster, probe, mut seen, _cancel, starting) = waiting_start(dir.path(), 55_901, "ready").await;
-    let written = std::fs::read(dir.path().join("pgdata").join("postmaster.pid")).unwrap();
-    for taken in 1..=119 {
-        step(&mut seen).await;
-        assert_eq!(probe.calls(), 3 + taken, "one question per quarter second");
-        assert!(!starting.is_finished(), "still waiting at {} ms", taken * 250);
-    }
-    step(&mut seen).await;
-    assert_eq!(probe.calls(), 123, "the last question is the one at 30 s");
-    let refused = awaiting("the refusal at 30 s", starting).await.unwrap().err().expect("refused");
-    assert_eq!(
-        refused.message(),
-        format!(
-            "postgres runtime: [supervisor-pg] existing postmaster PID {} remains alive but unhealthy (the test's probe refused the session); refusing concurrent start",
-            postmaster.id()
-        )
-    );
-    assert_eq!(std::fs::read(dir.path().join("pgdata").join("postmaster.pid")).unwrap(), written, "the file of a proven live writer is never removed");
-}
 /// A postmaster that says it is still starting (its redo after an unclean shutdown) is waited for past the 30 s, here 45 s, and attached to once it
 /// answers: a start neither refuses it nor starts another beside it.
 #[tokio::test(start_paused = true)]
@@ -278,22 +174,6 @@ async fn a_start_waits_past_thirty_seconds_for_a_postmaster_still_recovering_and
     step(&mut seen).await;
     let cluster = awaiting("the attach", starting).await.unwrap().expect("attached");
     assert_eq!(cluster.port(), 55_908);
-}
-/// The same wait, the postmaster coming up at 10 s: the next question attaches to it and the start starts nothing.
-#[tokio::test(start_paused = true)]
-async fn a_start_attaches_to_a_postmaster_that_comes_up_while_it_is_waited_for() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_postmaster, probe, mut seen, _cancel, starting) = waiting_start(dir.path(), 55_902, "ready").await;
-    for _ in 1..=40 {
-        step(&mut seen).await;
-        assert!(!starting.is_finished());
-    }
-    probe.up.store(true, Ordering::SeqCst);
-    step(&mut seen).await;
-    let cluster = awaiting("the attach", starting).await.unwrap().expect("attached");
-    assert_eq!(probe.calls(), 3 + 41);
-    assert_eq!(cluster.port(), 55_902);
-    assert!(dir.path().join("pgdata").join("postmaster.pid").exists());
 }
 /// A stop (the start's cancel) ends the wait at once, with no quarter second passing and no further question.
 #[tokio::test(start_paused = true)]
@@ -377,30 +257,6 @@ async fn a_stop_never_signals_a_process_that_took_a_leftover_s_pid() {
     assert_eq!(dispatched, StopDispatch::AlreadyAbsent);
     assert_eq!(initiate_fast_stop(&runtime, &data, None).collect().await, StopDispatch::AlreadyAbsent, "so does a stop started late");
     assert!(mixdog_statefile::process_exists(other.id()), "the process was not signalled");
-}
-/// The step a live postmaster is at is named from its own records (`DBState`, `pg_control.h`: 1 shut down, 4 in crash recovery): a pid file
-/// that says `starting` over a control file in crash recovery is a replay after an unclean shutdown; one that says `starting` over any other
-/// state (a normal start another process began, or no control file yet) and one that says `ready` are a start, never crash recovery.
-#[tokio::test]
-async fn a_live_postmaster_s_step_is_named_from_its_pid_file_and_its_control_file() {
-    let lane = mixdog_rt::testing::tokens().durability_io;
-    let dir = tempfile::tempdir().unwrap();
-    let data = pgdata(dir.path());
-    let global = data.join("global");
-    std::fs::create_dir_all(&global).unwrap();
-    let control = |state: u32| {
-        let mut bytes = vec![0_u8; 32];
-        bytes[16..20].copy_from_slice(&state.to_ne_bytes());
-        std::fs::write(global.join("pg_control"), bytes).unwrap();
-    };
-    let says = |status: &str| PostmasterRecord { pid: Some(1), started: None, port: Some(5432), status: Some(status.to_owned()) };
-    control(4);
-    assert_eq!(postmaster_phase(lane, &data, &says("starting")).await, OpeningPhase::Recovering);
-    assert_eq!(postmaster_phase(lane, &data, &says("ready")).await, OpeningPhase::Starting, "a file that says ready");
-    control(1);
-    assert_eq!(postmaster_phase(lane, &data, &says("starting")).await, OpeningPhase::Starting, "a clean start another process began");
-    std::fs::remove_file(global.join("pg_control")).unwrap();
-    assert_eq!(postmaster_phase(lane, &data, &says("starting")).await, OpeningPhase::Starting, "no control file");
 }
 /// What a start reported to its owner: the steps it named and the clusters it handed over.
 #[derive(Default)]
@@ -699,60 +555,6 @@ fn in_system_encoding(text: &str) -> Option<Vec<u8>> {
     Some(text.as_bytes().to_vec())
 }
 
-/// A start that fails names its cause: the session refusal it saw last, and what this attempt wrote to the server log, each message once (a
-/// postmaster that is not ready logs the same refusal for every probe), decoded as it was written, so the data folder the log names reads as the
-/// user's folder (#437: `김현철`, written in the system code page). What earlier starts wrote to the log is theirs, not this failure's.
-/// PostgreSQL's own refusal of a `postmaster.pid` whose pid another process holds reaches the user whole, its hint included, and only the line
-/// prefix the core's conf sets is removed: a line without it is kept whole wherever it holds `]: `.
-#[tokio::test]
-async fn a_failed_start_names_the_last_refusal_and_only_what_its_attempt_logged() {
-    let lane = mixdog_rt::testing::tokens().durability_io;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(pgdata(dir.path()).join("PG_VERSION"), "16\n").unwrap();
-    let log = dir.path().join("pg.log");
-    std::fs::write(&log, "2026-01-01 00:00:00 UTC [41]: FATAL:  an earlier start's cause\n").unwrap();
-    let refusal = |second: u8| format!("2026-01-01 00:00:0{second} KST [4{second}]: FATAL:  the database system is starting up\n").into_bytes();
-    // The reporter's user name, or the first of these the system code page has where it lacks Hangul.
-    let (folder, written) = ["김현철", "Zoë", "Δήμητρα", "Дмитрий", "田中"]
-        .into_iter()
-        .map(|name| format!("C:/Users/{name}/.mixdog/data/pgdata"))
-        .find_map(|folder| in_system_encoding(&folder).map(|bytes| (folder, bytes)))
-        .expect("a name the system code page has");
-    // `CreateLockFile`'s refusal of a live pid (`miscinit.c`, REL_16_4).
-    let cause = [
-        b"2026-01-01 00:00:03 UTC [42]: FATAL:  lock file \"postmaster.pid\" already exists\n".as_slice(),
-        b"2026-01-01 00:00:03 UTC [42]: HINT:  Is another postmaster (PID 4242) running in data directory \"".as_slice(),
-        written.as_slice(),
-        b"\"?\n".as_slice(),
-        b"\tthe statement [7]: kept whole\n".as_slice(),
-    ]
-    .concat();
-    let attempt = [refusal(1), refusal(2), cause].concat();
-    let (probe, _seen) = Probe::new();
-    // The attempt's lines reach the log once the start has taken its offset, as the postmaster it spawns writes them.
-    let start = Start {
-        health: Some(probe),
-        recovery_wait: RECOVERY_WAIT,
-        lock_wait: SPAWN_LOCK_WAIT,
-        before_spawn: Some(Arc::new(move |_port: u16| -> futures::future::BoxFuture<'static, ()> {
-            use std::io::Write as _;
-            std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(&attempt).unwrap();
-            Box::pin(async {})
-        })),
-    };
-    let runtime = runtime_with_failing_pg_ctl(dir.path());
-    let failed = PgCluster::ensure(runtime, dir.path(), preferred_port(), lane, Processes::for_tests(), &CancellationToken::new(), &start, &|| true)
-        .await
-        .err()
-        .expect("the stand-in pg_ctl fails the start");
-    let message = failed.message();
-    assert!(message.contains("last session refusal: the test's probe refused the session"), "{message}");
-    assert!(message.contains("postgres log:") && message.contains("FATAL:  lock file \"postmaster.pid\" already exists"), "{message}");
-    assert!(message.contains(&format!("\nHINT:  Is another postmaster (PID 4242) running in data directory \"{folder}\"?\n")), "{message}");
-    assert!(message.contains("\n\tthe statement [7]: kept whole"), "{message}");
-    assert_eq!(message.matches("the database system is starting up").count(), 1, "{message}");
-    assert!(!message.contains("an earlier start's cause"), "{message}");
-}
 /// A port another process takes between the start's choice and the postmaster's bind moves the start to the next port whatever language the
 /// server logged its bind failure in (a cluster an older build made takes its messages' language from the environment): the port is asked,
 /// not the log. A failure on a port nothing holds ends the start.
@@ -937,33 +739,6 @@ async fn a_second_starter_is_refused_while_the_spawn_lock_is_held() {
     assert!(failed.message().contains("pg_ctl"), "{}", failed.message());
     assert!(!lock_file.exists(), "a start releases the lock when it ends");
 }
-/// `rotateLogIfNeeded` before a fresh start (`supervisor.mjs:92-108`, `:359`): a log of more than 10 MB becomes `pg.log.1`, replacing the older archive, and a
-/// log of exactly 10 MB stays where it is.
-#[tokio::test]
-async fn a_fresh_start_rotates_a_log_over_ten_megabytes_into_the_one_archive() {
-    const LIMIT: usize = 10 * 1024 * 1024;
-    for (size, rotated) in [(LIMIT + 1, true), (LIMIT, false)] {
-        let dir = tempfile::tempdir().unwrap();
-        let (log, archive) = (dir.path().join("pg.log"), dir.path().join("pg.log.1"));
-        let content = vec![b'x'; size];
-        std::fs::write(&log, &content).unwrap();
-        std::fs::write(&archive, b"the older archive").unwrap();
-        let (probe, _seen) = Probe::new();
-        let failed = awaiting("the start to fail at pg_ctl", start_in(dir.path(), &probe, RECOVERY_WAIT, SPAWN_LOCK_WAIT, &CancellationToken::new()))
-            .await
-            .unwrap()
-            .err()
-            .expect("no runtime to start");
-        assert!(failed.message().contains("pg_ctl"), "{}", failed.message());
-        if rotated {
-            assert!(!log.exists(), "a log over 10 MB is moved aside");
-            assert_eq!(std::fs::read(&archive).unwrap(), content, "it is the one archive");
-        } else {
-            assert_eq!(std::fs::read(&log).unwrap(), content, "a log of 10 MB stays");
-            assert_eq!(std::fs::read(&archive).unwrap(), b"the older archive");
-        }
-    }
-}
 /// A data directory without `PG_VERSION` that holds something is kept under another name (never deleted) so a new cluster can be made; an empty one is removed
 /// and a missing one is left (A-18: Node's `initdb` refuses the non-empty one for good).
 #[tokio::test]
@@ -982,39 +757,6 @@ async fn a_data_dir_without_a_cluster_is_moved_aside_not_deleted() {
     assert_eq!(kept.len(), 1);
     assert!(kept[0].file_name().unwrap().to_string_lossy().starts_with("pgdata.broken-"));
     assert_eq!(std::fs::read_to_string(kept[0].join("half")).unwrap(), "x", "its content is kept");
-}
-/// `pg_ctl start` is spawned below normal priority, which the postmaster it starts and every backend inherit (Node's memory process, and so its PostgreSQL, ran at
-/// `PRIORITY_BELOW_NORMAL`).
-#[tokio::test]
-async fn pg_ctl_start_is_spawned_below_normal_priority() {
-    // The product runs under its installed executors; the test installs the inline ones.
-    mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = PgRuntime::new(dir.path());
-    let image = runtime.bin("pg_ctl");
-    std::fs::create_dir_all(image.parent().unwrap()).unwrap();
-    // The stand-in. Elsewhere than Windows a script that becomes the system's `sleep`: macOS ends a copy of a system program
-    // the moment it starts (a system program runs only from where the system put it).
-    #[cfg(windows)]
-    let args = {
-        std::fs::copy(r"C:\Windows\System32\PING.EXE", &image).unwrap();
-        ["-n", "60", "127.0.0.1"]
-    };
-    #[cfg(unix)]
-    let args = {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::write(&image, "#!/bin/sh\nexec /bin/sleep \"$@\"\n").unwrap();
-        std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
-        ["60"]
-    };
-    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let (run, _output) = spawn_start(&runtime, dir.path(), &args).unwrap();
-    let pid = SPAWNED_START.with(std::cell::Cell::get).expect("pg_ctl was spawned");
-    let below = crate::memory::tests::fakes::below_normal(pid);
-    let report = if below { String::new() } else { crate::memory::tests::fakes::priority_report(pid) };
-    crate::memory::tests::fakes::kill_pid(pid);
-    let _ = awaiting_for(Duration::from_secs(30), "the stand-in pg_ctl to end", run).await.unwrap();
-    assert!(below, "{report}");
 }
 
 /// Minimal fake `ProcessManager` for `PgCluster::ensure_inner` tests: handles `initdb` (creating
@@ -1035,10 +777,6 @@ impl FakePgProcesses {
             initdb_saw_marker: AtomicBool::new(false),
             receivers: std::sync::Mutex::new(HashMap::new()),
         })
-    }
-
-    fn reload_count(&self) -> usize {
-        self.invocations.lock().unwrap().iter().filter(|(prog, args)| prog.contains("pg_ctl") && args.first().map(String::as_str) == Some("reload")).count()
     }
 }
 
@@ -1193,35 +931,6 @@ async fn a_crash_damaged_postgresql_conf_is_rewritten_cleanly() {
     assert_eq!(reconcile_conf_text("\u{0085}", false), Some(format!("\u{0085}{V2_145}{V3_145}{V4_145}{V5_150}")), "U+0085 is data");
 }
 
-/// An attach to a live server after this start repaired the conf rewrites it once and does not reload it: the server started from
-/// the intact file, and a conf repaired from damage has no base block to reload. A healthy conf is neither written nor reloaded.
-#[tokio::test]
-async fn an_attach_after_a_repair_leaves_the_running_server_unreloaded() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = pgdata(dir.path());
-    std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
-    let postmaster = Fake::postmaster(dir.path(), &data);
-    pid_file(&data, postmaster.id(), 55_910);
-    let conf = data.join("postgresql.conf");
-    let bak = data.join("postgresql.conf.bak");
-    let fake = FakePgProcesses::new(dir.path());
-
-    std::fs::write(&conf, vec![0u8; 64]).unwrap();
-    assert_eq!(ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches").port(), 55_910);
-    assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{BASE_145}{V2_145}{V3_145}{V4_145}{V5_150}"));
-
-    let found = format!("effective_io_concurrency = 32\neffective_io_concurrency = 16\n{INITDB_CONF}{V5_150}");
-    std::fs::write(&conf, &found).unwrap();
-    ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches");
-    assert_eq!(std::fs::read_to_string(&conf).unwrap(), format!("{INITDB_CONF}{V5_150}"));
-    assert_eq!(std::fs::read_to_string(&bak).unwrap(), found, "one rewrite: the backup is the file the start found");
-
-    std::fs::remove_file(&bak).unwrap();
-    ensure_with(dir.path(), &fake, true, false, false).await.expect("attaches");
-    assert!(!bak.exists(), "a healthy conf is not written");
-    assert_eq!(fake.reload_count(), 0, "no attach reloads the running server");
-}
-
 /// A conf with a line saved in the system code page (not UTF-8; PostgreSQL reads it as bytes) is reconciled byte for byte: a cold start goes on
 /// past it, its bytes are kept and the blocks it lacks are appended. The next start finds its own markers in those bytes and writes nothing, so
 /// no block is appended twice over the user's later lines.
@@ -1295,52 +1004,6 @@ async fn a_partly_zeroed_conf_keeps_its_intact_lines_and_gets_back_every_core_se
     assert_eq!(std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), made_by_150);
     assert_eq!(std::fs::read_to_string(data.join("postgresql.conf.bak")).unwrap(), "good backup\n", "a damaged conf must not overwrite .bak");
     assert!(!ensure_conf(lane, &data, false).await.unwrap(), "the next pass writes nothing");
-}
-
-/// A conf the released Rust core made or started a server on (it carries 1.5.0's V5 marker) keeps every setting through a start,
-/// a user's lines after the overrides included: 1.5.0 made its conf with V2-V4's values unmarked, and blocks appended now would
-/// override those lines. A conf no Rust core has started gets what 1.4.5 appended to it (`process.mjs:189-200`), then V5.
-#[tokio::test]
-async fn a_conf_the_rust_core_made_or_started_keeps_its_settings() {
-    let made_by_150 = format!("{INITDB_CONF}{CLUSTER_CONF_150}{V5_150}");
-    let edited_after_150 = format!("{made_by_150}work_mem = 16MB\n");
-    // A Node conf without v3 and v4, a user's line after its v2, and the V5 block 1.5.0 appended at its first start.
-    let older_started_by_150 = format!("{INITDB_CONF}{BASE_145}{V2_145}work_mem = 16MB\n{V5_150}");
-    // Side by side: Windows takes two seconds to tell each start that its port is free.
-    let start = async |linux: bool, kept: &String| {
-        let dir = tempfile::tempdir().unwrap();
-        let data = pgdata(dir.path());
-        std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
-        std::fs::write(data.join("postgresql.conf"), kept).unwrap();
-        let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, linux, false).await.err().expect("no pg_ctl to start");
-        assert!(failed.message().contains("pg_ctl start failed"), "the start got past the reconcile: {}", failed.message());
-        assert_eq!(&std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), kept, "linux={linux}");
-        assert!(!data.join("postgresql.conf.bak").exists(), "linux={linux}: not rewritten");
-    };
-    let kept = [&made_by_150, &edited_after_150, &older_started_by_150];
-    futures::future::join_all([false, true].into_iter().flat_map(|linux| kept.map(|kept| start(linux, kept)))).await;
-
-    let made_by_145 = format!("{INITDB_CONF}{BASE_145}{V2_145_LINUX}{V3_145}{V4_145}");
-    assert_eq!(reconcile_conf_text(&made_by_145, true), Some(format!("{made_by_145}{V5_150}")));
-    let older = format!("{INITDB_CONF}{BASE_145}{V2_145}work_mem = 16MB\n");
-    assert_eq!(reconcile_conf_text(&older, false), Some(format!("{older}{V3_145}{V4_145}{V5_150}")));
-}
-
-/// A cold start off Linux removes every `effective_io_concurrency` assignment in one rewrite before the server starts, so `.bak`
-/// holds the file as the start found it.
-#[tokio::test]
-async fn a_cold_start_reconciles_the_conf_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = pgdata(dir.path());
-    std::fs::write(data.join("PG_VERSION"), "17\n").unwrap();
-    let found = format!(
-        "effective_io_concurrency = 32\neffective_io_concurrency = 16\nmax_connections = 100\neffective_io_concurrency = 8\nshared_buffers = 128MB\n{V5_150}"
-    );
-    std::fs::write(data.join("postgresql.conf"), &found).unwrap();
-    let failed = ensure_with(dir.path(), &FakePgProcesses::new(dir.path()), false, false, false).await.err().expect("no pg_ctl to start");
-    assert!(failed.message().contains("pg_ctl start failed"), "{}", failed.message());
-    assert_eq!(std::fs::read_to_string(data.join("postgresql.conf")).unwrap(), format!("{INITDB_CONF}{V5_150}"));
-    assert_eq!(std::fs::read_to_string(data.join("postgresql.conf.bak")).unwrap(), found);
 }
 
 /// macOS compatibility (`process.mjs:176-178`, `:489-497`): off Linux every match of

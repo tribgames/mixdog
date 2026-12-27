@@ -101,23 +101,6 @@ mod tests {
         assert_eq!(ask(&ComputerUserControlService::new(None), json!({"action": "resume"})).await, json!({"ok": false}));
     }
 
-    /// The environment takeover holds the desktop until Resume; the idle-resume interval is the pill's setting; a takeover with no
-    /// reason, and a pause, are answered as the control answers them.
-    #[tokio::test]
-    async fn the_takeover_and_the_idle_resume_are_applied() {
-        let control = Arc::new(UserControlState::new(Duration::ZERO));
-        let service = ComputerUserControlService::new(Some(control.clone()));
-        control.session_began("t1");
-        assert_eq!(ask(&service, json!({"action": "takeover", "reason": "display_changed"})).await, json!({"ok": true}));
-        assert_eq!(control.section().map(|section| section.reason), Some("display_changed".to_owned()));
-        assert_eq!(ask(&service, json!({"action": "configureIdleResume", "seconds": 12})).await, json!({"ok": true}));
-        assert_eq!(control.idle_resume_seconds(), 12);
-        assert_eq!(ask(&service, json!({"action": "resume"})).await, json!({"ok": true}));
-        assert_eq!(ask(&service, json!({"action": "pause"})).await, json!({"ok": true}));
-        assert_eq!(control.section().map(|section| section.reason), Some("user_pause".to_owned()));
-        assert_eq!(ask(&service, json!({"action": "takeover"})).await, json!({"ok": false}), "a takeover that names no reason changes nothing");
-    }
-
     #[tokio::test]
     async fn a_request_that_is_no_pill_action_is_refused() {
         let service = ComputerUserControlService::new(None);

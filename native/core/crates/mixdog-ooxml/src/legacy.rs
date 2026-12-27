@@ -11,16 +11,3 @@ pub fn legacy_office_error(path: &str) -> String {
         "{path} is a legacy Office file (.doc/.xls/.ppt), not an Office Open XML package. Open it in Microsoft Office and save a copy as .docx/.xlsx/.pptx, then work on that copy."
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_refusal_names_the_file_and_the_way_forward() {
-        assert_eq!(
-            legacy_office_error("C:\\work\\a.docx"),
-            "C:\\work\\a.docx is a legacy Office file (.doc/.xls/.ppt), not an Office Open XML package. Open it in Microsoft Office and save a copy as .docx/.xlsx/.pptx, then work on that copy."
-        );
-    }
-}

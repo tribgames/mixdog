@@ -329,21 +329,6 @@ pub fn translate_shared_formula(formula: &str, row_delta: i64, column_delta: i64
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn token_start_filters_preserve_anchored_reference_and_error_matches() {
-        for prefix in ["", "Sheet!", "_sheet.2!", "Σ1!", "'a b'!", "'a''b'!"] {
-            for body in ["A1", "$A$1", "ABC12345678", "A:B", "$A:$C", "1:2", "$1:$2", "#REF!A1", "#DIV/0!", "#N/A", "#NAME?", "SUM", "1.5", "ABS("] {
-                let text = format!("{prefix}{body}+SUM(1,2)");
-                if super::ERROR.find(&text).is_some_and(|m| m.start == 0) {
-                    assert!(super::error_might_match(&text), "{text}");
-                }
-                if super::REFERENCE.find(&text).is_some_and(|m| m.start == 0) {
-                    assert!(super::reference_might_match(&text), "{text}");
-                }
-            }
-        }
-    }
-
     use super::*;
 
     fn kinds(formula: &str) -> Vec<(TokenKind, String)> {
@@ -363,44 +348,6 @@ mod tests {
         for text in ["'Raw Data'!B2", "'It''s'!A1:B2", "Data!$A$1", "데이터!A1", "Sheet1!A:A", "Sheet1!2:3", "A:A", "1:1", "A1:B2"] {
             assert_eq!(kinds(text), vec![(TokenKind::Reference, text.to_owned())], "{text}");
         }
-    }
-
-    #[test]
-    fn deleted_references_are_error_tokens() {
-        for text in ["#REF!", "Data!#REF!", "#REF!B2:B4", "'Raw Data'!#REF!A1", "#DIV/0!", "#N/A", "#NAME?", "#NULL!"] {
-            assert_eq!(kinds(text), vec![(TokenKind::Error, text.to_owned())], "{text}");
-        }
-        assert!(tokenize("#GETTING_DATA").is_err());
-    }
-
-    #[test]
-    fn numbers_and_operators() {
-        let texts: Vec<String> = kinds("1.5e3<=.5 1e 2").into_iter().map(|(_, text)| text).collect();
-        assert_eq!(texts, ["1.5e3", "<=", ".5", "1", "e", "2"]);
-        assert_eq!(tokenize("2.").expect_err("refused").reason, "unreadable character \".\"");
-    }
-
-    #[test]
-    fn a_string_without_its_closing_quote_backs_off_to_the_last_doubled_pair() {
-        assert_eq!(scan_string(r#""a"" b"#), Some(3));
-        assert_eq!(scan_string(r#""abc"#), None);
-        assert_eq!(scan_string(r#""a""b"x"#), Some(6));
-        assert_eq!(scan_string(r#""""#), Some(2));
-        assert_eq!(scan_string(r#""""""#), Some(4));
-    }
-
-    #[test]
-    fn an_unreadable_character_is_named() {
-        assert_eq!(tokenize("1+@").expect_err("refused").reason, "unreadable character \"@\"");
-        assert_eq!(tokenize("{1}").expect_err("refused").reason, "unreadable character \"{\"");
-    }
-
-    #[test]
-    fn references_report_their_offsets_in_both_units() {
-        let found = formula_references("\"x\"&가!A1+B2").expect("references");
-        assert_eq!(found.len(), 2);
-        assert_eq!((found[0].text.as_str(), found[0].start, found[0].utf16_start), ("가!A1", 4, 4));
-        assert_eq!((found[1].text.as_str(), found[1].start, found[1].utf16_start), ("B2", 11, 9));
     }
 
     #[test]

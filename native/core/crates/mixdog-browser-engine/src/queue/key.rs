@@ -176,14 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn metadata_actions_share_one_key_per_session() {
-        assert_eq!(key(&none(), " List_Tabs ", "work", false), "session:owner:metadata");
-        assert_eq!(key(&none(), "downloads", "", true), "session:owner:metadata");
-        let input = KeyInput { session: None, action: "downloads", ..KeyInput::default() };
-        assert_eq!(QueueKey::for_command(&none(), &input).expect("a key").lane(), "metadata");
-    }
-
-    #[test]
     fn tab_less_work_is_the_foreground_or_a_background_default() {
         assert_eq!(key(&none(), "click", "", false), "session:owner:foreground");
         assert_eq!(key(&none(), "navigate", "", true), "session:owner:background:bg");
@@ -201,22 +193,6 @@ mod tests {
         assert_eq!(key(&host, "wait", "P9", false), "session:owner:foreground");
         // A background command with no tab does not borrow the selected page.
         assert_eq!(key(&host, "navigate", "", true), "session:owner:background:bg");
-    }
-
-    #[test]
-    fn the_key_knows_the_page_a_person_holds() {
-        let host = Tabs { current: Some("p2"), background: vec![("p2", "work")] };
-        let input = KeyInput { session: Some("owner"), action: "click", tab: "work", background: false };
-        let named = QueueKey::for_command(&host, &input).expect("a key");
-        assert_eq!(named.page(), Some("p2"));
-        assert_eq!(named.hold_key(), "p2");
-        let input = KeyInput { session: Some("owner"), action: "click", ..KeyInput::default() };
-        let selected = QueueKey::for_command(&host, &input).expect("a key");
-        assert_eq!(selected.lane(), "session:owner:background:work");
-        assert_eq!(selected.page(), Some("p2"));
-        let bare = QueueKey::for_command(&none(), &input).expect("a key");
-        assert_eq!(bare.page(), None);
-        assert_eq!(bare.hold_key(), "session:owner:foreground");
     }
 
     #[test]

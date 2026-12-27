@@ -441,11 +441,6 @@ pub fn provider_available(name: &str, client_mode: bool, stored_developer: &Valu
     client_mode || developer_option_for_provider(name).is_none_or(|id| developer_option_enabled(id, stored_developer))
 }
 
-/// `providerUnavailableError(name)`'s message.
-pub fn provider_unavailable_message(name: &str) -> String {
-    format!("Provider \"{name}\" is disabled: its Developer option was switched off before the request was sent.")
-}
-
 // hydration
 
 /// The facts row hydration reads from the model capabilities, the effort ladder, the effort

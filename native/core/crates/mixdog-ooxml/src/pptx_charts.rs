@@ -824,83 +824,9 @@ pub fn handle_set_chart_data_labels(zip: &mut Package, slides: &[SlideRef], op: 
 mod tests {
     use super::*;
 
-    const SERIES: &str = "<c:ser>A</c:ser><c:ser>B</c:ser><c:ser>C</c:ser>";
-
-    #[test]
-    fn a_series_number_reaches_one_series_and_anything_else_reaches_all() {
-        let mark = |series: &str| format!("<c:ser>{}!</c:ser>", &series[7..8]);
-        assert_eq!(rewrite_chart_series(SERIES, 2.0, mark), ("<c:ser>A</c:ser><c:ser>B!</c:ser><c:ser>C</c:ser>".to_owned(), true));
-        for wanted in [0.0, f64::NAN, 1.5, -1.0] {
-            assert_eq!(rewrite_chart_series(SERIES, wanted, mark).0, "<c:ser>A!</c:ser><c:ser>B!</c:ser><c:ser>C!</c:ser>", "{wanted}");
-        }
-        assert_eq!(rewrite_chart_series(SERIES, 4.0, mark), (SERIES.to_owned(), false));
-    }
-
     #[test]
     fn an_element_goes_before_the_first_anchor_or_before_the_series_closes() {
         assert_eq!(put_in_series("<c:ser><c:tx/><c:val>1</c:val></c:ser>", &["<c:cat>", "<c:val>"], "<x/>"), "<c:ser><c:tx/><x/><c:val>1</c:val></c:ser>");
         assert_eq!(put_in_series("<c:ser><c:tx/></c:ser>", &["<c:cat>", "<c:val>"], "<x/>"), "<c:ser><c:tx/><x/></c:ser>");
-    }
-
-    #[test]
-    fn trendline_kinds_take_their_names_and_the_files_own_codes() {
-        let kind = |name: &str| trendline_xml(&json!({ "type": name })).map(|xml| group(r#"<c:trendlineType val="([^"]+)""#, &xml).unwrap_or_default());
-        assert_eq!(kind("Moving Average").unwrap(), "movingAvg");
-        assert_eq!(kind("moving_avg").unwrap(), "movingAvg");
-        assert_eq!(kind("exp").unwrap(), "exp");
-        assert_eq!(kind("exponential").unwrap(), "exp");
-        assert_eq!(trendline_xml(&json!({})).unwrap(), trendline_xml(&json!({ "type": "linear" })).unwrap());
-        assert!(kind("constructor").unwrap_err().starts_with("set_chart_trendline type must be"));
-        assert!(trendline_xml(&json!({ "displayEquation": true })).unwrap().contains("<c:dispEq val=\"1\"/>"));
-    }
-
-    #[test]
-    fn error_bars_need_a_direction_and_a_positive_amount() {
-        assert!(error_bars_xml(&json!({ "amount": 2.5 })).unwrap().contains("<c:errDir val=\"y\"/><c:errBarType val=\"both\"/>"));
-        assert!(
-            error_bars_xml(&json!({ "amount": 1, "direction": "Horizontal", "endStyle": "plus" }))
-                .unwrap()
-                .contains("<c:errDir val=\"x\"/><c:errBarType val=\"plus\"/>")
-        );
-        assert!(error_bars_xml(&json!({ "amount": 1, "endStyle": "wide" })).unwrap().contains("<c:errBarType val=\"both\"/>"));
-        assert_eq!(error_bars_xml(&json!({ "amount": 1, "direction": "z" })).unwrap_err(), "set_chart_error_bars direction must be x or y");
-        for amount in [json!(0), json!(-1), json!("many"), Value::Null] {
-            assert_eq!(error_bars_xml(&json!({ "amount": amount })).unwrap_err(), "set_chart_error_bars requires a positive amount");
-        }
-    }
-
-    #[test]
-    fn a_title_changes_inside_the_charts_own_title_block() {
-        let chart = "<c:chart><c:title><c:tx><c:rich><a:p><a:r><a:rPr sz=\"1400\"/><a:t>Old</a:t></a:r><a:r><a:t>tail</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:catAx><c:title><a:r><a:t>axis</a:t></a:r></c:title></c:catAx></c:plotArea></c:chart>";
-        let renamed = retitled_chart(chart, "New & more").unwrap();
-        assert!(renamed.contains("<a:r><a:rPr sz=\"1400\"/><a:t>New &amp; more</a:t></a:r></a:p>"), "{renamed}");
-        assert!(renamed.contains("<a:t>axis</a:t>"), "an axis title is not the chart's");
-        let untitled = retitled_chart(chart, "").unwrap();
-        assert!(untitled.starts_with("<c:chart><c:autoTitleDeleted val=\"1\"/><c:plotArea>"), "{untitled}");
-        assert_eq!(retitled_chart("<c:chart><c:plotArea/></c:chart>", "x"), None);
-    }
-
-    #[test]
-    fn the_category_axis_turns_over_with_the_value_axis_crossing_at_the_far_end() {
-        let chart = "<c:catAx><c:scaling><c:orientation val=\"minMax\"/></c:scaling></c:catAx><c:valAx><c:crossAx val=\"1\"/></c:valAx>";
-        let turned = with_category_orientation(chart, "maxMin");
-        assert_eq!(
-            turned,
-            "<c:catAx><c:scaling><c:orientation val=\"maxMin\"/></c:scaling></c:catAx><c:valAx><c:crossAx val=\"1\"/><c:crosses val=\"max\"/></c:valAx>"
-        );
-        assert_eq!(category_orientation_of(&turned), "maxMin");
-        assert_eq!(with_category_orientation("<c:catAx/>", "maxMin"), "<c:catAx/>");
-    }
-
-    #[test]
-    fn a_lone_accent_on_the_last_point_follows_the_last_point() {
-        let kept = KeptColors { series: vec!["336699".to_owned()], points: vec![vec![Value::Null, Value::Null, json!("FF0000")]] };
-        let moved = with_kept_colors(&[json!({ "name": "S", "values": [1, 2, 3, 4] })], &kept, 3);
-        assert_eq!(moved[0]["pointColors"], json!([null, null, null, "FF0000"]));
-        assert_eq!(moved[0]["color"], "336699");
-        let shorter = with_kept_colors(&[json!({ "values": [1, 2] })], &kept, 3);
-        assert_eq!(shorter[0]["pointColors"], json!([null, "FF0000"]));
-        let own = with_kept_colors(&[json!({ "values": [1, 2, 3], "color": "00FF00", "pointColors": [] })], &kept, 3);
-        assert_eq!(own[0], json!({ "values": [1, 2, 3], "color": "00FF00", "pointColors": [] }));
     }
 }

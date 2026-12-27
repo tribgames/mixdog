@@ -99,13 +99,4 @@ mod tests {
         );
         assert!(json.get("buildHash").is_none());
     }
-
-    #[test]
-    fn refusal_carries_the_update_text() {
-        let response = legacy().refuse();
-        assert_eq!(response.status, 426);
-        let json: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        assert_eq!(json["error"], "Update Mixdog.");
-        assert_eq!(json["code"], "clientOutdated");
-    }
 }

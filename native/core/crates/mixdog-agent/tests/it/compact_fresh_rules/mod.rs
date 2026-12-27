@@ -40,7 +40,6 @@ use mixdog_agent::compact::image::ImageCodec;
 use mixdog_agent::compact::image::ImageSize;
 use mixdog_agent::compact::image::ToolImageCompactor;
 use mixdog_agent::compact::image::superseding_metadata_text;
-use mixdog_agent::compact::image::target_dimensions;
 use mixdog_agent::compact::pressure::Archived;
 use mixdog_agent::compact::pressure::Books;
 use mixdog_agent::compact::pressure::CommitInput;
@@ -499,50 +498,6 @@ fn request(messages: &[AgentMessage], require_reduction: bool) -> CompactRequest
         tail_reminder: None,
         spent: None,
     }
-}
-
-struct LinkedToolSkill(Mutex<Vec<String>>);
-
-#[async_trait]
-impl mixdog_agent::compact::skills::CurrentSkills for LinkedToolSkill {
-    async fn resolve(&self, _: &str, _: bool) -> Result<Option<mixdog_agent::compact::skills::CurrentSkill>, String> {
-        use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult};
-        Ok(Some(CurrentSkill {
-            body: "<skill>\n<name>alpha</name>\nUse the linked tool.\n</skill>".to_owned(),
-            result: Some(CurrentSkillResult {
-                summary: "Loaded skill: alpha".to_owned(),
-                native: Some(json!({
-                    "provider": "openai", "toolReferences": ["linked"],
-                    "openaiTools": [{
-                        "name": "linked", "type": "function", "defer_loading": true,
-                        "description": "long schema documentation ".repeat(10_000)
-                    }]
-                })),
-            }),
-        }))
-    }
-    async fn activate(&self, name: &str, _: &str) -> Result<(), String> {
-        self.0.lock().unwrap().push(name.to_owned());
-        Ok(())
-    }
-}
-
-fn linked_tool_compactor() -> (FreshCompactor, Arc<LinkedToolSkill>) {
-    let skills = Arc::new(LinkedToolSkill(Mutex::new(Vec::new())));
-    let mut compactor = compactor(None);
-    Arc::get_mut(&mut compactor.parts).unwrap().skills = Some(skills.clone());
-    (compactor, skills)
-}
-
-fn with_ids(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
-    messages
-        .into_iter()
-        .enumerate()
-        .map(|(n, mut m)| {
-            m.message_id = Some(format!("m{n}"));
-            m
-        })
-        .collect()
 }
 
 static NULL: Value = Value::Null;

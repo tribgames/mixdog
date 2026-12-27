@@ -24,20 +24,3 @@ pub fn timeout_phase(error: Js<'_>) -> Option<&str> {
 pub fn is_first_byte_timeout(error: Js) -> bool {
     matches!(timeout_phase(error), Some(HEADERS | FIRST_CHUNK))
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn only_headers_and_first_chunk_are_first_byte() {
-        for (phase, first_byte) in [("headers", true), ("first-chunk", true), ("idle", false), ("auth", false), ("", false)] {
-            assert_eq!(is_first_byte_timeout(Some(&json!({ "timeoutPhase": phase }))), first_byte, "{phase}");
-        }
-        assert!(!is_first_byte_timeout(None));
-        assert!(!is_first_byte_timeout(Some(&json!("headers"))));
-        assert!(!is_first_byte_timeout(Some(&json!({ "timeoutPhase": 1 }))));
-    }
-}

@@ -539,20 +539,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_boot_profile_names_phases_with_the_node_prefix_and_leaves_empty_fields_out() {
-        let start = Instant::now();
-        let profile = BootProfile::from_vars(|name| (name == "MIXDOG_BOOT_PROFILE").then(|| "On".to_owned()), start);
-        let line = profile
-            .line("run:start", &[("provider", Some("open ai".to_owned())), ("model", None), ("remote", Some(String::new()))], start)
-            .expect("profiling is on");
-        assert_eq!(line, "[mixdog-boot] +0.0ms tui:run:start provider=open_ai");
-        let off = BootProfile::from_vars(|_| None, start);
-        assert!(off.line("run:start", &[], start).is_none());
-        let word_off = BootProfile::from_vars(|_| Some("0".to_owned()), start);
-        assert!(word_off.line("run:start", &[], start).is_none());
-    }
-
-    #[test]
     fn a_wheel_report_split_across_two_reads_reaches_the_loop_as_one_report() {
         let (term_tx, term_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();

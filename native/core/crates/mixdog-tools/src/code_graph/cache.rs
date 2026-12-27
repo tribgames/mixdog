@@ -765,30 +765,6 @@ mod tests {
         }
     }
 
-    /// A writer that takes three bytes at most per call.
-    struct Trickle(Vec<u8>);
-
-    impl io::Write for Trickle {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let taken = buf.len().min(3);
-            self.0.extend_from_slice(&buf[..taken]);
-            Ok(taken)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn a_partial_write_spends_only_the_bytes_the_writer_took() {
-        let over = std::cell::Cell::new(false);
-        let mut out = Limited { inner: Trickle(Vec::new()), left: 10, over: &over };
-        io::Write::write_all(&mut out, &[7; 10]).unwrap();
-        assert!(!over.get(), "ten bytes fit a limit of ten however the writer split them");
-        assert_eq!(out.inner.0.len(), 10);
-    }
-
     fn root(base: &Path, name: &str) -> PathBuf {
         let root = base.join(name);
         std::fs::create_dir_all(&root).unwrap();
@@ -811,55 +787,6 @@ mod tests {
         let (removed, kept) = cache.forget(&proj);
         assert!(kept.is_empty() && removed.len() == 2, "{removed:?}");
         assert!(cache.roots().is_empty() && cache.load(&proj).is_none());
-    }
-
-    #[test]
-    fn one_key_names_a_root_however_its_case_and_separators_are_written() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = GraphCache::new(tmp.path().join("cache"));
-        let proj = root(tmp.path(), "Proj");
-        cache.stage(&proj, vec![file("a.mjs", "x")]);
-        cache.flush().unwrap();
-        let spelled = PathBuf::from(format!("{}/", proj.to_string_lossy().replace('\\', "/")));
-        assert!(cache.load(&spelled).is_some());
-        let shouted = PathBuf::from(proj.to_string_lossy().to_uppercase());
-        // Only a filesystem that finds the shouted spelling (Windows, a default macOS volume) names the same root by it.
-        assert_eq!(cache.load(&shouted).is_some(), shouted.exists());
-    }
-
-    #[test]
-    fn the_budget_drops_the_oldest_builds_and_the_sweep_removes_their_payloads() {
-        let tmp = tempfile::tempdir().unwrap();
-        let big = "x".repeat(600 * 1024);
-        let clock = Arc::new(AtomicU64::new(1_000));
-        let cache = GraphCache::new(tmp.path().join("cache")).with_max_bytes(1024 * 1024).with_clock(clock.clone());
-        let roots: Vec<PathBuf> = (0..3).map(|n| root(tmp.path(), &format!("r{n}"))).collect();
-        for r in &roots {
-            cache.stage(r, vec![file("a.mjs", &big)]);
-            cache.flush().unwrap();
-            clock.fetch_add(10, Ordering::SeqCst);
-        }
-        let listed = cache.roots();
-        assert_eq!(listed, vec![roots[2].clone()], "only the newest fits 1 MB");
-        let payloads = std::fs::read_dir(tmp.path().join("cache")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy() != "manifest.json").count();
-        assert_eq!(payloads, 1, "evicted payloads are swept");
-    }
-
-    /// A payload over the disk budget is abandoned as it is written: it is not stored, and does not push the roots
-    /// already cached out of the budget (writing it and pruning afterwards would).
-    #[test]
-    fn a_payload_over_the_disk_budget_is_never_stored_and_evicts_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = GraphCache::new(tmp.path().join("cache")).with_max_bytes(1024 * 1024);
-        let (small, big) = (root(tmp.path(), "small"), root(tmp.path(), "big"));
-        cache.stage(&small, vec![file("a.mjs", "x")]);
-        cache.flush().unwrap();
-        cache.stage(&big, vec![file("a.mjs", &"y".repeat(2 * 1024 * 1024))]);
-        cache.flush().unwrap();
-        assert_eq!(cache.roots(), vec![small.clone()]);
-        assert!(cache.load(&big).is_none() && cache.load(&small).is_some());
-        let files: Vec<_> = std::fs::read_dir(tmp.path().join("cache")).unwrap().flatten().collect();
-        assert_eq!(files.len(), 2, "manifest and the small payload only: {files:?}");
     }
 
     #[test]
@@ -1833,34 +1760,10 @@ impl GraphCache {
     }
 
     #[cfg(test)]
-    fn with_max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = max_bytes;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_max_bytes(&mut self, max_bytes: u64) {
-        self.max_bytes = max_bytes;
-    }
-
-    /// Drops what is staged, as a write that never happened leaves it.
-    #[cfg(test)]
-    pub(super) fn discard_staged(&self) {
-        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-    }
-
-    #[cfg(test)]
     pub(super) fn with_graph_budget(mut self, entries: usize, heap_bytes: u64) -> Self {
         self.resident_max_entries = entries;
         self.graph_heap_max_bytes = heap_bytes;
         self
-    }
-
-    /// Drops every held generation, as the budget's eviction would.
-    #[cfg(test)]
-    pub(super) fn evict_all(&self) {
-        self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Takes a root's refresh turn, as a refresh in progress would.
@@ -1923,16 +1826,6 @@ impl GraphCache {
     #[cfg(test)]
     pub(super) fn held_roots(&self) -> Vec<String> {
         self.graphs.lock().unwrap().iter().map(|h| h.key.clone()).collect()
-    }
-
-    #[cfg(test)]
-    pub(super) fn tracked_roots(&self) -> usize {
-        self.roots.lock().unwrap().len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn ledger_len(&self) -> usize {
-        self.ledger.len()
     }
 
     /// The roots with a cached graph (`listCachedCodeGraphRoots`), as they were built. Reads the

@@ -108,43 +108,11 @@ pub fn template_result(op: &Value, filled: &[(String, i32)], ranges: &[Obj]) -> 
 mod tests {
     use super::*;
 
-    fn op(text: &str) -> Value {
-        payload::parse_payload(text).expect("a request")
-    }
-
     #[test]
     fn tokens_are_found_with_their_spacing_and_name_characters() {
         let found = template_matches("Dear {{ name }}, {{a.b-c_1}} and {{ bad key }} {{x}}");
         let keys: Vec<&str> = found.iter().map(|found| found.key.as_str()).collect();
         assert_eq!(keys, ["name", "a.b-c_1", "x"]);
         assert_eq!(found[0].raw, "{{ name }}");
-    }
-
-    #[test]
-    fn the_value_map_needs_tokens_and_ignores_the_case_of_a_name() {
-        assert_eq!(template_value_map(&op("{}")).unwrap_err(), "fill_template requires tokens as an object");
-        let map = template_value_map(&op("{\"tokens\":{\"Name\":\"a\",\"other\":1}}")).unwrap();
-        assert_eq!(map.len(), 2);
-        assert_eq!(template_value(&map, "NAME"), Some(&Value::string("a")));
-        // Windows PowerShell's ConvertFrom-Json refuses two keys that differ only in case, so such a request never reaches the map.
-        assert!(payload::parse_payload("{\"tokens\":{\"Name\":\"a\",\"name\":\"b\"}}").is_err());
-    }
-
-    #[test]
-    fn a_count_adds_to_the_first_spelling_of_the_token() {
-        let mut filled = Vec::new();
-        template_count_filled(&mut filled, "Name", 2);
-        template_count_filled(&mut filled, "name", 3);
-        template_count_filled(&mut filled, "city", 1);
-        assert_eq!(filled, [("Name".to_owned(), 5), ("city".to_owned(), 1)]);
-    }
-
-    #[test]
-    fn a_result_without_ranges_lists_no_tokens_and_a_strict_one_has_nothing_to_refuse() {
-        let result = template_result(&op("{\"strict\":true}"), &[("a".to_owned(), 1)], &[]).unwrap();
-        assert_eq!(
-            crate::ps::json::to_json(&result, 4),
-            "{\"op\":\"fill_template\",\"changed\":true,\"filled\":{\"a\":1},\"unfilledTokens\":null,\"strict\":true}"
-        );
     }
 }

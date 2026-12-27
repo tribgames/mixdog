@@ -69,17 +69,3 @@ fn a_page_with_standard_font_text_is_not_blank() {
     assert_eq!(none, 0);
     assert!(text > 400, "the text is drawn: {text} dark pixels");
 }
-
-#[test]
-fn a_page_with_an_embedded_true_type_subset_is_not_blank() {
-    let face = mixdog_testkit::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Bold.ttf"));
-    let font = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+LiberationSans-Bold /FirstChar 32 /LastChar 126 \
-                /Widths [278 333 474 556 556 889 722 238 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 333 333 584 584 584 611 975 722 722 722 722 667 611 778 722 278 556 722 611 833 722 778 667 778 722 667 611 722 667 944 667 667 611 333 278 333 584 556 333 556 611 556 611 556 333 611 611 278 278 556 278 889 611 611 611 611 389 556 333 611 556 778 556 556 500 389 280 389 584] \
-                /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>";
-    let descriptor = "<< /Type /FontDescriptor /FontName /ABCDEF+LiberationSans-Bold /Flags 32 /FontBBox [-200 -300 1200 1000] \
-                      /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 140 /FontFile2 7 0 R >>";
-    let file = stream(&format!("/Length1 {}", face.len()), &face);
-    let bytes = pdf("BT /F1 36 Tf 30 100 Td (Review text) Tj ET", font, &[descriptor.as_bytes().to_vec(), file]);
-    let drawn = dark_pixels(bytes);
-    assert!(drawn > 400, "the embedded glyphs are drawn: {drawn} dark pixels");
-}

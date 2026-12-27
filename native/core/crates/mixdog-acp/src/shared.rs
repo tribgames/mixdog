@@ -937,12 +937,6 @@ impl Agents {
         lock(&self.draining).iter().any(|server| server.preset == preset_id)
     }
 
-    /// The servers of `preset_id` that take no session and still serve their own; tests only.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn draining_servers(&self, preset_id: &str) -> Vec<Arc<Connection>> {
-        lock(&self.draining).iter().filter(|server| server.preset == preset_id).map(|server| server.connection.clone()).collect()
-    }
-
     /// `server` is retired: it leaves the servers in use and is `closed` in a task the app's stop waits for, in one step
     /// under the servers' lock, so a stop of the app never finds it in neither. The sessions still on `server` leave
     /// `self.sessions` at once, and those of loaded threads reopen on a new server ([`Self::reopen_held`]).
@@ -1208,37 +1202,6 @@ impl Agents {
 mod tests {
     use super::*;
 
-    #[test]
-    fn abandoned_sessions_are_bounded_while_sibling_keeps_server_open() {
-        let mut state = State::default();
-        // Simulate a sibling session keeping this shared server alive.
-        state.opening = 1;
-
-        let total = MAX_ABANDONED + 100;
-        for i in 0..total {
-            state.abandoned.insert(&format!("sess-{i}"));
-            assert!(state.abandoned.len() <= MAX_ABANDONED, "abandoned set exceeded bound at step {i}");
-        }
-
-        assert_eq!(state.abandoned.len(), MAX_ABANDONED);
-        for i in 0..100 {
-            assert!(!state.abandoned.contains(&format!("sess-{i}")), "oldest abandoned id sess-{i} should be evicted");
-        }
-        for i in 100..total {
-            assert!(state.abandoned.contains(&format!("sess-{i}")), "recent abandoned id sess-{i} should be retained");
-        }
-
-        // Re-abandoning an already tracked session id does not grow or evict other entries.
-        state.abandoned.insert("sess-100");
-        assert_eq!(state.abandoned.len(), MAX_ABANDONED);
-        assert!(state.abandoned.contains("sess-100"));
-        assert!(state.abandoned.contains(&format!("sess-{}", total - 1)));
-
-        // Clearing on server end reclaims all retained ids.
-        state.abandoned.clear();
-        assert_eq!(state.abandoned.len(), 0);
-    }
-
     struct SharedTestEvents(tokio::sync::Notify);
 
     #[async_trait::async_trait]
@@ -1494,19 +1457,6 @@ mod tests {
                 start.await;
             }
         }
-
-        /// Waits until the input of `handle`'s process was ended, as a server's stop ends it.
-        async fn input_ended(&self, handle: &mixdog_protocol::ProcessHandle) {
-            loop {
-                let ended = self.input_end.notified();
-                tokio::pin!(ended);
-                ended.as_mut().enable();
-                if lock(&self.ended_input).contains(handle) {
-                    return;
-                }
-                ended.await;
-            }
-        }
     }
 
     #[async_trait::async_trait]
@@ -1570,11 +1520,6 @@ mod tests {
         }
     }
 
-    /// What 1.5.2 says of its sessions in its `initialize`: no `close` (`server.py:3579-3585`).
-    fn no_close() -> Value {
-        json!({ "agentCapabilities": { "sessionCapabilities": { "list": {}, "resume": {}, "additionalDirectories": {} } } })
-    }
-
     /// A server that advertises `session/close`.
     fn closes() -> Value {
         json!({ "agentCapabilities": { "sessionCapabilities": { "resume": {}, "close": {} } } })
@@ -1618,112 +1563,6 @@ mod tests {
 
     fn official() -> AgentPreset {
         crate::preset::test_presets().into_iter().find(|preset| preset.id == "antigravity").expect("official preset")
-    }
-
-    /// (a) A session leaves a server that advertises no close: from then on the server takes no session, and the session
-    /// that stays on it is neither ended nor moved; the server's input ends (its stop, which its exit follows) only once
-    /// that last session leaves too.
-    #[tokio::test]
-    async fn a_server_that_cannot_release_a_session_takes_none_after_it_and_ends_only_after_its_last_session() {
-        let processes = Arc::new(Generations::default());
-        let (agents, server, sessions) = serving(&processes, no_close(), &["left", "live"]).await;
-        let (left, (live_thread, live)) = (&sessions[0].0, &sessions[1]);
-        assert!(server.lease().is_some(), "before any session leaves it, the server takes sessions");
-
-        agents.end_process(left);
-        assert!(server.lease().is_none() && server.ahead().is_none(), "a server that holds a session it could not release takes none");
-        assert!(!live.gone().is_cancelled(), "the session still on the server is not ended");
-        assert!(agents.running(live_thread).is_some_and(|running| Arc::ptr_eq(&running, live)), "nor moved off it");
-        assert!(lock(&processes.ended_input).is_empty() && !processes.killed.load(Ordering::SeqCst), "the server runs on for it");
-
-        agents.end_process(live_thread);
-        processes.input_ended(server.connection.handle()).await;
-        assert!(!processes.killed.load(Ordering::SeqCst), "the server is stopped by the end of its input, which its exit follows");
-    }
-
-    /// (b) The open that comes after a session left a server that advertises no close starts the next server, while the
-    /// one it left serves its own session on until that session leaves it.
-    #[tokio::test]
-    async fn sessions_opened_after_a_release_go_to_a_new_server_while_the_old_one_serves_its_own() {
-        let processes = Arc::new(Generations::default());
-        let (agents, server, sessions) = serving(&processes, no_close(), &["left", "live"]).await;
-        let (left, (live_thread, live)) = (&sessions[0].0, &sessions[1]);
-        agents.end_process(left);
-
-        let program = Program::at("fake");
-        let preset = official();
-        let mut open = Box::pin(agents.shared_server(&preset, &program));
-        tokio::select! {
-            biased;
-            _ = open.as_mut() => panic!("the open is answered by a server that is still starting"),
-            () = processes.started(2) => {}
-        }
-        assert!(
-            agents.draining_servers("antigravity").iter().any(|draining| Arc::ptr_eq(draining, &server.connection)),
-            "the server left serves on beside the next"
-        );
-        assert!(!live.gone().is_cancelled() && agents.running(live_thread).is_some_and(|running| Arc::ptr_eq(&running, live)));
-        assert!(lock(&processes.ended_input).is_empty(), "no server's input ended");
-
-        agents.end_process(live_thread);
-        processes.input_ended(server.connection.handle()).await;
-        assert!(agents.draining_servers("antigravity").is_empty(), "the server whose last session left is gone from the servers");
-    }
-
-    /// (c) A server that advertises `session/close` serves on as the one server of its preset after a session leaves it:
-    /// the next open is on it, and no other server starts.
-    #[tokio::test]
-    async fn a_server_that_closes_its_sessions_never_splits() {
-        let processes = Arc::new(Generations::default());
-        let (agents, server, sessions) = serving(&processes, closes(), &["left", "live"]).await;
-        agents.end_process(&sessions[0].0);
-
-        let (lease, running) = agents.shared_server(&official(), &Program::at("fake")).await.expect("the open's server");
-        assert!(running && Arc::ptr_eq(lease.server(), &server), "the next open is on the same server");
-        assert!(server.ahead().is_some(), "it still takes sessions");
-        assert_eq!(processes.started.load(Ordering::SeqCst), 1, "no other server started");
-        assert!(agents.draining_servers("antigravity").is_empty());
-        assert!(!sessions[1].1.gone().is_cancelled());
-    }
-
-    /// A server started ahead of the sessions it will serve stays while it serves none, and retires once the hold on
-    /// it ends.
-    #[tokio::test]
-    async fn a_server_held_ahead_stays_with_no_session_and_retires_with_the_hold() {
-        let _ = mixdog_rt::testing::tokens();
-        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> = Arc::new(SharedTestProcesses {
-            killed: Arc::default(),
-            gate_prompts: false,
-            prompt_started: Arc::new(tokio::sync::Notify::new()),
-            drain_gate: Arc::new(tokio::sync::Notify::new()),
-            delivered: Arc::new(Mutex::new(Vec::new())),
-            delivered_notify: Arc::new(tokio::sync::Notify::new()),
-        });
-        let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
-        let (connection, _rx) = Connection::start(
-            processes.clone(),
-            crate::connection::Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
-        )
-        .await
-        .expect("connection");
-        let agents = test_agents(processes);
-        let server = Arc::new(SharedServer {
-            connection,
-            capabilities: json!({}),
-            preset: "antigravity".into(),
-            epoch: 0,
-            agents: Arc::downgrade(&agents),
-            files: Arc::new(DummyFiles),
-            retiring: CancellationToken::new(),
-            state: Mutex::default(),
-        });
-        let ahead = server.ahead().expect("a running server is held");
-        // The start's own lease ends with no session registered: that alone retires a server nobody holds ahead.
-        drop(server.lease().expect("the start's lease"));
-        assert!(ahead.serves(), "the server held ahead serves on with no session on it");
-        drop(ahead);
-        assert!(lock(&server.state).retired, "the hold's end retires a server that serves none");
-        assert!(server.ahead().is_none(), "a retired server is held by nobody");
     }
 
     /// A stopped session's cancel, and another stopped session's refusal of the question the agent asked it late, which

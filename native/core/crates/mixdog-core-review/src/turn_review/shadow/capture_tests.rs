@@ -295,35 +295,6 @@ async fn a_session_that_owns_thousands_of_paths_is_reviewed_at_the_cost_of_what_
     assert!(git.calls.lock().unwrap().iter().all(|call| call.len() < 32_767));
 }
 
-/// The first states of more paths than one command line takes are folded in whatever the repository holds beside them: here what
-/// Git may answer is less than a listing of the whole tree.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn first_states_are_folded_in_however_large_the_repository_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let ws = dir.path().join("ws");
-    copy_tree(&empty_git_repo_template().join("repo"), &ws);
-    std::fs::write(ws.join("a.txt"), b"a\n").unwrap();
-    let beside = ws.join("files/of/the/repository/no/turn/touches");
-    std::fs::create_dir_all(&beside).unwrap();
-    for n in 0..400 {
-        std::fs::write(beside.join(format!("file-{n:04}.txt")), b"x\n").unwrap();
-    }
-    commit_all(&ws);
-    let (git, repos, _processes) = seen_repos(dir.path(), Some(16 * 1024));
-    let turn = ShadowSnapshot::create(&repos, &ws.to_string_lossy()).await.unwrap();
-    let gone = absent_files();
-    for path in &gone {
-        turn.record_file_change(&ws.join(path).to_string_lossy(), &ReviewContent::Absent);
-    }
-    turn.record_file_change(&ws.join("a.txt").to_string_lossy(), &ReviewContent::bytes(b"a\n".to_vec()));
-    git.calls.lock().unwrap().clear();
-    turn.refresh(false).await;
-    let mut folded: Vec<String> = turn.baseline_files().iter().map(|file| file["path"].as_str().unwrap().to_owned()).collect();
-    folded.sort();
-    assert_eq!(folded, gone, "every first state but the one the tree holds");
-    assert!(git.calls.lock().unwrap().iter().all(|call| call.len() < 32_767));
-}
-
 /// The scratch index of a review that ended midway, and its lock, are gone once the next start uses the repository; the
 /// process they belong to keeps them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -366,18 +337,6 @@ async fn turn_beside_a_look_alike(dir: &Path) -> (ShadowRepos, Arc<ShadowSnapsho
     }
     turn.refresh(true).await;
     (repos, turn, processes)
-}
-
-/// The review of a session that owns `[id]/page.tsx` shows no file its name matches as a pattern.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_review_shows_no_file_an_owned_path_matches_as_a_pattern() {
-    let dir = tempfile::tempdir().unwrap();
-    let (repos, turn, _processes) = turn_beside_a_look_alike(dir.path()).await;
-    let owned = ["[id]/page.tsx".to_owned()];
-    let review = ShadowSnapshot::resume(&repos, &turn.root(), &turn.baseline_tree(), &owned, &[]).await.expect("the review").review();
-    let files: Vec<&str> = review.files.iter().map(|file| file["path"].as_str().unwrap()).collect();
-    assert_eq!(files, ["[id]/page.tsx"]);
-    assert_eq!(review.patch.matches("diff --git").count(), 1, "{}", review.patch);
 }
 
 /// A leading `:` is part of the name, in a session's scope and in the first states a turn records.

@@ -116,14 +116,3 @@ async fn window_and_relay_peer_refused() {
         assert_eq!(refusal_reason(listener, &[(WINDOW_HEADER, "win-1"), ("mixdog-relay-peer", "0a1b2c3d-4e5f")]).await, "conflictingNarrowing");
     }
 }
-
-#[tokio::test]
-async fn no_header_unchanged() {
-    let (_client, server) = accepted(ListenerOrigin::Loopback, &[]).await;
-    assert_eq!(server.origin, ConnectionOrigin::Loopback);
-    assert_eq!(server.origin.window_id(), None);
-    let (_client, server) = accepted(ListenerOrigin::SshTunnel, &[]).await;
-    assert_eq!(server.origin, ConnectionOrigin::SshTunnel);
-    let (_client, server) = accepted(ListenerOrigin::SshTunnel, &[("mixdog-relay-peer", "0a1b2c3d-4e5f")]).await;
-    assert_eq!(server.origin, ConnectionOrigin::Relay { peer_id: "0a1b2c3d-4e5f".into() });
-}

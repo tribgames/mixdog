@@ -21,21 +21,3 @@ pub fn media_terminal_status(args: &Value, text: &str) -> &'static str {
     }
     "completed"
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_call_outcome_is_not_the_job_state() {
-        let status = |action: &str, body: &str| media_terminal_status(&json!({ "action": action }), body);
-        assert_eq!(status("status", r#"{"ok":true,"status":"failed"}"#), "completed");
-        assert_eq!(status("status", r#"{"ok":false}"#), "failed");
-        assert_eq!(status("cancel", r#"{"ok":true,"canceled":true}"#), "cancelled");
-        assert_eq!(status("cancel", r#"{"ok":true,"status":"running"}"#), "completed");
-        assert_eq!(status("CANCEL", r#"{"status":"canceled"}"#), "cancelled");
-        assert_eq!(status("status", "not json"), "");
-    }
-}

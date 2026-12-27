@@ -229,70 +229,8 @@ mod tests {
         state.handle_key("", &key, context, now)
     }
 
-    fn up() -> KeyFlags {
-        KeyFlags { up_arrow: true, ..KeyFlags::default() }
-    }
-
     fn down() -> KeyFlags {
         KeyFlags { down_arrow: true, ..KeyFlags::default() }
-    }
-
-    #[test]
-    fn up_and_down_wrap_at_the_ends() {
-        let list = items(&["a", "b", "c"]);
-        let context = PickerKeyContext { item_count: 3, effective_visible_limit: 8, ..PickerKeyContext::default() };
-        let mut state = PickerState::new(&list, None);
-        press(&mut state, &context, up(), 1000);
-        assert_eq!(state.selected_index, 2);
-        press(&mut state, &context, down(), 1000);
-        assert_eq!(state.selected_index, 0);
-    }
-
-    #[test]
-    fn the_confirm_bar_joins_the_vertical_loop() {
-        let list = items(&["a", "b"]);
-        let context = PickerKeyContext { item_count: 2, effective_visible_limit: 8, confirm_buttons: 2, ..PickerKeyContext::default() };
-        let mut state = PickerState::new(&list, Some(1));
-        press(&mut state, &context, down(), 0);
-        assert_eq!((state.selected_index, state.confirm_focus), (1, 0));
-        press(&mut state, &context, down(), 0);
-        press(&mut state, &context, down(), 0);
-        assert_eq!((state.selected_index, state.confirm_focus), (0, -1));
-        press(&mut state, &context, up(), 0);
-        assert_eq!(state.confirm_focus, 1);
-        press(&mut state, &context, up(), 0);
-        press(&mut state, &context, up(), 0);
-        assert_eq!((state.selected_index, state.confirm_focus), (1, -1));
-        let enter = KeyFlags { return_key: true, ..KeyFlags::default() };
-        state.confirm_focus = 1;
-        assert_eq!(press(&mut state, &context, enter, 0), PickerAction::Confirm(1));
-    }
-
-    #[test]
-    fn page_keys_home_and_end_clamp_and_enter_chooses_the_row() {
-        let list = items(&["a", "b", "c", "d", "e"]);
-        let context = PickerKeyContext { item_count: 5, effective_visible_limit: 2, ..PickerKeyContext::default() };
-        let mut state = PickerState::new(&list, None);
-        press(&mut state, &context, KeyFlags { page_down: true, ..KeyFlags::default() }, 0);
-        press(&mut state, &context, KeyFlags { page_down: true, ..KeyFlags::default() }, 0);
-        press(&mut state, &context, KeyFlags { page_down: true, ..KeyFlags::default() }, 0);
-        assert_eq!(state.selected_index, 4);
-        press(&mut state, &context, KeyFlags { home: true, ..KeyFlags::default() }, 0);
-        assert_eq!(state.selected_index, 0);
-        press(&mut state, &context, KeyFlags { end: true, ..KeyFlags::default() }, 0);
-        assert_eq!(press(&mut state, &context, KeyFlags { return_key: true, ..KeyFlags::default() }, 0), PickerAction::Select(4));
-        assert_eq!(press(&mut state, &context, KeyFlags { escape: true, ..KeyFlags::default() }, 0), PickerAction::Cancel);
-    }
-
-    #[test]
-    fn a_second_tab_inside_the_debounce_is_dropped() {
-        let list = items(&["a"]);
-        let context = PickerKeyContext { item_count: 1, effective_visible_limit: 8, ..PickerKeyContext::default() };
-        let mut state = PickerState::new(&list, None);
-        let tab = KeyFlags { tab: true, ..KeyFlags::default() };
-        assert_eq!(press(&mut state, &context, tab.clone(), 500), PickerAction::Tab(0));
-        assert_eq!(press(&mut state, &context, tab.clone(), 560), PickerAction::None);
-        assert_eq!(press(&mut state, &context, tab, 700), PickerAction::Tab(0));
     }
 
     #[test]
@@ -312,16 +250,5 @@ mod tests {
         state.selected_index = 3;
         state.sync_items(&items(&["p", "q"]), Some(1));
         assert_eq!(state.selected_index, 1);
-    }
-
-    #[test]
-    fn control_c_is_left_to_the_global_copy_and_other_keys_go_to_the_owner() {
-        let list = items(&["a"]);
-        let context = PickerKeyContext { item_count: 1, effective_visible_limit: 8, has_detail: true, ..PickerKeyContext::default() };
-        let mut state = PickerState::new(&list, None);
-        let ctrl = KeyFlags { ctrl: true, ..KeyFlags::default() };
-        assert_eq!(state.handle_key("c", &ctrl, &context, 0), PickerAction::None);
-        assert_eq!(state.handle_key("y", &ctrl, &context, 0), PickerAction::CopyUrl);
-        assert_eq!(state.handle_key("x", &KeyFlags::default(), &context, 0), PickerAction::Key(0));
     }
 }

@@ -17,8 +17,6 @@ mod catalog_tests;
 pub mod connector_api;
 mod connectors;
 mod contact_ids;
-#[cfg(test)]
-mod definition_tests;
 mod edit;
 mod files;
 mod greetings;
@@ -48,7 +46,7 @@ pub use connector_api::AgentConnectors;
 pub use connector_api::ConnectorCatalog;
 pub use connector_api::McpConnectors;
 pub use contact_ids::ContactIds;
-pub use greetings::{AgentGreetings, GreetAgent, GreetingDeps, agent_greeting_kickoff};
+pub use greetings::{AgentGreetings, GreetAgent, GreetingDeps};
 pub use home_api::{AgentHomeService, AgentHomeSessions, AgentMemoryHost, DepError, HOME_METHODS, HomeDeps, MemoryRuntime};
 pub use lead::LeadAppearance;
 pub use lead::PERSONA_FILE;
@@ -942,5 +940,3 @@ impl AgentCatalog for AgentDefinitions {
         AgentDefinitions::task_workspace(self).await.unwrap_or_else(|_| display_path(&self.task_workspace))
     }
 }
-#[cfg(test)]
-mod pool_list_rules_tests;

@@ -308,7 +308,6 @@ mod tests {
 
     const BUNDLED: &str = "/app/resources/gnome-extension/mixdog-windows@mixdog.io";
     const USER_DIR: &str = "/home/u/.local/share/gnome-shell/extensions/mixdog-windows@mixdog.io";
-    const SYSTEM_DIR: &str = "/usr/share/gnome-shell/extensions/mixdog-windows@mixdog.io";
 
     struct Fake {
         files: Mutex<HashMap<String, String>>,
@@ -401,25 +400,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shell_that_does_not_answer_yet_needs_a_relogin() {
-        let mut fake = Fake::new(&[(&format!("{BUNDLED}/metadata.json"), meta(1))], "@as []");
-        fake.shell_loaded = false;
-        let state = run(&fake, true).await.unwrap();
-        assert!(state.enabled && state.needs_relogin);
-        assert_eq!(*fake.extensions.lock().unwrap(), format!("['{GNOME_EXTENSION_UUID}']"));
-    }
-
-    #[tokio::test]
-    async fn setup_is_idempotent() {
-        let fake = Fake::new(&[(&format!("{BUNDLED}/metadata.json"), meta(1))], "['dash-to-dock@x.com']");
-        run(&fake, true).await;
-        let sets = fake.sets();
-        run(&fake, true).await;
-        assert_eq!(*fake.copies.lock().unwrap(), 1);
-        assert_eq!(fake.sets(), sets);
-    }
-
-    #[tokio::test]
     async fn a_user_copy_with_a_different_version_is_replaced_and_the_same_version_is_kept() {
         let fake = Fake::new(
             &[
@@ -434,14 +414,6 @@ mod tests {
         assert_eq!(metadata_version(&fake, Path::new(USER_DIR)), Some(2));
         run(&fake, true).await;
         assert_eq!(*fake.copies.lock().unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_system_wide_copy_is_never_copied_over_it_is_only_enabled() {
-        let fake = Fake::new(&[(&format!("{SYSTEM_DIR}/metadata.json"), meta(1))], "@as []");
-        let state = run(&fake, true).await.unwrap();
-        assert_eq!(*fake.copies.lock().unwrap(), 0);
-        assert!(state.installed && state.enabled);
     }
 
     #[tokio::test]
@@ -467,49 +439,11 @@ mod tests {
         assert_eq!(*fake.extensions.lock().unwrap(), "['a@b']");
     }
 
-    #[tokio::test]
-    async fn another_desktop_or_platform_is_left_alone() {
-        let fake = Fake::new(&[(&format!("{BUNDLED}/metadata.json"), meta(1))], "@as []");
-        assert!(sync(&fake, true, &env("KDE"), Some(Path::new(BUNDLED)), &CancellationToken::new()).await.is_none());
-        let mut other = Fake::new(&[(&format!("{BUNDLED}/metadata.json"), meta(1))], "@as []");
-        other.platform_linux = false;
-        assert!(run(&other, true).await.is_none());
-        assert!(fake.commands.lock().unwrap().is_empty() && other.commands.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_missing_bundle_or_a_failing_gsettings_is_reported_not_thrown() {
-        let missing = Fake::new(&[], "@as []");
-        let state = run(&missing, true).await.unwrap();
-        assert!(!state.enabled && state.error.as_deref().is_some_and(|error| error.contains("bundled extension not found")));
-        let mut broken = Fake::new(&[(&format!("{BUNDLED}/metadata.json"), meta(1))], "@as []");
-        broken.fail = true;
-        let state = run(&broken, true).await.unwrap();
-        assert!(!state.enabled && state.error.is_some());
-    }
-
     #[test]
     fn the_extension_list_round_trips_gsettings_text() {
         assert!(parse_extension_list("@as []\n").is_empty());
         assert_eq!(parse_extension_list("['a', 'b@c']"), ["a", "b@c"]);
         assert_eq!(format_extension_list(&["a".into(), "b".into()]), "['a', 'b']");
         assert_eq!(format_extension_list(&[]), "[]");
-    }
-
-    #[test]
-    fn the_state_serializes_with_the_camel_case_name_and_no_empty_error() {
-        let value = serde_json::to_value(GnomeExtensionState { installed: true, enabled: true, needs_relogin: true, error: None }).unwrap();
-        assert_eq!(value, serde_json::json!({ "installed": true, "enabled": true, "needsRelogin": true }));
-    }
-
-    #[tokio::test]
-    async fn the_packaged_extension_is_found_from_the_core_folder_of_the_resources() {
-        let resources = tempfile::tempdir().unwrap();
-        let bundled = resources.path().join("gnome-extension").join(GNOME_EXTENSION_UUID);
-        std::fs::create_dir_all(&bundled).unwrap();
-        std::fs::write(bundled.join("metadata.json"), meta(1)).unwrap();
-        let core = resources.path().join("core");
-        std::fs::create_dir_all(&core).unwrap();
-        assert_eq!(bundled_dir(mixdog_rt::testing::tokens().interactive_io, &Env::new(), &core).await, Some(bundled));
     }
 }

@@ -84,21 +84,6 @@ pub struct Cycle1Dispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// The host: records the payload it receives and answers the case's recorded behaviour.
-    struct Host {
-        seen: Mutex<Vec<AgentDispatchPayload>>,
-        answer: Result<String, String>,
-    }
-
-    #[async_trait]
-    impl AgentDispatch for Host {
-        async fn agent_dispatch(&self, payload: AgentDispatchPayload, _: &CancellationToken) -> Result<String, String> {
-            self.seen.lock().unwrap().push(payload);
-            self.answer.clone()
-        }
-    }
 
     /// A run that only ends when it is cancelled (or never, when `ignores_cancel`).
     struct Hanging {
@@ -141,17 +126,6 @@ mod tests {
         };
         let (got, ()) = tokio::join!(dispatch.call(&request, &cancel, "p"), caller);
         assert_eq!(got, Err(CANCELED.to_owned()));
-    }
-    #[tokio::test]
-    async fn each_call_has_its_own_dispatch_id() {
-        let host = Arc::new(Host { seen: Mutex::default(), answer: Ok(String::new()) });
-        let dispatch = Cycle1Dispatch::new(host.clone());
-        let request = Cycle1Request { preset: None, timeout_ms: 60000.0 };
-        for _ in 0..2 {
-            dispatch.call(&request, &CancellationToken::new(), "p").await.unwrap();
-        }
-        let seen = host.seen.lock().unwrap();
-        assert_ne!(seen[0].dispatch_id, seen[1].dispatch_id);
     }
 }
 

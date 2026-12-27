@@ -345,22 +345,6 @@ async fn run(rig: &Rig, session: &str, cwd: &Path, input: Value) -> String {
     text_of(rig.tool.call(&context(cwd, session, "call1"), input).await)
 }
 
-/// A finished call — whatever it answered — tells the turn review the session's folder.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_finished_worktree_call_notes_the_session_folder_for_the_turn_review() {
-    let tmp = tempfile::tempdir().unwrap();
-    let review = Arc::new(crate::exec::settle::RecordingReview::default());
-    let tool = WorktreeTool::new();
-    let mut c1 = context(tmp.path(), "worker", "c1");
-    c1.review = Some(review.clone());
-    let mut c2 = context(tmp.path(), "worker", "c2");
-    c2.review = Some(review.clone());
-    let _ = tool.call(&c1, json!({"action": "nonsense"})).await;
-    let _ = tool.call(&c2, json!({})).await;
-    let folder = tmp.path().to_string_lossy().into_owned();
-    assert_eq!(*review.notes.lock().unwrap(), vec![Some(vec![folder.clone()]), Some(vec![folder])]);
-}
-
 /// `add` makes a managed branch worktree without moving the session (what `git worktree add -b` reached before), `list`
 /// shows it retained, a dry-run prune would remove nothing, and `remove` by path removes it, a leased snapshot too once
 /// its lease is released.

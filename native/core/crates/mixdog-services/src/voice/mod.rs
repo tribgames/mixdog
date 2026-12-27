@@ -3,8 +3,6 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup"))]
 
 pub mod cleanup;
-#[cfg(test)]
-mod hint_tests;
 pub mod installer;
 pub mod language;
 pub mod pipeline;
@@ -29,5 +27,4 @@ pub use prompt::{PromptContext, VocabularyFit, build_prompt_hint, fit_vocabulary
 pub use runtime::{RuntimeManifest, VoiceRuntime, resolve_voice_runtime, voice_runtime_info};
 pub use service::{ProgressHints, SessionPromptSource, VoiceService};
 pub use setup::{Missing, ProgressHint, ToggleResult, VoiceEnabledStore, VoiceInstaller, VoiceSetup, VoiceVocabularyStore};
-pub use setup_action::voice_feature_status;
 pub use whisper_server::{ProcessAudioTools, WhisperServer};

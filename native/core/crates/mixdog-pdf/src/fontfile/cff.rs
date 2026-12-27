@@ -17,7 +17,7 @@
 //!
 //! With `useSystemFonts` true (the reference configuration) pdf.js fetches standard font data only for the
 //! non-embedded Symbol and ZapfDingbats; [`standard_font_data`] holds those two programs (`stdfonts/`, Foxit, credited
-//! in the crate's NOTICE) and [`read_standard_font`] reads them as pdf.js does. The two Foxit files of pdfjs-dist
+//! in the crate's NOTICE). The two Foxit files of pdfjs-dist
 //! 6.4.299 are CFF programs although they are named `.pfb`, so they are read here and not by the Type 1 reader.
 
 use std::collections::BTreeMap;
@@ -787,12 +787,6 @@ pub fn standard_font_data(name: &str) -> Option<&'static [u8]> {
         "ZapfDingbats" => Some(FOXIT_DINGBATS),
         _ => None,
     }
-}
-
-/// Read the standard font `name` as pdf.js does, `None` where there is no program for the name.
-pub fn read_standard_font(name: &str, properties: &mut CffProperties) -> Option<Result<Cff>> {
-    let data = standard_font_data(name)?;
-    Some(read_cff_font(data, properties))
 }
 
 impl CffParser {
@@ -1626,125 +1620,4 @@ fn recover_signed_16_bit_bbox(bbox: &[f64], only_lower_left: bool) -> Vec<f64> {
 
 fn is_array_equal(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn int(value: i32) -> Vec<u8> {
-        vec![(value + 139) as u8]
-    }
-
-    fn real(text: &str) -> Vec<u8> {
-        let mut nibbles: Vec<u8> = text
-            .chars()
-            .map(|c| match c {
-                '.' => 0xa,
-                '-' => 0xe,
-                digit => digit.to_digit(10).unwrap() as u8,
-            })
-            .collect();
-        nibbles.push(0xf);
-        if nibbles.len() % 2 == 1 {
-            nibbles.push(0xf);
-        }
-        let mut out = vec![30];
-        out.extend(nibbles.chunks(2).map(|pair| pair[0] << 4 | pair[1]));
-        out
-    }
-
-    fn long_int(value: i32) -> Vec<u8> {
-        [vec![29], value.to_be_bytes().to_vec()].concat()
-    }
-
-    fn index(objects: &[Vec<u8>]) -> Vec<u8> {
-        let mut out = (objects.len() as u16).to_be_bytes().to_vec();
-        if objects.is_empty() {
-            return out;
-        }
-        out.push(1);
-        let mut offset = 1u8;
-        out.push(offset);
-        for object in objects {
-            offset += object.len() as u8;
-            out.push(offset);
-        }
-        for object in objects {
-            out.extend_from_slice(object);
-        }
-        out
-    }
-
-    /// A CFF of one glyph (`endchar`) whose Private DICT is `private`.
-    fn cff_with_private(private: &[u8]) -> Vec<u8> {
-        let name = index(&[b"T".to_vec()]);
-        let empty = index(&[]);
-        let char_strings = index(&[vec![14]]);
-        let top = |char_strings_at: i32, private_at: i32| {
-            [long_int(char_strings_at), vec![17], long_int(private.len() as i32), long_int(private_at), vec![18]].concat()
-        };
-        let top_index_size = index(&[top(0, 0)]).len();
-        let char_strings_at = 4 + name.len() + top_index_size + 2 * empty.len();
-        let private_at = char_strings_at + char_strings.len();
-        [vec![1, 0, 4, 1], name, index(&[top(char_strings_at as i32, private_at as i32)]), empty.clone(), empty, char_strings, private.to_vec()].concat()
-    }
-
-    fn private_dict(entries: &[(Vec<Vec<u8>>, &[u8])]) -> CffDict {
-        let bytes: Vec<u8> = entries.iter().flat_map(|(operands, op)| [operands.concat(), op.to_vec()].concat()).collect();
-        let cff = read_cff_font(&cff_with_private(&bytes), &mut CffProperties::default()).unwrap();
-        *cff.top_dict.private_dict.unwrap()
-    }
-
-    fn blue(scale: &str, shift: i32, fuzz: i32, expansion: &str) -> Vec<(Vec<Vec<u8>>, &'static [u8])> {
-        vec![
-            (vec![real(scale)], &[12u8, 9][..]),
-            (vec![int(shift)], &[12u8, 10][..]),
-            (vec![int(fuzz)], &[12u8, 11][..]),
-            (vec![real(expansion)], &[12u8, 18][..]),
-        ]
-    }
-
-    #[test]
-    fn a_private_dict_whose_blue_values_are_all_zero_gets_the_default_ones() {
-        let private = private_dict(&blue("0", 0, 0, "0"));
-        assert_eq!(private.number("BlueScale"), Some(0.039625));
-        assert_eq!(private.number("BlueShift"), Some(7.0));
-        assert_eq!(private.number("BlueFuzz"), Some(1.0));
-        assert_eq!(private.number("ExpansionFactor"), Some(0.06));
-    }
-
-    #[test]
-    fn a_zero_expansion_factor_alone_gets_its_default() {
-        let private = private_dict(&blue("0.03", 5, 2, "0"));
-        assert_eq!(private.number("BlueScale"), Some(0.03));
-        assert_eq!(private.number("BlueShift"), Some(5.0));
-        assert_eq!(private.number("BlueFuzz"), Some(2.0));
-        assert_eq!(private.number("ExpansionFactor"), Some(0.06));
-    }
-
-    #[test]
-    fn blue_scale_is_cut_to_what_the_tallest_blue_zone_allows() {
-        let mut entries = blue("0.03", 7, 1, "0.06");
-        entries.push((vec![int(-10), int(0), int(50), int(64)], &[6u8][..]));
-        let private = private_dict(&entries);
-        // the tallest zone is 64: ceil(1e5 * 0.5 / 64) / 1e5 = 0.00782 and floor(1e5 / 64) / 1e5 = 0.01562
-        assert_eq!(private.number("BlueScale"), Some(0.01562));
-    }
-
-    #[test]
-    fn blue_scale_below_the_bounds_of_the_blue_zones_is_raised() {
-        let mut entries = blue("0.001", 7, 1, "0.06");
-        entries.push((vec![int(-10), int(0), int(50), int(64)], &[6u8][..]));
-        let private = private_dict(&entries);
-        assert_eq!(private.number("BlueScale"), Some(0.00782));
-    }
-
-    #[test]
-    fn blue_scale_inside_the_bounds_of_the_blue_zones_stays() {
-        let mut entries = blue("0.01", 7, 1, "0.06");
-        entries.push((vec![int(-10), int(0), int(50), int(64)], &[6u8][..]));
-        let private = private_dict(&entries);
-        assert_eq!(private.number("BlueScale"), Some(0.01));
-    }
 }

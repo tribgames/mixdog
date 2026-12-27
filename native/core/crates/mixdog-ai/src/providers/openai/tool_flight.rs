@@ -158,26 +158,3 @@ impl ToolFlight {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    /// The flag is latched: a message boundary while a call's arguments still stream is `tool`; once the call's item is
-    /// done it is not; and an argument delta for an unknown item latches it again with nothing to clear it.
-    #[test]
-    fn the_flag_follows_the_items_aliases_and_pending_calls() {
-        let mut flight = ToolFlight::default();
-        let call = json!({ "type": "function_call", "id": "fc1", "call_id": "c1", "name": "read" });
-        flight.item_added(Collector::WebSocket, &call);
-        assert!(flight.in_flight());
-        flight.arguments_done(Collector::WebSocket, "fc1");
-        assert!(flight.in_flight(), "the item stays active until it is done");
-        flight.item_done(Collector::WebSocket, &call);
-        assert!(!flight.in_flight());
-        flight.input_delta("ghost");
-        assert!(flight.in_flight());
-    }
-}

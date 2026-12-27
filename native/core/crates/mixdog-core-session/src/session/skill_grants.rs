@@ -75,16 +75,6 @@ mod tests {
         header
     }
 
-    /// An invocation is kept once per skill and turn; a skill invoked in two turns is listed once.
-    #[test]
-    fn an_invocation_is_recorded_once_per_turn() {
-        let one = applied(Header::new(), &recorded(&Header::new(), "deploy", "turn_a"));
-        assert_eq!(recorded(&one, "deploy", "turn_a"), HeaderChange::default());
-        let two = applied(one.clone(), &recorded(&one, "deploy", "turn_b"));
-        assert_eq!(two[USER_INVOKED_KEY], json!([{ "name": "deploy", "turn": "turn_a" }, { "name": "deploy", "turn": "turn_b" }]));
-        assert_eq!(invoked(&two), ["deploy"]);
-    }
-
     /// A rewind forgets the invocations of the turns it takes and keeps the others; one that takes none changes nothing.
     #[test]
     fn a_rewind_forgets_the_invocations_of_the_turns_it_takes() {

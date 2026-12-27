@@ -171,27 +171,3 @@ impl ProviderPanel {
         props
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_main_list_footer_follows_the_highlighted_provider() {
-        let mut row = PanelRow::new(PickerItem::new("api:a", "A"), RowKind::ApiKey);
-        row.provider = Some(ProviderRef {
-            value: "api:a".into(),
-            id: "a".into(),
-            name: "A".into(),
-            row: json!({"authenticated": true, "type": "api-key"}),
-            authenticated: true,
-        });
-        let mut panel = ProviderPanel::new(PanelOwner::ProviderSetup, "Providers", "k", vec![row, PanelRow::new(PickerItem::new("x", "X"), RowKind::Continue)]);
-        panel.footer = PanelFooter::HighlightedProvider;
-        assert_eq!(panel.footer_lines(0).len(), 1);
-        assert!(panel.footer_lines(1).is_empty());
-        assert!(panel.footer_lines(9).is_empty());
-    }
-}

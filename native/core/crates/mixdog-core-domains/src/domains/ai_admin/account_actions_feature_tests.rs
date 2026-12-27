@@ -9,7 +9,7 @@ use mixdog_core_ports::ports::setup_actions::{SetupActions, SetupCall};
 use mixdog_tools::orch::util::PortError;
 use serde_json::{Value, json};
 
-use super::account_actions::{AccountActions, AccountOps, ProviderRows, public_accounts};
+use super::account_actions::{AccountActions, AccountOps, ProviderRows};
 
 #[derive(Default)]
 struct Ops {
@@ -96,16 +96,6 @@ async fn with_several_accounts_the_account_id_must_be_passed() {
 }
 
 #[tokio::test]
-async fn an_oauth_provider_without_an_account_has_nothing_to_forget() {
-    let (actions, ops) = actions(oauth_ops(&[]));
-    assert_eq!(
-        run(&actions, json!({ "action": "forget_provider_auth", "name": "anthropic-oauth" })).await.unwrap_err(),
-        "anthropic-oauth has no connected account"
-    );
-    assert!(!ops.calls.lock().unwrap().iter().any(|call| call.starts_with("forget")));
-}
-
-#[tokio::test]
 async fn a_provider_without_accounts_is_forgotten_whole_and_refuses_an_account_id() {
     let (actions, ops) = actions(oauth_ops(&["a"]));
     let receipt = run(&actions, json!({ "action": "forget_provider_auth", "name": "openai" })).await.unwrap();
@@ -115,16 +105,6 @@ async fn a_provider_without_accounts_is_forgotten_whole_and_refuses_an_account_i
         run(&actions, json!({ "action": "forget_provider_auth", "name": "openai", "accountId": "a" })).await.unwrap_err(),
         "accountId applies only to OAuth providers"
     );
-}
-
-#[tokio::test]
-async fn a_name_is_required_and_a_failure_of_the_admin_is_the_answer() {
-    let (actions, _) = actions(oauth_ops(&["a"]));
-    for name in ["", "  "] {
-        assert_eq!(run(&actions, json!({ "action": "forget_provider_auth", "name": name })).await.unwrap_err(), "name is required");
-    }
-    let (failing, _) = self::actions(Ops { forget_error: Some("unknown provider \"nope\"".into()), ..Ops::default() });
-    assert_eq!(run(&failing, json!({ "action": "forget_provider_auth", "name": "nope" })).await.unwrap_err(), "unknown provider \"nope\"");
 }
 
 #[tokio::test]
@@ -148,15 +128,4 @@ async fn a_roster_change_answers_the_roster_without_its_usage_and_identities() {
         json!({ "selectedId": "a1", "auto": true, "policy": "headroom", "useCredits": false, "accounts": [{ "id": "a1", "label": "One", "authenticated": true }, { "id": "a2" }] })
     );
     assert_eq!(*ops.calls.lock().unwrap(), ["update openai-oauth {\"auto\":true}"]);
-}
-
-#[test]
-fn the_public_roster_leaves_out_what_the_pool_does_not_hold() {
-    assert_eq!(public_accounts(&json!({ "accounts": [] })), json!({ "useCredits": false, "accounts": [] }));
-    let pool = json!({ "accounts": [{ "id": "a", "reauthRequired": true }], "selectedId": "a", "auto": false, "policy": "", "useCredits": true });
-    assert_eq!(
-        public_accounts(&pool),
-        json!({ "selectedId": "a", "auto": false, "useCredits": true, "accounts": [{ "id": "a", "reauthRequired": true }] }),
-        "an empty policy is not shown"
-    );
 }

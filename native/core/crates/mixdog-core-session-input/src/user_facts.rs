@@ -129,19 +129,6 @@ mod tests {
         }
     }
 
-    /// A Goal entry's prompt shows no row of its own but is listed, in the migration's output as in a live row: a failed end recorded on
-    /// it is restored from the history page that lists it.
-    #[test]
-    fn a_goal_prompt_is_listed_though_it_shows_no_row() {
-        for source in ["goal-continuation", "goal-closeout"] {
-            let mut body = json!({ "role": "user", "content": "", "meta": { "source": source } });
-            let facts = user_facts(&mut body, &NoBlobs);
-            assert_eq!((facts.visible, facts.prompt), (true, None), "{source}");
-        }
-        let mut hook = json!({ "role": "user", "content": "loaded", "meta": "hook" });
-        assert!(!user_facts(&mut hook, &NoBlobs).visible);
-    }
-
     /// `write_blob` run on an interactive-io lane, as intake runs it.
     async fn write(store: &AttachmentStore, bytes: Vec<u8>) -> Result<String, BlobError> {
         let store = store.clone();

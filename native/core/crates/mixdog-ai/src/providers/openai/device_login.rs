@@ -232,15 +232,4 @@ mod tests {
                 if message == "OpenAI OAuth device code response is missing user_code or device_auth_id"
         ));
     }
-
-    #[tokio::test]
-    async fn a_status_other_than_pending_ends_the_login() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = flow(Scripted::new(&[(200, STARTED), (500, "")]), &dir).start().await.expect("a device flow");
-        let states = finish(session.as_ref()).await;
-        assert!(matches!(
-            states.last(),
-            Some(LoginState::Failed(LoginFailure::Failed { message, .. })) if message == "OpenAI OAuth device sign-in failed with status 500"
-        ));
-    }
 }

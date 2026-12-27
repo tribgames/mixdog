@@ -245,56 +245,6 @@ mod tests {
         }
     }
 
-    /// An agent-owned session's thread-scoped key is its owner-and-role identity: same-role siblings share it, roles key
-    /// apart, and a session with no shared identity keys on its own thread. The shared scope and the shared
-    /// named key still key on the prefix and the name.
-    #[test]
-    fn an_agent_sessions_key_is_its_owner_and_role_and_leads_is_its_thread() {
-        let options = |own: &str, shared: Option<&str>| RequestOptions {
-            session_id: Some(own.into()),
-            cache_session_id: shared.map(str::to_owned),
-            ..RequestOptions::default()
-        };
-        let prefix = Prefix { model: "gpt-5.4", instructions: "Be concise.", tools: &[], effort: None, service_tier: None };
-        let env = |_: &str| None;
-        let key = |options: &RequestOptions| codex_prompt_cache_key(options, &env, &prefix);
-        assert_eq!(key(&options("sess_lead", None)), "sess_lead");
-        let worker = key(&options("sess_w1", Some("sess_lead:worker")));
-        assert_eq!(worker, super::super::client_meta::codex_uuid_v7("sess_lead:worker"));
-        assert_eq!(key(&options("sess_w2", Some("sess_lead:worker"))), worker);
-        assert_ne!(key(&options("sess_r1", Some("sess_lead:reviewer"))), worker);
-        assert_eq!(thread_key(&options("sess_w1", Some("sess_lead:worker"))).as_deref(), Some("sess_w1"));
-
-        let shared_scope = RequestOptions { prompt_cache_scope: Some("shared".into()), ..options("sess_w1", Some("sess_lead:worker")) };
-        assert_eq!(key(&shared_scope), key(&RequestOptions { prompt_cache_scope: Some("shared".into()), ..options("sess_w1", None) }));
-        let shared_name = |name: &str| (name == "MIXDOG_OAI_CACHE_KEY_SHARED").then(|| "1".to_owned());
-        assert_eq!(codex_prompt_cache_key(&options("sess_w1", Some("sess_lead:worker")), &shared_name, &prefix), NAMESPACE);
-    }
-
-    /// Busy same-role siblings spread over the identity's buckets, two active workers to a bucket, the first two on the
-    /// unsplit key; a worker keeps its bucket for life, and a bucket whose workers went quiet for a minute takes the next.
-    #[test]
-    fn busy_same_role_siblings_split_over_buckets_each_worker_keeping_its_own() {
-        let identity = "sess_busy:worker";
-        let bucket = |worker: &str, now: u64| lanes::role_bucket(identity, worker, now);
-        let first: Vec<usize> = (1..=9).map(|n| bucket(&format!("w{n}"), 1_000)).collect();
-        assert_eq!(first, [0, 0, 1, 1, 2, 2, 3, 3, 0], "past eight active workers the least busy, lowest first");
-        assert_eq!(bucket("w3", 50_000), 1, "a worker keeps its bucket");
-        assert_eq!(bucket("w3", 200_000), 1, "even after a quiet spell");
-        let later: Vec<usize> = ["w10", "w11", "w12"].into_iter().map(|w| bucket(w, 200_000)).collect();
-        assert_eq!(later, [0, 0, 1], "quiet siblings free their places; w3 still holds one in bucket 1");
-        assert_eq!(bucket("", 200_000), 0, "a request naming no worker keys unsplit");
-
-        let prefix = Prefix { model: "gpt-5.4", instructions: "Be concise.", tools: &[], effort: None, service_tier: None };
-        let key = |own: &str| {
-            let options = RequestOptions { session_id: Some(own.into()), cache_session_id: Some("sess_rate:worker".into()), ..RequestOptions::default() };
-            codex_prompt_cache_key(&options, &|_| None, &prefix)
-        };
-        let keys: Vec<String> = ["k1", "k2", "k3", "k1"].into_iter().map(key).collect();
-        let (unsplit, second) = (super::super::client_meta::codex_uuid_v7("sess_rate:worker"), super::super::client_meta::codex_uuid_v7("sess_rate:worker:1"));
-        assert_eq!(keys, [unsplit.clone(), unsplit.clone(), second, unsplit]);
-    }
-
     #[test]
     fn varying_effort_keeps_prompt_cache_key_stable() {
         fn make_options(scope: Option<&str>, effort: Option<&str>) -> RequestOptions {

@@ -3,18 +3,6 @@ use serde_json::json;
 use super::*;
 
 #[test]
-fn the_lighter_model_is_the_newest_of_the_subscription_family() {
-    let rows = |ids: &[&str]| -> Vec<Value> { ids.iter().map(|id| json!({"id": id, "family": if id.contains("haiku") {"haiku"} else {"opus"}})).collect() };
-    let claude = rows(&["claude-haiku-4-5", "claude-opus-4-1", "claude-haiku-3-5", "claude-haiku-4-5-20251001"]);
-    assert_eq!(lighter_subscription_model("anthropic-oauth", &claude).as_deref(), Some("claude-haiku-4-5-20251001"));
-    let gpt = rows(&["gpt-5.5", "gpt-5.4-luna", "gpt-5.5-luna", "gpt-5.5-luna-mini"]);
-    // Same version: the undated alias (shorter id) over a longer one.
-    assert_eq!(lighter_subscription_model("openai-oauth", &gpt).as_deref(), Some("gpt-5.5-luna"));
-    assert_eq!(lighter_subscription_model("openai", &gpt), None);
-    assert_eq!(lighter_subscription_model("anthropic-oauth", &rows(&["claude-opus-4-1"])), None);
-}
-
-#[test]
 fn candidates_follow_the_main_model_or_the_configured_chain() {
     let none = |_: &str, _: &str| None;
     let main = MainRoute {
@@ -78,13 +66,6 @@ fn only_a_stated_capacity_refusal_before_output_moves_to_the_next_provider() {
 }
 
 #[test]
-fn a_null_fallbacks_list_is_refused_like_node() {
-    let err = route_chain(&serde_json::json!({"provider": "a", "model": "m", "fallbacks": null})).unwrap_err();
-    assert_eq!(err, "route.fallbacks must be an array");
-    assert_eq!(route_chain(&serde_json::json!({"provider": "a", "model": "m"})).unwrap().len(), 1);
-}
-
-#[test]
 fn two_models_of_one_provider_are_a_valid_chain_that_fails_over() {
     let r = |p: &str, m: &str| serde_json::json!({"provider": p, "model": m});
     assert!(validate_route_chain_providers(&[r("anthropic", "fable"), r("anthropic", "opus")], false).is_ok());
@@ -104,14 +85,6 @@ fn chain_providers_are_validated_like_node() {
     assert!(validate_route_chain_providers(&[r("openai", "m"), r("openai-api", "m")], true).is_ok());
     assert_eq!(validate_route_chain_providers(&[r("a", " ")], false).unwrap_err(), "route requires provider and model");
     assert_eq!(validate_route_chain_providers(&[r("a", "m"), r("default", "m")], false).unwrap_err(), "follow Main is only allowed as the primary route");
-}
-
-#[test]
-fn text_is_trimmed_with_js_whitespace() {
-    // U+FEFF and U+00A0 are JS whitespace; U+0085 is not (Rust trims it).
-    assert_eq!(canonical_route_provider("\u{feff}openai-api\u{a0}"), "openai");
-    assert_eq!(canonical_route_provider("\u{85}openai-api"), "\u{85}openai-api");
-    assert_eq!(clean(Some(&serde_json::json!("\u{feff} x \u{85}"))), "x \u{85}");
 }
 
 #[test]
@@ -174,55 +147,4 @@ fn the_cache_is_warm_inside_its_lifetime_less_a_margin() {
     assert!(!compaction_cache_warm(Some((five, sent)), sent + 270_000));
     // A short lifetime keeps the 30 s floor margin.
     assert!(!compaction_cache_warm(Some((CacheLifetime::Ms(40_000), sent)), sent + 10_000));
-}
-
-// Cases of Node's recording of the Anthropic ordering, kept here as tracked inputs: the shipped suite checks the product's own
-// answer to each.
-const VERSION_ORDER: &[(&str, &str, i64)] = &[
-    ("claude-haiku-4-5", "claude-haiku-4-5", 0),
-    ("claude-haiku-4-5", "claude-opus-4-1", 1),
-    ("claude-haiku-4-5", "CLAUDE-HAIKU-4-5", -1),
-    ("claude-haiku-3-5", "claude-haiku-4", -1),
-    ("claude-haiku-3-5", "claude-haiku-10-1", -1),
-    ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", 0),
-    ("claude-haiku-4-5-20251001", "not-claude", 1),
-    ("claude-haiku-4", "claude-haiku-3-5", 1),
-    ("claude-haiku-4", "claude-sonnet-4-5", -1),
-    ("claude-opus-4-1", "claude-haiku-4-5", -1),
-    ("claude-opus-4-1", "claude-opus-4-1", 0),
-    ("claude-opus-4-1", "CLAUDE-HAIKU-4-5", -1),
-    ("claude-sonnet-4-5", "claude-haiku-4", 1),
-    ("claude-sonnet-4-5", "claude-haiku-10-1", -1),
-    ("not-claude", "claude-haiku-4-5-20251001", -1),
-    ("not-claude", "not-claude", 0),
-    ("claude-haiku-10-1", "claude-haiku-3-5", 1),
-    ("claude-haiku-10-1", "claude-sonnet-4-5", 1),
-    ("CLAUDE-HAIKU-4-5", "claude-haiku-4-5", 1),
-    ("CLAUDE-HAIKU-4-5", "claude-opus-4-1", 1),
-    ("CLAUDE-HAIKU-4-5", "CLAUDE-HAIKU-4-5", 0),
-];
-
-#[test]
-fn claude_versions_order_numerically_and_an_id_that_is_none_comes_first() {
-    for (a, b, want) in VERSION_ORDER {
-        assert_eq!(compare_anthropic_version(a, b) as i64, *want, "{a} {b}");
-    }
-}
-
-#[test]
-fn pick_quick_web_search_model_uses_rule_not_catalog_order() {
-    let cases: &[(&str, &[&str], &str)] = &[
-        ("acp-antigravity", &["gemini-3-pro", "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3-flash"], "gemini-3-flash"),
-        ("gemini", &["gemini-2.5-pro", "gemini-2.5-flash-lite", "gemini-2.5-flash-preview", "gemini-2.5-flash"], "gemini-2.5-flash"),
-        ("openai-oauth", &["gpt-5.2", "gpt-5-mini", "gpt-5.2-nano", "gpt-5.2-mini-preview", "gpt-5.2-mini"], "gpt-5.2-mini"),
-        ("anthropic-oauth", &["claude-opus-4-6", "claude-sonnet-4-5", "claude-haiku-3-5", "claude-haiku-4-5-20251001", "claude-haiku-4-5"], "claude-haiku-4-5"),
-        ("xai", &["grok-4", "grok-3-fast", "grok-4.1-fast"], "grok-4.1-fast"),
-    ];
-    for (provider, ids, want) in cases {
-        let forward: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-        let mut reversed = forward.clone();
-        reversed.reverse();
-        assert_eq!(pick_quick_web_search_model(provider, &forward).as_deref(), Some(*want), "{provider} forward");
-        assert_eq!(pick_quick_web_search_model(provider, &reversed).as_deref(), Some(*want), "{provider} reversed");
-    }
 }

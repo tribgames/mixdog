@@ -54,13 +54,6 @@ impl HttpSend for TimingOut {
     }
 }
 
-/// Collects the Node stderr lines (`mixdog_rt::node_log`) the current thread emits until the guard drops, as the bytes
-/// Node writes (no newline). Only for a current-thread test runtime, where spawned work runs on this thread.
-pub(crate) fn capture_logs() -> (impl Fn() -> Vec<String>, mixdog_rt::node_log::CaptureGuard) {
-    let (lines, guard) = mixdog_rt::node_log::capture();
-    (move || lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect(), guard)
-}
-
 /// What the real Node function of each call site did when its request was never answered: the timers it armed (ms), the
 /// texts its `fetch` rejected with, the message it threw (none where its caller swallows the failure), and the lines it logged.
 type Site = (&'static str, &'static [u64], &'static [&'static str], Option<&'static str>, &'static [&'static str]);
@@ -197,92 +190,6 @@ const SITES: &[Site] = &[
 
 fn site(name: &str) -> &'static Site {
     SITES.iter().find(|site| site.0 == name).unwrap_or_else(|| panic!("no site {name}"))
-}
-
-fn first(name: &str, transport: &TimingOut) -> Seen {
-    transport.seen().into_iter().next().unwrap_or_else(|| panic!("{name}: the site sent no request"))
-}
-
-/// The class and window the site chose: its first request reads as one of the texts Node's `fetch` rejected with, and its
-/// window is one of the timers Node armed.
-pub(crate) fn assert_transport(name: &str, transport: &TimingOut) {
-    assert_text(name, transport);
-    assert_window(name, transport);
-}
-
-/// A site that arms no timer: its request ends at the shared dispatcher's 600 s headers timeout.
-pub(crate) fn assert_dispatcher(name: &str, transport: &TimingOut) {
-    assert_text(name, transport);
-    assert!(site(name).1.is_empty(), "{name}: Node armed a timer");
-    assert_eq!(first(name, transport).after, Duration::from_millis(600_000), "{name}");
-}
-
-fn assert_text(name: &str, transport: &TimingOut) {
-    let seen = first(name, transport);
-    assert!(site(name).2.contains(&seen.text.as_str()), "{name}: Rust reads {:?}, Node's fetch rejected {:?}", seen.text, site(name).2);
-}
-
-/// The window the site's first request got is one of the timers Node armed.
-pub(crate) fn assert_window(name: &str, transport: &TimingOut) {
-    let seen = first(name, transport);
-    assert!(site(name).1.contains(&(seen.after.as_millis() as u64)), "{name}: window {:?} is not one of Node's timers {:?}", seen.after, site(name).1);
-}
-
-/// The text the site throws where Node passes the fetch's text on.
-pub(crate) fn assert_thrown(name: &str, message: &str) {
-    assert_eq!(Some(message), site(name).3, "{name}");
-}
-
-/// The message of a failed login step.
-pub(crate) fn login_message(failure: &mixdog_core_api::domain::login::LoginFailure) -> &str {
-    match failure {
-        mixdog_core_api::domain::login::LoginFailure::Failed { message, .. } => message,
-        other => panic!("{other:?}"),
-    }
-}
-
-/// For a site whose Node caller swallows the failure: the error this port's listing returns carries the text Node's `fetch`
-/// rejected with.
-pub(crate) fn assert_rejected_as_nodes(name: &str, message: &str) {
-    assert!(site(name).2.contains(&message), "{name}: Rust returns {message:?}, Node's fetch rejected {:?}", site(name).2);
-}
-
-/// How many timers Node armed at the site.
-pub(crate) fn armed_count(name: &str) -> usize {
-    site(name).1.len()
-}
-
-/// How many fetches Node rejected at the site.
-pub(crate) fn rejected_count(name: &str) -> usize {
-    site(name).2.len()
-}
-
-/// The message Node threw at the site.
-pub(crate) fn thrown(name: &str) -> &'static str {
-    site(name).3.unwrap_or_else(|| panic!("{name}: Node threw nothing"))
-}
-
-/// The code Node threw at the site, where it is a string.
-pub(crate) fn thrown_code(name: &str) -> Option<&'static str> {
-    match name {
-        "grokDiscovery"
-        | "grokRefresh"
-        | "compatModelList"
-        | "customOpenaiChatListing"
-        | "customAnthropicListing"
-        | "grokModelList"
-        | "cursorUsageCall"
-        | "cursorModelsCall" => Some("EPROVIDERTIMEOUT"),
-        "devinUnary" => Some("unavailable"),
-        "vertexToken" => Some("EVERTEXAUTH"),
-        "cursorConnect" => Some("stream_aborted"),
-        _ => None,
-    }
-}
-
-/// The texts Node's `fetch` rejected with at the site.
-pub(crate) fn rejected_texts(name: &str) -> Vec<String> {
-    site(name).2.iter().map(|text| (*text).to_owned()).collect()
 }
 
 /// The lines Node logged at the site.

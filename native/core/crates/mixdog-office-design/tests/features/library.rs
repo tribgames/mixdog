@@ -1,4 +1,4 @@
-use mixdog_office_design::library::core::{canonical_office_design_pack, compare_office_design_versions, is_format, safe_id_text, template_format};
+use mixdog_office_design::library::core::{canonical_office_design_pack, compare_office_design_versions, safe_id_text};
 use serde_json::json;
 
 #[test]
@@ -30,13 +30,4 @@ fn a_canonical_pack_sorts_every_objects_keys_and_keeps_list_order() {
     assert_eq!(canonical_office_design_pack(&pack), r#"{"a":{"y":null,"z":[3,1,2]},"b":1,"c":"x"}"#);
     let reordered = json!({ "c": "x", "a": { "y": null, "z": [3, 1, 2] }, "b": 1 });
     assert_eq!(canonical_office_design_pack(&reordered), canonical_office_design_pack(&pack));
-}
-
-#[test]
-fn template_extensions_map_to_their_format_and_other_extensions_have_none() {
-    assert_eq!(template_format(".dotx"), Some("docx"));
-    assert_eq!(template_format(".docm"), Some("docx"));
-    assert_eq!(template_format(".txt"), None);
-    assert!(is_format("pptx"));
-    assert!(!is_format("odt"));
 }

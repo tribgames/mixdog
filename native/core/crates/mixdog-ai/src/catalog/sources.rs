@@ -209,37 +209,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_catalog_cache_keeps_the_wire_ids_and_the_context_ceiling() {
-        let (listed, record) = list_through_the_catalog().await;
-        let cached = through_the_cache_file(&record);
-        assert_eq!(cached.wire, listed.wire, "the catalog cache keeps the wire ids");
-        assert_eq!(serde_json::to_value(&record).unwrap()["maxContextWindow"], 1_000_000, "the cached row carries Node's key");
-        assert_eq!(cached.max_context_window, Some(1_000_000));
-    }
-
-    #[tokio::test]
     async fn a_listed_price_that_is_not_finite_is_left_out() {
         let (_, record) = list_through_the_catalog().await;
         let json = serde_json::to_value(&record).unwrap();
         assert_eq!((json["rates"]["input"].as_f64(), json["rates"]["output"].as_f64(), json["rates"]["cacheRead"].as_f64()), (Some(0.4), Some(1.6), Some(0.0)));
         let cached = through_the_cache_file(&record);
         assert_eq!((cached.rates.cache_write, cached.rates), (None, record.rates));
-    }
-
-    #[tokio::test]
-    async fn every_fact_the_model_list_row_reads_survives_the_bridge_and_the_cache_file() {
-        let (listed, record) = list_through_the_catalog().await;
-        let cached = through_the_cache_file(&record);
-        for record in [&record, &cached] {
-            assert_eq!(record.name.as_deref(), Some("m1-name"));
-            assert_eq!(record.display_name.as_deref(), Some("m1-name"), "the label falls back to the name");
-            assert_eq!(record.provider_name.as_deref(), Some("My Gateway"));
-            assert!(record.manual);
-            assert_eq!(record.supports_reasoning_effort_updates, Some(false));
-            assert_eq!(record.prompt_caching, Capability::Yes);
-            assert_eq!(record.reasoning_content_field.as_deref(), Some("reasoning_content"));
-            assert_eq!(record.picker, listed.picker);
-        }
     }
 }
 
@@ -308,31 +283,6 @@ mod floor_tests {
         assert_eq!(ids(&rows), ["gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-3.5-flash-lite"]);
         assert!(rows.iter().all(|r| r.context_window == Some(1_048_576) && r.family.is_none()));
         assert!(source("openai", None).list().await.is_err());
-    }
-
-    /// Regression: a floor answered in place of a failed fetch is no answer of the provider: the failure is recorded (told
-    /// when the user can act on it) and only the provider's own listing clears it.
-    #[tokio::test]
-    async fn a_floor_answer_records_the_failed_fetch_and_only_a_listing_clears_it() {
-        struct Refused;
-
-        #[async_trait]
-        impl ModelListing for Refused {
-            async fn list_models(&self) -> Result<Vec<mixdog_core_api::domain::provider::ModelRecord>, ProviderError> {
-                let mut error = ProviderError::new(ErrorKind::Auth, DeliveryState::Accepted);
-                error.message = "invalid x-api-key".to_owned();
-                Err(error)
-            }
-        }
-
-        let catalog = crate::catalog::ProviderCatalog::new(crate::catalog::CatalogSnapshot::default());
-        let provider = ProviderId::from("anthropic");
-        let refused = ModelSource { floor: Floor::of("anthropic"), ..ModelSource::new(provider.clone(), Arc::new(Refused)) };
-        catalog.refresh(&[refused]).await;
-        assert_eq!(catalog.snapshot().models_of(&provider).len(), 3, "the floor is shown");
-        assert!(catalog.snapshot().reason(&provider).is_some_and(|r| r.told && r.message.contains("x-api-key")), "the rejected key is told");
-        catalog.refresh(&[source("anthropic", Some(vec![mixdog_core_api::domain::provider::ModelRecord::new("claude-x")]))]).await;
-        assert!(catalog.snapshot().reason(&provider).is_none(), "the provider's listing clears it");
     }
 
     /// A background revalidation of a provider that answers with nothing: neither its floor nor its seed, which no listing

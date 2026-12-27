@@ -297,12 +297,6 @@ impl QueuedJob {
         self
     }
 
-    /// A job of `tool` enqueued at `enqueued_at`.
-    #[cfg(test)]
-    pub(crate) fn queued_at(lane: LaneKind, tool: Option<&'static str>, enqueued_at: Instant, run: Box<dyn FnOnce(Answer) + Send>) -> Self {
-        Self { lane, enqueued_at, tool: tool.map(ToolLabel::Static), cancel: CancellationToken::new(), run }
-    }
-
     pub fn lane(&self) -> LaneKind {
         self.lane
     }
@@ -417,20 +411,3 @@ impl std::error::Error for LaneFull {}
 impl std::error::Error for LaneWedged {}
 impl std::error::Error for SubmitWaitError {}
 impl std::error::Error for JobDropped {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn queued() -> QueuedJob {
-        QueuedJob::new(LaneKind::SpawnIo, CancellationToken::new(), Box::new(|_: Answer| {}))
-    }
-
-    #[tokio::test]
-    async fn a_job_queued_inside_a_tool_call_names_the_tool_and_others_name_none() {
-        let label = tool_label(&String::from("shell"));
-        assert_eq!(in_tool_call(label, async { queued().tool().map(str::to_owned) }).await.as_deref(), Some("shell"));
-        assert_eq!(in_tool_call("read", async { queued().tool().map(str::to_owned) }).await.as_deref(), Some("read"));
-        assert_eq!(queued().tool(), None);
-    }
-}

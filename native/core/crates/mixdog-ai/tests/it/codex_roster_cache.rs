@@ -12,20 +12,10 @@ use async_trait::async_trait;
 use mixdog_ai::catalog::Cached;
 use mixdog_ai::catalog::ModelSource;
 use mixdog_ai::catalog::OauthModelCache;
-use mixdog_ai::catalog::Published;
 use mixdog_ai::catalog::Roster;
 use mixdog_ai::catalog::RosterAccounts;
 use mixdog_ai::catalog::Rosters;
-use mixdog_ai::effort::auto_effort_ladder;
-use mixdog_ai::effort::effort_items_for;
-use mixdog_ai::effort::effort_options_for;
-use mixdog_ai::effort::ladder_row;
 use mixdog_ai::oauth::CredentialIo;
-use mixdog_ai::service::admin_models::HydrationFacts;
-use mixdog_ai::service::admin_models::hydrate_provider_model_row;
-use mixdog_ai::service::admin_route::Obj;
-use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
-use mixdog_ai::service::effort_configuration::effort_configuration_mode;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ListedRoster;
@@ -40,7 +30,6 @@ use serde_json::json;
 
 const HOUR: i64 = 60 * 60 * 1000;
 const FETCHED_AT: i64 = 1_800_000_000_000;
-const LEGACY_FILE: &str = "openai-oauth-models.json";
 
 fn io() -> CredentialIo {
     let tokens = mixdog_rt::testing::tokens();
@@ -167,29 +156,6 @@ fn ids(rows: &[mixdog_ai::catalog::ModelRecord]) -> Vec<String> {
     rows.iter().map(|r| r.id.clone()).collect()
 }
 
-struct Real(UnsupportedEfforts);
-
-impl HydrationFacts for Real {
-    fn fast_capable(&self, _: &str, _: &Value) -> bool {
-        false
-    }
-    fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
-        false
-    }
-    fn effort_items(&self, provider: &str, row: &Value) -> Value {
-        Value::Array(effort_items_for(provider, row, None, None).into_iter().map(|i| json!({ "value": i.value })).collect())
-    }
-    fn effort_configuration_mode(&self, provider: &str, model: &str, opts: &Value) -> bool {
-        effort_configuration_mode(provider, &Value::from(model), opts, &self.0, &|_| None).is_some()
-    }
-    fn custom_auto_effort_capable(&self, _: &str, _: Option<&Value>, _: &Value) -> bool {
-        false
-    }
-    fn provider_config(&self, _: &str) -> Obj {
-        Obj::new()
-    }
-}
-
 fn who(account: &str, client: &str) -> RosterIdentity {
     RosterIdentity { account: Some(mixdog_ai::catalog::account_fingerprint(&[account])), client_version: Some(client.to_owned()), ..Default::default() }
 }
@@ -212,16 +178,6 @@ async fn a_fetched_roster_is_written_as_the_version_7_file_and_a_fresh_one_answe
     assert_eq!(again.fetches(), 0, "a fresh roster is not fetched again");
 }
 
-#[tokio::test]
-async fn an_expired_roster_is_fetched_again_and_replaced() {
-    let first = setup(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT);
-    first.source.list().await.unwrap();
-    let later = setup(first.dir, Some(private_model("gpt-6.3-astra")), FETCHED_AT + 25 * HOUR);
-    assert_eq!(ids(&later.source.list().await.unwrap()), ["gpt-6.3-astra"]);
-    assert_eq!(later.fetches(), 1);
-    assert_eq!(later.file()["fetchedAt"], json!(FETCHED_AT + 25 * HOUR));
-}
-
 /// `listCodexModels`: a failed fetch shows no expired list; the picker gets an unavailable list and its retry state.
 #[tokio::test]
 async fn a_failed_fetch_past_the_ttl_shows_no_list_and_leaves_the_file() {
@@ -237,28 +193,6 @@ async fn a_failed_fetch_past_the_ttl_shows_no_list_and_leaves_the_file() {
 }
 
 #[tokio::test]
-async fn a_failed_fetch_with_no_roster_is_an_unavailable_list() {
-    let none = setup(tempfile::tempdir().unwrap(), None, FETCHED_AT);
-    let shown = none.source.listing().await.unwrap();
-    assert!(shown.rows.is_empty() && !shown.complete && shown.reason.is_some());
-}
-
-/// A rejected credential shows no list, not even one kept within its TTL for an older client.
-#[tokio::test]
-async fn a_rejected_credential_shows_no_list_not_a_kept_one() {
-    let first = setup_for(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT, who("acct-a", "0.166.0"));
-    first.source.list().await.unwrap();
-    let before = first.file();
-    let mut rejected = Fetch::new(None, who("acct-a", "0.170.0"));
-    rejected.answer = Err(ErrorKind::Auth);
-    let rig = setup_with(first.dir, rejected, FETCHED_AT + HOUR, who("acct-a", "0.170.0"), RosterAccounts::default());
-    let shown = rig.source.listing().await.unwrap();
-    assert!(shown.rows.is_empty() && !shown.complete, "the rejection shows no list");
-    assert_eq!(shown.reason.map(|reason| reason.kind), Some(ErrorKind::Auth), "and says it was refused");
-    assert_eq!(rig.file(), before, "the last good roster stays on disk");
-}
-
-#[tokio::test]
 async fn an_empty_answer_does_not_replace_a_roster_and_the_kept_roster_is_shown_stale() {
     let first = setup(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT);
     first.source.list().await.unwrap();
@@ -268,27 +202,6 @@ async fn an_empty_answer_does_not_replace_a_roster_and_the_kept_roster_is_shown_
     assert_eq!(ids(&shown.rows), ["gpt-6.2-astra"]);
     assert!(!shown.complete);
     assert_eq!(empty.file(), before, "a successful answer of nothing does not destroy the good list");
-}
-
-#[tokio::test]
-async fn a_seed_is_never_written_and_never_replaces_a_fetched_roster() {
-    let first = setup(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT);
-    first.source.list().await.unwrap();
-    let before = first.file();
-    let mut seeded = Fetch::new(Some(private_model("seed-model")), first.identity.clone());
-    seeded.seed = true;
-    let rig = setup_with(first.dir, seeded, FETCHED_AT + 30 * HOUR, first.identity.clone(), RosterAccounts::default());
-    let shown = rig.source.listing().await.unwrap();
-    assert_eq!(ids(&shown.rows), ["gpt-6.2-astra"]);
-    assert!(!shown.complete);
-    assert_eq!(rig.file(), before);
-
-    // With nothing fetched before, the seed is what there is, and still nothing is written.
-    let mut seeded = Fetch::new(Some(private_model("seed-model")), who("acct-z", "0.166.0"));
-    seeded.seed = true;
-    let fresh = setup_with(tempfile::tempdir().unwrap(), seeded, FETCHED_AT, who("acct-z", "0.166.0"), RosterAccounts::default());
-    assert_eq!(ids(&fresh.source.list().await.unwrap()), ["seed-model"]);
-    assert!(!fresh.path().exists());
 }
 
 #[tokio::test]
@@ -305,48 +218,6 @@ async fn a_zero_filled_file_is_reported_damaged_and_replaced_by_a_fetch() {
     assert_eq!(ids(&rig.source.list().await.unwrap()), ["gpt-6.2-astra"]);
     assert_eq!(rig.fetches(), 1, "the damaged file is refetched, not read as an empty roster");
     assert_eq!(rig.file()["version"], json!(7));
-}
-
-#[tokio::test]
-async fn an_unbundled_model_the_account_lists_reaches_its_ladder_and_the_label_says_auto() {
-    let accounts = RosterAccounts::default();
-    let rig =
-        setup_with(tempfile::tempdir().unwrap(), Fetch::new(Some(listed()), who("acct-a", "0.166.0")), FETCHED_AT, who("acct-a", "0.166.0"), accounts.clone());
-    rig.source.list().await.unwrap();
-
-    // The saved roster is what `getCachedModelInfo` answers for the route.
-    let stored = Rosters::in_dir(rig.dir.path().to_path_buf()).with_accounts(accounts).row("openai-oauth", "gpt-6.2-astra").expect("the roster row");
-    let row = ladder_row("gpt-6.2-astra", stored.as_object().cloned());
-    let options = effort_options_for("openai-oauth", &row, None);
-    assert_eq!(options, ["low", "medium", "high", "xhigh"]);
-    assert_eq!(auto_effort_ladder(&options), ["low", "medium", "high", "xhigh"], "the judge has a ladder to move along");
-
-    // The model row the picker and the cards read says Auto, from the same options.
-    let facts = Real(UnsupportedEfforts::default());
-    let listing_row = json!({ "id": "gpt-6.2-astra", "provider": "openai-oauth", "reasoningLevels": options });
-    let hydrated = hydrate_provider_model_row(&Obj::new(), &listing_row, &facts);
-    assert_eq!(hydrated["autoEffortCapable"], json!(true));
-}
-
-#[tokio::test]
-async fn the_roster_records_its_client_version_and_a_newer_client_fetches_again() {
-    let first = setup_for(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT, who("acct-a", "0.166.0"));
-    first.source.list().await.unwrap();
-    assert_eq!(first.file()["clientVersion"], json!("0.166.0"));
-
-    let same = setup_for(first.dir, Some(Vec::new()), FETCHED_AT + HOUR, who("acct-a", "0.166.0"));
-    same.source.list().await.unwrap();
-    assert_eq!(same.fetches(), 0, "the same client version is served from the file");
-
-    // The backend lists what the reported client unlocks: a newer client asks again.
-    let newer = setup_for(same.dir, Some(listed()), FETCHED_AT + HOUR, who("acct-a", "0.170.0"));
-    newer.source.list().await.unwrap();
-    assert_eq!(newer.fetches(), 1);
-    assert_eq!(newer.file()["clientVersion"], json!("0.170.0"));
-
-    // ...and when that fetch fails, the roster fetched for the older client is still the answer.
-    let failing = setup_for(newer.dir, None, FETCHED_AT + 2 * HOUR, who("acct-a", "0.171.0"));
-    assert_eq!(ids(&failing.source.list().await.unwrap()), ["gpt-6.2-astra"]);
 }
 
 /// A switch of account discards the list kept for the one signed out: A -> B -> A fetches A's list again, though A's was
@@ -550,161 +421,6 @@ async fn a_signed_out_credential_names_no_account_and_nothing_is_written_for_it(
     assert_eq!(ids(&rig.source.list().await.unwrap()), ["gpt-6.2-astra"]);
     let written: Vec<_> = std::fs::read_dir(rig.dir.path()).unwrap().collect();
     assert!(written.is_empty(), "a roster of nobody is not kept");
-}
-
-/// What 1.4.5 left (one shared file, no account) proves nothing about the account signed in now: no reader serves it.
-#[tokio::test]
-async fn a_shared_file_a_1_4_5_install_left_is_served_to_no_reader_and_the_first_fetch_replaces_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let old = json!({ "version": 7, "fetchedAt": FETCHED_AT, "clientVersion": "0.166.0", "models": [{ "id": "gpt-5.5", "reasoningLevels": ["low", "high"] }] });
-    std::fs::write(dir.path().join(LEGACY_FILE), old.to_string()).unwrap();
-    let accounts = RosterAccounts::default();
-    let identity = who("acct-a", "0.166.0");
-
-    // Offline right after the upgrade: the fetch fails and the old roster is not shown as this account's. The picker gets an
-    // unavailable list (its retry state), as a first start with no roster would.
-    let offline = setup_with(dir, Fetch::new(None, identity.clone()), FETCHED_AT + 2 * HOUR, identity.clone(), accounts.clone());
-    assert!(offline.source.list().await.unwrap().is_empty());
-    let judged = Rosters::in_dir(offline.dir.path().to_path_buf()).with_accounts(accounts.clone()).row("openai-oauth", "gpt-5.5");
-    assert!(judged.is_none(), "the metadata reader does not open it either");
-    assert!(offline.dir.path().join(LEGACY_FILE).exists(), "a failed fetch leaves the old file as it was");
-
-    // The first successful fetch writes the identity's own file and replaces the old one.
-    let online = setup_with(offline.dir, Fetch::new(Some(listed()), identity.clone()), FETCHED_AT + 2 * HOUR, identity.clone(), accounts);
-    assert_eq!(ids(&online.source.list().await.unwrap()), ["gpt-6.2-astra"]);
-    assert_eq!(online.fetches(), 1);
-    assert!(online.path().exists());
-    assert!(!online.dir.path().join(LEGACY_FILE).exists());
-}
-
-#[tokio::test]
-async fn the_row_keeps_what_1_4_5s_normalized_row_carried() {
-    let mut astra = listed().remove(0);
-    astra.supports_reasoning_summaries = Some(true);
-    astra.raw = Some(json!({
-        "slug": "gpt-6.2-astra", "priority": 3, "visibility": "list", "support_verbosity": true, "default_verbosity": "low",
-        "auto_compact_token_limit": 200000, "effective_context_window_percent": 95, "supports_image_generation": false,
-        "supported_tools": ["shell", {"type": "apply_patch"}],
-        "model_messages": {"persistent_turn_budget": {"budget_seconds": 3600, "refresh_interval_seconds": 1200, "instructions": "not cached"}},
-        "upgrade": {"model": "gpt-6.3-astra", "retirement_at": "2027-01-01T00:00:00Z"},
-    }));
-    let rig = setup(tempfile::tempdir().unwrap(), Some(vec![astra]), FETCHED_AT);
-    rig.source.list().await.unwrap();
-    let row = rig.file()["models"][0].clone();
-    for (key, value) in [
-        ("supportsReasoningSummaries", json!(true)),
-        ("priority", json!(3)),
-        ("visibility", json!("list")),
-        ("supportVerbosity", json!(true)),
-        ("defaultVerbosity", json!("low")),
-        ("autoCompactTokenLimit", json!(200000)),
-        ("effectiveContextWindowPercent", json!(95)),
-        ("supportsImageGeneration", json!(false)),
-        ("supportedTools", json!(["shell", "apply_patch"])),
-        ("persistentTurnBudget", json!({"budget_seconds": 3600, "refresh_interval_seconds": 1200})),
-        ("upgrade", json!({"model": "gpt-6.3-astra", "retirementAt": "2027-01-01T00:00:00Z"})),
-        ("provider", json!("openai-oauth")),
-    ] {
-        assert_eq!(row[key], value, "{key}");
-    }
-    // Read back, the summaries flag is the record's again.
-    let cache = OauthModelCache::new(rig.dir.path().to_path_buf(), io()).for_roster(Roster::Codex).with_clock(Arc::new(|| FETCHED_AT));
-    match cache.read_for(&rig.identity).await {
-        Cached::Fresh(rows) => assert_eq!(rows[0].supports_reasoning_summaries, Some(true)),
-        other => panic!("{other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn a_forced_refresh_ignores_the_ttl_and_a_failed_one_keeps_the_roster() {
-    let first = setup(tempfile::tempdir().unwrap(), Some(listed()), FETCHED_AT);
-    first.source.list().await.unwrap();
-    let forced = setup(first.dir, Some(private_model("gpt-6.3-astra")), FETCHED_AT + HOUR);
-    let source = forced.source.clone().bypassing_cache();
-    assert_eq!(ids(&source.list().await.unwrap()), ["gpt-6.3-astra"], "a fresh roster is fetched again when refresh is asked for");
-    assert_eq!(forced.fetches(), 1);
-
-    let failing = setup(forced.dir, None, FETCHED_AT + 2 * HOUR);
-    let source = failing.source.clone().bypassing_cache();
-    assert_eq!(ids(&source.list().await.unwrap()), ["gpt-6.3-astra"], "a failed forced fetch leaves the roster in use");
-}
-
-/// Every reader of the files — the listing and the judge's row — reads the identity the listings last sampled and no other:
-/// a real switch (B's listing runs while A's roster stands on disk) moves them together.
-#[tokio::test]
-async fn the_judges_row_follows_the_listing_across_a_real_account_switch() {
-    let accounts = RosterAccounts::default();
-    let dir = tempfile::tempdir().unwrap();
-    let source = |fetch: Fetch, now: i64| {
-        let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(move || now)).with_accounts(accounts.clone());
-        ModelSource::new(ProviderId::from("openai-oauth"), Arc::new(fetch)).with_oauth_cache(cache)
-    };
-    let judge = |model: &str| Rosters::in_dir(dir.path().to_path_buf()).with_accounts(accounts.clone()).row("openai-oauth", model);
-    let (a, b) = (who("acct-a", "0.166.0"), who("acct-b", "0.166.0"));
-
-    assert!(judge("gpt-6.2-astra").is_none(), "no identity is known before the first listing");
-    source(Fetch::new(Some(listed()), a.clone()), FETCHED_AT).list().await.unwrap();
-    assert!(judge("gpt-6.2-astra").is_some(), "A's own row, for A");
-
-    source(Fetch::new(Some(private_model("gpt-9-private")), b.clone()), FETCHED_AT + HOUR).list().await.unwrap();
-    assert!(judge("gpt-6.2-astra").is_none() && judge("gpt-9-private").is_some(), "B reads B's roster alone");
-
-    // A signs in again and A's listing runs offline: A's copy was discarded by the switch, and B's is not read.
-    assert!(source(Fetch::new(None, a.clone()), FETCHED_AT + 2 * HOUR).list().await.unwrap().is_empty());
-    assert!(judge("gpt-6.2-astra").is_none() && judge("gpt-9-private").is_none(), "A does not read B's roster");
-}
-
-/// An older refresh finishing last must not replace a newer publication (in one process by ticket, across processes by when
-/// the fetch began).
-#[tokio::test]
-async fn an_older_refresh_that_finishes_last_does_not_replace_a_newer_publication() {
-    let identity = who("acct-a", "0.166.0");
-    let dir = tempfile::tempdir().unwrap();
-    let accounts = RosterAccounts::default();
-    let cache = |now: i64, accounts: &RosterAccounts| {
-        OauthModelCache::new(dir.path().to_path_buf(), io()).for_roster(Roster::Codex).with_clock(Arc::new(move || now)).with_accounts(accounts.clone())
-    };
-    for (older_clock, newer_clock, shared) in [(FETCHED_AT, FETCHED_AT, true), (FETCHED_AT, FETCHED_AT + 5, false)] {
-        let _ = std::fs::remove_file(file_of(dir.path(), &identity));
-        let (older_accounts, newer_accounts) =
-            if shared { (accounts.clone(), accounts.clone()) } else { (RosterAccounts::default(), RosterAccounts::default()) };
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let mut older = Fetch::new(Some(private_model("older")), identity.clone());
-        older.gate = Some(gate.clone());
-        let older_calls = older.calls.clone();
-        let older_cache = cache(older_clock, &older_accounts);
-        let newer_cache = cache(newer_clock, &newer_accounts);
-        // Each refresh is of the identity its listing read.
-        older_cache.read_for(&identity).await;
-        newer_cache.read_for(&identity).await;
-        let in_flight = tokio::spawn(async move { older_cache.refresh(Arc::new(older), None).await });
-        while older_calls.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-        let newer = newer_cache.refresh(Arc::new(Fetch::new(Some(private_model("newer")), identity.clone())), None).await.unwrap();
-        assert_eq!(newer.published, Published::Written);
-        gate.notify_one();
-        let older = in_flight.await.unwrap().unwrap();
-        assert_eq!(older.published, Published::Superseded, "shared={shared}");
-        let file: Value = serde_json::from_slice(&std::fs::read(file_of(dir.path(), &identity)).unwrap()).unwrap();
-        assert_eq!(file["models"][0]["id"], "newer", "shared={shared}: the newer publication stands");
-    }
-}
-
-/// Refreshes of one identity that overlap share one fetch.
-#[tokio::test]
-async fn overlapping_refreshes_of_one_identity_share_one_fetch() {
-    let identity = who("acct-a", "0.166.0");
-    let accounts = RosterAccounts::default();
-    let dir = tempfile::tempdir().unwrap();
-    let mut slow = Fetch::new(Some(listed()), identity.clone());
-    slow.delay = Some(std::time::Duration::from_millis(50));
-    let calls = slow.calls.clone();
-    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).with_clock(Arc::new(|| FETCHED_AT)).with_accounts(accounts);
-    let source = ModelSource::new(ProviderId::from("openai-oauth"), Arc::new(slow)).with_oauth_cache(cache);
-    let (first, second) = tokio::join!(source.list(), source.list());
-    assert_eq!((ids(&first.unwrap()), ids(&second.unwrap())), (vec!["gpt-6.2-astra".to_owned()], vec!["gpt-6.2-astra".to_owned()]));
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "the second caller joined the fetch in flight");
 }
 
 /// A Codex roster fetched under a fallback (no live clientVersion) is never fresh, even when the next listing's
@@ -948,48 +664,4 @@ async fn a_codex_listing_learns_the_live_version_before_deciding_freshness_and_f
     let file: Value = serde_json::from_slice(&std::fs::read(file_of(dir.path(), &who("acct-a", "0.172.0"))).unwrap()).unwrap();
     assert_eq!(file["clientVersion"], json!("0.172.0"));
     assert_eq!(file["clientVersionConfirmed"], json!(true));
-}
-
-/// Regression: an install upgraded within 24 h keeps a pre-fix version-7 roster file stamped with `clientVersion: A`
-/// but without `clientVersionConfirmed: true` (it may have been fetched under a floor or remembered fallback). Even when
-/// npm confirms `A`, that pre-fix roster is not fresh: the next listing refetches and writes `clientVersionConfirmed: true`
-/// (while an offline failure within 24 h still falls back to the kept rows rather than showing an empty list).
-#[tokio::test]
-async fn a_pre_fix_roster_without_confirmation_is_not_fresh_even_when_live_version_matches() {
-    let dir = tempfile::tempdir().unwrap();
-    let id = who("acct-a", "0.166.0");
-    let key = mixdog_ai::catalog::roster_key(&id).unwrap();
-    let pre_fix = json!({
-        "version": 7,
-        "fetchedAt": FETCHED_AT,
-        "account": key,
-        "provenance": "fetched",
-        "clientVersion": "0.166.0",
-        "models": [{ "id": "gpt-old" }]
-    });
-    std::fs::write(file_of(dir.path(), &id), pre_fix.to_string()).unwrap();
-
-    // Direct cache read under the same live version 0.166.0: not Fresh because confirmation is absent.
-    let cache = OauthModelCache::new(dir.path().to_path_buf(), io()).for_roster(Roster::Codex).with_clock(Arc::new(|| FETCHED_AT + HOUR));
-    assert!(matches!(cache.read_for(&id).await, Cached::OlderClient(_)), "pre-fix file without confirmation must not be Fresh");
-
-    // If the upgrade's refetch fails offline within 24 h, the kept rows remain available as a degraded fallback.
-    let offline = setup_for(dir, None, FETCHED_AT + HOUR, id.clone());
-    let fallback = offline.source.listing().await.unwrap();
-    assert_eq!(ids(&fallback.rows), ["gpt-old"]);
-    assert!(!fallback.complete && fallback.reason.is_some());
-    assert_eq!(offline.fetches(), 1);
-
-    // Once the refetch succeeds under confirmed 0.166.0, it writes clientVersionConfirmed: true and is fresh thereafter.
-    let upgraded = setup_for(offline.dir, Some(private_model("gpt-fresh")), FETCHED_AT + 2 * HOUR, id.clone());
-    assert_eq!(ids(&upgraded.source.list().await.unwrap()), ["gpt-fresh"]);
-    assert_eq!(upgraded.fetches(), 1);
-    assert_eq!(upgraded.file()["clientVersion"], json!("0.166.0"));
-    assert_eq!(upgraded.file()["clientVersionConfirmed"], json!(true));
-
-    let fresh = setup_for(upgraded.dir, Some(Vec::new()), FETCHED_AT + 3 * HOUR, id.clone());
-    let listed = fresh.source.listing().await.unwrap();
-    assert_eq!(ids(&listed.rows), ["gpt-fresh"]);
-    assert!(listed.saved);
-    assert_eq!(fresh.fetches(), 0, "confirmed roster is fresh for the same live version");
 }

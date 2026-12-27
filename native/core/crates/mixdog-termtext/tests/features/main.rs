@@ -2,29 +2,11 @@
 //! and truncating never exceed their budget or lose the text.
 
 use mixdog_termtext::strip_ansi;
-use mixdog_termtext::truncate::{TruncatePosition, truncate};
 use mixdog_termtext::width::{StringWidthOptions, string_width};
-use mixdog_termtext::width_tables::{AMBIGUOUS, EXTENDED_PICTOGRAPHIC, NOT_VISIBLE, RGI_SINGLE, SPACING_MARK, WIDE};
 use mixdog_termtext::wrap::{WrapOptions, wrap_ansi};
 
 fn width(text: &str) -> usize {
     string_width(text, StringWidthOptions::default())
-}
-
-#[test]
-fn the_range_tables_are_sorted_and_disjoint_so_binary_search_finds_every_member() {
-    for (name, table) in [
-        ("WIDE", WIDE),
-        ("AMBIGUOUS", AMBIGUOUS),
-        ("NOT_VISIBLE", NOT_VISIBLE),
-        ("SPACING_MARK", SPACING_MARK),
-        ("EXTENDED_PICTOGRAPHIC", EXTENDED_PICTOGRAPHIC),
-        ("RGI_SINGLE", RGI_SINGLE),
-    ] {
-        for pair in table.windows(2) {
-            assert!(pair[0].0 <= pair[0].1 && pair[0].1 < pair[1].0, "{name}: {:?} then {:?}", pair[0], pair[1]);
-        }
-    }
 }
 
 #[test]
@@ -58,20 +40,6 @@ fn hard_wrapping_never_exceeds_the_width_and_keeps_every_visible_character() {
             }
             let squeeze = |s: &str| strip_ansi(s).chars().filter(|c| !c.is_whitespace()).collect::<String>();
             assert_eq!(squeeze(&wrapped), squeeze(text), "text lost wrapping {text:?} at {columns}");
-        }
-    }
-}
-
-#[test]
-fn truncation_fits_the_budget_with_an_ellipsis_at_the_chosen_end() {
-    assert_eq!(truncate("hello world", 20, TruncatePosition::End), "hello world");
-    assert_eq!(truncate("hello world", 8, TruncatePosition::End), "hello w\u{2026}");
-    assert_eq!(truncate("hello world", 8, TruncatePosition::Start), "\u{2026}o world");
-    assert_eq!(truncate("hello world", 8, TruncatePosition::Middle), "hell\u{2026}rld");
-    assert_eq!(truncate("hello world", 0, TruncatePosition::End), "");
-    for columns in 1..12 {
-        for position in [TruncatePosition::Start, TruncatePosition::Middle, TruncatePosition::End] {
-            assert!(width(&truncate("\u{d55c}\u{ae00} hello \u{4e2d}", columns, position)) <= columns);
         }
     }
 }

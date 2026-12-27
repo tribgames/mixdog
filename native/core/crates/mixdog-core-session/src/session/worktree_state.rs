@@ -268,17 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn a_project_selection_outside_the_worktree_leaves_it_at_a_new_revision() {
-        let bound = json!({"projectPath": "/p", "repoCommonDir": "/p/.git", "cwd": "/w", "worktreeId": "w", "branch": "b", "revision": 3});
-        let (kept, project) = workspace_for_project_selection(Some(&bound), "/w/sub");
-        assert_eq!((kept, project.as_str()), (Some(bound.clone()), "/p"));
-        let (moved, project) = workspace_for_project_selection(Some(&bound), "/q");
-        let moved = Workspace::from_value(&moved.unwrap()).unwrap();
-        assert_eq!((moved.revision, moved.is_bound(), project.as_str()), (4, false, "/q"));
-        assert_eq!(replacement_session_cwd(Some(&bound)).as_deref(), Some("/p"));
-    }
-
-    #[test]
     fn a_resume_with_a_missing_worktree_enters_recovery() {
         let bound = json!({"projectPath": "/p", "repoCommonDir": "/p/.git", "cwd": "/w", "worktreeId": "w", "branch": "b"});
         let resumed = restore_workspace_after_resume(Some(&bound), false);

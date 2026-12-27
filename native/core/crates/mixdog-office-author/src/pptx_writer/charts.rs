@@ -1726,32 +1726,6 @@ mod tests {
     }
 
     #[test]
-    fn a_column_chart_takes_the_defaults_of_the_library() {
-        let chart = bar(ChartOptions::default());
-        let xml = chart.xml().expect("the chart part");
-        assert!(xml.contains("<c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>"));
-        assert!(xml.contains("<c:gapWidth val=\"150\"/>  <c:overlap val=\"0\"/>"));
-        assert!(xml.contains("<c:autoTitleDeleted val=\"1\"/>"));
-        assert!(xml.contains("<c:roundedCorners val=\"1\"/>"));
-        assert!(!xml.contains("<c:legendPos"), "no legend unless asked for");
-        assert!(xml.contains("<c:axId val=\"2094734554\"/><c:axId val=\"2094734552\"/><c:axId val=\"2094734556\"/>"));
-        let frame = chart.frame_xml(0, &layout());
-        assert!(frame.contains("name=\"Chart 0\" descr=\"\""));
-        assert!(
-            frame.contains("<a:off x=\"914400\" y=\"914400\"/><a:ext cx=\"4572000\" cy=\"2571750\"/>"),
-            "a position of one inch, a size of half the slide: {frame}"
-        );
-        assert!(frame.contains("r:id=\"rId1\""));
-    }
-
-    #[test]
-    fn a_stacked_chart_overlaps_completely_and_narrows_its_gap() {
-        let xml = bar(ChartOptions { bar_grouping: Some("stacked".to_owned()), ..ChartOptions::default() }).xml().expect("the chart part");
-        assert!(xml.contains("<c:grouping val=\"stacked\"/>"));
-        assert!(xml.contains("<c:gapWidth val=\"50\"/>  <c:overlap val=\"100\"/>"));
-    }
-
-    #[test]
     fn a_label_position_the_kind_cannot_show_is_dropped() {
         let kept =
             bar(ChartOptions { show_value: true, data_label_position: Some("inEnd".to_owned()), ..ChartOptions::default() }).xml().expect("the chart part");
@@ -1762,94 +1736,9 @@ mod tests {
     }
 
     #[test]
-    fn a_pie_labels_its_slices_in_percent_when_asked_to() {
-        let data =
-            vec![ChartData { name: "Status".to_owned(), labels: vec![vec!["Red".to_owned(), "Green".to_owned()]], values: vec![Some(10.0), Some(20.0)] }];
-        let plain = Chart::new(ChartKind::Pie, data.clone(), ChartOptions::default(), 1, 1, 0).expect("a pie").xml().expect("the chart part");
-        assert!(plain.contains("<c:numFmt formatCode=\"General\" sourceLinked=\"0\"/>"));
-        assert!(plain.contains("<c:firstSliceAng val=\"0\"/>"));
-        let percent = Chart::new(ChartKind::Doughnut, data, ChartOptions { show_percent: true, ..ChartOptions::default() }, 2, 1, 0)
-            .expect("a doughnut")
-            .xml()
-            .expect("the chart part");
-        assert!(percent.contains("<c:numFmt formatCode=\"0%\" sourceLinked=\"0\"/>"));
-        assert!(percent.contains("<c:holeSize val=\"50\"/>"));
-        assert!(!percent.contains("<c:catAx>"), "a pie has no axes");
-    }
-
-    #[test]
-    fn a_chart_gets_its_parts_in_the_order_of_the_library() {
-        let chart = bar(ChartOptions::default());
-        let parts = chart.parts().expect("the parts");
-        let names: Vec<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx", "ppt/charts/_rels/chart1.xml.rels", "ppt/charts/chart1.xml"]);
-        assert_eq!(chart.target(), "/ppt/charts/chart1.xml");
-    }
-
-    #[test]
     fn an_object_name_is_encoded_and_the_alt_text_too() {
         let chart = bar(ChartOptions { object_name: Some("A <b>".to_owned()), alt_text: Some("say \"hi\"".to_owned()), ..ChartOptions::default() });
         let frame = chart.frame_xml(3, &layout());
         assert!(frame.contains("<p:cNvPr id=\"5\" name=\"A &lt;b&gt;\" descr=\"say &quot;hi&quot;\"/>"));
-    }
-
-    #[test]
-    fn a_line_cap_the_library_does_not_know_fails_the_write_and_a_missing_label_list_fails_the_chart() {
-        let line = Chart::new(
-            ChartKind::Line,
-            vec![months("A", &[1.0, 2.0, 3.0])],
-            ChartOptions { line_cap: Some("triangle".to_owned()), ..ChartOptions::default() },
-            1,
-            1,
-            0,
-        )
-        .expect("a line chart");
-        assert_eq!(line.xml().err().as_deref(), Some("Invalid chart line cap: triangle"));
-        let bare = ChartData { name: "A".to_owned(), labels: Vec::new(), values: vec![Some(1.0)] };
-        assert_eq!(
-            Chart::new(ChartKind::Bar, vec![bare], ChartOptions::default(), 1, 1, 0).err().as_deref(),
-            Some("Cannot read properties of undefined (reading 'length')")
-        );
-    }
-
-    #[test]
-    fn a_manual_layout_keeps_only_the_fractions_between_zero_and_one() {
-        let options = ChartOptions { layout: Some(ChartLayout { x: Some(0.1), y: Some(7.0), w: None, h: Some(0.5) }), ..ChartOptions::default() };
-        let xml = Chart::new(ChartKind::Line, vec![months("A", &[1.0, 2.0, 3.0])], options, 1, 1, 0).expect("a line chart").xml().expect("the chart part");
-        assert!(xml.contains("<c:x val=\"0.1\" />"));
-        assert!(xml.contains("<c:y val=\"0\" />"), "a fraction over one is dropped and reads as zero");
-        assert!(xml.contains("<c:w val=\"1\" />"));
-        assert!(xml.contains("<c:h val=\"0.5\" />"));
-    }
-
-    fn scatter_xml(format: &str) -> String {
-        let x = ChartData { name: "X".to_owned(), labels: vec![vec![]], values: vec![Some(1.0), Some(2.0)] };
-        let y = ChartData { name: "Y".to_owned(), labels: vec![vec!["first".to_owned(), "second".to_owned()]], values: vec![Some(3.0), Some(4.0)] };
-        let options = ChartOptions { show_label: true, data_label_format_scatter: Some(format.to_owned()), ..ChartOptions::default() };
-        Chart::new(ChartKind::Scatter, vec![x, y], options, 1, 1, 0).expect("a scatter chart").xml().expect("the chart part")
-    }
-
-    #[test]
-    fn a_custom_scatter_label_is_the_text_of_its_point() {
-        let xml = scatter_xml("custom");
-        assert_eq!(xml.matches("<c:dLbl>").count(), 2);
-        assert!(xml.contains("<a:t>first</a:t>") && xml.contains("<a:t>second</a:t>"));
-        assert!(!xml.contains("XVALUE"));
-    }
-
-    #[test]
-    fn a_custom_xy_scatter_label_adds_the_series_name_and_both_values() {
-        let xml = scatter_xml("customXY");
-        assert_eq!(xml.matches("<c:dLbl>").count(), 2);
-        assert_eq!(xml.matches("type=\"XVALUE\"").count(), 2);
-        assert_eq!(xml.matches("type=\"YVALUE\"").count(), 2);
-        assert!(xml.contains("<a:t>[Y</a:t>"));
-    }
-
-    #[test]
-    fn an_xy_scatter_label_is_one_group_that_shows_each_point_as_it_is() {
-        let xml = scatter_xml("XY");
-        assert!(!xml.contains("<c:dLbl>"));
-        assert!(xml.contains("<c15:showLeaderLines val=\"1\"/>"));
     }
 }

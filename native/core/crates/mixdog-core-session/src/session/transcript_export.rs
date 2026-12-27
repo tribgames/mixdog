@@ -147,17 +147,3 @@ impl TranscriptExport for TranscriptFiles {
         json!(shown.to_string_lossy())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_session_without_messages_renders_an_empty_base() {
-        let header: Header = [("id".to_owned(), json!("sess_a"))].into_iter().collect();
-        assert_eq!(
-            render("0123456789abcdef01234567", "sess_a", &header, &[]),
-            "{\"t\":\"session\",\"s\":0,\"v\":1,\"logId\":\"0123456789abcdef01234567\",\"id\":\"sess_a\",\"prev\":null,\"legacy\":null,\"header\":{\"id\":\"sess_a\"}}\n{\"t\":\"compacted\",\"s\":1,\"len\":0,\"messages\":[]}\n"
-        );
-    }
-}

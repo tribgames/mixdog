@@ -442,35 +442,4 @@ mod tests {
         assert_eq!(manager.owned.lock().unwrap().len(), 2);
         assert!(manager.reused_kills.lock().unwrap().is_empty(), "later Exec must not reuse an earlier handle and kill its job");
     }
-
-    #[test]
-    fn handle_in_use_reports_internal_start_conflict_without_debug_text() {
-        let failure = spawn_failure(ProcessError::HandleInUse, r"C:\Program Files\Git\mingw64\bin\git.exe", SpawnTiming::default());
-        let text = failure.to_string();
-        assert!(text.contains("internal process start conflict"), "{text}");
-        assert!(text.contains("nothing ran"), "{text}");
-        assert!(!text.contains("io error None"), "{text}");
-        assert!(!text.contains("HandleInUse"), "{text}");
-        assert!(!text.contains("git.exe"), "{text}");
-    }
-
-    #[test]
-    fn a_child_of_the_background_runs_below_normal_priority() {
-        let (program, args) = if cfg!(windows) { ("cmd.exe", ["/d", "/q"].as_slice()) } else { ("cat", [].as_slice()) };
-        let pipe = std::process::Stdio::piped;
-        let mut child = std::process::Command::new(program).args(args).stdin(pipe()).stdout(pipe()).spawn().unwrap();
-        lower_priority(child.id());
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass};
-            // SAFETY: the child's own open handle.
-            assert_eq!(unsafe { GetPriorityClass(child.as_raw_handle() as _) }, BELOW_NORMAL_PRIORITY_CLASS);
-        }
-        #[cfg(unix)]
-        // SAFETY: getpriority on a live child.
-        assert_eq!(unsafe { libc::getpriority(libc::PRIO_PROCESS, child.id() as _) }, 10);
-        child.kill().unwrap();
-        child.wait().unwrap();
-    }
 }

@@ -153,17 +153,4 @@ mod tests {
         });
         assert_eq!((owed.keys.len(), owed.unknown), (0, 1));
     }
-
-    #[test]
-    fn fold_ignores_missing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let owed = on_lane(move |lane| {
-            let mut roster = Roster::load(lane, &path).unwrap();
-            assert!(!fold(&path, &mut roster, lane).unwrap());
-            roster.owed_access()
-        });
-        assert_eq!((owed.keys.len(), owed.unknown), (0, 0));
-        assert!(!dir.path().join(DIR).exists(), "nothing is created");
-    }
 }

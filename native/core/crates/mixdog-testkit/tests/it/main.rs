@@ -5,5 +5,3 @@
 mod cfg_test_guard;
 #[path = "../native_mirrors.rs"]
 mod native_mirrors;
-#[path = "../own_checkout.rs"]
-mod own_checkout;

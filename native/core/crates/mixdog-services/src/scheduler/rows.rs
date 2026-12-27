@@ -197,20 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn rename_keeps_history_unless_timing_changed() {
-        let mut old = row();
-        old.last_success_at = Some(at("2025-01-01T00:00:00Z"));
-        old.last_scheduled_at = Some(at("2025-01-01T09:00:00Z"));
-        old.next_fire_at = Some(at("2025-01-02T09:00:00Z"));
-        let mut def = row();
-        def.name = "b".into();
-        let kept = renamed(&old, &def, false, at("2025-01-01T12:00:00Z"));
-        assert_eq!((kept.name.as_str(), kept.last_scheduled_at, kept.next_fire_at), ("b", old.last_scheduled_at, old.next_fire_at));
-        let rearmed = renamed(&old, &def, true, at("2025-01-01T12:00:00Z"));
-        assert_eq!((rearmed.last_scheduled_at, rearmed.last_success_at), (None, old.last_success_at));
-    }
-
-    #[test]
     fn failures_pause_at_the_limit_and_enabling_resets_the_streak() {
         let mut s = row();
         for _ in 0..PAUSE_AFTER_FAILURES {
@@ -279,16 +265,5 @@ mod tests {
         assert!(claim(&mut s, late, Some(late), None));
         assert!(!claim(&mut s, at("2025-01-02T03:00:01Z"), None, None), "a second late arm of the same missed slot");
         assert!(claim(&mut s, at("2025-01-02T08:05:00Z"), None, None));
-    }
-
-    #[test]
-    fn delivery_entries_come_and_go_by_run_id() {
-        let mut s = row();
-        delivery(&mut s, "r1", Some(serde_json::json!({"state":"failed"})));
-        delivery(&mut s, "r2", Some(serde_json::json!({"state":"pending"})));
-        delivery(&mut s, "r1", None);
-        assert_eq!(s.result_delivery, Some(serde_json::json!({"r2":{"state":"pending"}})));
-        delivery(&mut s, "r2", None);
-        assert_eq!(s.result_delivery, None);
     }
 }

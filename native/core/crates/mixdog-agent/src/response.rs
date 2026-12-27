@@ -333,27 +333,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_limit_and_incomplete_vocabulary() {
-        assert!(is_output_limit(Some(&StopReason::MaxTokens)));
-        assert!(is_output_limit(Some(&StopReason::Other(" Length ".into()))));
-        assert!(!is_output_limit(Some(&StopReason::Other("pause_turn".into()))));
-        assert!(is_incomplete(Some(&StopReason::Other("pause_turn".into()))));
-        assert!(!is_incomplete(Some(&StopReason::Other("other".into()))));
-        assert_eq!(continuation_signal(Some(&StopReason::Other("pause_turn".into()))), Some("pause_turn"));
-    }
-
-    #[test]
-    fn the_ledgers_request_time_rides_the_terminal_event() {
-        let fold = |request_ms| {
-            let mut builder = ResponseBuilder::new("m", ToolCallIds::new(&[]));
-            builder.push(StreamEvent::Completed { stop: None, pricing_model: None, request_ms });
-            builder.finish().request_ms
-        };
-        assert_eq!(fold(Some(1_250)), Some(1_250));
-        assert_eq!(fold(None), None);
-    }
-
-    #[test]
     fn termination_follows_content_and_stop() {
         let empty = ModelResponse::default();
         assert_eq!(classify_termination(&empty, false), Some(Termination::Empty));

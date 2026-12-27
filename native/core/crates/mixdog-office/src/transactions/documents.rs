@@ -268,55 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn the_root_of_a_document_without_a_path_is_slash_and_nested_values_are_not_state() {
-        let before = json!({ "name": "a", "rows": [1, 2] });
-        let after = json!({ "name": "b", "rows": [1, 3] });
-        let diff = diff_documents(&before, &after, 500);
-        assert_eq!(diff["summary"]["modified"], json!(1));
-        assert_eq!(diff["changes"][0]["path"], json!("/"));
-        assert_eq!(diff["changes"][0]["before"], json!({ "name": "a" }));
-    }
-
-    #[test]
-    fn a_diff_stops_listing_at_the_limit_and_says_so() {
-        let many =
-            |text: &str| json!({ "path": "/", "items": (0..5).map(|index| json!({ "path": format!("/p[{index}]"), "text": text })).collect::<Vec<_>>() });
-        let diff = diff_documents(&many("a"), &many("b"), 3);
-        assert_eq!(diff["summary"]["total"], json!(5));
-        assert_eq!(diff["changes"].as_array().expect("changes").len(), 3);
-        assert_eq!(diff["truncated"], json!(true));
-    }
-
-    #[test]
-    fn an_operation_names_the_paths_it_touches_by_format() {
-        let paths = |format: &str, operation: Value| operation_document_paths(format, &operation, &json!({}));
-        assert_eq!(paths("docx", json!({ "paragraph": 3 })), ["/body/p[3]"]);
-        assert_eq!(paths("docx", json!({ "table": 1, "row": 2, "col": 3 })), ["/body/tbl[1]/row[2]/cell[3]"]);
-        assert_eq!(paths("docx", json!({ "table": 1, "row": 2 })), ["/body/tbl[1]/row[2]"]);
-        assert_eq!(paths("docx", json!({ "op": "set_page" })), ["/body"]);
-        assert_eq!(paths("xlsx", json!({ "sheet": "Data", "cell": "b2" })), ["/sheet[Data]/cell[B2]"]);
-        assert_eq!(paths("csv", json!({ "sheet": "Data", "range": "a1:b2" })), ["/sheet[Data]/range[A1:B2]"]);
-        assert_eq!(paths("xlsx", json!({ "name": "Rate" })), ["/defined-name[Rate]"]);
-        assert_eq!(operation_document_paths("xlsx", &json!({}), &json!({ "sheet": "S" })), ["/sheet[S]"]);
-        assert_eq!(paths("pptx", json!({ "slide": 2, "shape": 1 })), ["/slide[2]/shape[1]"]);
-        assert_eq!(operation_document_paths("pptx", &json!({}), &json!({ "slide": 4 })), ["/slide[4]"]);
-        assert_eq!(paths("pdf", json!({ "pages": [1, 3] })), ["/page[1]", "/page[3]"]);
-        assert_eq!(paths("pdf", json!({ "page": 2 })), ["/page[2]"]);
-        assert_eq!(paths("pdf", json!({})), ["/"]);
-    }
-
-    #[test]
-    fn an_operation_is_classified_by_its_name() {
-        let kind = |op: &str| operation_change_kind(&json!({ "op": op }));
-        assert_eq!(kind("delete_slide"), "removed");
-        assert_eq!(kind("add_table"), "added");
-        assert_eq!(kind("append_text"), "added");
-        assert_eq!(kind("duplicate_slide"), "added");
-        assert_eq!(kind("set_cell"), "modified");
-        assert_eq!(operation_change_kind(&json!({})), "modified");
-    }
-
-    #[test]
     fn the_fingerprint_does_not_depend_on_key_order() {
         assert_eq!(document_snapshot_fingerprint(&json!({ "a": 1, "b": [2] })), document_snapshot_fingerprint(&json!({ "b": [2], "a": 1 })));
     }

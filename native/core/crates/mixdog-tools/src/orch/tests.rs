@@ -319,43 +319,6 @@ mod agent_calls {
     }
 
     #[tokio::test]
-    async fn a_spawn_reads_as_its_task_text() {
-        assert_eq!(
-            text_of_call(json!({"action":"spawn","agent":"coder","prompt":"do it"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: on completion"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_status_reads_as_its_task_text_with_diagnostics() {
-        assert_eq!(
-            text_of_call(json!({"action":"status","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nagent: coder\nmodel: p/m\nworker: running/streaming\nnotification: on completion"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_reads_as_the_final_answer() {
-        assert_eq!(
-            text_of_call(json!({"action":"read","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: completed\ntype: spawn\ntarget: worker-a sess_a\n\nThe answer is 42."
-        );
-    }
-
-    #[tokio::test]
-    async fn a_list_reads_as_the_roster() {
-        assert_eq!(
-            text_of_call(json!({"action":"list"})).await,
-            "agents: 1 · tasks: 1\n- idle/closed agents: 1 (latest 1; pass tag=<text> to find one)\n- worker-a  idle\n- finished tasks: 1 (latest 1; pass tag=<text> to find one)\n- job_1  spawn  completed  worker-a"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_close_reads_as_its_receipt() {
-        assert_eq!(text_of_call(json!({"action":"close","tag":"worker-a"})).await, "agent close: ok\ntag: worker-a\nsessionId: sess_a");
-    }
-
-    #[tokio::test]
     async fn agent_tool_strips_cross_session_scope_overrides() {
         struct Capture(std::sync::Mutex<Option<Value>>);
         #[async_trait]

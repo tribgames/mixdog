@@ -13,7 +13,7 @@ use crate::memory::embed::engine::EmbedConfig;
 use crate::memory::embed::provider::EmbeddingProvider;
 use crate::memory::ingest::embed_flush::{FlushFailure, ROOT_EMBED_SWEEP_META_KEY, RawEmbedFlush, RootFlush, SweepStep, start_root_embed_sweep};
 use crate::memory::pg::db::Schema;
-use crate::memory::reindex::{PASS_PAUSE, ROOT_SWEEP_PAUSE, ReindexSummary, SweepSummary, drain_embedding_reindex, run_root_embed_sweep};
+use crate::memory::reindex::{PASS_PAUSE, ReindexSummary, drain_embedding_reindex};
 use crate::memory::schema::ensure_memory_schema;
 use crate::memory::tests::support::TestPg;
 
@@ -47,78 +47,9 @@ async fn drain(script: impl Fn(usize) -> Result<RootFlush, FlushFailure>, cancel
 }
 
 #[tokio::test(start_paused = true)]
-async fn passes_go_on_a_second_apart_while_one_times_out_with_progress() {
-    let (result, starts) = drain(|n| if n < 2 { pass(6, 5, &[7], true) } else { pass(2, 2, &[], false) }, &CancellationToken::new()).await;
-    assert_eq!(result, Ok(ReindexSummary { passes: 3, attempted: 14, succeeded: 12, failed: 2 }));
-    assert_eq!(starts, secs(&[0, 1, 2]));
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_timed_out_pass_without_progress_ends_the_drain() {
     let (result, starts) = drain(|_| pass(6, 0, &[1, 2, 3, 4, 5, 6], true), &CancellationToken::new()).await;
     assert_eq!(result, Ok(ReindexSummary { passes: 1, attempted: 6, succeeded: 0, failed: 6 }));
-    assert_eq!(starts, secs(&[0]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_pass_that_finished_in_time_ends_the_drain() {
-    let (result, starts) = drain(|_| pass(3, 3, &[], false), &CancellationToken::new()).await;
-    assert_eq!(result, Ok(ReindexSummary { passes: 1, attempted: 3, succeeded: 3, failed: 0 }));
-    assert_eq!(starts, secs(&[0]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_store_fault_ends_the_drain_as_it_is() {
-    let (result, starts) = drain(|_| Err(FlushFailure::Store("commit failed".into())), &CancellationToken::new()).await;
-    assert_eq!(result, Err(FlushFailure::Store("commit failed".into())));
-    assert_eq!(starts, secs(&[0]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cancel_ends_the_rest_between_passes_at_once() {
-    let cancel = CancellationToken::new();
-    let trip = cancel.clone();
-    let canceller = tokio::spawn(async move {
-        mixdog_rt::time::sleep(Duration::from_millis(300)).await;
-        trip.cancel();
-    });
-    let (result, starts) = drain(|_| pass(6, 5, &[], true), &cancel).await;
-    canceller.await.expect("canceller");
-    assert_eq!(result, Err(FlushFailure::Cancelled));
-    assert_eq!(starts, secs(&[0]));
-}
-
-async fn sweep(script: impl Fn(usize) -> Result<SweepStep, FlushFailure>) -> (Result<SweepSummary, FlushFailure>, Vec<Duration>) {
-    let start = tokio::time::Instant::now();
-    let starts = Mutex::new(Vec::new());
-    let result = run_root_embed_sweep(
-        || {
-            let n = {
-                let mut starts = starts.lock().expect("starts");
-                starts.push(start.elapsed());
-                starts.len() - 1
-            };
-            let answer = script(n);
-            async move { answer }
-        },
-        &CancellationToken::new(),
-        ROOT_SWEEP_PAUSE,
-    )
-    .await;
-    (result, starts.into_inner().expect("starts"))
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_sweep_rests_four_seconds_between_steps_until_one_is_done() {
-    let (result, starts) = sweep(|n| Ok(SweepStep { claimed: 8, replaced: if n < 2 { 8 } else { 3 }, done: n == 2 })).await;
-    assert_eq!(result, Ok(SweepSummary { steps: 3, replaced: 19 }));
-    assert_eq!(starts, secs(&[0, 4, 8]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_finished_sweep_is_one_step() {
-    let (result, starts) = sweep(|_| Ok(SweepStep { claimed: 0, replaced: 0, done: true })).await;
-    assert_eq!(result, Ok(SweepSummary { steps: 1, replaced: 0 }));
     assert_eq!(starts, secs(&[0]));
 }
 

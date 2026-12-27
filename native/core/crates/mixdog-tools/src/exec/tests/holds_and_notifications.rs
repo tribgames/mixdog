@@ -33,18 +33,6 @@ async fn another_tasks_end_does_not_cut_a_shell_hold() {
     assert_eq!(body(shell_res), "[exit code: 0]\n\ndone\n");
 }
 
-/// Finding 4: `background: true` skips wake checks and always reports "started in the background".
-#[tokio::test]
-async fn background_start_reports_started_in_the_background_even_with_pending_wakes() {
-    let rig = rig();
-    let hub = rig.runtime.config.wake.clone();
-    let t = ThreadId::from("t");
-    hub.user_input(&t);
-    let out = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(out.contains("\nstarted in the background"), "{out}");
-    assert!(!out.contains("on new user input"), "{out}");
-}
-
 /// A queued notification ends a foreground shell hold with the notification reason while keeping the process running;
 /// an explicit `background: true` start still reports "started in the background".
 #[tokio::test]

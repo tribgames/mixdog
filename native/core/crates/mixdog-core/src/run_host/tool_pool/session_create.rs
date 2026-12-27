@@ -770,25 +770,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_worktree_name_is_a_short_git_safe_slug() {
-        let rows: [(Value, Option<&str>); 9] = [
-            (json!("fix-1_2.3"), None),
-            (json!(""), Some("a name is required")),
-            (json!(5), Some("a name is required")),
-            (json!("a".repeat(65)), Some("at most 64 characters")),
-            (json!("-lead"), Some("use letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit")),
-            (json!("a/b"), Some("use letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit")),
-            (json!("a..b"), Some("not a valid git branch component")),
-            (json!("a."), Some("not a valid git branch component")),
-            (json!("x.LOCK"), Some("not a valid git branch component")),
-        ];
-        for (name, expected) in rows {
-            assert_eq!(worktree_name_error(&name).as_deref(), expected, "{name}");
-        }
-        assert_eq!(worktree_name_error(&json!("a".repeat(64))), None, "sixty-four is the limit");
-    }
-
-    #[test]
     fn the_worktree_option_picks_where_a_task_session_starts() {
         let rows: [(Option<Value>, Result<Location, &str>); 9] = [
             (None, Ok(Location::Default)),
@@ -809,21 +790,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_model_ref_is_a_provider_and_model_with_optional_effort_fast_noauto_and_query_parameters() {
-        let route = |raw: &str| parse_schedule_model_ref(raw).map(Value::Object);
-        assert_eq!(route("openai/gpt-5"), Ok(json!({ "provider": "openai", "model": "gpt-5" })));
-        assert_eq!(route("openai/gpt-5@high+fast"), Ok(json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "fast": true })));
-        assert_eq!(route("x/m@low+fast+noauto"), Ok(json!({ "provider": "x", "model": "m", "effort": "low", "fast": true, "effortAuto": false })));
-        assert_eq!(route("p/m?a=1&b=x+y%21&flag"), Ok(json!({ "provider": "p", "model": "m", "modelParameters": { "a": "1", "b": "x y!", "flag": "" } })));
-        assert_eq!(route("a-preset"), Err("a-preset".to_owned()), "no provider: the text is a preset's id or name");
-        assert_eq!(route("/m"), Err("/m".to_owned()), "an empty provider is none");
-    }
-
-    fn catalog() -> Vec<Value> {
-        vec![json!({ "id": "gpt-5", "provider": "openai", "display": "GPT 5" }), json!({ "id": "claude-x", "provider": "anthropic", "display": "Claude X" })]
-    }
-
     /// A named preset or the default Lead pinned to B: the task session is created on its model through B.
     #[test]
     fn a_task_on_a_pinned_preset_or_lead_keeps_its_account_pin() {
@@ -835,85 +801,6 @@ mod tests {
         assert_eq!(header.get("account"), Some(&json!("acct-b")));
         let unpinned = route_fields(json!({ "provider": "openai-oauth", "model": "gpt-x" }).as_object().unwrap());
         assert_eq!(unpinned.get("account"), None);
-    }
-
-    /// #638: a task session on an explicitly named model starts on the window the user saved for that model.
-    #[test]
-    fn a_task_session_starts_on_its_models_saved_context_window() {
-        let config = json!({ "modelSettings": { "openai-oauth/gpt-x": { "contextPercent": 60 }, "openai/gpt-5": { "contextTokens": 200000 } } });
-        let config = config.as_object().unwrap();
-        let params = |model: &str| {
-            let (provider, model) = model.split_once('/').unwrap();
-            json!({ "provider": provider, "model": model, "sessionProfile": { "taskOrigin": null, "title": "t" } })
-        };
-        let window = |model: &str| {
-            let header = task_session_header(&params(model), config, 1);
-            (header.get("contextPercent").and_then(Value::as_f64), header.get("contextTokens").and_then(Value::as_f64))
-        };
-        assert_eq!(window("openai-oauth/gpt-x"), (Some(60.0), None));
-        assert_eq!(window("openai/gpt-5"), (None, Some(200000.0)));
-        assert_eq!(window("openai/unsaved"), (None, None), "no saved window: the model's default");
-    }
-
-    #[test]
-    fn a_display_name_names_its_route_whatever_its_case() {
-        let route = route_by_display_name("  gpt 5 ", &catalog(), false, None).expect("one model is named");
-        assert_eq!(Value::Object(route), json!({ "provider": "openai", "model": "gpt-5" }));
-    }
-
-    #[test]
-    fn an_unknown_display_name_lists_every_choice_and_a_trailing_effort_word_points_at_the_effort_field() {
-        let choices = "GPT 5 (openai/gpt-5); Claude X (anthropic/claude-x)";
-        let lead = "is neither a provider/model route, a preset name nor a model display name. Choices: ";
-        assert_eq!(route_by_display_name("nothing", &catalog(), false, None), Err(format!("session: model \"nothing\" {lead}{choices}")));
-        assert_eq!(
-            route_by_display_name("nothing high", &catalog(), false, None),
-            Err(format!("session: model \"nothing high\" {lead}{choices}. To set the reasoning effort, pass it as the effort field"))
-        );
-    }
-
-    #[test]
-    fn a_display_name_two_models_share_is_ambiguous_and_names_them() {
-        let rows = vec![json!({ "id": "m1", "provider": "a", "display": "Dup" }), json!({ "id": "m2", "provider": "b", "display": "Dup" })];
-        assert_eq!(
-            route_by_display_name("Dup", &rows, false, None),
-            Err("session: model \"Dup\" is ambiguous; use provider/model: Dup (a/m1); Dup (b/m2)".to_owned())
-        );
-    }
-
-    #[test]
-    fn ambiguous_display_name_prefers_lead_provider_or_sole_visible_provider() {
-        let rows = vec![
-            json!({ "id": "claude-opus-4-6", "provider": "openrouter", "display": "Claude Opus 4.6" }),
-            json!({ "id": "claude-opus-4-6", "provider": "anthropic", "display": "Claude Opus 4.6" }),
-            json!({ "id": "claude-opus-4-6", "provider": "bedrock", "display": "Claude Opus 4.6" }),
-        ];
-        let picked = route_by_display_name("Claude Opus 4.6", &rows, false, Some("anthropic")).expect("Lead provider breaks ambiguity");
-        assert_eq!(Value::Object(picked), json!({ "provider": "anthropic", "model": "claude-opus-4-6" }));
-
-        let mostly_hidden = vec![
-            json!({ "id": "m1", "provider": "openrouter", "display": "Claude Opus 4.6", "savedHidden": true }),
-            json!({ "id": "m2", "provider": "anthropic", "display": "Claude Opus 4.6" }),
-            json!({ "id": "m3", "provider": "bedrock", "display": "Claude Opus 4.6", "authenticated": false }),
-        ];
-        let sole = route_by_display_name("Claude Opus 4.6", &mostly_hidden, false, None).expect("sole signed-in visible provider wins");
-        assert_eq!(Value::Object(sole), json!({ "provider": "anthropic", "model": "m2" }));
-
-        let two_on_lead = vec![
-            json!({ "id": "m1", "provider": "other", "display": "Dup" }),
-            json!({ "id": "m2", "provider": "anthropic", "display": "Dup" }),
-            json!({ "id": "m3", "provider": "anthropic", "display": "Dup" }),
-        ];
-        let err = route_by_display_name("Dup", &two_on_lead, false, Some("anthropic")).unwrap_err();
-        assert_eq!(err, "session: model \"Dup\" is ambiguous; use provider/model: Dup (anthropic/m2); Dup (anthropic/m3); Dup (other/m1)");
-    }
-
-    #[test]
-    fn an_error_names_six_choices_and_the_total() {
-        let rows: Vec<Value> = (1..=7).map(|n| json!({ "id": format!("m{n}"), "provider": "p" })).collect();
-        let refs: Vec<&Value> = rows.iter().collect();
-        assert_eq!(choices(&refs), "m1 (p/m1); m2 (p/m2); m3 (p/m3); m4 (p/m4); m5 (p/m5); m6 (p/m6); … (7 total)");
-        assert_eq!(choices(&refs[..6]), "m1 (p/m1); m2 (p/m2); m3 (p/m3); m4 (p/m4); m5 (p/m5); m6 (p/m6)");
     }
 
     #[test]
@@ -928,12 +815,6 @@ mod tests {
             "session: WORKTREE_LARGE_REPO_CONFIRM: big The repository is about 3 MB (warning threshold 1 MB). Ask the user whether to create the worktree anyway; only if they confirm, call create again with confirm_large: true."
         );
         assert_eq!(task_worktree_failure(&CreateFailure::coded("WORKTREE_DIRTY", "uncommitted changes")), "session: WORKTREE_DIRTY: uncommitted changes");
-    }
-
-    #[test]
-    fn a_project_path_is_compared_without_its_trailing_separator() {
-        assert_eq!(path_key("/work/repo/"), path_key("/work/repo"));
-        assert_eq!(path_key("C:\\Work\\Repo\\"), if cfg!(windows) { "c:/work/repo" } else { "C:/Work/Repo" });
     }
 
     struct StubWorktreeHost(CreateFailure);

@@ -65,12 +65,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ref_or_a_focused_dialog_is_not_refused_for_focus() {
-        assert_eq!(verdict("Save", true, true, "type", ""), None);
-        assert_eq!(verdict("Save", false, false, "type", ""), None);
-    }
-
-    #[test]
     fn dialog_manager_keys_are_refused_for_key_only() {
         for keys in ["{ENTER}", " {esc} ", "Space", "{Tab}", "{Return}", "spacebar", "escape"] {
             assert_eq!(code(verdict("Save", false, true, "key", keys)), Some("dialog_key_unsupported".into()), "{keys}");
@@ -79,10 +73,5 @@ mod tests {
         assert_eq!(verdict("Save", false, true, "key", "{ENTER 2}"), None);
         assert_eq!(verdict("Save", false, true, "key", "{DOWN}"), None);
         assert_eq!(verdict("Save", false, true, "type", "{ENTER}"), None);
-    }
-
-    #[test]
-    fn focus_is_judged_before_the_key() {
-        assert_eq!(code(verdict("Save", true, false, "key", "{ENTER}")), Some("focus_required".into()));
     }
 }

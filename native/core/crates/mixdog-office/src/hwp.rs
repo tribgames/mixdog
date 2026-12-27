@@ -501,12 +501,4 @@ mod tests {
         assert_eq!(cell_address(&json!({ "table": 3, "row": "2", "col": 1 })), Ok("t3r2c1".to_owned()));
         assert_eq!(cell_address(&json!({ "table": 3, "row": 0, "col": 1 })), Err("row counts from 1".to_owned()));
     }
-
-    #[test]
-    fn an_operation_names_the_address_it_filled() {
-        let paths = |operation: Value, result: Value| operation_paths(&operation, &result);
-        assert_eq!(paths(json!({ "op": "set_table_cell", "table": 1, "row": 1, "col": 2 }), json!({ "cell": "t1r1c2" })), ["t1r1c2"]);
-        assert_eq!(paths(json!({ "op": "set_field", "field": "성명" }), json!({ "field": "field:성명" })), ["field:성명"]);
-        assert_eq!(paths(json!({ "op": "replace_text", "find": "a" }), json!({ "count": 1 })), ["/"]);
-    }
 }

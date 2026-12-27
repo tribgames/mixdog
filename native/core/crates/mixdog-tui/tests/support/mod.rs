@@ -1,7 +1,6 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the harness lays out an install, runs processes and waits on a pseudo-terminal")]
 #![allow(dead_code, reason = "each test binary uses its own part of the support")]
 
-pub mod baseline;
 pub mod daemon;
 pub mod provider;
 pub mod pty;
@@ -24,23 +23,6 @@ static GATE: Mutex<()> = Mutex::new(());
 /// second run.
 pub fn serial() -> MutexGuard<'static, ()> {
     GATE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The standard base64 of `bytes` (what an OSC 52 payload is).
-pub fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, byte)| acc | (u32::from(*byte) << (16 - 8 * i)));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// The text an OSC 52 clipboard sequence in `raw` carries (the last one), decoded.
@@ -68,20 +50,6 @@ pub fn last_osc52_text(raw: &[u8]) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_round_trips_through_an_osc52_sequence() {
-        assert_eq!(base64(b"hi"), "aGk=");
-        assert_eq!(base64(b"row-65"), "cm93LTY1");
-        let sequence = format!("junk\x1b]52;c;{}\x07tail", base64("가나😀".as_bytes()));
-        assert_eq!(last_osc52_text(sequence.as_bytes()).as_deref(), Some("가나😀"));
-        assert_eq!(last_osc52_text(b"no clipboard"), None);
-    }
 }
 
 /// The body of the `tui_child` test of each test binary: nothing in a normal run, the terminal UI in the pseudo-terminal of a

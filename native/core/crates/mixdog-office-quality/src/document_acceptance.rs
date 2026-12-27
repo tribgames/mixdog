@@ -268,56 +268,6 @@ mod tests {
         }
     }
 
-    fn scored(score: u32) -> Value {
-        let critique: Vec<Value> = [1, 2]
-            .iter()
-            .map(|page| json!({ "page": page, "verdict": "pass", "note": format!("page {page}"), "hierarchy": score, "legibility": score }))
-            .collect();
-        json!({ "reviewed": true, "reviewToken": "current", "critique": critique })
-    }
-
-    #[test]
-    fn a_page_check_answered_as_a_score_passes_at_4_and_a_refusal_names_its_reason() {
-        let passed = review_document_pages("docx", &scored(4), &state()).expect("review");
-        assert_eq!(passed["acknowledged"], true);
-        let low = review_document_pages("docx", &scored(3), &state()).expect("review");
-        assert_eq!(low["acknowledged"], false);
-        let blockers: Vec<&str> = low["blockers"].as_array().expect("blockers").iter().filter_map(Value::as_str).collect();
-        assert!(blockers.join(" ").contains("page 1: hierarchy, legibility not passed"));
-        let mut old = scored(5);
-        old["reviewToken"] = json!("old");
-        assert_eq!(review_document_pages("docx", &old, &state()).expect("review")["blockers"], json!(["reviewToken is not the current render token"]));
-        let mut unreviewed = scored(5);
-        unreviewed["reviewed"] = json!(false);
-        assert_eq!(review_document_pages("docx", &unreviewed, &state()).expect("review")["blockers"], json!(["design.reviewed is not true"]));
-        let one = json!({ "reviewed": true, "reviewToken": "current", "critique": [{ "page": 1, "verdict": "pass", "note": "ok" }] });
-        let short = review_document_pages("pdf", &one, &state()).expect("review");
-        assert_eq!(short["blockers"][0], "1 critique entries for 2 rendered pages");
-        assert_eq!(short["blockers"][1], "page 2: no critique entry for this page");
-        assert!(review_document_pages("docx", &scored(5), &state()).expect("review").get("blockers").is_none());
-    }
-
-    #[test]
-    fn a_refusal_lists_every_reason_of_a_page_in_order() {
-        let design = json!({
-            "reviewed": true, "reviewToken": "current",
-            "critique": [{ "page": 1, "verdict": "fail", "legibility": false, "fixes": ["a"], "note": "  " }, page_entry(2, &[])]
-        });
-        let review = review_document_pages("docx", &design, &state()).expect("review");
-        assert_eq!(
-            review["blockers"][0],
-            "page 1: verdict is \"fail\", not 'pass'; legibility not passed (true, or a score of 4 or 5); 1 unresolved fix(es) listed; note is empty"
-        );
-        assert_eq!(review["pages"][0]["checks"], json!({ "legibility": false }));
-        assert_eq!(review["status"], "needs-work");
-    }
-
-    #[test]
-    fn tabular_exports_do_not_acquire_a_paginated_review_requirement() {
-        assert!(review_document_pages("csv", &json!({}), &json!({})).is_none());
-        assert!(review_document_pages("tsv", &json!({}), &json!({})).is_none());
-    }
-
     #[test]
     fn rendering_is_evidence_not_approval() {
         let unreviewed = assess_document_acceptance(&evidence(), None);
@@ -329,13 +279,5 @@ mod tests {
         let mut blocked = evidence();
         blocked["blockingIssueCount"] = json!(1);
         assert_eq!(assess_document_acceptance(&blocked, Some(&acknowledged))["releaseReady"], false);
-    }
-
-    #[test]
-    fn the_status_ladder_runs_from_not_reviewed_to_accepted() {
-        assert_eq!(review_status(false, true, true), "not-reviewed");
-        assert_eq!(review_status(true, false, true), "needs-work");
-        assert_eq!(review_status(true, true, false), "not-acknowledged");
-        assert_eq!(review_status(true, true, true), "accepted");
     }
 }

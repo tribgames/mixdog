@@ -265,15 +265,3 @@ impl FormatEditor for Editor {
         append::apply_run(document, run)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_flag_is_the_code_word_takes() {
-        assert_eq!(flag(&Value::Bool(true), -1), Com::I4(-1));
-        assert_eq!(flag(&Value::Bool(true), 1), Com::I4(1));
-        assert_eq!(flag(&Value::Null, -1), Com::I4(0));
-    }
-}

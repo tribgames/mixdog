@@ -7,7 +7,6 @@
 //! thread: [`begin_context_open`], [`read_context_status`], [`finish_context_open`]. [`open_context_panel`] runs the three in
 //! a row, and is what the panel's refresh (`onRefresh`) calls.
 
-use mixdog_tui_widgets::panels::context_inspector::InspectOutcome;
 use serde_json::{Value, json};
 
 use super::context_model::{ContextModelInput, build_context_panel_model};
@@ -89,17 +88,4 @@ pub fn open_context_panel<H: PanelsHost>(host: &mut H) -> bool {
     let mut open = begin_context_open(host);
     let reads = read_context_status(host);
     finish_context_open(host, &mut open, &reads)
-}
-
-/// The panel's `onInspect(entryId, revision)`: the preview of an entry of the inspection
-/// (`(await store.contextStatus({ inspect: true, entryId, revision }))?.inspection?.preview`).
-pub fn inspect_preview<H: PanelsHost>(host: &mut H, entry_id: &Value, revision: &Value) -> InspectOutcome {
-    let args = json!([{ "inspect": true, "entryId": entry_id, "revision": revision }]);
-    match host.read_store("contextStatus", args) {
-        Some(Ok(status)) => {
-            let preview = status.get("inspection").and_then(|inspection| inspection.get("preview"));
-            InspectOutcome::Answer(preview.filter(|preview| !preview.is_null()).cloned())
-        }
-        Some(Err(_)) | None => InspectOutcome::Failed,
-    }
 }

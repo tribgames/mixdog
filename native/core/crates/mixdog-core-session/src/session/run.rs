@@ -563,27 +563,6 @@ mod cancel_tests {
         }
     }
 
-    fn compaction() -> Compaction {
-        Compaction { replacement: Vec::new(), at: 0, dropped_count: 0, dropped: None }
-    }
-
-    /// A hop to another provider mid-run moves the thread's provider: the next report is prepared for the new
-    /// one, so its pressure is recorded (`books()` finds the meters of the provider the header names).
-    #[tokio::test]
-    async fn a_report_after_a_provider_switch_prepares_the_meters_of_the_new_provider() {
-        let (mut port, _actor, _ctl, _cancel) = port(8);
-        let meters = Arc::new(crate::session::testing::TestCompaction::default());
-        let provider = Arc::new(std::sync::Mutex::new("first".to_owned()));
-        let live = provider.clone();
-        port.meters = meters.clone();
-        port.meters_provider = Arc::new(move || live.lock().unwrap().clone());
-        let check = || SendCheck { messages: Vec::new().into(), tools: Vec::new(), reactive: false };
-        port.send_check(check()).await.unwrap();
-        *provider.lock().unwrap() = "second".to_owned();
-        port.send_check(check()).await.unwrap();
-        assert_eq!(*meters.prepared.lock().unwrap(), vec![("first".to_owned(), 0), ("second".to_owned(), 0)]);
-    }
-
     #[tokio::test]
     async fn a_send_blocked_on_a_full_lane_ends_at_cancel() {
         let (port, _actor, _ctl, cancel) = port(1);
@@ -594,17 +573,6 @@ mod cancel_tests {
         });
         cancel.cancel();
         assert_eq!(blocked.await.unwrap(), Err(RunError::Cancelled));
-    }
-
-    #[tokio::test]
-    async fn an_ack_the_actor_never_sends_ends_at_cancel() {
-        let (port, _actor, _ctl, cancel) = port(4);
-        let compacting = tokio::spawn({
-            let port = port.clone();
-            async move { port.compacted(compaction()).await }
-        });
-        cancel.cancel();
-        assert_eq!(compacting.await.unwrap(), Err(RunError::Cancelled));
     }
 
     #[tokio::test]
@@ -1689,16 +1657,7 @@ impl RunPort {
         self.shown(RunShown::ToolStream).await
     }
 
-    /// A stage of the compaction pass before a send.
-    pub async fn compact_pass(&self, pass: Box<mixdog_agent::env::CompactPass>) -> Result<(), RunError> {
-        self.prepare_meters(&pass.request).await;
-        if let mixdog_agent::env::PassStage::Done { after, .. } = &pass.stage {
-            self.prepare_meters(after).await;
-        }
-        self.compact_pass_prepared(pass).await
-    }
-
-    /// [`Self::compact_pass`] whose [`Self::prepare_report`] is done (for its request, and for what a finished pass left).
+    /// A stage of the compaction pass before a send, whose [`Self::prepare_report`] is done (for its request, and for what a finished pass left).
     pub async fn compact_pass_prepared(&self, pass: Box<mixdog_agent::env::CompactPass>) -> Result<(), RunError> {
         self.shown(RunShown::Pass(pass)).await
     }

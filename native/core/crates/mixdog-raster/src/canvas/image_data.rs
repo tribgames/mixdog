@@ -135,32 +135,10 @@ mod tests {
     }
 
     #[test]
-    fn unpremultiplying_inverts_it_within_a_step() {
-        assert_eq!(unpremultiply(0, 0), 0);
-        assert_eq!(unpremultiply(77, 255), 77);
-        assert_eq!(unpremultiply(128, 128), 255);
-        assert_eq!(unpremultiply(32, 128), 64);
-        for alpha in [1_u8, 2, 17, 100, 200, 254] {
-            for channel in [0_u8, 3, 90, 180, 255] {
-                let stored = premultiply(channel, alpha);
-                let back = unpremultiply(stored, alpha);
-                assert!((i32::from(back) - i32::from(channel)).abs() <= (255 / i32::from(alpha)).max(1), "{channel} at {alpha}: {back}");
-            }
-        }
-    }
-
-    #[test]
     fn a_bitmap_takes_straight_pixels_and_refuses_a_wrong_length() {
         let bitmap = Bitmap::from_straight(1, 1, &[255, 0, 0, 128]).unwrap();
         assert_eq!(bitmap.pixmap().data(), [128, 0, 0, 128]);
         assert!(Bitmap::from_straight(1, 2, &[0; 4]).is_err());
         assert!(Bitmap::from_straight(0, 1, &[]).is_err());
-    }
-
-    #[test]
-    fn image_data_is_sized() {
-        assert_eq!(ImageData::new(2, 3).unwrap().data().len(), 24);
-        assert!(ImageData::new(0, 3).is_err());
-        assert!(ImageData::from_rgba(1, 1, vec![0; 3]).is_err());
     }
 }

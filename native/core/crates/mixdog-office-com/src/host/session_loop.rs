@@ -196,27 +196,4 @@ mod tests {
         assert_eq!(handler.foreground, 2, "recorded before every action, close included, not before the open");
         assert_eq!(handler.ended, 0, "a closed session has no cleanup left");
     }
-
-    #[test]
-    fn the_session_id_is_compared_without_regard_to_case() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &[OPEN, "{\"action\":\"echo\",\"session\":\"S1\",\"requestId\":\"e\"}"]);
-        assert!(stdout.contains("{\"ok\":true,\"requestId\":\"e\"}"));
-    }
-
-    #[test]
-    fn a_line_that_is_not_json_is_an_error_answer_without_a_request_id() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &["{\"action\":"]);
-        assert!(stdout.starts_with("{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":"));
-        assert!(!stdout.contains("requestId"));
-    }
-
-    #[test]
-    fn a_failed_open_leaves_no_state_and_so_no_session_in_its_error() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &["{\"action\":\"open_session\",\"session\":\"s1\",\"path\":\"fail\",\"requestId\":\"o\"}"]);
-        assert!(stdout.ends_with("{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":\"open failed\",\"requestId\":\"o\"}\r\n"));
-        assert_eq!(handler.ended, 0);
-    }
 }

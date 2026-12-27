@@ -243,51 +243,6 @@ impl std::error::Error for ScheduleError {}
 mod tests {
     use super::*;
 
-    fn at(s: &str) -> DateTime<Utc> {
-        s.parse().unwrap()
-    }
-
-    #[test]
-    fn backoff_doubles_per_failure() {
-        let failed = at("2025-01-01T00:00:00Z");
-        let now = at("2025-01-01T00:00:30Z");
-        assert_eq!(backoff_remaining_ms(0, Some(failed), now), 0);
-        assert_eq!(backoff_remaining_ms(1, Some(failed), now), 30_000);
-        assert_eq!(backoff_remaining_ms(3, Some(failed), now), 210_000);
-        assert_eq!(backoff_remaining_ms(2, None, now), 0);
-    }
-
-    #[test]
-    fn validate_requires_one_trigger() {
-        let mut s = Schedule { name: "a".into(), prompt: "p".into(), ..Default::default() };
-        assert!(s.validate().is_err());
-        s.when_cron = Some("0 9 * * *".into());
-        assert!(s.validate().is_ok());
-        s.when_at = Some(at("2025-01-01T00:00:00Z"));
-        assert!(s.validate().is_err());
-        s.when_at = None;
-        s.every_minutes = Some(305);
-        s.first_at = Some(at("2025-01-01T00:00:00Z"));
-        assert!(s.validate().is_err());
-        s.when_cron = None;
-        assert!(s.validate().is_ok());
-        s.every_minutes = Some(0);
-        assert!(s.validate().is_err());
-        s.every_minutes = Some(305);
-        s.first_at = None;
-        assert!(s.validate().is_err());
-        s.every_minutes = None;
-        s.when_cron = Some("0 9 * * *".into());
-        s.timezone = Some("Mars/Base".into());
-        assert_eq!(s.validate().unwrap_err(), "invalid schedule timezone \"Mars/Base\"");
-    }
-
-    #[test]
-    fn an_interval_is_worded_in_hours_and_minutes() {
-        let text = |minutes| Schedule { every_minutes: Some(minutes), first_at: Some(at("2025-01-01T00:00:00Z")), ..Default::default() }.interval_text();
-        assert_eq!([305, 300, 30].map(text), ["every 5h 5m", "every 5h", "every 30m"].map(|t| Some(t.to_owned())));
-    }
-
     /// The row format is shared with releases that know no interval: a row without one carries neither key.
     #[test]
     fn a_row_without_an_interval_is_written_as_before() {

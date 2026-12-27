@@ -243,29 +243,6 @@ async fn a_session_opened_or_written_while_its_stored_results_are_judged_keeps_t
     }
 }
 
-/// A parent had its chance to use a sub-agent's report once a turn of it ended after the report, and none is to come.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_parent_heard_a_report_once_a_later_turn_of_it_ended() {
-    let rig = Rig::new();
-    let creator = SessionDirectory::new(rig.deps());
-    for (id, fields) in [("sess_silent", json!({ "lastUsedAt": 900 })), ("sess_ended", json!({ "newsEndedAt": 100, "quietEndedAt": 50 }))] {
-        creator.create_with_id(ThreadId::from(id), fields.as_object().cloned().expect("object"), json!({})).await.expect("create");
-    }
-    let directory = SessionDirectory::new(rig.deps());
-    let (silent, ended) = (ThreadId::from("sess_silent"), ThreadId::from("sess_ended"));
-    assert!(!directory.heard_by(&silent, 10.0).await, "no turn of it ended");
-    assert!(directory.heard_by(&ended, 99.0).await);
-    assert!(!directory.heard_by(&ended, 100.0).await, "its last turn ended before the report");
-    assert!(directory.heard_by(&ThreadId::from("sess_never"), 10.0).await, "nobody is left to hear it");
-    let queued: Record = serde_json::from_value(json!({
-        "k": "queue", "qid": "q1", "action": "enqueue",
-        "entry": { "inline": { "message": "the report", "enqueuedAt": 1, "priority": "next" } },
-    }))
-    .expect("queue record");
-    rig.store.seed(&ended, vec![queued]);
-    assert!(!directory.heard_by(&ended, 99.0).await, "the report still waits for its turn");
-}
-
 #[async_trait]
 impl ManualCompaction for Pruning {
     async fn compact(

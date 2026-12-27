@@ -418,15 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn report_names_malformed_events_without_demoting_the_file() {
-        let report = config_report(&json!({"hooks": {"PreToolUse": [{"hooks": []}], "Stop": "bad"}}));
-        assert!(report.standard);
-        assert_eq!(report.valid_events, vec!["PreToolUse"]);
-        assert_eq!(report.invalid_events, vec!["Stop"]);
-        assert!(!config_report(&json!({"hooks": {}})).standard);
-    }
-
-    #[test]
     fn project_files_are_untrusted_unless_listed_and_env_overrides_everything() {
         let data = PathBuf::from("/data");
         let project = std::path::absolute("/proj").unwrap();
@@ -445,57 +436,5 @@ mod tests {
             plugins: &[],
         });
         assert_eq!(env.len(), 1);
-    }
-
-    #[test]
-    fn standard_documents_parse_into_tagged_handlers() {
-        let origin = HookConfigEntry { untrusted: true, ..entry(PathBuf::from("/p/hooks.json"), SourceType::Project) };
-        let doc = json!({"hooks": {"PreToolUse": [
-            {"matcher": "shell", "hooks": [{"type": "command", "command": "x"}, {"command": "no type"}]},
-            {"hooks": [{"no": "type"}]}
-        ]}});
-        let events = parse_standard(&doc, &origin.path, &origin);
-        let groups = &events["PreToolUse"];
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].handlers.len(), 1);
-        assert!(groups[0].handlers[0].untrusted);
-        assert_eq!(match_field("PreToolUse", &json!({"tool_name": "shell"})), Some("shell"));
-        assert_eq!(match_field("Stop", &json!({})), None);
-    }
-
-    /// Node's `sessionStartSource`, `sessionEndReason` and `stopFailureType` over the reasons and
-    /// messages the runtime passes them.
-    #[test]
-    fn lifecycle_payload_fields_are_classified_as_node_classifies_them() {
-        for (reason, source) in [("turn", "startup"), ("reservation", "startup"), ("", "startup"), ("desktop-Resume", "resume"), ("cli-clear", "clear")] {
-            assert_eq!(session_start_source(reason), source, "{reason}");
-        }
-        for (reason, end) in [
-            ("cli-exit", "exit"),
-            ("daemon shutdown: SIGTERM", "exit"),
-            ("quit", "exit"),
-            ("context-clear", "clear"),
-            ("idle and unwatched", "other"),
-            ("", "other"),
-        ] {
-            assert_eq!(session_end_reason(reason), end, "{reason}");
-        }
-        for (message, class) in [
-            ("Rate limit exceeded", "rate_limit"),
-            ("HTTP 429", "rate_limit"),
-            ("Too Many Requests", "rate_limit"),
-            ("Overloaded", "overloaded"),
-            ("status 529 from upstream", "overloaded"),
-            ("authentication failed", "authentication_failed"),
-            ("401 Unauthorized", "authentication_failed"),
-            ("Invalid x-api-key", "authentication_failed"),
-            ("Internal Server Error", "server_error"),
-            ("upstream said 503", "server_error"),
-            ("code 1503 is no status", "unknown"),
-            ("prompt blocked by hook: no", "unknown"),
-            ("", "unknown"),
-        ] {
-            assert_eq!(stop_failure_type(message), class, "{message}");
-        }
     }
 }

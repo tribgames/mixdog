@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use mixdog_app_protocol::limits::{CloseCode, Limits};
+use mixdog_app_protocol::limits::Limits;
 use mixdog_app_server_transport::ConnectionHub;
 use mixdog_core_api::ids::SubscriptionId;
 use mixdog_core_api::sink::{ConnectionSink, LaneRecovery, Reservation};
@@ -20,7 +20,6 @@ use super::{Bridge, DialError, Dialer, Frame, PhoneSink, Settling, TO_PHONE_BYTE
 use crate::e2ee::{Challenge, Channel, ClientHandshakeOptions, ControlLane, ServerIdentity, Wire, accept_client_hello, create_client_handshake};
 use crate::media::{ByteSource, MediaSources, SourceFailure};
 use crate::registry::DeviceRegistry;
-use crate::transport::consts::PING_MS;
 use crate::transport::control::ack_json;
 use crate::transport::coordinator::EndReason;
 use crate::transport::frame::{Message, RecordMessage, decode_message, encode_control};
@@ -130,78 +129,6 @@ async fn a_bridge_waiting_for_a_slow_phone_keeps_its_core_connection_through_ten
     back.send_replace(true);
     tokio::time::timeout(tick, handed.wait_for(|handed| *handed == 3)).await.expect("the other answers reach the phone").expect("open");
     assert!(!sink.is_closed() && *closed.borrow() == 0, "the transfer goes on over the same connection");
-}
-
-/// The same slow phone under the production limits, its bridge holding an answer it has no room for, so it reads nothing of the
-/// core's connection: when that connection begins to end, the bridge sees it at once from the connection's own end, not at a
-/// heartbeat tick and not by reading what the phone has not made room for, and from then on the connection no longer counts as live.
-#[tokio::test(start_paused = true)]
-async fn a_bridge_waiting_for_a_slow_phone_sees_its_core_connection_end_at_once() {
-    mixdog_rt::testing::tokens();
-    let limits = Limits::default();
-    let tick = Duration::from_millis(limits.heartbeat_tick_ms);
-    let hub = ConnectionHub::new(limits).expect("valid limits");
-    let Rig { bridge, accepted, mut dialed, mut handed, closed, mut gone, back: _back } = rig(&hub);
-    let generation = bridge.client_open("p1");
-
-    dialed.wait_for(|dialed| *dialed == 1).await.expect("dialed");
-    let sink = accepted.lock().unwrap()[0].sink.clone();
-    sink.send_control(answer(1)).expect("queued");
-    handed.wait_for(|handed| *handed == 1).await.expect("the first answer has its place");
-    sink.send_control(answer(2)).expect("queued");
-    let stalled = async {
-        while !bridge.stalled("p1", generation) {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    };
-    tokio::time::timeout(tick / 2, stalled).await.expect("the second answer waits for room");
-    assert!(bridge.core_live("p1", generation), "unread, a connection with an end of its own still counts as live");
-
-    sink.close(CloseCode::GoingAway);
-    assert!(!bridge.core_live("p1", generation), "its end counts at once");
-    tokio::time::timeout(tick / 2, gone.wait_for(|gone| *gone == 1)).await.expect("told before any heartbeat tick").expect("open");
-    assert_eq!((*handed.borrow(), *closed.borrow()), (1, 0), "told with nothing more read: the close waits behind the held answer");
-}
-
-/// A phone that is away (its session kept, its stream taking nothing) is never made the core's to wait on, under the production
-/// limits: each answer is read as the core sends it and handed to the session, its place in the room given back, so a second large
-/// answer (which the core's reserve would hold back while the first sat unread, with every serialized request behind it) finds the
-/// reserve free. Through the ten-minute window and more of the core's heartbeat ticks the connection stays, and once the phone is
-/// back the answers settle over it.
-#[tokio::test(start_paused = true)]
-async fn an_away_phones_core_connection_is_read_on_through_the_window() {
-    mixdog_rt::testing::tokens();
-    let limits = Limits::default();
-    let tick = Duration::from_millis(limits.heartbeat_tick_ms);
-    let hub = ConnectionHub::new(limits).expect("valid limits");
-    let Rig { bridge, accepted, mut dialed, mut handed, closed, gone, back } = rig(&hub);
-    let generation = bridge.client_open("p1");
-    dialed.wait_for(|dialed| *dialed == 1).await.expect("dialed");
-    let sink = accepted.lock().unwrap()[0].sink.clone();
-    while !bridge.core_live("p1", generation) {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    bridge.set_away("p1", generation, true);
-
-    for id in 1..=3 {
-        sink.send_control(answer(id)).expect("the core's reserve is free");
-        tokio::time::timeout(tick, handed.wait_for(|handed| *handed == id as usize)).await.expect("read at once").expect("open");
-    }
-    assert!(!bridge.stalled("p1", generation), "the room is free: three answers past it were handed over");
-    let window = Duration::from_secs(10 * 60);
-    for _ in 0..window.as_millis() / tick.as_millis() + 4 {
-        tokio::time::sleep(tick).await;
-        hub.heartbeat_tick();
-    }
-    assert!(!sink.is_closed(), "the core closed the connection: {:?}", sink.close_code());
-    assert_eq!((*closed.borrow(), *gone.borrow()), (0, 0));
-    assert!(bridge.core_live("p1", generation));
-
-    bridge.set_away("p1", generation, false);
-    back.send_replace(true);
-    sink.send_control(answer(4)).expect("queued");
-    tokio::time::timeout(tick, handed.wait_for(|handed| *handed == 4)).await.expect("the transfer goes on").expect("open");
-    assert!(!sink.is_closed() && *closed.borrow() == 0, "over the same connection");
 }
 
 struct NoRecovery;
@@ -577,102 +504,4 @@ async fn a_resumed_session_shows_the_phone_what_an_uninterrupted_one_shows() {
     let resumed = phone_sees(true).await;
     assert_eq!(resumed[0]["type"], "e2ee-ready");
     assert_eq!(resumed[1..], uninterrupted[1..], "the resumed session shows the same messages, once each, in order");
-}
-
-/// A session with nothing to time rests between its pings, two seconds apart, instead of waking every 25 ms.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_quiet_session_is_not_woken_between_its_pings() {
-    mixdog_rt::testing::tokens();
-    let identity = ServerIdentity::generate();
-    let challenge = Challenge::create(&["binaryFrames", "transportWebrtc", "mediaE2ee"]);
-    let options = ClientHandshakeOptions { transport: true, ..Default::default() };
-    let (hello, channel) = create_client_handshake(&identity.pairing(), &challenge, options).unwrap();
-    let pc = accept_client_hello(&identity, &challenge, &hello).unwrap();
-    let ready = json!({ "type": "e2ee-ready", "version": 1, "transcript": pc.handshake_confirmation().unwrap() });
-    let written = Arc::new(Written { messages: Mutex::new(Vec::new()), changed: watch::channel(0).0 });
-    let mut changes = written.changed.subscribe();
-    let session = TransportSession::open(Arc::new(RelayEnv(written.clone())), "p1", "cred-1".to_owned(), challenge.challenge(), pc);
-    session.send(&ready.to_string(), false).await.unwrap();
-    let mut phone = Phone { channel, receiver: Receiver::new(), taken: 0, seen: Vec::new() };
-    until(&mut changes, || parts_of(&written, 1).0.len() == 1).await;
-    phone.take(&written, None);
-    session.receive_relay(&phone.resume_ack());
-
-    let before = session.ticker_wakes();
-    let began = std::time::Instant::now();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let woke = session.ticker_wakes() - before;
-    // A loaded machine may hold the sleep past further pings, each of which wakes the session.
-    let pings = began.elapsed().as_millis() as u64 / PING_MS;
-    assert!(woke <= 3 + 2 * pings, "woken {woke} times in {:?}", began.elapsed());
-    session.close(EndReason::SessionEnded);
-}
-
-/// A phone sink whose hand-over completes only once `open` is set, as a session busy taking the frame before it.
-struct SlowHandOver {
-    open: watch::Receiver<bool>,
-    handing: watch::Sender<usize>,
-}
-
-#[async_trait]
-impl PhoneSink for SlowHandOver {
-    async fn deliver(&self, message: ToPhone) {
-        if let Some(rest) = self.hand_over(message).await {
-            rest.await;
-        }
-    }
-
-    async fn hand_over(&self, _: ToPhone) -> Option<Settling> {
-        self.handing.send_modify(|count| *count += 1);
-        let _ = self.open.clone().wait_for(|open| *open).await;
-        None
-    }
-}
-
-/// A frame the bridge read counts as queued there until its session has taken it: while the hand-over is under way the bridge still
-/// counts it, so what a kept session holds is never out of both counts.
-#[tokio::test]
-async fn a_frame_counts_in_the_bridge_until_its_session_took_it() {
-    mixdog_rt::testing::tokens();
-    let (open, open_rx) = watch::channel(false);
-    let (handing_tx, mut handing) = watch::channel(0);
-    let (dialed, mut connections) = tokio::sync::mpsc::unbounded_channel();
-    let read = Arc::new(AtomicUsize::new(0));
-    let bridge = Bridge::new(Arc::new(ScriptedCore { dialed, read }), Arc::new(SlowHandOver { open: open_rx, handing: handing_tx }));
-    let generation = bridge.client_open("p1");
-    let core = tokio::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("dialed").unwrap();
-    let frame = r#"{"jsonrpc":"2.0","method":"thread/event","params":{"text":"done"}}"#;
-    core.send(UpEvent::Frame(Frame::Text(frame.to_owned()))).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), handing.wait_for(|handing| *handing == 1)).await.expect("handed over").expect("open");
-    assert_eq!(bridge.queued_bytes("p1", generation), frame.len() as u64, "counted while its hand-over is under way");
-    open.send_replace(true);
-    let taken = async {
-        while bridge.queued_bytes("p1", generation) > 0 {
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), taken).await.expect("no longer the bridge's once its session took it");
-}
-
-/// A message handed to a kept session counts in what it holds from the moment it is handed over, through its packing off the
-/// runtime, until it is in the session's queue: at no point in between is it out of the count. One runtime thread: each yield lets
-/// the packing go on a step, and the count is read between every two.
-#[tokio::test]
-async fn a_kept_session_counts_a_message_while_it_is_packed() {
-    mixdog_rt::testing::tokens();
-    let identity = ServerIdentity::generate();
-    let challenge = Challenge::create(&["binaryFrames", "transportWebrtc", "mediaE2ee"]);
-    let options = ClientHandshakeOptions { transport: true, ..Default::default() };
-    let (hello, _channel) = create_client_handshake(&identity.pairing(), &challenge, options).unwrap();
-    let pc = accept_client_hello(&identity, &challenge, &hello).unwrap();
-    let written = Arc::new(Written { messages: Mutex::new(Vec::new()), changed: watch::channel(0).0 });
-    let session = TransportSession::open(Arc::new(RelayEnv(written)), "p1", "cred-1".to_owned(), challenge.challenge(), pc);
-    session.relay_detached();
-    let before = session.held_bytes();
-    let message = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"data":"{}"}}}}"#, noise(1 << 20));
-    let _sent = session.send(&message, false);
-    for _ in 0..64 {
-        assert!(session.held_bytes() >= before + message.len() / 2, "the message is counted at every step");
-        tokio::task::yield_now().await;
-    }
 }

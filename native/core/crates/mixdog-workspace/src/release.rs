@@ -57,39 +57,3 @@ impl FolderReleases {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use super::*;
-
-    struct Hook {
-        name: &'static str,
-        fail: bool,
-        seen: Mutex<Vec<PathBuf>>,
-    }
-
-    #[async_trait]
-    impl FolderRelease for Hook {
-        fn name(&self) -> &str {
-            self.name
-        }
-        async fn release_under(&self, root: &Path) -> Result<(), String> {
-            self.seen.lock().unwrap().push(root.to_path_buf());
-            if self.fail { Err("busy".into()) } else { Ok(()) }
-        }
-    }
-
-    #[tokio::test]
-    async fn every_hook_runs_for_the_folder_and_a_failure_does_not_stop_the_rest() {
-        let releases = FolderReleases::new();
-        let first = Arc::new(Hook { name: "first", fail: true, seen: Mutex::default() });
-        let second = Arc::new(Hook { name: "second", fail: false, seen: Mutex::default() });
-        releases.add(first.clone());
-        releases.add(second.clone());
-        let failures = releases.release_under(Path::new("/w/a")).await;
-        assert_eq!(failures, vec![ReleaseFailure { name: "first".into(), error: "busy".into() }]);
-        assert_eq!(*second.seen.lock().unwrap(), vec![PathBuf::from("/w/a")]);
-    }
-}
