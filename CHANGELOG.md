@@ -26,17 +26,18 @@ alt: A conversation tab being dragged out of the main window into its own window
 open: window:conversation
 -->
 
-This release lets you tailor the composer on PC and phone, open conversations and tools in separate window mode, and collapse each turn’s work into a single line above the reply.
+This release lets you tailor the composer and left menu on PC and phone, open conversations and tools in separate window mode, and collapse tool use into a single line above the reply.
 
 ### New features
 
-- **Reply style** — Added collapsing each turn’s work into a single line above the reply with elapsed time and tool count. Choose “Concise” (default), “Full” or “Answer only” under Settings → General → Reply style.
-- **Reasoning display** — Added keeping a model’s reasoning collapsed above the reply so you can expand it when needed.
+- **Reply style** — Added choosing “Concise” (default), “Full” or “Answer only” under Settings → General → Reply style. When collapsed, a single line above the reply shows only tool activity—such as the running tool or “4 tools used”—and clicking it expands the full work, including reasoning, along a connected line; progress status, waiting agents and completion time appear below the reply.
+- **Reasoning display** — Added viewing a model’s reasoning. It stays hidden while collapsed and appears alongside the other work when you expand the activity line above the reply.
 - **Storage** — Added Settings → Storage to see what uses space, preview what will be removed, and clear items one by one or with “Clean up all”. New downloads and image or video generation also pause when free disk space runs low.
 - **Statistics** — Added the Statistics window to compare popular models, subscriptions and performance; a one-time popup asks whether to join, counting your last 7 days right away and showing figures from the first participant on. It collects only usage figures—never personal details or the contents of chats, code or files—and you can turn off joining in Settings → General at any time, while connection counts and app version are counted regardless of joining.
 - **Composer layout** — Added separate composer layouts for PC and phone, and for New task and chats. In Settings → Composer, pick from Usage, Context, Time, Project, Other conversations, PR, Outputs, Schedules and Studio; each opens right above the composer.
 - **Separate window mode** — Added separate windows for conversations, terminal, browser, Visualize, Studio and Settings, even on another monitor. Drag a tab or panel title out to open one and back in to return it; closing a detached terminal's window ends the terminal (#420).
 - **Flexible panels** — Added stacking, reordering and detaching panels like Files and Usage across side panels and split panes by dragging their icons or titles.
+- **Left menu layout** — Added dragging items in the main left menu and Usage on both PC and phone to reorder them or tuck them under “More” and bring them back. Use “Reset to the default layout” in the “More” menu to restore the original layout.
 - **Hangul documents** — Added reading, filling fields and table cells, editing text and saving `.hwp` and `.hwpx` files. Distribution copies are read-only; password and DRM files are not supported (#463, #391).
 - **Opening file links** — Added choosing whether file links open in Mixdog or in your default app. Pick once and later links open there right away; files that could run something still ask first.
 - **Large files and media** — Added reading PDFs over 10 pages, large text files and ZIPs in parts as the model needs them. Compatible models also take audio and video under 20 MB, and phones can now send every file type a PC can (#538, #354).
@@ -48,15 +49,18 @@ This release lets you tailor the composer on PC and phone, open conversations an
 
 ### Changes
 
-- Changed terminal commands waiting for input (such as `sudo`, passwords or `y/n`) to prompt in the same card style as approval cards so you can answer right away.
+- Changed terminal commands waiting for input (such as `sudo`, passwords or `y/n`) to show a card above the composer explaining what input is needed and why so you can answer right away. When it is not certain a command is waiting for input, a notice appears above the composer first and can be clicked to answer.
 - Changed updates that include new features to open a small popup once showing the highlights.
 - Changed popups, inputs, checkboxes and buttons to share one consistent look across PC and phone.
+- Changed command rows, cards and lists to describe what each command does in your language instead of showing the raw command. Approval prompts still show the raw command as before.
 - Changed approval cards to ask in plain words and show the command or contents first. Next to Deny and Allow just once there is at most one button that keeps allowing, such as Allow for this conversation, depending on the request; an action that cannot be undone is never highlighted.
 - Changed PC sessions to open in Single tab by default to save memory; switch back to Multiple tabs under Settings → Display → Session tabs.
 - Changed reopened conversations to load visible messages first, and the phone app to show your encrypted local last conversation and chat list right away while connecting to your PC.
-- Changed long-running commands so the agent checks in on them now and then and stays silent when there is nothing to report. The background list shows commands only after 5 seconds.
+- Changed long-running commands so the agent checks in on them now and then and stays silent when there is nothing to report. The background list shows commands only after 5 seconds. When a background command or agent finishes, its result is reported once briefly in the conversation to use less of your allowance.
 - Adjusted long command output, large search results and older images to use less of your allowance while keeping failures and final totals.
-- Changed Context so per-section token figures stay closer to actual usage where supported and no longer show an approximation mark before numbers.
+- Improved conversation compaction to automatically reload active files and skills afterward so work continues without re-reading the same content. Waiting for long conversation summaries was also extended to up to 10 minutes to reduce interruptions during compaction.
+- Changed Context so per-section token figures stay closer to actual usage where supported and no longer show an approximation mark before numbers, and tidied the spacing and footer layout of the Context window.
+- Unified the label for amounts calculated at list prices to “API value” across the app.
 - Changed the Usage list and Settings → Providers to share one custom provider order; drag provider names to reorder.
 - Changed automatic skill selection to read up to 250 characters of each skill’s description instead of 100 (#570).
 - Changed Studio on the phone to be laid out like a conversation, with its size, select and clean-up tools at the top, and to show large pictures sharp instead of blurred.
@@ -73,9 +77,9 @@ This release lets you tailor the composer on PC and phone, open conversations an
 - Fixed drop-down lists in the in-app browser failing to open or select items, `localhost` and IP addresses typed in its address bar failing to load because they opened over `https`, and the phone screen lagging on a slow connection or keeping the previous page on screen after switching tabs.
 - Fixed conversations stopping with an error after switching provider, account or model mid-chat.
 - Fixed OpenAI API keys from unverified organizations failing on reasoning models, and custom providers on Google’s OpenAI-compatible endpoint failing once a Gemini model used a tool.
-- Fixed some usage costs being computed wrongly, including web searches, audio input, fast mode, long Grok Fast requests and pictures made with a ChatGPT subscription. Past amounts the records show to be wrong, such as web searches counted twice or a wrong rate, are corrected once as well.
+- Fixed some API value amounts being computed wrongly, including web searches, audio input, fast mode, long Grok Fast requests and pictures made with a ChatGPT subscription. Past amounts the records show to be wrong, such as web searches counted twice or a wrong rate, are corrected once as well.
 - Fixed terminal keys being unreadable in the phone light theme and the dark theme not applying to the phone composer.
-- Fixed the reading position jumping when resizing the window, while a long reply is being written, or when a tool or reply finishes, and text continuing to move after scrolling up slightly during a reply.
+- Fixed the conversation position jumping when resizing the window, sending a message, when a tool starts or finishes, or when a turn ends, and the view continuing to move after scrolling up.
 - Fixed the right side of the session list being cut off in a narrow window.
 - Fixed Google Antigravity blocking Gemini models for up to several days after the usage limit refilled (#700).
 - Fixed New task rejecting the first message as having no model selected even though one was shown when no Main model was saved.
