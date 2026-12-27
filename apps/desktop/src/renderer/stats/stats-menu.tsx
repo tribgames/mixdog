@@ -216,7 +216,6 @@ export function StatsMenu({
           ))}
         </section>
       ))}
-      <p>{t('Figures of the people taking part')}</p>
     </nav>
   );
 }

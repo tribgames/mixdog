@@ -114,14 +114,6 @@
 .pubstats-menu > section {
   display: grid;
 }
-/* Whose figures these are, once and quietly. */
-.pubstats-menu > p {
-  margin: auto 0 0;
-  padding: 12px 10px 0;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
-  line-height: var(--mx-line-micro);
-}
 .pubstats-menu h3 {
   box-sizing: border-box;
   height: 32px;
@@ -163,9 +155,6 @@
 .pubstats-menu.is-phone,
 .pubstats-menu.is-phone > section {
   gap: 0;
-}
-.pubstats-menu.is-phone > p {
-  padding: 20px 4px 0;
 }
 .pubstats-menu.is-phone h3 {
   height: auto;
