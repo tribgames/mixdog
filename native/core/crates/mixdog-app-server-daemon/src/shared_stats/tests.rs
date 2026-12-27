@@ -355,6 +355,12 @@ impl Rig {
     }
 }
 
+/// Counts beside the live requests what no request of a test brings: the end of a task, noted code.
+fn put(rig: &Rig, key: &str, value: &impl serde::Serialize) {
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    conn.execute("INSERT INTO metadata VALUES (?1,?2)", [key, &serde_json::to_string(value).unwrap()]).unwrap();
+}
+
 fn record(id: &str, ts: i64) -> UsageRecord {
     serde_json::from_value(json!({
         "id": id, "ts": ts, "day": "2026-03-10", "provider": "anthropic-oauth", "model": "claude-opus-4-5", "kind": "oauth",
@@ -642,13 +648,18 @@ async fn leaving_sends_nothing_more_and_joining_again_goes_on_with_the_ticket() 
     rig.clock.fetch_add(12 * HOUR + 10 * MINUTE, Ordering::Relaxed);
     rig.house.tick().await.unwrap();
     rig.request("b").await;
-    assert_eq!((rig.stored("share:out:").len(), rig.stored("share:row:").len()), (1, 1), "one waits, one is to come");
+    let end_of = |turn: &str, at: i64| (format!("share:row:{at:015}:end:{turn}"), end(turn, 9000.0));
+    let (key, ended) = end_of("turn-1", rig.now());
+    put(&rig, &key, &ended);
+    assert_eq!((rig.stored("share:out:").len(), rig.stored("share:row:").len()), (1, 2), "one waits, one is to come");
+    let waits = rig.house.preview().await.unwrap().unwrap();
     let asked = rig.server.seen.lock().unwrap().len();
     assert_eq!(rig.house.set_sharing(false).await.unwrap().since, None);
     rig.request("c").await;
-    assert!(rig.stored("share:row:").is_empty() && rig.stored("share:out:").is_empty() && rig.stored("share:ctl:state").is_empty());
+    assert_eq!((rig.stored("share:out:").len(), rig.stored("share:row:").len()), (1, 2), "kept, and nothing more is counted");
+    assert!(rig.stored("share:ctl:state").is_empty());
     rig.pass(DAY).await;
-    assert_eq!(rig.server.seen.lock().unwrap().len(), asked);
+    assert_eq!((rig.server.seen.lock().unwrap().len(), rig.house.preview().await.unwrap()), (asked, None));
 
     // The day that was told whole is not told again; the one whose report waited, and the one of leaving, are.
     let told_since = |from: usize| {
@@ -662,6 +673,14 @@ async fn leaving_sends_nothing_more_and_joining_again_goes_on_with_the_ticket() 
     let expected = days(&[("2026-03-10", 1), ("2026-03-11", 2), ("2026-03-12", 0)]);
     assert_eq!(told_since(2), (vec!["Bearer ticket-1.secret".to_owned()], expected));
     assert_eq!(rig.server.seen("POST").len(), 1);
+    // They say what they would have said; what was used meanwhile is beside it.
+    let (told, mut waits) = (rig.reports(), serde_json::from_str::<Value>(&waits.body).unwrap());
+    waits["rev"] = told[2].1["rev"].clone();
+    assert_eq!(waits, told[2].1);
+    let day = &told[3].1;
+    let rows = day["models"].as_array().unwrap().iter().map(|row| (row["effort"].as_str().unwrap(), row["taskMs"].as_i64())).collect::<BTreeSet<_>>();
+    assert_eq!(rows, BTreeSet::from([("high", Some(9000)), ("xhigh", None)]));
+    assert!(day["extensions"].is_array(), "{day}");
 
     // The server does not know the kept ticket any more: under the new one all of it is told.
     rig.house.set_sharing(false).await.unwrap();
@@ -675,6 +694,43 @@ async fn leaving_sends_nothing_more_and_joining_again_goes_on_with_the_ticket() 
     let expected = days(&[("2026-03-09", 1), ("2026-03-10", 1), ("2026-03-11", 2), ("2026-03-12", 0)]);
     assert_eq!(told_since(6), (vec!["Bearer ticket-2.secret".to_owned()], expected));
     assert_eq!(rig.server.seen("POST").len(), 2);
+
+    // On the day of leaving itself, too.
+    let mut own = record("own", rig.now());
+    (own.provider, own.model) = (format!("{PRIVATE}-endpoint"), "gpt-5.5".to_owned());
+    own.share.as_mut().unwrap().turn = "turn-2".to_owned();
+    rig.record(own).await;
+    rig.request("d").await;
+    for turn in ["turn-1", "turn-2"] {
+        let (key, ended) = end_of(turn, rig.now());
+        put(&rig, &key, &ended);
+    }
+    rig.minutes(61).await;
+    let last = |rig: &Rig| rig.reports().pop().unwrap().1;
+    let before = last(&rig);
+    assert!(requests(&before) == 2 && before["models"].as_array().unwrap().iter().all(|row| row["taskMs"] == 9000), "{before}");
+    for n in 1..=2 {
+        rig.house.set_sharing(false).await.unwrap();
+        rig.request(&format!("meanwhile {n}")).await;
+        rig.clock.fetch_add(MINUTE, Ordering::Relaxed);
+        rig.join_telling().await;
+        let after = last(&rig);
+        assert_eq!(requests(&after), 2 + n);
+        let rows = after["models"].as_array().unwrap();
+        assert!(before["models"].as_array().unwrap().iter().all(|row| rows.contains(row)), "{before} {after}");
+    }
+
+    // What is kept goes as its day can be told no more.
+    let today = rig.now().div_euclid(DAY);
+    put(&rig, &format!("share:code:{today:07}:a"), &json!({}));
+    put(&rig, &format!("share:spent:{today:07}"), &json!({}));
+    rig.house.set_sharing(false).await.unwrap();
+    let kept = || ["share:row:", "share:code:", "share:spent:"].map(|prefix| rig.stored(prefix).len());
+    for (days, left) in [(7, [6, 1, 1]), (1, [0, 0, 0])] {
+        rig.clock.fetch_add(days * DAY, Ordering::Relaxed);
+        rig.house.tick().await.unwrap();
+        assert_eq!(kept(), left);
+    }
 }
 
 #[tokio::test]
@@ -687,16 +743,27 @@ async fn a_ticket_that_comes_after_leaving_is_kept_for_joining_again() {
         .writer
         .share(move |conn| {
             share::join(conn, "first", NOON)?;
+            let row = format!("share:row:{NOON:015}:a");
+            conn.execute("INSERT INTO metadata VALUES (?1,'{}')", [&row])?;
             share::leave(conn)?;
             share::issued(conn, late, Some(NOON - 13 * HOUR), NOON)?;
             let left = share::control(conn)?.state;
             share::join(conn, "second", NOON)?;
             share::issued(conn, another, Some(NOON), NOON)?;
-            Ok((left, share::control(conn)?.state.unwrap()))
+            let second = share::control(conn)?.state.unwrap();
+            assert!(share::any_since(conn, NOON)?, "counted without a ticket, kept as well");
+            // As the build before this one left.
+            share::leave(conn)?;
+            conn.execute("DELETE FROM metadata WHERE key=?1", [&row])?;
+            let kept = json!({ "ticket": { "id": "old", "secret": "secret" }, "skew": 0, "closed": [7] }).to_string();
+            conn.execute("UPDATE metadata SET value=?1 WHERE key='share:ctl:kept'", [kept])?;
+            share::join(conn, "third", NOON)?;
+            Ok((left, second, share::control(conn)?.state.unwrap()))
         })
         .await
         .unwrap();
     assert_eq!((seen.0, seen.1.ticket, seen.1.skew), (None, Some(ticket("late")), -13 * HOUR));
+    assert_eq!((seen.2.ticket, seen.2.closed, seen.2.noted), (Some(ticket("old")), Some(BTreeSet::from([7])), NOON));
 }
 
 #[tokio::test]

@@ -469,6 +469,9 @@ impl House {
 
     async fn round(&self, now: i64) -> Result<(), Failed> {
         let mut control = self.control(false).await?;
+        if control.state.is_none() {
+            self.write(move |conn| share::age(conn, now)).await?;
+        }
         if let Some(state) = control.state.clone() {
             let over = !state.earlier && closed_day(&state, now) > state.sealed;
             if over || !(0..EVERY).contains(&(now - state.noted)) {
@@ -487,7 +490,8 @@ impl House {
             self.talk(None).await?;
             control = self.control(false).await?;
         }
-        if let Some(state) = control.state.as_ref().filter(|state| state.ticket.is_some()) {
+        // One day's figures are kept at a time, and the days before the consent still want those of the last.
+        if let Some(state) = control.state.as_ref().filter(|state| state.ticket.is_some() && !state.earlier) {
             let day = open_day(state, now);
             if day > state.measured.max(state.sealed) {
                 let (epoch, measured) = (state.epoch.clone(), self.measure(state, day).await?);
@@ -543,9 +547,9 @@ impl House {
     }
 
     /// Tells what was used before the consent, once: the reports of the seven days before that the ticket has none of are kept for
-    /// sending, and what was used of the day it was given is counted as if the person had taken part. After a ticket was lost, the
-    /// seven days before the open one are told so. Read in portions, and given up when the consent is withdrawn meanwhile. Gives
-    /// the plans of today.
+    /// sending, and what was used of the day it was given is counted as if the person had taken part. What an earlier consent counted
+    /// of them goes in as it was counted. After a ticket was lost, the seven days before the open one are told so. Read in portions,
+    /// and given up when the consent is withdrawn meanwhile. Gives the plans of today.
     async fn earlier(&self) -> Result<Vec<PlanRow>, Failed> {
         let _one = self.talking.acquire().await.expect("semaphore is never closed");
         let plans = self.read_earlier().await;
@@ -556,11 +560,13 @@ impl House {
 
     async fn read_earlier(&self) -> Result<Vec<PlanRow>, Failed> {
         let Some(state) = self.awaiting(None).await? else { return Ok(Vec::new()) };
-        self.learn(false).await?;
         let (first, closed) = (state.day_of(state.since).max(state.sealed + 1), state.closed.clone().unwrap_or_default());
         let until = state.since.max(state.end_of(first - 1) - 1);
         let begin = state.end_of(first - LATE_DAYS - 1);
-        let mut days: BTreeMap<i64, Tally> = BTreeMap::new();
+        let before = State { sealed: first - LATE_DAYS - 1, ..state.clone() };
+        let mut days = self.tallies(&before, first - 1, false).await?;
+        days.retain(|day, _| !closed.contains(day));
+        let counted: BTreeSet<i64> = days.keys().copied().collect();
         let mut today = BTreeSet::new();
         let mut sessions: HashMap<i64, Option<Past>> = HashMap::new();
         // A turn may have begun the day before.
@@ -608,10 +614,20 @@ impl House {
         let mut reports = Vec::new();
         for ((day, tally), mut plans) in days.into_iter().zip(plans.by_ref()) {
             plans.retain(|plan| tally.providers().contains(&plan.provider));
-            // Which extensions and connectors were on is not known any more.
-            reports.push((day, tally.report(None, plans, Vec::new()).body()));
+            let told = state.before.as_ref().filter(|told| told.day == day);
+            if let Some(told) = told {
+                let told = plans_in(&told.body);
+                plans.retain(|plan| told.iter().all(|told| told.provider != plan.provider));
+                plans.extend(told);
+            }
+            // Which extensions and connectors were on is not known any more of a day the person did not take part.
+            let setup = if told.is_some() || counted.contains(&day) { Some(self.app.setup().await) } else { None };
+            let wrote = self.read(false, move |conn| share::code(conn, Some(day))).await?;
+            let tasks = tally.spent(&wrote.into_iter().map(|(_, file)| file.turn).collect());
+            let body = tally.report(setup.as_ref(), plans, self.code_of(&state, day).await?).body();
+            reports.push((day, Closed { report: Some(Sealed { body, due: now, revision: 0 }), tasks }));
         }
-        self.write(move |conn| share::tell_earlier(conn, &state.epoch, first - 1, now, &reports)).await?;
+        self.write(move |conn| share::tell_earlier(conn, &state.epoch, first - 1, &reports)).await?;
         Ok(plans.next().unwrap_or_default())
     }
 
@@ -695,7 +711,9 @@ impl House {
     fn next_due(&self, control: &Control, now: i64) -> i64 {
         let mut due = vec![now + LONGEST_REST];
         if let Some(state) = &control.state {
-            if !state.earlier {
+            if state.earlier {
+                due.push(control.retry.at.max(now + MINUTE));
+            } else {
                 if closed_day(state, now) > state.sealed {
                     return now;
                 }
