@@ -29,7 +29,7 @@ or requests a setting with no mutation action.
 | `voice`       | Voice Built-in card on the Extensions tab                                                    |
 | `connection`  | Web-app pairing; Desktop only                                                                |
 
-An attached Desktop may navigate and return `opened:true`. There is no dedicated
+The app that shows the conversation opens it and returns `opened:true`. There is no dedicated
 `harness` target; open the nearest surface (`outputstyle`, `workflow`, `agents`,
 `profile`, or `settings`) and name the exact Harness configuration page.
 

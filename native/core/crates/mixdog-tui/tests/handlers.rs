@@ -236,7 +236,7 @@ impl SlashHost for H {
         self.f.btw_ask(question)
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         self.f.run_doctor()
     }
 

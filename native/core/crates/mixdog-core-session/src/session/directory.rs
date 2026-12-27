@@ -2002,6 +2002,13 @@ impl SessionDirectory {
         }
     }
 
+    /// The installs of the session's new worktree said `event`: its transcript shows them.
+    pub(crate) async fn show_worktree_setup(&self, id: &ThreadId, event: Value) {
+        if let Some(handle) = self.inner.loaded(id) {
+            let _ = handle.inbox.send(Inbox::WorktreeSetup(event)).await;
+        }
+    }
+
     /// The live compaction (ordinal and `cid`) whose replacement holds the entry `iid`.
     pub(crate) async fn compaction_entry(&self, id: &ThreadId, iid: &str) -> Result<Option<mixdog_store::sqlite::CompactionEntry>, CoreError> {
         let deps = &self.inner.deps;

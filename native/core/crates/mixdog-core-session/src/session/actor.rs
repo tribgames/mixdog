@@ -1174,6 +1174,8 @@ pub(crate) enum Inbox {
     SetupUiSettled {
         id: String,
     },
+    /// What the installs of the session's new worktree say as they run (`SetupEvent::to_value`).
+    WorktreeSetup(Value),
     /// `TaskNotifier`: a detached job of this thread finished.
     TaskNotification {
         surface: String,
@@ -5070,6 +5072,7 @@ impl SessionActor {
             Inbox::OwnerOpen { key, row, stored } => self.owner_open(key, row, stored),
             Inbox::SetupUiRequest { id, window } => self.setup_ui_request(id, window),
             Inbox::SetupUiSettled { id } => self.setup_ui_settled(&id),
+            Inbox::WorktreeSetup(event) => self.worktree_setup(&event),
             Inbox::TaskNotification { surface, task_id, status, text, card, origin, hop, live, durable, hold } => {
                 self.task_notification(&surface, task_id, status, text, card, origin, hop, live, durable, hold)
             }

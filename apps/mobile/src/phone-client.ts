@@ -258,6 +258,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
     },
     // `feedRanges`: the protocol client folds a coalesced text append (`feed.from`), so the core batches this phone's appends.
     // `sectionPatches`: the protocol client folds a list's changed rows, so the core does not resend the whole agent list.
+    // `openPages`: the phone opens the page the setup tool asks for.
     // `toolOutput`: the core cuts each tool output to what the phone shows (the rest is read on request, `thread/items/read`).
     // `approvalsInbox`: as a desktop window, the phone is offered every pending approval, not only those of the conversation it
     // has open; an approval's wait ends long before a person finds the conversation behind a badge.
@@ -267,6 +268,7 @@ export async function connectPhone(options: PhoneClientOptions): Promise<PhoneCl
       approvalsInbox: true,
       feedRanges: true,
       sectionPatches: true,
+      openPages: true,
       toolOutput: REMOTE_TOOL_OUTPUT_DISPLAY,
     },
     threadReducer: options.threadReducer ?? sessionReducer,

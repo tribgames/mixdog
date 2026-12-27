@@ -13,6 +13,7 @@ import { prepareSessionOpen } from '../session-open-intent';
 import { createProjectActions } from '../app-project-actions';
 import { useAppSessionActions } from '../use-app-session-actions';
 import { closeSessionPaneTabs } from '../session-tab-cleanup';
+import { focusOpenNotificationSession } from '../desktop-notification-navigation';
 import { beginProjectNavigation, useAppSessionOpen } from '../app-shell-session-open';
 import { useAppSettingsRouter } from './use-app-settings-router';
 import { LAST_SESSION_KEY } from './use-app-task-lifecycle';
@@ -67,6 +68,7 @@ export function useAppSessionCommands(
     invalidateSessionListings,
     setRequestedSessionId,
     openSessionRef,
+    activatePaneSurfaceRef,
     subscribeSessionsRemoved,
     selectionRef,
     viewedSessionRef,
@@ -140,7 +142,10 @@ export function useAppSessionCommands(
     ...shellPanels,
     ...sideDocks,
     setExtensionsSection,
-    uiOpenRequest: snapshot.uiOpenRequest,
+    focusSession: (sessionId) =>
+      void focusOpenNotificationSession(paneWorkspace, sessionId, (selection) =>
+        activatePaneSurfaceRef.current(selection)
+      ),
     sessionId: snapshot.sessionId,
     setupUiRequest: snapshot.setupUiRequest,
     setupChanged: snapshot.setupChanged,

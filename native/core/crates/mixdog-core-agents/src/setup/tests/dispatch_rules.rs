@@ -331,7 +331,7 @@ async fn open_navigates_an_attached_ui_and_otherwise_tells_where_to_go() {
     as_caller(&world, "human");
     let (service, ..) = settings_service(dir.path(), json!({ "agent": {}, "desktop": { "zoom": 1 } }), &world, false).await;
     let taking = Arc::new(OpenUi(true, Mutex::default()));
-    let service = service.with_ui(taking.clone());
+    let service = SetupService { desktop: taking.clone(), ..service };
     let opened = settings_call_on(&service, "sess_a", &json!({ "action": "open", "target": " mcp " })).await.unwrap();
     assert_eq!(opened["opened"], true);
     assert_eq!(opened["target"], "mcp");
@@ -347,7 +347,7 @@ async fn open_navigates_an_attached_ui_and_otherwise_tells_where_to_go() {
     let declining = Arc::new(OpenUi(false, Mutex::default()));
     let second = tempfile::tempdir().unwrap();
     let (service, ..) = settings_service(second.path(), json!({ "agent": {} }), &world, false).await;
-    let service = service.with_ui(declining);
+    let service = SetupService { desktop: declining, ..service };
     let declined = settings_call_on(&service, "sess_a", &json!({ "action": "open", "target": "theme" })).await.unwrap();
     assert_eq!(declined["opened"], false);
     assert!(declined["note"].as_str().unwrap().ends_with("Desktop: Settings → Theme · TUI: /theme"));
@@ -379,6 +379,10 @@ struct Window;
 impl SetupDesktop for Window {
     async fn request(&self, _: &ThreadId, args: &Value) -> Result<DesktopAnswer, PortError> {
         Ok(DesktopAnswer::Done(json!({ "window": args })))
+    }
+
+    async fn open(&self, _: &ThreadId, _: &str) -> bool {
+        false
     }
 }
 

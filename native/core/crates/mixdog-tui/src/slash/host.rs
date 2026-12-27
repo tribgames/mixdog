@@ -218,8 +218,8 @@ pub trait SlashHost: AppCtx {
     fn logout_mcp_server(&mut self, name: &str);
     /// `btw.ask(question)`.
     fn btw_ask(&mut self, question: &str);
-    /// `runDoctor({ notice: true })`.
-    fn run_doctor(&mut self) -> Result<(), String>;
+    /// `runDoctor({ notice: true })`: whether the report was written.
+    fn run_doctor(&mut self) -> Result<bool, String>;
     /// `requestExit()`.
     fn request_exit(&mut self);
     /// `store.forceRenderRepaint?.()`.

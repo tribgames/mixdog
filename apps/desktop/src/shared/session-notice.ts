@@ -53,6 +53,7 @@ export const SESSION_NOTICE_CODES = [
   'acp-prompt-rebuild-failed',
   'heartbeat-breaker-tripped',
   'disk-full-stopped',
+  'worktree-setup',
 ] as const;
 export type SessionNoticeCode = (typeof SESSION_NOTICE_CODES)[number];
 

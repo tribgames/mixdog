@@ -466,6 +466,18 @@ impl SetupUiSurface for Quiet {
     }
 
     async fn settled(&self, _: &ThreadId, _: &str) {}
+
+    fn phones(&self, _: &ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
+        Vec::new()
+    }
+
+    fn tell_open(&self, _: mixdog_core_api::ids::ConnectionId, _: &str, _: &ThreadId, _: &str) -> bool {
+        false
+    }
+
+    fn terminal(&self, _: &ThreadId) -> Option<mixdog_core_api::ids::ConnectionId> {
+        None
+    }
 }
 
 #[test]

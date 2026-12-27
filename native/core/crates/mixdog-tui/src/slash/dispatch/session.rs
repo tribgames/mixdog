@@ -296,14 +296,19 @@ pub fn stop_prompt_cancel(host: &mut dyn SlashHost, claim: SurfaceClaim) {
 }
 
 fn doctor(host: &mut dyn SlashHost) -> bool {
+    doctor_report(host).is_some()
+}
+
+/// `/doctor`: whether the report was written; `None` while another command runs.
+pub(in crate::slash) fn doctor_report(host: &mut dyn SlashHost) -> Option<bool> {
     if host.state().command_busy {
         host.push_notice("wait for the current command to finish before /doctor", Tone::Warn);
-        return false;
+        return None;
     }
-    if let Err(error) = host.run_doctor() {
+    Some(host.run_doctor().unwrap_or_else(|error| {
         report_failure(host, "doctor failed", &error);
-    }
-    true
+        false
+    }))
 }
 
 fn quit(host: &mut dyn SlashHost) -> bool {

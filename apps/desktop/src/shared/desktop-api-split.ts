@@ -225,6 +225,7 @@ export const DIRECT_KEYS = {
     'getRemotePairCode',
     'getRemoteAccessInfo',
     'subscribeSetupHostRequests',
+    'subscribeSetupOpenRequests',
     'getRemoteConnectionState',
     'subscribeRemoteClientClaim',
     'getRemoteAccessSettings',
