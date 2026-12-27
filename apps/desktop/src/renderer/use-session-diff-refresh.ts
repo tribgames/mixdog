@@ -8,6 +8,7 @@ import {
   sessionDiffBinding,
   sameSessionDiff as sameDiff,
 } from './session-diff-cache';
+import { subscribeConnectionReturn, windowSectionStore } from './section-store';
 import { useTurnChangesEpoch } from './turn-changes-model';
 
 const SIGNAL_DEBOUNCE_MS = 150;
@@ -179,8 +180,8 @@ export function useSessionDiffRefresh({
       request.current += 1;
     };
   }, [active, apply, sessionId, signalKey]);
-  // Window focus / visibility only re-adopt the cached result (and catch up a
-  // signal that arrived while hidden or whose read failed); there is no polling.
+  // Window focus, visibility and a core connection that is back only re-adopt the cached result (and catch
+  // up a signal that arrived while hidden or whose read failed); there is no polling.
   useEffect(() => {
     if (!active || !sessionId) return;
     const adopt = () => {
@@ -189,10 +190,13 @@ export function useSessionDiffRefresh({
     document.addEventListener('visibilitychange', adopt);
     window.addEventListener('focus', adopt);
     window.addEventListener('pageshow', adopt);
+    const store = windowSectionStore();
+    const stopReturn = store && subscribeConnectionReturn(store, adopt, adopt);
     return () => {
       document.removeEventListener('visibilitychange', adopt);
       window.removeEventListener('focus', adopt);
       window.removeEventListener('pageshow', adopt);
+      stopReturn?.();
     };
   }, [active, sessionId]);
   return {
