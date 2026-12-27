@@ -209,65 +209,205 @@ test('Studio reserves the session dock frame and fade as the draft grows at any 
   }
 });
 
-test('a phone keeps the attachments, the prompt and every selection action in reach, and its models on sheet rows', async () => {
-  const result = await buildStyles();
+const PHONE_HARNESS = `
+  import { useRef, useState } from "react";
+  import { flushSync } from "react-dom";
+  import { createRoot } from "react-dom/client";
+  import { StudioAttachMenu } from "./studio-attach-menu";
+  import { StudioSelectionBar } from "./studio-cleanup";
+  import { StudioComposer } from "./studio-composer";
+  import { useStudioPaneStrip } from "./studio-pane-strip";
+  import { StudioStripTools } from "./studio-strip-tools";
+
+  const noop = () => {};
+  const still = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>');
+  const picture = (name) => ({ base64: name, mime: "image/svg+xml", url: still + name });
+  const option = (id, value) => ({ id, label: id, value, valueLabel: value, options: [{ value, label: value }], onPick: noop });
+  function Composer() {
+    const [prompt, setPrompt] = useState("");
+    return (
+      <StudioComposer
+        boardId="" boards={[{ id: "b", name: "Winter" }]} dropping={false} fileInput={useRef(null)} kind="image"
+        kindsOffered={["image", "video"]} lane="gemini" model="flash"
+        modelEntries={[{ lane: "gemini", laneLabel: "Gemini", model: "flash", label: "Gemini 3.1 Flash Image" }]}
+        price={{ credits: null, cutout: false, pending: false, error: "" }} prompt={prompt} promptRef={useRef(null)}
+        railTaken={false} references={window.attached ? [picture("a"), picture("b")] : []} clips={[]}
+        room={{ image: 5, video: 0, audio: 0 }} ways={null} routeRows={[option("aspectRatio", "16:9"), option("resolution", "2K")]}
+        slider={null} onFiles={async () => {}} onGenerate={noop} onKindChange={noop} onOpenReference={async () => {}}
+        onPromptChange={setPrompt} onSlotMove={noop} onSlotRemove={noop} onSelectBoard={noop} onSelectModel={noop}
+      />
+    );
+  }
+  function Strip() {
+    useStudioPaneStrip({ pane: "p", balance: 1240, total: 30, visibleCount: 30, selecting: false, onSelecting: noop, onCleanUp: noop });
+    return <StudioStripTools leafId="p" />;
+  }
+  const PARTS = {
+    composer: () => <Composer />,
+    selection: () => (
+      <StudioSelectionBar
+        boards={[{ id: "b", name: "Winter" }]} selectedCount={12800} visibleCount={30} onSelectAll={noop}
+        onMoveToBoard={noop} onNewBoard={noop} onDownload={noop} onDelete={noop} onExit={noop}
+      />
+    ),
+    strip: () => <Strip />,
+    recent: () => (
+      <StudioAttachMenu
+        anchor={{ current: null }} trigger={{ current: null }} chooseDisabled={false} items={[{ kind: "image", item: picture("a") }]}
+        refusal={() => null} onClose={noop} onChooseFile={noop} onPick={noop} onForget={noop}
+      />
+    ),
+  };
+  const root = createRoot(document.getElementById("studio"));
+  window.show = (name) => {
+    const Part = PARTS[name];
+    flushSync(() => root.render(<Part key={name + Boolean(window.attached)} />));
+    return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  };
+`;
+
+/** A phone's page: a session's composer as markup, the Studio's parts from their own modules under it. */
+async function openPhone(t, width) {
+  const [styles, bundle] = await Promise.all([
+    buildStyles(),
+    build({
+      stdin: { resolveDir: fileURLToPath(new URL('.', import.meta.url)), loader: 'tsx', contents: PHONE_HARNESS },
+      bundle: true,
+      write: false,
+      outfile: 'studio-phone-parts.js',
+      format: 'iife',
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"production"' },
+    }),
+  ]);
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
   });
-  try {
-    const page = await browser.newPage();
-    await page.setViewport({ width: 390, height: 844, hasTouch: true });
-    await page.setContent('<!doctype html><html data-mixdog-mobile-tabs><head></head><body></body></html>');
-    await page.addStyleTag({ content: result.outputFiles[0].text });
-    await page.addStyleTag({
-      content: '#studio { position:absolute; inset:0; display:flex; flex-direction:column; }',
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width, height: 740, hasTouch: true });
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  const region = (id, content) =>
+    `<div class="studio-shell"><div class="composer-region" id="${id}">${content}</div></div>`;
+  await page.setContent(`<!doctype html><html data-mixdog-mobile-tabs data-mixdog-theme="dark"><head></head><body>
+    ${region(
+      'session',
+      `<form class="composer" data-card=""><div class="composer-input-row"><div class="composer-text-field">
+      <textarea rows="1"></textarea></div></div><div class="composer-footer"><button class="composer-tool"></button>
+      <span class="composer-primary-actions"><button class="send-button"></button></span></div></form>`
+    )}${region('studio', '')}</body></html>`);
+  await page.addStyleTag({ content: styles.outputFiles[0].text });
+  await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
+  return page;
+}
+
+test('a phone gives the Studio composer the session composer’s card, field and buttons, with everything in reach', async (t) => {
+  const page = await openPhone(t, 360);
+  await page.evaluate(() => window.show('composer'));
+  const cards = await page.evaluate(() =>
+    ['session', 'studio'].map((id) => {
+      const card = document.querySelector(`#${id} .composer`);
+      const frame = card.getBoundingClientRect();
+      return ['textarea', '.composer-tool', '.send-button'].map((selector) => {
+        const node = card.querySelector(selector);
+        const box = node.getBoundingClientRect();
+        return [
+          frame.left,
+          frame.width,
+          frame.height,
+          box.left - frame.left,
+          box.top - frame.top,
+          box.width,
+          box.height,
+        ]
+          .map(Math.round)
+          .concat(getComputedStyle(node).fontSize);
+      });
+    })
+  );
+  assert.deepEqual(cards[1], cards[0]);
+  const reach = await page.evaluate(async () => {
+    window.attached = true;
+    await window.show('composer');
+    const card = document.querySelector('#studio .composer');
+    const frame = card.getBoundingClientRect();
+    const seen = (node) => {
+      const box = node.getBoundingClientRect();
+      return box.height >= 20 && box.top >= frame.top && box.bottom <= frame.bottom && box.right <= frame.right;
+    };
+    const line = document.querySelector('#studio .composer-context-line').getBoundingClientRect();
+    return {
+      card: [...card.querySelectorAll('.attachment-card, textarea, .composer-tool, .model-trigger, .send-button')].map(
+        seen
+      ),
+      kind: document.querySelector('#studio .mx-segments').getBoundingClientRect().left - line.left < 16,
+      page: document.documentElement.scrollWidth,
+    };
+  });
+  assert.deepEqual(reach, { card: Array(6).fill(true), kind: true, page: 360 });
+});
+
+test('selecting on a phone shows Select all in full and every action in reach', async (t) => {
+  const page = await openPhone(t, 360);
+  const seen = await page.evaluate(async () => {
+    await window.show('selection');
+    const card = document.querySelector('.studio-selection-card');
+    const frame = card.getBoundingClientRect();
+    return [...card.querySelectorAll('button')].map((node) => {
+      const box = node.getBoundingClientRect();
+      const inside = box.left >= frame.left && box.right <= frame.right && box.bottom <= frame.bottom;
+      const reach = box.width >= 36 && box.height >= 36;
+      return { inside, whole: node.scrollWidth <= node.clientWidth, reach };
     });
-    const seen = await page.evaluate(
-      (attachments) => {
-        document.documentElement.dataset.mixdogTheme = 'dark';
-        const shown = (node, frame) => {
-          const rect = node.getBoundingClientRect();
-          const card = frame.getBoundingClientRect();
-          return rect.height >= 20 && rect.top >= card.top && rect.bottom <= card.bottom && rect.right <= card.right;
-        };
-        const dock = (content) => {
-          document.body.innerHTML = `<div class="studio-root" id="studio"><div class="studio-pane"><div class="studio-shell">
-          <div class="studio-stage-host"></div><div class="studio-dock">${content}</div></div></div></div>`;
-        };
-        const composers = attachments.map((attached) => {
-          dock(`<div class="studio-composer" data-layout="stacked">${attached}<textarea rows="1"></textarea>
-          <div class="studio-composer-foot"><button class="composer-tool studio-attach"></button>
-          <button class="send-button"></button></div></div>`);
-          const card = document.querySelector('.studio-composer');
-          return [
-            ...card.querySelectorAll('.studio-ref, .studio-slot-box, textarea, .studio-attach, .send-button'),
-          ].map((node) => shown(node, card));
-        });
-        const action = (name, word) =>
-          `<button class="${name}"><svg width="14" height="14"></svg><span class="studio-selection-word">${word}</span></button>`;
-        dock(`<div class="studio-selection-bar"><button class="studio-selection-exit"></button>
-        <span class="studio-selection-count">128 ausgewählt</span>
-        <button class="studio-selection-all">Alle Elemente auswählen</button><span class="studio-selection-gap"></span>
-        <div class="mx-select-root studio-selection-board"><button class="mx-select-trigger">
-        <span class="mx-select-leading"></span><span class="mx-select-value">Auf Board verschieben</span></button></div>
-        ${action('', 'Herunterladen')}<span class="studio-selection-rule"></span>
-        ${action('studio-cleanup-danger', 'Löschen')}</div>`);
-        const bar = document.querySelector('.studio-selection-bar');
-        const selection = [...bar.querySelectorAll('button')].map((node) => shown(node, bar));
-        document.body.innerHTML = `<div class="route-sheet-flyout route-sheet-flyout--model model-catalog-panel"
-        data-phone-sheet="tall"><button class="model-option-row">Model</button></div>`;
-        return { composers, selection, modelRow: document.querySelector('.model-option-row').offsetHeight };
-      },
+  });
+  assert.deepEqual(seen, Array(5).fill({ inside: true, whole: true, reach: true }));
+});
+
+test('a phone’s ⋯ keeps the danger colour of what deletes, and its recent files a × that shows', async (t) => {
+  const page = await openPhone(t, 360);
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.mixdogTheme = theme;
+      return window.show('strip');
+    }, theme);
+    await page.$eval('.pane-dock-toggle[data-view="more"]', (node) => node.click());
+    await page.waitForSelector('[data-phone-sheet] button[data-action-id]');
+    const rows = await page.$$eval('[data-phone-sheet] button[data-action-id]', (nodes) => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.color = 'var(--mx-danger)';
+      const danger = getComputedStyle(probe).color;
+      return nodes.map((node) => [node.dataset.actionId, getComputedStyle(node).color === danger]);
+    });
+    assert.deepEqual(
+      rows,
       [
-        '<div class="studio-refs"><span class="studio-ref"></span><span class="studio-ref"></span></div>',
-        '<div class="studio-slots"><span class="studio-slot"><span class="studio-slot-box"></span></span></div>',
-      ]
+        ['credits', false],
+        ['older-7', true],
+        ['older-30', true],
+        ['older-90', true],
+        ['missing', true],
+        ['all', true],
+      ],
+      theme
     );
-    assert.deepEqual(seen.composers, [Array(5).fill(true), Array(4).fill(true)]);
-    assert.deepEqual(seen.selection, Array(5).fill(true));
-    assert.equal(seen.modelRow, 48);
-  } finally {
-    await browser.close();
+    await page.evaluate(() => window.show('recent'));
+    const cross = await page.$eval('.studio-recent-x', (node) =>
+      getComputedStyle(node)
+        .color.match(/[\d.]+/g)
+        .slice(0, 3)
+        .map(Number)
+    );
+    assert.ok(Math.min(...cross) > 200, `${theme}: the × is ${cross}`);
   }
+});
+
+test('a model of the phone’s sheet stands on a sheet row', async (t) => {
+  const page = await openPhone(t, 390);
+  const height = await page.evaluate(() => {
+    document.body.innerHTML = `<div class="route-sheet-flyout route-sheet-flyout--model model-catalog-panel"
+      data-phone-sheet="tall"><button class="model-option-row">Model</button></div>`;
+    return document.querySelector('.model-option-row').offsetHeight;
+  });
+  assert.equal(height, 48);
 });

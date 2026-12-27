@@ -85,6 +85,8 @@ export function justifiedRows(
     ratioSum = 0;
   };
 
+  // A target as high as the line is wide is one column: every work fills it, whatever its shape.
+  const single = nearest && targetHeight >= packWidth;
   const heightOf = (count: number, ratio: number) => (width - gap * (count - 1)) / ratio;
   for (const asset of assets) {
     const ratio = ratios[asset.id] || 1;
@@ -99,7 +101,7 @@ export function justifiedRows(
     // A dock animation changes the solved width every frame. Packing against
     // a stable width keeps the same assets in each row while their dimensions
     // interpolate, instead of throwing a tile between rows mid-transition.
-    if (ratioSum * targetHeight + gaps >= packWidth) flush(false);
+    if (single || ratioSum * targetHeight + gaps >= packWidth) flush(false);
   }
   flush(true);
   return rows;

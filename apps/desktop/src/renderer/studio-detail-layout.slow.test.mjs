@@ -335,7 +335,8 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
     }
   }
 
-  // Typing an area's change over a phone's keyboard: the picture keeps a third of what is left.
+  // Typing an area's change over a phone's keyboard: the picture keeps a third of what is left. An Android window shrinks
+  // with its keyboard, so nothing marks that one as open.
   await page.setViewport({ width: 390, height: 844 });
   await page.evaluate(() => {
     const root = document.documentElement;
@@ -351,15 +352,23 @@ test('Studio detail keeps media, rail and actions in frame on every surface size
   );
   await page.setViewport({ width: 390, height: 490 });
   const picture = await page.evaluate(async () => {
-    document.documentElement.dataset.mixdogKeyboard = 'open';
+    document.querySelector('.studio-paint-prompt').focus();
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const card = document.querySelector('.studio-detail-card').getBoundingClientRect();
     return {
-      share: document.querySelector('.studio-paint-frame').getBoundingClientRect().height / card.height,
+      share: (document.querySelector('.studio-paint-frame')?.getBoundingClientRect().height ?? 0) / card.height,
       go: document.querySelector('.studio-paint-go').getBoundingClientRect().bottom <= card.bottom,
     };
   });
   assert.ok(picture.share >= 1 / 3, `the picture has ${picture.share} of the editor`);
   assert.equal(picture.go, true, 'Generate stays in view');
+  assert.equal(
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      return document.querySelector('.studio-paint-size').getBoundingClientRect().height > 0;
+    }),
+    true,
+    'a low window at rest keeps the brush’s size'
+  );
   assert.deepEqual(errors, [], 'no renderer errors');
 });

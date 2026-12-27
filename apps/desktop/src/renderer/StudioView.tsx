@@ -24,7 +24,7 @@ import { holdStudioAssetReferences, type StudioReferenceStore } from './studio-d
 import { studioGridColumns, studioTargetRowHeight } from './studio-gallery-layout';
 import { posterFromVideo } from './studio-media-decode';
 import { requestOptions } from './studio-request-options';
-import { type MediaAsset, modelControls, type StudioApi } from './studio-support';
+import { type MediaAsset, type MediaKind, modelControls, type StudioApi } from './studio-support';
 import type { AttachmentOpenFile } from './attachment-context-menu';
 import type { StudioAreaDraft } from './studio-area-editor';
 import { useStudioPrice } from './studio-price';
@@ -86,8 +86,10 @@ import { useStudioPaneNotices } from './studio-pane-notices';
 import { StudioPaneOverlays } from './studio-pane-overlays';
 import { useStudioRouteSync } from './studio-pane-route';
 import { useStudioSelection } from './studio-pane-selection';
+import { useStudioPaneStrip } from './studio-pane-strip';
 import { createStudioPaneWork } from './studio-pane-work';
 import { hostHandover, mediaJobHostFor } from './studio-media-job-host';
+import { useStudioSharpPictures } from './studio-sharp-pictures';
 import { onStudioNote, studioStandsAlone } from './studio-windows';
 
 /** The Studio pane. Parked, it is a hidden surface: the menus and popovers over it close with it. */
@@ -283,10 +285,6 @@ function StudioPaneSurface({
   useEffect(() => {
     setHoverId('');
   }, [boardId]);
-  const retainThumbnails = thumbnails.retain;
-  useEffect(() => {
-    retainThumbnails(new Set(assets.map((asset) => asset.id)));
-  }, [assets, retainThumbnails]);
   const { available, kindsOffered, lane, lanePending, spec, activeModel } = useStudioLaneChoice({
     lanes,
     kind,
@@ -453,6 +451,13 @@ function StudioPaneSurface({
       setError,
       setHoverId,
     });
+  const { sharpOf, retainSharp } = useStudioSharpPictures(readDisplayPicture);
+  const retainThumbnails = thumbnails.retain;
+  useEffect(() => {
+    const ids = new Set(assets.map((asset) => asset.id));
+    retainThumbnails(ids);
+    retainSharp((id) => ids.has(id));
+  }, [assets, retainThumbnails, retainSharp]);
 
   const draftRef = useRef<StudioDraftSnapshot>({
     kind,
@@ -627,6 +632,12 @@ function StudioPaneSurface({
       .catch((reason) => setError(rawNotice(reason)));
   const allChecked = checkedIds.size > 0 && checkedIds.size >= (kindTotals[kind] ?? visibleAssets.length);
   const openBoard = boards.find((board) => board.id === boardId) ?? null;
+  const cleanUpGallery: typeof cleanUp = (filter, confirmText) =>
+    void Promise.resolve(cleanUp(filter, confirmText)).then(recountBoards);
+  const chooseKind = (next: MediaKind) => {
+    exitSelection();
+    setKind(next);
+  };
 
   useStudioReadyReport({
     active,
@@ -678,6 +689,16 @@ function StudioPaneSurface({
   const railSlot = useSessionRailSlot(active ? paneLeafId : '');
   const railHost = active && tabKey && railSlot.draftId === tabKey ? railSlot.element : null;
   const railTaken = Boolean(railHost) && !railSlot.covered;
+
+  const { sizing, endSizing } = useStudioPaneStrip({
+    pane: active && !selected && !painting ? paneLeafId : '',
+    balance,
+    total: kindTotals[kind] ?? visibleAssets.length,
+    visibleCount: visibleAssets.length,
+    selecting,
+    onSelecting: (next) => (next ? setSelecting(true) : exitSelection()),
+    onCleanUp: cleanUpGallery,
+  });
 
   const { block, errorNotice, modelEmptyText, selectingNotice, spend, warningNotice } = useStudioPaneNotices({
     availableCount: available.length,
@@ -819,9 +840,7 @@ function StudioPaneSurface({
                   <StudioCleanupBar
                     selecting={selecting}
                     visibleCount={visibleAssets.length}
-                    onCleanUp={(filter, confirmText) =>
-                      void Promise.resolve(cleanUp(filter, confirmText)).then(recountBoards)
-                    }
+                    onCleanUp={cleanUpGallery}
                   />
                 }
                 modelLabel={modelLabelOf}
@@ -860,12 +879,8 @@ function StudioPaneSurface({
                 onDismiss={dismissJob}
                 onHoverEnd={() => setHoverId('')}
                 onHoverStart={(asset) => void hoverPreview(asset)}
-                onKindChange={(next) => {
-                  exitSelection();
-                  setKind(next);
-                }}
+                onKindChange={chooseKind}
                 onOpen={openDetail}
-                onReadDisplay={readDisplayPicture}
                 onResultsScroll={handleResultsScroll}
                 onRetry={retryJob}
                 onThumbnailError={(assetId) => markUrlBroken(assetId, 'thumb')}
@@ -873,6 +888,9 @@ function StudioPaneSurface({
                 onThumbnailStall={thumbnails.onStall}
                 onTileSizeChange={updateTileSize}
                 onToggleChecked={toggleChecked}
+                sharpOf={sharpOf}
+                sizing={sizing}
+                onSizingEnd={endSizing}
                 draggingId={dragHub.source?.from === 'asset' ? dragHub.source.asset.id : ''}
                 onTileDragStart={dragTile}
               />
@@ -881,6 +899,7 @@ function StudioPaneSurface({
               active={active}
               activeModel={activeModel}
               allChecked={allChecked}
+              balance={balance}
               block={block}
               boardId={boardId}
               boards={boards}
@@ -905,6 +924,7 @@ function StudioPaneSurface({
               keptCount={keptCount}
               keptItems={keptItems}
               kind={kind}
+              kindsOffered={kindsOffered}
               lane={lane}
               modelEmptyText={modelEmptyText}
               modelEntries={modelEntries}
@@ -912,6 +932,7 @@ function StudioPaneSurface({
               moveToNewBoard={moveToNewBoard}
               onAddFiles={addFiles}
               onForgetRecent={recentFiles.forget}
+              onKindChange={chooseKind}
               onOpenReference={openReference}
               onPromptChange={setPrompt}
               onSelectBoard={openStudioBoard}

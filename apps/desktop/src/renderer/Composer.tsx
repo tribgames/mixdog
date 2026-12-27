@@ -108,7 +108,7 @@ import { ComposerPanelContent } from './composer-panels/host';
 import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
 import { useComposerLayout, useComposerView } from './composer-zones';
 import { useMobileRemoteSurface } from './mobile-surface';
-import { ComposerTray, EASED_BOX_STYLE, useEasedHeight } from './ComposerTray';
+import { ComposerTray, EASED_BOX_STYLE, typedInput, useEasedHeight } from './ComposerTray';
 import { useSurfaceActive } from './surface-activity';
 import { useNativeImagePaste } from './native-image-paste';
 import { CapabilityIcon } from './CapabilityIcon';
@@ -253,14 +253,6 @@ export type ComposerProps = {
    *  member who answers. */
   agentMode?: boolean;
 };
-
-/** A keystroke's edit (typed, deleted, an IME step), as against a block pasted or dropped in: its line lands at once. */
-function typedInput(inputType: string | undefined): boolean {
-  if (!inputType) return false;
-  if (/^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(inputType)) return false;
-  if (/^delete(ByCut|ByDrag)/.test(inputType)) return false;
-  return inputType.startsWith('insert') || inputType.startsWith('delete');
-}
 
 /** Whether a press sends anything: words (a voice take's too), a slash command, chips, quoted passages or feedback. */
 function pressedCarriesMessage(pressed: PressedMessage): boolean {

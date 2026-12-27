@@ -265,16 +265,16 @@ test('StudioBoardPicker menu closes on Back with a single sentinel', async () =>
         })
       );
     });
-    const trigger = container.querySelector('.studio-board-picker button');
+    const trigger = container.querySelector('button[aria-haspopup="listbox"]');
     assert.ok(trigger);
     await act(async () => {
       trigger.click();
     });
-    assert.ok(dom.window.document.querySelector('[role="menu"]'));
+    assert.ok(dom.window.document.querySelector('[role="listbox"]'));
     assert.equal(dom.window.history.state?.mixdogBack, 1);
 
     await afterPopState(() => dom.window.history.back());
-    assert.equal(dom.window.document.querySelector('[role="menu"]'), null);
+    assert.equal(dom.window.document.querySelector('[role="listbox"]'), null);
     assert.equal(dom.window.history.state?.mixdogBack, undefined);
   });
 });

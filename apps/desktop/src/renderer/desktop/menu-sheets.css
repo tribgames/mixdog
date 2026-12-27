@@ -175,7 +175,6 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet]:has(~ [data-phone-sheet]) {
 /* Rows: full-bleed 48px list rows in the body size, glyphs 20px. */
 html[data-mixdog-mobile-tabs] .mx-menu[data-phone-sheet] > .mx-menu-item:not(.mx-menu-tile),
 html[data-mixdog-mobile-tabs] .row-overflow-menu[data-phone-sheet] > button,
-html[data-mixdog-mobile-tabs] :is(.studio-board-menu, .studio-cleanup-menu)[data-phone-sheet] > button,
 html[data-mixdog-mobile-tabs] .dock-scm-context-menu[data-phone-sheet] button[data-action-id] {
   min-height: var(--mx-sheet-row);
   gap: 14px;
@@ -671,25 +670,7 @@ html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] > .remote-p
   margin: 6px 0;
 }
 
-/* The Studio's boards and clean-up, and its + menu: Choose a file over the recent files, five a row. */
-html[data-mixdog-mobile-tabs] :is(.studio-board-menu, .studio-cleanup-menu)[data-phone-sheet] {
-  display: block;
-}
-html[data-mixdog-mobile-tabs] :is(.studio-board-menu, .studio-cleanup-menu)[data-phone-sheet] > button {
-  width: 100%;
-  height: auto;
-}
-html[data-mixdog-mobile-tabs] :is(.studio-board-menu, .studio-cleanup-menu)[data-phone-sheet] > button svg {
-  width: 20px;
-  height: 20px;
-}
-html[data-mixdog-mobile-tabs] .studio-board-menu[data-phone-sheet] > button > .session-row-slot {
-  width: 20px;
-  flex-basis: 20px;
-}
-html[data-mixdog-mobile-tabs] .studio-board-menu[data-phone-sheet] > button[aria-checked="true"] > svg:last-child {
-  color: var(--mx-text-accent);
-}
+/* The Studio's + menu: Choose a file over the recent files, five a row. */
 html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] > .studio-attach-menu-choose {
   display: flex;
   height: auto;
@@ -735,6 +716,7 @@ html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] .studio-rece
   min-height: 0;
   padding: 5px;
   border-radius: 50%;
+  color: var(--mx-grey-100);
   background: var(--mx-media-scrim) content-box;
 }
 

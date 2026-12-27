@@ -53,9 +53,14 @@ test('renderPaneDockStripTrailing uses activeKey rather than first tab, returnin
   // The strip hands its toggles the pane's descriptors through a render function.
   assert.equal(trailingWhenSessionActive.props.children(descriptors).props.sessionBound, true);
 
-  // 3. A Studio tab's panel toggle answers for its own pane, so it reads as unavailable where that pane has no room.
+  // 3. A Studio tab's tools and panel toggle answer for their own pane, so the toggle reads as unavailable where that
+  // pane has no room.
   const studioLeaf = { id: 'leaf-1', activeKey: 'studio:studio-1', tabs: [{ kind: 'studio', id: 'studio-1' }] };
-  assert.equal(renderPaneDockStripTrailing(studioLeaf, baseProps).props.leafId, 'leaf-1');
+  const studioStrip = renderPaneDockStripTrailing(studioLeaf, baseProps).props.children;
+  assert.deepEqual(
+    studioStrip.map((part) => part.props.leafId),
+    ['leaf-1', 'leaf-1']
+  );
 });
 
 test("Studio's panel button brings its settings back from behind an open dock, as in a conversation", async (t) => {

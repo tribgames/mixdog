@@ -141,9 +141,8 @@ html[data-mixdog-mobile-tabs] .workspace-tabs-trailing .pane-dock-toggle svg.luc
 /* ── + TIER 1, the composer + ── a + that
    BELONGS to an input bar has no size of its own: it takes that bar's control
    measure so it reads as one instrument with the mic and send disc beside it.
-   Studio draws the same bar, so its attach + and generate disc join this tier
-   rather than keeping the desktop 28 — a 28 + one pane away from a 44 + was
-   the loudest half of the mismatch. Tier 2 (the standalone create +) is
+   The Studio draws the same bar on a phone, so its attach + and generate disc
+   are these. Tier 2 (the standalone create +) is
    defined further down. */
 html[data-mixdog-mobile-tabs] .composer-footer {
   height: 44px;
@@ -185,16 +184,6 @@ html[data-mixdog-mobile-tabs] :is(.composer-mic, .send-button) {
   padding: 4px;
   border-radius: var(--mx-radius-pill);
   background-clip: content-box;
-}
-/* Studio's card is the same pill as the chat one: 44px touch discs 6px in a
-   56px bar. */
-html[data-mixdog-mobile-tabs] .studio-composer {
-  --mx-chat-bar-inset: 6px;
-  min-height: 56px;
-}
-html[data-mixdog-mobile-tabs] .studio-composer textarea {
-  min-height: 56px;
-  padding: 16px 6px;
 }
 /* ── Composer discs, restated as DESKTOP proportions ── desktop draws a 28px button that IS the disc; the phone keeps a
    44 touch target and paints a 36 disc inside it, so the DISC is what the eye
@@ -1393,7 +1382,7 @@ html[data-mixdog-mobile-tabs] :is(.conversation, .studio-shell) {
 }
 /* Held sideways, a notch or rounded corner takes a side: the transcript and
    the composer keep their edge clear of it. */
-html[data-mixdog-mobile-tabs] .conversation {
+html[data-mixdog-mobile-tabs] :is(.conversation, .studio-shell) {
   --pane-inset: max(var(--mx-mobile-edge-main), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
 }
 html[data-mixdog-mobile-tabs] .composer-region {
@@ -1903,8 +1892,9 @@ html[data-mixdog-mobile-tabs] .editor-call-hierarchy-expand {
 }
 
 /* ── 7. Studio ─────────────────────────────────────────────────────────────
-   The composer bar moved with the chat footer above; the surface around it
-   did not. The stage close floats over media as a control of its own. */
+   The strip and the composer are the session's own (studio-strip-tools.tsx,
+   studio-composer.tsx); the pictures between them are the Studio's. The stage
+   close floats over media as a control of its own. */
 html[data-mixdog-mobile-tabs] .studio-tile-actions button,
 html[data-mixdog-mobile-tabs] .studio-detail-close {
   width: var(--mx-touch-row-main);
@@ -1936,36 +1926,6 @@ html[data-mixdog-mobile-tabs] .studio-detail-actions > button {
 html[data-mixdog-mobile-tabs] .studio-detail-block-head button {
   min-height: var(--mx-touch-row-main);
 }
-/* The kinds with their counts, then the tools, on a line of their own where
-   both do not fit one. */
-html[data-mixdog-mobile-tabs] .studio-topbar {
-  display: flex;
-  flex-wrap: wrap;
-  padding-top: 8px;
-}
-html[data-mixdog-mobile-tabs] .studio-topbar > .studio-kind {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-html[data-mixdog-mobile-tabs] .studio-kind button {
-  flex: none;
-  height: var(--mx-touch-row-main);
-  padding: 0 12px;
-}
-html[data-mixdog-mobile-tabs] .studio-kind button > svg {
-  display: none;
-}
-html[data-mixdog-mobile-tabs] .studio-topbar-tools {
-  margin-left: auto;
-}
-html[data-mixdog-mobile-tabs] .studio-density {
-  width: 72px;
-  height: var(--mx-touch-row-main);
-}
-html[data-mixdog-mobile-tabs] .studio-density input {
-  height: 100%;
-}
 /* A 36px target painting the PC's 28px plate, so a tile shows its picture. */
 html[data-mixdog-mobile-tabs] .studio-tile-actions {
   top: 2px;
@@ -1987,12 +1947,6 @@ html[data-mixdog-mobile-tabs] .studio-tile-label {
 html[data-mixdog-mobile-tabs] .studio-tile:hover:has(.studio-tile-label) .studio-tile-badge {
   opacity: 1;
 }
-html[data-mixdog-mobile-tabs] :is(.studio-board-trigger, .studio-composer-foot .studio-model-trigger) {
-  height: var(--mx-touch-min);
-}
-html[data-mixdog-mobile-tabs] .studio-ways button {
-  height: var(--mx-touch-row-main);
-}
 html[data-mixdog-mobile-tabs] :is(.studio-kept, .studio-notice-close, .studio-slot-swap, .studio-pending-cancel) {
   position: relative;
 }
@@ -2002,37 +1956,45 @@ html[data-mixdog-mobile-tabs]
   position: absolute;
   inset: -8px;
 }
-/* Selecting: every action in reach at once, the file actions by their glyphs. */
-html[data-mixdog-mobile-tabs] .studio-selection-bar {
-  gap: 0;
-  min-height: 56px;
-  padding: 0 6px;
+/* A day's name over its works is the transcript's date pill; the grid's own gap is part of the room under it. */
+html[data-mixdog-mobile-tabs] .studio-grid > .transcript-day-divider {
+  margin: 0 0 calc(-1 * var(--mx-space-3));
+  font-weight: var(--mx-weight-regular);
 }
-html[data-mixdog-mobile-tabs] .studio-selection-bar > button,
-html[data-mixdog-mobile-tabs] .studio-selection-board .mx-select-trigger {
-  height: var(--mx-touch-main);
+/* Selecting: the count stands on the prompt's line, on its text's edge, and gives way to Select all; the actions stand
+   in the row of the + and the send disc. */
+html[data-mixdog-mobile-tabs] .studio-selection-card > .composer-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding-inline: var(--composer-text-inset) 6px;
 }
-html[data-mixdog-mobile-tabs] .studio-selection-bar > button:not(.studio-selection-all),
+html[data-mixdog-mobile-tabs] .studio-selection-card .studio-selection-count {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  padding: 0;
+  font-size: var(--mx-font-reply);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 html[data-mixdog-mobile-tabs] .studio-selection-board .mx-select-trigger {
   width: var(--mx-touch-main);
+  height: var(--mx-touch-main);
   justify-content: center;
   padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
-html[data-mixdog-mobile-tabs] .studio-selection-bar > .studio-selection-all {
-  display: block;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-html[data-mixdog-mobile-tabs]
-  .studio-selection-bar
-  :is(.studio-selection-word, .studio-selection-rule, .mx-select-value, .mx-select-leading + * ~ svg) {
+html[data-mixdog-mobile-tabs] .studio-selection-board .mx-select-trigger > :not(.mx-select-leading) {
   display: none;
 }
-html[data-mixdog-mobile-tabs] .studio-selection-bar svg {
-  width: var(--mx-touch-row-glyph-main);
-  height: var(--mx-touch-row-glyph-main);
+html[data-mixdog-mobile-tabs] .studio-selection-board .mx-select-leading > svg {
+  width: calc(36px * 16 / 28);
+  height: calc(36px * 16 / 28);
+  color: var(--mx-text);
+  stroke-width: calc(1px * 36 / 28);
 }
 html[data-mixdog-mobile-tabs] .studio-paint-tool {
   width: var(--mx-touch-main);
@@ -2062,13 +2024,17 @@ html[data-mixdog-mobile-tabs] .studio-paint-presets > button {
 html[data-mixdog-mobile-tabs] .studio-paint-actions > button {
   min-height: var(--mx-touch-main);
 }
-/* While the change is typed the picture keeps the room the keyboard leaves. */
-html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"]
-  :is(.studio-paint-size, .studio-paint-hint, .studio-paint-presets, .studio-paint-note) {
-  display: none;
-}
-html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .studio-paint-prompt {
-  min-height: 56px;
+/* While the change is typed the picture keeps the room the keyboard leaves. The pane's own height tells: an Android
+   window shrinks with its keyboard, so nothing marks that one as open (shell-viewport.ts). */
+@container studio-detail (max-width: 599px) and (max-height: 600px) {
+  html[data-mixdog-mobile-tabs]
+    .studio-paint:has(.studio-paint-prompt:focus)
+    :is(.studio-paint-size, .studio-paint-hint, .studio-paint-presets, .studio-paint-note) {
+    display: none;
+  }
+  html[data-mixdog-mobile-tabs] .studio-paint-prompt:focus {
+    min-height: 56px;
+  }
 }
 
 /* ── 8. Dialogs and overlays ───────────────────────────────────────────────

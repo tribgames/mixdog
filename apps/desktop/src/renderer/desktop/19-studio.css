@@ -162,7 +162,7 @@
   gap: 4px;
   min-width: 0;
 }
-.studio-cleanup .studio-cleanup-danger {
+:is(.studio-cleanup, .studio-selection-card) .studio-cleanup-danger {
   color: var(--mx-danger);
 }
 .studio-cleanup-menu {
@@ -976,7 +976,7 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
   border-radius: var(--mx-radius-pill);
   cursor: pointer;
 }
-.studio-attach:disabled {
+:is(.studio-attach, .studio-selection-card .composer-tool):disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
@@ -1579,14 +1579,12 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
 /* Placement and scroll-edge fade are shared with the session dock (15-composer.css). */
 .studio-dock {
   box-sizing: border-box;
-  gap: 6px;
 }
-/* Keep the controls line's existing spacing below the card. */
 html:not([data-mixdog-mobile-tabs]) .studio-dock {
   gap: 4px;
 }
-/* Why Generate cannot run, or what went wrong: one line attached to the composer card's top edge (the dock's
-   gap taken back), inset from the card's rounded corners. */
+/* Why Generate cannot run, or what went wrong: one line attached to the composer card's top edge (a PC's dock
+   has a gap to take back), inset from the card's rounded corners. */
 .studio-notice {
   display: flex;
   align-items: center;
@@ -1602,7 +1600,7 @@ html:not([data-mixdog-mobile-tabs]) .studio-dock {
   line-height: 18px;
 }
 html[data-mixdog-mobile-tabs] .studio-notice {
-  margin-bottom: -6px;
+  margin-bottom: 0;
 }
 .studio-notice[data-tone="info"] {
   color: var(--mx-text-muted);
@@ -1784,7 +1782,7 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
     background: color-mix(in srgb, var(--mx-text) 28%, transparent);
   }
 }
-.studio-composer[data-dropping="true"] {
+:is(.studio-composer, .composer)[data-dropping="true"] {
   box-shadow: var(--mx-composer-edge);
   outline: 1.5px solid var(--mx-accent);
   outline-offset: -1.5px;
@@ -1867,68 +1865,10 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
   color: var(--mx-text-soft, var(--mx-text));
   font-variant-numeric: tabular-nums;
 }
-/* Phone: the prompt over a foot of + · model · price · send, as the chat card is there. */
-.studio-composer[data-layout="stacked"] {
-  flex-direction: column;
-  flex-wrap: nowrap;
-  align-items: stretch;
-}
-/* In a column the attachments' full-width basis would be a height: the card cut off everything under them. */
-.studio-composer[data-layout="stacked"] > :is(.studio-refs, .studio-slots, .studio-drop-note) {
-  flex: none;
-}
-html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
-  flex: none;
-  width: 100%;
-  min-height: 0;
-  padding: 12px 14px 4px;
-}
-.studio-composer-foot {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  padding: 0 var(--mx-chat-bar-inset) var(--mx-chat-bar-inset) 2px;
-}
-.studio-composer-foot > .studio-attach {
-  margin: 0;
-}
-.studio-composer-foot > .send-button {
-  flex: none;
-}
-.studio-composer-foot > .studio-composer-controls-gap {
-  flex: 1 1 0;
-}
-/* The model takes the foot's room between + and the price; a long name ends in an ellipsis. */
-.studio-composer-foot > .studio-model-menu {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.studio-composer-foot .studio-model-trigger {
-  min-width: 0;
-  max-width: 100%;
-  font-weight: var(--mx-weight-semibold);
-}
-.studio-composer-foot .studio-model-trigger > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* Phone: the board and each option as chips over the card, the session composer's context line there. */
-.studio-composer-chips {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  min-height: 40px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.studio-composer-chips::-webkit-scrollbar {
-  display: none;
-}
-.studio-composer-chips > * {
-  flex: 0 0 auto;
+/* On a phone the credits left follow the price. */
+.studio-price-left {
+  margin-left: 2px;
+  color: var(--mx-text-muted);
 }
 .studio-option-chip .mx-select-trigger {
   gap: 6px;

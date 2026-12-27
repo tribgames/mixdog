@@ -2,6 +2,7 @@ import { AudioLines, Image as ImageIcon, Play } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { ProgressSpinner } from './ProgressSpinner';
+import type { StudioSharpPicture } from './studio-sharp-pictures';
 import type { MediaKind } from './studio-support';
 
 const THUMB_STALL_MS = 120;
@@ -9,28 +10,28 @@ const THUMB_STALL_MS = 120;
 const SOFT_SCALE = 1.5;
 
 /** The larger picture of a tile drawn well over its thumbnail's own size, read once the tile is in sight. */
-function useSharpPicture(shown: HTMLImageElement | null, width: number, read?: () => Promise<string>): string {
-  const [sharp, setSharp] = useState('');
-  const readRef = useRef(read);
-  readRef.current = read;
+function useSharpPicture(shown: HTMLImageElement | null, width: number, picture?: StudioSharpPicture): string {
+  const [sharp, setSharp] = useState(() => picture?.held());
+  const pictureRef = useRef(picture);
+  pictureRef.current = picture;
   const soft = Boolean(
-    read && shown?.naturalWidth && width * window.devicePixelRatio > shown.naturalWidth * SOFT_SCALE
+    picture && shown?.naturalWidth && width * window.devicePixelRatio > shown.naturalWidth * SOFT_SCALE
   );
   useEffect(() => {
-    if (!soft || !shown || sharp) return undefined;
+    if (!soft || !shown || sharp !== undefined) return undefined;
     let stopped = false;
     let reading = false;
     const observer = new IntersectionObserver((entries) => {
-      if (reading || !entries.some((entry) => entry.isIntersecting)) return;
+      const asked = pictureRef.current;
+      if (reading || !asked || !entries.some((entry) => entry.isIntersecting)) return;
       reading = true;
-      void readRef
-        .current?.()
+      void asked
+        .read()
         // A failed read leaves the thumbnail; the tile asks again the next time it comes into sight.
-        .catch(() => '')
+        .catch(() => undefined)
         .then((url) => {
           reading = false;
-          if (stopped) URL.revokeObjectURL(url);
-          else setSharp(url);
+          if (!stopped) setSharp(url);
         });
     });
     observer.observe(shown);
@@ -39,8 +40,7 @@ function useSharpPicture(shown: HTMLImageElement | null, width: number, read?: (
       observer.disconnect();
     };
   }, [soft, shown, sharp]);
-  useEffect(() => () => URL.revokeObjectURL(sharp), [sharp]);
-  return sharp;
+  return (soft && sharp) || '';
 }
 
 export function StudioThumbnail({
@@ -49,7 +49,7 @@ export function StudioThumbnail({
   eager,
   pending = false,
   width = 0,
-  readSharp,
+  sharp: sharpPicture,
   onLoad,
   onError,
   onStall,
@@ -60,8 +60,8 @@ export function StudioThumbnail({
   pending?: boolean;
   /** The width the tile is drawn at. */
   width?: number;
-  /** The address of the same picture in a larger size, where a tile may outgrow its thumbnail. */
-  readSharp?: () => Promise<string>;
+  /** The same picture in a larger size, where a tile may outgrow its thumbnail. */
+  sharp?: StudioSharpPicture;
   onLoad: () => void;
   onError?: () => void;
   onStall?: () => void;
@@ -85,7 +85,7 @@ export function StudioThumbnail({
   }, [src]);
   const ready = Boolean(src && loadedSource === src);
   const failed = Boolean(src && failedSource === src);
-  const sharp = useSharpPicture(ready ? image : null, width, readSharp);
+  const sharp = useSharpPicture(ready ? image : null, width, sharpPicture);
   if (!src && pending) {
     return (
       <span className="studio-thumbnail-loading" aria-hidden="true">

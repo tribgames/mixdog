@@ -26,12 +26,15 @@ const HARNESS = `
     bytes: 1024,
     createdAt: Date.UTC(2026, 8, 28, 6, 27),
   };
-  const { gridWidth = 640, width = 320, height = 180, kindCounts = { video: 1 } } = window.gallery ?? {};
+  const { gridWidth = 640, width = 320, height = 180, following = false } = window.gallery ?? {};
   const layoutSections = [
     {
       id: "today",
       label: "Today",
-      rows: [[{ asset: videoAsset, width, height }]],
+      rows: [
+        [{ asset: videoAsset, width, height }],
+        ...(following ? [[{ asset: { ...videoAsset, id: "video-2" }, width, height }]] : []),
+      ],
     },
   ];
 
@@ -63,7 +66,7 @@ const HARNESS = `
               hasAvailableLane
               hoverId=""
               kind="video"
-              kindCounts={kindCounts}
+              kindCounts={{ video: 1 }}
               kindsOffered={["image", "video"]}
               layoutSections={layoutSections}
               loading={false}
@@ -87,7 +90,8 @@ const HARNESS = `
               modelLabel={() => "Seedance 2.0"}
               onKindChange={noop}
               onOpen={noop}
-              onReadDisplay={async () => ""}
+              sharpOf={noop}
+              onSizingEnd={noop}
               onRegenerate={noop}
               onResultsScroll={noop}
               onRetry={noop}
@@ -158,7 +162,7 @@ async function moveAndAwaitHoverTransition(page, x, y) {
   });
 }
 
-/** The gallery in a page of this size; `gallery` sets its tile and counts, `phone` the phone's marker. */
+/** The gallery in a page of this size; `gallery` sets its tile and whether another follows, `phone` the phone's marker. */
 async function openGallery(t, { viewport, phone = false, gallery }) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
   const [bundle, styles] = await Promise.all([
@@ -244,7 +248,7 @@ test('Studio video tile hides its duration badge under the hover label and leads
   assert.deepEqual(errors, [], 'no renderer errors');
 });
 
-test('a tap on a phone tile opens its picture, not its menu, and the tools stay clear of the kinds', async (t) => {
+test('a tap on a phone tile opens its picture, not its menu, right under the strip', async (t) => {
   for (const tile of [
     { width: 50, height: 50 },
     { width: 80, height: 80 },
@@ -253,31 +257,36 @@ test('a tap on a phone tile opens its picture, not its menu, and the tools stay 
     const { page, errors } = await openGallery(t, {
       viewport: { width: 390, height: 844, hasTouch: true },
       phone: true,
-      gallery: { ...tile, gridWidth: 366, kindCounts: { image: 1779, video: 723 } },
+      gallery: { ...tile, gridWidth: 366 },
     });
     const frame = await page.evaluate(() => {
-      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
-      const tile = box('.studio-tile');
-      const kinds = box('.studio-topbar .studio-kind');
-      const tools = box('.studio-topbar-tools');
-      const density = box('.studio-density');
+      const tile = document.querySelector('.studio-tile').getBoundingClientRect();
       return {
         centre: document
           .elementFromPoint(tile.left + tile.width / 2, tile.top + tile.height / 2)
           .closest('button')
           .className.split(' ')[0],
         more: document.querySelector('.studio-tile-more')?.getBoundingClientRect().width ?? null,
-        toolsClear: tools.left >= kinds.right || tools.top >= kinds.bottom,
-        densityClear: density.left >= kinds.right || density.top >= kinds.bottom,
-        right: Math.max(tools.right, kinds.right),
+        over: document.querySelector('.studio-results').getBoundingClientRect().top,
       };
     });
     const label = `${tile.width}px tile`;
     assert.equal(frame.centre, 'studio-tile-open', `its middle opens it: ${label}`);
     assert.equal(frame.more, tile.width < 76 ? null : 36, `its menu button: ${label}`);
-    assert.ok(frame.toolsClear && frame.densityClear, `the tools clear the kinds: ${label}`);
-    assert.ok(frame.right <= 390, `the topbar stays on the page: ${label}`);
+    assert.equal(frame.over, 0, 'no row of tools over the pictures');
     assert.deepEqual(errors, []);
     await page.close();
   }
+});
+
+test('a portrait picture alone in its row fills it', async (t) => {
+  const { page } = await openGallery(t, {
+    viewport: { width: 390, height: 844, hasTouch: true },
+    phone: true,
+    gallery: { width: 366, height: 488, gridWidth: 366, following: true },
+  });
+  const [tile, grid] = await page.evaluate(() =>
+    ['.studio-tile', '.studio-grid'].map((selector) => document.querySelector(selector).getBoundingClientRect().width)
+  );
+  assert.equal(tile, grid);
 });
