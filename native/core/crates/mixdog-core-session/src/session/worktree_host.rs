@@ -61,6 +61,14 @@ pub struct JobCwd {
     pub terminal: bool,
 }
 
+/// The folder a running terminal was started in.
+#[derive(Clone, Debug)]
+pub struct TerminalFolder {
+    pub cwd: String,
+    /// A command is known to run in it; a shell that does not report its commands never says so.
+    pub busy: bool,
+}
+
 /// A move out of the project folder into a worktree: the prompt's working-folder notice.
 #[derive(Clone, Debug)]
 pub struct Move {
@@ -121,8 +129,7 @@ pub trait WorkspaceHost: Send + Sync + 'static {
 
     async fn running_jobs(&self) -> Vec<JobCwd>;
 
-    /// The folders the running terminals were started in.
-    async fn terminal_folders(&self) -> Vec<String>;
+    async fn terminal_folders(&self) -> Vec<TerminalFolder>;
 
     /// Those of the idle sessions `session_ids` that go on without anybody asking: a turn is still to come, a wake is on its way, or
     /// what they left in the background still runs.

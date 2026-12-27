@@ -133,9 +133,10 @@ pub trait SpawnWorld: Send + Sync {
 pub trait SpawnAdmission: Send + Sync {
     /// `getWorkspaceCwdLock(ownerIds)`: the execution root a Lead in a worktree locks its workers to.
     fn workspace_cwd_lock(&self, owner_ids: &[String]) -> Option<String>;
-    /// `enterWorkerSpawn(ownerIds)`: held while a worker is prepared, so no Lead workspace
+    /// `enterWorkerSpawn(ownerIds)`: held until the worker's first turn has started, so no Lead workspace
     /// transition runs in the meantime; refused (Node throws) while one of those Leads' workspace
-    /// changes, with the refusal's message. `cwd`: the folder the worker is to work in, which no removal takes meanwhile.
+    /// changes or `cwd` is being removed, with the refusal's message. `cwd`: the folder the worker is to work in, which no
+    /// removal takes meanwhile.
     fn enter_worker_spawn(&self, owner_ids: &[String], cwd: &str) -> Result<Box<dyn Send>, String>;
 }
 

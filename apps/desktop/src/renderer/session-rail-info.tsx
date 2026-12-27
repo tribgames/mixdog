@@ -1,7 +1,18 @@
 // The session panel's Info category (project, branch, model, workflow,
 // delegation and usage, each row opening the composer's own picker as a popup
 // under it) and its Context category.
-import { Activity, CalendarClock, Folder, FoldVertical, GitBranch, ListTree, Users, Workflow, X } from 'lucide-react';
+import {
+  Activity,
+  CalendarClock,
+  Folder,
+  FolderGit2,
+  FoldVertical,
+  GitBranch,
+  ListTree,
+  Users,
+  Workflow,
+  X,
+} from 'lucide-react';
 import {
   type ComponentProps,
   createContext,
@@ -353,7 +364,11 @@ export function DraftInfoSection({
                   title={t('Branch and worktree')}
                   onKeyDown={(event) => openOnArrow(event, button['aria-expanded'], view.open)}
                 >
-                  <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
+                  {view.worktree ? (
+                    <FolderGit2 size={14} className="session-rail-ic" aria-hidden="true" />
+                  ) : (
+                    <GitBranch size={14} className="session-rail-ic" aria-hidden="true" />
+                  )}
                   <span className="sr-only">{t('Branch')}</span>
                   <span className="session-rail-cut">{view.label}</span>
                   <RailPickMark />

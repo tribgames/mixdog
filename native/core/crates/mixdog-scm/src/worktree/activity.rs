@@ -481,7 +481,7 @@ impl Ledger {
     }
 }
 
-fn uuid_like() -> String {
+pub(super) fn uuid_like() -> String {
     use sha2::Digest;
     use sha2::Sha256;
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

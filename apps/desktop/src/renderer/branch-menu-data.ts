@@ -4,9 +4,10 @@ import type { DesktopBranchMenu } from '../shared/contract';
 import { registerIdleReclaim } from './idle-reclaim';
 import { afterStartupReads } from './startup-reads';
 import {
-  getBranchIntent,
   invokeWorktree,
+  noteNewWorktreeSupport,
   readNewTaskDefault,
+  useBranchIntent,
   worktreeFailure,
   worktreeFailureText,
 } from './worktree-branch-model';
@@ -97,7 +98,8 @@ export function useBranchMenuData({
   // then the cached read of the key, if any, stands in.
   const [answered, setAnswered] = useState<(MenuRead & { key: string }) | null>(null);
   const shown = answered?.key === readKey ? answered : (lastMenuReads.get(readKey) ?? null);
-  const selected = draft ? getBranchIntent(intentKey) : undefined;
+  const picked = useBranchIntent(intentKey);
+  const selected = draft ? picked : undefined;
   const menu =
     shown?.menu && selected
       ? { ...shown.menu, workspace: { ...shown.menu.workspace, branch: selected.branch } }
@@ -115,10 +117,11 @@ export function useBranchMenuData({
 
   // A draft has no session: the Project's own menu (real occupancy of the
   // project folder) from the runtime, never a client-side guess.
-  const projectMenu = useCallback(
-    () => invokeWorktree<DesktopBranchMenu>('getProjectBranchMenu', [{ projectPath }]),
-    [projectPath]
-  );
+  const projectMenu = useCallback(async () => {
+    const next = await invokeWorktree<DesktopBranchMenu>('getProjectBranchMenu', [{ projectPath }]);
+    if (next) noteNewWorktreeSupport(next);
+    return next;
+  }, [projectPath]);
   /** Resolves false only when the read failed (the caller may retry). */
   const load = useCallback(async (): Promise<boolean> => {
     const id = ++loadId.current;

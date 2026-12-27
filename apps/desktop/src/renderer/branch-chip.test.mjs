@@ -122,6 +122,8 @@ const openMenu = async (trigger) => {
 };
 const items = (menu) => [...menu.querySelectorAll('.branch-menu-item')];
 const worktreeButton = (menu) => menu.querySelector('[data-kind="worktree"]');
+const worktreeBox = (menu) => menu.querySelector('.branch-menu-foot input[type="checkbox"]');
+const chipIcon = (trigger) => trigger.querySelector('svg').getAttribute('class');
 const settle = () => act(async () => {});
 const typeBranchName = async (input, value) => {
   await act(async () => {
@@ -538,6 +540,9 @@ test('a draft defers its branch selection until first send without changing the 
   );
   assert.deepEqual(model.getBranchIntent('d-guard'), { branch: 'dev', create: false });
   assert.equal(document.querySelector('.branch-menu'), null);
+  // This core does not read `newWorktree`: it opens every picked branch in a worktree, and the box says so.
+  assert.equal(worktreeBox(await openMenu(trigger)).checked, true);
+  await openMenu(trigger);
   let submitted;
   await act(async () => {
     await model.sendDraftWithWorktreeIntent('d-guard', async (worktree) => {
@@ -548,6 +553,121 @@ test('a draft defers its branch selection until first send without changing the 
   assert.deepEqual(submitted, { branch: 'dev', create: false });
   assert.deepEqual(opened, []);
   assert.equal(model.getWorktreeIntent('d-guard'), false);
+});
+
+test("the box of a New Task's menu decides where the picked branch is worked on", async (t) => {
+  setUiLanguagePreference('en');
+  await initUiLanguage();
+  projectMenuReply = { ...draftMenu(), acceptsNewWorktree: true };
+  const { trigger } = await mount(t, { sessionId: '', draftId: 'd-box' });
+  t.after(() => model.releaseWorktreeDraft('d-box'));
+  const label = () => trigger.querySelector('.branch-chip-label').textContent;
+  const labels = (menu) => [...menu.querySelectorAll('.branch-menu-label')].map((node) => node.textContent);
+  const send = async (answer) => {
+    let sent;
+    let failure;
+    await act(async () => {
+      await model
+        .sendDraftWithWorktreeIntent('d-box', async (worktree) => {
+          sent = worktree;
+          return answer();
+        })
+        .catch((reason) => {
+          failure = reason;
+        });
+    });
+    return { sent, failure };
+  };
+  const refuse = (code) => () => {
+    throw new Error(`Error invoking remote method: ${code}: refused`);
+  };
+
+  // Off: the branch is worked on in the project folder, whose uncommitted changes refuse the send and keep the pick.
+  let menu = await openMenu(trigger);
+  assert.equal(worktreeButton(menu), null);
+  assert.equal(worktreeBox(menu).checked, false);
+  await act(async () => menu.querySelector('[data-branch="dev"]').click());
+  assert.equal(label(), 'dev');
+  assert.match(chipIcon(trigger), /git-branch/);
+  const dirty = await send(refuse('WORKTREE_DIRTY'));
+  assert.deepEqual(dirty.sent, { branch: 'dev', create: false, newWorktree: false });
+  assert.equal(
+    dirty.failure.message,
+    'The project folder has uncommitted changes. Commit or stash them before switching branches.'
+  );
+  assert.equal(label(), 'dev');
+
+  // On: the menu stays open, the branches are where the worktree starts, and the pick stands.
+  menu = await openMenu(trigger);
+  await act(async () => worktreeBox(menu).click());
+  assert.equal(document.querySelector('.branch-menu'), menu);
+  assert.equal(labels(menu)[0], 'Starting branch');
+  assert.ok(menu.querySelector('[data-branch="dev"] [aria-label="Current"]'));
+  assert.equal(label(), 'dev');
+  assert.match(chipIcon(trigger), /folder-git/);
+  assert.deepEqual((await send(refuse('WORKTREE_BUSY_JOBS'))).sent, {
+    branch: 'dev',
+    create: false,
+    newWorktree: true,
+  });
+
+  // Off again, on a branch a worktree holds: the task joins that one.
+  await act(async () => worktreeBox(menu).click());
+  assert.equal(labels(menu).includes('Starting branch'), false);
+  await act(async () => menu.querySelector('[data-branch="mixdog/held"]').click());
+  assert.match(chipIcon(trigger), /folder-git/);
+  assert.deepEqual((await send(() => ({ accepted: true, sessionId: 'started' }))).sent, {
+    branch: 'mixdog/held',
+    create: false,
+    newWorktree: false,
+  });
+  assert.equal(label(), 'main', 'the next draft starts over');
+  assert.equal((await send(() => ({ accepted: true, sessionId: 'next' }))).sent, undefined);
+});
+
+test('the worktrees of past work wait behind one row with their count, and a search finds them', async (t) => {
+  setUiLanguagePreference('en');
+  await initUiLanguage();
+  const held = (name, inUse) => ({ branch: name, kind: 'session', sessionId: `s-${name}`, inUse });
+  menuReply = menuFor({
+    branches: ['main', 'busy', 'old-a', 'mine', 'old-b'].map((name) => branch(name, name === 'main')),
+    occupancy: [
+      { branch: 'main', kind: 'current' },
+      held('busy', true),
+      held('old-a', false),
+      { ...held('mine', false), sessionId: 's1' },
+      held('old-b', false),
+    ],
+  });
+  t.after(() => {
+    menuReply = menuFor();
+  });
+  const { trigger } = await mount(t);
+  const menu = await openMenu(trigger);
+  const shown = () => [...menu.querySelectorAll('[data-branch]')].map((row) => row.dataset.branch);
+  assert.deepEqual(shown(), ['main', 'busy', 'mine'], "in use, and this session's own");
+  const fold = menu.querySelector('[data-group="past"] button');
+  assert.equal(fold.textContent, 'Past worktrees: 2');
+  await act(async () => fold.click());
+  assert.deepEqual(shown(), ['main', 'busy', 'mine', 'old-a', 'old-b']);
+  await act(async () => fold.click());
+  await typeBranchName(menu.querySelector('input[type="search"]'), 'old');
+  assert.deepEqual(shown(), ['old-a', 'old-b']);
+});
+
+test('a folder without Git offers no worktree box to press', async (t) => {
+  setUiLanguagePreference('en');
+  await initUiLanguage();
+  projectMenuReply = menuFor({
+    workspace: workspace({ repoCommonDir: null, branch: null }),
+    branches: [],
+    occupancy: [],
+    acceptsNewWorktree: true,
+  });
+  const { trigger } = await mount(t, { sessionId: '', draftId: 'd-plain' });
+  const box = worktreeBox(await openMenu(trigger));
+  assert.equal(box.disabled, true);
+  assert.equal(box.closest('[title]').title, 'This folder does not support worktrees.');
 });
 
 test('dock checkout and create go through the guarded project checkout with readable refusals', async () => {

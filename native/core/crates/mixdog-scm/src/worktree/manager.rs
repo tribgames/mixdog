@@ -9,7 +9,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mixdog_workspace::pathguard::canonical_path;
 use serde_json::Value;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +28,7 @@ use crate::worktree::merge::MergeResult;
 use crate::worktree::names;
 use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
+use crate::worktree::paths::canonical;
 use crate::worktree::registry::Registry;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::settings::SettingsSource;
@@ -486,7 +486,7 @@ impl Worktrees {
     /// Node's `canonicalPath` for each path (git reports `C:/…`, short names and links; callers
     /// compare and key by these).
     pub async fn canonical_paths(&self, paths: Vec<PathBuf>, cancel: &CancellationToken) -> Result<Vec<PathBuf>, ScmFailure> {
-        on_lane(self.scm.lane, cancel, move || paths.iter().map(|p| canonical_path(p)).collect()).await
+        on_lane(self.scm.lane, cancel, move || paths.iter().map(|p| canonical(p)).collect()).await
     }
 
     pub async fn list_git_worktrees(&self, cwd: &Path, cancel: &CancellationToken) -> Result<Vec<GitWorktree>, ScmFailure> {

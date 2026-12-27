@@ -392,6 +392,11 @@ impl Worktrees {
             .is_some_and(|pid| (pid != std::process::id() || self.folder_users().is_none()) && pid_alive_or_unknown(Some(pid)))
     }
 
+    /// Whether another core works in the checkout, as [`Self::lease_holds`] tells it.
+    pub async fn leased_elsewhere(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
+        Ok(self.lease_holds(self.read_owner_lease(record, cancel).await?.as_ref()))
+    }
+
     pub(crate) async fn remove_owner_lease(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let path = lease_path(self.data_dir(), record);
         on_lane(self.scm().lane, cancel, move || match std::fs::remove_file(path) {

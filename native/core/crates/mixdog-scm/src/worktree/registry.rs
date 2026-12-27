@@ -24,6 +24,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 use crate::error::ScmFailure;
+use crate::worktree::paths::canonical;
 
 pub const STORE_DIR: &str = "worktrees-v1";
 const VERSION: u64 = 1;
@@ -287,6 +288,10 @@ impl Registry {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IndexMap::new()),
             Err(error) => return Err(error.into()),
         };
+        // The records name their checkouts in this store, whichever way the data directory is spelled.
+        if let Some(store) = self.path.parent() {
+            canonical(store);
+        }
         if let Some(doc) = Self::parse(&bytes) {
             return Ok(doc.entries);
         }

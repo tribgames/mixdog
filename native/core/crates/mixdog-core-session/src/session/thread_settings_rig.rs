@@ -45,6 +45,7 @@ use super::worktree::LeadActivity;
 use super::worktree::LiveSession;
 use super::worktree::SessionWorkspaceHost;
 use super::worktree::SessionWorkspaces;
+use super::worktree::TerminalFolder;
 use super::worktree::Undo;
 use super::worktree::WorkspaceContext;
 use super::worktree::WorktreeMaintenance;
@@ -252,7 +253,7 @@ impl HostRuntime for Runtime {
     async fn running_jobs(&self) -> Vec<JobCwd> {
         Vec::new()
     }
-    async fn terminal_folders(&self) -> Vec<String> {
+    async fn terminal_folders(&self) -> Vec<TerminalFolder> {
         Vec::new()
     }
     async fn shell_job_count(&self, _: &[String]) -> u64 {

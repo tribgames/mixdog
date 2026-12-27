@@ -69,7 +69,10 @@ pub struct NewTaskDraft {
     pub workflow_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestration_mode: Option<OrchestrationMode>,
-    /// Today's `DesktopNewTaskWorktree`.
+    /// Today's `DesktopNewTaskWorktree`. `newWorktree`, beside a `branch` and only for a core whose
+    /// `project/getProjectBranchMenu` says `acceptsNewWorktree`: `false` works in the checkout that holds the branch, else in the
+    /// project folder switched to it (`create` makes it there), and never makes a worktree; `true` makes a worktree with a new
+    /// branch that starts at `branch` and merges into it (with `create`: as without the field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<JsonValue>,
     /// The name the user gave the draft: the task is created with it as the user's own title (`thread/name/set`'s), which no

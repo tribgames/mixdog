@@ -2,6 +2,7 @@
 //! pushes the exact undo of what it changed onto the transaction's journal.
 
 use mixdog_protocol::RemovalRemnant;
+use mixdog_scm::worktree::branches::CheckoutRequest;
 
 use super::*;
 
@@ -97,7 +98,11 @@ impl Inner {
     ) -> Result<JsonValue, ScmFailure> {
         let (tx_id, journal) = transaction;
         let project_path = previous.project_path.clone();
-        let project = self.ops.inspect(&project_path, cancel).await?;
+        let mut project = self.ops.inspect(&project_path, cancel).await?;
+        // A new worktree starts at the project's branch and merges into it.
+        if let Some(base) = &options.base {
+            project.current_branch = Some(base.clone());
+        }
         let entry = match self.ops.session_worktree(session, cancel).await? {
             Some(entry) => Some(entry),
             None => self.taken_worktree(session, &project, &project_path, cancel).await?,
@@ -116,6 +121,9 @@ impl Inner {
                 (entry, None)
             }
             None => {
+                if let Some(base) = &options.base {
+                    self.ops.assert_branch(&project.project_path, base, false, cancel).await?;
+                }
                 let created = self.create_entry(session, &project, tx_id, name, options, cancel).await?;
                 (created.record, created.changes)
             }
@@ -203,6 +211,64 @@ impl Inner {
         self.ops.create_for_session(project, TxScope { session, tx_id }, &hint, options.changes.as_deref(), options.confirm_large, cancel).await
     }
 
+    /// The checkout that holds `branch`, else the project folder switched to it (`create` makes it there) under the guards of any
+    /// checkout there: no other session at work in the folder, no uncommitted changes. Never a worktree. The folder stays held
+    /// until the transition ends, so that its undo can switch it back.
+    async fn held_or_switched(
+        self: &Arc<Self>,
+        session: &str,
+        previous: &Workspace,
+        project: &mut RepoFacts,
+        branch_choice: (&str, bool),
+        journal: &mut Journal,
+        cancel: &CancellationToken,
+    ) -> Result<super::worktree_ops::Resolved, ScmFailure> {
+        let (branch, create) = branch_choice;
+        // A start that is made again after it had created the branch.
+        let create = create && !(previous.revision > 0 && previous.branch.as_deref() == Some(branch));
+        if !self.ops.wt.valid_branch_name(&project.project_path, branch, cancel).await? {
+            return Err(plain("Invalid branch name."));
+        }
+        self.ops.assert_branch(&project.project_path, branch, create, cancel).await?;
+        if let Some(held) = self.ops.checkout_of(project, branch, session, cancel).await? {
+            return Ok(held);
+        }
+        let folder = self.hold_project_folder(Some(session), &text(&project.top_level), true)?;
+        *project = self.ops.inspect(&previous.project_path, cancel).await?;
+        let checkout = |branch: Option<String>, create: bool, detach: Option<String>| CheckoutRequest {
+            project_path: project.project_path.clone(),
+            branch,
+            create,
+            remote: false,
+            start_point: None,
+            detach,
+        };
+        let there = checkout(Some(branch.to_owned()), create, None);
+        let was = project.current_branch.clone();
+        let back = checkout(was.clone(), false, was.is_none().then(|| project.head.clone()));
+        let switched = self.ops.wt.checkout_project_branch(there, cancel).await?;
+        if switched["changed"] == true {
+            let (inner, made) = (self.clone(), create.then(|| branch.to_owned()));
+            journal.push(undo(async move {
+                let _folder = folder;
+                let project = back.project_path.clone();
+                inner.ops.wt.checkout_project_branch(back, &CancellationToken::new()).await?;
+                if let Some(made) = made {
+                    inner.ops.wt.scm().git.run(&CancellationToken::new(), &project, &["branch", "-d", &made]).await?;
+                }
+                Ok(())
+            }));
+        }
+        project.current_branch = Some(branch.to_owned());
+        Ok(super::worktree_ops::Resolved {
+            path: text(&project.top_level),
+            entry: None,
+            created: false,
+            reference_added: false,
+            repo_common_dir: text(&project.common_dir),
+        })
+    }
+
     async fn enter_project_branch(
         self: &Arc<Self>,
         session: &str,
@@ -215,8 +281,12 @@ impl Inner {
         let (tx_id, journal) = transaction;
         let (branch, create) = branch_choice;
         let project_path = previous.project_path.clone();
-        let project = self.ops.inspect(&project_path, cancel).await?;
-        let resolved = self.ops.resolve_branch(&project_path, branch, create, None, TxScope { session, tx_id }, options.confirm_large, cancel).await?;
+        let mut project = self.ops.inspect(&project_path, cancel).await?;
+        let resolved = if options.no_worktree {
+            self.held_or_switched(session, previous, &mut project, branch_choice, journal, cancel).await?
+        } else {
+            self.ops.resolve_branch(&project_path, branch, create, None, TxScope { session, tx_id }, options.confirm_large, cancel).await?
+        };
         let entry = resolved.entry;
         if let Some(entry) = &entry {
             journal.push(self.release_undo(&entry.id, session, resolved.reference_added));
@@ -291,6 +361,7 @@ impl Inner {
         session: &str,
         previous: &Workspace,
         force: bool,
+        by_user: bool,
         journal: &mut Journal,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
@@ -304,7 +375,7 @@ impl Inner {
         let _unused = match &entry {
             Some(entry) => {
                 self.ops.assert_removable(&entry.id, force, session, cancel).await?;
-                Some(self.take_unused(std::path::Path::new(&entry.path), Some(session), true).await?)
+                Some(self.take_unused(std::path::Path::new(&entry.path), Some(session), true, by_user).await?)
             }
             None => None,
         };
@@ -424,7 +495,7 @@ impl Inner {
                 Target::Branch { branch, create } => {
                     self.enter_project_branch(session, &previous, (branch, *create), &options, (&tx_id, &mut journal), cancel).await
                 }
-                Target::Remove { force } => self.remove_retained(session, &previous, *force, &mut journal, cancel).await,
+                Target::Remove { force, by_user } => self.remove_retained(session, &previous, *force, *by_user, &mut journal, cancel).await,
                 Target::Project { cwd, desktop_session, pending } => {
                     let branch = self.project_folder_branch(session, &previous.project_path, cancel).await?;
                     self.enter_project_branch(session, &previous, (&branch, false), &options, (&tx_id, &mut journal), cancel).await?;
@@ -459,9 +530,10 @@ impl Inner {
         force: bool,
         expected_revision: Option<u64>,
         own_turn: bool,
+        by_user: bool,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
-        self.transition(session, Target::Remove { force }, Options { expected_revision, own_turn, ..Options::default() }, cancel).await
+        self.transition(session, Target::Remove { force, by_user }, Options { expected_revision, own_turn, ..Options::default() }, cancel).await
     }
 
     /// `runTransition`: a branch or retained-worktree entry from a request.

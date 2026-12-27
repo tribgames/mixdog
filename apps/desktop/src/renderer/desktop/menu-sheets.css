@@ -434,7 +434,7 @@ html[data-mixdog-mobile-tabs]
 }
 
 /* The branch sheet (branch-menu.tsx): the search, the grouped list taking
-   the room left, and the two ways to start a branch pinned under it. */
+   the room left, and the ways to start a branch or a worktree pinned under it. */
 html[data-mixdog-mobile-tabs] .mx-sheet-head > .composer-island-button[data-kind="prune"] {
   height: var(--mx-touch);
   padding: 0 12px;
@@ -499,6 +499,9 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-label {
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-semibold);
 }
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-label:first-child {
+  padding-top: 6px;
+}
 html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-label:has(> .branch-menu-group-toggle) {
   padding-block: 4px 0;
 }
@@ -531,6 +534,21 @@ html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-isl
 html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-island-button > svg {
   width: 18px;
   height: 18px;
+}
+/* A New Task's box takes a line of its own over New branch. */
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot:has(> .branch-menu-worktree) {
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-worktree {
+  flex: 0 0 100%;
+  padding-inline-start: 4px;
+}
+html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-worktree > .mx-choice {
+  width: auto;
+  gap: 14px;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
 }
 /* New worktree, the quieter way, leads; New branch takes the filled end. */
 html[data-mixdog-mobile-tabs] [data-phone-sheet] .branch-menu-foot .composer-island-button[data-kind="worktree"] {

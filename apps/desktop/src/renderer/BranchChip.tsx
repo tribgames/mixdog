@@ -1,4 +1,4 @@
-import { ChevronDown, GitBranch, GitFork, TriangleAlert } from 'lucide-react';
+import { ChevronDown, FolderGit2, GitBranch, GitFork, TriangleAlert } from 'lucide-react';
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -13,7 +13,7 @@ import { BranchMenuLayer, useBranchMenuActions, useBranchMenuData, useBranchMenu
 import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { ProgressSpinner } from './ProgressSpinner';
-import { branchChipState, branchRows, getBranchIntent, useWorktreeIntent } from './worktree-branch-model';
+import { branchChipState, branchInWorktree, branchRows, useWorktreeIntent } from './worktree-branch-model';
 
 /** What the chip's trigger carries, whichever host draws it. */
 export type BranchChipTriggerProps = {
@@ -46,7 +46,10 @@ export function BranchChip({
   emptyTrigger?: ReactNode;
   /** Another host's trigger (the session panel's Branch row): `button` carries
    *  the chip's wiring, and the menu is that row's popup. */
-  renderTrigger?: (button: BranchChipTriggerProps, view: { label: string; open(): void }) => ReactNode;
+  renderTrigger?: (
+    button: BranchChipTriggerProps,
+    view: { label: string; worktree: boolean; open(): void }
+  ) => ReactNode;
 }) {
   const draft = !sessionId;
   const intentKey = draftId || 'default';
@@ -103,12 +106,12 @@ export function BranchChip({
 
   if (!menu) return loading ? (emptyTrigger ?? null) : null;
   const workspace = menu.workspace;
-  const state = branchChipState(workspace, intent);
+  const joins = draft && branchInWorktree(menu);
+  const state = branchChipState(workspace, intent || joins, draft);
   const rows = branchRows(menu, sessionId, query);
   const base = workspace.mergeTarget || workspace.branch || '';
   const forked = state.kind !== 'branch';
-  const draftBranch = draft ? getBranchIntent(intentKey)?.branch : null;
-  const label = recovery ? t('Worktree missing') : draftBranch || state.label;
+  const label = recovery ? t('Worktree missing') : state.label;
   const button: BranchChipTriggerProps = {
     ref: trigger,
     'aria-haspopup': 'dialog',
@@ -137,17 +140,17 @@ export function BranchChip({
       data-recovery={recovery || undefined}
     >
       {renderTrigger ? (
-        renderTrigger(button, { label, open: () => !open && toggle() })
+        renderTrigger(button, { label, worktree: forked, open: () => !open && toggle() })
       ) : (
         <button
           {...button}
           type="button"
           className="branch-chip-trigger"
           aria-label={t('Branch and worktree')}
-          data-tooltip={t('Select branch')}
+          data-tooltip={draft && intent ? t('Starting branch') : t('Select branch')}
           data-tooltip-side="top"
         >
-          <ChipIcon recovery={recovery} forked={forked} pending={Boolean(actions.pending)} />
+          <ChipIcon recovery={recovery} forked={forked} draft={draft} pending={Boolean(actions.pending)} />
           <span className="branch-chip-label">{label}</span>
           <ChevronDown size={12} aria-hidden="true" />
         </button>
@@ -165,10 +168,11 @@ export function BranchChip({
         setQuery={setQuery}
         notice={notice}
         setNotice={setNotice}
+        draft={draft}
         intent={intent}
         base={base}
         rows={rows}
-        worktreeBound={Boolean(workspace.worktreeId)}
+        worktreeBound={joins || Boolean(workspace.worktreeId)}
         actions={actions}
         close={close}
       />
@@ -176,9 +180,20 @@ export function BranchChip({
   );
 }
 
-function ChipIcon({ recovery, forked, pending }: { recovery: boolean; forked: boolean; pending: boolean }) {
+function ChipIcon({
+  recovery,
+  forked,
+  draft,
+  pending,
+}: {
+  recovery: boolean;
+  forked: boolean;
+  draft: boolean;
+  pending: boolean;
+}) {
   if (pending) return <ProgressSpinner size={14} aria-hidden="true" />;
   if (recovery) return <TriangleAlert size={14} aria-hidden="true" />;
-  if (forked) return <GitFork size={14} className="branch-chip-fork" aria-hidden="true" />;
+  const Icon = draft ? FolderGit2 : GitFork;
+  if (forked) return <Icon size={14} className="branch-chip-fork" aria-hidden="true" />;
   return <GitBranch size={14} aria-hidden="true" />;
 }

@@ -157,6 +157,64 @@ async fn the_backfill_reads_what_node_reads_of_the_same_records() {
     assert!(matches!(stored.stamp(&present).await.expect("stamp"), SessionStamp::At(_) | SessionStamp::Gone));
 }
 
+/// Replaces the session's first log as a whole, as a rewrite does, with a valid same-size edit of its cwd: `renamed` for `project`.
+/// The index is left as it was.
+fn rename_the_project(threads: &StoreThreads, session: &str) {
+    let log = threads.sessions_dir().join(session).join(mixdog_store::log::log_name(0));
+    let original = std::fs::read(&log).expect("original log");
+    let mut replacement = Vec::new();
+    for (ordinal, frame) in original.split_inclusive(|b| *b == b'\n').enumerate() {
+        let payload = std::str::from_utf8(&frame[mixdog_store::schema::frame::HEADER_LEN..frame.len() - 1]).unwrap();
+        let edited = payload.replace(r"golden\\project", r"golden\\renamed");
+        mixdog_store::framing::encode_into(&mut replacement, ordinal as u64, edited.as_bytes());
+    }
+    assert_ne!(replacement, original, "the fixture's cwd contains project");
+    assert_eq!(replacement.len(), original.len());
+    let next = log.with_extension("replacement");
+    std::fs::write(&next, replacement).expect("replacement log");
+    // Kept outside the session folder: an open refuses any entry there that is no log file.
+    let kept = threads.sessions_dir().parent().expect("the data dir").join(format!("{session}-log.original"));
+    std::fs::rename(&log, kept).expect("keep the old file identity alive");
+    std::fs::rename(next, &log).expect("replace first log");
+}
+
+struct NoStrips;
+
+impl mixdog_spawn::tasks::TaskPublisher for NoStrips {
+    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+    fn schedule_expiry(&self, _: u64) {}
+}
+
+/// Where a session works is taken from its log while the index is known to lack its rows (a full disk, just when a cleanup is due),
+/// and with a log that cannot be read either nothing is said at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_whose_rows_were_lost_is_placed_by_its_log() {
+    use crate::session::worktree::StoredWorktreeSessions;
+    use mixdog_scm::worktree::maintenance::SessionSource;
+    let (_dir, threads, lanes) = migrated(&golden()).await;
+    let stored = Arc::new(StoredSearchSessions::new(threads.clone(), lanes));
+    let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 0));
+    let sessions = StoredWorktreeSessions::new(stored, tasks, Rig::new().archive.clone());
+    let session = "sess_plain";
+    let cwd = async || {
+        let places = sessions.places().await.expect("the places");
+        let mut here = places.into_iter().filter(|place| place.id == session);
+        let cwd = here.next().and_then(|place| place.cwd).expect("the session's folder");
+        assert!(here.next().is_none(), "one place for one session");
+        cwd
+    };
+    let before = cwd().await;
+    rename_the_project(&threads, session);
+    assert_eq!(cwd().await, before, "the index does not say yet that it is behind");
+    threads.lose_rows(session);
+    assert_eq!(cwd().await, before.replacen("project", "renamed", 1));
+
+    threads.lose_rows("sess_child");
+    std::fs::remove_file(threads.sessions_dir().join("sess_child").join(mixdog_store::log::log_name(0))).expect("its log is gone");
+    assert!(sessions.places().await.is_err());
+}
+
 /// A record that changes gets a new stamp (Node: a save changes the file-stat stamp), and a
 /// session carrying the delete mark leaves the listing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -168,24 +226,7 @@ async fn a_changed_record_is_stamped_anew_and_a_deleted_one_is_not_listed() {
     let before = stored.record_stamp("sess_plain").await.expect("stamp").expect("stamped");
     let session = "sess_plain";
     let position = threads.search_position(session).await.expect("position");
-    let log = threads.sessions_dir().join(session).join(mixdog_store::log::log_name(0));
-    // Replace the first log as a whole, as a rewrite does, with a valid same-size
-    // edit to its header frame. Leave the projection alone to pin the cursor.
-    let original = std::fs::read(&log).expect("original log");
-    let end = original.iter().position(|b| *b == b'\n').expect("first frame");
-    let payload = std::str::from_utf8(&original[mixdog_store::schema::frame::HEADER_LEN..end]).unwrap();
-    let edited = payload.replacen("project", "renamed", 1);
-    assert_ne!(edited, payload, "the fixture's cwd contains project");
-    let mut replacement = Vec::new();
-    mixdog_store::framing::encode_into(&mut replacement, 0, edited.as_bytes());
-    replacement.extend_from_slice(&original[end + 1..]);
-    assert_eq!(replacement.len(), original.len());
-    let next = log.with_extension("replacement");
-    std::fs::write(&next, replacement).expect("replacement log");
-    // Kept outside the session folder: an open refuses any entry there that is no log file.
-    let kept = threads.sessions_dir().parent().expect("the data dir").join("sess_plain-log.original");
-    std::fs::rename(&log, kept).expect("keep the old file identity alive");
-    std::fs::rename(next, &log).expect("replace first log");
+    rename_the_project(&threads, session);
     assert_eq!(threads.search_position(session).await.expect("position after rewrite"), position);
     let rewritten = stored.record_stamp(session).await.expect("stamp").expect("rewritten stamp");
     assert_ne!(before, rewritten, "a same-length rewrite invalidates a matching cursor");

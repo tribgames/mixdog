@@ -23,7 +23,7 @@ import type { useAppProjectCatalog } from '../use-app-project-catalog';
 import { useAppSubmitRouting } from '../use-app-submit-routing';
 import { focusedDraftKey, useHostMainRoute } from '../use-draft-pane-prefs-sync';
 import { useStableEvent } from '../use-stable-event';
-import { releaseWorktreeDraft } from '../worktree-branch-model';
+import { forgetBranchIntent, releaseWorktreeDraft } from '../worktree-branch-model';
 import { collectArrivedPanels } from './arrived-panels';
 import { askMainWindow } from './conversation-requests';
 import { draftOwner } from './draft-part';
@@ -90,6 +90,7 @@ export function useWindowDraft({
     });
   const stage = useStableEvent((prefs: Partial<DraftPanePrefs>, id: string = draftId): void => {
     if (!id) return;
+    if (prefs.projectPath != null && prefs.projectPath !== prefsOf(id).projectPath) forgetBranchIntent(id);
     entries.current.set(id, { ...entryOf(id), ...prefs });
     last.current = stagedLastNewTaskPrefs(last.current, prefs);
     askMainWindow(tell, 'stage-draft', { draftId: id, prefs });

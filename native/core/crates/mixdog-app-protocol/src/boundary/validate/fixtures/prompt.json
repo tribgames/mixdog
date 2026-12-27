@@ -31196,6 +31196,69 @@
   "expected": "worktree.create requires a branch and must be a boolean."
  },
  {
+  "case": "worktree newWorktree with branch",
+  "method": "thread/start",
+  "params": {
+   "kind": "task",
+   "opId": "0190f3c2-7a31-7c00-8000-000000000900",
+   "draft": {
+    "worktree": {
+     "branch": "feat",
+     "newWorktree": false
+    }
+   }
+  },
+  "path": null,
+  "expected": null
+ },
+ {
+  "case": "worktree newWorktree without branch",
+  "method": "thread/start",
+  "params": {
+   "kind": "task",
+   "opId": "0190f3c2-7a31-7c00-8000-000000000900",
+   "draft": {
+    "worktree": {
+     "newWorktree": true
+    }
+   }
+  },
+  "path": "/draft/worktree/newWorktree",
+  "expected": "worktree.newWorktree requires a branch and must be a boolean."
+ },
+ {
+  "case": "worktree newWorktree not boolean",
+  "method": "thread/start",
+  "params": {
+   "kind": "task",
+   "opId": "0190f3c2-7a31-7c00-8000-000000000900",
+   "draft": {
+    "worktree": {
+     "branch": "b",
+     "newWorktree": "y"
+    }
+   }
+  },
+  "path": "/draft/worktree/newWorktree",
+  "expected": "worktree.newWorktree requires a branch and must be a boolean."
+ },
+ {
+  "case": "worktree newWorktree beside a mode",
+  "method": "thread/start",
+  "params": {
+   "kind": "task",
+   "opId": "0190f3c2-7a31-7c00-8000-000000000900",
+   "draft": {
+    "worktree": {
+     "mode": "worktree",
+     "newWorktree": true
+    }
+   }
+  },
+  "path": "/draft/worktree",
+  "expected": "a worktree mode takes no branch choice."
+ },
+ {
   "case": "prompt checked before draft (the host read prompt, options, draft in that order)",
   "method": "thread/start",
   "params": {

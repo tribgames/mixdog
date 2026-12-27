@@ -148,6 +148,17 @@ pub(crate) struct Shared {
     live_sessions: Mutex<HashMap<String, SessionFacts>>,
     worker_rows: Mutex<Vec<TagRecord>>,
     tombstones: Mutex<Vec<TagRecord>>,
+    /// The spawn admissions held now, and how many there were as a `submitted` step began and once it had told the turn.
+    spawning: Arc<std::sync::atomic::AtomicUsize>,
+    spawning_at_submit: Mutex<Vec<(usize, usize)>>,
+}
+
+struct Admitted(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Shared {
@@ -196,7 +207,12 @@ impl TurnSessions for Sess {
 impl Sess {
     async fn script(&self, request: &TurnRequest, n: usize) -> Result<TurnResult, TurnError> {
         for step in self.0.turns.get(n - 1).unwrap_or(&self.0.steps) {
-            if let Some(diff) = step.get("tool").and_then(Value::as_str) {
+            if step["submitted"] == true {
+                let spawning = || self.0.spawning.load(std::sync::atomic::Ordering::SeqCst);
+                let before = spawning();
+                (request.hooks.on_submitted.as_ref().expect("a job's turn"))("turn-1");
+                lock(&self.0.spawning_at_submit).push((before, spawning()));
+            } else if let Some(diff) = step.get("tool").and_then(Value::as_str) {
                 (request.hooks.on_tool_result)(&ToolResultMessage { ui_diff: Some(diff.to_owned()) });
             } else if let Some(terminal) = step.get("terminal") {
                 if let Some(hook) = &request.hooks.on_terminal_result {
@@ -530,7 +546,8 @@ impl SpawnAdmission for SpawnHost {
         owners.iter().any(|o| *o == holder).then(|| lock(&self.shared.workspace_lock).clone()).flatten()
     }
     fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
-        Ok(Box::new(()))
+        self.shared.spawning.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(Admitted(self.shared.spawning.clone())))
     }
 }
 
@@ -784,6 +801,8 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         live_sessions: Mutex::default(),
         worker_rows: Mutex::default(),
         tombstones: Mutex::default(),
+        spawning: Arc::default(),
+        spawning_at_submit: Mutex::default(),
     };
     // The notifier needs the state (its notices); give it its own handle to the same lists.
     let notices = shared.notices.clone();
@@ -2476,6 +2495,25 @@ fn locked_spawn_rig(lock_owner: &str, lock_cwd: Option<&str>, hold_admission: bo
     scenario["lock"] = lock_cwd.map_or(Value::Null, |p| json!(p));
     scenario["holdAdmission"] = json!(hold_admission);
     rig(&scenario, Some(&host))
+}
+
+/// The folder a worker is admitted to stays held until its session has the turn, or the start is over without one.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_keeps_its_admission_until_the_workers_turn_has_started() {
+    backend();
+    let ctx = caller_context();
+    let started = json!([{ "submitted": true }, { "return": { "content": "done" } }]);
+    let refused = json!([{ "throw": { "message": "the turn did not start" } }]);
+    for (steps, at_submit) in [(started, vec![(1, 0)]), (refused, Vec::new())] {
+        let (mut scenario, host) = spawn_world("done");
+        scenario["steps"] = steps;
+        let rig = rig(&scenario, Some(&host));
+        let job = rig.spawn.start_deferred_spawn_job(&cwd_spawn_args(None), "/project", &ctx, &ctx, SpawnOptions::default()).await.expect("started");
+        rig.shared.board.wait_terminal(job.task_id()).await.expect("terminal job");
+        settle().await;
+        assert_eq!(*lock(&rig.shared.spawning_at_submit), at_submit);
+        assert_eq!(rig.shared.spawning.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
 }
 
 fn cwd_spawn_args(cwd: Option<&str>) -> Value {

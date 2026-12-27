@@ -1549,6 +1549,11 @@ impl Projector {
         self.rows_lost.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session)
     }
 
+    /// Every session [`Self::rows_lost`] says so of.
+    fn all_rows_lost(&self) -> Vec<String> {
+        self.rows_lost.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
+    }
+
     /// Test support: `session` is recorded as one whose projection the index never took.
     #[cfg(any(test, feature = "test-support"))]
     fn lose_rows(&self, session: &str) {
@@ -2067,6 +2072,11 @@ impl StoreThreads {
             return Err(Self::not_found(id));
         }
         Ok(pick(&self.open(lane, id)?.fold))
+    }
+
+    /// The sessions whose rows the index is known to be behind on: only their logs say what they are now.
+    pub(super) fn behind_index(&self) -> Vec<String> {
+        self.projector.all_rows_lost()
     }
 
     pub(super) async fn marked_catalog(&self) -> Result<Vec<mixdog_store::sqlite::lead::LeadRow>, String> {

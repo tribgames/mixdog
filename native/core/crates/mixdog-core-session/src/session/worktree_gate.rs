@@ -62,6 +62,8 @@ struct Reader {
 struct Hold {
     session: String,
     folder: String,
+    /// The folder is about to go: a worker started for it would find none.
+    removes: bool,
 }
 
 #[derive(Default)]
@@ -122,9 +124,10 @@ fn transition_refused(text: &str) -> ScmFailure {
 const SESSION_TRANSITION: &str = "Another workspace change is in progress for this session.";
 const FOLDER_TRANSITION: &str = "Another branch change is in progress in the project folder.";
 const SPAWN_TRANSITION: &str = "The Lead workspace is changing; spawn the worker after it settles.";
+const SPAWN_REMOVAL: &str = "The worker's folder is being removed; spawn the worker after that settles.";
 
 fn norm(path: &str) -> String {
-    mixdog_scm::locks::path_key(std::path::Path::new(path))
+    mixdog_scm::worktree::paths::folder_key(path)
 }
 
 fn overlaps(a: &str, b: &str) -> bool {
@@ -191,6 +194,15 @@ impl AdmissionGate {
     /// while another change holds an overlapping checkout; turns arriving meanwhile wait.
     /// `hold: false` (an external checkout) only refuses.
     pub fn hold_checkout_folder(self: &Arc<Self>, session: &str, folder: &str, hold: bool) -> Result<FolderGuard, ScmFailure> {
+        self.hold_folder(session, folder, hold, false)
+    }
+
+    /// [`Self::hold_checkout_folder`] while the checkout is taken away: no worker is started for it either.
+    pub(super) fn hold_folder_to_remove(self: &Arc<Self>, session: &str, folder: &str) -> Result<FolderGuard, ScmFailure> {
+        self.hold_folder(session, folder, true, true)
+    }
+
+    fn hold_folder(self: &Arc<Self>, session: &str, folder: &str, hold: bool, removes: bool) -> Result<FolderGuard, ScmFailure> {
         let id = key(session);
         let mut state = self.state();
         let mut users: Vec<String> =
@@ -207,7 +219,7 @@ impl AdmissionGate {
             return Err(transition_refused(FOLDER_TRANSITION));
         }
         let token = self.id();
-        state.folder_holds.insert(token, Hold { session: id, folder: folder.to_owned() });
+        state.folder_holds.insert(token, Hold { session: id, folder: folder.to_owned(), removes });
         Ok(FolderGuard { gate: self.clone(), token: Some(token) })
     }
 
@@ -317,6 +329,10 @@ impl AdmissionGate {
         let mut state = self.state();
         if ids.iter().any(|id| state.transitions.contains_key(id)) {
             return Err(transition_refused(SPAWN_TRANSITION));
+        }
+        let roots = || ids.iter().filter_map(|id| state.cwd_locks.get(id).map(String::as_str)).chain([cwd]);
+        if state.folder_holds.values().any(|hold| hold.removes && roots().any(|root| is_within(&hold.folder, root))) {
+            return Err(transition_refused(SPAWN_REMOVAL));
         }
         for id in &ids {
             *state.spawns.entry(id.clone()).or_default() += 1;
@@ -471,6 +487,21 @@ mod tests {
         assert!(gate.enter_worker_spawn(&["lead"], "/p").is_err());
         drop(transition);
         assert!(gate.begin_transition("lead", "t3").is_ok());
+    }
+
+    /// Neither into it nor for a Lead whose workers run there; another change of the folder only makes the worker's turn wait.
+    #[test]
+    fn no_worker_is_started_for_a_folder_being_removed() {
+        let gate = AdmissionGate::new();
+        gate.set_workspace_cwd_lock("lead", Some("/p/wt"));
+        let removal = gate.hold_folder_to_remove("", "/p/wt").unwrap();
+        for (lead, cwd) in [("other", "/p/wt/sub"), ("lead", "/elsewhere")] {
+            assert_eq!(gate.enter_worker_spawn(&[lead], cwd).err().and_then(|refused| refused.code()), Some("WORKTREE_BUSY_JOBS"));
+        }
+        assert!(gate.enter_worker_spawn(&["other"], "/p").is_ok());
+        drop(removal);
+        let _change = gate.hold_checkout_folder("other", "/p/wt", true).unwrap();
+        assert!(gate.enter_worker_spawn(&["lead"], "/p/wt").is_ok());
     }
 
     #[tokio::test]

@@ -33,7 +33,10 @@ impl Inner {
         let pending = self.intent(session).map(|intent| json!({ "name": intent.name }));
         let listed = self.ops.wt.branch_occupancy(std::path::Path::new(&workspace.project_path), Some(session), cancel).await;
         let menu = match listed {
-            Ok(menu) => menu,
+            Ok(mut menu) => {
+                self.mark_in_use(&mut menu["occupancy"], cancel).await?;
+                menu
+            }
             // A Project with no usable repository has no branches: an answer, not a failure the
             // menu would retry (no repoCommonDir reads as not git).
             Err(failure) if failure.code() == Some(errors::WORKTREE_UNSUPPORTED_REPO) => {

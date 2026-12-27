@@ -17,7 +17,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
 use crate::git::RunOptions;
-use crate::locks::path_key;
 use crate::repo::on_lane;
 use crate::worktree::errors;
 use crate::worktree::housekeeping::prune_own_registrations;
@@ -27,6 +26,7 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::entry_json;
 use crate::worktree::merge::parse_status_paths;
 use crate::worktree::ownership::pid_alive_or_unknown;
+use crate::worktree::paths::same_path as same;
 
 /// What admitting the affected folders produced: the sessions that retain them. Dropping it
 /// ends the admission.
@@ -89,10 +89,6 @@ pub struct ManageRequest {
     pub target_commit: Option<String>,
     pub confirmed: bool,
     pub force: bool,
-}
-
-fn same(left: &str, right: &str) -> bool {
-    path_key(Path::new(left)) == path_key(Path::new(right))
 }
 
 impl Worktrees {

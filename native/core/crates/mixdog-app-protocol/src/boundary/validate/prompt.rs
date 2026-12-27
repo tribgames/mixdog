@@ -45,9 +45,9 @@ const SUBMIT_OPTION_KEYS: &[&str] = &[
     "kickoff",
 ];
 const NEW_TASK_DRAFT_KEYS: &[&str] = &["projectPath", "route", "workflowId", "orchestrationMode", "worktree", "title"];
-/// The choice of the desktop (`confirmLarge`, `branch`, `create`, `fromDefault`), or the intent of a launch (`mode`, `name`:
-/// `--worktree [name]`, `--no-worktree`, or neither, as the terminal UI starts its session).
-const NEW_TASK_WORKTREE_KEYS: &[&str] = &["confirmLarge", "branch", "create", "fromDefault", "mode", "name"];
+/// The choice of the desktop (`confirmLarge`, `branch`, `create`, `newWorktree`, `fromDefault`), or the intent of a launch
+/// (`mode`, `name`: `--worktree [name]`, `--no-worktree`, or neither, as the terminal UI starts its session).
+const NEW_TASK_WORKTREE_KEYS: &[&str] = &["confirmLarge", "branch", "create", "newWorktree", "fromDefault", "mode", "name"];
 
 /// `None`: this group does not own `method`.
 pub fn check(method: &str, params: Option<&Value>) -> Option<Result<(), ErrorData>> {
@@ -380,7 +380,7 @@ fn new_task_worktree(value: &Value, path: &str) -> Checked {
             }
             required_string(name, &at("name"), "worktree.name", 255)?;
         }
-        if ["branch", "create", "fromDefault"].iter().any(|key| present(record, key).is_some()) {
+        if ["branch", "create", "newWorktree", "fromDefault"].iter().any(|key| present(record, key).is_some()) {
             return Err(invalid(path, "a worktree mode takes no branch choice."));
         }
         return Ok(());
@@ -400,6 +400,9 @@ fn new_task_worktree(value: &Value, path: &str) -> Checked {
     };
     if present(record, "create").is_some_and(|create| !create.is_boolean() || branch.is_none()) {
         return Err(invalid(&at("create"), "worktree.create requires a branch and must be a boolean."));
+    }
+    if present(record, "newWorktree").is_some_and(|place| !place.is_boolean() || branch.is_none()) {
+        return Err(invalid(&at("newWorktree"), "worktree.newWorktree requires a branch and must be a boolean."));
     }
     Ok(())
 }
@@ -482,6 +485,7 @@ mod validate_prompt {
             "worktree.fromDefault must be a boolean.",
             "worktree.branch is invalid.",
             "worktree.create requires a branch and must be a boolean.",
+            "worktree.newWorktree requires a branch and must be a boolean.",
             "structured input is too large.",
             "structured input contains an invalid field.",
         ] {

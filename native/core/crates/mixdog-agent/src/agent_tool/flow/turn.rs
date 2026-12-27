@@ -59,6 +59,28 @@ fn session_closed_note(message: &str) -> Option<String> {
     None
 }
 
+/// What keeps the folder of a worker being started, from its admission until the session holds its first turn: with that the
+/// session is seen to work there. Every copy is the one hold.
+#[derive(Clone, Default)]
+pub struct Starting(Arc<std::sync::Mutex<Option<Box<dyn Send>>>>);
+
+impl Starting {
+    pub fn new(held: Box<dyn Send>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(held))))
+    }
+
+    fn release(&self) {
+        let held = self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(held);
+    }
+}
+
+impl std::fmt::Debug for Starting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Starting")
+    }
+}
+
 /// A prepared worker's turn.
 pub struct TurnPlan {
     pub kind: TurnKind,
@@ -83,6 +105,8 @@ pub struct TurnPlan {
     /// True when the worker runs in an isolated disposable worktree (or is confined to one): its
     /// unmerged edits stay out of the owner's turn review until Lead integrates them.
     pub isolated: bool,
+    /// A spawn's hold on its folder; empty for a turn of a session that is there already.
+    pub starting: Starting,
 }
 
 pub struct TurnRunner {
@@ -211,8 +235,9 @@ impl TurnRunner {
             })
         };
         let on_submitted = job.map(|job| {
-            let (job, session_id) = (job.clone(), plan.session_id.clone());
+            let (job, session_id, starting) = (job.clone(), plan.session_id.clone(), plan.starting.clone());
             Arc::new(move |turn: &str| {
+                starting.release();
                 if let Some(prov) = job.board().provenance() {
                     prov.bind_live_turn(&session_id, turn, job.task_id());
                 }

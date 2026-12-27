@@ -5,7 +5,7 @@ use mixdog_core_api::ids::ThreadId;
 use mixdog_core_ports::ports::setup_actions::{CallerScope, SetupCallers};
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::agent_registry::{AgentRegistry, LiveSessions};
-use mixdog_core_session::session::worktree::worktree_host::{JobCwd, LeadActivity, LiveSession, Undo};
+use mixdog_core_session::session::worktree::worktree_host::{JobCwd, LeadActivity, LiveSession, TerminalFolder, Undo};
 use mixdog_core_session::session::worktree::worktree_host_impl::{HostRuntime, WorkspaceContext};
 use mixdog_rt::{CancellationToken, DurabilityIo};
 use mixdog_scm::error::ScmFailure;
@@ -259,8 +259,11 @@ impl HostRuntime for LiveHostRuntime {
         self.shells.tasks().list().into_iter().filter(|row| row.reserves_folder()).map(|row| JobCwd { cwd: row.cwd, terminal: false }).collect()
     }
 
-    async fn terminal_folders(&self) -> Vec<String> {
-        self.terminals.list_tabs().into_iter().filter(|tab| tab.running).filter_map(|tab| tab.cwd).collect()
+    async fn terminal_folders(&self) -> Vec<TerminalFolder> {
+        let activity = self.terminals.activity_snapshot();
+        let busy = |id: &str| activity.iter().any(|(tab, state)| tab == id && *state == mixdog_spawn::terminal::ActivityState::Running);
+        let running = self.terminals.list_tabs().into_iter().filter(|tab| tab.running);
+        running.filter_map(|tab| Some(TerminalFolder { busy: busy(&tab.id), cwd: tab.cwd? })).collect()
     }
 
     async fn shell_job_count(&self, ids: &[String]) -> u64 {

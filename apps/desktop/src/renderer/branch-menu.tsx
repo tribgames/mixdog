@@ -39,13 +39,15 @@ import {
   nothingToCleanUp,
   pruneReportText,
   sharedCleanupPreview,
+  chooseBranchIntent,
   chooseWorktreeIntent,
-  setBranchIntent,
   worktreeFailure,
   worktreeFailureText,
 } from './worktree-branch-model';
 import { clearBranchMenuReads } from './branch-menu-data';
 import { emptyStateHost } from './empty-state-host';
+import { Checkbox } from './ui/checkbox';
+import { Choice } from './ui/choice';
 import { Dialog } from './ui/dialog';
 import { SearchField, TextField } from './ui/fields';
 import { Group, Row } from './ui/group';
@@ -213,7 +215,8 @@ function useWorktreeCleanupPreview(menu: DesktopBranchMenu | null, menuOpen: boo
  *  runtime transition whose failure becomes the menu notice. A session's
  *  "Worktree" creates and enters the worktree now; uncommitted project-folder
  *  files first ask whether they stay or move (`carry`). While `locked` (work
- *  is running) no transition starts. */
+ *  is running) no transition starts. A New Task's only set what its first
+ *  send does. */
 export function useBranchMenuActions({
   draft,
   intent,
@@ -328,12 +331,12 @@ export function useBranchMenuActions({
   // A folder that is not a git repository has no worktree to offer.
   const worktreeUnavailable = Boolean(menu) && !menu?.workspace.repoCommonDir;
   const pickWorktree = async () => {
-    if (!menu || worktreeUnavailable || busy || locked) return;
+    if (!menu || worktreeUnavailable) return;
     if (draft) {
       chooseWorktreeIntent(intentKey, !intent);
-      close();
       return;
     }
+    if (busy || locked) return;
     if (menu.workspace.worktreeId) {
       close();
       return;
@@ -348,7 +351,7 @@ export function useBranchMenuActions({
   // existing sessions move through the idle-only workspace transition.
   const selectBranch = async (branch: string, create: boolean) => {
     if (draft) {
-      setBranchIntent(intentKey, branch, create);
+      chooseBranchIntent(intentKey, branch, create);
       close();
       queueMicrotask(() => trigger.current?.focus());
       return;
@@ -367,7 +370,7 @@ export function useBranchMenuActions({
   };
   const pickRow = (row: BranchRow) => {
     if (busy || row.disabled) return;
-    if (row.mark === 'current' && !intent) {
+    if (row.mark === 'current' && (draft || !intent)) {
       close();
       return;
     }
@@ -538,6 +541,8 @@ type BranchMenuContentsProps = {
   query: string;
   onQuery(query: string): void;
   notice: string;
+  /** A New Task's menu: "New worktree" is a box, with which the branches are where the worktree starts. */
+  draft?: boolean;
   intent: boolean;
   busy: boolean;
   /** The folder is not a git repository: "New worktree" is shown disabled. */
@@ -563,12 +568,14 @@ type BranchMenuContentsProps = {
 };
 
 /** The menu body both hosts share: the search, an error notice, then the
- *  grouped branches. While `locked` no switch can start. */
+ *  grouped branches. While `locked` no switch can start. The worktrees of past
+ *  work, and the rest of the branches, wait behind one row each. */
 function BranchMenuContents({
   management,
   query,
   onQuery,
   notice,
+  draft = false,
   intent,
   busy,
   pending = null,
@@ -584,19 +591,29 @@ function BranchMenuContents({
 }: BranchMenuContentsProps) {
   const switchDisabled = busy || locked;
   const list = useRef<HTMLDivElement>(null);
-  const [otherExpanded, setOtherExpanded] = useState(false);
+  const [unfolded, setUnfolded] = useState<ReadonlySet<BranchGroup>>(() => new Set());
   // The rest of the branches fold away once recent ones can be told apart
   // (the menu carries commit times); a search always lists every hit.
   const collapsible = !query.trim() && rows.some((row) => row.committedAt !== undefined);
-  const otherCollapsed = collapsible && !otherExpanded;
+  const foldOf = (group: BranchGroup): FoldedGroup | null =>
+    group === 'past' || (group === 'other' && collapsible) ? group : null;
   const groupCounts = useMemo(() => {
     const counts: Partial<Record<BranchGroup, number>> = {};
     for (const row of rows) counts[row.group] = (counts[row.group] ?? 0) + 1;
     return counts;
   }, [rows]);
-  const otherCount = groupCounts.other ?? 0;
-  const toggleOther = () => setOtherExpanded((expanded) => !expanded);
-  const track = useStableMenuList(list, rows, query, heightKey, otherExpanded, loading);
+  const toggleFold = (group: FoldedGroup) =>
+    setUnfolded((groups) => {
+      const next = new Set(groups);
+      if (!next.delete(group)) next.add(group);
+      return next;
+    });
+  const track = useStableMenuList(list, rows, query, heightKey, [...unfolded].sort().join(' '), loading);
+  const starting = draft && intent;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the box is the trigger; what it says of the list stands at its top
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [starting]);
   const newName = onCreateFromSearch ? searchedNewBranch(rows, query) : '';
   return (
     <>
@@ -616,50 +633,47 @@ function BranchMenuContents({
         </p>
       )}
       <div className="branch-menu-list" ref={list} onScroll={track} onPointerOver={track} onFocusCapture={track}>
+        {starting && (rows.length > 0 || newName) && (
+          <h3 className="branch-menu-label" data-group="start">
+            {t('Starting branch')}
+          </h3>
+        )}
         {/* One flat keyed list: a row keeps its element when the group it starts changes. The current branch
             (and the project folder's) leads without a label. */}
         {rows.flatMap((row, index) => {
-          if (row.group === 'other' && otherCollapsed) {
-            if (rows[index - 1]?.group === 'other') return [];
-            return [
-              <OtherBranchesToggle
-                key="group:other"
-                count={otherCount}
-                expanded={false}
-                splitCount={showGroupCounts}
-                onToggle={toggleOther}
-              />,
-            ];
-          }
+          const fold = foldOf(row.group);
+          const leads = row.group !== rows[index - 1]?.group;
           const group =
-            row.group !== rows[index - 1]?.group &&
+            leads &&
             row.group !== 'current' &&
-            (row.group === 'other' && collapsible ? (
-              <OtherBranchesToggle
-                key="group:other"
-                count={otherCount}
-                expanded
+            (fold ? (
+              <GroupToggle
+                key={`group:${row.group}`}
+                group={fold}
+                count={groupCounts[fold] ?? 0}
+                expanded={unfolded.has(fold)}
                 splitCount={showGroupCounts}
-                onToggle={toggleOther}
+                onToggle={() => toggleFold(fold)}
               />
             ) : (
               <h3 className="branch-menu-label" data-group={row.group} key={`group:${row.group}`}>
                 {showGroupCounts ? (
                   <>
-                    <span className="branch-menu-group-name">{GROUP_LABELS[row.group]()}</span>
+                    <span className="branch-menu-group-name">{groupLabel(row.group)}</span>
                     <span className="branch-menu-group-count">{groupCounts[row.group] ?? 0}</span>
                   </>
                 ) : (
-                  GROUP_LABELS[row.group]()
+                  groupLabel(row.group)
                 )}
               </h3>
             ));
+          if (fold && !unfolded.has(fold)) return group ? [group] : [];
           const item = (
             <BranchMenuRow
               key={row.name}
               row={row}
               query={query}
-              intent={intent}
+              intent={!draft && intent}
               busy={busy}
               pending={pending?.kind === 'branch' && pending.name === row.name}
               locked={locked}
@@ -719,17 +733,27 @@ function BranchMenuContents({
   );
 }
 
-const GROUP_LABELS: Record<Exclude<BranchGroup, 'current'>, () => string> = {
-  worktree: () => t('Worktrees'),
-  recent: () => t('Recent'),
-  other: () => t('Other branches'),
-  external: () => t('Other worktrees'),
-};
+/** A group shown under a plain label; the current branch leads without one. */
+function groupLabel(group: BranchGroup): string {
+  switch (group) {
+    case 'recent':
+      return t('Recent');
+    case 'other':
+      return t('Other branches');
+    case 'external':
+      return t('Other worktrees');
+    default:
+      return t('Worktrees');
+  }
+}
+
+/** The groups that wait behind one row with their count. */
+type FoldedGroup = 'past' | 'other';
 
 /** Splits a localized "Other branches: {{count}}" label around its count so
  *  localized count suffixes (e.g. Japanese "3件", Korean "3개", Chinese "3 个")
  *  stay intact while the label and count render in separate aligned spans. */
-export function splitOtherBranchesCount(phrase: string, count: number): { label: string; countText: string } {
+export function splitGroupCount(phrase: string, count: number): { label: string; countText: string } {
   const token = String(count);
   const at = phrase.lastIndexOf(token);
   if (at < 0) return { label: phrase, countText: token };
@@ -738,22 +762,25 @@ export function splitOtherBranchesCount(phrase: string, count: number): { label:
   return label ? { label, countText } : { label: phrase, countText: token };
 }
 
-/** The "other branches" header: collapses and expands the group. */
-function OtherBranchesToggle({
+/** The header of a folding group: collapses and expands it. */
+function GroupToggle({
+  group,
   count,
   expanded,
   splitCount = false,
   onToggle,
 }: {
+  group: FoldedGroup;
   count: number;
   expanded: boolean;
   splitCount?: boolean;
   onToggle(): void;
 }) {
-  const phrase = t('Other branches: {{count}}', { count });
-  const split = splitCount ? splitOtherBranchesCount(phrase, count) : null;
+  const phrase =
+    group === 'past' ? t('Past worktrees: {{count}}', { count }) : t('Other branches: {{count}}', { count });
+  const split = splitCount ? splitGroupCount(phrase, count) : null;
   return (
-    <h3 className="branch-menu-label" data-group="other">
+    <h3 className="branch-menu-label" data-group={group}>
       <button
         type="button"
         className="branch-menu-group-toggle"
@@ -810,9 +837,9 @@ function PruneWorktreesButton({
   );
 }
 
-/** "New worktree": the next turn starts on a new branch in its own folder.
- *  Pressed while chosen; not offered to a session already in its worktree;
- *  disabled with the reason as its tooltip outside a git repository. */
+/** "New worktree": moves the session to a new branch in its own folder. Not
+ *  offered to a session already in its worktree; disabled with the reason as
+ *  its tooltip outside a git repository. */
 function NewWorktreeButton({
   intent,
   pending,
@@ -845,7 +872,29 @@ function NewWorktreeButton({
   );
 }
 
-/** "New branch": the first footer button in both hosts. */
+/** A New Task's "New worktree": its first message starts a worktree of its own from the picked branch. */
+function NewWorktreeBox({
+  checked,
+  unavailable = false,
+  onToggle,
+}: {
+  checked: boolean;
+  unavailable?: boolean;
+  onToggle(): void;
+}) {
+  return (
+    <div
+      className="branch-menu-worktree"
+      title={unavailable ? t('This folder does not support worktrees.') : t('New branch · separate folder')}
+    >
+      <Choice control={<Checkbox checked={checked} disabled={unavailable} onChange={onToggle} />}>
+        {t('New worktree')}
+      </Choice>
+    </div>
+  );
+}
+
+/** "New branch": the footer button of both hosts. */
 function CreateBranchButton({
   pending,
   disabled,
@@ -872,7 +921,8 @@ function CreateBranchButton({
 }
 
 /** The foot under the list, the same in every host: New branch · New worktree
- *  (or a worktree session's `actions`), then Clean up at the end. */
+ *  (or a worktree session's `actions`; a New Task's box, then New branch),
+ *  then Clean up at the end. */
 function BranchMenuFoot({
   contents,
   actions,
@@ -881,7 +931,7 @@ function BranchMenuFoot({
 }: {
   contents: Pick<
     BranchMenuContentsProps,
-    'busy' | 'locked' | 'intent' | 'pending' | 'worktreeUnavailable' | 'onPickWorktree' | 'management'
+    'busy' | 'locked' | 'draft' | 'intent' | 'pending' | 'worktreeUnavailable' | 'onPickWorktree' | 'management'
   >;
   actions?: ReactNode;
   /** Clean up ends the foot; a phone sheet holds it in its head instead (BranchSheetHead). */
@@ -905,14 +955,23 @@ function BranchMenuFoot({
     >
       {actions ?? (
         <>
+          {contents.draft && (
+            <NewWorktreeBox
+              checked={contents.intent}
+              unavailable={contents.worktreeUnavailable}
+              onToggle={contents.onPickWorktree}
+            />
+          )}
           <CreateBranchButton pending={contents.pending?.kind === 'create'} disabled={disabled} onCreate={onCreate} />
-          <NewWorktreeButton
-            intent={contents.intent}
-            pending={contents.pending?.kind === 'worktree'}
-            disabled={disabled}
-            unavailable={contents.worktreeUnavailable}
-            onPick={contents.onPickWorktree}
-          />
+          {!contents.draft && (
+            <NewWorktreeButton
+              intent={contents.intent}
+              pending={contents.pending?.kind === 'worktree'}
+              disabled={disabled}
+              unavailable={contents.worktreeUnavailable}
+              onPick={contents.onPickWorktree}
+            />
+          )}
         </>
       )}
     </IslandPanelFoot>
@@ -921,14 +980,19 @@ function BranchMenuFoot({
 
 /** Keeps the foot on one line at any width: a label the line cannot hold
  *  gives way to its icon (the button's tooltip and name keep the words),
- *  Clean up's first, then the widest. */
+ *  Clean up's first, then the widest. Beside a New Task's box Clean up is its
+ *  icon alone. */
 function useOneLineFoot(panel: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const foot = panel.current?.querySelector<HTMLElement>('.branch-menu-foot');
     if (!foot) return undefined;
     const fit = () => {
       const buttons = Array.from(foot.querySelectorAll<HTMLElement>('button'));
-      for (const button of buttons) delete button.dataset.iconOnly;
+      const boxed = foot.querySelector('.branch-menu-worktree') !== null;
+      for (const button of buttons) {
+        if (boxed && button.dataset.kind === 'prune') button.dataset.iconOnly = '';
+        else delete button.dataset.iconOnly;
+      }
       if (foot.scrollWidth <= foot.clientWidth) return;
       const widths = new Map(buttons.map((button) => [button, button.offsetWidth]));
       const order = buttons.sort(
@@ -948,8 +1012,8 @@ function useOneLineFoot(panel: RefObject<HTMLElement | null>) {
   });
 }
 
-/** A phone's branch sheet leads with its name and holds Clean up at the head's end, leaving the foot to the two ways
- *  to start a branch. */
+/** A phone's branch sheet leads with its name and holds Clean up at the head's end, leaving the foot to the ways to
+ *  start a branch or a worktree. */
 function BranchSheetHead({ contents }: { contents: Pick<BranchMenuContentsProps, 'busy' | 'management'> }) {
   const prune = contents.management?.prune;
   return (
@@ -965,8 +1029,8 @@ function BranchSheetHead({ contents }: { contents: Pick<BranchMenuContentsProps,
   );
 }
 
-/** The New Task chip's popup: search · branches, then "New branch" ·
- *  "New worktree" · "Clean up". */
+/** The New Task chip's popup: search · branches, then the "New worktree" box ·
+ *  "New branch" · "Clean up". */
 function BranchMenuPanel({
   panel,
   panelId,
@@ -1085,11 +1149,11 @@ function useStableMenuList(
   rows: BranchRow[],
   query: string,
   heightKey: string,
-  expanded: boolean,
+  unfolded: string,
   loading: boolean
 ) {
   // Searching or folding is the user's own change: it drops the row anchor.
-  const shape = `${expanded ? '+' : '-'}${query}`;
+  const shape = `${unfolded}\0${query}`;
   const seenShape = useRef(shape);
   const unfiltered = useRef(0);
   const held = useRef(0);
@@ -1124,7 +1188,7 @@ function useStableMenuList(
       const remembered = heightKey ? lastListHeights.get(heightKey) : undefined;
       element.style.minHeight = waiting && remembered ? `${remembered}px` : '';
       unfiltered.current = element.offsetHeight;
-      if (heightKey && !waiting && !expanded) lastListHeights.set(heightKey, unfiltered.current);
+      if (heightKey && !waiting && !unfolded) lastListHeights.set(heightKey, unfiltered.current);
     }
     track();
   }, [rows, shape, loading]);
@@ -1142,7 +1206,7 @@ function moveMenuFocus(event: React.KeyboardEvent, panel: HTMLElement | null, on
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
   const stops = Array.from(
     panel?.querySelectorAll<HTMLElement>(
-      ':is(input, .branch-menu-item, .branch-menu-group-toggle, .branch-menu-foot button):not([aria-disabled="true"])'
+      ':is(input:not(:disabled), .branch-menu-item, .branch-menu-group-toggle, .branch-menu-foot button):not([aria-disabled="true"])'
     ) ?? []
   );
   const index = stops.indexOf(document.activeElement as HTMLElement);
@@ -1341,6 +1405,7 @@ export function BranchMenuLayer({
   setQuery,
   notice,
   setNotice,
+  draft,
   intent,
   base,
   rows,
@@ -1360,6 +1425,7 @@ export function BranchMenuLayer({
   setQuery(query: string): void;
   notice: string;
   setNotice(notice: string): void;
+  draft: boolean;
   intent: boolean;
   base: string;
   rows: BranchRow[];
@@ -1379,6 +1445,7 @@ export function BranchMenuLayer({
     query,
     onQuery: setQuery,
     notice,
+    draft,
     intent,
     busy,
     worktreeUnavailable: actions.worktreeUnavailable,

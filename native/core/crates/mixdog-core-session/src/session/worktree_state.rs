@@ -4,7 +4,8 @@
 //! switch and a resume.
 
 use mixdog_scm::error::ScmFailure;
-use mixdog_scm::locks::path_key;
+pub use mixdog_scm::worktree::paths::is_within;
+pub use mixdog_scm::worktree::paths::same_path;
 use serde_json::Value;
 use serde_json::json;
 
@@ -172,17 +173,6 @@ pub(super) fn is_bound(workspace: &Option<Workspace>) -> bool {
 }
 
 // ---- paths -------------------------------------------------------------------------------
-
-pub fn same_path(left: &str, right: &str) -> bool {
-    path_key(std::path::Path::new(left)) == path_key(std::path::Path::new(right))
-}
-
-/// `child` is `parent` itself or lies inside it.
-pub fn is_within(parent: &str, child: &str) -> bool {
-    let base = path_key(std::path::Path::new(parent));
-    let target = path_key(std::path::Path::new(child));
-    target == base || target.starts_with(&format!("{base}/"))
-}
 
 /// `subdir` (forward slashes) inside `root`.
 pub fn checkout_folder(root: &str, subdir: &str) -> String {

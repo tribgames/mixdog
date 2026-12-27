@@ -235,7 +235,11 @@ html[data-mixdog-mobile-tabs] .branch-menu-item {
   font-size: var(--mx-font-supporting);
   font-weight: var(--mx-weight-regular);
 }
-/* "Other branches: N": the header of the folded group is its toggle. */
+.branch-menu-list > .branch-menu-label:first-child,
+.branch-menu-list > .branch-menu-label[data-group="past"] {
+  margin-top: 0;
+}
+/* "Past worktrees: N", "Other branches: N": the header of a folded group is its toggle. */
 .branch-menu-group-toggle {
   width: 100%;
   height: 100%;
@@ -260,7 +264,8 @@ html[data-mixdog-mobile-tabs] .branch-menu-item {
 }
 /* The foot, the same in every host: one line of buttons at any width, Clean
    up at its end. A label the line cannot hold gives way to its icon
-   (useOneLineFoot), never to a second line. */
+   (useOneLineFoot), never to a second line. A New Task's box stands under the
+   rows' icons and holds the buttons at the end. */
 .composer-island-panel-foot.branch-menu-foot {
   flex-wrap: nowrap;
   gap: 6px;
@@ -301,6 +306,15 @@ html[data-mixdog-mobile-tabs] .branch-menu-item > span {
 }
 .composer-island-panel-foot.branch-menu-foot .composer-island-button[data-pending][aria-disabled="true"] {
   opacity: 1;
+}
+.branch-menu-worktree {
+  flex: none;
+  margin-inline-end: auto;
+  padding-inline-start: 6px;
+  white-space: nowrap;
+}
+.branch-menu-worktree ~ .composer-island-panel-foot-end {
+  margin-inline-start: 0;
 }
 /* In the chip's popup the foot sits inside its padding and never sizes it. */
 .branch-menu > .branch-menu-foot {

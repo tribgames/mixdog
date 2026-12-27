@@ -58,6 +58,11 @@ impl StoredSearchSessions {
         self.threads.marked_catalog().await
     }
 
+    /// [`StoreThreads::behind_index`].
+    pub(super) fn behind_index(&self) -> Vec<String> {
+        self.threads.behind_index()
+    }
+
     /// The stored header of a session; `None` for one absent, deleted or unreadable (Node's
     /// `loadSession` null).
     pub(super) async fn header(&self, session_id: &str) -> Option<Header> {

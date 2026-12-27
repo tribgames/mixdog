@@ -28,7 +28,7 @@ impl Inner {
         let (name, branch, create) = selection;
         let (carry, confirm_large) = carrying;
         if let Some(branch) = branch {
-            let input = SelectBranch { branch, create, expected_revision: None, confirm_large, tx_id };
+            let input = SelectBranch { branch, create, confirm_large, tx_id, ..SelectBranch::default() };
             return self.select_branch(target, input, own_turn, cancel).await;
         }
         // A valid slug names the worktree; any other text is a hint the slug is made from.
@@ -42,6 +42,7 @@ impl Inner {
             confirm_large,
             tx_id,
             expected_revision: None,
+            base: None,
         };
         self.request_worktree(target, input, own_turn, cancel).await
     }
@@ -53,7 +54,7 @@ impl Inner {
             return Ok(json!({ "revision": workspace.revision, "workspace": workspace.to_value(), "unchanged": true }));
         }
         let branch = self.project_folder_branch(target, &workspace.project_path, cancel).await?;
-        let input = SelectBranch { branch, create: false, expected_revision: Some(workspace.revision), confirm_large: false, tx_id };
+        let input = SelectBranch { branch, expected_revision: Some(workspace.revision), tx_id, ..SelectBranch::default() };
         self.select_branch(target, input, own_turn, cancel).await
     }
 
@@ -72,7 +73,7 @@ impl Inner {
     async fn merge(self: &Arc<Self>, target: &str, own_turn: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
         let workspace = self.workspace_view(target, cancel).await?;
         let input = MergeWorkspace { confirmed: true, target: workspace.merge_target.clone(), cleanup: true, expected_revision: Some(workspace.revision) };
-        self.merge_workspace(target, input, own_turn, cancel).await
+        self.merge_workspace(target, input, own_turn, false, cancel).await
     }
 
     /// `WORKTREE_PROJECT_MISMATCH` unless `repo_common_dir` (when given) is the session Project's
@@ -185,7 +186,7 @@ impl Inner {
                 entry.branch.clone().unwrap_or_default()
             )));
         }
-        self.remove_worktree(&owner, force, Some(workspace.revision), own, cancel).await
+        self.remove_worktree(&owner, force, Some(workspace.revision), own, false, cancel).await
     }
 
     async fn remove(
@@ -211,7 +212,7 @@ impl Inner {
         {
             return self.remove_orphan(&gone, force, cancel).await;
         }
-        self.remove_worktree(target, force, None, target == caller, cancel).await
+        self.remove_worktree(target, force, None, target == caller, false, cancel).await
     }
 }
 

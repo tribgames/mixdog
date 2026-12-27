@@ -752,6 +752,7 @@ async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
         skill_selection: None,
         canonical: true,
         isolated: false,
+        starting: Default::default(),
     };
 
     let err = runner.run(plan, None, Some(job)).await.expect_err("worker turn must fail on compaction failure");

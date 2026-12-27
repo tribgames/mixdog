@@ -1251,7 +1251,11 @@ export function requiredNewTaskDraft(value: unknown): DesktopNewTaskDraft {
   let worktree: DesktopNewTaskDraft['worktree'];
   if (input.worktree !== undefined) {
     const record = plainRecord(input.worktree, 'worktree');
-    requireAllowedKeys(record, new Set(['confirmLarge', 'branch', 'create', 'fromDefault']), 'new task worktree');
+    requireAllowedKeys(
+      record,
+      new Set(['confirmLarge', 'branch', 'create', 'newWorktree', 'fromDefault']),
+      'new task worktree'
+    );
     if (record.confirmLarge !== undefined && typeof record.confirmLarge !== 'boolean') {
       throw new TypeError('worktree.confirmLarge must be a boolean.');
     }
@@ -1266,6 +1270,12 @@ export function requiredNewTaskDraft(value: unknown): DesktopNewTaskDraft {
         throw new TypeError('worktree.create requires a branch and must be a boolean.');
       }
       worktree.create = record.create;
+    }
+    if (record.newWorktree !== undefined) {
+      if (typeof record.newWorktree !== 'boolean' || !worktree.branch) {
+        throw new TypeError('worktree.newWorktree requires a branch and must be a boolean.');
+      }
+      worktree.newWorktree = record.newWorktree;
     }
   }
   let title = '';

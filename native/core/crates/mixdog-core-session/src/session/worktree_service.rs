@@ -132,6 +132,7 @@ fn request_input(input: &JsonValue) -> Result<RequestWorktree, ScmFailure> {
         prompt: string(input, "prompt"),
         tx_id: string(input, "txId"),
         expected_revision,
+        base: None,
     })
 }
 
@@ -142,6 +143,7 @@ fn select_input(input: &JsonValue) -> Result<SelectBranch, ScmFailure> {
         expected_revision: valid_revision(input.get("expectedRevision"))?,
         confirm_large: flag(input, "confirmLarge"),
         tx_id: string(input, "txId"),
+        no_worktree: false,
     })
 }
 
@@ -208,7 +210,8 @@ fn prompt_title(input: Option<&JsonValue>) -> String {
 impl ThreadScmService {
     /// The draft's worktree step of `createNewTask`, through the same workspace
     /// transitions `thread/selectBranch` and `thread/requestWorktree` use: a named branch is selected (created when
-    /// `create`), else a worktree is provisioned at the current commit without the project folder's changes. The session
+    /// `create`), with `newWorktree: false` without making a worktree; else, and for a branch with `newWorktree: true`, a worktree
+    /// is provisioned at the current commit, or that branch's, without the project folder's changes. The session
     /// must have entered it before the first prompt. Only the settings default (`fromDefault`) is allowed to find the
     /// repository unsupported and run in its folder.
     pub(crate) async fn enter_new_thread_worktree(
@@ -232,18 +235,20 @@ impl ThreadScmService {
             return Ok(());
         }
         let confirm = flag(draft, "confirmLarge");
-        // `requiredNewTaskDraft` kept `branch` trimmed, the flags only when true, and `create` only beside a branch.
-        let branch = draft_branch(draft);
-        if !branch.is_empty() {
-            let select = select_input(&json!({ "branch": branch, "create": flag(draft, "create"), "confirmLarge": confirm })).map_err(scm_error)?;
+        // `requiredNewTaskDraft` kept `branch` trimmed, the flags only when true, and `create` and `newWorktree` only beside a branch.
+        let base = Some(draft_branch(draft)).filter(|branch| !branch.is_empty());
+        let (create, new_worktree) = (flag(draft, "create"), draft.get("newWorktree").and_then(JsonValue::as_bool));
+        if let Some(branch) = base.as_deref().filter(|_| create || new_worktree != Some(true)) {
+            let mut select = select_input(&json!({ "branch": branch, "create": create, "confirmLarge": confirm })).map_err(scm_error)?;
+            select.no_worktree = new_worktree == Some(false);
             let done = self.workspaces.select_branch(thread.as_str(), select, false, cancel).await.map_err(scm_error)?;
-            return if done.pointer("/workspace/branch").and_then(JsonValue::as_str) == Some(branch.as_str()) { Ok(()) } else { Err(not_entered()) };
+            return if done.pointer("/workspace/branch").and_then(JsonValue::as_str) == Some(branch) { Ok(()) } else { Err(not_entered()) };
         }
         let tx_id = input
             .and_then(|input| input.pointer("/options/clientSubmissionId"))
             .and_then(JsonValue::as_str)
             .map_or_else(|| format!("desktop-submit-{}", thread.as_str()), str::to_owned);
-        let request = request_input(&json!({
+        let mut request = request_input(&json!({
             "provision": true,
             "carryChanges": "leave",
             "confirmLarge": confirm,
@@ -251,12 +256,14 @@ impl ThreadScmService {
             "txId": tx_id,
         }))
         .map_err(scm_error)?;
+        let from_default = base.is_none() && flag(draft, "fromDefault");
+        request.base = base;
         match self.workspaces.request_worktree(thread.as_str(), request, false, cancel).await {
             Ok(done) => {
                 let bound = done.get("pending") == Some(&JsonValue::Bool(false)) && done.pointer("/workspace/worktreeId").is_some_and(JsonValue::is_string);
                 if bound { Ok(()) } else { Err(not_entered()) }
             }
-            Err(failure) if flag(draft, "fromDefault") && errors::is_unsupported_repo_fallback(failure.code(), failure.detail()) => Ok(()),
+            Err(failure) if from_default && errors::is_unsupported_repo_fallback(failure.code(), failure.detail()) => Ok(()),
             Err(failure) => Err(scm_error(failure)),
         }
     }

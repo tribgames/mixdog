@@ -21,6 +21,7 @@ pub mod merge;
 pub mod names;
 pub mod ownership;
 pub(crate) mod path_lock;
+pub mod paths;
 pub(crate) mod prune;
 pub mod reconcile;
 pub mod registry;

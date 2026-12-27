@@ -756,6 +756,7 @@ impl SendFlowImpl {
             skill_selection: None,
             canonical: self.world.canonical_surface(),
             isolated: text(&session, "isolatedWorktreeRoot").is_some() || text(&session, "isolatedWorkerId").is_some(),
+            starting: Default::default(),
         }
     }
 

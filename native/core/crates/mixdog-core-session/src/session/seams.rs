@@ -1217,8 +1217,8 @@ pub trait NewThreadPlace: Send + Sync + 'static {
     /// `touchProject(path)` of `submitNewTask`: the Project becomes the most recently selected once the first prompt is accepted.
     async fn touch_project(&self, path: &str) -> Result<(), String>;
     /// `createNewTask`'s worktree step, before the first prompt (`session-host-lifecycle.ts:847-897`): the created
-    /// `thread` enters the draft's `worktree` (`{branch?, create?, confirmLarge?, fromDefault?}`) through the workspace
-    /// service. `input` is the start's `initialInput` (its prompt titles the worktree, its submission id keys it).
+    /// `thread` enters the draft's `worktree` (`{branch?, create?, newWorktree?, confirmLarge?, fromDefault?}`) through the
+    /// workspace service. `input` is the start's `initialInput` (its prompt titles the worktree, its submission id keys it).
     async fn enter_worktree(&self, thread: &ThreadId, worktree: &Value, input: Option<&Value>, cancel: &CancellationToken) -> Result<(), CoreError>;
 }
 

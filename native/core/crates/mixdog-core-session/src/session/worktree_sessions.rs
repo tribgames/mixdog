@@ -7,8 +7,8 @@
 //! - Favorites and archives are the desktop's marks, which are the session's own header here
 //!   (`favoriteAt`, `archivedAt`, positive when set: [`sidebar_flag`]); the core always hosts
 //!   them, so they are never "unknown". A session whose record cannot be read carries none.
-//! - Where each session works and when it last did (`subAgentActivityAt`) is one read of the index's rows; an index that cannot be
-//!   read is an error.
+//! - Where each session works and when it last did (`subAgentActivityAt`) is one read of the index's rows, and of the log of each
+//!   session the index is behind on; one that cannot be read is an error.
 //! - The running jobs are the background shells this process's task registry holds; a running
 //!   shell without a folder refuses the listing. A record another live process keeps running, or
 //!   one a gone runtime left running, is not counted: a gone runtime's record ends as failed at
@@ -97,18 +97,30 @@ impl SessionSource for StoredWorktreeSessions {
     }
 
     async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+        // A full disk keeps rows out of the index just when a cleanup is due: those sessions are read from their logs. Asked
+        // before and after, as one may be caught up or fall behind while the rows are read.
+        let mut behind: HashSet<String> = self.stored.behind_index().into_iter().collect();
         let rows = self.stored.catalog_rows().await.map_err(plain)?;
+        behind.extend(self.stored.behind_index());
         let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned);
-        let place = |row: &Header| {
-            Some(SessionPlace {
-                id: text(row.get("id"))?,
-                cwd: text(row.get("cwd")),
-                worktree_id: text(row.get("workspace").and_then(|workspace| workspace.get("worktreeId"))),
-                last_active_at: activity_at(row) as i64,
-                title: text(row.get("title")),
-            })
+        let place = |id: String, row: &Header| SessionPlace {
+            id,
+            cwd: text(row.get("cwd")),
+            worktree_id: text(row.get("workspace").and_then(|workspace| workspace.get("worktreeId"))),
+            last_active_at: activity_at(row) as i64,
+            title: text(row.get("title")),
         };
-        Ok(rows.iter().filter_map(|listed| place(&listed.row)).collect())
+        let indexed = rows.iter().filter_map(|listed| Some((text(listed.row.get("id"))?, &listed.row))).filter(|(id, _)| !behind.contains(id));
+        let mut places: Vec<SessionPlace> = indexed.map(|(id, row)| place(id, row)).collect();
+        if behind.is_empty() {
+            return Ok(places);
+        }
+        let stored = self.stored_session_ids().await?;
+        for id in behind.into_iter().filter(|id| stored.contains(id)) {
+            let header = self.stored.header(&id).await.ok_or_else(|| plain(format!("Cannot read where session {id} works.")))?;
+            places.push(place(id, &header));
+        }
+        Ok(places)
     }
 
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {

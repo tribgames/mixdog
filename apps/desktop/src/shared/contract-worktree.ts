@@ -34,6 +34,8 @@ export interface DesktopBranchOccupancy {
   kind: DesktopBranchOccupancyKind;
   sessionId?: string;
   path?: string;
+  /** Of a `session` row: a live session works in the worktree or a running process holds it. Absent from an older core. */
+  inUse?: boolean;
 }
 
 export type DesktopWorktreeEntryState = 'creating' | 'ready' | 'deleting' | 'recovery';
@@ -60,6 +62,8 @@ export interface DesktopBranchMenu {
   pendingWorktree?: { name: string | null } | null;
   /** Creation notes of the retained worktree (see DesktopRetainedWorktree.warnings). */
   warnings?: string[];
+  /** getProjectBranchMenu: this core reads `newWorktree` of a New Task's worktree choice. An older one refuses the field. */
+  acceptsNewWorktree?: boolean;
 }
 
 /** Pick a branch's existing checkout, or create its separate worktree. */
@@ -87,11 +91,16 @@ export interface DesktopRequestWorktreeInput {
   carryChanges?: 'leave' | 'carry';
 }
 
-/** A New Task's "Worktree" choice, sent with its first prompt: the host
- *  creates and enters the worktree before the prompt is submitted. */
+/** A New Task's branch and "New worktree" choice, sent with its first prompt: the
+ *  host puts the session where it says before the prompt is submitted. */
 export interface DesktopNewTaskWorktree {
   branch?: string;
   create?: boolean;
+  /** Where `branch` is worked on. `false`: in the checkout that holds it, else in the project folder, which switches to
+   *  it (`create` makes it there); no worktree is made. `true`: in a new worktree on a new branch that starts at `branch`
+   *  (with `create`, `branch` is that new branch). Absent, as from an older phone: in the checkout that holds it, else in
+   *  a new worktree on `branch` itself. Only for a core whose menu says `acceptsNewWorktree`. */
+  newWorktree?: boolean;
   /** Acknowledges WORKTREE_LARGE_REPO_CONFIRM (resend after the user agreed). */
   confirmLarge?: boolean;
   /** The choice is only the New Task default: outside a git repository the

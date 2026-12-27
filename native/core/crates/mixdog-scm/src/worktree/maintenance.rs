@@ -24,6 +24,8 @@ use crate::worktree::housekeeping::remnant;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
+use crate::worktree::paths::folder_key;
+use crate::worktree::paths::is_within;
 use crate::worktree::reconcile::CleanupRules;
 use crate::worktree::reconcile::ReconcileOptions;
 use crate::worktree::reconcile::ReconcileReport;
@@ -210,18 +212,18 @@ pub struct ShellJob {
 }
 
 pub(crate) fn within(folder: &str, path: &str) -> bool {
-    !path.is_empty() && mixdog_workspace::pathguard::is_within(Path::new(folder), Path::new(path))
+    !path.is_empty() && is_within(folder, path)
 }
 
 /// When a session that works in each checkout last did, by worktree id: one bound to it, or whose folder lies in it. The
 /// conversation that only opened it for others works elsewhere.
 pub(crate) fn worked_in<'a>(records: &'a [WorktreeRecord], places: &[SessionPlace]) -> HashMap<&'a str, i64> {
     let ids: HashSet<&str> = records.iter().map(|record| record.id.as_str()).collect();
-    let folders: HashMap<String, &str> = records.iter().map(|record| (path_key(Path::new(&record.path)), record.id.as_str())).collect();
+    let folders: HashMap<String, &str> = records.iter().map(|record| (folder_key(&record.path), record.id.as_str())).collect();
     let mut worked: HashMap<&str, i64> = HashMap::new();
     for place in places {
         let bound = place.worktree_id.as_deref().and_then(|id| ids.get(id)).copied();
-        let folder = place.cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(|cwd| path_key(Path::new(cwd)));
+        let folder = place.cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(folder_key);
         let around = |folder: &String| std::iter::successors(Some(folder.as_str()), |at| at.rsplit_once('/').map(|(up, _)| up)).find_map(|at| folders.get(at));
         for id in [bound, folder.as_ref().and_then(around).copied()].into_iter().flatten() {
             let last = worked.entry(id).or_insert(0);
@@ -447,6 +449,29 @@ mod tests {
         assert!(!owner_works_in(&records[0], &places));
         assert!(owner_works_in(&records[0], &places[1..]), "one that is not stored may");
         assert!(owner_works_in(&records[1], &[place("lead", "/data/wt/two", Some("two"), 1)]));
+    }
+
+    /// A data directory behind a link: the records and the sessions name one checkout by its spelling or its real folder, either way
+    /// round.
+    #[test]
+    fn a_checkout_behind_a_link_is_used_by_a_session_that_names_its_real_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        crate::golden_tests::link_dir(&real, &link);
+        let real = mixdog_workspace::pathguard::canonical(&real).unwrap();
+        let registry = crate::worktree::registry::Registry::new(&link);
+        for (id, spelled) in [("linked", &link), ("real", &real)] {
+            registry.put(WorktreeRecord { id: id.into(), ..test_record(&spelled.join(STORE_DIR).join(id)) }).unwrap();
+        }
+        let records: Vec<WorktreeRecord> = registry.read().unwrap().into_values().collect();
+        let place = |spelled: &Path, id: &str, at: i64| {
+            let cwd = spelled.join(STORE_DIR).join(id).join("src").to_string_lossy().into_owned();
+            SessionPlace { id: "s".into(), cwd: Some(cwd), last_active_at: at, ..SessionPlace::default() }
+        };
+        let places = [place(&real, "linked", 10), place(&link, "real", 20)];
+        assert_eq!(worked_in(&records, &places), HashMap::from([("linked", 10), ("real", 20)]));
+        assert!(places.iter().zip(&records).all(|(place, record)| within(&record.path, place.cwd.as_deref().unwrap())));
     }
 
     /// A folder holds what lies in it as the system compares paths: two that differ in case are one on Windows alone.

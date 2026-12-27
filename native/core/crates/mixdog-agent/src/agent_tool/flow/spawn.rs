@@ -23,6 +23,7 @@ use super::preset::preset_descriptor;
 use super::preset::resolve_agent_spawn_preset;
 use super::reconcile::JobHandle;
 use super::result::WorkerResult;
+use super::turn::Starting;
 use super::turn::TurnPlan;
 use super::turn::TurnRunner;
 use super::world::Created;
@@ -143,6 +144,8 @@ pub struct PreparedSpawn {
     pub prompt: String,
     /// The session's isolated copy was made for this spawn, not taken over from the agent's earlier session.
     pub owns_isolated_copy: bool,
+    /// The admission the spawn was prepared under.
+    pub starting: Starting,
 }
 
 impl PreparedSpawn {
@@ -440,8 +443,8 @@ impl SpawnFlowImpl {
         };
         self.registry.refresh_tags_from_sessions(false, &context.scope()).await?;
         // Shared admission with Lead workspace transitions: no spawn is prepared while the
-        // Lead's workspace changes, no transition starts mid-spawn.
-        let _leave = self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()], &folder)?;
+        // Lead's workspace changes, no transition starts mid-spawn, which ends with the worker's first turn started.
+        let starting = Starting::new(self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()], &folder)?);
         let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved, isolated, inherited_cwd).await?;
         let spec = self.spawn_session_spec(&plan, args, context);
         let Created { session, effective_cwd } = self.create_spawned_session(&plan, &spec).await?;
@@ -466,7 +469,6 @@ impl SpawnFlowImpl {
         self.world.bind_tag(&plan.tag, &session, &descriptor);
         // Bound: the registry shows the tag as taken from here, and the reservation ends.
         drop(plan.claim);
-        drop(_leave);
         if !self.world.canonical_surface() {
             self.world.prewarm_transport(&clean(bound_preset.get("provider")), &session);
         }
@@ -480,6 +482,7 @@ impl SpawnFlowImpl {
             worker_cwd: effective_cwd.filter(|c| !c.is_empty()).unwrap_or(plan.worker_cwd),
             prompt: plan.prompt,
             owns_isolated_copy,
+            starting,
         })
     }
 
@@ -524,6 +527,7 @@ impl SpawnFlowImpl {
             skill_selection: prepared.args.get("skillSelection").and_then(Value::as_str).map(str::to_owned),
             canonical: self.world.canonical_surface(),
             isolated: prepared.owns_isolated_copy || text("isolatedWorktreeRoot").is_some() || text("isolatedWorkerId").is_some(),
+            starting: prepared.starting.clone(),
         }
     }
 

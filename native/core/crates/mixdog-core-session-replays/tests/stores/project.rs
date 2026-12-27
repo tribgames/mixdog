@@ -216,6 +216,10 @@ async fn a_retired_worktree_is_listed_kept_made_again_and_given_up() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_over(&rig, &repo, dir.path()).await;
     let entered = run(&rig, enter("feat", "c1")).await.unwrap();
+    let menu = call_project(&service, testing::request("project/getProjectBranchMenu", json!({ "input": { "projectPath": repo } }), None)).await.unwrap();
+    assert_eq!(menu["acceptsNewWorktree"], true);
+    let held = menu["occupancy"].as_array().unwrap().iter().find(|row| row["branch"] == "feat").unwrap();
+    assert_eq!((&held["kind"], &held["inUse"]), (&json!("session"), &json!(false)));
     let id = entered["workspace"]["worktreeId"].as_str().unwrap().to_owned();
     let cancel = CancellationToken::new();
     let take = async || {

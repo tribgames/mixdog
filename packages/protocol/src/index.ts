@@ -4478,7 +4478,10 @@ export type Mutation = { "kind": "none" } | { "kind": "op", "domain": OpDomain }
  */
 export type NewTaskDraft = { projectPath?: string, route?: ModelSelection, workflowId?: string, orchestrationMode?: OrchestrationMode,
 /**
- * Today's `DesktopNewTaskWorktree`.
+ * Today's `DesktopNewTaskWorktree`. `newWorktree`, beside a `branch` and only for a core whose
+ * `project/getProjectBranchMenu` says `acceptsNewWorktree`: `false` works in the checkout that holds the branch, else in the
+ * project folder switched to it (`create` makes it there), and never makes a worktree; `true` makes a worktree with a new
+ * branch that starts at `branch` and merges into it (with `create`: as without the field).
  */
 worktree?: JsonValue,
 /**

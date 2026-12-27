@@ -100,6 +100,7 @@ pub use self::worktree_host::LeadActivity;
 pub use self::worktree_host::LiveSession;
 pub use self::worktree_host::Move;
 pub use self::worktree_host::SessionView;
+pub use self::worktree_host::TerminalFolder;
 pub use self::worktree_host::Undo;
 pub use self::worktree_host::WorkspaceChange;
 pub use self::worktree_host::WorkspaceHost;
@@ -174,6 +175,9 @@ pub struct RequestWorktree {
     pub prompt: String,
     pub tx_id: String,
     pub expected_revision: Option<u64>,
+    /// The branch the new worktree's own branch starts at and merges into, whoever has it checked out; without one the project
+    /// folder's.
+    pub base: Option<String>,
 }
 
 /// `selectBranch`: run in `branch`'s checkout.
@@ -184,6 +188,8 @@ pub struct SelectBranch {
     pub expected_revision: Option<u64>,
     pub confirm_large: bool,
     pub tx_id: String,
+    /// No worktree is made: a branch no checkout holds is checked out in the project folder.
+    pub no_worktree: bool,
 }
 
 /// `mergeWorkspace`: merge the retained worktree into the project folder's checked-out branch.
@@ -239,6 +245,8 @@ enum Target {
     },
     Remove {
         force: bool,
+        /// The user asked for it in the app ([`Inner::take_unused`]).
+        by_user: bool,
     },
     /// Out of the managed worktree to the project folder, then to the Project folder `cwd`: the pending Project move
     /// `pending` carried out.
@@ -257,6 +265,8 @@ struct Options {
     tx_id: String,
     name_hint: Option<String>,
     changes: Option<String>,
+    base: Option<String>,
+    no_worktree: bool,
 }
 
 struct Fields {
@@ -528,16 +538,16 @@ impl TurnAdmission for SessionWorkspaces {
 }
 
 impl SessionWorkspaces {
-    /// The admission of project-branch merges and folder cleanups; `actor` is the session
+    /// The admission of the project-branch merges and folder removals the user asks for in the app; `actor` is the session
     /// acting on its own checkout, whose own turn and workers its caller already checked.
     pub fn folder_admission(&self, actor: Option<&str>) -> Arc<dyn FolderAdmission> {
-        Arc::new(Admission { inner: self.inner.clone(), actor: actor.map(str::to_owned), hold_external: false })
+        Arc::new(Admission { inner: self.inner.clone(), actor: actor.map(str::to_owned), hold_external: false, by_user: true })
     }
 
     /// Admits and holds `folder` (including external linked checkouts) while per-project cleanup
     /// runs, blocking overlapping turns and readers until dropped.
     pub async fn admit_project_cleanup(&self, folder: &str) -> Result<mixdog_scm::worktree::branches::Admitted, ScmFailure> {
-        Admission { inner: self.inner.clone(), actor: None, hold_external: true }.admit(&[PathBuf::from(folder)], false).await
+        Admission { inner: self.inner.clone(), actor: None, hold_external: true, by_user: false }.admit(&[PathBuf::from(folder)], false).await
     }
 
     /// Read-only check matching [`Self::folder_admission`] without installing a mutating hold.
@@ -599,6 +609,11 @@ impl SessionWorkspaces {
         self.inner.branch_menu(session, cancel).await
     }
 
+    /// Whether each worktree of a branch menu's `occupancy` is in use.
+    pub async fn mark_in_use(&self, occupancy: &mut JsonValue, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        self.inner.mark_in_use(occupancy, cancel).await
+    }
+
     /// `getSessionWorktreeWork`: of `session_ids`, the ones owning a managed worktree whose
     /// removal would be refused without `force`.
     pub async fn session_worktree_work(&self, session_ids: &[String], cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
@@ -613,10 +628,12 @@ impl SessionWorkspaces {
         self.inner.select_branch(session, input, own_turn, cancel).await
     }
 
+    /// The user's own merge in the app, with the cleanup it may ask for.
     pub async fn merge_workspace(&self, session: &str, input: MergeWorkspace, own_turn: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
-        self.inner.merge_workspace(session, input, own_turn, cancel).await
+        self.inner.merge_workspace(session, input, own_turn, true, cancel).await
     }
 
+    /// The user's own removal in the app.
     pub async fn remove_worktree(
         &self,
         session: &str,
@@ -625,7 +642,7 @@ impl SessionWorkspaces {
         own_turn: bool,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
-        self.inner.remove_worktree(session, force, expected_revision, own_turn, cancel).await
+        self.inner.remove_worktree(session, force, expected_revision, own_turn, true, cancel).await
     }
 
     /// Makes the worktree the cleanup took again now, as the next turn of its conversation would.
@@ -645,14 +662,15 @@ impl Checkouts for Inner {
         let folder = PathBuf::from(folder);
         self.ops
             .on_disk(cancel, move || {
+                // The turn, its commands and its workers name their folder as the session does; a removal names the real one.
+                mixdog_scm::worktree::paths::canonical(&folder);
                 let Ok(identity) = mixdog_scm::repo::discover(&folder) else { return Ok(None) };
                 let Some(top) = identity.work_tree else { return Ok(None) };
-                let key = |p: &std::path::Path| mixdog_scm::locks::path_key(p);
-                if key(&identity.git_dir) == key(&identity.common_dir) {
+                if same_path(&text(&identity.git_dir), &text(&identity.common_dir)) {
                     return Ok(Some(Checkout { top_level: text(&top), external: false }));
                 }
                 let entries = registry.read().map_err(|_| errors::busy(RefusalReason::WorkspaceAdmissionUnreadable))?;
-                let managed = entries.values().any(|r| key(std::path::Path::new(&r.path)) == key(&top));
+                let managed = entries.values().any(|r| same_path(&r.path, &text(&top)));
                 Ok(Some(Checkout { top_level: text(&top), external: !managed }))
             })
             .await?

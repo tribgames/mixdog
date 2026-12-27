@@ -22,6 +22,7 @@ use super::worktree_host::LeadActivity;
 use super::worktree_host::LiveSession;
 use super::worktree_host::Move;
 use super::worktree_host::SessionView;
+use super::worktree_host::TerminalFolder;
 use super::worktree_host::Undo;
 use super::worktree_host::WorkspaceChange;
 use super::worktree_host::WorkspaceHost;
@@ -64,8 +65,7 @@ pub trait HostRuntime: Send + Sync + 'static {
     /// [`StoredConsumers::list`](super::worktree_consumers::StoredConsumers::list).
     async fn stored_consumers(&self) -> Result<Vec<LiveSession>, ScmFailure>;
     async fn running_jobs(&self) -> Vec<JobCwd>;
-    /// The folders the running terminals were started in.
-    async fn terminal_folders(&self) -> Vec<String>;
+    async fn terminal_folders(&self) -> Vec<TerminalFolder>;
     async fn shell_job_count(&self, session_ids: &[String]) -> u64;
     /// `copyProjectIdentity`: writes `<worktree>/.mixdog/project.id` unless it holds data.
     async fn copy_project_identity(&self, project_path: &str, worktree_path: &str) -> Result<bool, ScmFailure>;
@@ -225,7 +225,7 @@ impl WorkspaceHost for SessionWorkspaceHost {
         self.runtime.running_jobs().await
     }
 
-    async fn terminal_folders(&self) -> Vec<String> {
+    async fn terminal_folders(&self) -> Vec<TerminalFolder> {
         self.runtime.terminal_folders().await
     }
 

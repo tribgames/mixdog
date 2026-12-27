@@ -873,7 +873,7 @@ export interface DesktopNewTaskDraft {
   route?: DesktopModelSelection;
   workflowId?: string;
   orchestrationMode?: DesktopOrchestrationMode;
-  /** The draft picked "Worktree": created and entered before the prompt is sent. */
+  /** The draft picked a branch or "New worktree": entered before the prompt is sent. */
   worktree?: DesktopNewTaskWorktree;
   /** The name the user gave the draft: the task starts with it as its own locked title. */
   title?: string;

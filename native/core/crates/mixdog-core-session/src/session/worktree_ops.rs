@@ -276,6 +276,35 @@ impl Ops {
         Ok(())
     }
 
+    /// Refuses a `branch` to create that exists, and one to use that does not.
+    pub async fn assert_branch(&self, project: &Path, branch: &str, create: bool, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let listed = self.wt.scm().git.read(cancel, project, &["for-each-ref", "--format=%(refname:short)", "refs/heads/"]).await?;
+        let exists = listed.lines().any(|l| l.trim() == branch);
+        if create && exists {
+            return Err(errors::coded_text(errors::WORKTREE_REVISION_CONFLICT, "Branch already exists."));
+        }
+        if !create && !exists {
+            return Err(errors::coded_text(errors::WORKTREE_MISSING, "Branch does not exist."));
+        }
+        Ok(())
+    }
+
+    /// The checkout that already holds `branch`, a managed one claimed for `session`.
+    pub async fn checkout_of(&self, repo: &RepoFacts, branch: &str, session: &str, cancel: &CancellationToken) -> Result<Option<Resolved>, ScmFailure> {
+        let holder = self.wt.list_git_worktrees(&repo.project_path, cancel).await?.into_iter().find(|w| w.branch.as_deref() == Some(branch) && !w.prunable);
+        let Some(holder) = holder else { return Ok(None) };
+        if !self.exists(&holder.path, cancel).await? {
+            return Err(errors::missing(None, None, Some(holder.path)));
+        }
+        let entry = self.worktree_by_path(&holder.path, cancel).await?;
+        let claim = match &entry {
+            Some(entry) => Some(self.claim(&entry.id, session, cancel).await?),
+            None => None,
+        };
+        let reference_added = claim.is_some_and(|c| c["referenceAdded"] == true);
+        Ok(Some(Resolved { path: holder.path, entry, created: false, reference_added, repo_common_dir: text(&repo.common_dir) }))
+    }
+
     /// Resolve a branch to its checkout without switching any existing folder: a retried
     /// transaction's worktree, the checkout that already holds the branch, or a new managed
     /// worktree. `create` makes the branch at `start_point` (or the project folder's branch).
@@ -316,26 +345,9 @@ impl Ops {
             self.claim(&retry.id, session, cancel).await?;
             return Ok(Resolved { path: retry.path.clone(), entry: Some(retry.clone()), created: false, reference_added: false, repo_common_dir: common });
         }
-        let listed = self.wt.scm().git.read(cancel, &repo.project_path, &["for-each-ref", "--format=%(refname:short)", "refs/heads/"]).await?;
-        let exists = listed.lines().any(|l| l.trim() == branch);
-        if create && exists {
-            return Err(errors::coded_text(errors::WORKTREE_REVISION_CONFLICT, "Branch already exists."));
-        }
-        if !create && !exists {
-            return Err(errors::coded_text(errors::WORKTREE_MISSING, "Branch does not exist."));
-        }
-        let holder = self.wt.list_git_worktrees(&repo.project_path, cancel).await?.into_iter().find(|w| w.branch.as_deref() == Some(branch) && !w.prunable);
-        if let Some(holder) = holder {
-            if !self.exists(&holder.path, cancel).await? {
-                return Err(errors::missing(None, None, Some(holder.path)));
-            }
-            let entry = self.worktree_by_path(&holder.path, cancel).await?;
-            let claim = match &entry {
-                Some(entry) => Some(self.claim(&entry.id, session, cancel).await?),
-                None => None,
-            };
-            let reference_added = claim.is_some_and(|c| c["referenceAdded"] == true);
-            return Ok(Resolved { path: holder.path, entry, created: false, reference_added, repo_common_dir: common });
+        self.assert_branch(&repo.project_path, branch, create, cancel).await?;
+        if let Some(held) = self.checkout_of(&repo, branch, session, cancel).await? {
+            return Ok(held);
         }
         if !create && self.remote_defaults(&repo.project_path, cancel).await?.iter().any(|d| d == branch) {
             return Err(ScmFailure::coded("WORKTREE_DEFAULT_BRANCH", DomainErrorDetail::WorktreeDefaultBranch { branch: branch.to_owned() }));

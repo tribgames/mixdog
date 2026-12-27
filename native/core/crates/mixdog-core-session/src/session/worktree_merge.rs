@@ -17,6 +17,8 @@ pub(super) struct Admission {
     /// Also install folder and activity holds on external linked checkouts (used by explicit
     /// per-project shadow snapshot cleanup).
     pub hold_external: bool,
+    /// The user asked for it in the app ([`Inner::take_unused`]).
+    pub by_user: bool,
 }
 
 impl Inner {
@@ -118,7 +120,7 @@ impl FolderAdmission for Admission {
         let mut holds: Vec<Box<dyn Send>> = Vec::new();
         if removing {
             for folder in &wanted {
-                holds.push(inner.take_unused(std::path::Path::new(folder), actor, false).await?);
+                holds.push(inner.take_unused(std::path::Path::new(folder), actor, false, self.by_user).await?);
             }
             let retained_session_ids = inner.sessions_in(&wanted).await?.into_iter().map(|session| session.id).collect();
             return Ok(Admitted { retained_session_ids, hold: Some(Box::new(holds)) });
@@ -183,7 +185,7 @@ impl Inner {
             entry.branch
         };
         let branch = branch.ok_or_else(|| errors::missing(None, None, None))?;
-        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false };
+        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false, by_user: false };
         self.ops.wt.merge_confirmed_target(std::path::Path::new(&workspace.project_path), &branch, target, &admission, cancel).await
     }
 
@@ -194,6 +196,7 @@ impl Inner {
         session: &str,
         input: MergeWorkspace,
         own_turn: bool,
+        by_user: bool,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
         if !input.confirmed {
@@ -208,7 +211,7 @@ impl Inner {
         if !input.cleanup || merged["merged"] != true {
             return Ok(merged);
         }
-        self.merged_with_cleanup_notice(session, merged, own_turn, cancel).await
+        self.merged_with_cleanup_notice(session, merged, own_turn, by_user, cancel).await
     }
 
     async fn merged_with_cleanup_notice(
@@ -216,6 +219,7 @@ impl Inner {
         session: &str,
         merged: JsonValue,
         own_turn: bool,
+        by_user: bool,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
         if !self.ops.settings.worktree_settings().await.auto_cleanup {
@@ -224,7 +228,7 @@ impl Inner {
                 vec![("cleanup", json!({ "removed": false, "reason": "auto-cleanup-off", "message": "Auto cleanup is off; the worktree is kept." }))],
             ));
         }
-        match self.cleanup_merged(session, own_turn, cancel).await {
+        match self.cleanup_merged(session, own_turn, by_user, cancel).await {
             Ok(removed) => Ok(with_fields(
                 merged,
                 vec![("cleanup", removed["removed"].clone()), ("revision", removed["revision"].clone()), ("workspace", removed["workspace"].clone())],
@@ -245,11 +249,11 @@ impl Inner {
         }
     }
 
-    async fn cleanup_merged(self: &Arc<Self>, session: &str, own_turn: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
+    async fn cleanup_merged(self: &Arc<Self>, session: &str, own_turn: bool, by_user: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
         if self.workspace(session)?.is_bound() {
             return Err(folder_in_use(vec![session.to_owned()]));
         }
-        self.remove_worktree(session, false, None, own_turn, cancel).await
+        self.remove_worktree(session, false, None, own_turn, by_user, cancel).await
     }
 
     /// Remove managed worktree `entry` this session owns but does not work in now, without
@@ -272,7 +276,7 @@ impl Inner {
             return Err(errors::busy_with("folder-in-use", Some(vec![session.to_owned()]), None, None));
         }
         let path = row["path"].as_str().unwrap_or_default().to_owned();
-        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false };
+        let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false, by_user: false };
         let _admitted = admission.admit(&[PathBuf::from(&path)], true).await?;
         let removed = self.ops.wt.remove(entry_id, force, Some(session), cancel).await?;
         Ok(json!({ "removed": removed, "entryId": entry_id, "path": path }))
@@ -282,7 +286,7 @@ impl Inner {
     pub(super) async fn remove_orphan(self: &Arc<Self>, row: &JsonValue, force: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
         let id = row["id"].as_str().unwrap_or_default().to_owned();
         let path = row["path"].as_str().unwrap_or_default().to_owned();
-        let admission = Admission { inner: self.clone(), actor: None, hold_external: false };
+        let admission = Admission { inner: self.clone(), actor: None, hold_external: false, by_user: false };
         let _admitted = admission.admit(&[PathBuf::from(&path)], true).await?;
         // The scope is read again under the admission (`removeOrphanWorktree`): an owner that came back
         // or a session the store still keeps refuses.

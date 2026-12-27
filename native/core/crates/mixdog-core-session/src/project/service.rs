@@ -196,7 +196,7 @@ impl ProjectService {
     }
 
     /// A Project's branch menu with no session: the project folder's workspace and the real
-    /// occupancy (current / session / external / free).
+    /// occupancy (current / session / external / free). `acceptsNewWorktree`: this core reads `newWorktree` of a new task's draft.
     async fn branch_menu(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let input = fields(input, "projectPath")?;
         let path = self.registered_project(input.get("projectPath")).await?;
@@ -205,16 +205,17 @@ impl ProjectService {
             Ok(facts) => self.worktrees.branch_occupancy(project, None, cancel).await.map(|menu| (facts, menu)),
             Err(failure) => Err(failure),
         };
-        let (facts, menu) = match inspected {
+        let (facts, mut menu) = match inspected {
             Ok(found) => found,
             // A folder with no usable repository has no branches: an answer, not a failure the
             // menu would retry.
             Err(failure) if failure.code() == Some(errors::WORKTREE_UNSUPPORTED_REPO) => {
                 let workspace = Workspace::project(&path, &path).to_value();
-                return Ok(json!({ "workspace": workspace, "branches": [], "occupancy": [], "retainedWorktree": null }));
+                return Ok(json!({ "workspace": workspace, "branches": [], "occupancy": [], "retainedWorktree": null, "acceptsNewWorktree": true }));
             }
             Err(failure) => return Err(failure),
         };
+        self.workspaces.mark_in_use(&mut menu["occupancy"], cancel).await?;
         let mut workspace = Workspace::project(&path, &path);
         workspace.repo_common_dir = Some(path_text(&facts.common_dir));
         workspace.branch = facts.current_branch.clone();
@@ -230,6 +231,7 @@ impl ProjectService {
             "branches": branch_menu_entries(&names, &occupancy, &menu["committedAt"]),
             "occupancy": occupancy,
             "retainedWorktree": null,
+            "acceptsNewWorktree": true,
         }))
     }
 

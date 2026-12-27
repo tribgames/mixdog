@@ -84,6 +84,19 @@ test('an explicit project choice survives a reload', async (t) => {
   assert.equal(second.project(), 'C:/Project/other');
 });
 
+test('a branch picked for one project is not taken to another', async (t) => {
+  window.localStorage.clear();
+  const { getBranchIntent, releaseWorktreeDraft, setBranchIntent } = await import('./worktree-branch-model.ts');
+  const drafts = await mountDrafts(PROJECT);
+  t.after(() => drafts.unmount());
+  t.after(() => releaseWorktreeDraft('default'));
+  setBranchIntent('default', 'dev', false);
+  await act(async () => drafts.api().stageNewTaskProject(PROJECT));
+  assert.equal(getBranchIntent('default')?.branch, 'dev', 'the same project again');
+  await act(async () => drafts.api().stageNewTaskProject('C:/Project/other'));
+  assert.equal(getBranchIntent('default'), undefined);
+});
+
 test('legacy entries release their empty project and keep real ones', async (t) => {
   window.localStorage.clear();
   window.localStorage.setItem(

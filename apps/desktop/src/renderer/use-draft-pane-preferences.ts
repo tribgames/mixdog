@@ -17,7 +17,7 @@ import {
   writeStoredDraftPanePrefs,
 } from './draft-pane-prefs-store';
 import { useFocusedDraftRoute } from './use-focused-draft-route';
-import { releaseWorktreeDraft } from './worktree-branch-model';
+import { forgetBranchIntent, releaseWorktreeDraft } from './worktree-branch-model';
 import {
   focusedDraftKey,
   useHostMainRoute,
@@ -216,15 +216,16 @@ export function useDraftPanePreferences({
     [selectionRef]
   );
   const stageNewTaskProject = useCallback(
-    (projectPath: string, draftKey?: string) => {
+    (projectPath: string, draftKey = focusedDraftKey(selectionRef.current)) => {
       const next = String(projectPath || '').trim();
       if (stagesFocusedDraft(draftKey)) {
         setNewTaskProjectPath(next);
         setNewTaskDeferred(true);
       }
+      if (next !== resolvedDraftPrefsFor(draftKey).projectPath) forgetBranchIntent(draftKey);
       rememberDraftPanePrefs({ projectPath: next }, true, draftKey);
     },
-    [rememberDraftPanePrefs, setNewTaskProjectPath, stagesFocusedDraft]
+    [rememberDraftPanePrefs, resolvedDraftPrefsFor, selectionRef, setNewTaskProjectPath, stagesFocusedDraft]
   );
   const stageNewTaskModelSelection = useCallback(
     (selection: DesktopModelSelection, draftKey?: string) => {

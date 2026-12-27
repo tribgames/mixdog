@@ -14,6 +14,7 @@ use super::worktree_tests::Rig;
 use super::worktree_tests::enter;
 use super::worktree_tests::entered_rig;
 use super::worktree_tests::git;
+use super::worktree_tests::link_dir;
 use super::worktree_tests::run;
 use super::*;
 
@@ -90,6 +91,10 @@ fn session_in(folder: &Path, id: &str, active: bool) -> LiveSession {
     LiveSession { id: id.into(), cwd: Some(folder.to_string_lossy().into_owned()), active, ..LiveSession::default() }
 }
 
+fn terminal_in(folder: &Path, busy: bool) -> TerminalFolder {
+    TerminalFolder { cwd: folder.to_string_lossy().into_owned(), busy }
+}
+
 #[tokio::test]
 async fn a_turn_keeps_its_folder_until_it_ends() {
     let hold = async |rig: &Rig, folder: &Path| {
@@ -97,6 +102,12 @@ async fn a_turn_keeps_its_folder_until_it_ends() {
         rig.ws.admit_turn("lead", Arc::new(move || folder.clone()), &CancellationToken::new()).await.unwrap()
     };
     keeps_the_folder_while_there(hold, |_, turn| drop(turn)).await;
+    let through_a_link = async |rig: &Rig, folder: &Path| {
+        let link = rig._dir.path().join("link");
+        link_dir(folder, &link);
+        rig.ws.admit_turn("other", Arc::new(move || link.to_string_lossy().into_owned()), &CancellationToken::new()).await.unwrap()
+    };
+    keeps_the_folder_while_there(through_a_link, |_, turn| drop(turn)).await;
 }
 
 /// The worker is still there after it, idle.
@@ -129,7 +140,7 @@ async fn a_background_command_of_a_session_there_keeps_the_folder_until_it_ends(
 
 #[tokio::test]
 async fn a_terminal_keeps_its_folder_until_it_is_closed() {
-    let hold = async |rig: &Rig, folder: &Path| rig.state.lock().unwrap().terminals = vec![folder.join("sub").to_string_lossy().into_owned()];
+    let hold = async |rig: &Rig, folder: &Path| rig.state.lock().unwrap().terminals = vec![terminal_in(&folder.join("sub"), false)];
     keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().terminals.clear()).await;
 }
 
@@ -196,7 +207,7 @@ async fn a_worktree_left_and_taken_is_merged_and_given_up() {
 }
 
 /// A removal somebody asks for goes by the same rule: an agent that is done and a conversation that is idle do not block it, what
-/// works there or is to go on does.
+/// works there or is to go on does. The user's own takes an idle terminal along, the model's does not.
 #[tokio::test]
 async fn a_requested_removal_is_kept_out_by_work_and_not_by_a_finished_agent() {
     let (rig, _, cwd) = entered().await;
@@ -217,10 +228,50 @@ async fn a_requested_removal_is_kept_out_by_work_and_not_by_a_finished_agent() {
     assert_eq!(refused(|state, _| state.live[0].active = true).await, busy);
     assert_eq!(refused(|state, _| state.unfinished = vec!["agent".into()]).await, busy);
     assert_eq!(refused(|state, _| state.sharing_shell_jobs = 1).await, busy);
-    assert_eq!(refused(|state, cwd| state.terminals = vec![cwd.to_string_lossy().into_owned()]).await, busy);
+    assert_eq!(refused(|state, cwd| state.terminals = vec![terminal_in(cwd, false)]).await, busy);
     assert!(cwd.exists());
     assert_eq!(refused(|_, _| {}).await, None);
     assert!(!cwd.exists());
+
+    for entered_now in [true, false] {
+        let (rig, _, cwd) = entered().await;
+        if !entered_now {
+            run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
+        }
+        let remove = async |busy: bool| {
+            rig.state.lock().unwrap().terminals = vec![terminal_in(&cwd, busy)];
+            // What the worktree list and the branch menu ask, then the conversation's own removal.
+            let admitted = rig.ws.folder_admission(None).admit(std::slice::from_ref(&cwd), true).await.map(drop);
+            let removed = rig.ws.remove_worktree("lead", false, None, false, &CancellationToken::new()).await.map(drop);
+            [admitted, removed].map(|outcome| outcome.err().and_then(|refused| refused.code()))
+        };
+        assert_eq!(remove(true).await, [busy; 2]);
+        assert!(cwd.exists());
+        assert_eq!(remove(false).await, [None; 2]);
+        assert!(!cwd.exists());
+    }
+}
+
+/// The branch menu tells a worktree somebody works or lives in from one its opener left, though that conversation is open.
+#[tokio::test]
+async fn the_branch_menu_tells_a_worktree_in_use_from_one_that_was_left() {
+    let (rig, _, cwd) = entered().await;
+    let in_use = async |live: Vec<LiveSession>, terminals: Vec<TerminalFolder>| {
+        {
+            let mut state = rig.state.lock().unwrap();
+            (state.live, state.terminals) = (live, terminals);
+        }
+        let menu = rig.ws.branch_menu("lead", &CancellationToken::new()).await.unwrap();
+        let row = |branch: &str| menu["occupancy"].as_array().unwrap().iter().find(|row| row["branch"] == branch).unwrap().clone();
+        assert_eq!(row("main").get("inUse"), None);
+        row("feat")["inUse"].clone()
+    };
+    let agent = |active: bool| LiveSession { owner: Some("agent".into()), ..session_in(&cwd, "agent", active) };
+    assert_eq!(in_use(vec![session_in(&cwd, "lead", false)], Vec::new()).await, json!(true));
+    let left = || session_in(&rig.repo, "lead", true);
+    assert_eq!(in_use(vec![left(), agent(false)], Vec::new()).await, json!(false));
+    assert_eq!(in_use(vec![left(), agent(true)], Vec::new()).await, json!(true));
+    assert_eq!(in_use(vec![left()], vec![terminal_in(&cwd, false)]).await, json!(true));
 }
 
 /// An agent that is sent on after its worktree went is refused and told how to go on; it makes no worktree again.

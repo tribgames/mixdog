@@ -81,7 +81,7 @@ pub fn new_task_draft(draft: &mut NewTaskDraft) {
 }
 
 /// The worktree choice of a draft as the host kept it: `confirmLarge` and `fromDefault` only when true, the branch trimmed,
-/// `create` (kept when false) only beside a branch. A value that is not an object is left as it is.
+/// `create` and `newWorktree` (kept when false) only beside a branch. A value that is not an object is left as it is.
 pub fn new_task_worktree(worktree: &mut Value) {
     let Value::Object(record) = worktree else { return };
     // The intent of a launch is kept as it came: its mode, and the name beside the worktree mode.
@@ -104,8 +104,10 @@ pub fn new_task_worktree(worktree: &mut Value) {
     let branch = record.get("branch").and_then(Value::as_str).map(|branch| js_trim(branch).to_owned());
     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
         kept.insert("branch".to_owned(), Value::String(branch));
-        if let Some(create) = record.get("create").filter(|create| create.is_boolean()) {
-            kept.insert("create".to_owned(), create.clone());
+        for flag in ["create", "newWorktree"] {
+            if let Some(given) = record.get(flag).filter(|given| given.is_boolean()) {
+                kept.insert(flag.to_owned(), given.clone());
+            }
         }
     }
     *record = kept;
@@ -144,6 +146,8 @@ mod normalize_inputs {
             (json!({ "confirmLarge": true, "fromDefault": true }), json!({ "confirmLarge": true, "fromDefault": true })),
             (json!({ "branch": "  feature/x \u{a0}", "create": true }), json!({ "branch": "feature/x", "create": true })),
             (json!({ "branch": " b ", "create": false }), json!({ "branch": "b", "create": false })),
+            (json!({ "branch": "b", "newWorktree": false }), json!({ "branch": "b", "newWorktree": false })),
+            (json!({ "newWorktree": true }), json!({})),
             (json!({ "create": true }), json!({})),
         ];
         for (given, kept) in cases {

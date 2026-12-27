@@ -209,6 +209,7 @@ fn send_plan() -> TurnPlan {
         skill_selection: None,
         canonical: false,
         isolated: false,
+        starting: Default::default(),
     }
 }
 
