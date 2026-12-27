@@ -143,7 +143,11 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
   gap: 6px;
   line-height: 24px;
 }
-.pubstats-window [data-small] .pubstats-speed > :not(.pubstats-addons) :is(.pubstats-name > b, .pubstats-name > b > button) {
+.pubstats-window
+  [data-small]
+  .pubstats-speed
+  > :not(.pubstats-addons)
+  :is(.pubstats-name > b, .pubstats-name > b > button) {
   display: block;
   max-width: 100%;
   overflow: hidden;
