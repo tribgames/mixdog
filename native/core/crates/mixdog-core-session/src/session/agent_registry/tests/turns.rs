@@ -114,3 +114,54 @@ async fn an_abort_of_a_running_turn_ends_it_with_the_abort_text() {
     assert_eq!(aborted.lock().unwrap().as_deref(), Some(format!("Session \"{id}\" closed: abortSessionTurn (reason=login-required)").as_str()));
     assert!(!directory.abort_session_turn(&mixdog_core_api::ids::ThreadId::from("sess_none"), "x"));
 }
+
+/// The commands a session has running are shown to its lead, and looked after by the check-ins, as left ones once no turn of the
+/// agent runs.
+#[tokio::test(start_paused = true)]
+async fn an_agents_commands_are_left_only_while_no_turn_of_it_runs() {
+    use mixdog_agent::agent_tool::views::Workers;
+
+    use crate::eventually_on;
+    use crate::session::seams::RunOutcome;
+    use crate::session::tests::idle;
+    use crate::session::tests::turn;
+
+    struct OneJobEach;
+    #[async_trait]
+    impl mixdog_core_run::run_host::progress::WaitedJobs for OneJobEach {
+        fn silence(&self, _: &[String], _: i64) -> Option<mixdog_agent::agent_tool::progress::ToolSilence> {
+            None
+        }
+        async fn commands_of(&self, sessions: &[String]) -> Vec<Vec<String>> {
+            sessions.iter().map(|session| vec![format!("task-1 of {session}")]).collect()
+        }
+    }
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
+    let world = turn_world(Arc::new(move |_| {
+        let gate = gate.clone();
+        Box::pin(async move {
+            gate.notified().await;
+            RunOutcome::Completed(Default::default())
+        })
+    }))
+    .await;
+    let TurnWorld { handle, id, directory, registry, rig, .. } = &world;
+    let threads = Arc::new(crate::session::thread_state::SessionThreads::new(directory.clone()));
+    let workers = super::super::workers::AgentWorkers::new(directory.clone(), threads.clone(), registry.clone(), Arc::new(OneJobEach), rig.clock.clone());
+    let sessions = ["sess_other".to_owned(), id.clone()];
+    let left = async || {
+        let commands = workers.left_commands(&sessions).await;
+        assert_eq!(commands[0], ["task-1 of sess_other"]);
+        (commands[1].len(), world._srig.wakes.agent_left(&handle.id))
+    };
+    assert_eq!(left().await, (1, false), "a person's own session");
+    ThreadState::patch_header(&*threads, &handle.id, obj(json!({ "owner": "agent" })), Vec::new()).await.expect("the header patch");
+    assert_eq!(left().await, (1, true));
+    turn(handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_some().then_some(())).await;
+    assert_eq!(left().await, (0, false), "its turn looks after them");
+    release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(handle).then_some(())).await;
+    assert_eq!(left().await, (1, true));
+}

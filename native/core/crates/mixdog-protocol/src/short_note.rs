@@ -205,8 +205,13 @@ fn check_in(note: &Envelope) -> Option<String> {
         return Some(element("task", &attributes.concat(), &body));
     }
     let working = if note.result.contains(" Its processes are active: ") { " Its processes are active: it works or runs in an endless loop." } else { "" };
+    let left = if note.result.contains(" You ended your turn while it runs: ") {
+        " You ended your turn while it runs: if it only waits for something that has happened or is no longer needed, cancel it."
+    } else {
+        ""
+    };
     let mut body = format!(
-        "Check-in, not its end.{working} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn without writing to the user. If another session waits for its result, send that first (session tool, action \"report\").{next}"
+        "Check-in, not its end.{working}{left} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn without writing to the user. If another session waits for its result, send that first (session tool, action \"report\").{next}"
     );
     if let Some((_, others)) = note.result.split_once("Other background shells without output:\n") {
         body.push_str(&format!("\nAlso silent:\n{}", short_rows(others)));
@@ -236,13 +241,22 @@ pub fn short_shown_result(text: &str, code: &str) -> Option<String> {
 
 /// `lines` with the task each one opens with (`- <id> …`) by its short id, a longer one where two of them share it.
 fn short_rows(lines: &str) -> String {
-    let id = |line: &'_ str| line.strip_prefix("- ").map(|rest| rest.split(' ').next().unwrap_or_default().to_owned()).filter(|id| whole_id(id).is_some());
-    let ids: std::collections::HashSet<String> = lines.split('\n').filter_map(id).collect();
+    short_opening(lines, &["- "])
+}
+
+/// [`short_rows`] for lines whose id follows one of `leads`.
+fn short_opening(lines: &str, leads: &[&str]) -> String {
+    let id = |line: &'_ str| {
+        let (lead, rest) = leads.iter().find_map(|lead| Some((lead.len(), line.strip_prefix(lead)?)))?;
+        let own = rest.split(' ').next().unwrap_or_default();
+        whole_id(own).is_some().then(|| (lead, own.to_owned()))
+    };
+    let ids: std::collections::HashSet<String> = lines.split('\n').filter_map(id).map(|(_, own)| own).collect();
     let shown = |own: &str| {
         let short = short_id(own);
         if ids.iter().any(|other| other != own && short_id(other) == short) { whole_id(own).unwrap_or(short) } else { short }
     };
-    let row = |line: &str| id(line).map_or_else(|| line.to_owned(), |own| format!("- {}{}", shown(&own), &line[2 + own.len()..]));
+    let row = |line: &str| id(line).map_or_else(|| line.to_owned(), |(lead, own)| format!("{}{}{}", &line[..lead], shown(&own), &line[lead + own.len()..]));
     lines.split('\n').map(row).collect::<Vec<_>>().join("\n")
 }
 
@@ -466,6 +480,10 @@ fn session_words(note: &str) -> (&'static str, &str) {
     ("", note)
 }
 
+/// What names a command an idle agent still has running, ahead of its task's id: under the agent's row, and in its own card.
+/// The apps skip both as they skip the agent's own row and the head of its card.
+const AGENT_COMMAND: [&str; 2] = ["  - command ", "notification: command "];
+
 fn agent(text: &str) -> Option<String> {
     let (head, body) = text.split_once("\n\n").map_or((text, None), |(head, body)| (head, Some(body)));
     let lines: Vec<&str> = head.split('\n').collect();
@@ -477,7 +495,8 @@ fn agent(text: &str) -> Option<String> {
                 format!("- {}  {} {}{}", part(3), part(1), part(2), part(4))
             })
         };
-        return Some(text.split('\n').map(|line| row(&line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n"));
+        let rows = text.split('\n').map(|line| row(&line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n");
+        return Some(short_opening(&rows, &AGENT_COMMAND));
     }
     let (fields, other) = fields(&lines[1..]);
     let get = |name: &str| field(&fields, name);
@@ -487,8 +506,11 @@ fn agent(text: &str) -> Option<String> {
     });
     let task = lines[0].strip_prefix("agent task: ");
     let named = target.or(get("tag")).filter(|tag| *tag != "-").or(session).or(get("sessionId")).or(task).or(get("task_id"))?;
-    let mut said = vec!["type", "target", "tag", "status", "notification", "reused", "respawned", "resumed", "note", "queueDepth"];
-    let known = |said: &[&str]| fields.iter().filter(|(key, _)| !said.contains(key)).map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>();
+    let mut said = vec!["type", "target", "tag", "status", "reused", "respawned", "resumed", "note", "queueDepth"];
+    let known = |said: &[&str]| {
+        let told = fields.iter().filter(|(key, value)| !said.contains(key) && (*key, *value) != ("notification", "on completion"));
+        told.map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>()
+    };
     let (words, more) = get("note").map_or(("", ""), session_words);
     let words = if words.is_empty() && get("resumed").is_some() { " again (session resumed, prior context kept)" } else { words };
     let more = if more.is_empty() { String::new() } else { format!(" — {more}") };
@@ -515,7 +537,7 @@ fn agent(text: &str) -> Option<String> {
         out.extend(known(&said));
     }
     out.extend(other.into_iter().map(str::to_owned));
-    let head = out.join("\n");
+    let head = short_opening(&out.join("\n"), &AGENT_COMMAND);
     Some(body.map_or(head.clone(), |body| format!("{head}\n\n{body}")))
 }
 

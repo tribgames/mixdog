@@ -157,6 +157,11 @@ impl AgentLeads for ThreadCallers {
         }
         false
     }
+
+    async fn name(&self, agent: &ThreadId) -> String {
+        let header = self.header(agent).await.ok().flatten().unwrap_or_default();
+        Some(text(&header, "agentTag")).filter(|tag| !tag.is_empty()).unwrap_or(agent.as_str()).to_owned()
+    }
 }
 
 #[async_trait]

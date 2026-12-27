@@ -234,6 +234,13 @@ pub struct Survivors {
     pub reachable: bool,
 }
 
+/// [`Survivors`] and the pid and name of each of the processes that can be named.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LeftBehind {
+    pub survivors: Survivors,
+    pub processes: Vec<(u32, String)>,
+}
+
 /// Observation of the processes a finished command left behind (`lib/shell-descendants.mjs`),
 /// provided by the process layer, which owns the process table.
 #[async_trait::async_trait]
@@ -245,6 +252,15 @@ pub trait SurvivorWatch: Send + Sync {
     async fn wait_gone(&self, handle: &ProcessHandle, abort: &CancellationToken) -> bool;
     /// Terminates them; `true` when a re-observation found every one gone.
     async fn kill(&self, handle: &ProcessHandle) -> bool;
+    /// Whether [`Self::left`] has to look at the finished command `handle`. Never blocks.
+    fn may_have_left(&self, _handle: &ProcessHandle) -> bool {
+        true
+    }
+    /// What each of the finished commands `handles` left running ([`Self::survivors`]) with its processes, all from one look.
+    /// Blocking.
+    fn left(&self, handles: &[ProcessHandle]) -> Vec<Option<LeftBehind>> {
+        handles.iter().map(|handle| Some(LeftBehind { survivors: self.survivors(handle)?, processes: Vec::new() })).collect()
+    }
     /// What the processes of each of the running commands `handles` used since it started; `None` where it cannot be told.
     /// Blocking.
     fn used(&self, handles: &[ProcessHandle]) -> Vec<Option<TreeUse>> {
@@ -267,6 +283,16 @@ impl SurvivorWatch for mixdog_spawn::survivors::ProcessSurvivors {
 
     async fn kill(&self, handle: &ProcessHandle) -> bool {
         mixdog_spawn::survivors::ProcessSurvivors::kill(self, handle).await
+    }
+
+    fn may_have_left(&self, handle: &ProcessHandle) -> bool {
+        mixdog_spawn::survivors::ProcessSurvivors::may_have_left(self, handle)
+    }
+
+    fn left(&self, handles: &[ProcessHandle]) -> Vec<Option<LeftBehind>> {
+        let left = mixdog_spawn::survivors::ProcessSurvivors::left(self, handles);
+        let left = left.into_iter().map(|left| left.map(|(report, processes)| LeftBehind { survivors: Survivors { reachable: report.reachable }, processes }));
+        left.collect()
     }
 
     fn used(&self, handles: &[ProcessHandle]) -> Vec<Option<TreeUse>> {
@@ -917,7 +943,7 @@ mod tests {
                 ("note", job.notification("[stdout]\nok\n")),
                 ("survivors", job.survivors_notification()),
                 ("card", job.notice_card("completed").to_string()),
-                ("check-in", job.check_in_notification(60_000, false, &[], 60_000)),
+                ("check-in", job.check_in_notification(60_000, false, true, &[], 60_000)),
                 ("task read", job.render(false, None)),
             ] {
                 assert!(!text.contains("hunter2") && !text.contains("swordfish"), "{lead} {what}: {text}");
@@ -1518,7 +1544,7 @@ mod tests {
             // `track_survivors` replaces the same-id registry row with a running survivor job.
             orig.state().finished = true;
             runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
-            let (tracked, _) = runtime.track_survivors(&orig).expect("survivor successor registered");
+            let tracked = runtime.track_survivors(&orig);
             assert_ne!(tracked.incarnation, orig.incarnation);
             let row = runtime.config.tasks.get(id).unwrap();
             assert_eq!(row.status, SpawnStatus::Running);
@@ -1602,7 +1628,7 @@ mod tests {
             assert!(found.is_settled());
 
             resume_tx.send(()).unwrap();
-            let (tracked, _) = join.await.unwrap().expect("survivors tracked");
+            let tracked = join.await.unwrap();
             assert!(Arc::ptr_eq(&found, &tracked));
             // Let the `shell-survivors` watcher run its early-return path too.
             runtime.watch_survivors(&tracked);
@@ -1641,7 +1667,7 @@ mod tests {
             assert!(runtime.cancel_survivors_intent(&found));
 
             resume_tx.send(()).unwrap();
-            let (tracked, _) = join.await.unwrap().expect("survivors tracked");
+            let tracked = join.await.unwrap();
             assert!(Arc::ptr_eq(&found, &tracked));
 
             let row = runtime.config.tasks.get(id).expect("row present");
@@ -1818,7 +1844,7 @@ mod tests {
 
         // 1. Delayed `ExecRuntime::release(&orig)` and stale `ShellControl::release(id)` must leave the same-id survivor successor intact.
         let orig1 = make_orig("same-id-rel");
-        let (tracked1, _) = runtime.track_survivors(&orig1).expect("survivors tracked");
+        let tracked1 = runtime.track_survivors(&orig1);
         runtime.release(&orig1);
         control.release(&orig1.id);
         let live1 = runtime.get(&ThreadId::from("t1"), &orig1.id).expect("successor must survive old release");
@@ -1835,7 +1861,7 @@ mod tests {
             tokio::time::Instant::now(),
             |_| {},
             || {
-                let (tracked2, _) = runtime.track_survivors(&orig2).expect("survivors tracked");
+                let tracked2 = runtime.track_survivors(&orig2);
                 *tracked2_slot.lock().unwrap() = Some(tracked2);
             },
         );
@@ -1903,16 +1929,14 @@ mod tests {
 
         // Case 1: predecessor row still in TaskRegistry when successor is cancelled and clock advances before replace_tracked runs.
         let (orig1, _) = make_orig("install-gap-1");
-        let (tracked1, _) = runtime
-            .track_survivors_after_install(&orig1, || {
-                let pending = runtime.get_by_id(&orig1.id).expect("successor inserted before row installation");
-                assert!(runtime.cancel_survivors_intent(&pending));
-                let expired_wall = 10_000 + RETENTION_MS + 10;
-                clock.store(expired_wall, Ordering::SeqCst);
-                runtime.purge_expired(expired_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS + 10));
-                assert!(runtime.get_by_id(&orig1.id).is_some(), "purge must not drop uninstalled successor");
-            })
-            .expect("survivors tracked");
+        let tracked1 = runtime.track_survivors_after_install(&orig1, || {
+            let pending = runtime.get_by_id(&orig1.id).expect("successor inserted before row installation");
+            assert!(runtime.cancel_survivors_intent(&pending));
+            let expired_wall = 10_000 + RETENTION_MS + 10;
+            clock.store(expired_wall, Ordering::SeqCst);
+            runtime.purge_expired(expired_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS + 10));
+            assert!(runtime.get_by_id(&orig1.id).is_some(), "purge must not drop uninstalled successor");
+        });
 
         let row1 = runtime.config.tasks.get(&orig1.id).expect("held row installed");
         assert_eq!(row1.status, SpawnStatus::Cancelled);
@@ -1930,18 +1954,16 @@ mod tests {
         // Case 2: predecessor row already expired out of TaskRegistry before replace_tracked runs.
         clock.store(10_000, Ordering::SeqCst);
         let (orig2, orig2_inc) = make_orig("install-gap-2");
-        let (tracked2, _) = runtime
-            .track_survivors_after_install(&orig2, || {
-                let pending = runtime.get_by_id(&orig2.id).expect("successor inserted before row installation");
-                assert!(runtime.cancel_survivors_intent(&pending));
-                let expired_wall = 10_000 + RETENTION_MS + 10;
-                clock.store(expired_wall, Ordering::SeqCst);
-                assert!(runtime.config.tasks.release_expired_tracked(&orig2.id, orig2_inc));
-                assert!(runtime.config.tasks.get(&orig2.id).is_none());
-                runtime.purge_expired(expired_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS + 10));
-                assert!(runtime.get_by_id(&orig2.id).is_some(), "purge must not drop uninstalled successor even after predecessor expired");
-            })
-            .expect("survivors tracked");
+        let tracked2 = runtime.track_survivors_after_install(&orig2, || {
+            let pending = runtime.get_by_id(&orig2.id).expect("successor inserted before row installation");
+            assert!(runtime.cancel_survivors_intent(&pending));
+            let expired_wall = 10_000 + RETENTION_MS + 10;
+            clock.store(expired_wall, Ordering::SeqCst);
+            assert!(runtime.config.tasks.release_expired_tracked(&orig2.id, orig2_inc));
+            assert!(runtime.config.tasks.get(&orig2.id).is_none());
+            runtime.purge_expired(expired_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS + 10));
+            assert!(runtime.get_by_id(&orig2.id).is_some(), "purge must not drop uninstalled successor even after predecessor expired");
+        });
 
         let row2 = runtime.config.tasks.get(&orig2.id).expect("held row installed");
         assert_eq!(row2.status, SpawnStatus::Cancelled);

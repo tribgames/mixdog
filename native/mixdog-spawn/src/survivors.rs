@@ -24,6 +24,14 @@ pub struct SurvivorReport {
     pub reachable: bool,
 }
 
+fn report(seen: Seen) -> Option<SurvivorReport> {
+    match seen {
+        Seen::Running { reachable } => Some(SurvivorReport { reachable }),
+        Seen::Unknown => Some(SurvivorReport { reachable: false }),
+        Seen::Gone => None,
+    }
+}
+
 /// Survivor observation over one [`LocalProcessManager`]; cheap to clone.
 #[derive(Clone)]
 pub struct ProcessSurvivors {
@@ -44,11 +52,25 @@ impl ProcessSurvivors {
         if !root_ended || !containment.watchable() {
             return None;
         }
-        match containment.observe() {
-            Seen::Running { reachable } => Some(SurvivorReport { reachable }),
-            Seen::Unknown => Some(SurvivorReport { reachable: false }),
-            Seen::Gone => None,
-        }
+        report(containment.observe())
+    }
+
+    /// Whether [`Self::left`] has to look at `handle`'s command: `false` when it left nothing, as far as that is known without a
+    /// look. Never blocks.
+    pub fn may_have_left(&self, handle: &ProcessHandle) -> bool {
+        self.ended(handle).is_some_and(|containment| !containment.known_gone())
+    }
+
+    fn ended(&self, handle: &ProcessHandle) -> Option<std::sync::Arc<Containment>> {
+        self.manager.survivor_containment(handle).filter(|(containment, ended)| *ended && containment.watchable()).map(|(containment, _)| containment)
+    }
+
+    /// What [`Self::survivors`] tells of each of `handles`, with the pid and name of each survivor that can be named, in no
+    /// more detail than the system tells of it. All are looked at at once: on Linux and macOS over one read of the process
+    /// table. Blocking.
+    pub fn left(&self, handles: &[ProcessHandle]) -> Vec<Option<(SurvivorReport, Vec<(u32, String)>)>> {
+        let trees: Vec<_> = handles.iter().map(|handle| self.ended(handle)).collect();
+        Containment::left(&trees).into_iter().map(|(seen, named)| Some((report(seen)?, named))).collect()
     }
 
     /// `waitForShellDescendants`: `true` when the last survivor has ended (at once if none is left, or

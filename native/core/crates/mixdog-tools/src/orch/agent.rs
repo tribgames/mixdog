@@ -51,6 +51,8 @@ pub struct WorkerRow {
     pub active: bool,
     /// Sort stamp (epoch ms or ISO-8601) for the inactive tail.
     pub stamp: String,
+    /// The background commands it still has running although it is idle, each its task's id and what it does.
+    pub commands: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -109,6 +111,8 @@ pub struct TaskView {
     pub elapsed: Option<String>,
     pub error: Option<String>,
     pub result: Option<TaskResult>,
+    /// The background commands its agent still has running although it is idle ([`WorkerRow::commands`]).
+    pub commands: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -290,7 +294,8 @@ fn worker_line(w: &WorkerRow) -> String {
     let silence = if silence.is_empty() { String::new() } else { format!("  tool_silent_for: {silence}") };
     let hung = one_line(w.hung_diagnostic.as_deref().unwrap_or_default());
     let hung = if hung.is_empty() { String::new() } else { format!("  ! {hung}") };
-    format!("- {}  {status}{stage}{summary}{silence}{hung}", w.tag)
+    let commands: String = w.commands.iter().map(|command| format!("\n  - command {command}")).collect();
+    format!("- {}  {status}{stage}{summary}{silence}{hung}{commands}", w.tag)
 }
 
 fn job_line(j: &JobRow) -> String {
@@ -324,13 +329,13 @@ fn inactive_section<T>(label: &str, rows: &[&T], render: fn(&T) -> String, tag_o
     out
 }
 
-/// The roster: active workers and running tasks in full; idle/closed workers and finished tasks
-/// as counts with a bounded tail.
+/// The roster: active workers, idle ones that left a command running, and running tasks in full; the other idle/closed workers
+/// and finished tasks as counts with a bounded tail.
 pub fn render_roster(workers: &[WorkerRow], jobs: &[JobRow], filter: &str) -> String {
     let mut lines = vec![format!("agents: {} · tasks: {}", workers.len(), jobs.len())];
-    lines.extend(workers.iter().filter(|w| w.active).map(worker_line));
+    let (full, idle): (Vec<&WorkerRow>, Vec<&WorkerRow>) = workers.iter().partition(|w| w.active || !w.commands.is_empty());
+    lines.extend(full.into_iter().map(worker_line));
     lines.extend(jobs.iter().filter(|j| !j.finished).map(job_line));
-    let idle: Vec<&WorkerRow> = workers.iter().filter(|w| !w.active).collect();
     lines.extend(inactive_section("idle/closed agents", &idle, worker_line, |w| w.tag.clone(), |w| w.stamp.as_str(), filter));
     let done: Vec<&JobRow> = jobs.iter().filter(|j| j.finished).collect();
     lines.extend(inactive_section(
@@ -459,6 +464,7 @@ pub fn render_task(v: &TaskView, include_diagnostics: bool) -> String {
     }
     if !is_start_ack {
         lines.extend(task_diagnostic_lines(v));
+        lines.extend(v.commands.iter().map(|command| format!("notification: command {command}")));
     }
     if let Some(error) = v.error.as_deref().filter(|s| !s.is_empty()) {
         lines.push(format!("error: {error}"));
@@ -700,6 +706,29 @@ impl Tool for AgentTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn worker(tag: &str, status: &str, active: bool, stamp: &str) -> WorkerRow {
+        WorkerRow { tag: tag.into(), status: Some(status.into()), active, stamp: stamp.into(), ..WorkerRow::default() }
+    }
+
+    /// An idle agent that left a command running is listed in full with it, however many newer idle ones there are; its card names
+    /// the command too, a start's answer never.
+    #[test]
+    fn an_idle_agent_is_shown_with_the_commands_it_left_running() {
+        let command = "task-1 running 1h, no output for 58m: poll".to_owned();
+        let mut workers: Vec<WorkerRow> = (0..6).map(|at| worker(&format!("w{at}"), "idle", false, &format!("{}", at + 10))).collect();
+        workers.push(WorkerRow { commands: vec![command.clone()], ..worker("left", "idle", false, "1") });
+        let roster = render_roster(&workers, &[], "");
+        assert!(
+            roster
+                .starts_with("agents: 7 · tasks: 0\n- left  idle\n  - command task-1 running 1h, no output for 58m: poll\n- idle/closed agents: 6 (latest 5;"),
+            "{roster}"
+        );
+        let view =
+            TaskView { task_id: "t9".into(), kind: Some("spawn".into()), status: Some("completed".into()), commands: vec![command], ..TaskView::default() };
+        assert!(render_task(&view, true).contains("\nnotification: command task-1 running 1h, no output for 58m: poll"));
+        assert!(!render_task(&TaskView { status: Some("running".into()), ..view }, false).contains("command task-1"));
+    }
 
     #[test]
     fn a_finished_task_renders_its_final_answer() {
