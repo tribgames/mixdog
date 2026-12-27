@@ -123,7 +123,7 @@ function startRun(now: number, itemId: string): void {
   setTranscriptScrollEventSink((event) => {
     if (!run) return;
     run.scroll[event] = (run.scroll[event] ?? 0) + 1;
-    if (event === 'end-pin' || event === 'core-scroll' || event === 'reading-anchor') frameScrollWrites += 1;
+    if (event === 'end-pin' || event === 'reading-anchor') frameScrollWrites += 1;
   });
   observePerformance();
   if (!frame) frame = requestAnimationFrame(sample);

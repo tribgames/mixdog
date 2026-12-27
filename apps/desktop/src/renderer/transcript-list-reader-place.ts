@@ -328,25 +328,17 @@ export function readerRows(viewport: Element): { from: number; to: number } | nu
   return views.get(viewport)?.() ?? null;
 }
 
-/** The row each list put its reader on, by the list's virtualizer: the place names that row's top. */
-const placedRows = new WeakMap<object, unknown>();
-
-/** The list of `instance` put its reader on the row `key`. */
-export function noteReaderPlaced(instance: object, key: unknown): void {
-  placedRows.set(instance, key);
-}
-
-/** Whether `item` is the row the list put its reader on and still crosses the top of the view at `top`: its size
- *  settling (a body that was not ready when the reader was put there) then moves what is under it, never its top.
- *  Once the reader has moved off the row it is a row like any other. */
+/** Whether `item` is the row the list put its reader on (`placedRow`) and still crosses the top of the view at `top`:
+ *  its size settling (a body that was not ready when the reader was put there) then moves what is under it, never its
+ *  top. Once the reader has moved off the row it is a row like any other. */
 export function holdsReaderTop(
-  instance: object,
+  placedRow: MutableRefObject<unknown>,
   item: { key: unknown; start: number; end: number },
   top: number
 ): boolean {
-  if (placedRows.get(instance) !== item.key) return false;
+  if (placedRow.current !== item.key) return false;
   if (item.start <= top && item.end > top) return true;
-  placedRows.delete(instance);
+  placedRow.current = undefined;
   return false;
 }
 
@@ -375,6 +367,7 @@ export function useFlowReaderPlace({
   viewport,
   rowsRef,
   hostRef,
+  placedRowRef,
   deviation,
   syncDockInset,
   painted,
@@ -384,6 +377,8 @@ export function useFlowReaderPlace({
   viewport: { readonly current: HTMLDivElement | null };
   rowsRef: MutableRefObject<readonly TranscriptRowModel[]>;
   hostRef: MutableRefObject<FlowReaderHost>;
+  /** Takes the key of the row the reader is put on: the place names that row's top. */
+  placedRowRef: MutableRefObject<unknown>;
   deviation: { amount(): number };
   syncDockInset: () => boolean;
   /** The rows the list paints; without it every row does. */
@@ -549,7 +544,7 @@ export function useFlowReaderPlace({
     syncDockInset();
     const landedTop = host.landReaderPlace(index, row.key, place.top, place.find);
     if (landedTop !== null) {
-      noteReaderPlaced(hostRef, row.key);
+      placedRowRef.current = row.key;
       keep(pane, sessionKey, {
         place: { ...place, key: String(row.key), top: landedTop },
         pending: false,
@@ -559,7 +554,7 @@ export function useFlowReaderPlace({
     }
     keep(pane, sessionKey, { place: { ...place, key: String(row.key) }, pending: true });
     return false;
-  }, [active, hostRef, pane, placeRow, rowsRef, sessionKey, syncDockInset, viewport]);
+  }, [active, hostRef, pane, placedRowRef, placeRow, rowsRef, sessionKey, syncDockInset, viewport]);
 
   const settleOwedPlace = useCallback((): void => {
     const entry = kept(pane, sessionKey);

@@ -13,11 +13,11 @@ import {
 import { memo, type ReactNode } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { HeightSeat } from './transcript-height-motion';
-import { stepsWide } from './transcript-row-estimates';
+import { dividesThread, isTurnPart, leadsBand, stepsWide } from './transcript-row-estimates';
 import { transcriptRowVariant } from './transcript-list-estimates';
 import { drawsSame } from './transcript-list-row-equality';
 import { paintsNothing, type TranscriptRowNodes } from './transcript-list-row-nodes';
-import { BandDividerContext, isCompactionDivider, isThreadDivider } from './transcript-primitives';
+import { BandDividerContext, isCompactionDivider } from './transcript-primitives';
 import type { TranscriptRowModel } from './transcript-rows';
 import { followsWithin, isInside, type WorkSign, workSign } from './turn-fold';
 
@@ -51,7 +51,7 @@ export const ROW_STEP_ATTRIBUTES = [
 
 /** How a row sits against its neighbours: whether it paints, and the gaps and
  *  bands the stylesheet keys off (12-transcript.css). */
-export function rowSteps(
+function rowSteps(
   row: TranscriptRowModel,
   index: number,
   rows: readonly TranscriptRowModel[],
@@ -68,17 +68,14 @@ export function rowSteps(
   const previous = blank ? undefined : before?._tag;
   // The live band under a reply part or tool card is the same 40px status
   // slot as the completion footer that replaces it (12-transcript.css): the
-  // row above it takes no step, the band leads in itself.
-  const leadsBand = (tag: TranscriptRowModel['_tag'] | undefined) =>
-    tag === 'AssistantPart' || tag === 'ToolActivity' || tag === 'TurnWork';
-  const part = (tag: TranscriptRowModel['_tag'] | undefined) => leadsBand(tag) || tag === 'Error';
+  // row above it takes no step, the band leads in itself (`leadsBand`).
   // A turn's end standing on its own (no reply to close) or the error that ended it takes the band's place: it has the
   // band's height wherever the band stood (data-band-seat) and leads in as the band did, so the band going for it moves
   // nothing.
   const endsTurn = (row._tag === 'AssistantPart' && row.item.kind === 'turndone') || row._tag === 'Error';
   // A divider takes the band's place the same way, whether the band then goes on under it or not.
-  const divides = row._tag === 'AssistantPart' && isThreadDivider(row.item);
-  const dividedAbove = !blank && before?._tag === 'AssistantPart' && isThreadDivider(before.item);
+  const divides = dividesThread(row);
+  const dividedAbove = !blank && dividesThread(before);
   const seated = endsTurn || divides;
   // The line of a turn's work stands where the band stood when that work began, and a group under a divider where the
   // band went into it.
@@ -103,7 +100,7 @@ export function rowSteps(
       ? String(before.item.id ?? before.key)
       : '';
   const rest = row._tag === 'BandRest';
-  const stepBefore = !dividerStep && !bandLead && !rest && row._tag !== 'TurnGap' && part(previous);
+  const stepBefore = !dividerStep && !bandLead && !rest && row._tag !== 'TurnGap' && isTurnPart(previous);
   // A message sent while the turn runs stands under the turn's rows so far, and the turn's answer lands above it: the
   // row it stands under has not ended its turn.
   const opened = next?._tag === 'TurnGap' ? rows[rowNodes.paintedBelow(nextIndex)] : undefined;
@@ -111,7 +108,7 @@ export function rowSteps(
   const turnEnd =
     !blank &&
     !rest &&
-    !part(row._tag) &&
+    !isTurnPart(row._tag) &&
     !(row._tag === 'UserMessage' && row.item.pending === true) &&
     (!next || (next._tag === 'TurnGap' && !sentMeanwhile));
   // A turn's changed-files card closes its stack: a row after it in the same

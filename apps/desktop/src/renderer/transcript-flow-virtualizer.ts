@@ -133,7 +133,6 @@ export class TranscriptFlowModel {
   /** Each row's size once whatever eases in it has landed, as taken last; rows from `sizesFrom` on are taken again. */
   private readonly sizes = new TranscriptRowSums();
   private sizesFrom = 0;
-  private cachedMeasurements: TranscriptVirtualMeasurement[] | null = null;
   private indexByKey = new Map<unknown, number>();
   private keyIndexDirty = true;
   /** Rows easing their height (transcript-height-motion.tsx): what each paints this frame less the size it lands at,
@@ -153,7 +152,6 @@ export class TranscriptFlowModel {
   /** Sizes from row `index` on are taken again. */
   private staleFrom(index: number): void {
     this.sizesFrom = Math.min(this.sizesFrom, index);
-    this.cachedMeasurements = null;
   }
 
   setRows(rows: readonly TranscriptRowModel[], estimateRow: TranscriptRowEstimate): void {
@@ -235,7 +233,6 @@ export class TranscriptFlowModel {
     if (prev !== undefined && Math.abs(prev - next) < 0.01) return false;
     if (prev !== undefined && Math.abs(prev - next) > 50) noteScrollJumpEvent('row-height', key, prev, next);
     this.measured.set(key, next);
-    this.cachedMeasurements = null;
     const index = this.indexOfKey(key);
     if (index >= 0 && index < this.sizesFrom) this.sizes.set(index, next);
     return true;
@@ -251,7 +248,6 @@ export class TranscriptFlowModel {
     if (Math.abs(delta) < 0.01) this.easing.delete(key);
     else this.easing.set(key, delta);
     this.easingAt = null;
-    this.cachedMeasurements = null;
     return true;
   }
 
@@ -259,7 +255,6 @@ export class TranscriptFlowModel {
   clearEasing(key: unknown): boolean {
     if (!this.easing.delete(key)) return false;
     this.easingAt = null;
-    this.cachedMeasurements = null;
     return true;
   }
 
@@ -331,7 +326,6 @@ export class TranscriptFlowModel {
     this.sizes.truncate(this.sizesFrom);
     while (this.sizes.count < n) this.sizes.push(this.landingSizeAt(this.sizes.count));
     this.sizesFrom = n;
-    this.cachedMeasurements = null;
   }
 
   rowStart(index: number): number {
@@ -394,8 +388,6 @@ export class TranscriptFlowModel {
   }
 
   getMeasurements(): TranscriptVirtualMeasurement[] {
-    this.ensureSizes();
-    if (this.cachedMeasurements) return this.cachedMeasurements;
     const n = this.rows.length;
     const items: TranscriptVirtualMeasurement[] = new Array(n);
     let start = 0;
@@ -410,7 +402,6 @@ export class TranscriptFlowModel {
       };
       start += size;
     }
-    this.cachedMeasurements = items;
     return items;
   }
 

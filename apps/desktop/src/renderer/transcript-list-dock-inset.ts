@@ -19,12 +19,6 @@ export function transcriptDockInset(viewport: HTMLElement): number {
   return Number.parseFloat(viewport.style.getPropertyValue(TRANSCRIPT_DOCK_INSET)) || 0;
 }
 
-/** Legacy fallback: difference between viewport bottom and shell bottom when no
- *  direct `.composer-region` sibling is present. */
-export function dockInset(viewport: { bottom: number }, shell: { bottom: number }): number {
-  return Math.max(0, Math.round(viewport.bottom - shell.bottom));
-}
-
 /** Direct dock footprint covering the bottom of `viewport`: the `.composer-region`
  *  height plus any keyboard overhang (`viewport.bottom - conversation.bottom`),
  *  rounded to device pixels. Falls back to `viewport.bottom - shell.bottom`
@@ -42,7 +36,7 @@ export function measureDockInset(viewport: HTMLElement, shell: HTMLElement): num
   }
   const shellBox = shell.getBoundingClientRect();
   if (shellBox.width === 0 || shellBox.height === 0) return -1;
-  return dockInset(viewport.getBoundingClientRect(), shellBox);
+  return Math.max(0, Math.round(viewport.getBoundingClientRect().bottom - shellBox.bottom));
 }
 
 /** Whether `viewport`'s recorded `--transcript-dock-inset` agrees with its
