@@ -750,6 +750,23 @@ async fn a_report_under_way_at_leaving_counts_as_told_and_its_failure_holds_noth
 }
 
 #[tokio::test]
+async fn what_no_quiet_moment_comes_for_is_done_beside_the_tasks() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    assert!(rig.stored("share:ctl:measured").is_empty());
+    rig.house.overdue().await.unwrap();
+    assert_eq!(rig.stored("share:ctl:measured").len(), 1, "the code of the week before");
+    rig.request("a").await;
+    let before = rig.stored("share:ctl:state");
+    rig.clock.fetch_add(HOUR + 9 * MINUTE, Ordering::Relaxed);
+    rig.house.overdue().await.unwrap();
+    assert_eq!(rig.stored("share:ctl:state"), before, "a quiet moment may still come");
+    rig.clock.fetch_add(MINUTE, Ordering::Relaxed);
+    rig.house.overdue().await.unwrap();
+    assert_ne!(rig.stored("share:ctl:state"), before, "what agents wrote since is noted");
+}
+
+#[tokio::test]
 async fn a_report_that_failed_before_leaving_is_told_again() {
     let rig = Rig::new("http://stats");
     worked(&[NOON - 2 * DAY]);

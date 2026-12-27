@@ -67,6 +67,8 @@ const HOUR: i64 = 60 * MINUTE;
 const SETTLED: i64 = 10 * MINUTE;
 /// The open day is told again, and what agents wrote is noted, after this long at the earliest.
 const EVERY: i64 = HOUR;
+/// What is due waits this long for a quiet moment. A PC whose tasks never pause has none.
+const PATIENCE: i64 = 10 * MINUTE;
 /// The report of a closed day goes out at a random time this long after the day was summed.
 const SPREAD: i64 = 6 * HOUR;
 /// The first wait after a failure; each further one doubles it, up to 32 times.
@@ -418,7 +420,7 @@ impl House {
     }
 
     /// Looks for what is due, never while the app starts: the reports whether tasks run or not, all that looks at code or closes
-    /// days at quiet moments.
+    /// days at a quiet moment where one comes in time.
     pub fn register(self: Arc<Self>, schedule: &Arc<MaintenanceSchedule>) {
         const AFTER_START: Duration = Duration::from_secs(300);
         let house = self.clone();
@@ -441,17 +443,35 @@ impl House {
             async move { house.tell().await }.boxed()
         };
         schedule.register_task("shared-stats-open-day", Arc::new(tell), options(false, Duration::ZERO), now);
+        let house = self.clone();
         let tick = move || {
-            let house = self.clone();
+            let house = house.clone();
             async move { house.tick().await }.boxed()
         };
         schedule.register_task("shared-stats", Arc::new(tick), options(true, AFTER_START), now);
+        let overdue = move || {
+            let house = self.clone();
+            async move { house.overdue().await }.boxed()
+        };
+        let after = AFTER_START + Duration::from_millis(PATIENCE as u64);
+        schedule.register_task("shared-stats-overdue", Arc::new(overdue), options(false, after), now);
+    }
+
+    /// What no quiet moment came for in time, beside the tasks that run and whatever starts: all of it is work in the background.
+    pub async fn overdue(&self) -> Result<(), Failed> {
+        let now = (self.now)();
+        if !self.offered() || rests(&self.rest, now) || rests(&self.rest, now - PATIENCE) {
+            return Ok(());
+        }
+        self.rest.store(now + RETRY, Ordering::Relaxed);
+        self.code.begin();
+        self.round(now).await
     }
 
     /// What is due, at a quiet moment: a round an hour, and one when a day has ended. A task that starts ends it; the rest is done
     /// at the next quiet moment.
     pub async fn tick(&self) -> Result<(), Failed> {
-        let now = (self.now)();
+        let (now, due) = ((self.now)(), self.rest.load(Ordering::Relaxed));
         if !self.offered() || rests(&self.rest, now) {
             return Ok(());
         }
@@ -467,7 +487,7 @@ impl House {
             }
         };
         if stop.is_cancelled() {
-            self.rest.store(0, Ordering::Relaxed);
+            self.rest.store(due, Ordering::Relaxed);
             return Ok(());
         }
         done

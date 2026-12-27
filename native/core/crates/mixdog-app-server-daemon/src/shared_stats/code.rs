@@ -2,7 +2,8 @@
 //! turns (`mixdog-core-review`), which hold the patches of the agents' own file tools and nothing a shell command or the person
 //! changed; what stands, from the blobs of those files at the committed state. Of a line only a short hash is kept.
 //!
-//! All of it runs at quiet moments. A project's files are never read, and a repository on a network drive is left alone.
+//! All of it runs in the background, at a quiet moment where one comes in time. A project's files are never read, and a repository
+//! on a network drive is left alone.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
