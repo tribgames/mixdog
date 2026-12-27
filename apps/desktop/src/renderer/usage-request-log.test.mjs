@@ -150,7 +150,7 @@ test('the request log tab lists requests with every column', async (context) => 
   assert.deepEqual(asked[0], { view: 'hour', limit: 50 });
   assert.deepEqual(
     [...document.querySelectorAll('.request-log-table thead th')].map((node) => node.textContent),
-    ['Time', 'Session', 'Model', 'Tokens', 'Cost', 'Time taken', 'Status'].map((label) => t(label))
+    ['Time', 'Session', 'Model', 'Tokens', 'API value', 'Time taken', 'Status'].map((label) => t(label))
   );
   assert.equal(
     document.querySelector(`.stats-ranges [role="combobox"][aria-label="${t('Period')}"]`).textContent,
@@ -168,7 +168,7 @@ test('the request log tab lists requests with every column', async (context) => 
   // An OAuth route shows its list-price (API) value like any API row; this
   // fixture model has no catalog price, so its value is unknown, not "Subscription".
   assert.equal(cells(1)[4].textContent, '—', 'an OAuth route shows its list-price (API) value');
-  assert.match(cells(1)[4].title, new RegExp(`^${t('Est. value')}`), 'and says it is a value, not a bill');
+  assert.match(cells(1)[4].title, new RegExp(`^${t('API value')}`), 'and says it is a value, not a bill');
   assert.match(cells(0)[0].textContent, /\d{2}:\d{2}:\d{2}/, 'the time reads to the second');
   const pair = (selector) => [...cells(3)[2].querySelectorAll(selector)].map((node) => node.textContent);
   assert.match(pair('b').join(' '), /astra → .*5\.6/i, 'a substituted row pairs the asked-for model with the answer');

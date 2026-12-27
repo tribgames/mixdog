@@ -193,13 +193,16 @@
   min-width: 0;
 }
 .stats-period-select .mx-select-trigger {
-  height: var(--mx-control-sm);
+  height: auto;
+  min-height: var(--mx-control-sm);
   padding: 0 6px 0 10px;
   font-size: var(--mx-font-meta);
 }
-/* Between the stepper's arrows the dropdown names the served period: no plate,
-   only the hover wash, like the arrows beside it. */
+/* Between the stepper's arrows the dropdown shows the served period, never cut:
+   it grows with the period's lines. No plate, only the hover wash, like the
+   arrows beside it. */
 .stats-period[data-merged] .stats-period-select .mx-select-trigger {
+  padding-block: 4px;
   box-shadow: none;
   background: transparent;
   font-variant-numeric: tabular-nums;
@@ -208,10 +211,8 @@
   background: var(--mx-hover);
 }
 .stats-period[data-merged] .stats-period-select .mx-select-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: var(--mx-line-meta);
+  text-align: center;
 }
 /* The editor hangs off the period dropdown instead of pushing the cards down a row. */
 .stats-custom-range {
@@ -928,7 +929,7 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   width: 92px;
 }
 .request-log-table .request-log-col-cost {
-  width: 76px;
+  width: 104px;
 }
 /* "Substituted" fits whole beside the table card's end padding. */
 .request-log-table .request-log-col-status {
@@ -1200,6 +1201,10 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   }
   .stats-period[data-merged] .stats-period-select {
     flex: 0 1 auto;
+  }
+  .stats-period[data-merged] .stats-period-select .mx-select-value {
+    white-space: normal;
+    text-wrap: balance;
   }
 }
 .quota-empty {
@@ -1641,7 +1646,7 @@ button.quota-chart-slot[aria-expanded="true"] {
     padding-inline: 3px;
     font-size: var(--mx-font-micro);
   }
-  /* A two-word header ("Est. value") wraps rather than widening its column. */
+  /* A two-word header ("API value") wraps rather than widening its column. */
   .stats-table th:not(:first-child) {
     letter-spacing: 0;
     white-space: normal;

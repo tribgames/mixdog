@@ -63,7 +63,7 @@ test('the cost is split between the conversations, their agents and everything e
   const render = harness(context);
   await render({ data: { getUsageStats: told() }, request: host([], []) });
   const card = document.querySelectorAll('.stats-mix')[1];
-  assert.equal(card.querySelector('header').textContent, `${t('Usage purpose')}${t('Cost')} $2.00`);
+  assert.equal(card.querySelector('header').textContent, `${t('Usage purpose')}${t('API value')} $2.00`);
   assert.deepEqual(
     [...card.querySelectorAll('.stats-mix-bar i')].map((part) => part.style.width),
     ['50%', '25%', '25%']

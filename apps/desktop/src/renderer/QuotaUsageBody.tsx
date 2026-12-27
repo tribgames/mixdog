@@ -3,8 +3,7 @@ import { ChartPie, ChevronDown, CircleDollarSign, CircleDot, Gauge, Hash, TimerO
 import { Coin } from './composer-usage-readout';
 import type { DayRange } from './DateRangePicker';
 import { ErrorNotice } from './ErrorNotice';
-import { t, uiFormatLocale } from './i18n';
-import { timeFormatOptions } from './time-format-preference';
+import { t } from './i18n';
 import { useMediaBand } from './use-responsive-shell-bands';
 import { OpenSelect } from './OpenSelect';
 import { customProviderDisplayNames, resolveProviderDisplayName } from './model-catalog';
@@ -50,6 +49,7 @@ import { useBotOrder } from './bot-order-store';
 import { subscriptionLabel, subscriptionOrder } from './subscription-providers';
 import {
   StatsValue,
+  compactRangeLabel,
   localDayKey,
   periodLabel,
   statsCount,
@@ -95,24 +95,9 @@ function subscriptionName(provider: string, providerNames: Record<string, string
 /** The width below which the window history spells its dates in numbers (the stylesheet's 900px block). */
 const COMPACT_HISTORY_QUERY = '(max-width: 900px)';
 
-/** A window's span; compact spells the dates in numbers, without years or the hour's leading zero, so a narrow row keeps it short. */
+/** A window's span; compact spells the dates in numbers, so a narrow row keeps it short. */
 function rangeLabel(fromMs: unknown, toMs: unknown, compact = false): string {
-  if (compact) {
-    const format = new Intl.DateTimeFormat(uiFormatLocale(), {
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      ...timeFormatOptions(),
-    });
-    const from = new Date(statsNumber(fromMs));
-    const to = new Date(statsNumber(toMs));
-    if (from.getFullYear() === to.getFullYear()) return format.formatRange(from, to);
-    // A span across New Year makes formatRange spell both years; a window lasts
-    // days, so its dates alone are unambiguous.
-    const separator = format.formatRangeToParts(from, to).find((part) => part.source === 'shared')?.value;
-    return `${format.format(from)}${separator}${format.format(to)}`;
-  }
+  if (compact) return compactRangeLabel(statsNumber(fromMs), statsNumber(toMs));
   return trendPeriodLabel({
     fromMs: statsNumber(fromMs),
     toMs: statsNumber(toMs),
@@ -167,7 +152,7 @@ function QuotaMix({
     <section className="stats-mix quota-mix">
       <header>
         <h4>{t('Consumption mix')}</h4>
-        <span title={t('Model shares are estimates split by list-price value.')}>{t('Estimated')}</span>
+        <span title={t('Model shares are estimates split by API value.')}>{t('Estimated')}</span>
       </header>
       <div className={`stats-mix-bar${loading ? ' usage-skeleton' : ''}`} role="img" aria-label={t('Consumption mix')}>
         {total > 0 ? (
@@ -285,11 +270,7 @@ function QuotaTable({
         <thead aria-hidden={figures || undefined}>
           <tr>
             <th scope="col">{t('Provider')}</th>
-            <th
-              scope="col"
-              className="stats-share-col"
-              title={t('Model shares are estimates split by list-price value.')}
-            >
+            <th scope="col" className="stats-share-col" title={t('Model shares are estimates split by API value.')}>
               {figures && <FigureMark mark={ChartPie} label={t('Share')} />}
               {t('Share')}
             </th>
@@ -317,8 +298,8 @@ function QuotaTable({
               {figures && <FigureMark mark={Coin} label={t('Tokens')} />}
               {t('Tokens')}
             </th>
-            <th scope="col" className="stats-cost-cell" title={t('List-price value')}>
-              {t('Est. value')}
+            <th scope="col" className="stats-cost-cell">
+              {t('API value')}
             </th>
           </tr>
         </thead>
@@ -360,7 +341,7 @@ function QuotaTable({
                 <td
                   className="stats-cost-cell"
                   title={quotaValueCaution()}
-                  aria-label={figureName(figures, t('Est. value'), outsideValue)}
+                  aria-label={figureName(figures, t('API value'), outsideValue)}
                 >
                   {outsideValue}
                 </td>
@@ -373,7 +354,7 @@ function QuotaTable({
                 </td>
                 <ShareCell value={unattributed} figures={figures} />
                 <BlankRouteCells />
-                <td className="stats-cost-cell" aria-label={figureName(figures, t('Est. value'), '—')}>
+                <td className="stats-cost-cell" aria-label={figureName(figures, t('API value'), '—')}>
                   —
                 </td>
               </tr>
@@ -454,9 +435,9 @@ function QuotaHistory({
               {figures && <FigureMark mark={TimerOff} label={t('Maxed out')} />}
               {t('Maxed out')}
             </th>
-            <th scope="col" title={t('List-price value')}>
-              {figures && <FigureMark mark={CircleDollarSign} label={t('Est. value')} />}
-              {t('Est. value')}
+            <th scope="col">
+              {figures && <FigureMark mark={CircleDollarSign} label={t('API value')} />}
+              {t('API value')}
             </th>
             <th scope="col">
               {figures && <FigureMark mark={perMark} label={t('Per 1%')} />}
@@ -521,9 +502,9 @@ function QuotaHistory({
                 </td>
                 <td
                   title={`${quotaValueBreakdown(row)}\n${quotaValueCaution()}`}
-                  aria-label={figureName(figures, t('Est. value'), value)}
+                  aria-label={figureName(figures, t('API value'), value)}
                 >
-                  {figures && <FigureMark mark={CircleDollarSign} label={t('Est. value')} />}
+                  {figures && <FigureMark mark={CircleDollarSign} label={t('API value')} />}
                   {value}
                 </td>
                 <td aria-label={figureName(figures, t('Per 1%'), per)}>
@@ -628,7 +609,8 @@ function quotaCards(loaded: Row, windowView: boolean, current: boolean, now: num
   const perPercent = summary.costPerPercent == null ? null : statsNumber(summary.costPerPercent);
   const unmeasured = perPercent === null ? t('Not enough measured usage to estimate.') : '';
   const valueCard: CardSpec = {
-    label: t('Est. value'),
+    // The table's API value is what was used; a window's card is the whole limit.
+    label: windowView ? t('API value (100%)') : t('API value'),
     value: quotaValue(summary, windowView),
     detail: `${quotaValueBreakdown(summary)}\n${quotaValueCaution()}\n${t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}`,
   };
@@ -710,6 +692,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
   const [query, setQuery] = useState<QuotaQuery>(() => openingQuotaQuestion());
   useEffect(() => clearQuotaFocus(), []);
   const { data, busy, error } = useQuotaAnswer(api, query);
+  const phone = useMediaBand(PHONE_TABLE_QUERY);
 
   const loaded: Row = data ?? {};
   const loading = !data;
@@ -876,7 +859,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
             views={[{ key: 'window', label: t('Since last reset') }, ...usagePeriodOptions()]}
             view={view}
             period={period}
-            periodText={periodLabel(view, period, firstDay)}
+            periodText={periodLabel(view, period, firstDay, phone)}
             firstDay={firstDay}
             today={localDayKey(now)}
             fallback={{ fromMs: now - DAY_MS, toMs: now }}
