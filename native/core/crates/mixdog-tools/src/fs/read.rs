@@ -495,7 +495,8 @@ impl ReadTool {
             let e = public.entries.remove(0);
             return self.run_top(ctx, e, 1).await;
         }
-        // One file has a single read's budget; several share twice that, none taking more than a single read's.
+        // One file has a single read's budget; several share twice that, none taking more than a single read's, and those
+        // named without a range share a single read's among them (`pipeline_inner`).
         let files = public.entries.iter().map(|e| e.path.as_str()).collect::<std::collections::HashSet<_>>().len().clamp(1, 2);
         let results = self.pipeline(ctx, public.entries, true, output_max_bytes().saturating_mul(files), true, 1).await?;
         let mut parts = batch_parts(&results);
@@ -1970,8 +1971,16 @@ impl ReadTool {
                     bodies[at] = Some(child);
                 }
             }
-            if rendered.iter().sum::<f64>() > total {
-                let shares = allocate_budgets(&rendered, total);
+            // The files an object batch names without a range share one read's budget, whatever ranges stand beside them.
+            let open: Vec<usize> = (0..firsts.len()).filter(|at| object && slots.iter().zip(&map).all(|(slot, read)| read != at || slot.unranged())).collect();
+            let open_paths: Vec<&str> = open.iter().map(|&at| slots[firsts[at]].path.as_str()).collect();
+            let open_needs: Vec<f64> = open.iter().map(|&at| rendered[at]).collect();
+            let mut needs = rendered.clone();
+            for (&at, share) in open.iter().zip(allocate_budgets(&open_needs, body_budget(&open_paths, output_max_bytes()))) {
+                needs[at] = share;
+            }
+            let shares = allocate_budgets(&needs, total);
+            {
                 let to_trim = over_share(&order, &rendered, &shares, first_cap, &mut caps, &mut bodies);
                 let mut stream = futures::stream::iter(to_trim)
                     .map(|(at, share, prev)| {

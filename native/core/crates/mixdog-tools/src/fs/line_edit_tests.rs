@@ -371,6 +371,86 @@ async fn a_view_line_copied_above_numbered_rows_into_old_string_is_no_file_text(
     assert_eq!(s.disk("a.txt"), "l1\nL2\nl3\nl4\n");
 }
 
+#[tokio::test]
+async fn text_edits_of_one_call_are_made_in_order_and_all_or_none_with_line_edits_on_or_off() {
+    for on in [true, false] {
+        let s = session(&[("a.txt", "one\ntwo\n")], on);
+        for (edits, why) in [
+            (
+                json!([{ "old_string": "one", "new_string": "1" }, { "old_string": "three", "new_string": "3" }]),
+                "Error: edits[1]: edit failed (old_string not found",
+            ),
+            (
+                json!([{ "old_string": "one", "new_string": "two" }, { "old_string": "two", "new_string": "2" }]),
+                "Error: edits[1]: edit failed (old_string found 2 times",
+            ),
+        ] {
+            let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": edits })).await;
+            assert!(failed && out.starts_with(why) && out.contains("nothing was written"), "{out}");
+            assert!(out.contains("\nwith the edits before it, file excerpt lines 1-"), "{out}");
+        }
+        for args in [
+            json!({ "file_path": "a.txt", "edits": [{ "old_string": "one", "new_string": "1" }, { "after": 0, "text": "top" }] }),
+            json!({ "file_path": "a.txt", "old_string": "one", "new_string": "1", "edits": [{ "old_string": "two", "new_string": "2" }] }),
+            json!({ "file_path": "a.txt", "edits": [{ "old_string": "one", "new_string": "1" }, { "old_string": "", "new_string": "2" }] }),
+        ] {
+            let (failed, out) = s.edit(args).await;
+            assert!(failed && out.contains("edits"), "{out}");
+        }
+        assert_eq!(s.disk("a.txt"), "one\ntwo\n", "no refused call wrote anything");
+        let edits = json!([{ "old_string": "one", "new_string": "uno" }, { "old_string": "uno\ntwo", "new_string": "o o", }, { "old_string": "o", "new_string": "x", "replace_all": true }]);
+        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": edits })).await;
+        assert!(!failed && out.starts_with("Updated a.txt (4 replacements)"), "{out}");
+        assert_eq!(s.disk("a.txt"), "x x\n");
+    }
+}
+
+#[tokio::test]
+async fn edits_beside_another_form_are_refused_before_any_write_and_only_line_edits_are_called_off() {
+    for on in [true, false] {
+        let s = session(&[("a.txt", "one\ntwo\n")], on);
+        s.read("a.txt").await;
+        let line = json!([{ "lines": [2, 2], "text": "2" }]);
+        for args in [
+            json!({ "file_path": "a.txt", "old_string": "one", "new_string": "1", "edits": line }),
+            json!({ "file_path": "a.txt", "old_str": "one", "new_str": "1", "edits": [{ "oldText": "two", "newText": "2" }] }),
+            json!({ "file_path": "a.txt", "op": "delete", "edits": line }),
+            json!({ "file_path": "a.txt", "op": "delete", "edits": [{ "old_string": "two", "new_string": "2" }] }),
+            json!({ "file_path": "a.txt", "op": "overwrite", "new_string": "1", "edits": line }),
+            json!({ "file_path": "a.txt", "edits": [] }),
+            json!({ "file_path": "a.txt", "edits": [{ "oldText": "two", "newText": "2" }] }),
+        ] {
+            let (failed, out) = s.edit(args.clone()).await;
+            assert!(failed && !out.contains("is off") && out.contains("old_string"), "{args}: {out}");
+            assert_eq!(s.disk("a.txt"), "one\ntwo\n", "{args}");
+        }
+        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": line })).await;
+        assert_eq!((failed, out.contains("edit by lines is off")), (!on, !on), "{out}");
+    }
+}
+
+/// The braces repeat, so only what the call's edits did to the lines tells which one the old view's number names.
+#[tokio::test]
+async fn an_older_views_lines_are_followed_through_every_text_edit_of_a_call() {
+    let s = session(&[("a.txt", "a\n}\nb\n}\nc\n}\n")], true);
+    let view = tag(&s.read("a.txt").await);
+    let edits = json!([
+        { "old_string": "a\n}\n", "new_string": "a\n" },
+        { "old_string": "b\n", "new_string": "b\nb2\nb3\nb4\n" },
+        { "old_string": "b3\nb4\n", "new_string": "b3\n" }
+    ]);
+    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": edits })).await;
+    assert!(!failed, "{out}");
+    let now = "a\nb\nb2\nb3\n}\nc\n}\n";
+    assert_eq!(s.disk("a.txt"), now);
+    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": "gone" }])).await;
+    assert!(failed, "the brace the first edit removed is no other brace: {out}");
+    assert_eq!(s.disk("a.txt"), now);
+    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [4, 4], "text": "end" }])).await;
+    assert!(!failed, "{out}");
+    assert_eq!(s.disk("a.txt"), "a\nb\nb2\nb3\nend\nc\n}\n");
+}
+
 /// Writes `count` other texts to `file`, reading each, so that the views the session held of it before are evicted.
 async fn read_later_versions(s: &Session, file: &str, count: u32) {
     for i in 0..count {

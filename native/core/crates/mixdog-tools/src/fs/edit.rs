@@ -23,6 +23,7 @@ use mixdog_protocol::JsonValue;
 
 use super::common::*;
 use super::edit_lines::LineEdits;
+use super::edit_lines::LineOp;
 use super::edit_lines::NoView;
 use super::edit_lines::Planned;
 use super::edit_lines::apply;
@@ -31,8 +32,8 @@ use super::edit_lines::line_edits;
 use super::edit_lines::plan;
 use super::edit_lines::refusal;
 use super::edit_lines::ungutter;
-use super::edit_plan::replace;
-use super::edit_plan::same_strings_error;
+use super::edit_plan::TextEdit;
+use super::edit_plan::replace_each;
 use super::os_error::read_message;
 use super::os_error::write_message;
 use super::patch_review::append_syntax_warning;
@@ -308,12 +309,63 @@ fn string_args(args: &JsonValue) -> Result<(&str, &str), ToolError> {
     }
 }
 
+fn target_arg(args: &JsonValue) -> Option<&str> {
+    ["file_path", "path"].into_iter().find_map(|key| arg_str(args, key).filter(|p| !p.is_empty()))
+}
+
 fn replace_all_arg(args: &JsonValue) -> bool {
     match args.get("replace_all") {
         Some(JsonValue::Bool(b)) => *b,
         Some(JsonValue::String(s)) => s.to_lowercase() == "true",
         _ => false,
     }
+}
+
+fn any_given(args: &JsonValue, keys: &[&str]) -> bool {
+    keys.iter().any(|key| args.get(*key).is_some_and(|v| !v.is_null()))
+}
+
+const TEXT_KEYS: [&str; 4] = ["old_string", "old_str", "new_string", "new_str"];
+const LINE_KEYS: [&str; 3] = ["lines", "before", "after"];
+
+fn edits_shape(message: String) -> ToolError {
+    invalid("edits", "shape", format!("Error: edit {message}"))
+}
+
+/// The refusal of `edits` beside another way to say what to change, of which one would be dropped.
+fn edits_beside(args: &JsonValue) -> ToolError {
+    edits_shape(format!("takes edits of {{old_string, new_string}} with file_path alone (got keys: {})", given_keys(args)))
+}
+
+/// The call's `edits` that name text (`{old_string, new_string, replace_all?}`), or `None` when it lists none. An item
+/// complete by lines is one, whatever else it carries.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+fn text_edits(args: &JsonValue) -> Result<Option<Vec<TextEdit<'_>>>, ToolError> {
+    let names_text = |item: &JsonValue| any_given(item, &TEXT_KEYS) && !(any_given(item, &["text"]) && any_given(item, &LINE_KEYS));
+    let Some(items) = args.get("edits").and_then(JsonValue::as_array).filter(|items| items.iter().any(names_text)) else {
+        return Ok(None);
+    };
+    if any_given(args, &TEXT_KEYS) || any_given(args, &["view", "replace_all", "op", "to"]) {
+        return Err(edits_beside(args));
+    }
+    let mut edits = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        if any_given(item, &LINE_KEYS) || any_given(item, &["text"]) {
+            return Err(edits_shape(format!(
+                "takes edits all of {{old_string, new_string}} or all of {{lines|before|after, text}}, not both (edits[{i}] has keys: {})",
+                given_keys(item)
+            )));
+        }
+        let (old, new) = string_args(item).map_err(|mut e| {
+            e.message_for_model = e.message_for_model.replacen("Error: ", &format!("Error: edits[{i}]: "), 1);
+            e
+        })?;
+        if old.is_empty() {
+            return Err(edits_shape(format!("edits[{i}] needs a non-empty old_string; a file is created or filled by old_string \"\" outside edits")));
+        }
+        edits.push(TextEdit { old, new, replace_all: replace_all_arg(item) });
+    }
+    Ok(Some(edits))
 }
 
 fn preserves_trailing_blanks(path: &AbsPath) -> bool {
@@ -326,6 +378,17 @@ enum Op {
     Delete,
     Move,
     Overwrite,
+}
+
+/// What a call asks for, its arguments read and found to be of one shape.
+enum Asked<'a> {
+    Lines(LineEdits),
+    /// `listed`: the items are the call's `edits`.
+    Texts {
+        items: Vec<TextEdit<'a>>,
+        listed: bool,
+    },
+    Op(Op),
 }
 
 /// The `op` a call names, refused unless the other arguments take that op's shape; `to` is only `move`'s.
@@ -402,13 +465,44 @@ async fn existing_file(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<F
 }
 
 impl EditTool {
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    fn asked<'a>(&self, args: &'a JsonValue) -> Result<Asked<'a>, ToolError> {
+        if let Some(items) = text_edits(args)? {
+            return Ok(Asked::Texts { items, listed: true });
+        }
+        if self.views().is_some() {
+            if let Some(edits) = line_edits(args)? {
+                return Ok(Asked::Lines(edits));
+            }
+        } else {
+            if any_given(args, &["edits"]) {
+                if any_given(args, &TEXT_KEYS) || any_given(args, &["replace_all", "op", "to"]) {
+                    return Err(edits_beside(args));
+                }
+                let by_lines = |item: &JsonValue| any_given(item, &LINE_KEYS) || any_given(item, &["text"]);
+                if !args["edits"].as_array().is_some_and(|items| items.iter().any(by_lines)) {
+                    return Err(edits_shape("needs edits: [{old_string, new_string, replace_all?}]".to_owned()));
+                }
+            }
+            if any_given(args, &["edits", "view"]) && !any_given(args, &["old_string", "old_str", "op"]) {
+                return Err(invalid(
+                    "edits",
+                    "off",
+                    "Error: edit by lines is off (setting agent.lineEdit.enabled; a change applies once Mixdog restarts); change the file with old_string/new_string",
+                ));
+            }
+        }
+        if let Some(op) = op_arg(args)? {
+            return Ok(Asked::Op(op));
+        }
+        let (old, new) = string_args(args)?;
+        Ok(Asked::Texts { items: vec![TextEdit { old, new, replace_all: replace_all_arg(args) }], listed: false })
+    }
+
     /// The call's `file_path`; an empty one is no target (Node tests the argument's truthiness).
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     fn target<'a>(&self, ctx: &ToolContext, args: &'a JsonValue) -> Result<&'a str, ToolError> {
-        arg_str(args, "file_path")
-            .filter(|p| !p.is_empty())
-            .or_else(|| arg_str(args, "path").filter(|p| !p.is_empty()))
-            .ok_or_else(|| invalid("file_path", "required", crate::foreign::refusal(ctx.options.called_as.as_deref().unwrap_or(&self.spec.name))))
+        target_arg(args).ok_or_else(|| invalid("file_path", "required", crate::foreign::refusal(ctx.options.called_as.as_deref().unwrap_or(&self.spec.name))))
     }
 
     /// The file deleted, moved to `to`, or overwritten with `new_string`. A delete or a move runs as `apply_patch` runs one.
@@ -473,25 +567,51 @@ impl Tool for EditTool {
         if self.views().is_some() { &self.line_spec } else { &self.spec }
     }
 
+    /// What the edit refuses is judged as it was sent.
+    fn settled_args(&self, args: &JsonValue) -> JsonValue {
+        let Ok(asked) = self.asked(args) else { return args.clone() };
+        let text = |edit: &TextEdit<'_>| serde_json::json!({ "old_string": edit.old, "new_string": edit.new, "replace_all": edit.replace_all });
+        let mut settled = match asked {
+            Asked::Texts { items, listed: true } => serde_json::json!({ "edits": items.iter().map(text).collect::<Vec<_>>() }),
+            Asked::Texts { items, .. } => text(&items[0]),
+            Asked::Op(op) => {
+                let (name, key) = match op {
+                    Op::Delete => ("delete", None),
+                    Op::Move => ("move", Some("to")),
+                    Op::Overwrite => ("overwrite", Some("new_string")),
+                };
+                let mut settled = serde_json::json!({ "op": name });
+                if let Some(key) = key {
+                    settled[key] = args[key].clone();
+                }
+                settled
+            }
+            Asked::Lines(edits) => {
+                let items: Vec<JsonValue> = edits.ops.iter().map(LineOp::argument).collect();
+                let mut settled = serde_json::json!({ "edits": items });
+                if let Some(view) = edits.view {
+                    settled["view"] = view.unwrap_or_else(|given| given).into();
+                }
+                settled
+            }
+        };
+        if let Some(target) = target_arg(args) {
+            settled["file_path"] = target.into();
+        }
+        settled
+    }
+
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        if let Some(views) = self.views()
-            && let Some(edits) = line_edits(&args)?
-        {
-            return self.call_lines(ctx, &args, views, edits).await;
-        }
-        let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
-        if self.views().is_none() && (given("view") || given("edits")) && !["old_string", "old_str", "op"].into_iter().any(given) {
-            return Err(invalid(
-                "edits",
-                "off",
-                "Error: edit by lines is off (setting agent.lineEdit.enabled; a change applies once Mixdog restarts); change the file with old_string/new_string",
-            ));
-        }
-        if let Some(op) = op_arg(&args)? {
-            return self.call_op(ctx, &args, op).await;
-        }
-        let (old, new) = string_args(&args)?;
-        let replace_all = replace_all_arg(&args);
+        let (items, in_list) = match self.asked(&args)? {
+            Asked::Lines(edits) => {
+                let views = self.views().expect("line edits are read only while views are kept");
+                return self.call_lines(ctx, &args, views, edits).await;
+            }
+            Asked::Op(op) => return self.call_op(ctx, &args, op).await,
+            Asked::Texts { items, listed } => (items, listed),
+        };
+        // Empty only in a call without `edits`.
+        let TextEdit { old, new, .. } = items[0];
         let abs = resolve_write_target(ctx, self.target(ctx, &args)?).await?;
         let shown = display_path(abs.as_path(), &ctx.cwd);
         let full = abs.as_path().display().to_string();
@@ -534,12 +654,12 @@ impl Tool for EditTool {
             self.tag_written(ctx, &abs, &shown, Some(content.as_str()), new, written, versions, None, &mut out);
             return Ok(finish_edit_syntax(ctx, abs, shown, Some(std::sync::Arc::new(content)), new.to_owned(), out).await);
         }
-        if old == new {
-            return Err(same_strings_error(Some(&shown), &content, old));
-        }
         let utf8 = codec.encoding == Encoding::Utf8;
-        let replaced =
-            replace(&content, preserves_trailing_blanks(&abs), old, new, replace_all, utf8, ctx.options.edit_occurrence, Some(&shown), self.views().is_some())?;
+        let occurrence = ctx.options.edit_occurrence;
+        let replaced = replace_each(&content, preserves_trailing_blanks(&abs), &items, in_list, utf8, occurrence, Some(&shown), self.views().is_some())?;
+        if in_list && replaced.text == content {
+            return Err(fail(ToolErrorCode::Conflict { matches: 0 }, format!("Error: the edits leave {full} unchanged")));
+        }
         let (next, applied) = (replaced.text, replaced.count);
         let after = encode_text(&next, codec);
         let written = self.written_digest(&after);

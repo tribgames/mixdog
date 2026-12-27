@@ -837,4 +837,47 @@ mod tests {
             assert!(misfit(&*tool, &input_schema, &mut json!({ "command": "ls", "cwd": 3 })).is_some());
         }
     }
+
+    /// A conversation given an older `edit` or `grep` definition still makes every call the tools run as they are given it.
+    #[test]
+    fn the_file_tools_loose_arguments_pass_the_check_of_an_older_definition() {
+        use mixdog_tools::fs::{EditTool, GrepTool, ReadState};
+        let edit = |on: bool| {
+            let state = Arc::new(ReadState::new(None));
+            state.set_line_edits(on);
+            Arc::new(EditTool::new().with_state(state)) as Arc<dyn Tool>
+        };
+        let passes = |tool: &Arc<dyn Tool>, mut args: Value| misfit(&**tool, &tool.spec().input_schema, &mut args).is_none();
+        for on in [true, false] {
+            for args in [
+                json!({ "file_path": "a", "old_string": "x", "new_string": "y", "replace_all": null, "view": null, "edits": null, "op": null, "to": null }),
+                json!({ "path": "a", "old_str": "x", "new_str": "y", "replace_all": "True", "note": 1 }),
+                json!({ "file_path": "a", "new_string": "y" }),
+                json!({ "file_path": "a", "op": "delete", "old_string": null }),
+                json!({ "file_path": "a", "op": "move", "to": "b", "replace_all": null }),
+                json!({ "file_path": "a", "op": "overwrite", "new_string": "y", "view": null }),
+                json!({ "file_path": "a", "view": null, "edits": [{ "old_string": "x", "new_string": "y", "replace_all": null, "lines": null }] }),
+            ] {
+                assert!(passes(&edit(on), args.clone()), "line edits {on}: {args}");
+            }
+        }
+        for args in [
+            json!({ "file_path": "a", "view": null, "edits": [{ "lines": 5, "before": null, "after": null, "text": "x" }] }),
+            json!({ "file_path": "a", "view": "#0A1B2C3D", "edits": [{ "lines": [5.0], "text": "x", "old_string": "was" }, { "after": 0, "text": "x" }, { "before": 3, "text": "x" }] }),
+        ] {
+            assert!(passes(&edit(true), args.clone()), "{args}");
+        }
+        assert!(passes(&edit(false), json!({ "file_path": "a", "old_string": "x", "new_string": "y", "view": "0A1B2C3D" })));
+        assert!(!passes(&edit(true), json!({ "file_path": "a", "edits": [{ "lines": "5", "text": "x" }] })), "what the tool refuses is refused");
+        let grep: Arc<dyn Tool> = Arc::new(GrepTool::new());
+        for args in [
+            json!({ "pattern": "x", "path": null, "glob": null, "context": null, "-i": null, "mode": null, "section": null }),
+            json!({ "pattern": "x", "output_mode": "content_with_context", "head_limit": 5, "type": "rust" }),
+            json!({ "pattern": "x", "root": "src", "limit": "20", "context": 500, "glob": ["*.rs", "*.ts"] }),
+            json!({ "pattern": (0..12).map(|n| n.to_string()).collect::<Vec<_>>(), "path": "[\"a\", \"b\"]" }),
+        ] {
+            assert!(passes(&grep, args.clone()), "{args}");
+        }
+        assert!(!passes(&grep, json!({ "path": "src" })));
+    }
 }
