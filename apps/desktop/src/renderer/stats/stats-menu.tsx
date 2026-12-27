@@ -126,7 +126,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         id: 'plans',
         label: t('Statistics: Plan share'),
         title: t('Plan share'),
-        hint: t('Of all subscriptions in use'),
+        hint: t('Of all connected subscriptions'),
         icon: LayoutPanelLeft,
         choices: ['period'],
         has: ({ plans }) => plans.length > 0,

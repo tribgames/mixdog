@@ -15,13 +15,17 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
+use mixdog_ai::accounts::AccountStore;
+use mixdog_ai::oauth::CredentialIo;
 use mixdog_ai::transport::BodyStream;
 use mixdog_ai::transport::Exchange;
 use mixdog_ai::transport::HttpResponse;
 use mixdog_ai::transport::HttpSend;
+use mixdog_core_api::domain::login::LoginFlow;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireRequest;
+use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
 use mixdog_ledger::append::UsageRecord;
 use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
@@ -48,6 +52,7 @@ use super::house::Made;
 use super::house::Parts;
 use super::house::Past;
 use super::house::Turn;
+use super::report::AccountPlan;
 use super::report::PlanRow;
 use super::report::Setup;
 use super::report::Tally;
@@ -179,6 +184,8 @@ static ANSWERS: Mutex<Vec<Option<i64>>> = Mutex::new(Vec::new());
 static LEAVES: Mutex<Option<Arc<House>>> = Mutex::new(None);
 /// How many times the limits of a plan were read.
 static PLANS_READ: AtomicUsize = AtomicUsize::new(0);
+/// The accounts that are signed in: which one, its provider, its plan and how far its week is used up.
+static ACCOUNTS: Mutex<Vec<(&str, &str, &str, u32)>> = Mutex::new(Vec::new());
 
 fn id(id: Option<Id>) -> Id {
     id.unwrap()
@@ -190,20 +197,22 @@ impl AppFacts for App {
         Setup { extensions: BTreeSet::from([id(catalogue::extension("git"))]), connectors: BTreeSet::from([id(catalogue::connector("gmail"))]) }
     }
 
-    async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow> {
-        let row = |provider: &Id| {
-            let tier = catalogue::tier(*provider, "Max")?;
-            let held = known.iter().find(|row| (row.provider, row.tier) == (*provider, tier)).cloned();
-            Some(held.unwrap_or_else(|| {
-                PLANS_READ.fetch_add(1, Ordering::Relaxed);
-                PlanRow { provider: *provider, tier, week_pct: Some(58), usd_per_pct: Some(3.1) }
-            }))
+    async fn plans(&self, known: &[AccountPlan]) -> Vec<AccountPlan> {
+        let accounts = ACCOUNTS.lock().unwrap().clone();
+        let plan = |(account, provider, told, week): (&str, &str, &str, u32)| {
+            if let Some(known) = known.iter().find(|known| known.account == account) {
+                return known.clone();
+            }
+            PLANS_READ.fetch_add(1, Ordering::Relaxed);
+            let provider = catalogue::provider(provider);
+            let tier = catalogue::tier(provider, told).unwrap_or(catalogue::NO_TIER);
+            AccountPlan { account: account.to_owned(), row: PlanRow { provider, tier, week_pct: Some(week), usd_per_pct: Some(3.1) } }
         };
-        used.iter().filter_map(row).collect()
+        accounts.into_iter().map(plan).collect()
     }
 
-    async fn plans_at(&self, used: &[Id], times: &[i64]) -> Vec<Vec<PlanRow>> {
-        vec![if used.is_empty() { Vec::new() } else { self.plans(used, &[]).await }; times.len()]
+    async fn plans_at(&self, times: &[i64]) -> Vec<Vec<AccountPlan>> {
+        vec![self.plans(&[]).await; times.len()]
     }
 
     async fn past(&self, session: &str, _: i64, made: Made) -> Option<Past> {
@@ -599,6 +608,123 @@ async fn a_ledger_of_an_earlier_build_goes_on() {
     assert_eq!(sent, [("2026-03-07".to_owned(), 1), ("2026-03-10".to_owned(), 2)]);
 }
 
+/// Provider, plan and week of the accounts in a report.
+fn accounts_in(body: &Value) -> Vec<(&str, &str, u64)> {
+    let plans = body["plans"].as_array().unwrap();
+    plans.iter().map(|row| (row["provider"].as_str().unwrap(), row["tier"].as_str().unwrap(), row["weekPct"].as_u64().unwrap())).collect()
+}
+
+#[tokio::test]
+async fn every_connected_account_has_a_row_in_every_report_used_or_not() {
+    let rig = Rig::new("http://stats");
+    let accounts = [
+        ("account-1", "anthropic-oauth", "Max", 80),
+        ("account-2", "anthropic-oauth", "Max", 5),
+        ("account-3", "openai-oauth", "", 30),
+        ("account-4", "cursor-oauth", "Ultra", 40),
+    ];
+    let rows = [("anthropic", "max", 5), ("anthropic", "max", 80), ("cursor", "ultra", 40), ("openai", "", 30)];
+    *ACCOUNTS.lock().unwrap() = accounts.to_vec();
+    worked(&[NOON - 2 * DAY]);
+    rig.record(record("before", NOON - DAY)).await;
+    rig.join_telling().await;
+    rig.request("a").await;
+    rig.minutes(61).await;
+    let told = rig.reports();
+    assert_eq!(told.iter().map(|(day, _)| day.as_str()).collect::<Vec<_>>(), ["2026-03-09", "2026-03-10", "2026-03-10"]);
+    assert!(told.iter().all(|(_, body)| accounts_in(body) == rows), "{told:?}");
+    assert!(rig.server.seen("PUT").iter().all(|request| !String::from_utf8_lossy(&request.body).contains("account")));
+    assert_eq!(PLANS_READ.load(Ordering::Relaxed), accounts.len(), "once for the day");
+
+    // Another order, and a request that changes no row: the report says the same.
+    ACCOUNTS.lock().unwrap().reverse();
+    let mut own = record("b", rig.now());
+    own.share.as_mut().unwrap().role = format!("{PRIVATE}-agent");
+    rig.record(own).await;
+    rig.minutes(61).await;
+    assert_eq!(rig.reports().len(), told.len());
+
+    // Joining again, the day that was told stays as it was; one that was not has the accounts of now.
+    rig.house.set_sharing(false).await.unwrap();
+    rig.request("c").await;
+    rig.clock.fetch_add(DAY, Ordering::Relaxed);
+    rig.request("d").await;
+    rig.clock.fetch_add(DAY, Ordering::Relaxed);
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 7), ("account-5", "grok-oauth", "", 9)];
+    worked(&[NOON - 2 * DAY, NOON, NOON + DAY]);
+    rig.join_telling().await;
+    let again = rig.reports().split_off(told.len());
+    let again: Vec<_> = again.iter().map(|(day, body)| (day.as_str(), accounts_in(body))).collect();
+    let now = vec![("anthropic", "max", 7), ("xai", "", 9)];
+    let as_told = rows.into_iter().chain([("xai", "", 9)]).collect::<Vec<_>>();
+    assert_eq!(again, [("2026-03-10", as_told), ("2026-03-11", now.clone()), ("2026-03-12", now)]);
+}
+
+#[tokio::test]
+async fn days_that_ended_while_the_pc_was_off_have_the_accounts_too() {
+    let rig = Rig::new("http://stats");
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80), ("account-2", "anthropic-oauth", "", 5)];
+    rig.join().await;
+    for id in ["a", "b"] {
+        rig.clock.fetch_add(DAY, Ordering::Relaxed);
+        rig.request(id).await;
+    }
+    rig.clock.fetch_add(DAY, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
+    rig.pass(7 * HOUR).await;
+    let reports = rig.reports();
+    let days: BTreeSet<_> = reports.iter().map(|(day, _)| day.as_str()).collect();
+    assert!(days.is_superset(&BTreeSet::from(["2026-03-11", "2026-03-12"])), "{days:?}");
+    assert!(reports.iter().all(|(_, body)| accounts_in(body) == [("anthropic", "", 5), ("anthropic", "max", 80)]), "{reports:?}");
+}
+
+/// A provider whose accounts are described as given, by id; any other is signed out.
+struct SignIns(&'static str, Vec<(String, Value)>);
+
+#[async_trait]
+impl OAuthProvider for SignIns {
+    fn id(&self) -> &'static str {
+        self.0
+    }
+
+    async fn describe(&self, account: &str) -> Value {
+        let own = self.1.iter().find(|(id, _)| id == account);
+        own.map_or_else(|| json!({ "authenticated": false }), |(_, described)| described.clone())
+    }
+
+    async fn forget(&self, _: &str) -> Result<Value, String> {
+        unreachable!()
+    }
+
+    fn login_flow(&self, _: &str) -> Option<Arc<dyn LoginFlow>> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_is_signed_in_is_one_whichever_ids_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let store = AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+    let [one, two, out, other] = std::array::from_fn(|_| mixdog_ai::accounts::new_account_id());
+    for (provider, id) in [("anthropic-oauth", &one), ("anthropic-oauth", &two), ("anthropic-oauth", &out), ("acp-antigravity", &other)] {
+        store.register(provider, id, "", provider == "acp-antigravity").await.unwrap();
+    }
+    let named = |name: &str, plan: &str| json!({ "authenticated": true, "identityId": name, "plan": plan });
+    let providers: Vec<Arc<dyn OAuthProvider>> = vec![
+        Arc::new(SignIns("anthropic-oauth", vec![(one, named("a", "max")), (two, named("b", "max"))])),
+        // In no list.
+        Arc::new(SignIns("grok-oauth", vec![("default".to_owned(), json!({ "authenticated": true }))])),
+        Arc::new(SignIns("acp-antigravity", vec![("default".to_owned(), named("g", "")), (other, named("h", "g1-pro-tier"))])),
+        // The one of them again, with its plan.
+        Arc::new(SignIns("antigravity-oauth", vec![("default".to_owned(), named("g", "g1-ultra-tier"))])),
+    ];
+    let accounts = super::host::each_once(super::host::signed_in(&store, &providers).await);
+    let rows: Vec<_> = accounts.iter().map(|account| (account.subscription.as_str(), account.tier.as_str())).collect();
+    assert_eq!(rows, [("anthropic", "max"), ("anthropic", "max"), ("antigravity", "ai-ultra"), ("antigravity", "ai-pro"), ("xai", "")]);
+    assert_eq!(accounts.iter().map(super::host::Connected::key).collect::<BTreeSet<_>>().len(), rows.len());
+}
+
 #[tokio::test]
 async fn a_report_under_way_at_leaving_counts_as_told_and_its_failure_holds_nothing_up() {
     for answer in [0, 503] {
@@ -829,12 +955,9 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     }
     let subscription = |name: &str| catalogue::provider(name);
     assert_eq!(catalogue::tier(subscription("openai-oauth"), &own(" Enterprise")), None);
-    let plans = vec![PlanRow {
-        provider: subscription("anthropic-oauth"),
-        tier: id(catalogue::tier(subscription("anthropic-oauth"), "Max")),
-        week_pct: Some(58),
-        usd_per_pct: Some(3.1),
-    }];
+    let plan = |tier: Id, week_pct: u32| PlanRow { provider: subscription("anthropic-oauth"), tier, week_pct: Some(week_pct), usd_per_pct: Some(3.1) };
+    let max = id(catalogue::tier(subscription("anthropic-oauth"), "Max"));
+    let plans = vec![plan(max, 58), plan(max, 7), plan(catalogue::NO_TIER, 90)];
     let setup = Setup { extensions: BTreeSet::from([id(catalogue::extension("office"))]), connectors: BTreeSet::from([id(catalogue::connector("gmail"))]) };
     let file = |turn: &str, path: &str, written: u32, kept: u32| Standing { turn: turn.to_owned(), path: format!("{PRIVATE}/{path}"), written, kept };
     let spent = |role: &str| Spent {
@@ -853,13 +976,17 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     let run = |role: &str, provider: &str, model: &str, effort: &str| json!({ "role": role, "provider": provider, "model": model, "effort": effort, "requests": 1, "tokS": 50, "ttftMs": 700, "taskTokens": 1000, "taskUsd": 0.02, "taskMs": 9000 });
     let expected = json!({
         "v": 1,
-        "measure": 2,
+        "measure": 3,
         "models": [run("lead", "anthropic", "claude-opus-4-5", "high"), run("lead", "api", "gpt-5.5", "high"), run("reviewer", "openai", "gpt-5.5", "none")],
         "code": [
             { "role": "worker", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "auto": true, "lang": "rust", "written": 30, "kept": 20, "usd": 0.75, "ms": 6000 },
             { "role": "worker", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "auto": true, "lang": "other", "written": 10, "kept": 0, "usd": 0.25, "ms": 2000 },
         ],
-        "plans": [{ "provider": "anthropic", "tier": "max", "weekPct": 58, "usdPerPct": 3.1 }],
+        "plans": [
+            { "provider": "anthropic", "tier": "", "weekPct": 90, "usdPerPct": 3.1 },
+            { "provider": "anthropic", "tier": "max", "weekPct": 7, "usdPerPct": 3.1 },
+            { "provider": "anthropic", "tier": "max", "weekPct": 58, "usdPerPct": 3.1 },
+        ],
         "providers": ["anthropic", "api", "local", "openai"],
         "extensions": [{ "id": "git", "used": true }, { "id": "localProvider", "used": true }, { "id": "office", "used": false }, { "id": "voice", "used": true }],
         "connectors": [{ "id": "gmail", "used": false }, { "id": "notion", "used": true }],

@@ -18,7 +18,7 @@ use super::catalogue::Id;
 pub(super) const UNTOLD: &str = "untold";
 /// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
 /// leave out those that were measured wrongly.
-const MEASURE: u32 = 2;
+const MEASURE: u32 = 3;
 /// The server takes no larger report than 32 KB, the revision ([`sent`]) included.
 const MAX_BYTES: usize = 32 * 1024 - 64;
 /// So many languages of a day go by their names, those with the most lines.
@@ -90,15 +90,30 @@ pub struct CodeRow {
     pub tokens: Option<u64>,
 }
 
+/// A connected account of a subscription, used on the day or not.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanRow {
     pub provider: Id,
+    /// [`catalogue::NO_TIER`] where it is not known.
     pub tier: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub week_pct: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usd_per_pct: Option<f64>,
+}
+
+/// What was read of an account's plan, as it is kept on this PC. A report has the `row` alone.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AccountPlan {
+    /// Tells the account from the others.
+    pub account: String,
+    #[serde(flatten)]
+    pub row: PlanRow,
+}
+
+pub fn plan_rows(plans: Vec<AccountPlan>) -> Vec<PlanRow> {
+    plans.into_iter().map(|plan| plan.row).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -255,10 +270,6 @@ impl Tally {
         }
     }
 
-    pub fn providers(&self) -> &BTreeSet<Id> {
-        &self.providers
-    }
-
     pub fn is_empty(&self) -> bool {
         self.providers.is_empty() && self.models.is_empty()
     }
@@ -278,7 +289,10 @@ impl Tally {
     }
 
     /// `setup` is none on a day without use.
-    pub fn report(self, setup: Option<&Setup>, plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
+    pub fn report(self, setup: Option<&Setup>, mut plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
+        // Accounts in another order are the same report.
+        let order = |plan: &PlanRow| (plan.provider, plan.tier, plan.week_pct);
+        plans.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.usd_per_pct.unwrap_or(0.0).total_cmp(&b.usd_per_pct.unwrap_or(0.0))));
         let mut tasks: HashMap<Key, Vec<(Spent, Option<f64>)>> = HashMap::new();
         for (turn, task) in self.tasks {
             if let Some(key) = task.key {
@@ -336,9 +350,16 @@ pub fn sent(body: &str, revision: u64) -> String {
 
 /// The plans in `told`, the body of an earlier report.
 pub fn plans_in(told: &str) -> Vec<PlanRow> {
+    plan_rows(account_plans_in(told))
+}
+
+/// The plans in `kept`, each with its account; that is empty where none was kept.
+pub fn account_plans_in(kept: &str) -> Vec<AccountPlan> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Row {
+        #[serde(default)]
+        account: String,
         provider: String,
         tier: String,
         week_pct: Option<u32>,
@@ -348,11 +369,11 @@ pub fn plans_in(told: &str) -> Vec<PlanRow> {
     struct Body {
         plans: Vec<Row>,
     }
-    let plan = |Row { provider, tier, week_pct, usd_per_pct }| {
+    let plan = |Row { account, provider, tier, week_pct, usd_per_pct }| {
         let (provider, tier) = catalogue::plan(&provider, &tier)?;
-        Some(PlanRow { provider, tier, week_pct, usd_per_pct })
+        Some(AccountPlan { account, row: PlanRow { provider, tier, week_pct, usd_per_pct } })
     };
-    serde_json::from_str(told).map_or_else(|_| Vec::new(), |body: Body| body.plans.into_iter().filter_map(plan).collect())
+    serde_json::from_str(kept).map_or_else(|_| Vec::new(), |body: Body| body.plans.into_iter().filter_map(plan).collect())
 }
 
 impl Report {
