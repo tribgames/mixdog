@@ -811,16 +811,10 @@ html:not([data-mixdog-mobile-tabs])
    tool outcomes that actually differ (red / amber) — but it is not switched
    off either. The phrase and ◈ rest one step under full ink and the clock
    takes the muted tier under them (never --mx-text-faint, the weakest ink). Completed rows stay static across focus changes. */
-.turn-status.complete,
-.turn-status.success {
+.turn-status.complete {
   color: var(--mx-text-muted);
 }
-.turn-status.complete::before,
-.turn-status.success::before {
-  color: var(--mx-text-muted);
-}
-.turn-status.complete small,
-.turn-status.success small {
+.turn-status.complete small {
   color: var(--mx-text-muted);
 }
 /* A failed turn IS the outcome worth a color. */

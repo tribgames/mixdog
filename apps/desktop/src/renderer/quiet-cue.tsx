@@ -1,77 +1,62 @@
 import type React from 'react';
-import { useCallback, useRef, useSyncExternalStore } from 'react';
 import type { QuietProgressParts } from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
+import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { showLocalizedErrorToast } from './notifications';
-import { defaultSessionLaneStore } from './session-lane-store';
+import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { asRecord, formatElapsed } from './text-format';
 
-/** The published quiet state of a session's live turn, read straight from its
- *  lane. A silence changes nothing but `spinner.quiet`, and the transcript
- *  shell that hands the status line its snapshot does not re-render on spinner
- *  fields, so the status line subscribes to this one value itself. `fallback`
- *  covers a status line without a lane (no session id, or not cached). */
+// Each selector gives undefined without a lane, where the caller's `fallback` stands in: the rows of a transcript are not
+// drawn again as the spinner moves, so the status line hears what it shows of it from the lane itself.
+
+const laneQuiet = (lane: Snapshot | null): unknown => (lane ? (asRecord(lane.spinner)?.quiet ?? null) : undefined);
+
+/** Every frame carries a fresh copy of the same quiet state: compared by its fields, a streaming token never re-renders
+ *  the status line. */
+function sameQuiet(left: unknown, right: unknown): boolean {
+  const a = asRecord(left);
+  const b = asRecord(right);
+  if (!a || !b) return left === right;
+  return a.since === b.since && a.wait === b.wait && a.tool === b.tool && a.warnMs === b.warnMs;
+}
+
+/** The published quiet state of a session's live turn. */
 export function useLaneSpinnerQuiet(sessionId: string, fallback: unknown): unknown {
-  const cached = useRef<{ key: string; value: unknown }>({ key: '', value: undefined });
-  const subscribe = useCallback(
-    (listener: () => void) => (sessionId ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
-    [sessionId]
-  );
-  // Every frame carries a fresh copy of the same quiet state; keyed by its
-  // fields, a streaming token never re-renders the status line.
-  const quiet = useSyncExternalStore(subscribe, () => {
-    const lane = sessionId ? defaultSessionLaneStore.get(sessionId) : null;
-    const value = lane ? (asRecord(lane.spinner)?.quiet ?? null) : undefined;
-    const record = asRecord(value);
-    const key = !lane ? 'none' : record ? `${record.since}|${record.wait}|${record.tool}|${record.warnMs}` : 'null';
-    if (cached.current.key !== key) cached.current = { key, value };
-    return cached.current.value;
-  });
+  const quiet = useSessionLaneSelector(sessionId, laneQuiet, defaultSessionLaneStore, sameQuiet);
   return quiet === undefined ? (fallback ?? null) : quiet;
 }
 
-export type SpinnerResponsePhase = 'waiting' | 'quiet';
+type ResponsePhase = 'waiting' | 'quiet';
 
-export interface SpinnerResponseState {
-  phase: SpinnerResponsePhase;
-  since: number;
-}
-
-function parseSpinnerResponse(value: unknown): SpinnerResponseState | null {
+function responsePhase(value: unknown): ResponsePhase | null {
   const record = asRecord(value);
-  if (!record) return null;
-  const { phase } = record;
-  const since = Number(record.since);
-  if ((phase !== 'waiting' && phase !== 'quiet') || !Number.isFinite(since) || since <= 0) {
-    return null;
-  }
-  return { phase, since };
+  const since = Number(record?.since);
+  if (!record || !Number.isFinite(since) || since <= 0) return null;
+  return record.phase === 'waiting' || record.phase === 'quiet' ? record.phase : null;
 }
 
-/** Active waiting/quiet response phase read straight from the session's lane so
- *  updates and clears land even when the outer snapshot prop does not re-render. */
-export function useLaneSpinnerResponse(sessionId: string, fallback: unknown): SpinnerResponseState | null {
-  const cached = useRef<{ key: string; value: SpinnerResponseState | null | undefined }>({
-    key: '',
-    value: undefined,
-  });
-  const subscribe = useCallback(
-    (listener: () => void) => (sessionId ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
-    [sessionId]
-  );
-  const response = useSyncExternalStore(subscribe, () => {
-    const lane = sessionId ? defaultSessionLaneStore.get(sessionId) : null;
-    let value: SpinnerResponseState | null | undefined;
-    let key = 'none';
-    if (lane) {
-      const spinner = asRecord(lane.spinner);
-      value = spinner && spinner.active !== false ? parseSpinnerResponse(spinner.response) : null;
-      key = value ? `${value.phase}|${value.since}` : 'null';
-    }
-    if (cached.current.key !== key) cached.current = { key, value };
-    return cached.current.value;
-  });
-  return response === undefined ? parseSpinnerResponse(fallback) : response;
+function laneResponsePhase(lane: Snapshot | null): ResponsePhase | null | undefined {
+  if (!lane) return undefined;
+  const spinner = asRecord(lane.spinner);
+  return spinner && spinner.active !== false ? responsePhase(spinner.response) : null;
+}
+
+/** The live turn's response phase, waiting or quiet. */
+export function useLaneSpinnerResponse(sessionId: string, fallback: unknown): ResponsePhase | null {
+  const phase = useSessionLaneSelector(sessionId, laneResponsePhase);
+  return phase === undefined ? responsePhase(fallback) : phase;
+}
+
+function laneStopping(lane: Snapshot | null): boolean | undefined {
+  if (!lane) return undefined;
+  const spinner = asRecord(lane.spinner);
+  return spinner?.active !== false && spinner?.stopping === true;
+}
+
+/** Whether the core reports the session's running turn as stopping (`spinner.stopping`): every window and the phone show
+ *  the stop, not the pressing one alone. */
+export function useLaneSpinnerStopping(sessionId: string, fallback: boolean): boolean {
+  return useSessionLaneSelector(sessionId, laneStopping) ?? fallback;
 }
 
 function quietWaitText(parts: QuietProgressParts): string {

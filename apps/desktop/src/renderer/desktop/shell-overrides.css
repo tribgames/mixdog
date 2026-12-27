@@ -308,7 +308,6 @@ html[data-mixdog-mobile-tabs]
     .mx-chat-routine-failed > button,
     .approval-link,
     .quiet-cue-stop,
-    .thinking-disclosure summary,
     .transcript-visualize-page,
     .server-transfer-cancel,
     .visualize-media-bar > button,
@@ -331,7 +330,6 @@ html[data-mixdog-mobile-tabs]
     .mx-chat-routine-failed > button,
     .approval-link,
     .quiet-cue-stop,
-    .thinking-disclosure summary,
     .transcript-visualize-page,
     .server-transfer-cancel,
     .visualize-media-bar > button,
@@ -349,11 +347,6 @@ html[data-mixdog-mobile-tabs] :is(.visualize-media-pin, .session-outputs-close):
   content: "";
   position: absolute;
   inset: min(0px, calc((100% - var(--mx-touch-min)) / 2));
-}
-/* The live band's reasoning line ends 4px above the dock's edge, where the
-   transcript is clipped: its frame reaches up over the band's label instead. */
-html[data-mixdog-mobile-tabs] .live-activity-reasoning .thinking-disclosure summary::after {
-  inset: calc(100% + 4px - var(--mx-touch-min)) min(0px, calc((100% - var(--mx-touch-min)) / 2)) -4px;
 }
 html[data-mixdog-mobile-tabs] .browser-tab-new {
   min-width: var(--mx-touch-min);
