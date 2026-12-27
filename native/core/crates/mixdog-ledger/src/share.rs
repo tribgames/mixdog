@@ -1,5 +1,6 @@
 //! What the shared statistics keep in the ledger: the consent, the requests counted for the next reports and the reports waiting
-//! to be sent while the person takes part, the ticket for taking part again, and the last published files.
+//! to be sent, the ticket for taking part again, and the last published files. After a leaving, what was counted stays as long as
+//! its day can still be told ([`age`]), for joining again.
 //!
 //! All of it is rows of `metadata` under `share:`, so an earlier release opens the ledger as before and leaves them alone.
 //! A request is counted by one insert inside the transaction that records it, which adds nothing while there is no consent.
@@ -199,16 +200,27 @@ pub struct Ticket {
     pub secret: String,
 }
 
-/// The ticket while nobody takes part: joining again goes on with it, so that the server replaces what it has of a day.
-#[derive(Serialize, Deserialize)]
+/// What a consent leaves behind: joining again goes on with the ticket, so that the server replaces what it has of a day, and with
+/// the rest, so that it says no less of it.
+#[derive(Default, Serialize, Deserialize)]
 struct Kept {
-    ticket: Ticket,
+    #[serde(default)]
+    ticket: Option<Ticket>,
     /// [`State::skew`], which was learned with it.
     skew: i64,
     /// [`State::closed`]. Not the last day alone: a report that waited at leaving was not sent, and nothing may have been told of
     /// the days before a consent.
     #[serde(default)]
     closed: BTreeSet<i64>,
+    /// [`State::noted`]; none in what an earlier build left.
+    #[serde(default)]
+    noted: Option<i64>,
+    /// [`State::measured`]
+    #[serde(default)]
+    measured: i64,
+    /// [`State::told`]
+    #[serde(default)]
+    told: Option<Told>,
 }
 
 /// The consent; it is there exactly while the person takes part.
@@ -231,6 +243,9 @@ pub struct State {
     /// The last report the server took of a day that was not over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<Told>,
+    /// [`State::told`] of the consent before this one, until the days before are told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Told>,
     /// The last day whose report has its [`Measured`].
     #[serde(default)]
     pub measured: i64,
@@ -568,7 +583,8 @@ pub struct Earlier {
     pub row: Counted,
 }
 
-/// A [`PORTION`] of those from `from` through `to`, the oldest first, and where the next one begins; none after the last.
+/// A [`PORTION`] of those from `from` through `to`, the oldest first, and where the next one begins; none after the last. One that
+/// is counted already is left out.
 pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, Option<i64>)> {
     let mut statement = conn.prepare_cached(&format!(
         "SELECT e.ts,e.id,e.route,s.value,e.input,e.output,e.cache_write,e.cost_usd,e.duration_ms,COALESCE(r.status,'completed'),f.ttft_ms,
@@ -595,6 +611,10 @@ pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, O
         if part(6) != "live" || (part(4) == NO_USAGE_COST_SOURCE && status == "completed") {
             continue;
         }
+        let id = decode_usage_id(row.get_ref(1)?.as_blob().unwrap_or_default());
+        if conn.prepare_cached("SELECT 1 FROM metadata WHERE key=?1")?.exists([format!("{}:{id}", row_key(last))])? {
+            continue;
+        }
         let known = !part(5).contains("\"outputTokensKnown\":false");
         let (provider, tokens, output, duration): (_, f64, f64, f64) = (part(0), row.get::<_, f64>(4)? + row.get::<_, f64>(6)?, row.get(5)?, row.get(8)?);
         let counted = Counted {
@@ -605,7 +625,6 @@ pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, O
             ttft_ms: row.get::<_, Option<f64>>(10)?.filter(|ms| *ms > 0.0),
             ..Counted::measured(provider, part(1), known, tokens, output, duration)
         };
-        let id = decode_usage_id(row.get_ref(1)?.as_blob().unwrap_or_default());
         found.push(Earlier { at: last, id, session: row.get(11)?, route: number, abandoned, source: part(3), row: counted });
     }
     let next = next_portion(&mut found, read, (from, last), |request| request.at);
@@ -617,16 +636,23 @@ pub fn count_earlier(conn: &mut Connection, epoch: &str, rows: &[(i64, String, C
     within(conn, epoch, |tx, state| if state.earlier { rows.iter().try_for_each(|(at, id, row)| insert(tx, *at, id, row)) } else { Ok(()) })
 }
 
-/// Keeps the reports of the days up to `last`, those before the open one, for sending at once. That happens once.
-pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, now: i64, reports: &[(i64, String)]) -> Result<()> {
+/// Keeps the reports of the `days` up to `last`, those before the open one, for sending at once, and what a later look at their
+/// code needs. That happens once.
+pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, days: &[(i64, Closed)]) -> Result<()> {
     within(conn, epoch, |tx, state| {
         if !std::mem::take(&mut state.earlier) {
             return Ok(());
         }
-        for (day, body) in reports {
+        state.before = None;
+        for (day, Closed { report, tasks }) in days {
             // One that waits since the day was counted says more.
-            if !waits(tx, *day)? {
-                put(tx, &format!("{REPORT}{day:07}"), &Sealed { body: body.clone(), due: now, revision: next_revision(tx)? })?;
+            if let Some(report) = report
+                && !waits(tx, *day)?
+            {
+                put(tx, &format!("{REPORT}{day:07}"), &Sealed { revision: next_revision(tx)?, ..report.clone() })?;
+            }
+            if !tasks.is_empty() && spent(tx, *day)?.is_empty() {
+                put(tx, &format!("{SPENT}{day:07}"), tasks)?;
             }
         }
         state.sealed = state.sealed.max(last);
@@ -693,42 +719,91 @@ fn within(conn: &mut Connection, epoch: &str, change: impl FnOnce(&Transaction, 
     Ok(tx.commit()?)
 }
 
-/// Records the consent, with the ticket of the last one if it was kept; one that stands is left as it is. Yesterday stays open
-/// too, for a server whose day is behind this PC's: with nothing counted of it, it has no report.
+/// Records the consent, with what the last one left behind; one that stands is left as it is. Yesterday stays open too, for a
+/// server whose day is behind this PC's: with nothing counted of it, it has no report.
 pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if get::<State>(&tx, STATE)?.is_none() {
-        forget(&tx)?;
         delete(&tx, RETRY)?;
-        let (ticket, skew, closed) = get::<Kept>(&tx, KEPT)?.map_or_else(Default::default, |kept| (Some(kept.ticket), kept.skew, kept.closed));
+        let kept = match get::<Kept>(&tx, KEPT)? {
+            Some(mut kept) => {
+                outdate(&tx, &mut kept, now)?;
+                kept
+            }
+            None => {
+                delete(&tx, MEASURED)?;
+                [ROW, CODE, SPENT].iter().try_for_each(|prefix| delete_all(&tx, prefix))?;
+                Kept::default()
+            }
+        };
         delete(&tx, KEPT)?;
-        let sealed = (now + skew).div_euclid(DAY_MS) - 2;
-        let state =
-            State { epoch: epoch.to_owned(), since: now, ticket, skew, noted: now, sealed, told: None, measured: 0, earlier: true, closed: Some(closed) };
+        // The days before are told at once.
+        for (day, report) in control(&tx)?.reports {
+            put(&tx, &format!("{REPORT}{day:07}"), &Sealed { due: report.due.min(now), revision: next_revision(&tx)?, ..report })?;
+        }
+        let Kept { ticket, skew, closed, noted, measured, told } = kept;
+        let state = State {
+            epoch: epoch.to_owned(),
+            since: now,
+            ticket,
+            skew,
+            noted: noted.unwrap_or(now),
+            sealed: (now + skew).div_euclid(DAY_MS) - 2,
+            told: None,
+            before: told,
+            measured,
+            earlier: true,
+            closed: Some(closed),
+        };
         put(&tx, STATE, &state)?;
     }
     Ok(tx.commit()?)
 }
 
-/// Withdraws the consent: what was counted and not sent goes, and the ticket is kept unused.
+/// Withdraws the consent: nothing is counted or sent from here on. What was counted waits on this PC for the next one.
 pub fn leave(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(state) = get::<State>(&tx, STATE)? {
+        count_ends(&tx, mixdog_rt::uses::take_ended())?;
         let closed = closed_days(&tx, &state)?;
-        if let Some(ticket) = state.ticket {
-            put(&tx, KEPT, &Kept { ticket, skew: state.skew, closed })?;
+        // One that is under way counts as told.
+        for day in &closed {
+            delete(&tx, &format!("{REPORT}{day:07}"))?;
         }
+        let State { ticket, skew, noted, measured, told, before, .. } = state;
+        put(&tx, KEPT, &Kept { ticket, skew, closed, noted: Some(noted), measured, told: told.or(before) })?;
     }
     delete(&tx, STATE)?;
     delete(&tx, RETRY)?;
-    forget(&tx)?;
-    delete_all(&tx, REPORT)?;
     Ok(tx.commit()?)
 }
 
-fn forget(conn: &Connection) -> Result<()> {
-    delete(conn, MEASURED)?;
-    [ROW, CODE, SPENT].iter().try_for_each(|prefix| delete_all(conn, prefix))
+/// Deletes what is left of the days that can be told no more, while nobody takes part.
+pub fn age(conn: &mut Connection, now: i64) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get::<State>(&tx, STATE)?.is_none()
+        && let Some(mut kept) = get::<Kept>(&tx, KEPT)?
+    {
+        let told = kept.told.is_some();
+        outdate(&tx, &mut kept, now)?;
+        if told != kept.told.is_some() {
+            put(&tx, KEPT, &kept)?;
+        }
+    }
+    Ok(tx.commit()?)
+}
+
+fn outdate(conn: &Connection, kept: &mut Kept, now: i64) -> Result<()> {
+    let first = (now + kept.skew).div_euclid(DAY_MS) - LATE_DAYS;
+    delete_range(conn, ROW, &row_key(first * DAY_MS - kept.skew))?;
+    for prefix in [REPORT, CODE, SPENT] {
+        delete_range(conn, prefix, &format!("{prefix}{first:07}"))?;
+    }
+    if kept.measured < first {
+        delete(conn, MEASURED)?;
+    }
+    kept.told.take_if(|told| told.day < first);
+    Ok(())
 }
 
 fn waits(conn: &Connection, day: i64) -> Result<bool> {
@@ -787,8 +862,12 @@ pub fn issued(conn: &mut Connection, ticket: Ticket, server_now: Option<i64>, no
             }
             put(&tx, STATE, &state)?;
         }
-        None if get::<Kept>(&tx, KEPT)?.is_none() => {
-            put(&tx, KEPT, &Kept { ticket, skew: server_now.map_or(0, |server_now| server_now - now), closed: BTreeSet::new() })?;
+        None => {
+            let mut kept = get::<Kept>(&tx, KEPT)?.unwrap_or_default();
+            if kept.ticket.is_none() {
+                (kept.ticket, kept.skew) = (Some(ticket), server_now.map_or(0, |server_now| server_now - now));
+                put(&tx, KEPT, &kept)?;
+            }
         }
         _ => {}
     }
